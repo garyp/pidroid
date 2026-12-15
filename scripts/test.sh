@@ -56,7 +56,7 @@ section() {
 }
 # A section that needs a toolchain the run does not have fails, unless its skip flag is given.
 need_toolchain() {
-  echo "FAIL: $1 is not available. Put it on PATH (CLAUDE.md, Testing cadence; scripts/install-flutter.sh) or pass $2." >&2
+  echo "FAIL: $1 is not available. Run `mise install` and run this script through mise (`mise exec -- scripts/test.sh`), or pass $2." >&2
   exit 1
 }
 
@@ -126,11 +126,11 @@ fi
 
 cd "$ROOT/core"
 if ! cargo nextest --version >/dev/null 2>&1; then
-  echo "FAIL: cargo-nextest is missing: cargo install cargo-nextest --version 0.9.152 --locked" >&2
+  echo "FAIL: cargo-nextest is missing: run `mise install`" >&2
   exit 1
 fi
 if ! cargo deny --version >/dev/null 2>&1; then
-  echo "FAIL: cargo-deny is missing: cargo install cargo-deny --version 0.22.3 --locked" >&2
+  echo "FAIL: cargo-deny is missing: run `mise install`" >&2
   exit 1
 fi
 
@@ -306,7 +306,7 @@ elif section ui; then
     command -v flutter >/dev/null || need_toolchain "flutter" "--skip-flutter"
     for tool in flutter_rust_bridge_codegen cargo-expand; do
       if ! command -v "$tool" >/dev/null; then
-        echo "FAIL: Flutter is installed but $tool is missing: run scripts/install-flutter.sh" >&2
+        echo "FAIL: Flutter is installed but $tool is missing: run `mise install`" >&2
         exit 1
       fi
     done
@@ -354,7 +354,7 @@ elif section android; then
     # through scripts/build-android-libs.sh; arm64 is built by the default-ABI APK builds (Q14).
     echo "== android: unit tests and both APKs (x86_64) =="
     if ! command -v flutter >/dev/null; then
-      echo "FAIL: the Android build needs Flutter: run scripts/install-flutter.sh" >&2
+      echo "FAIL: the Android build needs Flutter: run `mise install`" >&2
       exit 1
     fi
     # The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).

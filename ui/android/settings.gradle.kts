@@ -1,12 +1,12 @@
 pluginManagement {
     // The Flutter SDK: FLUTTER_ROOT, else local.properties `flutter.sdk` (both written or printed
-    // by scripts/install-flutter.sh).
+    // by `mise run setup-flutter`).
     val flutterSdk = System.getenv("FLUTTER_ROOT")?.takeIf { it.isNotEmpty() } ?: run {
         val props = java.util.Properties()
         val local = file("local.properties")
         if (local.exists()) local.inputStream().use { props.load(it) }
         props.getProperty("flutter.sdk")
-    } ?: error("Flutter SDK not found (FLUTTER_ROOT or local.properties flutter.sdk): run scripts/install-flutter.sh")
+    } ?: error("Flutter SDK not found (FLUTTER_ROOT or local.properties flutter.sdk): run `mise install` and `mise run setup-flutter`")
     includeBuild("$flutterSdk/packages/flutter_tools/gradle")
 
     repositories {

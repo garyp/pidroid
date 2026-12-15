@@ -20,7 +20,7 @@ class JsCalendarMapperTest {
         "cal_sync*", "sync_data*", "_sync_id", "dirty", "mutators", "deleted", "lastSynced", "original_sync_id", "canPartiallyUpdate",
     )
 
-    private val golden = File("../../../core/schema/device/calendar/fixtures/mapped.json")
+    private val golden = File("../../../core/schema/tests/device/calendar/fixtures/mapped.json")
 
     private fun ms(utc: String): Long = Instant.parse("${utc}:00Z").toEpochMilli()
 

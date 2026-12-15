@@ -371,7 +371,7 @@ Future<void> answerExtensionProposal({
   install: install,
 );
 
-/// Answers the source-change card `id` (Inbox, Phase 7 Task 13): `install` records the approval, Task 14 installs it;
+/// Answers the source-change card `id` (Inbox): `install` records the approval and the install path installs it;
 /// otherwise the change is dropped. Throws `invalid` with plain text for a card that was answered or replaced, or
 /// when PiDroid's source changed since the card was made (the card is then gone).
 Future<void> answerSourceProposal({

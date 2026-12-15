@@ -1343,7 +1343,7 @@ class UiInbox {
   final List<UiExtensionProposal> extensions;
   final List<UiSkillProposal> skills;
 
-  /// The source change the user is asked to approve (Phase 7 Task 13): at most one, a newer proposal
+  /// The source change the user is asked to approve: at most one, a newer proposal
   /// replaces it.
   final UiSourceProposal? source;
 
@@ -1530,7 +1530,7 @@ class UiJsBuildStatus {
           retryable == other.retryable;
 }
 
-/// One kept generation of PiDroid's own code (Settings, PiDroid's own code; Phase 7 Task 14).
+/// One kept generation of PiDroid's own code (Settings, PiDroid's own code).
 class UiJsGeneration {
   /// What `set_js_generation` takes.
   final PlatformInt64 id;
@@ -2931,7 +2931,7 @@ class UiSourceFile {
 }
 
 /// A proposed change to PiDroid's own JavaScript, built in Rust from the staged proposal and its passed build and
-/// smoke tests (Phase 7 Task 13). The description, the paths, the diff and the smoke details come from the agent or
+/// smoke tests. The description, the paths, the diff and the smoke details come from the agent or
 /// from running its code: Rust replaced card-unsafe characters and capped each, and the UI shows them as untrusted
 /// plain text. A change that failed its build or smoke tests never gets a card.
 class UiSourceProposal {
