@@ -2,7 +2,8 @@
 
 Status: design, 2026-12-16, for owner review. Revises parts B, C and D of the Phase 7 design
 (`docs/superpowers/specs/2026-12-12-pidroid-v2-phase7-editable-js-design.md`); its parts A (the one loading path,
-Rolldown, the bytecode cache), E and the security model stay. Ticket: see "Tickets" at the end.
+Rolldown, the bytecode cache), E and the security model stay. Epic `pid-qhj6`, design ticket `pid-lyji`. Plan:
+`docs/superpowers/plans/2026-12-16-pidroid-v2-git-source-editing.md`.
 
 ## Intent
 
@@ -109,6 +110,10 @@ are not in git.
 
 ### 2. Reading the repository in Rust
 
+Rust keeps its own bare store of the shipped commits and the installed commits (`<data>/js/git`, written only by
+Rust), and reads the user's repository only to import a proposed commit into it. The replay in section 4 runs in the
+store, so it works even if the user deleted or broke the working copy.
+
 Rust reads the repository with **gix** (gitoxide, 0.91.0, the most widely used pure-Rust git library; CLAUDE.md allows
 it). Git objects are content-addressed and gix verifies each object's hash when it reads it, so a commit id is an
 exact, immutable snapshot even though the repository sits in a folder the agent can write. Rust never runs the JS's
@@ -142,7 +147,7 @@ ref or tag.
 On the first start after an APK update brings a new base commit `B2` (the installed generation came from a commit
 based on `B1`):
 
-1. Rust adds the new APK's pack to the phone repository's objects and creates the tag `pidroid/base/<new>`. It touches
+1. Rust adds the new APK's pack to the phone repository's objects and creates the tag `pidroid-base-<short id>`. It touches
    no branch and no working-tree file.
 2. Before booting, in the first start's setup step that `jsbuild/reconcile.rs` runs today, Rust replays the
    installed generation's commits onto `B2` with gix, one cherry-pick per commit (`merge_trees` of the commit's parent
@@ -161,7 +166,7 @@ based on `B1`):
    normal proposal.
 5. **The user's branch** is left where it was. The Inbox item tells the agent to move it onto
    `pidroid/rebased/<new>` (or rebase it, if it has commits that were never installed); a proposal from a branch not
-   based on the installed APK's base tag is refused with that instruction.
+   based on the installed APK's base commit is refused with that instruction.
 
 An interface-version change still refuses the whole overlay, as today, and goes to step 4 with every commit listed.
 
