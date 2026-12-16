@@ -3,7 +3,7 @@
 //!
 //! In order, stopping at the first failure:
 //!
-//! 1. the candidate tree: the draft's overlay applied to the base tree;
+//! 1. the candidate tree: the proposed commit's overlay applied to the base tree;
 //! 2. the build and the compile ([`build_and_compile`]: Rolldown in the converter, QuickJS in a runtime child). A
 //!    candidate never writes the bytecode cache: only an install does ([`super::install`]);
 //! 3. the tree's static facts ([`pidroid_bundle::derive_static`]: every built-in directory is named as its
@@ -361,7 +361,7 @@ pub async fn evaluate_candidate(
     base_commit: &str,
     base: &Tree,
 ) -> CandidateReport {
-    let draft = &staged.proposed;
+    let proposed = &staged.proposed;
     // 0. The proposal still matches what is installed.
     if !staged.is_current(store, base_commit) {
         return CandidateReport::failed_build(
@@ -371,7 +371,7 @@ pub async fn evaluate_candidate(
         );
     }
     // 1. The candidate tree.
-    let tree = match draft.overlay.apply(base) {
+    let tree = match proposed.overlay.apply(base) {
         Ok(t) => t,
         Err(e) => {
             return CandidateReport::failed_build(
@@ -399,7 +399,7 @@ pub async fn evaluate_candidate(
         catalog_refusal: None,
         derived: None,
         passed: false,
-        digest: draft.digest,
+        digest: proposed.digest,
         based_on: staged.based_on,
         base_commit: staged.base_commit.clone(),
         retryable: false,
