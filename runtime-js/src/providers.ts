@@ -369,6 +369,31 @@ export class ProviderSet {
     }
   }
 
+  /**
+   * Refreshes provider `id`'s model list now and resolves when it has finished (the user asked for it, as opposed to the
+   * refresh a key change starts). A refresh already running for it is superseded. Rejects with the provider's own error
+   * when the refresh failed (its previous list stays), and with `invalid: …` when the provider is not registered or has
+   * no dynamic list. A provider with no key stored is not refreshed (pi-ai runs a refresh only once the provider is
+   * configured) and nothing fails.
+   */
+  async refreshNow(id: string): Promise<void> {
+    if (this.models.getProvider(id)?.refreshModels === undefined) throw new Error(`invalid: ${id} has no model list to refresh`);
+    const controller = new AbortController();
+    const run = this.models.refresh({ providers: [id], signal: controller.signal });
+    const done = run
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (this.#refreshing.get(id)?.controller === controller) this.#refreshing.delete(id);
+      });
+    this.#refreshing.get(id)?.controller.abort();
+    this.#refreshing.set(id, { done, controller });
+    const result = await run;
+    for (const [, error] of result.errors) throw error instanceof Error ? error : new Error(String(error));
+  }
+
   /** Aborts the model refresh of provider `id` that is running, for a provider that was just deleted. */
   #stopRefresh(id: string): void {
     this.#refreshing.get(id)?.controller.abort();

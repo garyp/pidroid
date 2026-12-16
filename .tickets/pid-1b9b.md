@@ -1,6 +1,6 @@
 ---
 id: pid-1b9b
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-16T09:30:04Z
@@ -17,3 +17,9 @@ Owner request 2026-12-16 while testing Tinfoil: Settings > Providers should have
 
 A provider card has a Refresh models button; it refetches the list, updates the model count and reports a failure.
 
+
+## Notes
+
+**2026-12-16T11:44:49Z**
+
+Settings > Providers > an extension provider has a Refresh models button (Agent::refresh_models, refreshProviderModels export).

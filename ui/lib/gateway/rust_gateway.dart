@@ -208,6 +208,10 @@ class RustGateway implements Gateway {
       api.fetchProviderModels(name: name);
 
   @override
+  Future<void> refreshProviderModels(String provider) =>
+      api.refreshProviderModels(provider: provider);
+
+  @override
   Future<int> addProviderModels(String name, List<String> ids) =>
       api.addProviderModels(name: name, ids: ids);
 

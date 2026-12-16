@@ -267,6 +267,25 @@ impl App {
             .map_err(|reason| AppError::Failed(format!("Could not fetch models: {reason}")))
     }
 
+    /// Fetches extension provider `provider`'s model list again and returns when the running agent has it (the
+    /// Settings button; the runtime also refreshes it at boot and when its key changes). [`AppError::NotRunning`]
+    /// while stopped; `invalid` for an id no extension provider has; a failed fetch is
+    /// `Could not refresh models: <reason>`, and the previous list stays. A provider with no key stored is not
+    /// refreshed and nothing fails.
+    pub async fn refresh_provider_models(&self, provider: &str) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        if agent.registry()?.ext(provider).is_none() {
+            return Err(no_provider(provider));
+        }
+        agent.refresh_models(provider).await.map_err(|e| {
+            AppError::Failed(format!(
+                "Could not refresh models: {}",
+                crate::mcp::shown_reason(&e.to_string())
+            ))
+        })
+    }
+
     /// Adds models `ids` to saved custom provider `name`, each with default fields, in one save
     /// checked by [`App::save_custom_provider`]'s rules (the model id rule, no duplicate, at most
     /// 200 in all); its key is kept. The number added.

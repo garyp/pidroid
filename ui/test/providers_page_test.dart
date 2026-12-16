@@ -125,6 +125,28 @@ void main() {
     expect(gateway.providerRows.last.hasKey, isTrue);
   });
 
+  testWidgets('extension_page_refreshes_models', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [
+        fakeProvider('ext-x', 'Example', 'extension', extension: 'example-ext'),
+      ];
+    await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
+    await tester.tap(find.text('Example'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Refresh models'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('refreshProviderModels(ext-x)'));
+    expect(find.text('Models refreshed.'), findsOneWidget);
+
+    gateway.failOn['refreshProviderModels'] = const UiError(
+      code: 'failed',
+      message: 'Could not refresh models: HTTP 500',
+    );
+    await tester.tap(find.text('Refresh models'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not refresh models'), findsOneWidget);
+  });
+
   testWidgets('lists_builtins_then_customs', (tester) async {
     final gateway = FakeGateway()
       ..providerRows = [

@@ -232,6 +232,9 @@ abstract interface class Gateway {
   /// Throws [UiError] (`failed`: `Could not fetch models: <reason>`; `not_running`).
   Future<UiFetchedModels> fetchProviderModels(String name);
 
+  /// Fetches extension provider [provider]'s model list again and returns once the agent has it.
+  Future<void> refreshProviderModels(String provider);
+
   /// Adds models [ids] to custom provider [name]; returns how many. Throws [UiError]
   /// (`invalid`: past 200 models, a bad or duplicate id, an unknown provider).
   Future<int> addProviderModels(String name, List<String> ids);

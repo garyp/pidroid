@@ -383,6 +383,10 @@ class FakeGateway implements Gateway {
   }
 
   @override
+  Future<void> refreshProviderModels(String provider) =>
+      _call('refreshProviderModels($provider)', null);
+
+  @override
   Future<void> removeProviderCredential(String provider) async {
     await _call('removeProviderCredential($provider)', null);
     _row(provider);

@@ -756,6 +756,15 @@ export function setProviders(list: BootProvider[]): void {
   providersSeen = JSON.stringify(list);
 }
 
+/**
+ * Refreshes provider `id`'s model list and resolves when it is done (`ProviderSet.refreshNow`): the Settings > Providers
+ * button. Rejects with the provider's error when the fetch failed; its previous list stays.
+ */
+export async function refreshProviderModels(id: string): Promise<void> {
+  if (!providerSet) throw new Error("not booted");
+  await providerSet.refreshNow(String(id));
+}
+
 /** Test-only (`BootConfig.debugTools`): makes `setProviders` throw (`on`) or work again. */
 export function debugFailSetProviders(on: boolean): void {
   debugOnly();

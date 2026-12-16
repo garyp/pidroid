@@ -41,6 +41,7 @@ export {
   debugConfigureModel,
   debugCreateModelless,
   setProviders,
+  refreshProviderModels,
   debugFailSetProviders,
   debugBootConfig,
   debugConfiguredModel,
