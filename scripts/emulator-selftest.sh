@@ -14,6 +14,7 @@
 # ui/integration_test/app_test.dart as its Dart entry point; the app is launched with no deep
 # link, runs the tests at once and logs them under the tag
 # `flutter` (`flutter : PidroidTest <line>`, C15). Same pass/fail rules.
+# `KEEP_LOGCAT=<file>` copies the whole raw logcat (JSON lines) there before the run ends.
 # `UI_ONLY=<test>,<test>` (suite `ui`) builds the test with only those tests, in their usual
 # order (say `UI_ONLY=anytype_fake` for J47); the DONE line then expects that many. Every journey
 # sets up what it needs itself (`ensureKey`, seeded conversations, ...), so any subset runs, except
@@ -328,6 +329,7 @@ cleanup() {
   if [ -n "${LOGS_PID:-}" ]; then kill "$LOGS_PID" 2>/dev/null || true; fi
   echo "== delete the emulator $EMU ==" >&2
   "$RC" android delete "$EMU" >&2 || echo "WARNING: delete $EMU failed; delete it by hand" >&2
+  if [ -n "${KEEP_LOGCAT:-}" ] && [ -n "${RAW:-}" ]; then cp "$RAW" "$KEEP_LOGCAT" && echo "logcat kept in $KEEP_LOGCAT" >&2; fi
   rm -f "$LOG" "${RAW:-}" "${DRIVE_LOG:-}"
 }
 trap cleanup EXIT
