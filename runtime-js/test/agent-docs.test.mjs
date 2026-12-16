@@ -288,6 +288,10 @@ test("own_code_doc_listed_and_names_real_tools", () => {
   ]) {
     assert.ok(page.includes(text), text);
   }
+  // The rebase after an update is offline: the new base is a local tag (owner decision 34).
+  const update = page.slice(page.indexOf("## After a PiDroid update"), page.indexOf("## Limits"));
+  assert.ok(update.includes("needs no network") && update.includes("cherryPick"), "the update section's rebase");
+  assert.ok(!update.includes("`fetch`"), "the update section's rebase needs no fetch");
   // The README tells the agent about the flow in the words the tools use.
   for (const name of ["propose_source_change", "git"]) assert.ok(readme.includes(`\`${name}\``), name);
 });
