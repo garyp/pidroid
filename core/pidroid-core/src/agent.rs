@@ -4194,15 +4194,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "ext_edit".into(),
         crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
     );
-    // `edit_source` and `propose_source_change`: the `source-edit` built-in's only.
-    host.insert(
-        "source_edit".into(),
-        crate::jsbuild::proposal::edit_host_fn(
-            vfs.clone(),
-            settings.data_dir.root().to_path_buf(),
-            settings.broker.clone(),
-        ),
-    );
+    // `propose_source_change`: the `source-edit` built-in's only.
     host.insert(
         "source_propose".into(),
         crate::jsbuild::proposal::propose_host_fn(

@@ -33,7 +33,7 @@ PiDroid's extensions are TypeScript modules that call `defineExtension` from `@e
 
 To add an extension, draft it under `/workspace/ext-drafts/<name>` and call `propose_extension`; the user installs it from the Inbox card. To change an installed extension: call `edit_extension` (or reuse your draft if it is current), edit it, raise `version`, and call `propose_extension`. The card shows what changed (see [docs/extensions.md](docs/extensions.md)).
 
-To change PiDroid itself, call `edit_source`, edit the draft, and call `propose_source_change`; the user reviews a card, and the change applies when the agent is idle. `open_pull_request` sends the installed changes to git. See [docs/own-code.md](docs/own-code.md).
+To change PiDroid itself, edit `runtime-js/src` in the repository at `/files/repos/pidroid`, commit it with the `git` tool, and call `propose_source_change`; the user reviews a card, and the change applies when the agent is idle. `open_pull_request` sends the installed changes to git. See [docs/own-code.md](docs/own-code.md).
 
 The `git` tool (deferred: find it with `tool_search`) runs isomorphic-git on a folder of the file system: clone, commit, push and open a pull request on a GitHub repository, using the GitHub token saved in Settings → Secrets.
 

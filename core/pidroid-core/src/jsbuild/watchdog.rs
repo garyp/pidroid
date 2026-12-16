@@ -215,6 +215,7 @@ mod tests {
                 &o,
                 GenMeta {
                     base_commit: "abc".into(),
+                    commit: "abc".into(),
                     interface: 3,
                     created_ms: 1,
                     smoke: Default::default(),

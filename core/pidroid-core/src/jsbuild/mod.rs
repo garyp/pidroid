@@ -45,7 +45,7 @@ pub use pipeline::{
     CompileError, JsStatus, JsStatusHub, Loaded, Phase, PipelineEnv, PipelineError,
     RuntimeCompiler,
 };
-pub use proposal::{snapshot_drafts, DraftSet, SourceProposals, StagedSource};
+pub use proposal::{ProposedCommit, SourceProposals, StagedSource};
 pub use reconcile::{
     clear_deferred, clear_notice_record, reconcile, reconcile_on_start, reconcile_with, Evaluate,
     Outcome, ParkedFile, ReconcileEnv, Reconciled, StartReport,

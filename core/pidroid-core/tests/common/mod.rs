@@ -696,3 +696,62 @@ impl Drop for Unwritable {
         let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
     }
 }
+
+/// Runs `git args` in `dir` with a fixed identity and no user or system configuration; its trimmed output.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Ann")
+        .env("GIT_AUTHOR_EMAIL", "ann@example.com")
+        .env("GIT_COMMITTER_NAME", "Ann")
+        .env("GIT_COMMITTER_EMAIL", "ann@example.com")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// PiDroid's repository as the first start seeds it (`<data>/vfs/files/repos/pidroid`). The agent must have been
+/// started with `debug_skip_source_repo` off.
+pub fn working_copy(root: &Path) -> std::path::PathBuf {
+    root.join("vfs").join("files").join("repos").join("pidroid")
+}
+
+/// Makes the commit `message` on the working copy of `root` that replaces `from` with `to` (which must occur once) in
+/// each of `edits`' `runtime-js/<path>` (`(path, from, to)`). The new commit's id.
+pub fn commit_edits(root: &Path, edits: &[(&str, &str, &str)], message: &str) -> String {
+    let work = working_copy(root);
+    for (path, from, to) in edits {
+        let file = work.join("runtime-js").join(path);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches(from).count(), 1, "{path}: {from:?}");
+        std::fs::write(&file, text.replacen(from, to, 1)).unwrap();
+        git(&work, &["add", &format!("runtime-js/{path}")]);
+    }
+    git(&work, &["commit", "-q", "-m", message]);
+    git(&work, &["rev-parse", "HEAD"])
+}
+
+/// [`commit_edits`] for one file. `path` is relative to `runtime-js/` (`src/host.ts`).
+pub fn commit_change(root: &Path, path: &str, from: &str, to: &str) -> String {
+    commit_edits(root, &[(path, from, to)], &format!("Change {path}"))
+}
+
+/// Appends `tail` to `runtime-js/<path>` and commits it. The new commit's id.
+pub fn commit_append(root: &Path, path: &str, tail: &str) -> String {
+    let work = working_copy(root);
+    let file = work.join("runtime-js").join(path);
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(tail);
+    std::fs::write(&file, text).unwrap();
+    git(&work, &["add", &format!("runtime-js/{path}")]);
+    git(&work, &["commit", "-q", "-m", &format!("Append to {path}")]);
+    git(&work, &["rev-parse", "HEAD"])
+}

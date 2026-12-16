@@ -1,4 +1,4 @@
-//! The candidate pipeline: what runs on a staged source proposal ([`super::DraftSet`]) before the user
+//! The candidate pipeline: what runs on a staged source proposal ([`super::ProposedCommit`]) before the user
 //! is asked to approve it. Only a candidate that passes reaches the approval card ([`super::card`]).
 //!
 //! In order, stopping at the first failure:
@@ -111,7 +111,7 @@ pub struct CandidateReport {
     pub derived: Option<Derived>,
     /// Build, every smoke step and the catalog guard all passed.
     pub passed: bool,
-    /// The digest of the [`super::DraftSet`] this candidate was made from, the generation it was built on top of and the
+    /// The digest of the [`super::ProposedCommit`] this candidate was made from, the generation it was built on top of and the
     /// base commit: what ties an install to the card it came from (the install checks all three).
     pub digest: [u8; 32],
     pub based_on: Option<u64>,
@@ -131,7 +131,7 @@ impl CandidateReport {
             catalog_refusal: None,
             derived: None,
             passed: false,
-            digest: staged.drafts.digest,
+            digest: staged.proposed.digest,
             based_on: staged.based_on,
             base_commit: staged.base_commit.clone(),
             retryable: false,
@@ -148,7 +148,7 @@ impl CandidateReport {
             catalog_refusal: None,
             derived: None,
             passed,
-            digest: staged.drafts.digest,
+            digest: staged.proposed.digest,
             based_on: staged.based_on,
             base_commit: staged.base_commit.clone(),
             retryable: false,
@@ -361,12 +361,12 @@ pub async fn evaluate_candidate(
     base_commit: &str,
     base: &Tree,
 ) -> CandidateReport {
-    let draft = &staged.drafts;
+    let draft = &staged.proposed;
     // 0. The proposal still matches what is installed.
     if !staged.is_current(store, base_commit) {
         return CandidateReport::failed_build(
             staged,
-            "the installed source changed since you proposed this change (another change was installed or rolled back, or PiDroid was updated), so it was not built. Read the files again with edit_source and propose again"
+            "the installed source changed since you proposed this change (another change was installed or rolled back, or PiDroid was updated), so it was not built; propose again"
                 .to_string(),
         );
     }
@@ -377,7 +377,7 @@ pub async fn evaluate_candidate(
             return CandidateReport::failed_build(
                 staged,
                 format!(
-                "the edits do not apply to this version of PiDroid's source ({e}); read the files with edit_source and propose again"
+                "the edits do not apply to this version of PiDroid's source ({e}); propose again"
                 ),
             )
         }
@@ -562,7 +562,7 @@ mod pipeline_tests {
     use crate::convert::ChildRunner;
     use crate::jsbuild::generations::GenMeta;
     use crate::jsbuild::overlay::{hex_sha256, Overlay, OverlayEntry};
-    use crate::jsbuild::proposal::DraftSet;
+    use crate::jsbuild::proposal::ProposedCommit;
     use crate::jsbuild::test_support::{dist_base_tree, MemoCompiler};
     use crate::runtime_child::{DesktopSpawner, ProcessSandbox};
     use std::time::Instant;
@@ -595,7 +595,7 @@ mod pipeline_tests {
     }
 
     /// The overlay the edits make against `base`.
-    fn draft(base: &Tree, edits: &[Edit]) -> DraftSet {
+    fn draft(base: &Tree, edits: &[Edit]) -> ProposedCommit {
         let mut overlay = Overlay::default();
         for edit in edits {
             match edit {
@@ -635,19 +635,18 @@ mod pipeline_tests {
                 }
             }
         }
-        let digest = overlay.digest();
-        DraftSet { overlay, digest }
+        ProposedCommit::for_test(overlay)
     }
 
     const COMMIT: &str = "abc1234";
 
     /// A staged proposal of `draft` over an empty generation store, evaluated as the installed state says.
-    async fn eval(env: &CandidateEnv, draft: &DraftSet, base: &Tree) -> CandidateReport {
+    async fn eval(env: &CandidateEnv, draft: &ProposedCommit, base: &Tree) -> CandidateReport {
         let dir = tempfile::tempdir().unwrap();
         let store = GenerationStore::open(dir.path()).unwrap();
         let staged = StagedSource {
             description: "test".into(),
-            drafts: Arc::new(draft.clone()),
+            proposed: Arc::new(draft.clone()),
             based_on: None,
             base_commit: COMMIT.into(),
         };
@@ -665,7 +664,7 @@ mod pipeline_tests {
         let store = GenerationStore::open(dir.path()).unwrap();
         let staged = StagedSource {
             description: "test".into(),
-            drafts: Arc::new(d.clone()),
+            proposed: Arc::new(d.clone()),
             based_on: None,
             base_commit: COMMIT.into(),
         };
@@ -680,6 +679,7 @@ mod pipeline_tests {
         // Another generation is installed after staging: the same overlay would still apply to the base, but it is refused.
         let meta = GenMeta {
             base_commit: COMMIT.into(),
+            commit: COMMIT.into(),
             interface: 3,
             created_ms: 1,
             smoke: Default::default(),
@@ -880,8 +880,7 @@ mod pipeline_tests {
                 );
             }
         }
-        let digest = overlay.digest();
-        let report = eval(&env(), &DraftSet { overlay, digest }, base).await;
+        let report = eval(&env(), &ProposedCommit::for_test(overlay), base).await;
         assert_eq!(report.build, Ok(()), "{:?}", report.build);
         assert_eq!(
             failed_steps(&report),

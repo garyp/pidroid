@@ -181,6 +181,7 @@ mod tests {
     fn meta(base_commit: &str) -> GenMeta {
         GenMeta {
             base_commit: base_commit.into(),
+            commit: base_commit.into(),
             interface: 3,
             created_ms: 1,
             smoke: SmokeResults {

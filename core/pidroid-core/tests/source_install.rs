@@ -7,7 +7,9 @@
 
 mod common;
 
-use common::{script, test_config, tool_calls_sse, tool_results, within};
+use common::{
+    commit_append, commit_edits, script, test_config, tool_calls_sse, tool_results, within,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,25 +31,6 @@ const HOST: &str = "src/host.ts";
 const FS_SEARCH: &str = "src/builtins/fs-search/index.ts";
 const FS_SEARCH_PACKAGE: &str = "src/builtins/fs-search/package.json";
 
-fn draft(dir: &Path, rel: &str) -> PathBuf {
-    dir.join("vfs/workspace/src-drafts").join(rel)
-}
-
-/// The draft `edit_source` made of `rel`, with `from` replaced by `to` (which must occur once).
-fn edit_draft(dir: &Path, rel: &str, from: &str, to: &str) {
-    let p = draft(dir, rel);
-    let text = std::fs::read_to_string(&p).unwrap();
-    assert_eq!(text.matches(from).count(), 1, "{rel}: {from:?}");
-    std::fs::write(&p, text.replacen(from, to, 1)).unwrap();
-}
-
-fn append_draft(dir: &Path, rel: &str, tail: &str) {
-    let p = draft(dir, rel);
-    let mut text = std::fs::read_to_string(&p).unwrap();
-    text.push_str(tail);
-    std::fs::write(&p, text).unwrap();
-}
-
 /// The scripts of a model that makes one tool call per turn, in order.
 fn scripts(calls: &[(&'static str, Value)]) -> Vec<Vec<Step>> {
     calls
@@ -59,10 +42,6 @@ fn scripts(calls: &[(&'static str, Value)]) -> Vec<Vec<Step>> {
             ]
         })
         .collect()
-}
-
-fn edit_call(path: &'static str) -> (&'static str, Value) {
-    ("edit_source", json!({ "path": path }))
 }
 
 fn propose_call(description: &'static str) -> (&'static str, Value) {
@@ -87,6 +66,8 @@ fn config(
     build: Build,
 ) -> (pidroid_core::agent::AgentConfig, Arc<BaseConverter>) {
     let mut cfg = test_config(dir, origin);
+    // The proposals read PiDroid's repository, which the first start seeds.
+    cfg.debug_skip_source_repo = false;
     let counted = Arc::new(BaseConverter::new());
     cfg.debug_js_pipeline = Some((
         match build {
@@ -138,12 +119,11 @@ impl Rig {
             .expect("a tool result")
     }
 
-    /// Proposes `HOST` with a comment appended: `edit_source`, the edit, `propose_source_change`. Returns the card's id.
+    /// Commits `tail` appended to `HOST` and proposes it (`propose_source_change`). Returns the card's id.
     async fn propose_comment(&self, tail: &str) -> String {
-        self.step().await;
-        append_draft(&self.dir, HOST, tail);
+        commit_append(&self.dir, HOST, tail);
         let t = self.step().await;
-        assert!(t.starts_with("Snapshotted 1 changed file ("), "{t}");
+        assert!(t.contains(": 1 changed file ("), "{t}");
         self.agent
             .source_proposals()
             .card()
@@ -201,17 +181,17 @@ async fn restart(dir: &Path, cfg: impl Fn() -> pidroid_core::agent::AgentConfig)
 }
 
 #[tokio::test]
-async fn install_installs_the_shown_snapshot_and_restarts_when_idle() {
+async fn install_installs_the_shown_commit_and_restarts_when_idle() {
     let dir = tempfile::tempdir().unwrap();
     let rig = start(
         dir.path(),
-        scripts(&[edit_call(HOST), propose_call("add a comment")]),
+        scripts(&[propose_call("add a comment")]),
         Build::Base,
     )
     .await;
     let id = rig.propose_comment("\n// shown on the card\n").await;
-    // The draft changes after the card was shown: the install is of the snapshot, not of the drafts.
-    append_draft(dir.path(), HOST, "// edited after the card\n");
+    // The repository changes after the card was shown: the install is of the commit the card named.
+    commit_append(dir.path(), HOST, "// edited after the card\n");
     assert_eq!(active(dir.path()), None);
     rig.agent.answer_source_proposal(&id, true).unwrap();
     rig.booted(2).await;
@@ -233,8 +213,8 @@ async fn install_waits_for_a_running_turn_and_a_parked_task_survives_the_restart
     let gate = Arc::new(tokio::sync::Notify::new());
     let mut gated = vec![Step::Gate(gate.clone())];
     gated.extend(script(HELLO));
-    let mut all = scripts(&[edit_call(HOST), propose_call("a comment")]);
-    // Request 5: the write that parks. 6: the turn that is running when the user installs. 7: the write's answer.
+    let mut all = scripts(&[propose_call("a comment")]);
+    // Request 3: the write that parks. 4: the turn that is running when the user installs. 5: the write's answer.
     all.push(script(TOOL_WRITE));
     all.push(gated);
     all.push(script(HELLO));
@@ -255,7 +235,7 @@ async fn install_waits_for_a_running_turn_and_a_parked_task_survives_the_restart
         tokio::spawn(async move { agent.submit("long", "long1", Some(&other)).await })
     };
     within("the request", async {
-        while rig.server.requests().len() < 6 {
+        while rig.server.requests().len() < 4 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -302,11 +282,7 @@ async fn crash_between_generation_write_and_restart_boots_the_new_generation_onc
     let gate = Arc::new(tokio::sync::Notify::new());
     let mut gated = vec![Step::Gate(gate.clone())];
     gated.extend(script(HELLO));
-    let mut all = scripts(&[
-        edit_call(FS_SEARCH),
-        edit_call(FS_SEARCH_PACKAGE),
-        propose_call("an echo tool"),
-    ]);
+    let mut all = scripts(&[propose_call("an echo tool")]);
     all.push(gated);
     let rig = start(dir.path(), all, Build::Real).await;
     let id = add_echo_tool(&rig).await;
@@ -315,7 +291,7 @@ async fn crash_between_generation_write_and_restart_boots_the_new_generation_onc
         tokio::spawn(async move { agent.submit("long", "long1", None).await })
     };
     within("the request", async {
-        while rig.server.requests().len() < 7 {
+        while rig.server.requests().len() < 3 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -356,25 +332,26 @@ async fn crash_between_generation_write_and_restart_boots_the_new_generation_onc
     within("close", agent.close()).await.unwrap();
 }
 
-/// `edit_source` and `propose_source_change` for a new tool on `fs-search` (and its tool view), through the model.
-/// The card's id.
+/// A commit that adds a tool to `fs-search` (and its tool view), proposed through the model. The card's id.
 async fn add_echo_tool(rig: &Rig) -> String {
-    rig.step().await;
-    edit_draft(
+    commit_edits(
         &rig.dir,
-        FS_SEARCH,
-        "export const FsSearch = defineExtension({ name: \"fs-search\", tools: [grep, find, ls] });",
-        "const echo = defineTool({\n  name: \"smoke_echo\",\n  description: \"Echoes its text.\",\n  parameters: obj({ text: str({ description: \"What to echo\" }) }),\n  replay: \"safe\",\n  execute: async args => ({ output: [{ type: \"text\", text: `echo:${args.text}` }] }),\n});\n\nexport const FsSearch = defineExtension({ name: \"fs-search\", tools: [grep, find, ls, echo] });",
-    );
-    rig.step().await;
-    edit_draft(
-        &rig.dir,
-        FS_SEARCH_PACKAGE,
-        "\"ls\": { \"displayName\": \"List folder\", \"icon\": \"search\", \"summary\": \"{args.path}\" }",
-        "\"ls\": { \"displayName\": \"List folder\", \"icon\": \"search\", \"summary\": \"{args.path}\" },\n      \"smoke_echo\": { \"displayName\": \"Echo\", \"icon\": \"search\", \"summary\": \"{args.text}\" }",
+        &[
+            (
+                FS_SEARCH,
+                "export const FsSearch = defineExtension({ name: \"fs-search\", tools: [grep, find, ls] });",
+                "const echo = defineTool({\n  name: \"smoke_echo\",\n  description: \"Echoes its text.\",\n  parameters: obj({ text: str({ description: \"What to echo\" }) }),\n  replay: \"safe\",\n  execute: async args => ({ output: [{ type: \"text\", text: `echo:${args.text}` }] }),\n});\n\nexport const FsSearch = defineExtension({ name: \"fs-search\", tools: [grep, find, ls, echo] });",
+            ),
+            (
+                FS_SEARCH_PACKAGE,
+                "\"ls\": { \"displayName\": \"List folder\", \"icon\": \"search\", \"summary\": \"{args.path}\" }",
+                "\"ls\": { \"displayName\": \"List folder\", \"icon\": \"search\", \"summary\": \"{args.path}\" },\n      \"smoke_echo\": { \"displayName\": \"Echo\", \"icon\": \"search\", \"summary\": \"{args.text}\" }",
+            ),
+        ],
+        "Add an echo tool",
     );
     let t = rig.step().await;
-    assert!(t.starts_with("Snapshotted 2 changed files ("), "{t}");
+    assert!(t.contains(": 2 changed files ("), "{t}");
     rig.agent
         .source_proposals()
         .card()
@@ -392,8 +369,6 @@ async fn overlay_adds_a_tool_to_a_builtin_end_to_end() {
     let rig = start(
         dir.path(),
         scripts(&[
-            edit_call(FS_SEARCH),
-            edit_call(FS_SEARCH_PACKAGE),
             propose_call("an echo tool"),
             ("smoke_echo", json!({ "text": "hi" })),
             ("smoke_echo", json!({ "text": "again" })),
@@ -464,19 +439,15 @@ async fn rollback_to_base_only_and_to_an_older_generation() {
     let dir = tempfile::tempdir().unwrap();
     let rig = start(
         dir.path(),
-        scripts(&[
-            edit_call(HOST),
-            propose_call("first"),
-            propose_call("second"),
-        ]),
+        scripts(&[propose_call("first"), propose_call("second")]),
         Build::Base,
     )
     .await;
     let first = rig.propose_comment("\n// one\n").await;
     rig.agent.answer_source_proposal(&first, true).unwrap();
     rig.booted(2).await;
-    // The second proposal is made on the first: the draft already holds its edit.
-    append_draft(dir.path(), HOST, "// two\n");
+    // The second proposal is made on the first: its commit is on top of the first one.
+    commit_append(dir.path(), HOST, "// two\n");
     rig.step().await;
     let second = rig
         .agent
@@ -523,7 +494,8 @@ fn install_empty_generation(dir: &Path) -> u64 {
         .install(
             &Overlay::default(),
             GenMeta {
-                base_commit: base.manifest.build_commit.clone(),
+                base_commit: base.manifest.repo_commit.clone(),
+                commit: base.manifest.repo_commit.clone(),
                 interface: base.manifest.interface_version,
                 created_ms: 7,
                 smoke: Default::default(),
@@ -650,7 +622,8 @@ async fn rollback_is_reachable_with_the_agent_down() {
                 .install(
                     &Overlay::default(),
                     GenMeta {
-                        base_commit: base.manifest.build_commit.clone(),
+                        base_commit: base.manifest.repo_commit.clone(),
+                        commit: base.manifest.repo_commit.clone(),
                         interface: base.manifest.interface_version,
                         created_ms: 7,
                         smoke: Default::default(),
@@ -712,7 +685,8 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
             .install(
                 &overlay,
                 GenMeta {
-                    base_commit: base.manifest.build_commit.clone(),
+                    base_commit: base.manifest.repo_commit.clone(),
+                    commit: base.manifest.repo_commit.clone(),
                     interface: base.manifest.interface_version,
                     created_ms: 7,
                     smoke: Default::default(),
@@ -772,6 +746,7 @@ async fn an_overlay_that_no_longer_fits_is_parked_at_start_with_one_inbox_item()
             &overlay,
             GenMeta {
                 base_commit: "an-older-build".into(),
+                commit: "an-older-build".into(),
                 interface: base.manifest.interface_version,
                 created_ms: 7,
                 smoke: Default::default(),
@@ -836,6 +811,7 @@ async fn restore_with_a_different_base_runs_reconcile_on_first_start() {
             &overlay,
             GenMeta {
                 base_commit: "the-exporting-build".into(),
+                commit: "the-exporting-build".into(),
                 interface: base.manifest.interface_version,
                 created_ms: 7,
                 smoke: Default::default(),
@@ -907,7 +883,8 @@ fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &s
         .install(
             &overlay,
             GenMeta {
-                base_commit: base.manifest.build_commit.clone(),
+                base_commit: base.manifest.repo_commit.clone(),
+                commit: base.manifest.repo_commit.clone(),
                 interface: base.manifest.interface_version,
                 created_ms: 7,
                 smoke: Default::default(),

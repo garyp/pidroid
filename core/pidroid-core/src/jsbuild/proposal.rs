@@ -1,28 +1,25 @@
-//! The agent's two source-editing host functions: `source_edit` copies a file
-//! of the effective source (the base with the active generation's overlay applied) into the
-//! agent's drafts directory `/workspace/src-drafts`, and `source_propose` snapshots the drafts
-//! into an [`Overlay`] ([`snapshot_drafts`]) and stages it. Only the `source-edit` built-in may
-//! call them (`BadHandle` otherwise), as only `extension-install` calls `ext_propose`
-//! ([`crate::ext::proposal`]).
+//! The agent's source-editing host function: `source_propose` turns a commit of the PiDroid repository in
+//! `/files/repos/pidroid` into an [`Overlay`] ([`propose_commit`]) and stages it. Only the `source-edit` built-in may
+//! call it (`BadHandle` otherwise), as only `extension-install` calls `ext_propose` ([`crate::ext::proposal`]).
 //!
-//! The drafts are the agent's and untrusted. [`snapshot_drafts`] reads them once, within the
-//! overlay's caps ([`Overlay::validate`] plus the walk's own), and pins the result with a digest:
-//! the candidate build, the approval card and the install all use that [`DraftSet`], never the live
-//! drafts, so an edit after the snapshot changes nothing.
+//! The working copy is the agent's and untrusted, refs included. Rust reads it with [`git::open_isolated`], resolves
+//! the named ref to a commit id and checks that commit against the shipped commit
+//! ([`BaseManifest::repo_commit`], from the APK): the shipped commit must be among its ancestors, the commits since
+//! it are copied into Rust's own store ([`super::repo::store_dir`]) with every object hashed again ([`git::import`]),
+//! and the overlay is the difference between the two trees' `runtime-js/src`, read from the store. The result is
+//! pinned with a digest: the candidate build, the approval card and the install all use that [`ProposedCommit`],
+//! never the working copy as it is later.
 //!
-//! Layout: a draft of `src/agent.ts` is `/workspace/src-drafts/src/agent.ts`, so a draft's path
-//! under the drafts directory is its path in the tree. Only the directory the effective tree has
-//! (`src/`) can be edited. A file is deleted by an empty file `<path>.deleted` (and no draft of
-//! `<path>` beside it).
-//!
-//! The effective tree is read from disk per call (`<data>/js/base` plus the active generation,
-//! read-only through [`GenerationStore::peek`]), so these functions need no handle on the running
-//! build: [`super::install`] boots from a generation, and these read the same two places.
+//! The overlay is the whole difference from the shipped commit (the active generation's edits are in it only if the
+//! commit has them), so a proposal replaces the active generation rather than adding to it. Overlay paths are
+//! `src/...`: the commit's `runtime-js/` prefix is stripped.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use gix::bstr::ByteSlice;
+use gix::ObjectId;
 use pidroid_bundle::Tree;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -31,52 +28,46 @@ use tokio::sync::watch;
 use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
 use super::card::{card, SourceCard};
 use super::generations::GenerationStore;
-use super::overlay::{
-    check_path, hex_sha256, Overlay, OverlayEntry, OverlayError, MAX_FILES, MAX_FILE_BYTES,
-    MAX_TOTAL_BYTES,
-};
+use super::git::{self, Entry, GitError, ImportCaps};
+use super::overlay::{Overlay, OverlayEntry, OverlayError};
+use super::repo::{base_tag, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::capability::FsOp;
 use crate::broker::Broker;
-use crate::ext::snapshot::{check_path_within, read_with, ReadError, Rules};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
-/// The built-in allowed to call `source_edit` and `source_propose`.
+/// The built-in allowed to call `source_propose`.
 pub const PROPOSER: &str = "source-edit";
-/// Where the agent drafts its edits.
-pub const DRAFTS: &str = "/workspace/src-drafts";
-/// The suffix of an empty file that marks `<path>` for deletion.
-pub const DELETED_SUFFIX: &str = ".deleted";
-/// `base_hash` of a draft of a file the base does not have.
-pub const NEW_FILE: &str = "new";
 /// Longest proposal description, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
-/// What `source_propose` says when the drafts equal the current source.
-pub const NO_CHANGE: &str = "no draft differs from the current source";
-/// Most path segments of a draft, `src/` included (the tree's deepest file is 4).
-const MAX_DEPTH: usize = 8;
+/// What `source_propose` says when the commit's source is what already runs.
+pub const NO_CHANGE: &str = "this commit's runtime-js/src is the same as what runs now";
+/// Most commits between the shipped commit and a proposed one.
+const MAX_COMMITS: usize = 1000;
+/// Most commit messages on the card.
+pub const MAX_MESSAGES: usize = 20;
+/// Longest commit message line kept, in characters.
+const MAX_MESSAGE_CHARS: usize = 200;
+/// The directory of the repository PiDroid's JS lives in.
+const JS_DIR: &str = "runtime-js/";
 
-/// What the drafts directory may hold: the overlay's caps, text only.
-const DRAFT_RULES: Rules = Rules {
-    max_files: MAX_FILES,
-    max_file_bytes: MAX_FILE_BYTES as u64,
-    max_total_bytes: MAX_TOTAL_BYTES as u64,
-    max_depth: MAX_DEPTH,
-    file_types: None,
-    utf8_only: true,
-};
-
-/// The drafts as one pinned value: `overlay` is the whole overlay the candidate would install
-/// (the active generation's edits carried over, then the drafts' changes), and `digest` is
-/// [`Overlay::digest`] of it, taken once.
+/// A proposed commit as one pinned value: `overlay` is the whole overlay the candidate would install (the commit's
+/// `runtime-js/src` against the shipped commit's), and `digest` is [`Overlay::digest`] of it, taken once.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DraftSet {
+pub struct ProposedCommit {
     pub overlay: Overlay,
     pub digest: [u8; 32],
+    /// The commit's id, 40 hex digits.
+    pub commit: String,
+    /// The first lines of the commit messages since the shipped commit, oldest first: the newest [`MAX_MESSAGES`], each
+    /// cut to 200 characters. Untrusted text.
+    pub messages: Vec<String>,
+    /// How many files below `runtime-js/` but outside `runtime-js/src` the commit changes. They are not installed.
+    pub outside_src: usize,
 }
 
-impl DraftSet {
+impl ProposedCommit {
     /// The digest's first 12 hex digits, as the cards show it.
     pub fn digest12(&self) -> String {
         self.digest
@@ -85,23 +76,35 @@ impl DraftSet {
             .map(|b| format!("{b:02x}"))
             .collect()
     }
+
+    /// A proposal of `overlay` with no commit behind it, for the tests of what comes after the proposal.
+    #[cfg(test)]
+    pub(crate) fn for_test(overlay: Overlay) -> Self {
+        Self {
+            digest: overlay.digest(),
+            overlay,
+            commit: String::new(),
+            messages: Vec::new(),
+            outside_src: 0,
+        }
+    }
 }
 
-/// One source proposal, snapshotted and waiting for the build and the user.
+/// One source proposal, read from a commit and waiting for the build and the user.
 #[derive(Clone, Debug)]
 pub struct StagedSource {
     pub description: String,
-    pub drafts: Arc<DraftSet>,
+    pub proposed: Arc<ProposedCommit>,
     /// The active generation the overlay was built on top of (`None`: the base alone). The overlay
     /// carries that generation's edits, so it is only right while the same one is active.
     pub based_on: Option<u64>,
-    /// The base the snapshot was made against (`BaseManifest::build_commit`).
+    /// The shipped commit the overlay is against (`BaseManifest::repo_commit`).
     pub base_commit: String,
 }
 
 impl StagedSource {
-    /// Whether the snapshot still matches what is installed: the same generation is active and the
-    /// base is the same build. The candidate build asks before building and the install again before installing.
+    /// Whether the proposal still matches what is installed: the same generation is active and the
+    /// shipped commit is the same. The candidate build asks before building and the install again before installing.
     pub fn is_current(&self, store: &GenerationStore, base_commit: &str) -> bool {
         self.based_on == store.active_generation() && self.base_commit == base_commit
     }
@@ -126,7 +129,7 @@ pub struct Approved {
 }
 
 /// What `source_propose` says while the user's approval of an earlier change waits to be installed.
-pub const APPROVAL_WAITING: &str = "An earlier change was approved by the user and is waiting to be installed (it installs when the agent is idle), so no new change can be proposed yet. Wait for it to be installed, then read the files again with edit_source and propose again.";
+pub const APPROVAL_WAITING: &str = "An earlier change was approved by the user and is waiting to be installed (it installs when the agent is idle), so no new change can be proposed yet. Wait for it to be installed, then propose again.";
 
 /// Why [`SourceProposals::answer`] did not record the answer. The text is the user's.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -289,7 +292,7 @@ pub(crate) fn is_current_on_disk(staged: &StagedSource, root: &Path) -> bool {
     let commit = std::fs::read(root.join("js").join("base").join("manifest.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<BaseManifest>(&b).ok())
-        .map(|m| m.build_commit);
+        .map(|m| m.repo_commit);
     match commit {
         Some(c) => staged.is_current(&GenerationStore::peek_or_empty(root), &c),
         None => false,
@@ -300,164 +303,251 @@ pub(crate) fn is_current_on_disk(staged: &StagedSource, root: &Path) -> bool {
 fn overlay_error(e: OverlayError) -> String {
     match e {
         OverlayError::BadPath(p) => format!(
-            "unsafe or unsupported path: {p}. A source file is under src/ and ends in .ts, .d.ts, .js, .mjs, .json, .md or .txt"
+            "unsafe or unsupported path: {p}. A source file is under runtime-js/src and ends in .ts, .d.ts, .js, .mjs, .json, .md or .txt"
         ),
         e => e.to_string(),
     }
 }
 
-/// The overlay the effective tree already is, against the base: what a candidate must keep.
-/// Only `src/` is editable, so only `src/` is read.
-fn carried(effective: &Tree, base: &BaseManifest) -> BTreeMap<String, OverlayEntry> {
-    let mut out = BTreeMap::new();
-    for (path, bytes) in effective
-        .files
-        .iter()
-        .filter(|(p, _)| p.starts_with("src/"))
-    {
-        match base.files.get(path) {
-            None => {
-                out.insert(
-                    path.clone(),
-                    OverlayEntry::New {
-                        bytes: bytes.clone(),
-                    },
-                );
+/// The first 12 digits of a commit id.
+fn short(id: &str) -> &str {
+    &id[..12.min(id.len())]
+}
+
+fn no_repository() -> String {
+    format!("There is no PiDroid repository at {WORKING_COPY}.")
+}
+
+fn not_a_descendant(base: &str) -> String {
+    format!(
+        "This commit isn't based on the PiDroid version you have installed ({}). Rebase it onto the tag {} and propose again.",
+        short(base),
+        base_tag(base)
+    )
+}
+
+/// A git failure as the agent reads it. The repository is untrusted, so what it says is only quoted, never acted on.
+fn read_failed(e: GitError) -> String {
+    match e {
+        GitError::TooLarge => format!(
+            "The repository is too large to read: a proposal may have at most {MAX_COMMITS} commits since the installed version and 64 MiB of new data."
+        ),
+        GitError::NotFound => "Part of the commit's history or files is missing from the repository, so it cannot be read. Check that the commit is complete (not a shallow or partial fetch) and propose again.".into(),
+        GitError::MergeCommit(id) => format!("{id} is a merge commit; PiDroid reads only linear history. Rebase the commits without merges and propose again."),
+        GitError::Refused(m) => format!("PiDroid will not read this repository: {m}."),
+        GitError::Io(e) => format!("The repository could not be read: {e}."),
+        GitError::Git(m) => format!("The repository could not be read: {m}."),
+    }
+}
+
+/// Resolves `name` in the working copy to a commit id. `name` is a branch, a tag, `HEAD` or 40 hex digits and nothing
+/// else (no revision syntax such as `HEAD~1`). A ref is only a convenience for the agent: the id it names is checked
+/// against the shipped commit afterwards.
+fn resolve_ref(repo: &gix::Repository, name: Option<&str>) -> Result<ObjectId, String> {
+    let name = name
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("HEAD");
+    let refused = || {
+        format!(
+            "\"{}\" is not a branch, a tag, HEAD or a 40-digit commit id. Name one of those (for example HEAD or main).",
+            name.chars().take(80).collect::<String>().escape_debug()
+        )
+    };
+    if name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return ObjectId::from_hex(name.to_ascii_lowercase().as_bytes()).map_err(|_| refused());
+    }
+    let candidates = if name == "HEAD" {
+        vec!["HEAD".to_string()]
+    } else {
+        let ok_chars = name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'));
+        if !ok_chars
+            || name.len() > 200
+            || name.starts_with(['-', '/', '.'])
+            || name.ends_with(['/', '.'])
+            || name.contains("..")
+            || name.contains("//")
+            || name.ends_with(".lock")
+        {
+            return Err(refused());
+        }
+        vec![format!("refs/tags/{name}"), format!("refs/heads/{name}")]
+    };
+    for full in &candidates {
+        match repo.try_find_reference(full.as_str()) {
+            Ok(Some(reference)) => {
+                return reference
+                    .into_fully_peeled_id()
+                    .map(|id| id.detach())
+                    .map_err(|e| {
+                        if name == "HEAD" {
+                            // A branch that has no commit yet.
+                            "The repository has no commits yet.".to_string()
+                        } else {
+                            format!("The reference {name} could not be read: {e}.")
+                        }
+                    });
             }
-            Some(h) if *h != hex_sha256(bytes) => {
-                out.insert(
-                    path.clone(),
-                    OverlayEntry::Edited {
-                        bytes: bytes.clone(),
-                        base_hash: h.clone(),
-                    },
-                );
-            }
-            Some(_) => {}
+            Ok(None) => {}
+            Err(e) => return Err(format!("The reference {name} could not be read: {e}.")),
         }
     }
-    for (path, h) in base.files.iter().filter(|(p, _)| p.starts_with("src/")) {
-        if !effective.files.contains_key(path) {
-            out.insert(
+    Err(if name == "HEAD" {
+        "The repository has no commits yet.".to_string()
+    } else {
+        format!("There is no branch or tag named {name} in the repository.")
+    })
+}
+
+/// The overlay that turns the shipped `runtime-js/` (`shipped`) into the commit's (`now`), with the paths relative to
+/// `runtime-js/`, and how many files outside `runtime-js/src` differ. `manifest` is the installed base's file hashes,
+/// which every edited or deleted file is tied to.
+fn overlay_between(
+    now: &BTreeMap<String, Entry>,
+    shipped: &BTreeMap<String, Entry>,
+    manifest: &BTreeMap<String, String>,
+) -> Result<(Overlay, usize), String> {
+    let base_hash = |path: &str| {
+        manifest.get(path).cloned().ok_or_else(|| {
+            format!("{JS_DIR}{path}: the installed source has no such file, so this change cannot be tied to it")
+        })
+    };
+    let mut files = BTreeMap::new();
+    let mut outside = 0;
+    for (path, entry) in now {
+        let in_src = path.starts_with("src/");
+        if let (true, Entry::Other { kind }) = (in_src, entry) {
+            return Err(format!(
+                "{JS_DIR}{path} is a {kind}; only regular files can be installed."
+            ));
+        }
+        if shipped.get(path) == Some(entry) {
+            continue;
+        }
+        if !in_src {
+            outside += 1;
+            continue;
+        }
+        let Entry::File { bytes } = entry else {
+            continue;
+        };
+        let change = match shipped.get(path) {
+            None => OverlayEntry::New {
+                bytes: bytes.clone(),
+            },
+            Some(_) => OverlayEntry::Edited {
+                bytes: bytes.clone(),
+                base_hash: base_hash(path)?,
+            },
+        };
+        files.insert(path.clone(), change);
+    }
+    for (path, entry) in shipped {
+        if now.contains_key(path) {
+            continue;
+        }
+        if !path.starts_with("src/") {
+            outside += 1;
+        } else if matches!(entry, Entry::File { .. }) {
+            files.insert(
                 path.clone(),
                 OverlayEntry::Deleted {
-                    base_hash: h.clone(),
+                    base_hash: base_hash(path)?,
                 },
             );
         }
     }
-    out
+    Ok((Overlay { files }, outside))
 }
 
-/// Reads the drafts directory once and turns it into a [`DraftSet`] against `effective` (the
-/// current source) and `base` (the installed base's manifest). Authorizes reading
-/// `/workspace/src-drafts` as [`snapshot_drafts_for`] does for a tool call, without one.
-pub fn snapshot_drafts(
-    vfs: &Vfs,
-    effective: &Tree,
-    base: &BaseManifest,
-) -> Result<DraftSet, String> {
-    snapshot_drafts_for(vfs, None, effective, base)
+/// The first line of a commit message, cut.
+fn first_line(message: &[u8]) -> String {
+    let line = message.lines().next().unwrap_or_default();
+    String::from_utf8_lossy(line)
+        .trim()
+        .chars()
+        .take(MAX_MESSAGE_CHARS)
+        .collect()
 }
 
-/// [`snapshot_drafts`] for tool call `call` (its lease counts toward the read).
-pub(crate) fn snapshot_drafts_for(
-    vfs: &Vfs,
-    call: Option<&str>,
-    effective: &Tree,
-    base: &BaseManifest,
-) -> Result<DraftSet, String> {
-    let resolved = vfs
-        .resolve(DRAFTS, FsOp::Read, call)
-        .map_err(|e| e.message)?;
-    let disk = resolved.disk().map_err(|e| e.message)?;
-    snapshot_dir(disk, effective, base)
-}
-
-/// [`snapshot_drafts`] over the directory itself.
-pub(crate) fn snapshot_dir(
-    dir: &Path,
-    effective: &Tree,
-    base: &BaseManifest,
-) -> Result<DraftSet, String> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(m) if m.is_dir() => {}
-        _ => return Err(NO_CHANGE.into()),
-    }
-    let drafts = read_with(dir, &DRAFT_RULES).map_err(|e| match e {
-        ReadError::Rules(m) | ReadError::Io(m) => format!("{DRAFTS}: {m}"),
+/// Reads the commit `name` of the repository at `work` (`HEAD` when `None`) and makes the proposal of it against the
+/// installed source `eff`. The steps, each refusing in plain words:
+///
+/// 1. open `work` isolated and resolve `name` to a commit id;
+/// 2. the shipped commit must be that commit or one of its ancestors;
+/// 3. the commits since it are imported into Rust's store (every object hashed again, size limits), and must be a
+///    line of single-parent commits;
+/// 4. the overlay is the store's `runtime-js/` at the commit against the shipped commit's.
+///
+/// Nothing is written but the store's objects, and nothing is staged here.
+pub(crate) fn propose_commit(
+    root: &Path,
+    work: &Path,
+    name: Option<&str>,
+    eff: &Effective,
+) -> Result<ProposedCommit, String> {
+    let base = &eff.manifest;
+    let shipped = ObjectId::from_hex(base.repo_commit.as_bytes()).map_err(|_| {
+        "PiDroid's installed source has no repository commit, so a commit cannot be checked against it.".to_string()
     })?;
-    let mut entries = carried(effective, base);
-    let mut changed = false;
-    for (rel, bytes) in &drafts.files {
-        if let Some(target) = rel.strip_suffix(DELETED_SUFFIX) {
-            check_path(target).map_err(overlay_error)?;
-            if !bytes.is_empty() {
-                return Err(format!("{rel}: a deletion marker must be an empty file"));
-            }
-            if drafts.files.contains_key(target) {
-                return Err(format!(
-                    "{target}: has a draft and a {DELETED_SUFFIX} marker; keep one"
-                ));
-            }
-            if !effective.files.contains_key(target) {
-                return Err(format!(
-                    "{target}: cannot be deleted, it is not a file of the current source"
-                ));
-            }
-            changed = true;
-            match base.files.get(target) {
-                Some(h) => {
-                    entries.insert(
-                        target.to_string(),
-                        OverlayEntry::Deleted {
-                            base_hash: h.clone(),
-                        },
-                    );
-                }
-                // An overlay's own new file: dropping its entry deletes it.
-                None => {
-                    entries.remove(target);
-                }
-            }
-            continue;
+    let repo = match git::open_isolated(work) {
+        Ok(r) => r,
+        Err(GitError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(no_repository())
         }
-        check_path(rel).map_err(overlay_error)?;
-        if effective.files.get(rel) == Some(bytes) {
-            continue;
-        }
-        changed = true;
-        match base.files.get(rel) {
-            Some(h) if *h == hex_sha256(bytes) => {
-                // Back to the base's content: no entry.
-                entries.remove(rel);
-            }
-            Some(h) => {
-                entries.insert(
-                    rel.clone(),
-                    OverlayEntry::Edited {
-                        bytes: bytes.clone(),
-                        base_hash: h.clone(),
-                    },
-                );
-            }
-            None => {
-                entries.insert(
-                    rel.clone(),
-                    OverlayEntry::New {
-                        bytes: bytes.clone(),
-                    },
-                );
-            }
-        }
+        Err(e) => return Err(read_failed(e)),
+    };
+    let tip = resolve_ref(&repo, name)?;
+    // Ancestry is the commits' own parent links, which the hash of each commit fixes: the ref only said where to start.
+    match git::is_ancestor(&repo, shipped, tip, MAX_COMMITS) {
+        Ok(true) => {}
+        Ok(false) | Err(GitError::NotFound) => return Err(not_a_descendant(&base.repo_commit)),
+        Err(e) => return Err(read_failed(e)),
     }
-    if !changed {
+    let store = git::open_isolated(&store_dir(root)).map_err(|e| {
+        log::error!(target: "pidroid::jsbuild", "opening the source store: {e}");
+        "PiDroid's own copy of its source could not be opened. Restart PiDroid and propose again."
+            .to_string()
+    })?;
+    git::import(&repo, &store, tip, shipped, ImportCaps::default()).map_err(read_failed)?;
+    let chain = match git::first_parent_chain(&store, shipped, tip, MAX_COMMITS) {
+        Ok(c) => c,
+        Err(GitError::MergeCommit(id)) => {
+            return Err(format!(
+                "The commits since the installed version include a merge commit ({}). PiDroid reads only linear history: rebase onto the tag {} without merges and propose again.",
+                short(&id.to_string()),
+                base_tag(&base.repo_commit)
+            ))
+        }
+        Err(GitError::NotFound) => return Err(not_a_descendant(&base.repo_commit)),
+        Err(e) => return Err(read_failed(e)),
+    };
+    let mut messages = Vec::new();
+    for id in chain.iter().rev().take(MAX_MESSAGES) {
+        let commit = git::read_commit(&store, *id).map_err(read_failed)?;
+        messages.push(first_line(&commit.message));
+    }
+    messages.reverse();
+    let now = git::files_under(&store, tip, JS_DIR).map_err(read_failed)?;
+    let was = git::files_under(&store, shipped, JS_DIR).map_err(|e| match e {
+        GitError::NotFound => "PiDroid's own copy of the installed source is missing. Restart PiDroid and propose again.".to_string(),
+        e => read_failed(e),
+    })?;
+    let (overlay, outside_src) = overlay_between(&now, &was, &base.files)?;
+    if overlay.files == eff.overlay.files {
         return Err(NO_CHANGE.into());
     }
-    let overlay = Overlay { files: entries };
     overlay.validate(base).map_err(overlay_error)?;
     let digest = overlay.digest();
-    Ok(DraftSet { overlay, digest })
+    Ok(ProposedCommit {
+        overlay,
+        digest,
+        commit: tip.to_string(),
+        messages,
+        outside_src,
+    })
 }
 
 /// The current source: `src/` of the installed base with the active generation's overlay applied
@@ -534,19 +624,7 @@ fn read_src(dir: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<u8>>) -> st
     Ok(())
 }
 
-/// Arguments of `source_edit`; a wrong-typed `ext` or `call` counts as absent.
-#[derive(Deserialize)]
-struct EditArgs {
-    #[serde(default, deserialize_with = "crate::host_args::lenient")]
-    ext: Option<String>,
-    #[serde(default, deserialize_with = "crate::host_args::lenient")]
-    call: Option<String>,
-    path: String,
-    #[serde(default)]
-    replace: bool,
-}
-
-/// Arguments of `source_propose`.
+/// Arguments of `source_propose`; a wrong-typed `ext` or `call` counts as absent.
 #[derive(Deserialize)]
 struct ProposeArgs {
     #[serde(default, deserialize_with = "crate::host_args::lenient")]
@@ -554,6 +632,8 @@ struct ProposeArgs {
     #[serde(default, deserialize_with = "crate::host_args::lenient")]
     call: Option<String>,
     description: String,
+    #[serde(default, rename = "ref")]
+    reference: Option<String>,
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(json: &str, name: &str) -> Result<T, String> {
@@ -572,7 +652,7 @@ fn proposer_only(ext: &Option<String>, what: &str) -> Result<(), String> {
 
 /// The core's own attribution of the caller: the `ext` argument is only a claim, but the lease token
 /// `call` names a tool call the approval gate recorded, with its tool name. Tool names of built-ins are
-/// reserved (an installed extension cannot define `edit_source`), so a live lease of `tool` means the
+/// reserved (an installed extension cannot define `propose_source_change`), so a live lease of `tool` means the
 /// call comes from this built-in's tool. No lease, an ended one or another tool's is refused.
 fn tool_call_only(
     broker: &Broker,
@@ -594,80 +674,12 @@ fn check_leased(leased: Option<&str>, tool: &str, what: &str) -> Result<(), Stri
     }
 }
 
-/// Host function `source_edit {ext, call, path, replace?}` -> `{draft, base_hash, from}`: copies
-/// the current source's `path` (a tree path under `src/`) to `/workspace/src-drafts/<path>`.
-/// `from` is `"overlay"` when the active generation changed the file, else `"base"`; a path the
-/// source does not have gets an empty draft, `from: "new"`, `base_hash: "new"`. `base_hash` is the
-/// base file's SHA-256, which the overlay's entry is tied to. A draft that exists is kept unless
-/// `replace`. Only [`PROPOSER`] may call it. The write is authorized for tool call `call`.
-pub(crate) fn edit_host_fn(vfs: Arc<Vfs>, root: PathBuf, broker: Arc<Broker>) -> HostFn {
-    json_host_fn(move |json: String| {
-        let (vfs, root, broker) = (vfs.clone(), root.clone(), broker.clone());
-        async move { blocking(move || edit(&vfs, &root, &broker, &json).map(|v| v.to_string())).await }
-    })
-}
-
-fn edit(vfs: &Vfs, root: &Path, broker: &Broker, json: &str) -> Result<Value, String> {
-    let args: EditArgs = parse(json, "source_edit")?;
-    proposer_only(&args.ext, "edits source")?;
-    tool_call_only(broker, &args.call, "edit_source", "edits source")?;
-    let path = args.path.as_str();
-    check_path(path).map_err(overlay_error)?;
-    check_path_within(path, MAX_DEPTH).map_err(|m| format!("invalid: {m}"))?;
-    if path.ends_with(DELETED_SUFFIX) {
-        return Err(format!(
-            "invalid: {path}: a {DELETED_SUFFIX} file is a deletion marker, not a source file"
-        ));
-    }
-    let draft = format!("{DRAFTS}/{path}");
-    let resolved = vfs
-        .resolve(&draft, FsOp::Write, args.call.as_deref())
-        .map_err(|e| e.message)?;
-    let disk = resolved.disk().map_err(|e| e.message)?.to_path_buf();
-    let eff = load_effective(root)?;
-    let io = |e: std::io::Error| format!("{draft}: {e}");
-    match std::fs::symlink_metadata(&disk) {
-        Ok(_) if !args.replace => {
-            return Err(format!(
-                "{draft} already exists; edit it, or pass replace: true to start over from the current source"
-            ));
-        }
-        Ok(m) if !m.is_file() => return Err(format!("{draft} is not a file")),
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io(e)),
-    }
-    let (bytes, from) = match eff.tree.files.get(path) {
-        Some(b) if eff.overlay.files.contains_key(path) => (b.clone(), "overlay"),
-        Some(b) => (b.clone(), "base"),
-        None => (Vec::new(), "new"),
-    };
-    let base_hash = eff
-        .manifest
-        .files
-        .get(path)
-        .cloned()
-        .unwrap_or_else(|| NEW_FILE.to_string());
-    if let Some(parent) = disk.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
-    }
-    // Beside the destination under a hidden name, then renamed: a draft is never half written.
-    let mut id = [0u8; 8];
-    getrandom::fill(&mut id).map_err(|e| format!("random: {e}"))?;
-    let tmp = disk.with_file_name(format!(".edit-{}", crate::ext::store::hex(&id)));
-    let placed = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &disk));
-    if let Err(e) = placed {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io(e));
-    }
-    Ok(json!({"draft": draft, "base_hash": base_hash, "from": from}))
-}
-
-/// Host function `source_propose {ext, call, description}` -> `{digest, files, bytes, changes, smoke, shown}`: snapshots the
-/// drafts against the current source ([`snapshot_drafts`]), stages the [`DraftSet`] in `proposals`, and then, as
-/// `ext_propose` does for an extension's tests, **waits** for the candidate to be built and smoke tested in the sandbox
-/// ([`evaluate_candidate`]). Only a candidate that passed gets a card in the Inbox; one that failed makes no card, and
-/// the agent gets [`CandidateReport::failure_text`] as its tool error. Refused with [`NO_CHANGE`] when nothing differs.
+/// Host function `source_propose {ext, call, description, ref?}` -> `{digest, commit, files, bytes, changes,
+/// outside_src, smoke}`: reads the commit `ref` (default `HEAD`) of the repository at [`WORKING_COPY`]
+/// ([`propose_commit`]), stages the [`ProposedCommit`] in `proposals`, and then, as `ext_propose` does for an
+/// extension's tests, **waits** for the candidate to be built and smoke tested in the sandbox ([`evaluate_candidate`]).
+/// Only a candidate that passed gets a card in the Inbox; one that failed makes no card, and the agent gets
+/// [`CandidateReport::failure_text`] as its tool error. Refused with [`NO_CHANGE`] when nothing differs from what runs.
 /// Only [`PROPOSER`] may call it. It stages and shows a card and never installs: only the user's answer does, and a
 /// later proposal replaces this one.
 pub(crate) fn propose_host_fn(
@@ -695,7 +707,7 @@ pub(crate) fn propose_host_fn(
             if let Some(why) = report.failure_text() {
                 proposals.abandon(p.seq);
                 return Err(format!(
-                    "The change was not proposed to the user, because the candidate did not pass: {why}\nFix the drafts and propose again."
+                    "The change was not proposed to the user, because the candidate did not pass: {why}\nFix the code, commit it and propose again."
                 ));
             }
             let built =
@@ -728,7 +740,7 @@ struct Prepared {
     base: Tree,
     /// The source the user runs now, which the card diffs against.
     effective: Tree,
-    /// `{digest, files, bytes, changes}`.
+    /// `{digest, commit, files, bytes, changes, outside_src}`.
     summary: Value,
 }
 
@@ -757,7 +769,11 @@ fn prepare(
         ));
     }
     let eff = load_effective(root)?;
-    let set = snapshot_drafts_for(vfs, args.call.as_deref(), &eff.tree, &eff.manifest)?;
+    let work = vfs
+        .resolve(WORKING_COPY, FsOp::Read, args.call.as_deref())
+        .map_err(|e| e.message)?;
+    let work = work.disk().map_err(|e| e.message)?;
+    let set = propose_commit(root, work, args.reference.as_deref(), &eff)?;
     let bytes: usize = set
         .overlay
         .files
@@ -780,7 +796,7 @@ fn prepare(
             json!({"path": p, "change": kind})
         })
         .collect();
-    let summary = json!({"digest": set.digest12(), "files": set.overlay.files.len(), "bytes": bytes, "changes": changes});
+    let summary = json!({"digest": set.digest12(), "commit": set.commit, "files": set.overlay.files.len(), "bytes": bytes, "changes": changes, "outside_src": set.outside_src});
     // The whole base, which the candidate is built from (the effective tree holds `src/` only).
     let base = BaseTree {
         dir: root.join("js").join("base"),
@@ -790,16 +806,16 @@ fn prepare(
     .map_err(|e| format!("reading the installed source failed: {e}"))?;
     let staged = StagedSource {
         description: description.to_string(),
-        drafts: Arc::new(set),
+        proposed: Arc::new(set),
         based_on: eff.generation,
-        base_commit: eff.manifest.build_commit.clone(),
+        base_commit: eff.manifest.repo_commit.clone(),
     };
     let seq = proposals.stage(staged.clone())?;
     Ok(Prepared {
         seq,
         staged,
         store: GenerationStore::peek_or_empty(root),
-        base_commit: eff.manifest.build_commit,
+        base_commit: eff.manifest.repo_commit,
         base,
         effective: eff.tree,
         summary,
@@ -817,6 +833,7 @@ async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jsbuild::overlay::hex_sha256;
 
     fn tree(files: &[(&str, &str)]) -> Tree {
         Tree {
@@ -835,7 +852,7 @@ mod tests {
                 .map(|(p, b)| (p.clone(), hex_sha256(b)))
                 .collect(),
             build_commit: "c".into(),
-            repo_commit: String::new(),
+            repo_commit: "c".into(),
             interface_version: 1,
             rolldown: "r".into(),
             quickjs: "q".into(),
@@ -850,23 +867,20 @@ mod tests {
         ])
     }
 
-    fn drafts(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let d = tempfile::tempdir().unwrap();
-        for (p, b) in files {
-            let f = d.path().join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            std::fs::write(f, b).unwrap();
-        }
-        d
-    }
-
     fn staged_of(text: &str) -> StagedSource {
         let b = base();
         let m = manifest(&b);
-        let d = drafts(&[("src/a.ts", text)]);
+        let mut overlay = Overlay::default();
+        overlay.files.insert(
+            "src/a.ts".into(),
+            OverlayEntry::Edited {
+                bytes: text.as_bytes().to_vec(),
+                base_hash: m.files["src/a.ts"].clone(),
+            },
+        );
         StagedSource {
             description: "d".into(),
-            drafts: Arc::new(snapshot_dir(d.path(), &b, &m).unwrap()),
+            proposed: Arc::new(ProposedCommit::for_test(overlay)),
             based_on: None,
             base_commit: "c".into(),
         }
@@ -953,123 +967,6 @@ mod tests {
         assert!(p.current().is_some());
     }
 
-    #[test]
-    fn snapshot_ignores_unchanged_drafts() {
-        let b = base();
-        let d = drafts(&[("src/a.ts", "a\n"), ("src/b.ts", "B\n")]);
-        let set = snapshot_dir(d.path(), &b, &manifest(&b)).unwrap();
-        assert_eq!(
-            set.overlay.files.keys().collect::<Vec<_>>(),
-            vec!["src/b.ts"]
-        );
-        assert!(matches!(
-            set.overlay.files["src/b.ts"],
-            OverlayEntry::Edited { .. }
-        ));
-        assert_eq!(set.digest, set.overlay.digest());
-        // Nothing changed, or no drafts at all: nothing to propose.
-        let same = drafts(&[("src/a.ts", "a\n")]);
-        assert_eq!(
-            snapshot_dir(same.path(), &b, &manifest(&b)).unwrap_err(),
-            NO_CHANGE
-        );
-        assert_eq!(
-            snapshot_dir(&same.path().join("none"), &b, &manifest(&b)).unwrap_err(),
-            NO_CHANGE
-        );
-    }
-
-    #[test]
-    fn snapshot_pins_the_digest_against_a_later_edit() {
-        let b = base();
-        let d = drafts(&[("src/a.ts", "A\n")]);
-        let set = snapshot_dir(d.path(), &b, &manifest(&b)).unwrap();
-        let before = set.clone();
-        std::fs::write(d.path().join("src/a.ts"), "changed after\n").unwrap();
-        assert_eq!(set, before);
-        assert_eq!(set.digest, set.overlay.digest());
-        let again = snapshot_dir(d.path(), &b, &manifest(&b)).unwrap();
-        assert_ne!(again.digest, set.digest);
-    }
-
-    #[test]
-    fn snapshot_new_deleted_and_carried() {
-        let b = base();
-        let m = manifest(&b);
-        // The active overlay edited a.ts and added c.ts; the effective tree has both.
-        let mut eff = b.clone();
-        eff.files.insert("src/a.ts".into(), b"A\n".to_vec());
-        eff.files.insert("src/c.ts".into(), b"c\n".to_vec());
-        // The drafts: delete b.ts (a base file), delete c.ts (an overlay file), add d.ts.
-        let d = drafts(&[
-            ("src/b.ts.deleted", ""),
-            ("src/c.ts.deleted", ""),
-            ("src/d.ts", "d\n"),
-        ]);
-        let set = snapshot_dir(d.path(), &eff, &m).unwrap();
-        let o = &set.overlay.files;
-        assert!(
-            matches!(o["src/a.ts"], OverlayEntry::Edited { .. }),
-            "carried over"
-        );
-        assert!(matches!(o["src/b.ts"], OverlayEntry::Deleted { .. }));
-        assert!(!o.contains_key("src/c.ts"));
-        assert!(matches!(o["src/d.ts"], OverlayEntry::New { .. }));
-        // The overlay applies to the base and gives the intended tree.
-        let applied = set.overlay.apply(&b).unwrap();
-        assert_eq!(applied.files["src/a.ts"], b"A\n");
-        assert!(!applied.files.contains_key("src/b.ts"));
-        // A draft back at the base's content drops the edit.
-        let back = drafts(&[("src/a.ts", "a\n")]);
-        let set = snapshot_dir(back.path(), &eff, &m).unwrap();
-        assert!(!set.overlay.files.contains_key("src/a.ts"));
-    }
-
-    #[test]
-    fn snapshot_refuses_bad_drafts_with_clear_text() {
-        let b = base();
-        let m = manifest(&b);
-        let err = |files: &[(&str, &str)]| snapshot_dir(drafts(files).path(), &b, &m).unwrap_err();
-        assert!(err(&[("src/nope.ts.deleted", "")])
-            .contains("src/nope.ts: cannot be deleted, it is not a file of the current source"));
-        assert!(err(&[("src/a.ts.deleted", "x")]).contains("must be an empty file"));
-        assert!(err(&[("src/a.ts.deleted", ""), ("src/a.ts", "x")]).contains("keep one"));
-        assert!(err(&[("node_modules/x/index.js", "x")]).contains("unsafe or unsupported path"));
-        assert!(err(&[("other/a.ts", "x")]).contains("under src/"));
-        assert!(err(&[("src/a.css", "x")]).contains("unsafe or unsupported path"));
-        assert!(err(&[("build-config.json.deleted", "")]).contains("unsafe or unsupported path"));
-    }
-
-    #[test]
-    fn snapshot_caps_enforced() {
-        let b = base();
-        let m = manifest(&b);
-        // One file over the per-file cap.
-        let big = "x".repeat(MAX_FILE_BYTES + 1);
-        let e = snapshot_dir(drafts(&[("src/a.ts", &big)]).path(), &b, &m).unwrap_err();
-        assert!(e.contains("src/a.ts"), "{e}");
-        // Too many files.
-        let many: Vec<(String, String)> = (0..=MAX_FILES)
-            .map(|i| (format!("src/n{i}.ts"), "x".into()))
-            .collect();
-        let refs: Vec<(&str, &str)> = many.iter().map(|(p, b)| (p.as_str(), b.as_str())).collect();
-        let e = snapshot_dir(drafts(&refs).path(), &b, &m).unwrap_err();
-        assert!(e.contains("more than"), "{e}");
-        // Over the total: nine 480 KiB files.
-        let chunk = "y".repeat(480 * 1024);
-        let names: Vec<String> = (0..9).map(|i| format!("src/t{i}.ts")).collect();
-        let refs: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), chunk.as_str())).collect();
-        let e = snapshot_dir(drafts(&refs).path(), &b, &m).unwrap_err();
-        assert!(e.contains("in total") || e.contains("at most"), "{e}");
-        // The carried edits count toward the caps too: validate has the last word.
-        let mut eff = b.clone();
-        for i in 0..MAX_FILES {
-            eff.files.insert(format!("src/c{i}.ts"), b"c".to_vec());
-        }
-        let e = snapshot_dir(drafts(&[("src/a.ts", "A\n")]).path(), &eff, &m).unwrap_err();
-        assert!(e.contains("at most 128 files"), "{e}");
-    }
-
     /// `<root>/js/base` for tree `t` (manifest and `src/` files).
     fn install_base_dir(root: &Path, t: &Tree) -> BaseManifest {
         // The store first: it writes the js directory's version file, which a directory with content lacks.
@@ -1087,6 +984,7 @@ mod tests {
     fn gen_meta() -> super::super::generations::GenMeta {
         super::super::generations::GenMeta {
             base_commit: "c".into(),
+            commit: "c".into(),
             interface: 1,
             created_ms: 1,
             smoke: super::super::generations::SmokeResults { results: vec![] },
@@ -1122,15 +1020,12 @@ mod tests {
         let eff = load_effective(root.path()).unwrap();
         assert_eq!(eff.generation, Some(id));
         assert_eq!(eff.tree.files["src/a.ts"], b"A1\n");
-        let d = drafts(&[("src/b.ts", "B\n")]);
-        let set = snapshot_dir(d.path(), &eff.tree, &eff.manifest).unwrap();
-        // The generation's edit is carried into the snapshot.
-        assert!(set.overlay.files.contains_key("src/a.ts"));
+        assert!(eff.overlay.files.contains_key("src/a.ts"));
         let staged = StagedSource {
             description: "d".into(),
-            drafts: Arc::new(set),
+            proposed: Arc::new(ProposedCommit::for_test(eff.overlay.clone())),
             based_on: eff.generation,
-            base_commit: eff.manifest.build_commit.clone(),
+            base_commit: eff.manifest.repo_commit.clone(),
         };
         let store = GenerationStore::open(root.path()).unwrap();
         assert!(staged.is_current(&store, "c"));
@@ -1161,7 +1056,6 @@ mod tests {
             e.contains("cannot read the source changes already installed"),
             "{e}"
         );
-        // Both host functions refuse before touching the drafts.
         let vfs_free = |r: Result<Effective, String>| r.err().unwrap();
         assert!(vfs_free(load_effective(root.path())).contains("Nothing was changed"));
         // An overlay that no longer applies to the base is refused the same way.
@@ -1174,56 +1068,184 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_refuses_symlinks_and_does_not_follow_them() {
-        use std::os::unix::fs::symlink;
-        let b = base();
-        let m = manifest(&b);
-        let outside = drafts(&[("secret.ts", "export const secret = 1;\n")]);
-        // A symlinked directory inside the drafts.
-        let d = drafts(&[("src/a.ts", "A\n")]);
-        symlink(outside.path(), d.path().join("src/linked")).unwrap();
-        let e = snapshot_dir(d.path(), &b, &m).unwrap_err();
-        assert!(e.contains("only regular files"), "{e}");
-        // A symlinked file.
-        let d = drafts(&[("src/a.ts", "A\n")]);
-        symlink(outside.path().join("secret.ts"), d.path().join("src/b.ts")).unwrap();
-        assert!(snapshot_dir(d.path(), &b, &m)
-            .unwrap_err()
-            .contains("only regular files"));
-        // A symlinked drafts root.
-        let root = tempfile::tempdir().unwrap();
-        symlink(d.path(), root.path().join("src-drafts")).unwrap();
-        assert!(snapshot_dir(&root.path().join("src-drafts"), &b, &m).is_err());
-    }
-
-    #[test]
-    fn only_a_running_tool_call_of_the_built_in_may_call_the_host_fns() {
+    fn only_a_running_tool_call_of_the_built_in_may_call_the_host_fn() {
         // The `ext` argument is a claim; the gate's record of the lease token's tool is the attribution.
-        assert!(check_leased(Some("edit_source"), "edit_source", "x").is_ok());
-        for leased in [None, Some("write"), Some("propose_source_change"), Some("")] {
-            let e = check_leased(leased, "edit_source", "edits source").unwrap_err();
+        assert!(check_leased(Some("propose_source_change"), "propose_source_change", "x").is_ok());
+        for leased in [None, Some("write"), Some("git"), Some("")] {
+            let e = check_leased(leased, "propose_source_change", "proposes source changes")
+                .unwrap_err();
             assert_eq!(
                 e,
-                "BadHandle: only a running edit_source tool call of source-edit edits source"
+                "BadHandle: only a running propose_source_change tool call of source-edit proposes source changes"
             );
         }
     }
 
     #[test]
-    fn only_source_edit_may_call_the_host_fns() {
-        let edit: EditArgs =
-            parse(r#"{"ext":"source-edit","path":"src/a.ts"}"#, "source_edit").unwrap();
-        assert!(proposer_only(&edit.ext, "x").is_ok());
+    fn only_source_edit_may_call_the_host_fn() {
+        let args: ProposeArgs = parse(
+            r#"{"ext":"source-edit","description":"d","ref":"main"}"#,
+            "source_propose",
+        )
+        .unwrap();
+        assert!(proposer_only(&args.ext, "x").is_ok());
+        assert_eq!(args.reference.as_deref(), Some("main"));
         for json in [
-            r#"{"ext":"extension-install","path":"src/a.ts"}"#,
-            r#"{"path":"src/a.ts"}"#,
-            r#"{"ext":5,"path":"src/a.ts"}"#,
+            r#"{"ext":"extension-install","description":"d"}"#,
+            r#"{"description":"d"}"#,
+            r#"{"ext":5,"description":"d"}"#,
         ] {
-            let a: EditArgs = parse(json, "source_edit").unwrap();
-            let e = proposer_only(&a.ext, "edits source").unwrap_err();
-            assert_eq!(e, "BadHandle: only source-edit edits source", "{json}");
+            let a: ProposeArgs = parse(json, "source_propose").unwrap();
+            assert_eq!(a.reference, None);
+            let e = proposer_only(&a.ext, "proposes source changes").unwrap_err();
+            assert_eq!(
+                e, "BadHandle: only source-edit proposes source changes",
+                "{json}"
+            );
         }
-        let e = parse::<EditArgs>("not json", "source_edit").err().unwrap();
-        assert!(e.starts_with("BadHandle: bad source_edit arguments"));
+        let e = parse::<ProposeArgs>("not json", "source_propose")
+            .err()
+            .unwrap();
+        assert!(e.starts_with("BadHandle: bad source_propose arguments"));
+    }
+
+    fn file(text: &str) -> Entry {
+        Entry::File {
+            bytes: text.as_bytes().to_vec(),
+        }
+    }
+
+    fn entries(files: &[(&str, Entry)]) -> BTreeMap<String, Entry> {
+        files
+            .iter()
+            .map(|(p, e)| (p.to_string(), e.clone()))
+            .collect()
+    }
+
+    fn hashes(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+        files
+            .iter()
+            .map(|(p, b)| (p.to_string(), hex_sha256(b.as_bytes())))
+            .collect()
+    }
+
+    #[test]
+    fn the_overlay_is_the_difference_of_the_two_trees() {
+        let was = entries(&[
+            ("src/a.ts", file("a\n")),
+            ("src/b.ts", file("b\n")),
+            ("src/c.ts", file("c\n")),
+            ("package.json", file("{}")),
+            ("README.md", file("r\n")),
+        ]);
+        let now = entries(&[
+            ("src/a.ts", file("A\n")),
+            ("src/c.ts", file("c\n")),
+            ("src/d.ts", file("d\n")),
+            ("package.json", file("{ }")),
+            ("notes.md", file("n\n")),
+        ]);
+        let manifest = hashes(&[
+            ("src/a.ts", "a\n"),
+            ("src/b.ts", "b\n"),
+            ("src/c.ts", "c\n"),
+        ]);
+        let (o, outside) = overlay_between(&now, &was, &manifest).unwrap();
+        assert_eq!(
+            o.files.keys().collect::<Vec<_>>(),
+            vec!["src/a.ts", "src/b.ts", "src/d.ts"]
+        );
+        assert_eq!(
+            o.files["src/a.ts"],
+            OverlayEntry::Edited {
+                bytes: b"A\n".to_vec(),
+                base_hash: hex_sha256(b"a\n")
+            }
+        );
+        assert_eq!(
+            o.files["src/b.ts"],
+            OverlayEntry::Deleted {
+                base_hash: hex_sha256(b"b\n")
+            }
+        );
+        assert!(matches!(o.files["src/d.ts"], OverlayEntry::New { .. }));
+        // package.json edited, README.md deleted, notes.md added: three files outside src.
+        assert_eq!(outside, 3);
+        // The same trees: no overlay and nothing outside.
+        let (o, outside) = overlay_between(&was, &was, &manifest).unwrap();
+        assert!(o.files.is_empty() && outside == 0);
+    }
+
+    #[test]
+    fn only_regular_files_under_src_are_installed() {
+        let manifest = hashes(&[("src/a.ts", "a\n")]);
+        let was = entries(&[("src/a.ts", file("a\n"))]);
+        for kind in ["symlink", "submodule", "executable"] {
+            let now = entries(&[
+                ("src/a.ts", file("a\n")),
+                ("src/x.ts", Entry::Other { kind }),
+            ]);
+            let e = overlay_between(&now, &was, &manifest).unwrap_err();
+            assert_eq!(
+                e,
+                format!("runtime-js/src/x.ts is a {kind}; only regular files can be installed.")
+            );
+        }
+        // Outside src it is only counted.
+        let now = entries(&[
+            ("src/a.ts", file("a\n")),
+            ("link", Entry::Other { kind: "symlink" }),
+        ]);
+        assert_eq!(overlay_between(&now, &was, &manifest).unwrap().1, 1);
+        // A change the installed base cannot vouch for is refused.
+        let now = entries(&[("src/a.ts", file("A\n"))]);
+        let e = overlay_between(&now, &was, &BTreeMap::new()).unwrap_err();
+        assert!(e.contains("cannot be tied to it"), "{e}");
+    }
+
+    #[test]
+    fn a_ref_is_a_branch_a_tag_head_or_a_commit_id_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = gix::init_bare(dir.path()).unwrap();
+        for bad in [
+            "HEAD~1",
+            "HEAD^",
+            "main..dev",
+            "a b",
+            "-x",
+            "/x",
+            "x/",
+            "@{u}",
+            "main:src",
+            "..",
+            "x.lock",
+            "a//b",
+            "refs/heads/../x",
+            "HEAD@{1}",
+            "main~2",
+        ] {
+            let e = resolve_ref(&repo, Some(bad)).unwrap_err();
+            assert!(
+                e.contains("is not a branch, a tag, HEAD or a 40-digit commit id"),
+                "{bad}: {e}"
+            );
+        }
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(resolve_ref(&repo, Some(id)).unwrap().to_string(), id);
+        assert_eq!(
+            resolve_ref(&repo, Some(&id.to_uppercase()))
+                .unwrap()
+                .to_string(),
+            id
+        );
+        // A good name the repository lacks, and a repository with no commit.
+        assert_eq!(
+            resolve_ref(&repo, Some("feature/x")).unwrap_err(),
+            "There is no branch or tag named feature/x in the repository."
+        );
+        assert_eq!(
+            resolve_ref(&repo, None).unwrap_err(),
+            "The repository has no commits yet."
+        );
     }
 }
