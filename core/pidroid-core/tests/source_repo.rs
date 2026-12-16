@@ -88,17 +88,13 @@ fn base(dir: &Path, files: &[(&str, &str)], dirty: bool) -> BaseTree {
         dir: dir.join("base"),
         manifest: BaseManifest {
             files: Default::default(),
-            build_commit: head_or(&tip),
+            build_commit: tip.clone(),
             repo_commit: tip,
             interface_version: 1,
             rolldown: String::new(),
             quickjs: String::new(),
         },
     }
-}
-
-fn head_or(s: &str) -> String {
-    s.to_string()
 }
 
 struct Env {
@@ -385,4 +381,94 @@ fn the_shipped_pack_makes_a_clean_working_copy() {
         git(&store, &["cat-file", "-t", &base.manifest.repo_commit]),
         "commit"
     );
+}
+
+/// A repository whose `dir` (`refs` or `objects`) is a symlink to a folder outside it.
+#[cfg(unix)]
+fn symlinked_part_is_not_written_through(part: &str) {
+    let env = Env::new();
+    let work = tempfile::tempdir().unwrap();
+    let base = base(work.path(), &[("a.txt", "a\n")], false);
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(elsewhere.path().join("pack")).unwrap();
+    std::fs::create_dir_all(elsewhere.path().join("tags")).unwrap();
+    std::fs::create_dir_all(elsewhere.path().join("objects/pack")).unwrap();
+    std::fs::create_dir_all(elsewhere.path().join("refs/tags")).unwrap();
+    let git_dir = env.copy().join(".git");
+    for sub in ["objects/pack", "refs/tags"] {
+        std::fs::create_dir_all(git_dir.join(sub)).unwrap();
+    }
+    std::fs::remove_dir_all(git_dir.join(part)).unwrap();
+    let target = if part == "refs" { "refs" } else { "objects" };
+    std::os::unix::fs::symlink(elsewhere.path().join(target), git_dir.join(part)).unwrap();
+    assert_eq!(env.seed(&base), SeedReport::NotARepo);
+    for sub in ["objects/pack", "refs/tags"] {
+        assert_eq!(
+            std::fs::read_dir(elsewhere.path().join(sub))
+                .unwrap()
+                .count(),
+            0,
+            "{sub}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_refs_directory_is_left_alone() {
+    symlinked_part_is_not_written_through("refs");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_objects_directory_is_left_alone() {
+    symlinked_part_is_not_written_through("objects");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_planted_symlink_at_a_temp_name_is_not_written_through() {
+    let env = Env::new();
+    let work = tempfile::tempdir().unwrap();
+    let old = base(&work.path().join("old"), &[("a.txt", "a\n")], false);
+    env.seed(&old);
+    let new = base(&work.path().join("new"), &[("a.txt", "new\n")], false);
+    let victim = env.root.path().join("victim.txt");
+    std::fs::write(&victim, "keep\n").unwrap();
+    let git_dir = env.copy().join(".git");
+    let pid = std::process::id();
+    for planted in [
+        git_dir.join(format!("pidroid-tag-{pid}.tmp")),
+        git_dir
+            .join("objects/pack")
+            .join(format!("tmp_pack_pidroid_{pid}")),
+        git_dir.join("shallow.pidroid-tmp"),
+    ] {
+        std::os::unix::fs::symlink(&victim, planted).unwrap();
+    }
+    assert_eq!(env.seed(&new), SeedReport::Updated);
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep\n");
+    let tag = base_tag(&new.manifest.repo_commit);
+    assert_eq!(
+        git(&env.copy(), &["rev-parse", &tag]),
+        new.manifest.repo_commit
+    );
+}
+
+#[test]
+fn a_missing_tag_is_added_on_a_later_start() {
+    let env = Env::new();
+    let work = tempfile::tempdir().unwrap();
+    let old = base(&work.path().join("old"), &[("a.txt", "a\n")], false);
+    env.seed(&old);
+    let new = base(&work.path().join("new"), &[("a.txt", "new\n")], false);
+    assert_eq!(env.seed(&new), SeedReport::Updated);
+    let tag = base_tag(&new.manifest.repo_commit);
+    std::fs::remove_file(env.copy().join(".git/refs/tags").join(&tag)).unwrap();
+    assert_eq!(env.seed(&new), SeedReport::Updated);
+    assert_eq!(
+        git(&env.copy(), &["rev-parse", &tag]),
+        new.manifest.repo_commit
+    );
+    assert_eq!(env.seed(&new), SeedReport::Unchanged);
 }
