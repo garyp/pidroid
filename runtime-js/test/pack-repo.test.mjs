@@ -131,3 +131,37 @@ test("replaces_older_output", () => {
   packRepo(repo, out);
   assert.ok(!fs.existsSync(path.join(out, "pack-old.pack")));
 });
+
+test("a_staged_new_file_is_in_the_dirty_commit", () => {
+  const repo = fixture();
+  fs.writeFileSync(path.join(repo, "new.txt"), "added\n");
+  git(repo, "add", "new.txt");
+  const before = snapshot(repo);
+  const out = path.join(tmp(), "repo");
+  const { commit, dirty } = packRepo(repo, out);
+  assert.equal(dirty, true);
+  assert.deepEqual(snapshot(repo), before);
+  const { dest } = unpack(out, git(repo, "rev-parse", "HEAD"));
+  assert.equal(git(dest, "show", `${commit}:new.txt`), "added");
+});
+
+test("a_tree_inside_another_checkout_is_not_that_checkout", () => {
+  const outer = fixture();
+  const inner = path.join(outer, "extracted");
+  fs.mkdirSync(inner);
+  fs.writeFileSync(path.join(inner, "c.txt"), "tarball\n");
+  const { commit, dirty } = packRepo(inner, path.join(tmp(), "repo"));
+  assert.equal(dirty, true);
+  assert.notEqual(commit, git(outer, "rev-parse", "HEAD"));
+});
+
+test("inherited_git_variables_are_ignored", () => {
+  const repo = fixture();
+  const other = fixture();
+  process.env.GIT_DIR = path.join(other, ".git");
+  try {
+    assert.equal(packRepo(repo, path.join(tmp(), "repo")).commit, git(repo, "rev-parse", "HEAD"));
+  } finally {
+    delete process.env.GIT_DIR;
+  }
+});

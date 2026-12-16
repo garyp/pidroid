@@ -12,10 +12,11 @@
 // The commits that this script makes are written to a temporary repository that reads the developer's objects as
 // an alternate; the developer's repository is never written (objects, refs, index). They carry a fixed author and
 // committer and HEAD's committer date, so the same tree gives the same commit.
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const MESSAGE = "Uncommitted changes in this build";
 const NO_GIT = "pack-repo: git is needed to build PiDroid's shipped repository";
@@ -26,39 +27,45 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "build@pidroid.invalid",
 };
 
-/** Runs git; returns stdout (utf8, trailing newline removed). `env` overrides the child's. */
-function git(args, { cwd, env = {}, input } = {}) {
-  try {
-    return execFileSync("git", args, {
-      cwd,
-      input,
-      encoding: "utf8",
-      maxBuffer: 1 << 30,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        // The developer's configuration, hooks and optional locks must not change the result or touch their repo.
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_OPTIONAL_LOCKS: "0",
-        ...env,
-      },
-    }).replace(/\n$/, "");
-  } catch (e) {
-    if (e.code === "ENOENT") throw new Error(NO_GIT);
-    throw e;
+/** Variables that would point a child git at the developer's repository, index or objects instead of ours. */
+const INHERITED = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"];
+
+/**
+ * Runs git; returns `{status, stdout, stderr}` (stdout without its trailing newline). `env` overrides the child's.
+ * A missing git binary throws NO_GIT; a non-zero exit is returned for the caller to judge.
+ */
+function run(args, { cwd, env = {}, input } = {}) {
+  const inherited = { ...process.env };
+  for (const k of INHERITED) delete inherited[k];
+  const r = spawnSync("git", args, {
+    cwd,
+    input,
+    encoding: "utf8",
+    maxBuffer: 1 << 30,
+    env: {
+      ...inherited,
+      // The developer's configuration, hooks and optional locks must not change the result or touch their repo.
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_OPTIONAL_LOCKS: "0",
+      ...env,
+    },
+  });
+  if (r.error) {
+    if (r.error.code === "ENOENT") throw new Error(NO_GIT);
+    throw r.error;
   }
+  return { status: r.status, stdout: r.stdout.replace(/\n$/, ""), stderr: r.stderr };
 }
 
-/** Like `git`, but null when git exits non-zero. */
-function tryGit(args, opts) {
-  try {
-    return git(args, opts);
-  } catch (e) {
-    if (e.message === NO_GIT) throw e;
-    return null;
-  }
+/** Runs git and returns stdout; any non-zero exit throws. */
+function git(args, opts) {
+  const r = run(args, opts);
+  if (r.status !== 0) throw new Error(`pack-repo: git ${args[0]} failed (${r.status}): ${r.stderr.trim()}`);
+  return r.stdout;
 }
+
+const same = (a, b) => fs.realpathSync(a) === fs.realpathSync(b);
 
 /**
  * Packs the build commit of the repository at `repoRoot` into `outDir`.
@@ -73,20 +80,28 @@ export function packRepo(repoRoot, outDirArg) {
     const base = { ...IDENTITY, GIT_DIR: tmpGit };
 
     let head = null;
-    let top = path.resolve(repoRoot);
+    let top = fs.realpathSync(repoRoot);
     let commonDir = null;
-    const found = tryGit(["rev-parse", "--show-toplevel", "--git-common-dir"], { cwd: top });
-    if (found !== null) {
-      const [toplevel, common] = found.split("\n");
-      top = toplevel;
-      commonDir = path.resolve(top, common);
-      head = tryGit(["rev-parse", "--verify", "-q", "HEAD^{commit}"], { cwd: top });
+    let devIndex = null;
+    // `repoRoot` is a repository only if it is the top of one: a source tarball unpacked inside another checkout is not.
+    const found = run(["rev-parse", "--show-toplevel", "--git-common-dir", "--git-path", "index"], { cwd: top });
+    if (found.status === 0) {
+      const [toplevel, common, idx] = found.stdout.split("\n");
+      if (same(toplevel, top)) {
+        commonDir = path.resolve(top, common);
+        devIndex = path.resolve(top, idx);
+        const h = run(["rev-parse", "--verify", "-q", "HEAD^{commit}"], { cwd: top });
+        if (h.status === 0) head = h.stdout;
+        else if (h.status !== 1) throw new Error(`pack-repo: git rev-parse HEAD failed: ${h.stderr.trim()}`);
+      }
+    } else if (!/not a git repository/i.test(found.stderr)) {
+      throw new Error(`pack-repo: git rev-parse failed: ${found.stderr.trim()}`);
     }
 
     // Objects of the shipped commit are listed and packed from a repository that sees the developer's objects
     // read-only: the temporary one, with the developer's object directory as an alternate.
     const env = { ...base };
-    if (commonDir) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = path.join(commonDir, "objects");
+    if (head !== null) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = path.join(commonDir, "objects");
 
     let commit;
     let extra = [];
@@ -99,20 +114,27 @@ export function packRepo(repoRoot, outDirArg) {
       const tree = git(["write-tree"], { cwd: top, env: e });
       commit = git(["commit-tree", tree, "-m", MESSAGE], { cwd: top, env: e });
       dirty = true;
-    } else if (tryGit(["diff", "--quiet", "--ignore-submodules", "HEAD", "--"], { cwd: top }) !== null) {
-      commit = head;
     } else {
-      // The temporary repository's index starts as HEAD's tree; `add -u` takes the working tree's content of the
-      // tracked paths.
+      // The temporary repository sees the developer's objects and a copy of the developer's index (staged new files
+      // are in it); the same environment decides "differs" and builds the commit, so they cannot disagree.
       const date = git(["show", "-s", "--format=%cd", "--date=raw", head], { cwd: top });
       const index = path.join(tmp, "index");
+      if (fs.existsSync(devIndex)) fs.copyFileSync(devIndex, index);
       const e = { ...env, GIT_WORK_TREE: top, GIT_INDEX_FILE: index, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date };
-      git(["read-tree", head], { cwd: top, env: e });
-      git(["add", "-u"], { cwd: top, env: e });
-      const tree = git(["write-tree"], { cwd: top, env: e });
-      commit = git(["commit-tree", tree, "-p", head, "-m", MESSAGE], { cwd: top, env: e });
-      extra = [head];
-      dirty = true;
+      if (!fs.existsSync(index)) git(["read-tree", head], { cwd: top, env: e });
+      const diff = run(["diff", "--quiet", "--ignore-submodules", head, "--"], { cwd: top, env: e });
+      if (diff.status === 0) {
+        commit = head;
+      } else if (diff.status === 1) {
+        // `add -u` takes the working tree's content of every tracked path (staged additions included).
+        git(["add", "-u"], { cwd: top, env: e });
+        const tree = git(["write-tree"], { cwd: top, env: e });
+        commit = git(["commit-tree", tree, "-p", head, "-m", MESSAGE], { cwd: top, env: e });
+        extra = [head];
+        dirty = true;
+      } else {
+        throw new Error(`pack-repo: git diff failed: ${diff.stderr.trim()}`);
+      }
     }
 
     const objects = git(["rev-list", "--objects", "-n1", commit], { cwd: top, env });
@@ -135,7 +157,7 @@ export function packRepo(repoRoot, outDirArg) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const r = packRepo(process.argv[2] ?? "..", process.argv[3] ?? "dist/repo");
   console.log(`dist/repo: ${r.commit}${r.dirty ? " (uncommitted changes)" : ""}`);
 }
