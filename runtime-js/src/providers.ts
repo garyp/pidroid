@@ -369,6 +369,11 @@ export class ProviderSet {
     }
   }
 
+  /** The registered providers that have a dynamic model list (the ones {@link refreshNow} accepts). */
+  refreshable(): string[] {
+    return this.models.getProviders().filter(p => p.refreshModels !== undefined).map(p => p.id);
+  }
+
   /**
    * Refreshes provider `id`'s model list now and resolves when it has finished (the user asked for it, as opposed to the
    * refresh a key change starts). A refresh already running for it is superseded. Rejects with the provider's own error

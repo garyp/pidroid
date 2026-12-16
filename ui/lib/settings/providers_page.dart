@@ -635,7 +635,7 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
                   : "${modelsText(_p.modelCount)} in PiDroid's built-in list",
             ),
           ),
-          if (fromExtension)
+          if (_p.canRefreshModels)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Align(

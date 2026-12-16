@@ -5520,6 +5520,7 @@ impl SseDecode for crate::ui::api::types::UiProvider {
         let mut var_models =
             <Option<Vec<crate::ui::api::types::UiCustomModel>>>::sse_decode(deserializer);
         let mut var_extensionName = <Option<String>>::sse_decode(deserializer);
+        let mut var_canRefreshModels = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiProvider {
             id: var_id,
             name: var_name,
@@ -5539,6 +5540,7 @@ impl SseDecode for crate::ui::api::types::UiProvider {
             local_network: var_localNetwork,
             models: var_models,
             extension_name: var_extensionName,
+            can_refresh_models: var_canRefreshModels,
         };
     }
 }
@@ -7418,6 +7420,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiProvider {
             self.local_network.into_into_dart().into_dart(),
             self.models.into_into_dart().into_dart(),
             self.extension_name.into_into_dart().into_dart(),
+            self.can_refresh_models.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9421,6 +9424,7 @@ impl SseEncode for crate::ui::api::types::UiProvider {
         <Option<bool>>::sse_encode(self.local_network, serializer);
         <Option<Vec<crate::ui::api::types::UiCustomModel>>>::sse_encode(self.models, serializer);
         <Option<String>>::sse_encode(self.extension_name, serializer);
+        <bool>::sse_encode(self.can_refresh_models, serializer);
     }
 }
 

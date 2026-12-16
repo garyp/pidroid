@@ -357,6 +357,14 @@ test("a_refresh_superseded_by_another_is_not_an_error", async () => {
   assert.deepEqual(modelIds(set), ["ext-dyn/a", "ext-dyn/b"]);
 });
 
+test("refreshable_lists_the_providers_with_a_dynamic_list", async () => {
+  const { set } = boot();
+  const { p } = dynamic("ext-dyn", async () => [["ext-dyn", "a"]]);
+  set.apply([listed("ext-dyn", "demo"), listed("ext-static", "demo")]);
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }, { default: extension("demo"), p: provider("ext-static") }], {}, ["ext-dyn", "ext-static"]);
+  assert.deepEqual(set.refreshable(), ["ext-dyn"]);
+});
+
 test("refresh_now_refuses_a_provider_with_no_model_list", async () => {
   const { set } = boot();
   set.apply([listed("ext-static", "demo", { placeholder: KEY("ext-static") })]);

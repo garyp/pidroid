@@ -39,6 +39,7 @@ UiProvider _withStatus(UiProvider p, UiProviderStatus status, String text) =>
       localNetwork: p.localNetwork,
       models: p.models,
       extensionName: p.extensionName,
+      canRefreshModels: p.canRefreshModels,
     );
 
 Future<void> _openAlpha(
@@ -128,9 +129,27 @@ void main() {
   testWidgets('extension_page_refreshes_models', (tester) async {
     final gateway = FakeGateway()
       ..providerRows = [
-        fakeProvider('ext-x', 'Example', 'extension', extension: 'example-ext'),
+        fakeProvider(
+          'ext-x',
+          'Example',
+          'extension',
+          extension: 'example-ext',
+          canRefreshModels: true,
+        ),
+        fakeProvider(
+          'ext-static',
+          'Static',
+          'extension',
+          extension: 'example-ext',
+        ),
       ];
     await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
+    // A provider with a fixed list has no button.
+    await tester.tap(find.text('Static'));
+    await tester.pumpAndSettle();
+    expect(find.text('Refresh models'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Example'));
     await tester.pumpAndSettle();
     // With no key stored there is no list to fetch: the button is off.
@@ -139,9 +158,8 @@ void main() {
     await tester.enterText(find.byType(TextField), 'test-key');
     await tester.tap(find.text('Save key'));
     await tester.pumpAndSettle();
-    ScaffoldMessenger.of(
-      tester.element(find.byType(BuiltinProviderPage)),
-    ).clearSnackBars();
+    ScaffoldMessenger.of(tester.element(find.byType(BuiltinProviderPage)))
+        .clearSnackBars();
     await tester.pump();
     await tester.tap(find.text('Refresh models'));
     await tester.pump(const Duration(milliseconds: 500));

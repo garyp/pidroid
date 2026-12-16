@@ -865,6 +865,9 @@ UiProvider fakeProvider(
   String? extension,
   String? keyHint,
 
+  /// The row's model list can be fetched again (an extension provider with a dynamic list).
+  bool canRefreshModels = false,
+
   /// An OAuth method id (`chatgpt`, `openrouter_oauth`) makes the row signed in (or [expired]);
   /// `api_key` is the stored key. Without it, the key decides.
   String? activeMethod,
@@ -911,6 +914,7 @@ UiProvider fakeProvider(
     localNetwork: localNetwork,
     models: models,
     extensionName: extension,
+    canRefreshModels: canRefreshModels,
   );
 }
 
@@ -928,6 +932,7 @@ UiProvider withKey(UiProvider p, bool hasKey) => fakeProvider(
   methods: p.methods,
   extension: p.extensionName,
   keyHint: p.keyHint,
+  canRefreshModels: p.canRefreshModels,
 );
 
 /// The OpenAI row's methods (Rust's order: the OAuth method, then `API key`).

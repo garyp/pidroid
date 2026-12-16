@@ -23,3 +23,7 @@ A provider card has a Refresh models button; it refetches the list, updates the 
 **2026-12-16T11:44:49Z**
 
 Settings > Providers > an extension provider has a Refresh models button (Agent::refresh_models, refreshProviderModels export).
+
+**2026-12-16T12:55:33Z**
+
+Emulator (run.cloud, x86_64 dev build, 2026-12-16): Tinfoil with a dummy key, Refresh models took the list from 0 to 8 models and showed 'Models refreshed.'. The button is off with no key.

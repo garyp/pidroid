@@ -855,6 +855,9 @@ pub struct UiProvider {
     /// [`UiProvider::key_hint`] it is the extension's text, Rust-checked but untrusted:
     /// show it in an agent frame.
     pub extension_name: Option<String>,
+    /// The running agent can fetch the provider's model list again (an extension provider with a
+    /// dynamic list; false while stopped).
+    pub can_refresh_models: bool,
 }
 
 /// A custom provider's model (`providers.json`).

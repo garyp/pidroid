@@ -255,6 +255,11 @@ async fn refresh_provider_models_checks_state_and_id() {
     within("key", app.set_provider_key("ext-tinfoil", TEST_KEY))
         .await
         .unwrap();
+    // Tinfoil's model list is fetched, so Settings offers the refresh; a built-in's catalog is fixed.
+    let rows = within("providers", app.providers()).await.unwrap();
+    let can = |id: &str| rows.iter().find(|p| p.id == id).unwrap().can_refresh_models;
+    assert!(can("ext-tinfoil"));
+    assert!(!rows.iter().any(|p| p.kind == "builtin" && p.can_refresh_models));
     let unknown = within("refresh", app.refresh_provider_models("ext-nope")).await;
     assert!(matches!(unknown, Err(AppError::Invalid(_))), "{unknown:?}");
     within("shutdown", app.shutdown()).await.unwrap();

@@ -9,7 +9,7 @@
 //! data directory's, opened meanwhile so no boot takes it. The first usable provider (a key
 //! saved, or a custom provider saved usable) boots a stopped agent (Decision 8).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use url::Url;
@@ -84,7 +84,12 @@ impl App {
         let reg = self.registry(&CustomStore::open(&self.config_dir())?, &keys)?;
         // The running agent's model list, the one `App::models` filters; none while stopped.
         let mut counts = HashMap::<String, u32>::new();
+        let mut refreshable = HashSet::<String>::new();
         if let Some(agent) = slot.as_ref() {
+            match agent.refreshable_providers().await {
+                Ok(ids) => refreshable.extend(ids),
+                Err(e) => log::warn!(target: "pidroid::ui", "reading the refreshable providers: {e}"),
+            }
             match agent.models().await {
                 Ok(models) => {
                     for m in models {
@@ -94,7 +99,7 @@ impl App {
                 Err(e) => log::warn!(target: "pidroid::ui", "reading the model list: {e}"),
             }
         }
-        Ok(ui_providers(&reg, &counts))
+        Ok(ui_providers(&reg, &counts, &refreshable))
     }
 
     /// Stores `key` as provider `provider`'s API key: a built-in id, or a saved custom
@@ -408,7 +413,11 @@ fn no_provider(id: &str) -> AppError {
 
 /// Every provider of `reg` for Settings, built-ins first. `counts` is the running agent's model
 /// count per provider id (a built-in's `model_count`; empty while stopped).
-fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider> {
+fn ui_providers(
+    reg: &Registry,
+    counts: &HashMap<String, u32>,
+    refreshable: &HashSet<String>,
+) -> Vec<UiProvider> {
     let api_key = || UiAuthMethod {
         id: API_KEY_METHOD.into(),
         kind: UiAuthKind::ApiKey,
@@ -446,6 +455,7 @@ fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider
                 local_network: None,
                 models: None,
                 extension_name: None,
+                can_refresh_models: false,
                 kind: kind.into(),
                 name,
                 id,
@@ -513,6 +523,7 @@ fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider
         r.origin_host = hosts.join(", ");
         r.key_hint = d.key_hint.clone();
         r.extension_name = Some(e.ext.clone());
+        r.can_refresh_models = refreshable.contains(&d.id);
         r
     });
     builtins.chain(customs).chain(exts).collect()
@@ -579,7 +590,7 @@ mod tests {
     }
 
     fn row_of(reg: &Registry, counts: &HashMap<String, u32>, id: &str) -> UiProvider {
-        ui_providers(reg, counts)
+        ui_providers(reg, counts, &HashSet::new())
             .into_iter()
             .find(|p| p.id == id)
             .unwrap_or_else(|| panic!("no row {id}"))
@@ -618,7 +629,7 @@ mod tests {
         assert_eq!(open.origin_host, "key.example.test, api.example.test:8443");
 
         // Built-ins keep their kind and have no extension.
-        let rows = ui_providers(&registry(&d, true), &HashMap::new());
+        let rows = ui_providers(&registry(&d, true), &HashMap::new(), &HashSet::new());
         assert!(rows
             .iter()
             .filter(|p| p.kind == "builtin")

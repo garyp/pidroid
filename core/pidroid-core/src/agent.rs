@@ -2343,6 +2343,13 @@ impl Agent {
         self.send_providers(&mut stale).await
     }
 
+    /// The ids of the providers whose model list can be fetched again (`refreshProviderModels` takes them).
+    pub async fn refreshable_providers(&self) -> Result<Vec<String>, AgentError> {
+        let ids = self.call("refreshableProviders", json!([])).await?;
+        serde_json::from_value(ids)
+            .map_err(|e| AgentError::BadResult(format!("refreshableProviders: {e}")))
+    }
+
     /// Fetches provider `provider`'s model list again (`refreshProviderModels`) and returns when the runtime has it.
     /// The runtime is sent the current provider list first if its last `setProviders` failed, so a key saved meanwhile
     /// is known. A failure of the fetch is the runtime's error; the previous list stays.

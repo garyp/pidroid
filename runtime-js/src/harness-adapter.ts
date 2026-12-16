@@ -765,6 +765,11 @@ export async function refreshProviderModels(id: string): Promise<void> {
   await providerSet.refreshNow(String(id));
 }
 
+/** The ids of the registered providers whose model list can be fetched again (`refreshProviderModels` accepts them). */
+export async function refreshableProviders(): Promise<string[]> {
+  return providerSet ? providerSet.refreshable() : [];
+}
+
 /** Test-only (`BootConfig.debugTools`): makes `setProviders` throw (`on`) or work again. */
 export function debugFailSetProviders(on: boolean): void {
   debugOnly();
