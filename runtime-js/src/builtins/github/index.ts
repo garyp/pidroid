@@ -169,7 +169,7 @@ const openTool = defineTool({
   name: "open_pull_request",
   description:
     "Open a pull request on garyp/pidroid with the edits to PiDroid's own source that the user has approved and that are " +
-    "installed now (the active generation of changes made with edit_source and propose_source_change). It makes a branch " +
+    "installed now (the active generation of changes proposed with propose_source_change). It makes a branch " +
     "from the commit this PiDroid was built from, with those files, and a pull request against main; it returns the " +
     "pull request's address. It needs the user's GitHub token (Settings → Secrets) and, as any web request does, the " +
     "user's approval of the requests to api.github.com, which is asked in the chat while the call waits. Refused when " +

@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 use super::overlay::{check_path, Overlay, OverlayEntry};
 use super::source::{open_js_dir, JsDirError};
 
-/// The version of the layout under `<data>/js/overlay/`, stored in its `version` file. 2: a generation's `meta.json`
-/// carries the description the user approved.
-pub const OVERLAY_VERSION: u32 = 2;
+/// The version of the layout under `<data>/js/overlay/`, stored in its `version` file. 3: a generation's `meta.json`
+/// names the git commit it came from.
+pub const OVERLAY_VERSION: u32 = 3;
 
 const VERSION_FILE: &str = "version";
 const ACTIVE_FILE: &str = "active";
@@ -83,8 +83,10 @@ impl From<&super::candidate::SmokeStep> for SmokeResult {
 /// A generation's record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenMeta {
-    /// The base the edits were made against (`BaseManifest::build_commit`).
+    /// The shipped commit the edits are against (`BaseManifest::repo_commit`).
     pub base_commit: String,
+    /// The commit the edits came from, in Rust's source store (40 hex digits).
+    pub commit: String,
     /// The runtime interface version the generation was built for.
     pub interface: u32,
     pub created_ms: u64,
@@ -816,6 +818,7 @@ mod tests {
     fn meta(tag: &str) -> GenMeta {
         GenMeta {
             base_commit: "abc".into(),
+            commit: "abc".into(),
             interface: 3,
             created_ms: 1234,
             smoke: SmokeResults {

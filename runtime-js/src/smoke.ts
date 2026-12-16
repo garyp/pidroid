@@ -64,7 +64,7 @@ const PROBES: Record<string, { fn: string; args: unknown; reply: unknown; buf?: 
   mcp: { fn: "mcp_status", args: {}, reply: { servers: [] } },
   run: { fn: "run_failed", args: { reason: "smoke" }, reply: {} },
   skills: { fn: "skills_check", args: { names: [] }, reply: { ok: true } },
-  source: { fn: "source_edit", args: { path: "src/entry.ts" }, reply: { path: "/workspace/src-drafts/src/entry.ts" } },
+  source: { fn: "source_propose", args: { description: "smoke" }, reply: { digest: "smoke" } },
   sql: { fn: "sql_exec", args: { sql: "select 1" }, reply: { changes: 0 } },
   surface: { fn: "surface_update", args: { surfaceId: "smoke" }, reply: { updated: 0 } },
   ui: { fn: "ui_conversations", args: {}, reply: { items: [] } },

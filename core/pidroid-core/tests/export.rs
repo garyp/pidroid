@@ -1669,6 +1669,7 @@ mod overlay_backup {
     fn meta(manifest: &BaseManifest, base_commit: &str, tag: &str) -> GenMeta {
         GenMeta {
             base_commit: base_commit.to_string(),
+            commit: base_commit.to_string(),
             interface: manifest.interface_version,
             created_ms: 11,
             smoke: Default::default(),

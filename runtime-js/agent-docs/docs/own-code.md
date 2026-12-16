@@ -1,26 +1,26 @@
 # Editing PiDroid's own code
 
-PiDroid's own JavaScript is TypeScript source under `src/` (the file tools, the built-in extensions, the harness
+PiDroid's own JavaScript is TypeScript source under `runtime-js/src/` (the file tools, the built-in extensions, the harness
 adapter and the rest). You can change it from the phone. The user approves each change on a card, and PiDroid then
 runs the new code. You can also send the user's approved changes back to git as a pull request.
 
 Two things are not editable here: npm packages (Pi Durable, pi-ai and the rest) and the build configuration. Only
-files under `src/` are.
+files under `runtime-js/src/` are.
 
 ## Change the code
 
-1. Call `edit_source` with a file's path, for example `src/builtins/fs-search/index.ts`. It copies the file into
-   `/workspace/src-drafts/<path>`. A path that does not exist gets an empty draft, which is how you add a file. To
-   delete a file, create an empty `<path>.deleted` in the drafts. `edit_source` refuses when the draft already exists,
-   unless `replace` is true.
-2. Edit the draft with the file tools. A built-in's `package.json` is editable, but its `name` must equal its
-   directory.
-3. Call `propose_source_change` with a short description (at most 300 characters). PiDroid takes a snapshot of the
-   drafts, builds it, and runs a smoke test in a sandbox: boot, one turn, one tool call, one A2UI render, the tool
-   views and the built-in names. A change that does not build or fails the smoke test is refused with the error.
-   Drafts that equal the current source are ignored.
+1. PiDroid's source is a git repository at `/files/repos/pidroid`. The JavaScript is in `runtime-js/src` there, for
+   example `runtime-js/src/builtins/fs-search/index.ts`. Edit the files with the file tools, add files by creating them
+   and delete files with `git rm`. A built-in's `package.json` is editable, but its `name` must equal its directory.
+2. Commit with the `git` tool, on any branch. The commit must be based on the version of PiDroid that is installed:
+   after an update, rebase onto the newest `pidroid-base-*` tag.
+3. Call `propose_source_change` with a short description (at most 300 characters) and, if the commit is not `HEAD`,
+   a `ref`: a branch, a tag or a 40-digit commit id. PiDroid takes the commit's `runtime-js/src`, builds it, and runs a
+   smoke test in a sandbox: boot, one turn, one tool call, one A2UI render, the tool views and the built-in names. A
+   change that does not build or fails the smoke test is refused with the error. Files outside `runtime-js/src` in the
+   commit are not installed.
 
-Later edits to the drafts are not part of a proposal that was already made. Propose again after changing them.
+Later commits are not part of a proposal that was already made. Propose again after committing them.
 
 While an approved change waits to be installed, you cannot propose another one.
 
@@ -31,7 +31,7 @@ deleted, the build and smoke results, and the base each file was edited from. It
 "Applies when the agent is idle". The user answers Install or Reject. The card has no fingerprint: this code is untrusted, like an installed
 extension.
 
-On Install, PiDroid keeps exactly the snapshot the card showed, whatever the drafts say now. It waits until no turn is
+On Install, PiDroid keeps exactly the commit the card showed, whatever the repository says now. It waits until no turn is
 running, then restarts the agent on the new code. A turn is never cut off by an install. The task Durable keeps
 resumes after the restart.
 
@@ -63,8 +63,8 @@ stays. An edit the update already contains is dropped. Any other edit is parked:
 the Inbox says so. If the kept edits together do not build or pass the smoke test, all of them are parked.
 
 Parked files are readable in `/workspace/src-parked/<build commit>/`, one folder per update, with the same paths.
-`PARKED.md` there says why, and a `<path>.deleted` file marks a deletion. To put an edit back, call `edit_source` for
-the same path, make the change again on the current file using the parked copy, and propose it as usual.
+`PARKED.md` there says why, and a `<path>.deleted` file marks a deletion. To put an edit back, make the
+change again on the current file in the repository using the parked copy, commit it and propose it as usual.
 
 ## Limits
 

@@ -48,7 +48,7 @@ use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
 use super::card::cut_chars;
 use super::generations::{replace_atomic, GenMeta, GenerationStore, SmokeResults};
 use super::overlay::{hex_sha256, Overlay, OverlayEntry};
-use super::proposal::{DraftSet, StagedSource};
+use super::proposal::{ProposedCommit, StagedSource};
 use super::source::{install_base, BaseTree};
 use crate::broker::Clock;
 
@@ -270,23 +270,26 @@ async fn evaluate_kept(
             "PiDroid could not read its new code to check your edits: {e}"
         ))
     })?;
-    let drafts = DraftSet {
+    let proposed = ProposedCommit {
         overlay: kept.clone(),
         digest: kept.digest(),
+        commit: old.commit.clone(),
+        messages: Vec::new(),
+        outside_src: 0,
     };
     // Built on the generation that is active now (the old one), against the new base: what `is_current` asks.
     let staged = StagedSource {
         description: old.description.clone(),
-        drafts: Arc::new(drafts),
+        proposed: Arc::new(proposed),
         based_on: env.store.active_generation(),
-        base_commit: new_base.manifest.build_commit.clone(),
+        base_commit: new_base.manifest.repo_commit.clone(),
     };
     let report = env
         .evaluator
         .evaluate(
             &staged,
             &env.store,
-            &new_base.manifest.build_commit,
+            &new_base.manifest.repo_commit,
             &base_tree,
         )
         .await;
@@ -397,7 +400,7 @@ pub async fn reconcile_with(env: &ReconcileEnv) -> std::io::Result<Option<StartR
             return Ok(Prep::Nothing);
         };
         let base = install_base(&root)?;
-        let fits = meta.base_commit == base.manifest.build_commit
+        let fits = meta.base_commit == base.manifest.repo_commit
             && overlay.validate(&base.manifest).is_ok();
         Ok(if fits {
             Prep::Nothing
@@ -488,7 +491,8 @@ fn persist(
         cache_build(root, base, &base_tree, &tree, candidate);
     }
     let meta = GenMeta {
-        base_commit: base.manifest.build_commit.clone(),
+        base_commit: base.manifest.repo_commit.clone(),
+        commit: old.commit.clone(),
         interface: base.manifest.interface_version,
         created_ms: now_ms,
         smoke: rec
@@ -591,8 +595,8 @@ fn write_parked(root: &Path, build_commit: &str, parked: &[ParkedFile]) -> std::
     std::fs::create_dir(&tmp)?;
     let mut why = format!(
         "# Edits parked by the PiDroid update to build {build_commit}\n\n\
-         PiDroid was updated, and these edits of yours no longer fit the new code. To put one back, call edit_source on \
-         the same path, make the change again on the current file (using the copy here), and call propose_source_change. \
+         PiDroid was updated, and these edits of yours no longer fit the new code. To put one back, make the \
+         change again on the current file in the PiDroid repository (using the copy here), commit it and call propose_source_change. \
          A file named `<path>.deleted` marks a file you had deleted.\n\n"
     );
     for p in parked {
@@ -748,7 +752,7 @@ mod tests {
         ) -> CandidateReport {
             // What the real evaluation asks first: the proposal is of what is installed.
             assert!(staged.is_current(store, base_commit), "not current");
-            let o = &staged.drafts.overlay;
+            let o = &staged.proposed.overlay;
             self.seen
                 .lock()
                 .unwrap()
@@ -785,7 +789,7 @@ mod tests {
         let mut m = BaseManifest {
             files: Default::default(),
             build_commit: commit.into(),
-            repo_commit: String::new(),
+            repo_commit: commit.into(),
             interface_version: interface,
             rolldown: pidroid_bundle::ROLLDOWN_VERSION.into(),
             quickjs: "q".into(),
@@ -810,6 +814,7 @@ mod tests {
     fn gen_meta(commit: &str) -> GenMeta {
         GenMeta {
             base_commit: commit.into(),
+            commit: commit.into(),
             interface: crate::agent::INTERFACE_VERSION,
             created_ms: 1,
             smoke: Default::default(),
@@ -1061,10 +1066,7 @@ mod tests {
         overlay.validate(&f.new_base.manifest).unwrap();
         let staged = StagedSource {
             description: "x".into(),
-            drafts: Arc::new(DraftSet {
-                overlay: overlay.clone(),
-                digest: overlay.digest(),
-            }),
+            proposed: Arc::new(ProposedCommit::for_test(overlay.clone())),
             based_on: Some(id),
             base_commit: NEW.into(),
         };
@@ -1110,7 +1112,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("src/gone.ts.deleted")).unwrap(), b"");
         let why = std::fs::read_to_string(dir.join(WHY_FILE)).unwrap();
         assert!(
-            why.contains("src/a.ts") && why.contains("edit_source"),
+            why.contains("src/a.ts") && why.contains("propose_source_change"),
             "{why}"
         );
         // b is kept in the new generation.
@@ -1382,7 +1384,7 @@ mod pipeline_tests {
         let mut m = BaseManifest {
             files: Default::default(),
             build_commit: commit.into(),
-            repo_commit: String::new(),
+            repo_commit: commit.into(),
             interface_version: crate::agent::INTERFACE_VERSION,
             rolldown: pidroid_bundle::ROLLDOWN_VERSION.into(),
             quickjs: "q".into(),
@@ -1426,6 +1428,7 @@ mod pipeline_tests {
                 &o,
                 GenMeta {
                     base_commit: "oldcommit".into(),
+                    commit: "oldcommit".into(),
                     interface: crate::agent::INTERFACE_VERSION,
                     created_ms: 1,
                     smoke: Default::default(),

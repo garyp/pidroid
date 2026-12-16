@@ -446,7 +446,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
-  // `edit_source` and `propose_source_change`.
+  // `propose_source_change`.
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
   // `git`: isomorphic-git on a folder of the file system.
   installBuiltin(registry, "git", gitPkg, Git);

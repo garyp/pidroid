@@ -4,11 +4,6 @@
   "private": true,
   "pidroid": {
     "toolViews": {
-      "edit_source": {
-        "displayName": "Edit source",
-        "icon": "tool",
-        "summary": "{args.path}"
-      },
       "propose_source_change": {
         "displayName": "Propose source change",
         "icon": "tool",
