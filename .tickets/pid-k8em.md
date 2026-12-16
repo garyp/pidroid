@@ -23,3 +23,7 @@ A Tinfoil chat completes on a phone, and tinfoil_status reports verified.
 **2026-12-16T11:21:06Z**
 
 2026-12-16, owner: tested the PR 138 build on a phone with a real key. The model list appears, Tinfoil models chat, and the thinking levels work. The owner did not report a tinfoil_status check; closed at the owner's request.
+
+**2026-12-16T11:21:36Z**
+
+2026-12-16, owner: also ran tinfoil_status on the phone; it reported verified. Both acceptance criteria are met.
