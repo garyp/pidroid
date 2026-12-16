@@ -60,7 +60,6 @@ const PROBES: Record<string, { fn: string; args: unknown; reply: unknown; buf?: 
   fetch: { fn: "fetch_abort", args: { id: "smoke" }, reply: {} },
   html: { fn: "html_text", args: { html: "<p>hi</p>" }, reply: { text: "hi", cut: false } },
   image: { fn: "image_prepare", args: { mimeType: "image/png" }, reply: { mimeType: "image/png" } },
-  js: { fn: "js_overlay_export", args: {}, reply: { generation: 1, baseCommit: "smoke", buildCommit: "smoke", files: [], smoke: [] } },
   mcp: { fn: "mcp_status", args: {}, reply: { servers: [] } },
   run: { fn: "run_failed", args: { reason: "smoke" }, reply: {} },
   skills: { fn: "skills_check", args: { names: [] }, reply: { ok: true } },

@@ -15,7 +15,7 @@ import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable
 import git from "isomorphic-git";
 import { declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
 import { normalizeToolPath, resolveToolPath } from "../../tool-paths.ts";
-import { createPullRequest } from "../github/index.ts";
+import { createPullRequest } from "./pull-request.ts";
 import { envFs } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
 

@@ -148,43 +148,6 @@ async fn only_source_edit_may_call_the_host_fn() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// `js_overlay_export` answers only a running `open_pull_request` call of `github`: the `ext` argument
-/// is a claim, and a call without a lease of that tool (none, a made-up token, or another tool's) is refused, whatever
-/// overlay is installed.
-#[tokio::test]
-async fn only_github_may_export_the_overlay() {
-    let dir = tempfile::tempdir().unwrap();
-    let (agent, _s) = start(dir.path(), vec![]).await;
-    install_overlay(dir.path());
-    for ext in [
-        json!("source-edit"),
-        json!("extension-install"),
-        json!(7),
-        Value::Null,
-    ] {
-        let e = claim(&agent, "js_overlay_export", json!({ "ext": ext }))
-            .await
-            .unwrap_err();
-        assert!(
-            e.starts_with("BadHandle: only a running open_pull_request tool call of github"),
-            "{ext}: {e}"
-        );
-    }
-    for call in [None, Some("0123456789abcdef0123456789abcdef")] {
-        let mut a = json!({ "ext": "github" });
-        if let Some(c) = call {
-            a["call"] = json!(c);
-        }
-        let e = claim(&agent, "js_overlay_export", a).await.unwrap_err();
-        assert!(
-            e.starts_with("BadHandle: only a running open_pull_request"),
-            "{call:?}: {e}"
-        );
-        assert!(!e.contains("overlay-new"), "no source in a refusal: {e}");
-    }
-    within("close", agent.close()).await.unwrap();
-}
-
 /// The shipped commit's id and its first 12 digits.
 fn shipped(dir: &Path) -> (String, String) {
     let id = manifest(dir).repo_commit;

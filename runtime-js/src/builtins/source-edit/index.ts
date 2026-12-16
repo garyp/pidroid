@@ -32,7 +32,9 @@ const proposeTool = defineTool({
     "tool: it takes the commit's `runtime-js/src` as the change, and the user reviews it before anything is installed. `ref` " +
     "names the commit: a branch, a tag, `HEAD` or a 40-digit commit id (default `HEAD`); later commits are not part of this " +
     "proposal. The commit must be based on the version of PiDroid installed (after an update, rebase onto the newest " +
-    "`pidroid-base-*` tag); a change that does not build is refused with the error.",
+    "`pidroid-base-*` tag); a change that does not build is refused with the error. To share a change, push a branch with the " +
+    "`git` tool's `push` and `args.pullRequest`; when the remote lacks the base commit, fetch `origin/main` and cherry-pick " +
+    "your commits onto it first.",
   parameters: obj({
     description: str({ description: "What the change does and why, in a sentence or two (at most 300 characters)." }),
     ref: opt(str({ description: "The branch, tag or commit to propose. Defaults to HEAD." })),
