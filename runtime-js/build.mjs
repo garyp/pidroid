@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { PUBLIC_BUILTINS, bundleNode, checkPublicImports, runBundler } from "./build-plugin.mjs";
+import { packRepo } from "./scripts/pack-repo.mjs";
 import { packSource } from "./scripts/pack-source.mjs";
 import { buildResources } from "./scripts/resources.mjs";
 import { writeIfChanged } from "./scripts/write-if-changed.mjs";
@@ -71,4 +72,7 @@ if (conformance) {
   // The base the APK carries: the sources the agent build read, which the phone unpacks and builds.
   const base = packSource(".");
   console.log(`dist/base: ${base.files} files, ${base.bytes} bytes`);
+  // The repository the phone starts with: the build commit as a one-commit git pack (spec: shipped repository).
+  const repo = packRepo("..", "dist/repo");
+  console.log(`dist/repo: ${repo.commit}${repo.dirty ? " (uncommitted changes)" : ""}`);
 }

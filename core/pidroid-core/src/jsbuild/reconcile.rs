@@ -785,6 +785,7 @@ mod tests {
         let mut m = BaseManifest {
             files: Default::default(),
             build_commit: commit.into(),
+            repo_commit: String::new(),
             interface_version: interface,
             rolldown: pidroid_bundle::ROLLDOWN_VERSION.into(),
             quickjs: "q".into(),
@@ -1381,6 +1382,7 @@ mod pipeline_tests {
         let mut m = BaseManifest {
             files: Default::default(),
             build_commit: commit.into(),
+            repo_commit: String::new(),
             interface_version: crate::agent::INTERFACE_VERSION,
             rolldown: pidroid_bundle::ROLLDOWN_VERSION.into(),
             quickjs: "q".into(),

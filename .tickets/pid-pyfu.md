@@ -1,6 +1,6 @@
 ---
 id: pid-pyfu
-status: open
+status: closed
 deps: [pid-8sxy]
 links: []
 created: 2026-12-16T08:39:51Z
