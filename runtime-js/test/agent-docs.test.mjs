@@ -274,20 +274,20 @@ test("own_code_doc_listed_and_names_real_tools", () => {
   const page = fs.readFileSync("agent-docs/docs/own-code.md", "utf8");
   assert.ok(page.startsWith("# Editing PiDroid's own code\n"));
   const tools = new Set(Object.values(describeDerived().builtins).flat());
-  const named = new Set([...page.matchAll(/`(propose_source_change|open_pull_request)`/g)].map(m => m[1]));
-  assert.deepEqual([...named].sort(), ["open_pull_request", "propose_source_change"]);
+  const named = new Set([...page.matchAll(/`(propose_source_change|git)`/g)].map(m => m[1]));
+  assert.deepEqual([...named].sort(), ["git", "propose_source_change"]);
   for (const name of named) assert.ok(tools.has(name), `${name} is not a built-in tool`);
   for (const text of [
     "Applies when the agent is idle",
     "/files/repos/pidroid",
-    "/workspace/src-parked/<build commit>/",
+    "refs/pidroid/rebased/",
+    "pidroid-base-",
     "Settings → PiDroid's own code",
     "Settings → Secrets",
-    "garyp/pidroid",
     "cannot be turned on again from Settings",
   ]) {
     assert.ok(page.includes(text), text);
   }
   // The README tells the agent about the flow in the words the tools use.
-  for (const name of ["propose_source_change", "open_pull_request"]) assert.ok(readme.includes(`\`${name}\``), name);
+  for (const name of ["propose_source_change", "git"]) assert.ok(readme.includes(`\`${name}\``), name);
 });

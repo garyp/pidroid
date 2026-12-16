@@ -1,6 +1,6 @@
 # PiDroid v2: editing PiDroid's own JS through git (design)
 
-Status: design, 2026-12-16, for owner review. Revises parts B, C and D of the Phase 7 design
+Status: implemented on branch `claude/git-source-editing-1797407902`, 2026-12-16. Revises parts B, C and D of the Phase 7 design
 (`docs/superpowers/specs/2026-12-12-pidroid-v2-phase7-editable-js-design.md`); its parts A (the one loading path,
 Rolldown, the bytecode cache), E and the security model stay. Epic `pid-qhj6`, design ticket `pid-lyji`. Plan:
 `docs/superpowers/plans/2026-12-16-pidroid-v2-git-source-editing.md`.
