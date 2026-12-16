@@ -283,6 +283,12 @@ Future<void> deleteCustomProvider({required String name}) =>
 Future<UiFetchedModels> fetchProviderModels({required String name}) =>
     RustLib.instance.api.crateUiApiFetchProviderModels(name: name);
 
+/// Fetches extension provider `provider`'s model list again and returns when the running agent has it.
+/// `not_running` while stopped; `invalid` for an id no extension provider has; `failed` with
+/// `Could not refresh models: <reason>` (the previous list stays).
+Future<void> refreshProviderModels({required String provider}) =>
+    RustLib.instance.api.crateUiApiRefreshProviderModels(provider: provider);
+
 /// Adds models `ids` to custom provider `name`, each with default fields; returns how many.
 /// `invalid` past 200 models, for a bad or duplicate id or an unknown provider.
 Future<int> addProviderModels({
