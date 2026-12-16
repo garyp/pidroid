@@ -332,15 +332,40 @@ pub fn rebased_ref(repo_commit: &str) -> String {
     format!("refs/pidroid/rebased/{}", rebased_name(repo_commit))
 }
 
-/// What [`add_rebased`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What [`add_rebased`] did. The names are under `refs/pidroid/rebased/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RebasedReport {
-    /// The ref was written (with the objects it needs).
-    Written,
-    /// A ref of that name was already there; it was left as it is.
-    Exists,
-    /// There is no working copy, or something at its path is not a repository Rust may add files to; nothing written.
+    /// The ref of this name was written (with the objects it needs).
+    Written(String),
+    /// The ref of this name was already there, at the same commit.
+    Exists(String),
+    /// Both names the replay may use are taken by other commits; nothing written.
+    Taken,
+    /// There is no working copy, it lacks the new shipped commit, or something at its path is not a repository Rust
+    /// may add files to; nothing written.
     NotARepo,
+}
+
+/// The commit the ref `refs/<dir>/<name>` of the repository (`git_dir`) names, loose or packed, if it has one.
+fn ref_value(git_dir: &Path, dir: &[&str], name: &str) -> Option<String> {
+    let mut loose = git_dir.join("refs");
+    for part in dir {
+        loose.push(part);
+    }
+    let loose = loose.join(name);
+    if fs::symlink_metadata(&loose).is_ok_and(|m| m.is_file()) {
+        return fs::read_to_string(&loose)
+            .ok()
+            .map(|t| t.trim().to_string());
+    }
+    let full = format!("refs/{}/{name}", dir.join("/"));
+    fs::read_to_string(git_dir.join("packed-refs"))
+        .ok()?
+        .lines()
+        .find_map(|l| {
+            let (id, r) = l.split_once(' ')?;
+            (r == full).then(|| id.to_string())
+        })
 }
 
 /// Creates `dir` if it is missing; whether it is a real directory afterwards.
@@ -391,11 +416,12 @@ fn add_loose_object(
 }
 
 /// Adds the replayed commits to the user's working copy at `work`: the objects of `commits` (parents first, ending
-/// with `tip`) that it lacks, read from Rust's `store` and written as loose objects, then the ref
-/// [`rebased_ref`]`(repo_commit)` at `tip`. Objects go first, so the ref never names a commit the working copy does
-/// not have. Only plain files are written, each after checking that every directory from `.git` down is a real
-/// directory, and an existing file or ref is never overwritten; `HEAD`, branches, the index, the configuration and the
-/// work tree are not touched.
+/// with `tip`) that it lacks, read from Rust's `store` and written as loose objects, then a ref at `tip` under
+/// `refs/pidroid/rebased/`. The ref is [`rebased_ref`]`(repo_commit)`; when that name already holds another commit (an
+/// earlier replay of other commits onto the same shipped commit), it is `<12 hex of repo_commit>-<12 hex of tip>`.
+/// Objects go first, so the ref never names a commit the working copy does not have. Only plain files are written,
+/// each after checking that every directory from `.git` down is a real directory, and an existing file or ref is never
+/// overwritten; `HEAD`, branches, the index, the configuration and the work tree are not touched.
 pub fn add_rebased(
     work: &Path,
     store: &gix::Repository,
@@ -413,14 +439,34 @@ pub fn add_rebased(
     {
         return Ok(RebasedReport::NotARepo);
     }
-    let name = rebased_name(repo_commit);
     let dir = ["pidroid", "rebased"];
-    if ref_exists_in(&dot_git, &dir, &name) {
-        return Ok(RebasedReport::Exists);
+    let tip_hex = tip.to_string();
+    let first = rebased_name(repo_commit);
+    let second = format!("{first}-{}", &tip_hex[..12]);
+    let mut name = None;
+    for candidate in [first, second] {
+        match ref_value(&dot_git, &dir, &candidate) {
+            Some(v) if v == tip_hex => return Ok(RebasedReport::Exists(candidate)),
+            Some(_) => {}
+            None if ref_exists_in(&dot_git, &dir, &candidate) => {}
+            None => {
+                name = Some(candidate);
+                break;
+            }
+        }
     }
+    let Some(name) = name else {
+        return Ok(RebasedReport::Taken);
+    };
     let Ok(repo) = git::open_isolated(work) else {
         return Ok(RebasedReport::NotARepo);
     };
+    // The replayed commits sit on the new shipped commit, which the start's seeding adds; without it they would be
+    // commits with a missing parent.
+    let shipped = ObjectId::from_hex(repo_commit.as_bytes()).ok();
+    if !shipped.is_some_and(|id| repo.has_object(id)) {
+        return Ok(RebasedReport::NotARepo);
+    }
     let has = |id: ObjectId| repo.has_object(id);
     let missing =
         git::missing_objects(store, &has, commits, git::ImportCaps::default()).map_err(from_git)?;
@@ -438,9 +484,11 @@ pub fn add_rebased(
         }
     }
     Ok(if add_ref(&dot_git, &dir, &name, tip)? {
-        RebasedReport::Written
+        RebasedReport::Written(name)
+    } else if ref_value(&dot_git, &dir, &name).as_deref() == Some(tip_hex.as_str()) {
+        RebasedReport::Exists(name)
     } else {
-        RebasedReport::Exists
+        RebasedReport::Taken
     })
 }
 
@@ -714,7 +762,10 @@ mod tests {
     fn the_rebased_commits_and_their_ref_are_added_and_nothing_else_moves() {
         let r = rebased();
         let head = std::fs::read(r.work.join(".git/HEAD")).unwrap();
-        assert_eq!(add(&r).unwrap(), RebasedReport::Written);
+        assert_eq!(
+            add(&r).unwrap(),
+            RebasedReport::Written(r.base[..12].to_string())
+        );
         let name = rebased_ref(&r.base);
         assert_eq!(name, format!("refs/pidroid/rebased/{}", &r.base[..12]));
         let tip = test_git::run(&r.work, &["rev-parse", &name], &[]);
@@ -728,8 +779,55 @@ mod tests {
         assert_eq!(std::fs::read(r.work.join(".git/HEAD")).unwrap(), head);
         assert!(!r.work.join(".git/index").exists());
         assert!(!r.work.join(".git/refs/heads/main").exists());
-        // A second time: the ref is there, and is left as it is.
-        assert_eq!(add(&r).unwrap(), RebasedReport::Exists);
+        // A second time: the ref is there, at the same commit.
+        assert_eq!(
+            add(&r).unwrap(),
+            RebasedReport::Exists(r.base[..12].to_string())
+        );
+    }
+
+    #[test]
+    fn a_ref_at_other_commits_is_kept_and_a_sibling_names_these() {
+        let r = rebased();
+        // An earlier replay onto the same shipped commit left the ref at other commits.
+        let store = git::open_isolated(&r.store).unwrap();
+        add_rebased(&r.work, &store, &r.commits[..1], r.commits[0], &r.base).unwrap();
+        let tip = r.commits[1].to_string();
+        let sibling = format!("{}-{}", &r.base[..12], &tip[..12]);
+        assert_eq!(add(&r).unwrap(), RebasedReport::Written(sibling.clone()));
+        assert_eq!(
+            test_git::run(&r.work, &["rev-parse", &rebased_ref(&r.base)], &[]),
+            r.commits[0].to_string(),
+            "the earlier ref is not overwritten"
+        );
+        assert_eq!(
+            test_git::run(
+                &r.work,
+                &["rev-parse", &format!("refs/pidroid/rebased/{sibling}")],
+                &[]
+            ),
+            tip
+        );
+        // A rerun finds the sibling; a third set of commits finds both names taken.
+        assert_eq!(add(&r).unwrap(), RebasedReport::Exists(sibling));
+        test_git::run(&r.work, &["pack-refs", "--all"], &[]);
+        assert_eq!(
+            add_rebased(&r.work, &store, &r.commits[..1], r.commits[0], &r.base).unwrap(),
+            RebasedReport::Exists(r.base[..12].to_string()),
+            "packed refs are read too"
+        );
+    }
+
+    #[test]
+    fn a_working_copy_without_the_new_shipped_commit_gets_nothing() {
+        let r = rebased();
+        let store = git::open_isolated(&r.store).unwrap();
+        let other = "0".repeat(40);
+        assert_eq!(
+            add_rebased(&r.work, &store, &r.commits, r.commits[1], &other).unwrap(),
+            RebasedReport::NotARepo
+        );
+        assert!(!r.work.join(".git/refs/pidroid").exists());
     }
 
     #[test]
