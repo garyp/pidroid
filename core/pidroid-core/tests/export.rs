@@ -574,6 +574,32 @@ async fn interrupted_restore_rolled_back() {
     }
 }
 
+/// The store's directory is one of the swapped ones: a restore cut off while it is moving leaves the old store.
+#[tokio::test]
+async fn interrupted_restore_keeps_the_old_git_store() {
+    let src = source().await;
+    let root = src.root();
+    std::fs::create_dir_all(root.join("js/git")).unwrap();
+    std::fs::write(root.join("js/git/marker"), b"mine").unwrap();
+    let before = snapshot(&root);
+    // The store is the last of the nine swapped directories (`datadir::SWAPPED`).
+    let n = 9;
+    // The live store moved away only, then the staged one moved in.
+    for moves in [2 * (n - 1) + 1, 2 * n] {
+        let res = export::debug_restore_interrupted(
+            &root,
+            &src.archive(),
+            PASS,
+            confirmed(&src.archive()),
+            moves,
+        );
+        assert!(res.is_err());
+        assert!(root.join(".replaced/js/git/marker").exists());
+        drop(DataDir::open(root.clone()).unwrap());
+        assert!(snapshot(&root) == before, "moves {moves}: files changed");
+    }
+}
+
 #[tokio::test]
 async fn no_secrets_in_archive() {
     let src = source().await;
@@ -1927,30 +1953,32 @@ mod overlay_backup {
             )],
         );
         let err = restore(&dest, &linked).unwrap_err();
-        assert!(matches!(err, ExportError::UnsafeArchive(_)), "{err:?}");
+        assert!(
+            matches!(&err, ExportError::UnsafeArchive(m) if m.contains("js/git/objects/link") && m.contains("entry type")),
+            "{err:?}"
+        );
         // An alternates file points the store at objects outside it.
         let alt = tmp.path().join("alt.age");
         rebuild(
             &archive,
             &alt,
             |_, d| Some(d),
-            &[
-                (
-                    raw_header("js/git/objects/info", tar::EntryType::Directory, 0, None),
-                    vec![],
+            &[(
+                raw_header(
+                    "js/git/objects/info/alternates",
+                    tar::EntryType::Regular,
+                    4,
+                    None,
                 ),
-                (
-                    raw_header(
-                        "js/git/objects/info/alternates",
-                        tar::EntryType::Regular,
-                        4,
-                        None,
-                    ),
-                    b"/tmp".to_vec(),
-                ),
-            ],
+                b"/tmp".to_vec(),
+            )],
         );
-        assert!(restore(&dest, &alt).is_err());
+        // `git init --bare` already made `objects/info`, so the entry unpacks and only the store check can refuse it.
+        let err = restore(&dest, &alt).unwrap_err();
+        assert!(
+            matches!(&err, ExportError::Corrupt(m) if m.contains("js/git") && m.contains("alternates")),
+            "{err:?}"
+        );
         assert!(!dest.join("js/git/objects/info/alternates").exists());
     }
 

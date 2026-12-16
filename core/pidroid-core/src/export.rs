@@ -31,7 +31,7 @@
 //!                          `pending` marker: those are this device's own state (format 3)
 //! js/git/**                Rust's own git store ([`crate::jsbuild::repo::store_dir`]), whole: the
 //!                          shipped pack and the installed commits, regular files and directories
-//!                          (format 3, after format 2). A restore under a newer APK needs the old base's objects to
+//!                          (format 3). A restore under a newer APK needs the old base's objects to
 //!                          replay the generations onto the new one
 //! ```
 //!
@@ -573,7 +573,13 @@ fn append_store<W: Write>(
         if is_dir {
             return append(tar, rel, None::<(&[u8], u64)>).map_err(tar_err);
         }
-        let f = File::open(path).map_err(io_err(path))?;
+        // The store is read while the app may be writing it: a temporary file that is renamed or removed between the
+        // walk and the open is not part of the store.
+        let f = match File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_err(path)(e)),
+        };
         let len = f.metadata().map_err(io_err(path))?.len();
         append(tar, rel, Some((f, len))).map_err(tar_err)
     })
