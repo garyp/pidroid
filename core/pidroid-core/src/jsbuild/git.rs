@@ -265,6 +265,114 @@ fn collect_files(
     Ok(())
 }
 
+/// The first component of `path` (a `/`-separated directory path) in `commit`'s tree that exists and is not a
+/// directory, as its path so far and its kind (`"symlink"`, `"submodule"`, `"executable"` or `"file"`). `None` when
+/// every component is a directory or missing.
+pub fn non_tree_on_path(
+    repo: &gix::Repository,
+    commit: ObjectId,
+    path: &str,
+) -> Result<Option<(String, &'static str)>, GitError> {
+    let mut tree_id = read_commit(repo, commit)?.tree;
+    let mut so_far = String::new();
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        if !so_far.is_empty() {
+            so_far.push('/');
+        }
+        so_far.push_str(part);
+        let tree = read_tree(repo, tree_id)?;
+        let Some(e) = tree
+            .entries
+            .iter()
+            .find(|e| e.filename.as_bstr() == part.as_bytes().as_bstr())
+        else {
+            return Ok(None);
+        };
+        match e.mode.kind() {
+            EntryKind::Tree => tree_id = e.oid,
+            EntryKind::Blob => return Ok(Some((so_far, "file"))),
+            EntryKind::BlobExecutable => return Ok(Some((so_far, "executable"))),
+            EntryKind::Link => return Ok(Some((so_far, "symlink"))),
+            EntryKind::Commit => return Ok(Some((so_far, "submodule"))),
+        }
+    }
+    Ok(None)
+}
+
+/// How many files differ between the trees of commits `a` and `b` outside the directory `skip` (a `/`-separated path):
+/// a file that is added, removed, changed or whose mode changed counts once, and every file of a directory that only
+/// one side has counts. Compares entry ids and descends only into directories whose ids differ, so no blob is read.
+pub fn changed_files_outside(
+    repo: &gix::Repository,
+    a: ObjectId,
+    b: ObjectId,
+    skip: &str,
+) -> Result<usize, GitError> {
+    let (ta, tb) = (read_commit(repo, a)?.tree, read_commit(repo, b)?.tree);
+    let skip: Vec<&str> = skip.split('/').filter(|p| !p.is_empty()).collect();
+    let mut count = 0;
+    diff_trees(repo, Some(ta), Some(tb), &skip, 0, &mut count)?;
+    Ok(count)
+}
+
+fn tree_entries(
+    repo: &gix::Repository,
+    id: Option<ObjectId>,
+) -> Result<BTreeMap<Vec<u8>, (EntryKind, ObjectId)>, GitError> {
+    let Some(id) = id else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(read_tree(repo, id)?
+        .entries
+        .into_iter()
+        .map(|e| (e.filename.to_vec(), (e.mode.kind(), e.oid)))
+        .collect())
+}
+
+fn diff_trees(
+    repo: &gix::Repository,
+    a: Option<ObjectId>,
+    b: Option<ObjectId>,
+    skip: &[&str],
+    depth: usize,
+    count: &mut usize,
+) -> Result<(), GitError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(GitError::TooLarge);
+    }
+    let (ea, eb) = (tree_entries(repo, a)?, tree_entries(repo, b)?);
+    let names: std::collections::BTreeSet<&Vec<u8>> = ea.keys().chain(eb.keys()).collect();
+    for name in names {
+        let (x, y) = (ea.get(name), eb.get(name));
+        if x == y {
+            continue;
+        }
+        let skipped = skip
+            .first()
+            .is_some_and(|s| s.as_bytes() == name.as_slice());
+        let dir = |e: Option<&(EntryKind, ObjectId)>| {
+            e.and_then(|(k, id)| (*k == EntryKind::Tree).then_some(*id))
+        };
+        let (da, db) = (dir(x), dir(y));
+        if skipped && skip.len() == 1 {
+            continue;
+        }
+        if skipped && (da.is_some() || db.is_some()) {
+            diff_trees(repo, da, db, &skip[1..], depth + 1, count)?;
+            continue;
+        }
+        if da.is_some() || db.is_some() {
+            // A directory on at least one side: the other side's files (if it is not a directory) count too.
+            diff_trees(repo, da, db, &[], depth + 1, count)?;
+            *count +=
+                usize::from(x.is_some() && da.is_none()) + usize::from(y.is_some() && db.is_none());
+        } else {
+            *count += 1;
+        }
+    }
+    Ok(())
+}
+
 /// A parent that is not in the repository ends the walk there (a shallow boundary).
 fn parents_of(repo: &gix::Repository, id: ObjectId) -> Result<Vec<ObjectId>, GitError> {
     match read_commit(repo, id) {
@@ -736,6 +844,59 @@ mod tests {
             cherry_pick(&repo, f.user, f.newbase).unwrap(),
             Picked::Empty
         );
+    }
+
+    #[test]
+    fn changed_files_outside_a_directory_are_counted_without_reading_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        write(dir.path(), "runtime-js/src/a.ts", "a\n");
+        write(dir.path(), "runtime-js/package.json", "{}\n");
+        write(dir.path(), "README.md", "r\n");
+        write(dir.path(), "docs/x.md", "x\n");
+        write(dir.path(), "docs/y.md", "y\n");
+        let one = commit(dir.path(), "one");
+        write(dir.path(), "runtime-js/src/a.ts", "A\n");
+        write(dir.path(), "runtime-js/src/new.ts", "n\n");
+        write(dir.path(), "runtime-js/package.json", "{ }\n");
+        write(dir.path(), "runtime-js/NOTES.md", "n\n");
+        write(dir.path(), "docs/x.md", "X\n");
+        write(dir.path(), "newdir/deep/f.md", "f\n");
+        write(dir.path(), "newdir/g.md", "g\n");
+        std::fs::remove_file(dir.path().join("README.md")).unwrap();
+        let two = commit(dir.path(), "two");
+        let repo = open_isolated(dir.path()).unwrap();
+        // package.json, NOTES.md, docs/x.md, README.md, newdir/deep/f.md, newdir/g.md; src is skipped.
+        assert_eq!(
+            changed_files_outside(&repo, one, two, "runtime-js/src").unwrap(),
+            6
+        );
+        assert_eq!(
+            changed_files_outside(&repo, two, one, "runtime-js/src").unwrap(),
+            6
+        );
+        assert_eq!(
+            changed_files_outside(&repo, one, one, "runtime-js/src").unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_non_directory_on_a_path_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        write(dir.path(), "runtime-js/src/a.ts", "a\n");
+        let ok = commit(dir.path(), "ok");
+        std::fs::remove_dir_all(dir.path().join("runtime-js/src")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", dir.path().join("runtime-js/src")).unwrap();
+        let linked = commit(dir.path(), "linked");
+        let repo = open_isolated(dir.path()).unwrap();
+        assert_eq!(non_tree_on_path(&repo, ok, "runtime-js/src").unwrap(), None);
+        assert_eq!(
+            non_tree_on_path(&repo, linked, "runtime-js/src").unwrap(),
+            Some(("runtime-js/src".to_string(), "symlink"))
+        );
+        assert_eq!(non_tree_on_path(&repo, ok, "nope/src").unwrap(), None);
     }
 
     #[test]

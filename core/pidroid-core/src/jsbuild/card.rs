@@ -122,7 +122,7 @@ pub struct SourceCard {
     /// The first lines of the commit messages since the shipped commit, oldest first, each cleaned and cut
     /// ([`MAX_MESSAGE_CHARS`]).
     pub messages: Vec<String>,
-    /// How many files outside `runtime-js/src` the commit changes. They are not installed.
+    /// How many files outside `runtime-js/src`, anywhere in the repository, the commit changes. They are not installed.
     pub outside_src: u64,
 }
 

@@ -111,8 +111,8 @@ fn install_overlay(dir: &Path) {
 }
 
 /// The `ext` argument is a claim any caller can make: the core attributes the call by the gate's record of the
-/// tool call behind it, so a claim without a running `propose_source_change` call is refused. `source_edit` is no
-/// host function any more.
+/// tool call behind it, so a claim without a running `propose_source_change` call is refused. `source_edit` is not in
+/// the host table.
 #[tokio::test]
 async fn only_source_edit_may_call_the_host_fn() {
     let dir = tempfile::tempdir().unwrap();
@@ -272,6 +272,25 @@ async fn a_symlink_under_src_is_refused() {
     within("close", agent.close()).await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_in_place_of_src_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agent, _s) = start(dir.path(), vec![propose("no src")]).await;
+    let work = working_copy(dir.path());
+    std::fs::remove_dir_all(work.join("runtime-js/src")).unwrap();
+    std::os::unix::fs::symlink("/tmp", work.join("runtime-js/src")).unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "src is a link"]);
+    let t = step(&agent, 0).await;
+    assert_eq!(
+        t,
+        "runtime-js/src is a symlink; only regular files can be installed."
+    );
+    assert!(agent.source_proposals().card().is_none());
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn files_outside_src_are_counted_not_installed() {
     let dir = tempfile::tempdir().unwrap();
@@ -287,13 +306,13 @@ async fn files_outside_src_are_counted_not_installed() {
     let t = step(&agent, 0).await;
     assert!(t.contains(": 1 changed file ("), "{t}");
     assert!(
-        t.contains("also changes 1 file outside runtime-js/src"),
+        t.contains("also changes 2 files outside runtime-js/src"),
         "{t}"
     );
     let c = card_of(&agent);
-    // One file installed, one counted (the root README.md is outside runtime-js/ altogether).
+    // One file installed; runtime-js/NOTES.md and the root README.md are counted.
     assert_eq!(c.files.len(), 1);
-    assert_eq!(c.outside_src, 1);
+    assert_eq!(c.outside_src, 2);
     within("close", agent.close()).await.unwrap();
 }
 

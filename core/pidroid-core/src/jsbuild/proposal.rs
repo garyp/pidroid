@@ -51,6 +51,8 @@ pub const MAX_MESSAGES: usize = 20;
 const MAX_MESSAGE_CHARS: usize = 200;
 /// The directory of the repository PiDroid's JS lives in.
 const JS_DIR: &str = "runtime-js/";
+/// The directory whose files are installed.
+const SRC_DIR: &str = "runtime-js/src";
 
 /// A proposed commit as one pinned value: `overlay` is the whole overlay the candidate would install (the commit's
 /// `runtime-js/src` against the shipped commit's), and `digest` is [`Overlay::digest`] of it, taken once.
@@ -63,7 +65,8 @@ pub struct ProposedCommit {
     /// The first lines of the commit messages since the shipped commit, oldest first: the newest [`MAX_MESSAGES`], each
     /// cut to 200 characters. Untrusted text.
     pub messages: Vec<String>,
-    /// How many files below `runtime-js/` but outside `runtime-js/src` the commit changes. They are not installed.
+    /// How many files anywhere in the repository but outside `runtime-js/src` the commit changes against the shipped
+    /// commit. They are not installed.
     pub outside_src: usize,
 }
 
@@ -95,8 +98,8 @@ impl ProposedCommit {
 pub struct StagedSource {
     pub description: String,
     pub proposed: Arc<ProposedCommit>,
-    /// The active generation the overlay was built on top of (`None`: the base alone). The overlay
-    /// carries that generation's edits, so it is only right while the same one is active.
+    /// The active generation when the commit was proposed (`None`: the base alone). The proposal is only right while the
+    /// same one is active: the card diffs against it and installing replaces it.
     pub based_on: Option<u64>,
     /// The shipped commit the overlay is against (`BaseManifest::repo_commit`).
     pub base_commit: String,
@@ -401,33 +404,38 @@ fn resolve_ref(repo: &gix::Repository, name: Option<&str>) -> Result<ObjectId, S
     })
 }
 
-/// The overlay that turns the shipped `runtime-js/` (`shipped`) into the commit's (`now`), with the paths relative to
-/// `runtime-js/`, and how many files outside `runtime-js/src` differ. `manifest` is the installed base's file hashes,
-/// which every edited or deleted file is tied to.
+/// A non-file entry's kind as the refusal says it.
+fn kind_text(kind: &str) -> &'static str {
+    match kind {
+        "symlink" => "a symlink",
+        "submodule" => "a submodule",
+        "executable" => "an executable file",
+        _ => "not a directory",
+    }
+}
+
+/// The overlay that turns the shipped `runtime-js/src` (`shipped`) into the commit's (`now`), both keyed by the path
+/// from `runtime-js/` (`src/a.ts`). `manifest` is the installed base's file hashes, which every edited or deleted file
+/// is tied to.
 fn overlay_between(
     now: &BTreeMap<String, Entry>,
     shipped: &BTreeMap<String, Entry>,
     manifest: &BTreeMap<String, String>,
-) -> Result<(Overlay, usize), String> {
+) -> Result<Overlay, String> {
     let base_hash = |path: &str| {
         manifest.get(path).cloned().ok_or_else(|| {
             format!("{JS_DIR}{path}: the installed source has no such file, so this change cannot be tied to it")
         })
     };
     let mut files = BTreeMap::new();
-    let mut outside = 0;
     for (path, entry) in now {
-        let in_src = path.starts_with("src/");
-        if let (true, Entry::Other { kind }) = (in_src, entry) {
+        if let Entry::Other { kind } = entry {
             return Err(format!(
-                "{JS_DIR}{path} is a {kind}; only regular files can be installed."
+                "{JS_DIR}{path} is {}; only regular files can be installed.",
+                kind_text(kind)
             ));
         }
         if shipped.get(path) == Some(entry) {
-            continue;
-        }
-        if !in_src {
-            outside += 1;
             continue;
         }
         let Entry::File { bytes } = entry else {
@@ -445,12 +453,7 @@ fn overlay_between(
         files.insert(path.clone(), change);
     }
     for (path, entry) in shipped {
-        if now.contains_key(path) {
-            continue;
-        }
-        if !path.starts_with("src/") {
-            outside += 1;
-        } else if matches!(entry, Entry::File { .. }) {
+        if !now.contains_key(path) && matches!(entry, Entry::File { .. }) {
             files.insert(
                 path.clone(),
                 OverlayEntry::Deleted {
@@ -459,7 +462,7 @@ fn overlay_between(
             );
         }
     }
-    Ok((Overlay { files }, outside))
+    Ok(Overlay { files })
 }
 
 /// The first line of a commit message, cut.
@@ -479,7 +482,8 @@ fn first_line(message: &[u8]) -> String {
 /// 2. the shipped commit must be that commit or one of its ancestors;
 /// 3. the commits since it are imported into Rust's store (every object hashed again, size limits), and must be a
 ///    line of single-parent commits;
-/// 4. the overlay is the store's `runtime-js/` at the commit against the shipped commit's.
+/// 4. the overlay is the store's `runtime-js/src` at the commit against the shipped commit's; the files that differ
+///    anywhere else in the repository are only counted.
 ///
 /// Nothing is written but the store's objects, and nothing is staged here.
 pub(crate) fn propose_commit(
@@ -530,12 +534,27 @@ pub(crate) fn propose_commit(
         messages.push(first_line(&commit.message));
     }
     messages.reverse();
-    let now = git::files_under(&store, tip, JS_DIR).map_err(read_failed)?;
-    let was = git::files_under(&store, shipped, JS_DIR).map_err(|e| match e {
+    // `runtime-js/src` itself must be a directory: a symlink or file in its place is refused like any non-file.
+    if let Some((path, kind)) = git::non_tree_on_path(&store, tip, SRC_DIR).map_err(read_failed)? {
+        return Err(format!(
+            "{path} is {}; only regular files can be installed.",
+            kind_text(kind)
+        ));
+    }
+    let src = |id: ObjectId| -> Result<BTreeMap<String, Entry>, GitError> {
+        Ok(git::files_under(&store, id, SRC_DIR)?
+            .into_iter()
+            .map(|(p, e)| (format!("src/{p}"), e))
+            .collect())
+    };
+    let now = src(tip).map_err(read_failed)?;
+    let was = src(shipped).map_err(|e| match e {
         GitError::NotFound => "PiDroid's own copy of the installed source is missing. Restart PiDroid and propose again.".to_string(),
         e => read_failed(e),
     })?;
-    let (overlay, outside_src) = overlay_between(&now, &was, &base.files)?;
+    let overlay = overlay_between(&now, &was, &base.files)?;
+    let outside_src =
+        git::changed_files_outside(&store, shipped, tip, SRC_DIR).map_err(read_failed)?;
     if overlay.files == eff.overlay.files {
         return Err(NO_CHANGE.into());
     }
@@ -552,7 +571,7 @@ pub(crate) fn propose_commit(
 
 /// The current source: `src/` of the installed base with the active generation's overlay applied
 /// (the base alone when there is none, or when the active overlay no longer applies, which is
-/// logged), and the base's manifest. Also the active overlay, for [`edit`]'s `from`.
+/// logged), and the base's manifest. Also the active overlay, which a proposal is compared with.
 pub(crate) struct Effective {
     pub tree: Tree,
     pub manifest: BaseManifest,
@@ -1135,22 +1154,18 @@ mod tests {
             ("src/a.ts", file("a\n")),
             ("src/b.ts", file("b\n")),
             ("src/c.ts", file("c\n")),
-            ("package.json", file("{}")),
-            ("README.md", file("r\n")),
         ]);
         let now = entries(&[
             ("src/a.ts", file("A\n")),
             ("src/c.ts", file("c\n")),
             ("src/d.ts", file("d\n")),
-            ("package.json", file("{ }")),
-            ("notes.md", file("n\n")),
         ]);
         let manifest = hashes(&[
             ("src/a.ts", "a\n"),
             ("src/b.ts", "b\n"),
             ("src/c.ts", "c\n"),
         ]);
-        let (o, outside) = overlay_between(&now, &was, &manifest).unwrap();
+        let o = overlay_between(&now, &was, &manifest).unwrap();
         assert_eq!(
             o.files.keys().collect::<Vec<_>>(),
             vec!["src/a.ts", "src/b.ts", "src/d.ts"]
@@ -1169,18 +1184,22 @@ mod tests {
             }
         );
         assert!(matches!(o.files["src/d.ts"], OverlayEntry::New { .. }));
-        // package.json edited, README.md deleted, notes.md added: three files outside src.
-        assert_eq!(outside, 3);
-        // The same trees: no overlay and nothing outside.
-        let (o, outside) = overlay_between(&was, &was, &manifest).unwrap();
-        assert!(o.files.is_empty() && outside == 0);
+        // The same trees: no overlay.
+        assert!(overlay_between(&was, &was, &manifest)
+            .unwrap()
+            .files
+            .is_empty());
     }
 
     #[test]
     fn only_regular_files_under_src_are_installed() {
         let manifest = hashes(&[("src/a.ts", "a\n")]);
         let was = entries(&[("src/a.ts", file("a\n"))]);
-        for kind in ["symlink", "submodule", "executable"] {
+        for (kind, text) in [
+            ("symlink", "a symlink"),
+            ("submodule", "a submodule"),
+            ("executable", "an executable file"),
+        ] {
             let now = entries(&[
                 ("src/a.ts", file("a\n")),
                 ("src/x.ts", Entry::Other { kind }),
@@ -1188,15 +1207,9 @@ mod tests {
             let e = overlay_between(&now, &was, &manifest).unwrap_err();
             assert_eq!(
                 e,
-                format!("runtime-js/src/x.ts is a {kind}; only regular files can be installed.")
+                format!("runtime-js/src/x.ts is {text}; only regular files can be installed.")
             );
         }
-        // Outside src it is only counted.
-        let now = entries(&[
-            ("src/a.ts", file("a\n")),
-            ("link", Entry::Other { kind: "symlink" }),
-        ]);
-        assert_eq!(overlay_between(&now, &was, &manifest).unwrap().1, 1);
         // A change the installed base cannot vouch for is refused.
         let now = entries(&[("src/a.ts", file("A\n"))]);
         let e = overlay_between(&now, &was, &BTreeMap::new()).unwrap_err();
