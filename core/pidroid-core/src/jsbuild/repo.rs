@@ -179,10 +179,17 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// Creates a new file at `path`, replacing whatever entry is there: a planted symlink is removed, never written
+/// through, and `create_new` refuses to open one that appears in between.
+fn create_new_file(path: &Path) -> io::Result<File> {
+    remove_any(path)?;
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
 /// Writes `bytes` to `dest` through a temporary file beside it, syncing both.
 fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = dest.with_extension("pidroid-tmp");
-    let mut f = File::create(&tmp)?;
+    let mut f = create_new_file(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     fs::rename(&tmp, dest)?;
@@ -192,7 +199,7 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Copies `src` to `tmp` (synced), then renames it to `dest`.
 fn copy_synced(src: &Path, tmp: &Path, dest: &Path) -> io::Result<()> {
     let mut input = File::open(src)?;
-    let mut out = File::create(tmp)?;
+    let mut out = create_new_file(tmp)?;
     io::copy(&mut input, &mut out)?;
     out.sync_all()?;
     drop(out);
@@ -260,22 +267,25 @@ fn add_pack(shipped: &Shipped, packs: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether the repository (`git_dir`) has the tag `refs/tags/<tag>`, loose or packed.
+fn ref_exists(git_dir: &Path, tag: &str) -> bool {
+    if exists(&git_dir.join("refs").join("tags").join(tag)) {
+        return true;
+    }
+    let name = format!(" refs/tags/{tag}");
+    fs::read_to_string(git_dir.join("packed-refs")).is_ok_and(|p| p.lines().any(|l| l.ends_with(&name)))
+}
+
 /// Writes the tag `refs/tags/<tag>` at `commit` unless the repository (`git_dir`) already has a ref of that name.
 /// Never overwrites. Returns whether it was written.
 fn add_tag(git_dir: &Path, tag: &str, commit: ObjectId) -> io::Result<bool> {
     let file = git_dir.join("refs").join("tags").join(tag);
-    if exists(&file) {
+    if ref_exists(git_dir, tag) {
         return Ok(false);
-    }
-    if let Ok(packed) = fs::read_to_string(git_dir.join("packed-refs")) {
-        let name = format!(" refs/tags/{tag}");
-        if packed.lines().any(|l| l.ends_with(&name)) {
-            return Ok(false);
-        }
     }
     let tmp = git_dir.join(format!("pidroid-tag-{}.tmp", std::process::id()));
     {
-        let mut f = OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+        let mut f = create_new_file(&tmp)?;
         writeln!(f, "{commit}")?;
         f.sync_all()?;
     }
@@ -423,13 +433,21 @@ fn update_working_copy(
         || !is_real_dir(&dot_git)
         || !is_real_dir(&dot_git.join("objects"))
         || !is_real_dir(&packs)
+        || !is_real_dir(&dot_git.join("refs"))
         || !is_real_dir(&tags)
         || exists(&dot_git.join("commondir"))
     {
         return Ok(SeedReport::NotARepo);
     }
-    if exists(&packs.join(format!("{}.idx", shipped.stem))) {
+    // Each piece is checked on its own, so a start after a cut-off one finishes what is missing. The shallow entry
+    // is written before the pack, so a pack that is there has its entry.
+    let has_pack = exists(&packs.join(format!("{}.idx", shipped.stem)));
+    if has_pack && ref_exists(&dot_git, &shipped.tag) {
         return Ok(SeedReport::Unchanged);
+    }
+    if has_pack {
+        add_tag(&dot_git, &shipped.tag, shipped.commit)?;
+        return Ok(SeedReport::Updated);
     }
     // The shallow entry goes first: a repository that has the pack and not the entry would look for history the
     // pack lacks. The entry is skipped when the repository has the parents (a clone that has the full history).
