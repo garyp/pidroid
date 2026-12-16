@@ -1,7 +1,7 @@
 ---
 name: Cloud session toolchain gaps
 description: Android SDK, nextest and deny may be missing; Maven Central throttles Gradle (429): mirror init script
-last-checked: 2026-12-15
+last-checked: 2026-12-16
 ---
 
 - A fresh cloud container may lack `/opt/android-sdk` even though `AGENTS.md` gives its path. Then `scripts/test.sh`
@@ -35,3 +35,6 @@ last-checked: 2026-12-15
   ```
 - The codemode and sandbox tests need the `pidroid-codemode` and `pidroid-runtime` (test-hooks) binaries built first
   when run outside `test.sh`.
+- `mise exec` tries to install any missing tool first; nextest comes from GitHub's API, which can answer 403 here, and
+  the command then fails before it runs. Set `MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0` to run with the tools
+  already installed (e.g. for `scripts/emulator-selftest.sh`).
