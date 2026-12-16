@@ -171,6 +171,7 @@ mod tests {
         BaseManifest {
             files: BTreeMap::new(),
             build_commit: commit.into(),
+            repo_commit: String::new(),
             interface_version: 3,
             rolldown: "r".into(),
             quickjs: "q".into(),

@@ -230,6 +230,28 @@ fn embed_base(build_commit: &str) {
     if cache_dir.is_dir() {
         walk(&cache_dir, "", &mut cache_files);
     }
+    // The shipped git repository (`runtime-js/dist/repo`, written by `scripts/pack-repo.mjs`): a pack of one commit and
+    // its tree, packed as `repo/` beside the base and outside the manifest's `files`. `commit` names the commit.
+    let repo_dir = manifest_dir.join("../../runtime-js/dist/repo");
+    println!("cargo:rerun-if-changed={}", repo_dir.display());
+    let repo_commit = std::fs::read_to_string(repo_dir.join("commit"))
+        .unwrap_or_else(|e| {
+            panic!(
+                "{}/commit: {e}; run `npm run build` in runtime-js first",
+                repo_dir.display()
+            )
+        })
+        .trim()
+        .to_string();
+    if repo_commit.len() != 40 || !repo_commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        panic!("{}/commit is not a 40-hex commit id", repo_dir.display());
+    }
+    let mut repo_files = BTreeMap::new();
+    walk(&repo_dir, "", &mut repo_files);
+    let repo_files: BTreeMap<String, Vec<u8>> = repo_files
+        .into_iter()
+        .map(|(p, d)| (format!("repo/{p}"), d))
+        .collect();
     let tree = pidroid_bundle::Tree {
         files: files.clone(),
     };
@@ -262,6 +284,7 @@ fn embed_base(build_commit: &str) {
     let manifest = serde_json::json!({
         "files": hashes,
         "build_commit": build_commit,
+        "repo_commit": repo_commit,
         "interface_version": interface_version,
         "rolldown": pidroid_bundle::ROLLDOWN_VERSION,
         "quickjs": RQUICKJS_VERSION,
@@ -270,7 +293,7 @@ fn embed_base(build_commit: &str) {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let stage = out.join("base-stage");
     let _ = std::fs::remove_dir_all(&stage);
-    for (rel, data) in files.iter().chain(&cache_files) {
+    for (rel, data) in files.iter().chain(&cache_files).chain(&repo_files) {
         let to = stage.join(rel);
         std::fs::create_dir_all(to.parent().expect("parent")).expect("create stage dir");
         std::fs::write(&to, data).expect("stage base file");

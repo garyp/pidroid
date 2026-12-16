@@ -277,6 +277,7 @@ mod tests {
                 .map(|(p, b)| (p.clone(), hex_sha256(b)))
                 .collect(),
             build_commit: "c".into(),
+            repo_commit: String::new(),
             interface_version: 1,
             rolldown: "r".into(),
             quickjs: "q".into(),
