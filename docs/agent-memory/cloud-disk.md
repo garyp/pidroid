@@ -1,7 +1,7 @@
 ---
 name: Cloud session disk space
 description: The debug build fills the disk; what to delete and how to resume test.sh when it does
-last-checked: 2026-12-15
+last-checked: 2026-12-16
 ---
 
 - `core/target/debug` grows to about 22 GB, and the session's disk allowance is tight. Build with
@@ -19,3 +19,7 @@ last-checked: 2026-12-15
   Unstripped, the build reached 21 GB and filled a disk with 21 GB free (2026-12-15).
 - The UI and Android sections (`--from ui`) don't use `core/target/debug`: delete it first and run them with a lower
   `PIDROID_MIN_FREE_GB` (12 was enough, 2026-12-15).
+- A failing nextest run in the `workspace` section ends the section before the `pidroid-bundle --features build`
+  and doctest steps: run those two by hand after fixing (2026-12-16). With ~16 GB free the test-hooks debug build plus
+  the `remote` pass fills the disk: delete `core/target/debug` before `--from ui`, and the `cleanup` section (needs a
+  rebuild for `cargo nextest list`) is skipped.

@@ -24,3 +24,9 @@ of custom functionality." Self-modification must work fully offline; pushing ups
 Tag: `git-source` (this epic and its children). Design: docs/superpowers/specs/2026-12-16-pidroid-v2-git-source-editing-design.md
 (design ticket under this epic). Earlier idea: docs/superpowers/specs/2026-12-14-pidroid-v2-git-and-tickets-design.md,
 'Editing PiDroid's own code'.
+
+## Notes
+
+**2026-12-16T15:29:17Z**
+
+PR to follow from branch claude/git-source-editing-1797407902
