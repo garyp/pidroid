@@ -875,10 +875,9 @@ mod tests {
             .collect()
     }
 
-    /// A repository with `a.ts` (ten lines) as `base`, a branch commit `user` and a main commit `newbase`.
+    /// A repository with `a.ts` (ten lines) as the base, a branch commit `user` and a main commit `newbase`.
     struct Fixture {
         dir: tempfile::TempDir,
-        base: ObjectId,
         user: ObjectId,
         newbase: ObjectId,
     }
@@ -887,7 +886,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         init(dir.path());
         write(dir.path(), "a.ts", &ten_lines());
-        let base = commit(dir.path(), "base");
+        commit(dir.path(), "base");
         run(dir.path(), &["checkout", "-q", "-b", "user"]);
         write(dir.path(), "a.ts", &with_line(user_line.0, user_line.1));
         let user = commit(dir.path(), "user change");
@@ -898,12 +897,7 @@ mod tests {
             &with_line(newbase_line.0, newbase_line.1),
         );
         let newbase = commit(dir.path(), "new base");
-        Fixture {
-            dir,
-            base,
-            user,
-            newbase,
-        }
+        Fixture { dir, user, newbase }
     }
 
     fn blob_text(repo: &gix::Repository, commit: ObjectId, path: &str) -> String {
