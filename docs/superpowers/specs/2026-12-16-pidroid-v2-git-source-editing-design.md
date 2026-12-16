@@ -115,7 +115,7 @@ Rust), and reads the user's repository only to import a proposed commit into it.
 store, so it works even if the user deleted or broke the working copy.
 
 Rust reads the repository with **gix** (gitoxide, 0.91.0, the most widely used pure-Rust git library; CLAUDE.md allows
-it). Git objects are content-addressed and gix verifies each object's hash when it reads it, so a commit id is an
+it). Git objects are content-addressed, and Rust re-hashes each object it reads (gix does not verify on read), so a commit id is an
 exact, immutable snapshot even though the repository sits in a folder the agent can write. Rust never runs the JS's
 git, and the JS never writes Rust's state.
 
