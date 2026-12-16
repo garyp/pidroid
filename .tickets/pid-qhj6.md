@@ -4,11 +4,23 @@ status: open
 deps: [pid-ba05]
 links: []
 created: 2026-12-14T12:25:20Z
-type: feature
-priority: 3
-tags: [runtime-js, core]
+type: epic
+priority: 2
+tags: [git-source, runtime-js, core]
 ---
-# Propose own-code changes from a git clone
+# Edit PiDroid's own JS through git
 
-With the Phase 7b git extension, the agent could edit runtime-js in the clone (/files/repos/pidroid) and hand the change to the overlay through propose_source_change, so it works on the real repo with history while Rust's build, smoke and approval gate stays. A possible follow-up: open_pull_request pushing through the clone instead of the Git Data API (little gain). Design: docs/superpowers/specs/2026-12-14-pidroid-v2-git-and-tickets-design.md, 'Editing PiDroid's own code'.
+PiDroid's JS becomes an ordinary git working copy on the phone, shipped in the APK as a one-commit repository of the
+whole monorepo at the build commit, so self-modification works offline from the first start. The agent edits and
+commits; the user approves a commit; Rust (gix) reads it, builds, smoke-tests and installs it as today. After an APK
+update Rust rebases the installed commits onto the new base at boot (cherry-pick per commit); only conflicts need the
+agent. Pushing and pull requests become optional git steps. Replaces the drafts, the per-file parking and the Git Data
+API upload of Phase 7.
 
+Owner (2026-12-16): "Just trying to simplify where possible and reuse basic building blocks instead of building lots
+of custom functionality." Self-modification must work fully offline; pushing upstream and tickets are optional
+(owner decision 34).
+
+Tag: `git-source` (this epic and its children). Design: docs/superpowers/specs/2026-12-16-pidroid-v2-git-source-editing-design.md
+(design ticket under this epic). Earlier idea: docs/superpowers/specs/2026-12-14-pidroid-v2-git-and-tickets-design.md,
+'Editing PiDroid's own code'.

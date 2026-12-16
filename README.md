@@ -61,6 +61,8 @@ This repository holds PiDroid v2, a ground-up rewrite. It is pre-release (2.0.0)
   it holds no agent state and can detach while the agent keeps working.
 - **Rust is the only hard security boundary.** Code that handles untrusted content (the agent, code-mode scripts,
   HTML and image conversion, the JS build) runs in Android isolated processes.
+- **Self-modification works offline.** PiDroid can change its own JavaScript on the phone with no network, account
+  or token; pushing changes upstream and tracking tickets are optional extras (owner decision 34).
 - **Platform-neutral core.** Everything except the Kotlin adapters and the Flutter shell builds and runs on Linux,
   which hosts most tests and a CLI.
 

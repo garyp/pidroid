@@ -1,0 +1,205 @@
+# PiDroid v2: editing PiDroid's own JS through git (design)
+
+Status: design, 2026-12-16, for owner review. Revises parts B, C and D of the Phase 7 design
+(`docs/superpowers/specs/2026-12-12-pidroid-v2-phase7-editable-js-design.md`); its parts A (the one loading path,
+Rolldown, the bytecode cache), E and the security model stay. Ticket: see "Tickets" at the end.
+
+## Intent
+
+Simplify self-modification by reusing basic building blocks (git, branches, cherry-pick) in place of the custom
+editing, parking and pull-request code Phase 7 built. The owner (2026-12-16): "Just trying to simplify where possible
+and reuse basic building blocks instead of building lots of custom functionality."
+
+**Principle (owner, 2026-12-16): self-modification works fully offline.** From the moment the app is installed, the
+user can change PiDroid to fit their needs with no network, account or token. Pushing to an upstream repository and
+tracking tickets are optional extensions to that workflow, never requirements of the core app, and self-modification
+is core app functionality. Recorded as owner decision 34
+(`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) and in the README's Architecture section.
+
+## Goals, non-goals, anti-goals
+
+- **Goals:**
+  - PiDroid's JS source is an ordinary git working copy on the phone, there from the first start, offline.
+  - The agent edits it with the normal file tools and commits with the `git` built-in.
+  - The user approves a commit (not a set of drafts) to run it; install, smoke tests and rollback stay as they are.
+  - After an APK update, the user's commits are rebased onto the new version at boot, with no agent and no network.
+    Only conflicts need the agent.
+  - A pull request is an ordinary `git push` of a branch plus "open a pull request", both optional.
+- **Non-goals:**
+  - Installed (non-built-in) extensions keep their own pipeline (`ext/`) for now. Moving them to git is a possible
+    follow-up, not part of this design.
+  - Upgrading npm packages on the phone (still its own later phase).
+  - Native layers (Rust, Kotlin, Flutter) still need an APK. The phone's repository contains them, so the agent can
+    edit them and open a pull request, but only `runtime-js/src` can be installed on the phone.
+- **Anti-goals:**
+  - Any step of editing, approving, installing, rolling back or carrying edits across an update that needs the
+    network, GitHub or a token.
+  - A second, custom version-control model next to git (drafts, parked folders, a hand-built commit uploader).
+  - Weakening the boundary: Rust still decides what runs, from content it reads and verifies itself.
+
+## What exists today (recon 2026-12-16)
+
+- The APK carries the base JS (`runtime-js/dist/base`: `src`, `build-config.json`, production `node_modules`, about
+  19 MB unpacked) as an embedded archive, unpacked into `<data>/js/base/` (`core/pidroid-core/src/jsbuild/source.rs`).
+- Editing: `edit_source` copies files into `/workspace/src-drafts`, `propose_source_change` snapshots the drafts
+  (`jsbuild/proposal.rs`), the candidate pipeline builds and smoke-tests (`candidate.rs`), the card shows the diff
+  (`card.rs`), install and rollback manage numbered generations (`install.rs`, `generations.rs`).
+- APK updates: `jsbuild/reconcile.rs` keeps an overlay file only when its base file is unchanged, drops it when the new
+  base equals it, and parks it otherwise, into `/workspace/src-parked/<build>/`. Any change to a file the user edited
+  parks the whole file, even when the changes don't overlap.
+- Pull requests: the `github` built-in builds a commit file by file through GitHub's REST Git Data API from Rust's
+  export of the active generation (`jsbuild/export_overlay.rs`).
+- The `git` built-in runs isomorphic-git 1.45.12 (the latest release, checked 2026-12-16) in the runtime. It has
+  `clone`, `fetch`, `checkout`, `merge`, `findMergeBase` and `cherryPick` (`dryRun`, `noUpdateBranch`,
+  `abortOnConflict: false` leaves conflict markers), but no `rebase`.
+- The build commit is known at run time (`PIDROID_GIT_COMMIT`, `core/pidroid-core/build.rs`), with `-dirty` when the
+  tree differed from it, or `unknown`.
+- Size: the whole repository's tree at one commit is about 5.9 MB gzipped (1,434 files); `runtime-js` alone is
+  0.65 MB. The dev APK is 143 MB.
+
+## Approaches
+
+The owner asked whether a different organization of the code would serve self-modification better, and whether the
+APK should ship a git repository.
+
+1. **Clone from GitHub on first use** (the first idea in conversation). Simple, real commit ids. Rejected: it needs the
+   network and, for a private repository, a token, which breaks the offline principle.
+2. **Ship a repository of `runtime-js` only** (a synthetic, subtree-style history). Small, but its commit ids differ
+   from the real repository's, so pushing a change back needs a mapping layer: custom code again.
+3. **Split the JS into its own repository** (say `garyp/pidroid-js`), pinned by the app repository. The phone's
+   repository would be about 0.65 MB instead of 5.9 MB, and its pull requests touch only JS. Rejected for now: every
+   change that crosses the core↔JS interface becomes two coordinated pull requests in two repositories, and CI must
+   pin versions across them, which costs more than it saves at this size. It stays an option if the app repository
+   grows large.
+4. **Ship a one-commit (shallow) git repository of the whole monorepo at the build commit, in the APK.**
+   *Recommended.* It works offline from the first start, its commit is the real upstream commit (so a push needs no
+   mapping and a pull request is an ordinary branch), it costs about 6 MB in a 143 MB APK, and the agent can also read
+   and edit the native code to open a pull request for low-level work (owner decision 26), though only the JS can be
+   installed on the phone.
+
+Within approach 4, the code organization stays as it is: `runtime-js/` is already self-contained (source, package
+manifest, lockfile, build configuration). npm packages keep shipping beside the repository, as today, because they
+are not in git.
+
+## Design
+
+### 1. The repository on the phone
+
+- **What the APK ships.** The APK build writes a git pack of the build commit's full tree and its commit object, with
+  the commit marked shallow (no parents), and embeds it with the base archive. Its default branch is `main`, at the
+  build commit, and `origin` is set to `https://github.com/garyp/pidroid` (unused until the user pushes or fetches).
+- **Builds without a clean commit** (owner, 2026-12-16: "just default to main"):
+  - A `-dirty` build ships the build commit plus one commit on top of it, "Uncommitted changes in this build", whose
+    tree matches what the APK runs. The shipped repository always matches the shipped JS.
+  - An `unknown` build (no git at build time) ships the source as a single root commit with the same message.
+  - When the user later pushes, a branch whose base the remote doesn't have is rebased onto `origin/main` first (the
+    publishing step in section 5). The user can tell the agent to switch branches at any time.
+- **Where it lives.** `/files/repos/pidroid`, where the `git` tool's clones go and where the conversation-folder
+  picker looks, so a conversation can run in it. The first start unpacks the shipped pack there if the folder doesn't
+  exist (a cheap file copy: the pack plus refs, `shallow` and a checkout of the tree). It is the user's: the user and
+  the agent can commit, branch and reset as in any repository.
+- **The base ref.** Each shipped build is recorded as the tag `pidroid/base/<versionCode>` pointing at its commit (or
+  at the dirty commit). Rust uses it as the base for diffs and rebases.
+
+### 2. Reading the repository in Rust
+
+Rust reads the repository with **gix** (gitoxide, 0.91.0, the most widely used pure-Rust git library; CLAUDE.md allows
+it). Git objects are content-addressed and gix verifies each object's hash when it reads it, so a commit id is an
+exact, immutable snapshot even though the repository sits in a folder the agent can write. Rust never runs the JS's
+git, and the JS never writes Rust's state.
+
+### 3. Editing and approving
+
+- **The agent** edits `runtime-js/src` in `/files/repos/pidroid` with the file tools and commits with the `git`
+  built-in, on any branch.
+- **`propose_source_change(ref?)`** (the `source-edit` built-in, reduced to this one tool) names a commit, by default
+  the repository's `HEAD`. Rust resolves it, checks that the base tag of the installed APK is an ancestor of it, and
+  takes the commit's `runtime-js/src` as the candidate overlay (the files that differ from the base tag's). Changes
+  outside `runtime-js/src` are allowed in the commit and ignored for install; the card says how many there were.
+- **Everything after that is unchanged:** the same path and size checks (`Overlay::validate`), candidate build, smoke
+  suite, approval card and install. The card gains the commit id and the commit messages since the base. The pin is the
+  commit id plus the overlay's hash.
+- **Generations** stay Rust's own copies under `<data>/js/overlay/`, now recording the commit id they came from, so
+  what runs never depends on the repository folder still being there or unchanged. Rollback is unchanged.
+- **Removed:** `edit_source`, `/workspace/src-drafts`, `jsbuild/proposal.rs`'s draft snapshot, and the tool text about
+  drafts and `.deleted` markers (a deletion is an ordinary `git rm`).
+
+### 4. APK updates: rebase at boot
+
+On the first start after an APK update brings a new base commit `B2` (the installed generation came from a commit
+based on `B1`):
+
+1. Rust adds the new APK's pack to the phone repository's objects and creates the tag `pidroid/base/<new>`. It touches
+   no branch and no working-tree file.
+2. Rust replays the installed generation's commits (`B1..installed`) onto `B2` with gix, one cherry-pick per commit
+   (`merge_trees` of the commit's parent tree, the new base and the commit's tree), stopping at the first conflict.
+   This runs in the core before any JS starts: no agent, no network. A commit that becomes empty (it was upstreamed)
+   is dropped.
+3. **No conflict:** the result is a new commit chain on `B2`, stored under the ref `pidroid/rebased/<new>`. Rust builds
+   and smoke-tests its `runtime-js/src` exactly as a proposal, and if it passes, installs it as a new generation with no
+   new approval (it is the user's approved edits applied to the new trusted base, as the current design keeps
+   unchanged files without asking). The Inbox says the edits were carried over and names the ref. If the build or
+   smoke test fails, the base runs alone and the Inbox says why, as a conflict would.
+4. **Conflict:** the new base runs alone, the edits are kept on their old commits, and the Inbox item names the
+   conflicting commit and files. From that item, the agent rebases the branch itself with isomorphic-git
+   (`cherryPick` with `abortOnConflict: false`, resolving the markers), and the result goes through section 3 as a
+   normal proposal.
+5. **The user's branch** is left where it was. The Inbox item tells the agent to move it onto
+   `pidroid/rebased/<new>` (or rebase it, if it has commits that were never installed); a proposal from a branch not
+   based on the installed APK's base tag is refused with that instruction.
+
+An interface-version change still refuses the whole overlay, as today, and goes to step 4 with every commit listed.
+Removed: `jsbuild/reconcile.rs`'s per-file rules and `/workspace/src-parked`.
+
+### 5. Publishing (optional)
+
+- **Push:** the `git` built-in's `push`, with the user's sealed GitHub token (unchanged egress binding), as for any
+  repository. Before pushing, a branch whose base commit the remote lacks is rebased onto `origin/main`.
+- **Pull request:** the `github` built-in keeps only `open_pull_request(branch, title, body)`, which calls GitHub's
+  pulls API for a branch already pushed. The Git Data API upload and `jsbuild/export_overlay.rs` are removed. (The
+  `git` built-in's `push` with `args.pullRequest` may already cover this; the builder picks one and removes the other.)
+- None of this is needed for sections 1 to 4.
+
+### 6. Backup
+
+The backup carries the generations (unchanged) and the repository's refs and the objects not in the shipped pack.
+Version bump, no migration.
+
+## Constraints
+
+- Offline principle above: no step in sections 1 to 4 may touch the network.
+- Pre-release data policy (CLAUDE.md): the JS data directory's version is bumped; overlays from the current layout are
+  refused with the usual "delete the data dir" message. No migration.
+- Rust is the only boundary: Rust reads commits itself (gix) and keeps its own copies of what it installs; the JS's
+  git output is never trusted.
+- Code comments, copy and dependency rules from CLAUDE.md. gix is a new Rust dependency (widely used); its Android
+  cross-compile is checked first.
+
+## Decisions for the owner's review
+
+- **D1:** Ship the whole monorepo as a one-commit repository, not a JS-only or split repository (Approaches).
+- **D2:** The repository lives in `/files/repos/pidroid` and is the user's ordinary working copy.
+- **D3:** Rust reads git with gix; the agent uses isomorphic-git. Two implementations of one on-disk format, each where
+  it fits: Rust needs a verified reader before any JS runs, and the agent already has isomorphic-git.
+- **D4:** The boot rebase runs in Rust with gix (cherry-pick per commit), not in a JS runtime, so it needs no JS boot
+  and never touches the working tree.
+- **D5:** A clean boot rebase that passes the build and smoke test installs with no new approval.
+- **D6:** The user's branch is never moved by Rust; the rebased chain gets its own ref.
+- **D7:** Dirty and unknown builds ship a commit that matches what they run; publishing rebases onto `origin/main`.
+
+## What's left to the builder
+
+- The exact pack format and how the APK build produces it (`git pack-objects` on the build commit's objects).
+- How the first start writes the working tree (gix checkout, or isomorphic-git `checkout` at first agent use).
+- Which tool opens the pull request (section 5).
+- The Inbox texts.
+
+## Risks
+
+1. **gix on Android:** cross-compiling gix with the merge feature for arm64 and x86_64; spike it first.
+2. **Rebase correctness:** gix's tree merge must agree with git's on the cases that matter (renames, deletions,
+   binary files). Test against real git in CI with a set of fixture histories.
+3. **First-start cost:** writing a 1,434-file working tree on the first start; measure, and defer it to first use if
+   slow.
+4. **Branch drift:** the user's branch and the installed chain diverging after updates could confuse the agent; the
+   Inbox texts and the proposal refusal must be clear.
