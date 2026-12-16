@@ -527,7 +527,9 @@ test("thinking_follows_the_model_list", async () => {
     assert.deepEqual(levelsOf(get("deepseek-v4-1-flash")), ["off", "low", "medium", "high", "xhigh", "max"]);
     assert.deepEqual(levelsOf(get("glm-5-3")), ["low", "medium", "high", "max"]);
     assert.deepEqual(levelsOf(get("gpt-oss-120b")), ["low", "medium", "high"]);
-    assert.deepEqual(levelsOf(get("kimi-k3-1-pro")), ["low", "high", "max"]);
+    // Kimi lists efforts but no way to send one, so it offers none.
+    assert.deepEqual(levelsOf(get("kimi-k3-1-pro")), ["off"]);
+    assert.deepEqual(levelsOf(get("inkling-2-small")), ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
     // The switch Tinfoil documents for the model goes in the request, and turns thinking off at level off.
     assert.deepEqual(await sentFor(models, mock, "deepseek-v4-1-flash", "off"), { kwargs: { thinking: false }, effort: undefined });
     assert.deepEqual(await sentFor(models, mock, "deepseek-v4-1-flash", "medium"), { kwargs: { reasoning_effort: "high", thinking: true }, effort: undefined });
@@ -536,6 +538,64 @@ test("thinking_follows_the_model_list", async () => {
     assert.deepEqual(await sentFor(models, mock, "glm-5-3", "high"), { kwargs: { reasoning_effort: "max" }, effort: undefined });
     assert.deepEqual(await sentFor(models, mock, "gpt-oss-120b", "high"), { kwargs: undefined, effort: "high" });
     assert.deepEqual(await sentFor(models, mock, "llama3-3-70b", "off"), { kwargs: undefined, effort: undefined });
+    // No boolean switch, but Tinfoil lists `none`: off sends it as the effort.
+    assert.deepEqual(await sentFor(models, mock, "inkling-2-small", "off"), { kwargs: { reasoning_effort: "none" }, effort: undefined });
+  } finally {
+    mock.close();
+  }
+});
+
+/** A chat model entry like Llama's, with `extra` fields and the id `id`. */
+const chatEntry = (id, extra) => ({ ...recordedModels.data.find(m => m.id === "llama3-3-70b"), id, name: id, ...extra });
+const template = (enable, disable) => ({ params: { "/v1/chat/completions": { enable: { chat_template_kwargs: enable }, ...(disable ? { disable: { chat_template_kwargs: disable } } : {}) } } });
+
+test("thinking_shapes_the_list_does_not_name_are_handled", async () => {
+  const mock = await enclave();
+  try {
+    mock.modelsReply = {
+      status: 200,
+      body: {
+        data: [
+          // A boolean with no way to flip it off: thinking cannot be turned off.
+          chatEntry("bool-no-disable", { reasoning: true, supported_efforts: ["none", "low"], reasoning_params: template({ enable_thinking: true }) }),
+          // The disable template also sets the effort: off sends both.
+          chatEntry("disable-sets-effort", { reasoning: true, supported_efforts: ["none", "low", "high"], reasoning_params: template({ thinking: true, reasoning_effort: "$EFFORT" }, { thinking: false, reasoning_effort: "none" }) }),
+          // A key only the disable template has cannot be sent at off.
+          chatEntry("disable-only-key", { reasoning: true, supported_efforts: ["low"], reasoning_params: template({ thinking: true }, { thinking: false, extra: 1 }) }),
+          // OpenAI-style efforts with `none` and no params: sent as reasoning_effort.
+          chatEntry("openai-style", { reasoning: true, supported_efforts: ["none", "low", "high"] }),
+          // A switch with no efforts listed offers every level.
+          chatEntry("switch-no-efforts", { reasoning: true, supported_efforts: [], reasoning_params: template({ thinking: true }, { thinking: false }) }),
+        ],
+      },
+    };
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    const get = id => models.getModel("ext-tinfoil", id);
+    assert.deepEqual(levelsOf(get("bool-no-disable")), ["low"]);
+    assert.deepEqual(levelsOf(get("disable-sets-effort")), ["off", "low", "high"]);
+    assert.deepEqual(levelsOf(get("disable-only-key")), ["low"]);
+    assert.deepEqual(levelsOf(get("openai-style")), ["off", "low", "high"]);
+    assert.deepEqual(levelsOf(get("switch-no-efforts")), ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(await sentFor(models, mock, "disable-sets-effort", "off"), { kwargs: { thinking: false, reasoning_effort: "none" }, effort: undefined });
+    assert.deepEqual(await sentFor(models, mock, "openai-style", "off"), { kwargs: undefined, effort: "none" });
+    assert.deepEqual(await sentFor(models, mock, "openai-style", "high"), { kwargs: undefined, effort: "high" });
+    assert.deepEqual(await sentFor(models, mock, "switch-no-efforts", "medium"), { kwargs: { thinking: true }, effort: undefined });
+    assert.deepEqual(await sentFor(models, mock, "switch-no-efforts", "off"), { kwargs: { thinking: false }, effort: undefined });
+  } finally {
+    mock.close();
+  }
+});
+
+test("endpoint_and_name_checks", async () => {
+  const mock = await enclave();
+  try {
+    const long = "x".repeat(95);
+    mock.modelsReply = { status: 200, body: { data: [chatEntry("empty-endpoints", { endpoints: [] }), { ...chatEntry("long-experimental", { experimental: true }), name: long }, chatEntry("ok", {})] } };
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    // An empty endpoint list is trusted, and a name over the cap once " (experimental)" is added is dropped.
+    assert.deepEqual(idsOf(models), ["empty-endpoints", "ok"]);
   } finally {
     mock.close();
   }
@@ -566,7 +626,7 @@ test("models_come_from_refresh", async () => {
     const kimi = models.getModel("ext-tinfoil", "kimi-k3-1-pro");
     assert.deepEqual(
       { name: kimi.name, api: kimi.api, baseUrl: kimi.baseUrl, reasoning: kimi.reasoning, input: kimi.input, contextWindow: kimi.contextWindow, cost: kimi.cost },
-      { name: "Kimi K3.1 Pro", api: "openai-completions", baseUrl: `${mock.origin}/v1`, reasoning: true, input: ["text", "image"], contextWindow: 1048576, cost: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 0 } },
+      { name: "Kimi K3.1 Pro", api: "openai-completions", baseUrl: `${mock.origin}/v1`, reasoning: false, input: ["text", "image"], contextWindow: 1048576, cost: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 0 } },
     );
     assert.equal(models.getModel("ext-tinfoil", "inkling-2-small").name, "Inkling 2 Small (experimental)");
     const llama = models.getModel("ext-tinfoil", "llama3-3-70b");
