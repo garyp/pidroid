@@ -13,8 +13,9 @@ last-checked: 2026-12-16
 - `cargo-nextest` and `cargo-deny` may be missing too: `test.sh` names the exact `cargo install` lines.
 - Maven Central answered Gradle's user agent with HTTP 429 from the sandbox's egress while curl got 200
   (2026-12-15), so Android builds failed on uncached dependencies. A session-local init script fixed it: every
-  Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing it until the owner
-  approves, so ask first. Write it to `~/.gradle/init.d/maven-central-mirror.gradle`:
+  Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing the script until the owner approves, so ask first. A build that hit the 429s can leave
+  broken jars in `~/.gradle/caches` ("Could not find implementation class"): stop the Gradle daemon and delete the
+  caches before retrying (confirmed again 2026-12-16). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
 
   ```groovy
   def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
