@@ -5,7 +5,9 @@ last-checked: 2026-12-16
 ---
 
 - `core/target/debug` grows to about 22 GB, and the session's disk allowance is tight. Build with
-  `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_INCREMENTAL=0` to keep it smaller.
+  `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_INCREMENTAL=0` to keep it smaller, focused runs too: a `--lib` run of
+  `pidroid-core` with the default debug info passed 9 GB before it linked; with both set, that run plus five
+  test-hooks integration binaries and clippy came to about 5 GB (2026-12-16).
 - Safe to delete when space runs out (all rebuildable): `core/target/debug`, `core/target/x86_64-linux-android`,
   `ui/android/app/build`, `ui/build`. Don't delete `core/target/release` or anything else.
 - `scripts/test.sh` refuses to start with under 25 GB free (`PIDROID_MIN_FREE_GB`). When the disk fills during a run,
