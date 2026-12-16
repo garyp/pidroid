@@ -72,7 +72,7 @@ impl ApiPreset {
     }
 }
 
-/// The secret that holds the user's GitHub token: the `github` built-in's `open_pull_request` sends the
+/// The secret that holds the user's GitHub token: the `git` tool's `push` (with `args.pullRequest`) sends the
 /// placeholder `pidroid-secret:github-token` and egress swaps in the token.
 pub const GITHUB_SECRET: &str = "github-token";
 /// The GitHub REST API origin: the token is sent as `Bearer` here.
