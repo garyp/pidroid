@@ -1615,6 +1615,19 @@ Future<void> commitSourceEdit(
   String to,
 ) async {
   const repo = '/files/repos/pidroid';
+  // The first start grants writes to the working copy; without that grant the `edit` below files a card.
+  final grants = await RustGateway().grants();
+  if (!grants.any(
+    (g) =>
+        g.verb == 'write' &&
+        g.matching == 'prefix' &&
+        g.path.endsWith('/files/repos/pidroid'),
+  )) {
+    throw StateError(
+      'no write grant on the working copy: '
+      '${[for (final g in grants) '${g.verb} ${g.matching} ${g.path}'].join('; ')}',
+    );
+  }
   var before = await callTool(tester, 'tool_search', {
     'query': 'isomorphic-git',
   });
