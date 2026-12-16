@@ -4,11 +4,15 @@
 // tree and blob of its tree, never its parents, so the phone's copy is a shallow repository.
 //
 // - Clean checkout: the commit is HEAD.
-// - Tracked files differ from HEAD (staged or unstaged): the commit is "Uncommitted changes in this build", a child
-//   of HEAD holding HEAD's tree with the working-tree content of the tracked paths. Untracked files are left out.
-//   The pack holds both commits.
-// - No `.git` (a source tarball): a root commit of the files under the repository root (`.gitignore` applies).
+// - Tracked files differ from HEAD (staged or unstaged), or `runtime-js/src` has untracked files that `.gitignore`
+//   does not exclude: the commit is "Uncommitted changes in this build", a child of HEAD holding HEAD's tree with the
+//   working-tree content of the tracked paths and those untracked files (the base archive takes `runtime-js/src` from
+//   disk, and the shipped repository matches the shipped JS). Other untracked files are left out. The pack holds both
+//   commits.
+// - No `.git` at the repository root (a source tarball): a root commit of the files under the root (`.gitignore`
+//   applies).
 //
+// The commit id is reproducible; the pack's bytes, and so its name, may differ between git versions.
 // The commits that this script makes are written to a temporary repository that reads the developer's objects as
 // an alternate; the developer's repository is never written (objects, refs, index). They carry a fixed author and
 // committer and HEAD's committer date, so the same tree gives the same commit.
@@ -19,6 +23,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MESSAGE = "Uncommitted changes in this build";
+/** The JS source the base archive takes from disk, whether git tracks it or not. */
+const SRC = "runtime-js/src";
 const NO_GIT = "pack-repo: git is needed to build PiDroid's shipped repository";
 const IDENTITY = {
   GIT_AUTHOR_NAME: "PiDroid build",
@@ -48,6 +54,9 @@ function run(args, { cwd, env = {}, input } = {}) {
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_OPTIONAL_LOCKS: "0",
+      // git's messages in English whatever the developer's locale (they are only shown, never matched).
+      LC_ALL: "C",
+      LANGUAGE: "",
       ...env,
     },
   });
@@ -61,7 +70,10 @@ function run(args, { cwd, env = {}, input } = {}) {
 /** Runs git and returns stdout; any non-zero exit throws. */
 function git(args, opts) {
   const r = run(args, opts);
-  if (r.status !== 0) throw new Error(`pack-repo: git ${args[0]} failed (${r.status}): ${r.stderr.trim()}`);
+  if (r.status !== 0) {
+    const command = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "-c");
+    throw new Error(`pack-repo: git ${command} failed (${r.status}): ${r.stderr.trim()}`);
+  }
   return r.stdout;
 }
 
@@ -83,19 +95,21 @@ export function packRepo(repoRoot, outDirArg) {
     let top = fs.realpathSync(repoRoot);
     let commonDir = null;
     let devIndex = null;
-    // `repoRoot` is a repository only if it is the top of one: a source tarball unpacked inside another checkout is not.
-    const found = run(["rev-parse", "--show-toplevel", "--git-common-dir", "--git-path", "index"], { cwd: top });
-    if (found.status === 0) {
-      const [toplevel, common, idx] = found.stdout.split("\n");
+    // The developer's repository may belong to another user (a CI container); the global configuration that would
+    // list it in `safe.directory` is not read, so the commands that open it trust it on the command line.
+    const trusted = ["-c", `safe.directory=${top}`];
+    // `repoRoot` is a repository only if it is the top of one: a source tarball unpacked inside another checkout is
+    // not. Its `.git` (a directory, or a file in a worktree or submodule) says so.
+    if (fs.existsSync(path.join(top, ".git"))) {
+      const found = git([...trusted, "rev-parse", "--show-toplevel", "--git-common-dir", "--git-path", "index"], { cwd: top });
+      const [toplevel, common, idx] = found.split("\n");
       if (same(toplevel, top)) {
         commonDir = path.resolve(top, common);
         devIndex = path.resolve(top, idx);
-        const h = run(["rev-parse", "--verify", "-q", "HEAD^{commit}"], { cwd: top });
+        const h = run([...trusted, "rev-parse", "--verify", "-q", "HEAD^{commit}"], { cwd: top });
         if (h.status === 0) head = h.stdout;
         else if (h.status !== 1) throw new Error(`pack-repo: git rev-parse HEAD failed: ${h.stderr.trim()}`);
       }
-    } else if (!/not a git repository/i.test(found.stderr)) {
-      throw new Error(`pack-repo: git rev-parse failed: ${found.stderr.trim()}`);
     }
 
     // Objects of the shipped commit are listed and packed from a repository that sees the developer's objects
@@ -117,23 +131,25 @@ export function packRepo(repoRoot, outDirArg) {
     } else {
       // The temporary repository sees the developer's objects and a copy of the developer's index (staged new files
       // are in it); the same environment decides "differs" and builds the commit, so they cannot disagree.
-      const date = git(["show", "-s", "--format=%cd", "--date=raw", head], { cwd: top });
+      const date = git([...trusted, "show", "-s", "--format=%cd", "--date=raw", head], { cwd: top });
       const index = path.join(tmp, "index");
       if (fs.existsSync(devIndex)) fs.copyFileSync(devIndex, index);
       const e = { ...env, GIT_WORK_TREE: top, GIT_INDEX_FILE: index, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date };
       if (!fs.existsSync(index)) git(["read-tree", head], { cwd: top, env: e });
       const diff = run(["diff", "--quiet", "--ignore-submodules", head, "--"], { cwd: top, env: e });
-      if (diff.status === 0) {
+      if (diff.status !== 0 && diff.status !== 1) throw new Error(`pack-repo: git diff failed: ${diff.stderr.trim()}`);
+      const untracked = git(["ls-files", "--others", "--exclude-standard", "-z", "--", SRC], { cwd: top, env: e });
+      if (diff.status === 0 && untracked === "") {
         commit = head;
-      } else if (diff.status === 1) {
-        // `add -u` takes the working tree's content of every tracked path (staged additions included).
+      } else {
+        // `add -u` takes the working tree's content of every tracked path (staged additions included); `add -A` on
+        // `runtime-js/src` adds its untracked files too, as `.gitignore` allows.
         git(["add", "-u"], { cwd: top, env: e });
+        if (fs.existsSync(path.join(top, SRC))) git(["add", "-A", "--", SRC], { cwd: top, env: e });
         const tree = git(["write-tree"], { cwd: top, env: e });
         commit = git(["commit-tree", tree, "-p", head, "-m", MESSAGE], { cwd: top, env: e });
         extra = [head];
         dirty = true;
-      } else {
-        throw new Error(`pack-repo: git diff failed: ${diff.stderr.trim()}`);
       }
     }
 
