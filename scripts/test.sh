@@ -2,6 +2,7 @@
 # The single test entry point: every task's verification step runs this.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/android-env.sh"
 # Test builds without debug info or incremental caches: with them, core/target/debug grew past
 # 30 GB (one ~270 MB binary per test target and feature set, plus stale copies) and filled the
 # disk. Stripping symbols as well keeps it near 13 GB; unstripped it reaches about 22 GB.
@@ -350,7 +351,7 @@ if [ "$SKIP_ANDROID" = 1 ]; then
   echo "== android: skipped (--skip-android or --skip-flutter) =="
 elif section android; then
     if [ -z "${ANDROID_HOME:-}" ] || [ -z "${ANDROID_NDK_HOME:-}" ]; then
-      need_toolchain "the Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME)" "--skip-android"
+      need_toolchain "the Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME; `mise run setup-android` installs them)" "--skip-android"
     fi
     # Builds the Rust core for x86_64 in both feature sets (debug: test-hooks; release: none)
     # through scripts/build-android-libs.sh; arm64 is built by the default-ABI APK builds (Q14).

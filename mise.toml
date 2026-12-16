@@ -1,4 +1,4 @@
-# Pinned development tools: `mise install`, then `mise run setup-flutter` (needs ANDROID_HOME).
+# Pinned development tools: `mise install`, then `mise run setup-android` and `mise run setup-flutter`.
 # Run commands through mise (`mise exec -- scripts/test.sh`) or with `mise activate` in your shell.
 # Rust itself comes from rust-toolchain.toml. mise.lock holds the download checksums.
 [settings]
@@ -12,9 +12,35 @@ flutter = "3.50.1"
 "cargo:cargo-ndk" = "4.1.2"
 cargo-nextest = "0.9.152"
 cargo-deny = "0.22.3"
+# Google's `android` CLI.
+android-cli = "1.1.17205650"
+# The command-line tools: sdkmanager and avdmanager, with the emulator and platform-tools on PATH. It installs no SDK
+# packages; `mise run setup-android` does.
+android-sdk = "24.0"
+
+[env]
+# Where the Android SDK lives: an ANDROID_HOME already in your environment wins (for example your laptop's own SDK),
+# else the directory the android-sdk plugin installs into. The plugin alone would overwrite your value.
+# ANDROID_NDK_HOME follows from ANDROID_HOME (scripts/android-env.sh).
+ANDROID_HOME = { value = "{{ get_env(name='ANDROID_HOME', default=env.ANDROID_HOME) }}", tools = true }
+
+[tasks.setup-android]
+description = "Accept the Android licenses and install the SDK platform, build-tools, platform-tools and NDK into ANDROID_HOME"
+# The script uses `set -o pipefail` (see setup-flutter).
+shell = "bash -c"
+run = '''
+set -euo pipefail
+: "${ANDROID_HOME:?set ANDROID_HOME}"
+# The platform, build-tools and NDK versions are the ones in ui/android/app/build.gradle.kts.
+# sdkmanager, not the `android` CLI: the CLI unpacks the NDK without its symlinks (ui/android/README.md).
+mkdir -p "$ANDROID_HOME"
+# `yes` dies of SIGPIPE when sdkmanager stops reading; `|| true` keeps pipefail from counting that.
+{ yes || true; } | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"
+'''
 
 [tasks.setup-flutter]
-description = "Point Flutter and ui/android/local.properties at ANDROID_HOME and the mise-installed SDK"
+description = "Point Flutter and ui/android/local.properties at ANDROID_HOME"
 # The script uses `set -o pipefail`; mise's default shell can be `sh` (dash), which has no such option.
 shell = "bash -c"
 run = '''

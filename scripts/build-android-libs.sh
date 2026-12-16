@@ -23,8 +23,9 @@ FEATURES=()
 if [ $# -eq 3 ]; then
   FEATURES=(--features test-hooks)
 fi
-: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the NDK (r30, 30.0.16248370)}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/android-env.sh"
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME, or ANDROID_HOME with the NDK installed under it (r30, 30.0.16248370)}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 

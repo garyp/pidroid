@@ -55,9 +55,9 @@
 - `scripts/test.sh` fails when Flutter or the Android SDK is missing (it skips those steps only with `--skip-flutter` /
   `--skip-android`). Flutter and the cargo tools come from mise: `mise install` once, `mise run setup-flutter` once per
   checkout (it writes `ui/android/local.properties`), then run everything through `mise exec --` (a cloud environment
-  with Flutter already on PATH needs no mise). Also set
-  `ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370` before the phase-end run and any
-  emulator run.
+  with Flutter already on PATH needs no mise). The Android SDK and NDK come from `mise run setup-android`; `ANDROID_HOME`
+  comes from your environment (mise's plugin sets it when you leave it unset), and `ANDROID_NDK_HOME` follows from it.
+  Make sure both are set before the phase-end run and any emulator run.
 
 ## Autonomy between phases (owner, 2026-12-04)
 
