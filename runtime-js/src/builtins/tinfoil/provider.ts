@@ -1,11 +1,12 @@
-// Tinfoil's model provider: OpenAI chat completions to Tinfoil's inference origin, through the enclave client
+// Tinfoil's model provider: OpenAI chat completions and decisions to Tinfoil's inference origin, through the enclave client
 // (enclave.ts), which verifies the enclave and seals every request body.
 //
 // Built as upstream's README (pi-ai 1.8.0, "Custom Providers", `createProvider`) recommends: `createProvider` with
 // `openAICompletionsApi()` and `envApiKeyAuth`, which resolves the stored credential (here the key's placeholder:
 // egress swaps in the real key for `https://inference.tinfoil.sh` only). pi-ai passes `options.fetch` to the OpenAI
 // client (`dist/api/openai-completions.js`, `createClient`), so every chat request, and the SDK's retries, go through
-// the enclave client's fetch; the provider sets it on every call and ignores any other.
+// the enclave client's fetch; the provider sets it on every call and ignores any other. Decision models are classifier models on
+// pi-ai's `openai-decisions` API (`dist/api/openai-decisions.js`), whose `classify` takes `options.fetch` the same way.
 import { createAssistantMessageEventStream, envApiKeyAuth } from "@earendil-works/pi-ai";
 import type { AssistantMessageEventStream, ClassifierModel, Model, ProviderStreams } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";

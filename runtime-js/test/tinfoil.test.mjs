@@ -592,15 +592,37 @@ test("thinking_shapes_the_list_does_not_name_are_handled", async () => {
   }
 });
 
+test("decision_request_fails_when_the_enclave_cannot_be_verified", async () => {
+  const mock = await enclave();
+  try {
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    mock.doc = Buffer.from("{}");
+    const result = await models.classify(models.getModelOfType("classifier", "ext-tinfoil", "decision-small"), {
+      state: { secret: "plaintext marker" },
+      questions: { ok: { type: "bool", instructions: "Fine?", criteria: { true: "yes", false: "no" } } },
+    });
+    // Reported as a failed result, and nothing about the request left in the clear.
+    assert.equal(result.stopReason, "error");
+    assert.match(result.errorMessage, /Tinfoil enclave verification failed: /);
+    assert.equal(mock.seen.some(r => r.path === "/v1/decisions"), false);
+  } finally {
+    mock.close();
+  }
+});
+
 test("endpoint_and_name_checks", async () => {
   const mock = await enclave();
   try {
     const long = "x".repeat(95);
-    mock.modelsReply = { status: 200, body: { data: [chatEntry("empty-endpoints", { endpoints: [] }), { ...chatEntry("long-experimental", { experimental: true }), name: long }, chatEntry("ok", {})] } };
+    const decision = recordedModels.data.find(m => m.id === "decision-small");
+    mock.modelsReply = { status: 200, body: { data: [{ ...decision, id: "chat-only-decision", endpoints: ["/v1/chat/completions"] }, chatEntry("empty-endpoints", { endpoints: [] }), { ...chatEntry("long-experimental", { experimental: true }), name: long }, chatEntry("ok", {})] } };
     const models = modelsWith(tinfoilFor(mock).provider);
     await models.refresh({ providers: ["ext-tinfoil"] });
     // An empty endpoint list is trusted, and a name over the cap once " (experimental)" is added is dropped.
     assert.deepEqual(idsOf(models), ["empty-endpoints", "ok"]);
+    // A decision model that does not list /v1/decisions is dropped too.
+    assert.deepEqual(models.getAllModels("ext-tinfoil").filter(x => x.type === "classifier"), []);
   } finally {
     mock.close();
   }
@@ -615,6 +637,8 @@ test("decision_models_classify_through_the_enclave", async () => {
     assert.equal(idsOf(models).some(id => id.startsWith("decision-")), false);
     const classifiers = models.getAllModels("ext-tinfoil").filter(x => x.type === "classifier");
     assert.deepEqual(classifiers.map(x => x.id), ["decision-large", "decision-medium", "decision-small"]);
+    // Code mode's `models.*` reads the same registry: with the key stored, the classifiers are available.
+    assert.deepEqual((await models.getAvailableOfType("classifier", "ext-tinfoil")).map(x => x.id), ["decision-large", "decision-medium", "decision-small"]);
     const large = models.getModelOfType("classifier", "ext-tinfoil", "decision-large");
     assert.deepEqual(
       { name: large.name, api: large.api, baseUrl: large.baseUrl, input: large.input, contextWindow: large.contextWindow, cost: large.cost },
