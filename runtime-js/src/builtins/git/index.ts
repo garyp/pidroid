@@ -16,7 +16,7 @@ import git from "isomorphic-git";
 import { declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
 import { normalizeToolPath, resolveToolPath } from "../../tool-paths.ts";
 import { createPullRequest } from "./pull-request.ts";
-import { envFs } from "./fs.ts";
+import { addKeepingSymlinks, envFs } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -166,8 +166,9 @@ const tool = defineTool({
     "user is asked about that host up front. `push` may be forced with `args.force: true` or may delete a remote branch " +
     "with `args.delete: true`; both need `url` and are asked about on their own, and the remote's branch protection " +
     "still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
-    "the repository's default branch (github.com remotes only). To rebase: `fetch`, then `cherryPick` each local commit " +
-    "onto the fetched base (oldest first, with the base checked out on a new branch), then move the branch there.",
+    "the repository's default branch (github.com remotes only). To rebase: check the new base out on a new branch " +
+    "(`fetch` it first only when it is not in the repository yet), `cherryPick` each local commit onto it (oldest " +
+    "first), then move the branch there.",
   parameters: obj({
     op: str({ description: "An isomorphic-git command, such as clone, commit or push." }),
     dir: str({ description: "The repository's folder." }),
@@ -240,7 +241,7 @@ const tool = defineTool({
       // Everything a pull request needs is checked before the push, so a refusal leaves the remote untouched.
       const plan = pullRequest === undefined ? undefined : await planPullRequest(http, dir, fs, options);
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
-      const result = await (git as any)[op]({ ...base, ...options });
+      const result = op === "add" ? await addKeepingSymlinks(git as any, { ...base, ...options }) : await (git as any)[op]({ ...base, ...options });
       let shown = result;
       if (plan !== undefined) {
         try {

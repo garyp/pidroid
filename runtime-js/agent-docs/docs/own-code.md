@@ -58,8 +58,11 @@ lacks it, `fetch` `origin/main`, check it out on a new branch and `cherryPick` y
 When PiDroid is updated, the commits that were installed are replayed onto the new version's code at first start. When
 they apply cleanly, they are installed again without asking, and the working copy gets the result as
 `refs/pidroid/rebased/<12 hex digits of the new base commit>`. When they conflict, the new code runs without them and
-the Inbox asks the user to have you rebase onto the new `pidroid-base-<12 hex digits>` tag. Rebase with `fetch`, then
-`cherryPick` each of your commits onto the new base, oldest first, and propose the result as usual.
+the Inbox asks the user to have you rebase onto the new `pidroid-base-<12 hex digits>` tag. The new base is already in
+the working copy, so the rebase needs no network: create a branch at that tag (the `git` tool's `branch` with `object`
+set to the tag), `checkout` that branch, then `cherryPick` each of your commits onto it, oldest first, and propose the
+result as usual. When the Inbox names a `refs/pidroid/rebased/...` ref instead, PiDroid has
+already carried your commits over: start your branch there.
 
 ## Limits
 

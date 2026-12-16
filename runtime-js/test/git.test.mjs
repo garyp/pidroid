@@ -336,3 +336,22 @@ test("a_failing_pull_request_reports_the_push", async () => {
     globalThis.fetch = real;
   }
 });
+
+// The file system has no symlinks: a symlink is a plain file holding its target, and `add` keeps its mode (120000), as
+// git does with `core.symlinks` false.
+test("add_keeps_a_symlink_entry_that_is_a_plain_file", async () => {
+  const dir = fresh();
+  assert.equal((await run("init", dir, { defaultBranch: "main" })).isError, false);
+  fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
+  fs.writeFileSync(path.join(dir, "link"), "a.txt");
+  assert.equal((await run("add", dir, { filepath: "a.txt" })).isError, false);
+  const oid = (await run("writeBlob", dir, { blob: Array.from(new TextEncoder().encode("a.txt")) })).value;
+  assert.equal((await run("updateIndex", dir, { filepath: "link", oid, mode: 0o120000, add: true })).isError, false);
+  fs.writeFileSync(path.join(dir, "link"), "b.txt");
+  assert.equal((await run("add", dir, { filepath: "." })).isError, false);
+  const commit = (await run("commit", dir, { message: "m" })).value;
+  const tree = (await run("readTree", dir, { oid: commit })).value.tree;
+  const link = tree.find(e => e.path === "link");
+  assert.equal(link.mode, "120000");
+  assert.equal((await run("readBlob", dir, { oid: link.oid })).value.blob.text, "b.txt");
+});
