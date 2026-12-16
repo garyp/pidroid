@@ -201,11 +201,8 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                     .into(),
             },
         ),
-        // The paths were checked as source paths when the edit was saved; cleaned and capped here all the same.
-        NoticeKind::SourceEditsParked => (
-            "Some of your code edits need redoing".into(),
-            source_edits_parked_body(&n.detail),
-        ),
+        // The paths and the commit's first line come from the user's repository; cleaned and capped here.
+        NoticeKind::SourceEditsParked => source_update_text(&n.detail),
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -215,9 +212,17 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
     }
 }
 
-/// The body of a `SourceEditsParked` notice: which edits were set aside after the update, and what to do.
-fn source_edits_parked_body(detail: &serde_json::Value) -> String {
+/// A `SourceEditsParked` notice's title and body: what became of the user's installed changes after an update
+/// ([`crate::jsbuild::StartReport::notice_detail`]).
+fn source_update_text(detail: &serde_json::Value) -> (String, String) {
     let clean = |s: &str| crate::ext::proposal::clean(&s.chars().take(200).collect::<String>());
+    let base: String = detail["base"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(12)
+        .collect();
     let files: Vec<String> = detail["files"]
         .as_array()
         .map(|a| {
@@ -236,21 +241,33 @@ fn source_edits_parked_body(detail: &serde_json::Value) -> String {
     if more > 0 {
         list.push_str(&format!(" and {more} more"));
     }
-    let these = if count == 1 { "it" } else { "them" };
-    let tail = format!(
-        "Your versions are kept in {} (one folder for each update). Ask the assistant to put {these} back on the new code.",
-        crate::jsbuild::reconcile::PARKED_DIR
-    );
-    match detail["reason"].as_str() {
-        Some(why) => format!(
-            "PiDroid was updated, and your edits to its own code do not work with the new version ({}), so PiDroid is \
-             running its original code. The edited files are {list}. {tail}",
-            clean(why)
+    let rebase =
+        format!("Ask the assistant to rebase your branch onto the tag pidroid-base-{base}.");
+    match detail["result"].as_str() {
+        Some("applied") => (
+            "Your code changes were carried over".into(),
+            format!(
+                "PiDroid was updated, and your changes to its own code were carried over to the new version (branch \
+                 pidroid/rebased/{base}). Move your branch there before your next change."
+            ),
         ),
-        None => format!(
-            "PiDroid was updated, and {count} of your edits to its own code no longer fit the new version: {list}. \
-             PiDroid is running without {} for now. {tail}",
-            if count == 1 { "that edit" } else { "those edits" }
+        Some("conflict") => (
+            "Your code changes need rebasing".into(),
+            format!(
+                "PiDroid was updated, and your change \"{}\" conflicts with the new version{}. PiDroid is running \
+                 without your changes for now. {rebase}",
+                clean(detail["subject"].as_str().unwrap_or_default()),
+                if list.is_empty() { String::new() } else { format!(" in {list}") }
+            ),
+        ),
+        _ => (
+            "Your code changes need redoing".into(),
+            format!(
+                "PiDroid was updated, and your edits to its own code do not work with the new version ({}), so \
+                 PiDroid is running its original code.{} {rebase}",
+                clean(detail["reason"].as_str().unwrap_or("they could not be checked")),
+                if list.is_empty() { String::new() } else { format!(" The edited files are {list}.") }
+            ),
         ),
     }
 }
@@ -855,27 +872,46 @@ mod tests {
     }
 
     #[test]
-    fn source_edits_parked_text() {
+    fn source_update_texts() {
         let (title, body) = notice_text(&notice(
             NoticeKind::SourceEditsParked,
-            json!({"files": ["src/a.ts", "src/b.ts"], "count": 3, "reason": null}),
+            json!({"result": "applied", "base": "0123456789ab"}),
         ));
-        assert_eq!(title, "Some of your code edits need redoing");
+        assert_eq!(title, "Your code changes were carried over");
         assert_eq!(
             body,
-            "PiDroid was updated, and 3 of your edits to its own code no longer fit the new version: src/a.ts, src/b.ts and 1 more. PiDroid is running without those edits for now. Your versions are kept in /workspace/src-parked (one folder for each update). Ask the assistant to put them back on the new code."
+            "PiDroid was updated, and your changes to its own code were carried over to the new version (branch pidroid/rebased/0123456789ab). Move your branch there before your next change."
         );
-        let (_, whole) = notice_text(&notice(
+        let (title, body) = notice_text(&notice(
             NoticeKind::SourceEditsParked,
-            json!({"files": ["src/a.ts"], "count": 1, "reason": "smoke step turn: it\u{202e}failed"}),
+            json!({
+                "result": "conflict",
+                "base": "0123456789ab",
+                "subject": "Make it \u{202e}blue",
+                "files": ["runtime-js/src/a.ts", "runtime-js/src/b.ts"],
+                "count": 3,
+            }),
         ));
-        assert!(
-            whole.contains("running its original code")
-                && whole.contains("The edited files are src/a.ts."),
-            "{whole}"
+        assert_eq!(title, "Your code changes need rebasing");
+        assert_eq!(
+            body,
+            "PiDroid was updated, and your change \"Make it \u{FFFD}blue\" conflicts with the new version in runtime-js/src/a.ts, runtime-js/src/b.ts and 1 more. PiDroid is running without your changes for now. Ask the assistant to rebase your branch onto the tag pidroid-base-0123456789ab."
         );
-        assert!(whole.contains("put it back"), "{whole}");
-        assert!(!whole.contains('\u{202e}'), "{whole}");
+        let (title, body) = notice_text(&notice(
+            NoticeKind::SourceEditsParked,
+            json!({
+                "result": "failed",
+                "base": "0123456789ab",
+                "reason": "smoke step turn: it\u{202e}failed",
+                "files": ["runtime-js/src/a.ts"],
+                "count": 1,
+            }),
+        ));
+        assert_eq!(title, "Your code changes need redoing");
+        assert_eq!(
+            body,
+            "PiDroid was updated, and your edits to its own code do not work with the new version (smoke step turn: it\u{FFFD}failed), so PiDroid is running its original code. The edited files are runtime-js/src/a.ts. Ask the assistant to rebase your branch onto the tag pidroid-base-0123456789ab."
+        );
     }
 
     #[test]

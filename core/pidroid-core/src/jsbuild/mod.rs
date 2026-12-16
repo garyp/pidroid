@@ -48,7 +48,7 @@ pub use pipeline::{
 pub use proposal::{ProposedCommit, SourceProposals, StagedSource};
 pub use reconcile::{
     clear_deferred, clear_notice_record, reconcile, reconcile_on_start, reconcile_with, Evaluate,
-    Outcome, ParkedFile, ReconcileEnv, Reconciled, StartReport,
+    Outcome, ReconcileEnv, Reconciled, StartReport, UpdateNotice,
 };
 pub use source::{
     install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,

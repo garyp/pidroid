@@ -466,13 +466,46 @@ fn overlay_between(
 }
 
 /// The first line of a commit message, cut.
-fn first_line(message: &[u8]) -> String {
+pub(crate) fn first_line(message: &[u8]) -> String {
     let line = message.lines().next().unwrap_or_default();
     String::from_utf8_lossy(line)
         .trim()
         .chars()
         .take(MAX_MESSAGE_CHARS)
         .collect()
+}
+
+/// The overlay that turns the shipped commit's `runtime-js/src` into `tip`'s, both read from Rust's `store`, and how many
+/// files the two commits differ in outside `runtime-js/src`. `manifest` is the installed base's file hashes. A
+/// non-directory in the place of `runtime-js/src`, or a non-file in it, is refused in plain words.
+pub(crate) fn commit_overlay(
+    store: &gix::Repository,
+    shipped: ObjectId,
+    tip: ObjectId,
+    manifest: &BTreeMap<String, String>,
+) -> Result<(Overlay, usize), String> {
+    // `runtime-js/src` itself must be a directory: a symlink or file in its place is refused like any non-file.
+    if let Some((path, kind)) = git::non_tree_on_path(store, tip, SRC_DIR).map_err(read_failed)? {
+        return Err(format!(
+            "{path} is {}; only regular files can be installed.",
+            kind_text(kind)
+        ));
+    }
+    let src = |id: ObjectId| -> Result<BTreeMap<String, Entry>, GitError> {
+        Ok(git::files_under(store, id, SRC_DIR)?
+            .into_iter()
+            .map(|(p, e)| (format!("src/{p}"), e))
+            .collect())
+    };
+    let now = src(tip).map_err(read_failed)?;
+    let was = src(shipped).map_err(|e| match e {
+        GitError::NotFound => "PiDroid's own copy of the installed source is missing. Restart PiDroid and propose again.".to_string(),
+        e => read_failed(e),
+    })?;
+    let overlay = overlay_between(&now, &was, manifest)?;
+    let outside_src =
+        git::changed_files_outside(store, shipped, tip, SRC_DIR).map_err(read_failed)?;
+    Ok((overlay, outside_src))
 }
 
 /// Reads the commit `name` of the repository at `work` (`HEAD` when `None`) and makes the proposal of it against the
@@ -534,27 +567,7 @@ pub(crate) fn propose_commit(
         messages.push(first_line(&commit.message));
     }
     messages.reverse();
-    // `runtime-js/src` itself must be a directory: a symlink or file in its place is refused like any non-file.
-    if let Some((path, kind)) = git::non_tree_on_path(&store, tip, SRC_DIR).map_err(read_failed)? {
-        return Err(format!(
-            "{path} is {}; only regular files can be installed.",
-            kind_text(kind)
-        ));
-    }
-    let src = |id: ObjectId| -> Result<BTreeMap<String, Entry>, GitError> {
-        Ok(git::files_under(&store, id, SRC_DIR)?
-            .into_iter()
-            .map(|(p, e)| (format!("src/{p}"), e))
-            .collect())
-    };
-    let now = src(tip).map_err(read_failed)?;
-    let was = src(shipped).map_err(|e| match e {
-        GitError::NotFound => "PiDroid's own copy of the installed source is missing. Restart PiDroid and propose again.".to_string(),
-        e => read_failed(e),
-    })?;
-    let overlay = overlay_between(&now, &was, &base.files)?;
-    let outside_src =
-        git::changed_files_outside(&store, shipped, tip, SRC_DIR).map_err(read_failed)?;
+    let (overlay, outside_src) = commit_overlay(&store, shipped, tip, &base.files)?;
     if overlay.files == eff.overlay.files {
         return Err(NO_CHANGE.into());
     }

@@ -1345,14 +1345,9 @@ async fn reconcile_after_update(
             return;
         }
     };
-    let Some(report) = report.filter(|r| r.notice_needed()) else {
+    let Some(detail) = report.and_then(|r| r.notice_detail()) else {
         return;
     };
-    let detail = json!({
-        "files": report.notice_paths(),
-        "count": report.parked.len(),
-        "reason": report.whole,
-    });
     match policy.add_notice(NoticeKind::SourceEditsParked, detail) {
         Ok(_) => {
             // Filed: the record that it was owed goes. A cut between the two files it again, once more.
@@ -1597,8 +1592,9 @@ impl Agent {
         // in a row is set aside here, so the load below builds the base.
         // The start it counted stands only once the code has run (its build described itself, or the runtime booted it);
         // any other way out of this function takes the count back when `counted` drops.
-        // After an APK update the overlay is reconciled with the new base first: what no longer fits is
-        // parked, the rest becomes a new generation. It is not a boot, so the watchdog does not see it.
+        // After an APK update the installed commits are replayed onto the new base first: a clean replay that passes
+        // its check becomes a new generation, anything else leaves the base to boot alone. It is not a boot, so the
+        // watchdog does not see it.
         // The source repository (the store and the working copy) is seeded first: it comes from the base's shipped
         // pack, and the reconciliation reads the store.
         seed_source_repository(&data_dir).await;

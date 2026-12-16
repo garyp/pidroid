@@ -188,7 +188,10 @@ fn read_kind(repo: &gix::Repository, id: ObjectId, want: Kind) -> Result<Vec<u8>
     Ok(data)
 }
 
-pub(crate) fn read_commit(repo: &gix::Repository, id: ObjectId) -> Result<gix::objs::Commit, GitError> {
+pub(crate) fn read_commit(
+    repo: &gix::Repository,
+    id: ObjectId,
+) -> Result<gix::objs::Commit, GitError> {
     let data = read_kind(repo, id, Kind::Commit)?;
     let commit = gix::objs::CommitRef::from_bytes(&data, repo.object_hash()).map_err(git)?;
     commit.into_owned().map_err(git)
@@ -308,11 +311,31 @@ pub fn changed_files_outside(
     b: ObjectId,
     skip: &str,
 ) -> Result<usize, GitError> {
+    Ok(changed_paths_outside(repo, a, b, skip)?.len())
+}
+
+/// The paths (sorted, `/`-separated, from the repository's root) of the files that differ between the trees of
+/// commits `a` and `b`, counted as [`changed_files_outside`] counts them.
+pub fn changed_paths(
+    repo: &gix::Repository,
+    a: ObjectId,
+    b: ObjectId,
+) -> Result<Vec<String>, GitError> {
+    changed_paths_outside(repo, a, b, "")
+}
+
+fn changed_paths_outside(
+    repo: &gix::Repository,
+    a: ObjectId,
+    b: ObjectId,
+    skip: &str,
+) -> Result<Vec<String>, GitError> {
     let (ta, tb) = (read_commit(repo, a)?.tree, read_commit(repo, b)?.tree);
     let skip: Vec<&str> = skip.split('/').filter(|p| !p.is_empty()).collect();
-    let mut count = 0;
-    diff_trees(repo, Some(ta), Some(tb), &skip, 0, &mut count)?;
-    Ok(count)
+    let mut paths = Vec::new();
+    diff_trees(repo, Some(ta), Some(tb), &skip, "", 0, &mut paths)?;
+    paths.sort();
+    Ok(paths)
 }
 
 fn tree_entries(
@@ -334,8 +357,9 @@ fn diff_trees(
     a: Option<ObjectId>,
     b: Option<ObjectId>,
     skip: &[&str],
+    dir: &str,
     depth: usize,
-    count: &mut usize,
+    out: &mut Vec<String>,
 ) -> Result<(), GitError> {
     if depth > MAX_TREE_DEPTH {
         return Err(GitError::TooLarge);
@@ -350,24 +374,30 @@ fn diff_trees(
         let skipped = skip
             .first()
             .is_some_and(|s| s.as_bytes() == name.as_slice());
-        let dir = |e: Option<&(EntryKind, ObjectId)>| {
+        let tree_of = |e: Option<&(EntryKind, ObjectId)>| {
             e.and_then(|(k, id)| (*k == EntryKind::Tree).then_some(*id))
         };
-        let (da, db) = (dir(x), dir(y));
+        let (da, db) = (tree_of(x), tree_of(y));
         if skipped && skip.len() == 1 {
             continue;
         }
+        let path = if dir.is_empty() {
+            name.to_str_lossy().into_owned()
+        } else {
+            format!("{dir}/{}", name.to_str_lossy())
+        };
         if skipped && (da.is_some() || db.is_some()) {
-            diff_trees(repo, da, db, &skip[1..], depth + 1, count)?;
+            diff_trees(repo, da, db, &skip[1..], &path, depth + 1, out)?;
             continue;
         }
         if da.is_some() || db.is_some() {
-            // A directory on at least one side: the other side's files (if it is not a directory) count too.
-            diff_trees(repo, da, db, &[], depth + 1, count)?;
-            *count +=
-                usize::from(x.is_some() && da.is_none()) + usize::from(y.is_some() && db.is_none());
+            // A directory on at least one side: the other side's file (if it is not a directory) counts too.
+            diff_trees(repo, da, db, &[], &path, depth + 1, out)?;
+            if (x.is_some() && da.is_none()) || (y.is_some() && db.is_none()) {
+                out.push(path);
+            }
         } else {
-            *count += 1;
+            out.push(path);
         }
     }
     Ok(())
@@ -433,8 +463,12 @@ pub fn first_parent_chain(
     Ok(chain)
 }
 
+/// The committer (name, email) of the commits [`cherry_pick`] writes.
+pub const REPLAY_COMMITTER: (&str, &str) = ("PiDroid", "build@pidroid.invalid");
+
 /// Applies `commit`'s change onto `onto` (a three-way merge of the commit's parent tree, `onto`'s tree and the
-/// commit's tree) and writes the result as a commit with the original author and message and the committer PiDroid.
+/// commit's tree) and writes the result as a commit with the original author, message and committer time and the
+/// committer [`REPLAY_COMMITTER`], so picking the same commit onto the same base always writes the same commit.
 /// Moves no ref. A merge commit is refused; a root commit applies against the empty tree.
 pub fn cherry_pick(
     repo: &gix::Repository,
@@ -476,10 +510,12 @@ pub fn cherry_pick(
     if tree == onto_commit.tree {
         return Ok(Picked::Empty);
     }
+    // The original committer time keeps the result a function of its inputs: a replay that is cut off and run again
+    // writes the same commits.
     let committer = gix::actor::Signature {
-        name: "PiDroid".into(),
-        email: "pidroid@localhost".into(),
-        time: gix::date::Time::now_utc(),
+        name: REPLAY_COMMITTER.0.into(),
+        email: REPLAY_COMMITTER.1.into(),
+        time: picked.committer.time,
     };
     let new = gix::objs::Commit {
         tree,
@@ -613,6 +649,85 @@ pub fn import(
         }
     }
     Ok(order)
+}
+
+/// The objects of `commits` (each with its tree, the trees below it and their blobs) that `has` says are missing,
+/// read from `from` (each checked against its hash and `caps`), in an order that can be written one by one with every
+/// object written after everything it names: a tree after its entries, a commit after its tree, and `commits` in the
+/// order given (parents first). Submodule entries are skipped.
+pub fn missing_objects(
+    from: &gix::Repository,
+    has: &dyn Fn(ObjectId) -> bool,
+    commits: &[ObjectId],
+    caps: ImportCaps,
+) -> Result<Vec<(ObjectId, Kind, Vec<u8>)>, GitError> {
+    if commits.len() > caps.max_commits {
+        return Err(GitError::TooLarge);
+    }
+    let mut total: u64 = 0;
+    let mut fetch = |id: ObjectId| -> Result<(Kind, Vec<u8>), GitError> {
+        let (kind, data) = read_verified(from, id, caps.max_object)?;
+        total = total.saturating_add(data.len() as u64);
+        if total > caps.max_total {
+            return Err(GitError::TooLarge);
+        }
+        Ok((kind, data))
+    };
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+    let mut out = Vec::new();
+    for &commit in commits {
+        if has(commit) || !seen.insert(commit) {
+            continue;
+        }
+        let (kind, data) = fetch(commit)?;
+        if kind != Kind::Commit {
+            return Err(GitError::Refused(format!(
+                "object {commit} is not a commit"
+            )));
+        }
+        let tree = gix::objs::CommitRef::from_bytes(&data, from.object_hash())
+            .map_err(git)?
+            .tree();
+        // Post-order over the trees: (id, depth, expanded).
+        let mut stack = vec![(tree, 0usize, false)];
+        let mut pending: std::collections::HashMap<ObjectId, Vec<u8>> = Default::default();
+        while let Some((id, depth, expanded)) = stack.pop() {
+            if expanded {
+                let data = pending.remove(&id).expect("an expanded tree was read");
+                out.push((id, Kind::Tree, data));
+                continue;
+            }
+            if depth > MAX_TREE_DEPTH {
+                return Err(GitError::TooLarge);
+            }
+            if has(id) || !seen.insert(id) {
+                continue;
+            }
+            let (kind, tree_data) = fetch(id)?;
+            if kind != Kind::Tree {
+                return Err(GitError::Refused(format!("object {id} is not a tree")));
+            }
+            stack.push((id, depth, true));
+            let tree =
+                gix::objs::TreeRef::from_bytes(&tree_data, from.object_hash()).map_err(git)?;
+            for entry in &tree.entries {
+                let child = entry.oid.to_owned();
+                match entry.mode.kind() {
+                    EntryKind::Tree => stack.push((child, depth + 1, false)),
+                    EntryKind::Commit => {}
+                    _ => {
+                        if !has(child) && seen.insert(child) {
+                            let (kind, blob) = fetch(child)?;
+                            out.push((child, kind, blob));
+                        }
+                    }
+                }
+            }
+            pending.insert(id, tree_data);
+        }
+        out.push((commit, Kind::Commit, data));
+    }
+    Ok(out)
 }
 
 /// Whether `name` may be written to disk as one path component.
@@ -878,6 +993,77 @@ mod tests {
         assert_eq!(
             changed_files_outside(&repo, one, one, "runtime-js/src").unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn changed_paths_lists_every_file_that_differs() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        write(dir.path(), "runtime-js/src/a.ts", "a\n");
+        write(dir.path(), "README.md", "r\n");
+        write(dir.path(), "docs/x.md", "x\n");
+        let one = commit(dir.path(), "one");
+        write(dir.path(), "runtime-js/src/a.ts", "A\n");
+        write(dir.path(), "newdir/deep/f.md", "f\n");
+        std::fs::remove_file(dir.path().join("README.md")).unwrap();
+        let two = commit(dir.path(), "two");
+        let repo = open_isolated(dir.path()).unwrap();
+        assert_eq!(
+            changed_paths(&repo, one, two).unwrap(),
+            ["README.md", "newdir/deep/f.md", "runtime-js/src/a.ts"]
+        );
+        assert!(changed_paths(&repo, one, one).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_replayed_commit_is_the_same_every_time() {
+        let f = fixture((2, "user line"), (9, "new base line"));
+        let repo = open_isolated(f.dir.path()).unwrap();
+        let first = cherry_pick(&repo, f.user, f.newbase).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(cherry_pick(&repo, f.user, f.newbase).unwrap(), first);
+        let Picked::Commit(id) = first else {
+            panic!("expected a commit")
+        };
+        let commit = read_commit(&repo, id).unwrap();
+        let original = read_commit(&repo, f.user).unwrap();
+        assert_eq!(commit.committer.name, REPLAY_COMMITTER.0);
+        assert_eq!(commit.committer.email, REPLAY_COMMITTER.1);
+        assert_eq!(commit.committer.time, original.committer.time);
+    }
+
+    #[test]
+    fn missing_objects_are_listed_dependencies_first() {
+        let f = fixture((2, "user line"), (9, "new base line"));
+        let repo = open_isolated(f.dir.path()).unwrap();
+        let Picked::Commit(picked) = cherry_pick(&repo, f.user, f.newbase).unwrap() else {
+            panic!("expected a commit")
+        };
+        // Another repository that has the new base and nothing else.
+        let other = tempfile::tempdir().unwrap();
+        init(other.path());
+        run(
+            other.path(),
+            &["fetch", "-q", &f.dir.path().to_string_lossy(), "main"],
+        );
+        let into = open_isolated(other.path()).unwrap();
+        assert!(into.has_object(f.newbase));
+        let has = |id: ObjectId| into.has_object(id);
+        let objects = missing_objects(&repo, &has, &[picked], ImportCaps::default()).unwrap();
+        // The merged blob, the tree, the commit.
+        let kinds: Vec<Kind> = objects.iter().map(|o| o.1).collect();
+        assert_eq!(kinds, [Kind::Blob, Kind::Tree, Kind::Commit]);
+        assert_eq!(objects[2].0, picked);
+        for (id, kind, data) in &objects {
+            assert_eq!(into.write_buf(*kind, data).unwrap(), *id);
+        }
+        assert!(read_commit(&into, picked).is_ok());
+        let has = |id: ObjectId| into.has_object(id);
+        assert!(
+            missing_objects(&repo, &has, &[picked], ImportCaps::default())
+                .unwrap()
+                .is_empty()
         );
     }
 

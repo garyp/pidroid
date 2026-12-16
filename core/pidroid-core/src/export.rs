@@ -31,9 +31,8 @@
 //!                          `pending` marker: those are this device's own state (format 3)
 //! ```
 //!
-//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported (so the
-//! parked edits' readable copies in `workspace/src-parked` are not: the generations that hold
-//! them are). Attachments are part of backups (owner 2026-11-28): format 2 added
+//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
+//! Attachments are part of backups (owner 2026-11-28): format 2 added
 //! `vfs/inbox`; format 3 added the overlay generations. An older archive is
 //! refused (no migration before release).
 //!
@@ -41,7 +40,7 @@
 //! generations and `active` arrive together or not at all; the restored `active` is kept as
 //! exported. Nothing is compared with the base here: the first start after the restore
 //! reconciles the active generation with the installed base when its commit or a base hash
-//! differs ([`crate::jsbuild::reconcile`]), which parks what no longer fits. A restored
+//! differs ([`crate::jsbuild::reconcile`]), replaying its commits onto the installed base. A restored
 //! generation starts with no boot count, as `boot.json` is not restored.
 //!
 //! An archive is untrusted input (the restore threat model of Task 17): it may be crafted or
