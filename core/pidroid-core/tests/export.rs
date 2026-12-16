@@ -1660,6 +1660,8 @@ mod overlay_backup {
     /// A data directory that has its base installed, and so a real manifest to make edits against.
     fn data_dir(tmp: &Path, name: &str) -> (PathBuf, BaseManifest) {
         let root = tmp.join(name);
+        // The archive's contents are the point here, not the source repository `install_base` seeds.
+        pidroid_core::jsbuild::repo::debug_skip(true);
         let base = install_base(&root).unwrap();
         (root, base.manifest)
     }

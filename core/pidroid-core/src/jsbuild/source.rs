@@ -250,10 +250,18 @@ pub fn open_js_dir(root: &Path) -> Result<PathBuf, JsDirError> {
 }
 
 /// Unpacks [`BASE_TGZ`] into `<root>/js/base` unless its stamp already holds [`BASE_SHA256`]
-/// (opening `<root>/js` first, so older JS data is refused), and reads its manifest.
+/// (opening `<root>/js` first, so older JS data is refused), reads its manifest and seeds the source repository
+/// ([`super::repo::seed`]).
 pub fn install_base(root: &Path) -> io::Result<BaseTree> {
     let _installing = BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    install_base_from(root, BASE_TGZ, BASE_SHA256)
+    let base = install_base_from(root, BASE_TGZ, BASE_SHA256)?;
+    // The store and the working copy come from the base's shipped pack. They are not what the build reads, so a
+    // failure here is logged and never fails the start; the next start tries again.
+    match super::repo::seed(root, &root.join("vfs").join("files"), &base) {
+        Ok(report) => log::info!(target: "pidroid::jsbuild", "source repository: {report:?}"),
+        Err(e) => log::error!(target: "pidroid::jsbuild", "seeding PiDroid's source repository: {e}"),
+    }
+    Ok(base)
 }
 
 /// Held while the base directory is unpacked or swapped (`install_archive` works in fixed `base.tmp` and `base.old`
