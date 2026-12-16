@@ -227,6 +227,7 @@ fn init(
     #[cfg(feature = "test-hooks")]
     {
         agent.debug_skip_resources_sync = false;
+        agent.debug_skip_source_repo = false;
     }
     agent.clock = Arc::new(SystemClock);
     // `/shared`: the trees the user picked, through the Storage Access Framework.

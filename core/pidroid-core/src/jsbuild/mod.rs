@@ -16,6 +16,7 @@ pub mod pipeline;
 pub mod prefill;
 pub mod proposal;
 pub mod reconcile;
+pub mod repo;
 pub mod source;
 #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
 pub mod test_support;

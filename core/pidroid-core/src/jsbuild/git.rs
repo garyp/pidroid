@@ -188,7 +188,7 @@ fn read_kind(repo: &gix::Repository, id: ObjectId, want: Kind) -> Result<Vec<u8>
     Ok(data)
 }
 
-fn read_commit(repo: &gix::Repository, id: ObjectId) -> Result<gix::objs::Commit, GitError> {
+pub(crate) fn read_commit(repo: &gix::Repository, id: ObjectId) -> Result<gix::objs::Commit, GitError> {
     let data = read_kind(repo, id, Kind::Commit)?;
     let commit = gix::objs::CommitRef::from_bytes(&data, repo.object_hash()).map_err(git)?;
     commit.into_owned().map_err(git)

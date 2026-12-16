@@ -1,6 +1,6 @@
 ---
 id: pid-m9cg
-status: open
+status: closed
 deps: [pid-pyfu]
 links: []
 created: 2026-12-16T08:39:51Z

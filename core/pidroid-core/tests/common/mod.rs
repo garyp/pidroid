@@ -334,6 +334,8 @@ pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
     ));
     // Desktop only: skip the per-file `/resources` fsync (about a second per start).
     cfg.debug_skip_resources_sync = true;
+    // Desktop only: no source repository under `vfs/files` (`tests/source_repo.rs` seeds it).
+    cfg.debug_skip_source_repo = true;
     cfg
 }
 
