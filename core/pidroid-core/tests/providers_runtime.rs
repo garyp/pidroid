@@ -221,6 +221,24 @@ async fn boot_gate() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A key stored for an extension provider (here the built-in Tinfoil's) is a usable provider: with
+/// only that key stored the stopped app boots, though no built-in or custom provider has one.
+#[tokio::test(flavor = "multi_thread")]
+async fn extension_provider_key_boots() {
+    let server = openai_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_of(config_without_key(dir.path(), &server.origin()));
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    let status = within("key", app.set_provider_key("ext-tinfoil", TEST_KEY))
+        .await
+        .unwrap();
+    assert_eq!(status, AppStatus::Running);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// C21, Decision 8 (moved from Task 4, preflight P6): no provider is required. With only one
 /// chat row's key stored (each row in turn, a fresh data directory each), the agent boots and
 /// a turn reaches that row's mock with the key in one of the row's header slots; with no key

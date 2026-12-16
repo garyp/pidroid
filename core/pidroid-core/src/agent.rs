@@ -1564,9 +1564,16 @@ impl Agent {
             .providers()
             .to_vec();
         // Built-ins and extensions are not known yet (the JS build and the store come after this
-        // check), so only a built-in or custom provider can let the agent start.
+        // check), so only a built-in or custom provider can let the agent start here. A stored
+        // extension-provider key may count once the extensions are known, so it passes this check
+        // and the registry below decides.
         let gate = Registry::new(customs.clone(), Vec::new(), stored.clone());
-        if gate.usable().is_empty() {
+        let ext_key_stored = stored.iter().any(|(b, _)| {
+            b.name
+                .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
+                .is_some_and(|id| id.starts_with(crate::ext::providers::EXT_ID_PREFIX))
+        });
+        if gate.usable().is_empty() && !ext_key_stored {
             return Err(AgentError::MissingSecret);
         }
         // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
@@ -1642,6 +1649,10 @@ impl Agent {
         // The routes, and the providers `model:<id>` is allowed for, from the registry; every
         // change through `Agent::secrets` or `Agent::apply_providers` rebuilds both.
         let registry = Registry::new(customs, current_ext_providers(&extensions), stored);
+        // The extension providers are known now: a key stored for one of them lets the agent start.
+        if registry.usable().is_empty() {
+            return Err(AgentError::MissingSecret);
+        }
         let bindings = registry.live_bindings(bindings);
         let model_routes = EgressRoutes::new(registry.routes());
         let defaults = Defaults {
