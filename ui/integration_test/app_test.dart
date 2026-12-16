@@ -4736,11 +4736,12 @@ describe("$name", () => {
       throw StateError('generations: ${_generationsText(list)}');
     }
     // The agent restarts once it is idle, then answers from the new code. A turn that comes before the restart
-    // (the restart waits for it to end) still shows the original text, so ask again until the new one shows.
+    // (the restart waits for it to end) still shows the original text, so ask again until the new one shows. Each
+    // search is in a new conversation: `tool_search` finds only tools the conversation has not loaded yet.
     await goTo(tester, 'Chat');
-    await waitUntil(tester, () => _conv != null, 'a conversation shown');
     var answer = '';
     for (var attempt = 1; attempt <= 6 && !answer.contains(edited); attempt++) {
+      await openNewConversation(tester);
       before = await callTool(tester, 'tool_search', {
         'query': 'isomorphic-git',
       });
@@ -4774,6 +4775,7 @@ describe("$name", () => {
     // Back out of the pushed settings page: the drawer is on the shell's pages only.
     await settledBack(tester);
     await goTo(tester, 'Chat');
+    await openNewConversation(tester);
     before = await callTool(tester, 'tool_search', {'query': 'isomorphic-git'});
     answer = await waitAnswer(tester, before, '- git:');
     if (answer.contains(edited) ||
