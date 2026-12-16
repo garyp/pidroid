@@ -13,6 +13,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/android-env.sh"
 SRC_APK="${1:?usage: $0 <any.apk>}"
 : "${ANDROID_HOME:?set ANDROID_HOME}"
 : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"

@@ -57,6 +57,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/android-env.sh"
 # The release certificate's SHA-256 (64 lowercase hex digits), committed once the owner sends it
 # (owner item 1; it is public). Then every signed release APK must carry it.
 RELEASE_CERT_SHA256=""

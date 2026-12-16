@@ -74,22 +74,22 @@ provider; it is the owner's real-key path (paste the key in the app's key field)
 | Flutter | 3.50.1 (Dart 3.14.0), installed by mise (mise.toml; the SHA-256 is in mise.lock) |
 | flutter_rust_bridge_codegen | 2.13.0 (mise.toml; cargo-expand 1.0.127 with it) |
 
-Install the SDK and NDK (the standard sequence for these versions):
+Install the SDK and NDK with mise. `ANDROID_HOME` is yours to choose: an `ANDROID_HOME` already in your environment
+wins; when it is unset, mise uses the directory its `android-sdk` plugin installs into (mise.toml `[env]`). Nothing in
+the repository names a path. `ANDROID_NDK_HOME` defaults to `$ANDROID_HOME/ndk/30.0.16248370` (scripts/android-env.sh).
 
 ```sh
-export ANDROID_HOME=/opt/android-sdk
-mkdir -p "$ANDROID_HOME/cmdline-tools"
-curl -fLo /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip
-unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
-mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-  "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"
 rustup target add aarch64-linux-android x86_64-linux-android
-mise install                    # Flutter, frb codegen, cargo-expand, cargo-ndk, cargo-nextest, cargo-deny (mise.toml)
+mise install                    # Flutter, frb codegen, cargo tools, and the Android command-line tools (mise.toml)
+# optional: export ANDROID_HOME=$HOME/Android/Sdk    # your own SDK location; otherwise mise's is used
+mise run setup-android          # licenses, platform-tools, platforms;android-37.2, build-tools;37.0.0, ndk;30.0.16248370
 mise run setup-flutter          # Flutter's Android SDK config and ui/android/local.properties
 # Run the tools through mise: `mise exec -- scripts/test.sh`, or `eval "$(mise activate bash)"` in your shell.
 ```
+
+`setup-android` can be re-run; it installs only what is missing. Without mise, install Google's command-line tools,
+point `ANDROID_HOME` at the SDK and run
+`sdkmanager --licenses` and `sdkmanager "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"`.
 
 The Google `android` CLI (`android sdk install ndk/30.0.16248370 platforms/android-37.2`) installs the same packages, but
 it unpacks the NDK zip without its symlinks: `toolchains/llvm/prebuilt/linux-x86_64/bin/clang` is then an 8-byte text file
@@ -126,8 +126,7 @@ credential and Gradle treats that as a failure.
 ## Build
 
 ```sh
-export ANDROID_HOME=/opt/android-sdk
-export ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370   # optional: Gradle passes its NDK
+# ANDROID_HOME: your SDK (see Toolchain). ANDROID_NDK_HOME is optional: Gradle passes its NDK.
 (cd ui && flutter pub get)        # first: the Flutter plugin loader reads its output
 (cd ui && flutter build apk --release --config-only)  # release only: see below
 cd ui/android

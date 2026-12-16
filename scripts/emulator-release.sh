@@ -37,6 +37,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/android-env.sh"
 RUNCLOUD_VERSION=0.2.232
 RUNCLOUD_DIR="${RUNCLOUD_DIR:-$HOME/.cache/pidroid-runcloud}"
 RELEASE_PKG=app.pidroid

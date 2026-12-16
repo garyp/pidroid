@@ -1,13 +1,15 @@
 ---
 name: Cloud session toolchain gaps
-description: Android SDK, nextest and deny may be missing; Maven Central throttles Gradle (429): mirror init script
-last-checked: 2026-12-15
+description: Android SDK missing: run `mise run setup-android`; nextest and deny may be missing; Maven Central throttles Gradle (429): mirror init script
+last-checked: 2026-12-16
 ---
 
-- A fresh cloud container may lack `/opt/android-sdk` even though `AGENTS.md` gives its path. Then `scripts/test.sh`
-  stops at "No Android SDK found" (Flutter on PATH) or skips the Android steps. Install it in the session with the
-  sequence in `ui/android/README.md` ("Install the SDK and NDK"), then run `mise run setup-flutter` again to point
-  Flutter at it. Don't propose adding it to the environment's setup script (the owner declined; `AGENTS.md`).
+- A fresh cloud container may have no Android SDK. Then `scripts/test.sh` stops at "the Android SDK and NDK ... is not
+  available" (Flutter on PATH) or skips the Android steps. `mise install` puts the command-line tools in mise's data dir; `mise run
+  setup-android` installs the platform, build-tools and NDK into `$ANDROID_HOME` (mise's own directory when you leave
+  it unset), then `mise run setup-flutter` points Flutter at it. No path is fixed: a session that already has an SDK
+  elsewhere just exports `ANDROID_HOME`. Don't propose adding the install to the environment's setup script (the owner
+  declined; `AGENTS.md`).
 - `cargo-nextest` and `cargo-deny` may be missing too: `test.sh` names the exact `cargo install` lines.
 - Maven Central answered Gradle's user agent with HTTP 429 from the sandbox's egress while curl got 200
   (2026-12-15), so Android builds failed on uncached dependencies. A session-local init script fixed it: every
