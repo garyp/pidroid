@@ -38,6 +38,8 @@ type TinfoilModel = { id: string; name: string; contextWindow: number; image: bo
 
 /** Tinfoil's public model list: keyless metadata, not prompt data, so it is not sent through the enclave. */
 const MODELS_PATH = "/v1/models";
+/** The endpoint the provider's chat requests use. */
+const CHAT_ENDPOINT = "/v1/chat/completions";
 /** The longest id or name kept (model names are untrusted text), and the most models kept from one list. */
 const MAX_TEXT = 100;
 const MAX_MODELS = 200;
@@ -78,12 +80,15 @@ export function parseModels(body: unknown): TinfoilModel[] {
     if (out.length >= MAX_MODELS) break;
     if (entry === null || typeof entry !== "object") continue;
     const e = entry as Record<string, unknown>;
+    // A model whose `endpoints` lack chat completions cannot be reached by this provider; a list that names none is trusted.
+    if (Array.isArray(e.endpoints) && !e.endpoints.includes(CHAT_ENDPOINT)) continue;
     if (e.type !== "chat" || !isText(e.id) || !isText(e.name) || !isCount(e.context_window) || seen.has(e.id)) continue;
     const pricing = (e.pricing ?? {}) as Record<string, unknown>;
     seen.add(e.id);
     out.push({
       id: e.id,
-      name: e.name,
+      // pi-ai's `Model` has no flag for an experimental model, so the name says it.
+      name: e.experimental === true ? `${e.name} (experimental)` : e.name,
       contextWindow: e.context_window,
       image: e.multimodal === true,
       input: isPrice(pricing.inputTokenPricePer1M) ? pricing.inputTokenPricePer1M : 0,

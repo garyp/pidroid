@@ -541,6 +541,20 @@ test("thinking_follows_the_model_list", async () => {
   }
 });
 
+test("models_without_the_chat_endpoint_are_dropped", async () => {
+  const mock = await enclave();
+  try {
+    const chat = recordedModels.data.find(m => m.id === "llama3-3-70b");
+    const { endpoints: _, ...unlisted } = { ...chat, id: "no-endpoints-field" };
+    mock.modelsReply = { status: 200, body: { data: [{ ...chat, id: "responses-only", endpoints: ["/v1/responses"] }, { ...chat, id: "chat-ok" }, unlisted] } };
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    assert.deepEqual(idsOf(models), ["chat-ok", "no-endpoints-field"]);
+  } finally {
+    mock.close();
+  }
+});
+
 test("models_come_from_refresh", async () => {
   const mock = await enclave();
   try {
@@ -554,6 +568,7 @@ test("models_come_from_refresh", async () => {
       { name: kimi.name, api: kimi.api, baseUrl: kimi.baseUrl, reasoning: kimi.reasoning, input: kimi.input, contextWindow: kimi.contextWindow, cost: kimi.cost },
       { name: "Kimi K3.1 Pro", api: "openai-completions", baseUrl: `${mock.origin}/v1`, reasoning: true, input: ["text", "image"], contextWindow: 1048576, cost: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 0 } },
     );
+    assert.equal(models.getModel("ext-tinfoil", "inkling-2-small").name, "Inkling 2 Small (experimental)");
     const llama = models.getModel("ext-tinfoil", "llama3-3-70b");
     assert.deepEqual([llama.input, llama.cost.cacheRead], [["text"], 0]);
     // A model Tinfoil adds shows up on the next refresh, and one it drops goes.
