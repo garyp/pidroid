@@ -1,26 +1,35 @@
-//! APK-update reconciliation: on the first start after an APK update brings a new base, the active
-//! overlay generation is checked against it, and whatever no longer fits is parked.
+//! APK-update reconciliation: on the first start after an APK update brings a new base, the commits the active
+//! overlay generation was installed from are replayed onto the new shipped commit, and the result is checked and
+//! installed before anything boots. Design: `docs/superpowers/specs/2026-12-16-pidroid-v2-git-source-editing-design.md`
+//! section 4.
 //!
-//! Spec C, per overlay file, against the new base's manifest:
+//! The replay runs in Rust's own store ([`super::repo::store_dir`]), which the start's seeding has already given the
+//! new shipped pack. The commits are those after the generation's shipped commit ([`GenMeta::base_commit`]) up to the
+//! commit it was installed from ([`GenMeta::commit`]), along first parents, oldest first; each is cherry-picked onto
+//! the new shipped commit in turn ([`git::cherry_pick`]):
 //!
-//! - **base hash unchanged**: kept (a deleted file whose base file is unchanged is kept too);
-//! - **the new base file equals the overlay's**: dropped, because it was upstreamed (a deleted file the new base no
-//!   longer has is dropped the same way);
-//! - **otherwise**: parked.
+//! - a commit whose change the new base already has becomes empty and is dropped;
+//! - a conflict, or a merge commit in the chain, stops the replay: the new base boots alone and the Inbox names the
+//!   commit and its files ([`Outcome::Conflict`]);
+//! - an interface-version change ([`GenMeta::interface`] against the new base's manifest) is a conflict too, naming the
+//!   files of every commit, without a replay.
 //!
-//! An interface-version change ([`GenMeta::interface`] against the new base's manifest) parks every file without a
-//! build. Otherwise the files that were kept are the **candidate tree** (the new base with those edits), which is built,
-//! compiled and smoke tested ([`evaluate_candidate`]) before it boots; if that fails, the **whole overlay** is parked
-//! and the original code boots (spec call 2): no part of a failing combination runs.
+//! A clean replay's last commit gives the **candidate tree** (its `runtime-js/src` against the new shipped commit's,
+//! [`super::proposal::commit_overlay`]), which is built, compiled and smoke tested ([`evaluate_candidate`]) before it
+//! boots. If it passes it becomes a new generation with no new approval (spec decision D5), and the replayed commits are
+//! added to the user's working copy under the ref `refs/pidroid/rebased/<12 hex of the new shipped commit>`
+//! ([`repo::add_rebased`]), which the Inbox names. If it fails, the base boots alone and the Inbox says why
+//! ([`Outcome::Failed`]): no part of a failing combination runs.
 //!
 //! What gets written, in this order, so a start that is cut off anywhere reruns cleanly:
 //!
-//! 1. the parked files, readable by the agent under `/workspace/src-parked/` ([`PARKED_DIR`]), and a notice record
-//!    (`<data>/js/overlay/reconcile-notice.json`) that the Inbox item is still owed;
-//! 2. the kept files as a new generation, whose `base_commit` is the new base's build commit (a kept file's base
-//!    hash is unchanged, so its base content is the same at both commits), and the active one
-//!    ([`GenerationStore::install`]: the generation is written and synced, then `active` is flipped, last);
-//! 3. the old generation, parked.
+//! 1. the replayed commits, in the store (a replay of the same commits onto the same base writes the same commits);
+//! 2. the replayed commits and their ref in the working copy, when it is a repository Rust may add files to (a failure
+//!    here is logged and changes nothing else), and a notice record (`<data>/js/overlay/reconcile-notice.json`) that the
+//!    Inbox item is still owed;
+//! 3. the candidate as a new generation on the new shipped commit, and the active one ([`GenerationStore::install`]: the
+//!    generation is written and synced, then `active` is flipped, last);
+//! 4. the old generation, parked.
 //!
 //! A cut before the flip leaves the old generation active on its old base commit, so the next start does it all again
 //! (the unflipped directory is swept by [`GenerationStore::open`]); a cut after the flip finds the new generation active
@@ -28,18 +37,19 @@
 //! while it is the only thing the user has.
 //!
 //! A check that could not run (the converter timed out or was killed, the disk is full, the sandbox could not start:
-//! [`CandidateReport::retryable`]) says nothing about the code, so it parks nothing and files no item: the original code
-//! boots for this start (`active` is cleared, and a record names the generation, [`DEFERRED_FILE`]), and the next start
-//! puts the generation back and checks again. Only a failure of the code parks the whole overlay.
+//! [`CandidateReport::retryable`]; the store could not be read from disk) says nothing about the code, so it parks
+//! nothing and files no item: the original code boots for this start (`active` is cleared, and a record names the
+//! generation, [`DEFERRED_FILE`]), and the next start puts the generation back and checks again.
 //!
 //! Reconciliation is not a boot: it never counts for the boot watchdog ([`super::watchdog`]) and files no watchdog
-//! notice. A failed evaluation parks the overlay by itself, so the watchdog meets the base (or a new generation, whose
-//! first real boot it counts as usual).
+//! notice. A failed evaluation sets the generation aside by itself, so the watchdog meets the base (or a new generation,
+//! whose first real boot it counts as usual).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use gix::ObjectId;
 use pidroid_bundle::Tree;
 use serde::{Deserialize, Serialize};
 
@@ -47,21 +57,21 @@ use super::cache::{BytecodeCache, CacheKey, CachedBuild};
 use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
 use super::card::cut_chars;
 use super::generations::{replace_atomic, GenMeta, GenerationStore, SmokeResults};
-use super::overlay::{hex_sha256, Overlay, OverlayEntry};
-use super::proposal::{ProposedCommit, StagedSource};
-use super::source::{install_base, BaseTree};
+use super::git::{self, GitError, Picked};
+use super::overlay::Overlay;
+use super::proposal::{commit_overlay, first_line, ProposedCommit, StagedSource, MAX_MESSAGES};
+use super::repo::{self, RebasedReport};
+use super::source::{install_base, BaseManifest, BaseTree};
 use crate::broker::Clock;
 
-/// Where parked edits stay readable for the agent, under the workspace mount: one folder per update, named for its build.
-pub const PARKED_DIR: &str = "/workspace/src-parked";
-/// The file in [`PARKED_DIR`] that says why each file is there.
-pub const WHY_FILE: &str = "PARKED.md";
 /// Most paths a notice names.
 const NOTICE_PATHS: usize = 20;
 /// The notice record: the Inbox item reconciliation owes, until it is filed.
 const NOTICE_FILE: &str = "reconcile-notice.json";
 /// The generation whose check could not run, to be checked again at the next start.
 const DEFERRED_FILE: &str = "reconcile-deferred.json";
+/// Most commits replayed.
+const MAX_COMMITS: usize = 1000;
 
 /// Evaluates a candidate tree. [`CandidateEnv`] is the real one; tests answer without building.
 #[async_trait]
@@ -97,160 +107,265 @@ pub struct ReconcileEnv {
     pub clock: Arc<dyn Clock>,
 }
 
-/// One overlay file that no longer fits, with its content.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParkedFile {
-    pub path: String,
-    /// What the user's edit was; `Deleted` carries no bytes.
-    pub entry: OverlayEntry,
-    /// In plain words, for the agent.
-    pub reason: String,
-}
-
-/// What became of the overlay as a whole.
+/// What became of the installed commits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The files that were kept (maybe none) are what runs on the new base.
+    /// They were replayed onto the new base (or the new base already has all of them), and what they change in
+    /// PiDroid's code passed its check.
     Applied,
-    /// Nothing runs: every file is parked. The reason is for the user.
-    WholeParked(String),
-    /// The check could not run (not the code's fault): nothing is parked, and the next start checks again.
+    /// `commit` (40 hex digits, the user's own commit) does not apply to the new base: its change conflicts in `paths`
+    /// (from the repository's root), it is a merge commit, or the interface between PiDroid's code and the app changed
+    /// (then `paths` are every replayed commit's files). Nothing of the replay runs.
+    Conflict { commit: String, paths: Vec<String> },
+    /// The replay or its check failed; the reason is for the user. Nothing of the replay runs.
+    Failed(String),
+    /// The check could not run (not the code's fault): nothing is set aside, and the next start checks again.
     Deferred(String),
 }
 
-/// The result of [`reconcile`]; nothing is written yet.
+/// The result of [`reconcile`]. The replayed commits are in the store; nothing else is written yet.
 #[derive(Debug)]
 pub struct Reconciled {
-    pub kept: Overlay,
-    /// Paths the new base now has itself.
-    pub dropped: Vec<String>,
-    pub parked: Vec<ParkedFile>,
     pub outcome: Outcome,
-    /// The passing evaluation of `kept` (its bytecode is cached by the install); none when nothing was built.
+    /// The replayed commits on the new base, parents first (40 hex digits each). Empty unless `Applied`, and empty
+    /// then when the new base already has every change.
+    pub replayed: Vec<String>,
+    /// The overlay the last replayed commit installs, against the new base. Empty unless `Applied`.
+    pub overlay: Overlay,
+    /// The first line of the conflicting commit's message (`Conflict` only). Untrusted text.
+    pub subject: String,
+    /// The files the installed generation changes, from the repository's root (`runtime-js/src/...`), which the item of
+    /// a `Failed` outcome names.
+    pub edited: Vec<String>,
+    /// The passing evaluation of `overlay` (its bytecode is cached by the install); none when nothing was built.
     pub candidate: Option<CandidateReport>,
 }
 
-fn park(path: &str, entry: &OverlayEntry, reason: &str) -> ParkedFile {
-    ParkedFile {
-        path: path.to_string(),
-        entry: entry.clone(),
-        reason: reason.to_string(),
+/// What a replay in the store came to, before any check.
+enum Replay {
+    /// Every commit was already in the new base (or there were none).
+    Nothing,
+    /// The new commits, parents first, and the overlay of the last one.
+    Commits {
+        commits: Vec<ObjectId>,
+        overlay: Overlay,
+        messages: Vec<String>,
+        outside_src: usize,
+    },
+    Conflict {
+        commit: ObjectId,
+        subject: String,
+        paths: Vec<String>,
+    },
+    Failed(String),
+    Deferred(String),
+}
+
+/// A git failure while replaying: a disk error is a check that could not run; anything else is a failure, in words.
+fn replay_error(what: &str, e: GitError) -> Replay {
+    match e {
+        GitError::Io(e) => Replay::Deferred(format!("{what}: {e}")),
+        GitError::TooLarge => Replay::Failed(format!(
+            "{what}: there are more than {MAX_COMMITS} commits or 64 MiB of changes to carry over"
+        )),
+        GitError::NotFound => Replay::Failed(format!("{what}: part of their history is missing")),
+        e => Replay::Failed(format!("{what}: {e}")),
     }
 }
 
-/// Applies spec C to `overlay` (the generation `old` holds) against `new_base`. Builds and smoke tests the files that were
-/// kept as one tree; a failure parks all of them. Writes nothing.
+fn parse_id(hex: &str) -> Option<ObjectId> {
+    (hex.len() == 40)
+        .then(|| ObjectId::from_hex(hex.as_bytes()).ok())
+        .flatten()
+}
+
+/// The conflict of `commit`: its first line, and `paths` or, when none are given, the files it changes against its
+/// first parent.
+fn conflict_of(store: &gix::Repository, commit: ObjectId, paths: Option<Vec<String>>) -> Replay {
+    let read = (|| -> Result<(String, Vec<String>), GitError> {
+        let c = git::read_commit(store, commit)?;
+        let paths = match (paths, c.parents.first()) {
+            (Some(p), _) => p,
+            (None, Some(parent)) => git::changed_paths(store, *parent, commit)?,
+            (None, None) => Vec::new(),
+        };
+        Ok((first_line(&c.message), paths))
+    })();
+    match read {
+        Ok((subject, paths)) => Replay::Conflict {
+            commit,
+            subject,
+            paths,
+        },
+        Err(e) => replay_error("PiDroid could not read your commits", e),
+    }
+}
+
+/// Replays the generation `old` onto the new shipped commit of `manifest` in the store at `store_path`.
+fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest) -> Replay {
+    let Some(onto) = parse_id(&manifest.repo_commit) else {
+        return Replay::Failed("the new version of PiDroid does not name its source commit".into());
+    };
+    let (Some(from), Some(tip)) = (parse_id(&old.base_commit), parse_id(&old.commit)) else {
+        return Replay::Failed(
+            "PiDroid has no record of the commit your installed changes came from".into(),
+        );
+    };
+    let store = match git::open_isolated(store_path) {
+        Ok(s) => s,
+        Err(e) => return replay_error("PiDroid could not open its own copy of its source", e),
+    };
+    let chain = match git::first_parent_chain(&store, from, tip, MAX_COMMITS) {
+        Ok(c) => c,
+        Err(GitError::MergeCommit(id)) => return conflict_of(&store, id, None),
+        Err(e) => return replay_error("PiDroid could not read your commits", e),
+    };
+    let Some(&first) = chain.first() else {
+        return Replay::Nothing;
+    };
+    if old.interface != manifest.interface_version {
+        let mut paths = Vec::new();
+        for c in &chain {
+            let parent = match git::read_commit(&store, *c) {
+                Ok(commit) => commit.parents.first().copied(),
+                Err(e) => return replay_error("PiDroid could not read your commits", e),
+            };
+            if let Some(parent) = parent {
+                match git::changed_paths(&store, parent, *c) {
+                    Ok(p) => paths.extend(p),
+                    Err(e) => return replay_error("PiDroid could not read your commits", e),
+                }
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        return conflict_of(&store, first, Some(paths));
+    }
+    let mut at = onto;
+    let mut commits = Vec::new();
+    for c in &chain {
+        match git::cherry_pick(&store, *c, at) {
+            Ok(Picked::Commit(new)) => {
+                commits.push(new);
+                at = new;
+            }
+            Ok(Picked::Empty) => {}
+            Ok(Picked::Conflict { paths }) => return conflict_of(&store, *c, Some(paths)),
+            Err(GitError::MergeCommit(id)) => return conflict_of(&store, id, None),
+            Err(e) => return replay_error("PiDroid could not carry your commits over", e),
+        }
+    }
+    if commits.is_empty() {
+        return Replay::Nothing;
+    }
+    let mut messages = Vec::new();
+    for id in commits.iter().rev().take(MAX_MESSAGES) {
+        match git::read_commit(&store, *id) {
+            Ok(c) => messages.push(first_line(&c.message)),
+            Err(e) => return replay_error("PiDroid could not read the carried-over commits", e),
+        }
+    }
+    messages.reverse();
+    let (overlay, outside_src) = match commit_overlay(&store, onto, at, &manifest.files) {
+        Ok(o) => o,
+        Err(why) => return Replay::Failed(why),
+    };
+    if let Err(e) = overlay.validate(manifest) {
+        return Replay::Failed(format!("the carried-over code cannot be installed: {e}"));
+    }
+    Replay::Commits {
+        commits,
+        overlay,
+        messages,
+        outside_src,
+    }
+}
+
+/// Replays the commits of the generation `old` (whose overlay is `overlay`) onto `new_base` and checks the result. Builds
+/// and smoke tests what the replayed commits change in `runtime-js/src` as one tree. Writes only the replayed commits,
+/// to the store.
 pub async fn reconcile(
     env: &ReconcileEnv,
     old: &GenMeta,
     overlay: &Overlay,
     new_base: &BaseTree,
 ) -> Reconciled {
-    let all_parked = |reason: &str, why: &str| Reconciled {
-        kept: Overlay::default(),
-        dropped: Vec::new(),
-        parked: overlay
+    let mut rec = Reconciled {
+        outcome: Outcome::Applied,
+        replayed: Vec::new(),
+        overlay: Overlay::default(),
+        subject: String::new(),
+        edited: overlay
             .files
-            .iter()
-            .map(|(path, entry)| park(path, entry, why))
+            .keys()
+            .map(|p| format!("runtime-js/{p}"))
             .collect(),
-        outcome: Outcome::WholeParked(reason.to_string()),
         candidate: None,
     };
-    if old.interface != new_base.manifest.interface_version {
-        return all_parked(
-            "the way PiDroid's code talks to the app changed in this update",
-            "PiDroid's code and the app now talk to each other in a new way, so no edit made before the update can run",
-        );
-    }
-    let mut kept = Overlay::default();
-    let mut dropped = Vec::new();
-    let mut parked = Vec::new();
-    for (path, entry) in &overlay.files {
-        let now = new_base.manifest.files.get(path);
-        match entry {
-            OverlayEntry::Edited { bytes, base_hash } => match now {
-                Some(h) if h == base_hash => {
-                    kept.files.insert(path.clone(), entry.clone());
-                }
-                Some(h) if *h == hex_sha256(bytes) => dropped.push(path.clone()),
-                Some(_) => parked.push(park(
-                    path,
-                    entry,
-                    "PiDroid changed this file in the update, and your edit was made to the old version",
-                )),
-                None => parked.push(park(
-                    path,
-                    entry,
-                    "PiDroid no longer has this file after the update",
-                )),
-            },
-            OverlayEntry::New { bytes } => match now {
-                None => {
-                    kept.files.insert(path.clone(), entry.clone());
-                }
-                Some(h) if *h == hex_sha256(bytes) => dropped.push(path.clone()),
-                Some(_) => parked.push(park(
-                    path,
-                    entry,
-                    "PiDroid now has its own file at this path, different from yours",
-                )),
-            },
-            OverlayEntry::Deleted { base_hash } => match now {
-                Some(h) if h == base_hash => {
-                    kept.files.insert(path.clone(), entry.clone());
-                }
-                None => dropped.push(path.clone()),
-                Some(_) => parked.push(park(
-                    path,
-                    entry,
-                    "you deleted this file, and PiDroid changed it in the update",
-                )),
-            },
+    let (store_path, meta, manifest) = (
+        repo::store_dir(&env.root),
+        old.clone(),
+        new_base.manifest.clone(),
+    );
+    let replayed = tokio::task::spawn_blocking(move || replay(&store_path, &meta, &manifest))
+        .await
+        .unwrap_or_else(|e| Replay::Deferred(format!("the replay did not finish: {e}")));
+    let (commits, candidate, messages, outside_src) = match replayed {
+        Replay::Nothing => return rec,
+        Replay::Conflict {
+            commit,
+            subject,
+            paths,
+        } => {
+            rec.outcome = Outcome::Conflict {
+                commit: commit.to_string(),
+                paths,
+            };
+            rec.subject = subject;
+            return rec;
         }
-    }
-    if kept.files.is_empty() {
-        return Reconciled {
-            kept,
-            dropped,
-            parked,
-            outcome: Outcome::Applied,
-            candidate: None,
+        Replay::Failed(why) => {
+            rec.outcome = Outcome::Failed(why);
+            return rec;
+        }
+        Replay::Deferred(why) => {
+            rec.outcome = Outcome::Deferred(why);
+            return rec;
+        }
+        Replay::Commits {
+            commits,
+            overlay,
+            messages,
+            outside_src,
+        } => (commits, overlay, messages, outside_src),
+    };
+    let tip = commits.last().expect("a replay with commits").to_string();
+    if !candidate.files.is_empty() {
+        let proposed = ProposedCommit {
+            digest: candidate.digest(),
+            overlay: candidate.clone(),
+            commit: tip.clone(),
+            messages,
+            outside_src,
         };
-    }
-    // The candidate tree: the new base with the kept edits, checked as one.
-    let verdict = evaluate_kept(env, old, &kept, new_base).await;
-    match verdict {
-        Ok(report) => Reconciled {
-            kept,
-            dropped,
-            parked,
-            outcome: Outcome::Applied,
-            candidate: Some(report),
-        },
-        Err(Failure::Transient(why)) => Reconciled {
-            kept,
-            dropped,
-            parked,
-            outcome: Outcome::Deferred(why),
-            candidate: None,
-        },
-        Err(Failure::Code(why)) => {
-            let combined = "your edits together did not start on the new version of PiDroid";
-            parked.extend(kept.files.iter().map(|(p, e)| park(p, e, combined)));
-            parked.sort_by(|a, b| a.path.cmp(&b.path));
-            Reconciled {
-                kept: Overlay::default(),
-                dropped,
-                parked,
-                outcome: Outcome::WholeParked(why),
-                candidate: None,
+        match evaluate(env, old, proposed, new_base).await {
+            Ok(report) => rec.candidate = Some(report),
+            Err(Failure::Transient(why)) => {
+                rec.outcome = Outcome::Deferred(why);
+                return rec;
+            }
+            Err(Failure::Code(why)) => {
+                rec.outcome = Outcome::Failed(why);
+                return rec;
             }
         }
     }
+    rec.replayed = commits.iter().map(ObjectId::to_string).collect();
+    rec.overlay = candidate;
+    rec
 }
 
-/// Why `kept` did not pass.
+/// Why a candidate did not pass.
 enum Failure {
     /// The code failed to build or start on the new base.
     Code(String),
@@ -258,25 +373,18 @@ enum Failure {
     Transient(String),
 }
 
-/// The evaluation of `kept` on `new_base`: the passing report, or the failure in plain words.
-async fn evaluate_kept(
+/// The evaluation of `proposed` on `new_base`: the passing report, or the failure in plain words.
+async fn evaluate(
     env: &ReconcileEnv,
     old: &GenMeta,
-    kept: &Overlay,
+    proposed: ProposedCommit,
     new_base: &BaseTree,
 ) -> Result<CandidateReport, Failure> {
     let base_tree = new_base.load_tree_verified().map_err(|e| {
         Failure::Transient(format!(
-            "PiDroid could not read its new code to check your edits: {e}"
+            "PiDroid could not read its new code to check your changes: {e}"
         ))
     })?;
-    let proposed = ProposedCommit {
-        overlay: kept.clone(),
-        digest: kept.digest(),
-        commit: old.commit.clone(),
-        messages: Vec::new(),
-        outside_src: 0,
-    };
     // Built on the generation that is active now (the old one), against the new base: what `is_current` asks.
     let staged = StagedSource {
         description: old.description.clone(),
@@ -308,33 +416,85 @@ async fn evaluate_kept(
     }
 }
 
+/// The Inbox item an update owes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum UpdateNotice {
+    /// The installed commits were carried over and run on the new version.
+    Applied {
+        /// The new shipped commit.
+        base: String,
+    },
+    /// `commit` conflicts with the new version in `paths`; the base runs alone.
+    Conflict {
+        base: String,
+        commit: String,
+        /// The first line of `commit`'s message.
+        subject: String,
+        paths: Vec<String>,
+    },
+    /// The carried-over code did not work, or could not be made, for `reason`; the base runs alone.
+    Failed {
+        base: String,
+        reason: String,
+        /// The files the installed changes edit.
+        paths: Vec<String>,
+    },
+}
+
 /// What the user is told, once.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartReport {
-    /// Paths parked for the agent to re-apply (all of them, capped for the notice by [`Self::notice_paths`]).
-    pub parked: Vec<String>,
-    /// Paths dropped because the new base has them.
-    pub dropped: Vec<String>,
-    /// Set when the whole overlay was parked, with the reason.
-    pub whole: Option<String>,
-    /// The generation the kept files became, when there were any (not in the notice record, which is written first).
+    /// The Inbox item, when there is one.
+    pub notice: Option<UpdateNotice>,
+    /// The generation the replayed commits became, when there is one (not in the notice record, which is written first).
     #[serde(skip)]
     pub generation: Option<u64>,
 }
 
 impl StartReport {
-    /// Whether the user gets an Inbox item: only when something was parked.
+    /// Whether the user gets an Inbox item.
     pub fn notice_needed(&self) -> bool {
-        !self.parked.is_empty()
+        self.notice.is_some()
     }
 
-    /// The paths the notice names.
-    pub fn notice_paths(&self) -> Vec<&str> {
-        self.parked
-            .iter()
-            .take(NOTICE_PATHS)
-            .map(String::as_str)
-            .collect()
+    /// The item's detail, as the Inbox reads it (`crate::ui::inbox`): `result` (`applied`, `conflict` or `failed`),
+    /// `base` (12 hex digits of the new shipped commit) and, by result, `subject`, `reason`, `files` (at most
+    /// [`NOTICE_PATHS`]) and `count`.
+    pub fn notice_detail(&self) -> Option<serde_json::Value> {
+        let short = |base: &str| repo::rebased_name(base);
+        let files = |paths: &[String]| -> Vec<String> {
+            paths.iter().take(NOTICE_PATHS).cloned().collect()
+        };
+        Some(match self.notice.as_ref()? {
+            UpdateNotice::Applied { base } => serde_json::json!({
+                "result": "applied",
+                "base": short(base),
+            }),
+            UpdateNotice::Conflict {
+                base,
+                subject,
+                paths,
+                ..
+            } => serde_json::json!({
+                "result": "conflict",
+                "base": short(base),
+                "subject": subject,
+                "files": files(paths),
+                "count": paths.len(),
+            }),
+            UpdateNotice::Failed {
+                base,
+                reason,
+                paths,
+            } => serde_json::json!({
+                "result": "failed",
+                "base": short(base),
+                "reason": reason,
+                "files": files(paths),
+                "count": paths.len(),
+            }),
+        })
     }
 }
 
@@ -388,7 +548,7 @@ enum Prep {
     },
 }
 
-/// Reconciles the active generation with the installed base when they no longer match (the base build commit differs, or
+/// Reconciles the active generation with the installed base when they no longer match (the shipped commit differs, or
 /// a file's base hash does), and writes the result. `Ok(Some(report))` is something to tell the user, a fresh one or one
 /// a cut-off start left owed ([`StartReport::notice_needed`]); file it, then call [`clear_notice_record`]. `Err` leaves
 /// the old generation active (the next start tries again).
@@ -430,6 +590,35 @@ pub async fn reconcile_with(env: &ReconcileEnv) -> std::io::Result<Option<StartR
         .map(Some)
 }
 
+/// The user's working copy: `<root>/vfs/files/repos/pidroid` ([`repo::WORKING_COPY`]).
+fn working_copy(root: &Path) -> PathBuf {
+    root.join("vfs").join("files").join("repos").join("pidroid")
+}
+
+/// Adds the replayed commits and their ref to the working copy. Anything that goes wrong is logged: the working copy is
+/// the user's, and the replay does not depend on it.
+fn add_to_working_copy(root: &Path, replayed: &[String], repo_commit: &str) {
+    let ids: Option<Vec<ObjectId>> = replayed.iter().map(|h| parse_id(h)).collect();
+    let (Some(ids), Some(tip)) = (ids, replayed.last().and_then(|h| parse_id(h))) else {
+        return;
+    };
+    let added = git::open_isolated(&repo::store_dir(root))
+        .map_err(|e| std::io::Error::other(e.to_string()))
+        .and_then(|store| repo::add_rebased(&working_copy(root), &store, &ids, tip, repo_commit));
+    match added {
+        Ok(RebasedReport::Written) => {}
+        Ok(RebasedReport::Exists) => {
+            log::info!(target: "pidroid::jsbuild", "the working copy already has {}", repo::rebased_ref(repo_commit))
+        }
+        Ok(RebasedReport::NotARepo) => {
+            log::info!(target: "pidroid::jsbuild", "no working copy to add the carried-over commits to")
+        }
+        Err(e) => {
+            log::warn!(target: "pidroid::jsbuild", "adding the carried-over commits to the working copy: {e}")
+        }
+    }
+}
+
 /// Writes what [`reconcile`] decided, in the order the module's text gives.
 fn persist(
     root: &Path,
@@ -440,59 +629,86 @@ fn persist(
     rec: Reconciled,
     now_ms: u64,
 ) -> std::io::Result<StartReport> {
-    let mut report = StartReport {
-        parked: rec.parked.iter().map(|p| p.path.clone()).collect(),
-        dropped: rec.dropped.clone(),
-        whole: match &rec.outcome {
-            Outcome::WholeParked(why) => Some(why.clone()),
-            Outcome::Applied | Outcome::Deferred(_) => None,
-        },
-        generation: None,
+    let repo_commit = base.manifest.repo_commit.clone();
+    let set_aside = |notice: UpdateNotice, why: String| -> std::io::Result<StartReport> {
+        let report = StartReport {
+            notice: Some(notice),
+            generation: None,
+        };
+        write_notice_record(root, &report)?;
+        store.park(old_id, &cut_chars(&why, 200))?;
+        Ok(report)
     };
-    if let Outcome::Deferred(why) = &rec.outcome {
-        // The check could not run: nothing is parked or reported. The original code boots now, and the next start checks
-        // again. The record goes first, so a cut between the steps loses nothing (the generation is still active).
-        log::warn!(target: "pidroid::jsbuild", "checking generation {old_id} against the updated PiDroid did not run: {why}; the original code boots, and the next start checks again");
-        replace_atomic(
-            &root.join("js").join("overlay").join(DEFERRED_FILE),
-            old_id.to_string().as_bytes(),
-        )?;
-        store.activate(None)?;
+    let replayed = match rec.outcome {
+        Outcome::Deferred(why) => {
+            // The check could not run: nothing is set aside or reported, and an item a cut-off run owed is withdrawn.
+            // The original code boots now, and the next start checks again. The record goes first, so a cut between the
+            // steps loses nothing (the generation is still active).
+            log::warn!(target: "pidroid::jsbuild", "checking generation {old_id} against the updated PiDroid did not run: {why}; the original code boots, and the next start checks again");
+            clear_notice_record(root);
+            replace_atomic(&deferred_path(root), old_id.to_string().as_bytes())?;
+            store.activate(None)?;
+            return Ok(StartReport::default());
+        }
+        Outcome::Conflict { commit, paths } => {
+            return set_aside(
+                UpdateNotice::Conflict {
+                    base: repo_commit,
+                    commit,
+                    subject: rec.subject,
+                    paths,
+                },
+                "its commits conflict with the updated PiDroid".into(),
+            );
+        }
+        Outcome::Failed(why) => {
+            return set_aside(
+                UpdateNotice::Failed {
+                    base: repo_commit,
+                    reason: why.clone(),
+                    paths: rec.edited,
+                },
+                format!("it did not work with the updated PiDroid: {why}"),
+            );
+        }
+        Outcome::Applied => rec.replayed,
+    };
+    if replayed.is_empty() {
+        // The new base has every change: nothing to run or tell.
+        clear_notice_record(root);
+        store.park(old_id, "all of its changes are now part of PiDroid")?;
         return Ok(StartReport::default());
     }
-    // 1. What the agent can read, and the item that is owed (an item an earlier cut-off run owed, for files that are
-    // not parked now, is withdrawn).
-    if rec.parked.is_empty() {
-        clear_notice_record(root);
-    } else {
-        write_parked(root, &base.manifest.build_commit, &rec.parked)?;
-        write_notice_record(root, &report)?;
-    }
-    if rec.kept.files.is_empty() {
-        // Nothing of the overlay runs on the new base: the old generation is set aside, and the original code boots.
-        let why = match &rec.outcome {
-            Outcome::WholeParked(why) => format!("it did not fit the updated PiDroid: {why}"),
-            Outcome::Deferred(_) => unreachable!("returned above"),
-            Outcome::Applied if rec.parked.is_empty() => {
-                "all of its changes are now part of PiDroid".to_string()
-            }
-            Outcome::Applied => "none of its edits fit the updated PiDroid".to_string(),
-        };
-        store.park(old_id, &cut_chars(&why, 200))?;
+    // 2. The replayed commits for the user, and the item that is owed.
+    add_to_working_copy(root, &replayed, &repo_commit);
+    let mut report = StartReport {
+        notice: Some(UpdateNotice::Applied {
+            base: repo_commit.clone(),
+        }),
+        generation: None,
+    };
+    write_notice_record(root, &report)?;
+    let tip = replayed.last().expect("checked above").clone();
+    if rec.overlay.files.is_empty() {
+        // The carried-over commits change nothing in PiDroid's code: the base runs as it is.
+        store.park(
+            old_id,
+            "its changes are carried over, and none of them is to PiDroid's code",
+        )?;
         return Ok(report);
     }
-    // 2. The kept files, as a new generation made against the new base.
+    // 3. The candidate, as a new generation on the new base.
     let base_tree = base.load_tree_verified()?;
     let tree = rec
-        .kept
+        .overlay
         .apply(&base_tree)
-        .map_err(|e| std::io::Error::other(format!("the kept edits do not apply: {e}")))?;
+        .map_err(|e| std::io::Error::other(format!("the carried-over edits do not apply: {e}")))?;
     if let Some(candidate) = &rec.candidate {
         cache_build(root, base, &base_tree, &tree, candidate);
     }
     let meta = GenMeta {
-        base_commit: base.manifest.repo_commit.clone(),
-        commit: old.commit.clone(),
+        base_commit: repo_commit,
+        commit: tip,
         interface: base.manifest.interface_version,
         created_ms: now_ms,
         smoke: rec
@@ -501,15 +717,17 @@ fn persist(
             .map_or_else(SmokeResults::default, |c| {
                 SmokeResults::from_steps(&c.smoke)
             }),
-        snapshot_digest: hex(&rec.kept.digest()),
+        snapshot_digest: hex(&rec.overlay.digest()),
         description: old.description.clone(),
     };
-    let id = store.install(&rec.kept, meta)?;
+    let id = store.install(&rec.overlay, meta)?;
     report.generation = Some(id);
-    // 3. The old generation, last. A failure here only leaves a stale generation in Settings' list.
+    // 4. The old generation, last. A failure here only leaves a stale generation in Settings' list.
     if let Err(e) = store.park(
         old_id,
-        &format!("it was made for the earlier PiDroid; generation {id} carries its edits forward"),
+        &format!(
+            "it was made for the earlier PiDroid; generation {id} carries its changes forward"
+        ),
     ) {
         log::warn!(target: "pidroid::jsbuild", "parking generation {old_id} after reconciling: {e}");
     }
@@ -549,89 +767,6 @@ fn cache_build(
     });
     if let Err(e) = put {
         log::warn!(target: "pidroid::jsbuild", "caching the reconciled build: {e}");
-    }
-}
-
-/// `<root>/vfs/workspace/src-parked`, the directory [`PARKED_DIR`] names.
-fn parked_dir(root: &Path) -> PathBuf {
-    root.join("vfs").join("workspace").join("src-parked")
-}
-
-/// The folder of one update's parked files under [`PARKED_DIR`]: the new base's build commit, cut to safe characters.
-fn update_folder(build_commit: &str) -> String {
-    let name: String = build_commit
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(40)
-        .collect();
-    if name.is_empty() {
-        "update".to_string()
-    } else {
-        name
-    }
-}
-
-/// Writes the parked files as drafts the agent can read, in `src-parked/<build commit>/`: `<path>` with its content,
-/// `<path>.deleted` (empty) for a deletion, and [`WHY_FILE`]. Each update has a folder of its own, so edits an earlier
-/// update parked and the agent has not re-applied yet stay where they are; only the folder of this very build is replaced
-/// (a rerun after a cut-off), whole, through a temp folder, so a write cut off leaves nothing half done. Whatever the
-/// agent left in the place of a folder (a file, a link) is removed first, never written through.
-fn write_parked(root: &Path, build_commit: &str, parked: &[ParkedFile]) -> std::io::Result<()> {
-    let top = parked_dir(root);
-    let workspace = top.parent().expect("a directory under the workspace");
-    std::fs::create_dir_all(workspace)?;
-    remove_unless_dir(&top)?;
-    std::fs::create_dir_all(&top)?;
-    let folder = update_folder(build_commit);
-    let dir = top.join(&folder);
-    let tmp = top.join(format!(".{folder}.tmp"));
-    remove_any(&tmp)?;
-    std::fs::create_dir(&tmp)?;
-    let mut why = format!(
-        "# Edits parked by the PiDroid update to build {build_commit}\n\n\
-         PiDroid was updated, and these edits of yours no longer fit the new code. To put one back, make the \
-         change again on the current file in the PiDroid repository (using the copy here), commit it and call propose_source_change. \
-         A file named `<path>.deleted` marks a file you had deleted.\n\n"
-    );
-    for p in parked {
-        let (name, bytes): (String, &[u8]) = match &p.entry {
-            OverlayEntry::Edited { bytes, .. } | OverlayEntry::New { bytes } => {
-                (p.path.clone(), bytes)
-            }
-            OverlayEntry::Deleted { .. } => (format!("{}.deleted", p.path), b""),
-        };
-        let target = tmp.join(&name);
-        std::fs::create_dir_all(target.parent().expect("a path under src/"))?;
-        std::fs::write(&target, bytes)?;
-        why.push_str(&format!("- `{name}`: {}\n", p.reason));
-    }
-    std::fs::write(tmp.join(WHY_FILE), why)?;
-    remove_any(&dir)?;
-    std::fs::rename(&tmp, &dir)?;
-    crate::datadir::sync_dir(&top)
-}
-
-/// Removes `path` (a file, a link, or a directory with what is in it); absent is fine.
-fn remove_any(path: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-/// Removes `path` unless it is a real directory.
-fn remove_unless_dir(path: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(m) if m.is_dir() => Ok(()),
-        _ => remove_any(path),
     }
 }
 
@@ -699,15 +834,85 @@ pub fn clear_notice_record(root: &Path) {
     }
 }
 
+/// Builds commits for the tests with the `git` binary.
+#[cfg(test)]
+pub(crate) mod test_git {
+    use std::path::Path;
+    use std::process::Command;
+
+    /// Runs `git` in `dir` with no user or system configuration, fixed identities and dates, and `env`.
+    pub fn run(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> String {
+        let mut cmd = Command::new("git");
+        cmd.args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Ann")
+            .env("GIT_AUTHOR_EMAIL", "ann@example.com")
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_NAME", "Ann")
+            .env("GIT_COMMITTER_EMAIL", "ann@example.com")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// An empty repository at `dir` (a work tree with `.git`).
+    pub fn init(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        run(dir, &["init", "-q", "-b", "main", "."], &[]);
+    }
+
+    /// Writes the commit of exactly `files` (paths from the repository's root) with `parents` into the repository at
+    /// `repo`, touching no ref, index or work-tree file. Its id.
+    pub fn commit<'a>(
+        repo: &Path,
+        parents: &[&str],
+        files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+        message: &str,
+    ) -> String {
+        let scratch = tempfile::tempdir().unwrap();
+        let work = scratch.path().join("w");
+        std::fs::create_dir(&work).unwrap();
+        for (path, bytes) in files {
+            let at = work.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        let index = scratch.path().join("index");
+        let git_dir = repo.join(".git");
+        let env = [
+            ("GIT_INDEX_FILE", index.as_path()),
+            ("GIT_DIR", git_dir.as_path()),
+            ("GIT_WORK_TREE", work.as_path()),
+        ];
+        run(&work, &["add", "-A", "."], &env);
+        let tree = run(&work, &["write-tree"], &env);
+        let mut args = vec!["commit-tree", tree.as_str(), "-m", message];
+        for p in parents {
+            args.push("-p");
+            args.push(*p);
+        }
+        run(&work, &args, &env)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_git;
     use super::*;
     use crate::broker::SystemClock;
-    use crate::jsbuild::source::BaseManifest;
+    use crate::jsbuild::overlay::{hex_sha256, OverlayEntry};
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
-
-    const OLD: &str = "oldcommit";
-    const NEW: &str = "newcommit";
 
     /// Evaluates without building: the candidate passes unless `fail_if` says the tree's overlay fails.
     struct Fake {
@@ -782,6 +987,7 @@ mod tests {
         }
     }
 
+    /// Installs `files` (`src/...`) as the base at `commit`, with the stamp `install_base` checks.
     fn write_base(root: &Path, commit: &str, interface: u32, files: &[(&str, &str)]) -> BaseTree {
         let dir = root.join("js").join("base");
         let _ = std::fs::remove_dir_all(&dir);
@@ -801,19 +1007,17 @@ mod tests {
             m.files.insert(p.to_string(), hex_sha256(text.as_bytes()));
         }
         std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        std::fs::write(
+            dir.join(crate::resources::STAMP),
+            super::super::source::BASE_SHA256,
+        )
+        .unwrap();
         BaseTree { dir, manifest: m }
     }
 
-    fn edited(old_text: &str, new_text: &str) -> OverlayEntry {
-        OverlayEntry::Edited {
-            bytes: new_text.as_bytes().to_vec(),
-            base_hash: hex_sha256(old_text.as_bytes()),
-        }
-    }
-
-    fn gen_meta(commit: &str) -> GenMeta {
+    fn gen_meta(base_commit: &str, commit: &str) -> GenMeta {
         GenMeta {
-            base_commit: commit.into(),
+            base_commit: base_commit.into(),
             commit: commit.into(),
             interface: crate::agent::INTERFACE_VERSION,
             created_ms: 1,
@@ -823,35 +1027,132 @@ mod tests {
         }
     }
 
-    /// A data directory whose installed base is `old_files` at [`OLD`] with `overlay` as the active generation (and the
-    /// install_base stamp matching a base the test then replaces with `new_files` at [`NEW`]).
+    /// A file of the repository: `src/...` paths are `runtime-js/src/...`, others are from the root.
+    fn repo_path(p: &str) -> String {
+        if p.starts_with("src/") {
+            format!("runtime-js/{p}")
+        } else {
+            p.to_string()
+        }
+    }
+
+    type Files = BTreeMap<String, Vec<u8>>;
+
+    fn files_of(src: &[(&str, &str)]) -> Files {
+        let mut f: Files = src
+            .iter()
+            .map(|(p, t)| (repo_path(p), t.as_bytes().to_vec()))
+            .collect();
+        f.insert("README.md".into(), b"readme\n".to_vec());
+        f
+    }
+
+    fn commit_files(store: &Path, parents: &[&str], files: &Files, message: &str) -> String {
+        test_git::commit(
+            store,
+            parents,
+            files.iter().map(|(p, b)| (p.as_str(), b.as_slice())),
+            message,
+        )
+    }
+
+    /// One user commit: its message and its edits (`None` deletes).
+    type Change<'a> = (&'a str, &'a [(&'a str, Option<&'a str>)]);
+
+    /// A data directory after an APK update: the store holds the old shipped commit (`old_files`), the user's
+    /// `commits` on it and the new shipped commit (`new_files`, installed as the base at `new_interface`); the active
+    /// generation was installed from the last commit.
     struct Fixture {
         dir: tempfile::TempDir,
         old_id: u64,
+        old_base: String,
+        /// The user's commits, oldest first.
+        commits: Vec<String>,
         new_base: BaseTree,
+    }
+
+    impl Fixture {
+        fn store(&self) -> gix::Repository {
+            git::open_isolated(&repo::store_dir(self.dir.path())).unwrap()
+        }
+
+        fn new_commit(&self) -> String {
+            self.new_base.manifest.repo_commit.clone()
+        }
     }
 
     fn fixture(
         old_files: &[(&str, &str)],
-        overlay: Overlay,
+        commits: &[Change],
         new_files: &[(&str, &str)],
         new_interface: u32,
     ) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
+        // The JS data directory first (it refuses a `js/` it did not make), then the store in it.
         let store = GenerationStore::open(dir.path()).unwrap();
-        write_base(dir.path(), OLD, crate::agent::INTERFACE_VERSION, old_files);
-        let old_id = store.install(&overlay, gen_meta(OLD)).unwrap();
-        // The update: the new base is unpacked. The stamp is what `install_base` checks; `reconcile_with` reads the
-        // base through it, so it must name the archive the test's base stands in for.
-        let new_base = write_base(dir.path(), NEW, new_interface, new_files);
-        std::fs::write(
-            dir.path().join("js/base").join(crate::resources::STAMP),
-            super::super::source::BASE_SHA256,
-        )
-        .unwrap();
+        let store_path = repo::store_dir(dir.path());
+        test_git::init(&store_path);
+        let old = files_of(old_files);
+        let old_base = commit_files(&store_path, &[], &old, "PiDroid 1");
+        let mut files = old.clone();
+        let mut ids: Vec<String> = Vec::new();
+        for (message, edits) in commits {
+            for (p, text) in *edits {
+                match text {
+                    Some(t) => files.insert(repo_path(p), t.as_bytes().to_vec()),
+                    None => files.remove(&repo_path(p)),
+                };
+            }
+            let parent = ids.last().cloned().unwrap_or_else(|| old_base.clone());
+            ids.push(commit_files(&store_path, &[&parent], &files, message));
+        }
+        let new_commit = commit_files(&store_path, &[], &files_of(new_files), "PiDroid 2");
+        // The generation's overlay: its src against the old shipped commit.
+        let mut overlay = Overlay::default();
+        for (path, bytes) in &files {
+            let Some(src) = path.strip_prefix("runtime-js/") else {
+                continue;
+            };
+            match old.get(path) {
+                Some(b) if b == bytes => {}
+                Some(b) => {
+                    overlay.files.insert(
+                        src.to_string(),
+                        OverlayEntry::Edited {
+                            bytes: bytes.clone(),
+                            base_hash: hex_sha256(b),
+                        },
+                    );
+                }
+                None => {
+                    overlay.files.insert(
+                        src.to_string(),
+                        OverlayEntry::New {
+                            bytes: bytes.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        for (path, b) in &old {
+            if let (Some(src), false) = (path.strip_prefix("runtime-js/"), files.contains_key(path))
+            {
+                overlay.files.insert(
+                    src.to_string(),
+                    OverlayEntry::Deleted {
+                        base_hash: hex_sha256(b),
+                    },
+                );
+            }
+        }
+        let tip = ids.last().cloned().unwrap_or_else(|| old_base.clone());
+        let old_id = store.install(&overlay, gen_meta(&old_base, &tip)).unwrap();
+        let new_base = write_base(dir.path(), &new_commit, new_interface, new_files);
         Fixture {
             dir,
             old_id,
+            old_base,
+            commits: ids,
             new_base,
         }
     }
@@ -865,15 +1166,6 @@ mod tests {
         }
     }
 
-    fn overlay_of(entries: Vec<(&str, OverlayEntry)>) -> Overlay {
-        Overlay {
-            files: entries
-                .into_iter()
-                .map(|(p, e)| (p.to_string(), e))
-                .collect(),
-        }
-    }
-
     async fn run(f: &Fixture, ev: &Arc<Fake>) -> Reconciled {
         let env = env_for(f, ev.clone());
         let (id, overlay, meta) = env.store.read_active().unwrap().unwrap();
@@ -881,265 +1173,339 @@ mod tests {
         reconcile(&env, &meta, &overlay, &f.new_base).await
     }
 
+    fn parents(store: &gix::Repository, id: &str) -> Vec<String> {
+        let c = git::read_commit(store, ObjectId::from_hex(id.as_bytes()).unwrap()).unwrap();
+        c.parents.iter().map(ObjectId::to_string).collect()
+    }
+
+    fn src_file(store: &gix::Repository, id: &str, path: &str) -> String {
+        let files =
+            git::files_under(store, ObjectId::from_hex(id.as_bytes()).unwrap(), "").unwrap();
+        match &files[path] {
+            git::Entry::File { bytes } => String::from_utf8(bytes.clone()).unwrap(),
+            e => panic!("{e:?}"),
+        }
+    }
+
     const A0: &str = "a v0\n";
     const A1: &str = "a v1\n";
     const A_EDIT: &str = "a mine\n";
     const B0: &str = "b v0\n";
+    const IV: u32 = crate::agent::INTERFACE_VERSION;
 
     #[tokio::test]
-    async fn unchanged_base_keeps() {
-        let o = overlay_of(vec![("src/a.ts", edited(A0, A_EDIT))]);
+    async fn a_clean_replay_is_checked_and_installed() {
         let f = fixture(
             &[("src/a.ts", A0), ("src/b.ts", B0)],
-            o.clone(),
+            &[
+                ("edit a", &[("src/a.ts", Some(A_EDIT))]),
+                ("add n", &[("src/n.ts", Some("n\n"))]),
+            ],
             &[("src/a.ts", A0), ("src/b.ts", "b v1\n")],
-            crate::agent::INTERFACE_VERSION,
+            IV,
         );
         let ev = Fake::passing();
         let r = run(&f, &ev).await;
-        assert_eq!(r.kept, o);
-        assert!(r.dropped.is_empty() && r.parked.is_empty());
         assert_eq!(r.outcome, Outcome::Applied);
-        assert_eq!(ev.calls(), 1, "the kept tree is evaluated");
-    }
-
-    #[tokio::test]
-    async fn identical_to_new_base_drops() {
-        let o = overlay_of(vec![("src/a.ts", edited(A0, A1))]);
-        let f = fixture(
-            &[("src/a.ts", A0)],
-            o,
-            &[("src/a.ts", A1)],
-            crate::agent::INTERFACE_VERSION,
-        );
-        let ev = Fake::passing();
-        let r = run(&f, &ev).await;
-        assert_eq!(r.dropped, vec!["src/a.ts".to_string()]);
-        assert!(r.kept.files.is_empty() && r.parked.is_empty());
-        assert_eq!(ev.calls(), 0, "nothing is left to run");
-    }
-
-    #[tokio::test]
-    async fn changed_base_parks() {
-        let o = overlay_of(vec![("src/a.ts", edited(A0, A_EDIT))]);
-        let f = fixture(
-            &[("src/a.ts", A0)],
-            o,
-            &[("src/a.ts", A1)],
-            crate::agent::INTERFACE_VERSION,
-        );
-        let r = run(&f, &Fake::passing()).await;
-        assert!(r.kept.files.is_empty() && r.dropped.is_empty());
-        assert_eq!(r.parked.len(), 1);
-        assert_eq!(r.parked[0].path, "src/a.ts");
-        assert_eq!(r.outcome, Outcome::Applied);
-    }
-
-    #[tokio::test]
-    async fn deleted_file_with_changed_base_parks() {
-        let o = overlay_of(vec![(
-            "src/a.ts",
-            OverlayEntry::Deleted {
-                base_hash: hex_sha256(A0.as_bytes()),
-            },
-        )]);
-        let f = fixture(
-            &[("src/a.ts", A0)],
-            o,
-            &[("src/a.ts", A1)],
-            crate::agent::INTERFACE_VERSION,
-        );
-        let r = run(&f, &Fake::passing()).await;
-        assert_eq!(r.parked.len(), 1);
-        assert!(matches!(r.parked[0].entry, OverlayEntry::Deleted { .. }));
-        assert!(r.kept.files.is_empty());
-    }
-
-    #[tokio::test]
-    async fn new_file_that_now_exists_in_the_base_parks() {
-        let o = overlay_of(vec![(
-            "src/n.ts",
-            OverlayEntry::New {
-                bytes: b"mine\n".to_vec(),
-            },
-        )]);
-        let f = fixture(
-            &[("src/a.ts", A0)],
-            o,
-            &[("src/a.ts", A0), ("src/n.ts", "theirs\n")],
-            crate::agent::INTERFACE_VERSION,
-        );
-        let r = run(&f, &Fake::passing()).await;
-        assert_eq!(r.parked.len(), 1);
-        assert_eq!(r.parked[0].path, "src/n.ts");
-        assert!(r.kept.files.is_empty() && r.dropped.is_empty());
-    }
-
-    #[tokio::test]
-    async fn mixed_overlay_is_evaluated_as_a_whole() {
-        // Each file passes its own rule (the base file is unchanged), but the two together fail the smoke suite.
-        let o = overlay_of(vec![
-            ("src/a.ts", edited(A0, A_EDIT)),
-            ("src/b.ts", edited(B0, "b mine\n")),
-            ("src/c.ts", edited("c v0\n", "c mine\n")),
-        ]);
-        let f = fixture(
-            &[("src/a.ts", A0), ("src/b.ts", B0), ("src/c.ts", "c v0\n")],
-            o,
-            // c changed upstream (parked by its own rule); a and b are unchanged.
-            &[("src/a.ts", A0), ("src/b.ts", B0), ("src/c.ts", "c v1\n")],
-            crate::agent::INTERFACE_VERSION,
-        );
-        let ev = Fake::failing_when(|o| {
-            o.files.contains_key("src/a.ts") && o.files.contains_key("src/b.ts")
-        });
-        let r = run(&f, &ev).await;
-        assert!(matches!(&r.outcome, Outcome::WholeParked(w) if w.contains("smoke step turn")));
-        assert!(r.kept.files.is_empty(), "no part boots");
-        let paths: Vec<&str> = r.parked.iter().map(|p| p.path.as_str()).collect();
-        assert_eq!(paths, ["src/a.ts", "src/b.ts", "src/c.ts"]);
+        assert_eq!(r.replayed.len(), 2);
         assert_eq!(
-            *ev.seen.lock().unwrap(),
-            vec![vec!["src/a.ts".to_string(), "src/b.ts".to_string()]],
-            "the candidate holds the files that were kept, evaluated once"
+            r.overlay.files.keys().collect::<Vec<_>>(),
+            ["src/a.ts", "src/n.ts"]
         );
-        // Persisting it: the old generation is parked, nothing new is active, the base boots.
-        let env = env_for(&f, ev.clone());
+        assert_eq!(ev.calls(), 1, "the candidate is evaluated once");
+        let store = f.store();
+        assert_eq!(parents(&store, &r.replayed[0]), [f.new_commit()]);
+        assert_eq!(parents(&store, &r.replayed[1]), [r.replayed[0].clone()]);
+        // The new base's change and the user's, together.
+        assert_eq!(
+            src_file(&store, &r.replayed[1], "runtime-js/src/b.ts"),
+            "b v1\n"
+        );
+        assert_eq!(
+            src_file(&store, &r.replayed[1], "runtime-js/src/a.ts"),
+            A_EDIT
+        );
+        let c = git::read_commit(
+            &store,
+            ObjectId::from_hex(r.replayed[0].as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(c.author.name, "Ann");
+        assert_eq!(c.message, "edit a\n");
+        assert_eq!(c.committer.email, "build@pidroid.invalid");
+
+        // Persisting it: a new generation on the new base, from the last replayed commit; the old one parked.
+        let env = env_for(&f, Fake::passing());
         let report = reconcile_with(&env).await.unwrap().unwrap();
-        assert!(report.whole.is_some() && report.notice_needed());
-        assert_eq!(env.store.active_generation(), None);
+        let id = report.generation.unwrap();
+        let (active, overlay, meta) = env.store.read_active().unwrap().unwrap();
+        assert_eq!(active, id);
+        assert_eq!(meta.base_commit, f.new_commit());
+        assert_eq!(
+            &meta.commit,
+            r.replayed.last().unwrap(),
+            "the same commits again"
+        );
+        assert_eq!(meta.description, "make it blue");
+        assert_eq!(overlay, r.overlay);
+        overlay.validate(&f.new_base.manifest).unwrap();
         assert!(env
             .store
             .list()
             .iter()
-            .all(|g| g.id != f.old_id || g.parked.is_some()));
-    }
-
-    #[tokio::test]
-    async fn interface_change_parks_everything_without_a_build() {
-        let o = overlay_of(vec![
-            ("src/a.ts", edited(A0, A_EDIT)),
-            ("src/b.ts", edited(B0, "b v1\n")),
-        ]);
-        // b would be dropped as upstreamed, a kept: the interface change parks both and builds nothing.
-        let f = fixture(
-            &[("src/a.ts", A0), ("src/b.ts", B0)],
-            o,
-            &[("src/a.ts", A0), ("src/b.ts", "b v1\n")],
-            crate::agent::INTERFACE_VERSION + 1,
-        );
-        let ev = Fake::passing();
-        let r = run(&f, &ev).await;
-        assert_eq!(r.parked.len(), 2);
-        assert!(r.kept.files.is_empty() && r.dropped.is_empty());
-        assert!(matches!(r.outcome, Outcome::WholeParked(_)));
-        assert_eq!(ev.calls(), 0);
-    }
-
-    #[tokio::test]
-    async fn nothing_parked_files_no_inbox_item() {
-        let o = overlay_of(vec![
-            ("src/a.ts", edited(A0, A_EDIT)),
-            ("src/b.ts", edited(B0, "b v1\n")),
-        ]);
-        // a is kept, b is upstreamed: one new generation on the new base, no item.
-        let f = fixture(
-            &[("src/a.ts", A0), ("src/b.ts", B0)],
-            o,
-            &[("src/a.ts", A0), ("src/b.ts", "b v1\n")],
-            crate::agent::INTERFACE_VERSION,
-        );
-        let env = env_for(&f, Fake::passing());
-        let report = reconcile_with(&env).await.unwrap().unwrap();
-        assert!(!report.notice_needed());
-        assert_eq!(report.dropped, vec!["src/b.ts".to_string()]);
-        assert!(read_notice_record(f.dir.path()).is_none());
-        assert!(!parked_dir(f.dir.path()).exists());
-        // The new generation: only the kept file, stamped with the new base, and a later proposal is current on it.
-        let id = report.generation.unwrap();
-        assert_ne!(id, f.old_id);
-        let (active, overlay, meta) = env.store.read_active().unwrap().unwrap();
-        assert_eq!(active, id);
-        assert_eq!(meta.base_commit, NEW);
-        assert_eq!(meta.description, "make it blue");
-        assert_eq!(overlay.files.keys().collect::<Vec<_>>(), ["src/a.ts"]);
-        overlay.validate(&f.new_base.manifest).unwrap();
-        let staged = StagedSource {
-            description: "x".into(),
-            proposed: Arc::new(ProposedCommit::for_test(overlay.clone())),
-            based_on: Some(id),
-            base_commit: NEW.into(),
-        };
-        assert!(staged.is_current(&env.store, NEW));
-        // The old one is parked, and a second start has nothing to do.
-        let old = env
-            .store
-            .list()
-            .into_iter()
-            .find(|g| g.id == f.old_id)
-            .unwrap();
-        assert!(old.parked.is_some());
-        let again = reconcile_with(&env).await.unwrap();
-        assert!(again.is_none());
-    }
-
-    #[tokio::test]
-    async fn parked_files_are_readable_and_the_item_is_owed_once() {
-        let o = overlay_of(vec![
-            ("src/a.ts", edited(A0, A_EDIT)),
-            ("src/b.ts", edited(B0, "b mine\n")),
-            (
-                "src/gone.ts",
-                OverlayEntry::Deleted {
-                    base_hash: hex_sha256(b"g0\n"),
-                },
-            ),
-        ]);
-        let f = fixture(
-            &[("src/a.ts", A0), ("src/b.ts", B0), ("src/gone.ts", "g0\n")],
-            o,
-            &[("src/a.ts", A1), ("src/b.ts", B0), ("src/gone.ts", "g1\n")],
-            crate::agent::INTERFACE_VERSION,
-        );
-        let env = env_for(&f, Fake::passing());
-        let report = reconcile_with(&env).await.unwrap().unwrap();
-        assert_eq!(report.parked, ["src/a.ts", "src/gone.ts"]);
-        let dir = parked_dir(f.dir.path()).join(update_folder(NEW));
-        assert_eq!(
-            std::fs::read_to_string(dir.join("src/a.ts")).unwrap(),
-            A_EDIT
-        );
-        assert_eq!(std::fs::read(dir.join("src/gone.ts.deleted")).unwrap(), b"");
-        let why = std::fs::read_to_string(dir.join(WHY_FILE)).unwrap();
-        assert!(
-            why.contains("src/a.ts") && why.contains("propose_source_change"),
-            "{why}"
-        );
-        // b is kept in the new generation.
-        let (_, overlay, _) = env.store.read_active().unwrap().unwrap();
-        assert_eq!(overlay.files.keys().collect::<Vec<_>>(), ["src/b.ts"]);
-        // The item is still owed until it is filed; a restart before that gets the same report.
+            .any(|g| g.id == f.old_id && g.parked.is_some()));
+        // One item, owed until it is filed.
         let owed = StartReport {
+            notice: Some(UpdateNotice::Applied {
+                base: f.new_commit(),
+            }),
             generation: None,
-            ..report.clone()
         };
+        assert_eq!(read_notice_record(f.dir.path()), Some(owed.clone()));
+        assert_eq!(
+            report.notice_detail().unwrap(),
+            serde_json::json!({"result": "applied", "base": &f.new_commit()[..12]})
+        );
         assert_eq!(reconcile_with(&env).await.unwrap(), Some(owed));
         clear_notice_record(f.dir.path());
         assert_eq!(reconcile_with(&env).await.unwrap(), None);
     }
 
     #[tokio::test]
-    async fn reconcile_is_idempotent_if_interrupted() {
-        let o = overlay_of(vec![
-            ("src/a.ts", edited(A0, A_EDIT)),
-            ("src/b.ts", edited(B0, "b mine\n")),
-        ]);
+    async fn an_upstreamed_commit_is_dropped() {
         let f = fixture(
             &[("src/a.ts", A0), ("src/b.ts", B0)],
-            o,
+            &[
+                ("same as upstream", &[("src/a.ts", Some(A1))]),
+                ("edit b", &[("src/b.ts", Some("b mine\n"))]),
+            ],
             &[("src/a.ts", A1), ("src/b.ts", B0)],
-            crate::agent::INTERFACE_VERSION,
+            IV,
         );
+        let r = run(&f, &Fake::passing()).await;
+        assert_eq!(r.outcome, Outcome::Applied);
+        assert_eq!(r.replayed.len(), 1, "the first commit became empty");
+        assert_eq!(parents(&f.store(), &r.replayed[0]), [f.new_commit()]);
+        assert_eq!(r.overlay.files.keys().collect::<Vec<_>>(), ["src/b.ts"]);
+    }
+
+    #[tokio::test]
+    async fn everything_upstreamed_leaves_nothing_to_run_or_tell() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("same as upstream", &[("src/a.ts", Some(A1))])],
+            &[("src/a.ts", A1)],
+            IV,
+        );
+        let ev = Fake::passing();
+        let r = run(&f, &ev).await;
+        assert_eq!(r.outcome, Outcome::Applied);
+        assert!(r.replayed.is_empty() && r.overlay.files.is_empty());
+        assert_eq!(ev.calls(), 0);
+        // A record an earlier, cut-off run left is withdrawn.
+        write_notice_record(
+            f.dir.path(),
+            &StartReport {
+                notice: Some(UpdateNotice::Applied { base: "x".into() }),
+                generation: None,
+            },
+        )
+        .unwrap();
+        let env = env_for(&f, ev);
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert!(!report.notice_needed());
+        assert_eq!(env.store.active_generation(), None);
+        assert!(read_notice_record(f.dir.path()).is_none());
+        assert!(env.store.list()[0].parked.is_some());
+        assert_eq!(
+            reconcile_with(&env).await.unwrap(),
+            None,
+            "no spurious item"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overlapping_change_is_a_conflict_and_the_base_boots() {
+        let f = fixture(
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            &[
+                ("edit b", &[("src/b.ts", Some("b mine\n"))]),
+                (
+                    "Make it blue\n\nLonger text.",
+                    &[("src/a.ts", Some(A_EDIT))],
+                ),
+            ],
+            &[("src/a.ts", A1), ("src/b.ts", B0)],
+            IV,
+        );
+        let ev = Fake::passing();
+        let r = run(&f, &ev).await;
+        assert_eq!(
+            r.outcome,
+            Outcome::Conflict {
+                commit: f.commits[1].clone(),
+                paths: vec!["runtime-js/src/a.ts".into()],
+            }
+        );
+        assert_eq!(r.subject, "Make it blue");
+        assert_eq!(ev.calls(), 0);
+        let env = env_for(&f, ev);
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert_eq!(env.store.active_generation(), None, "the base boots");
+        assert!(report.generation.is_none());
+        let detail = report.notice_detail().unwrap();
+        assert_eq!(detail["result"], "conflict");
+        assert_eq!(detail["subject"], "Make it blue");
+        assert_eq!(detail["files"], serde_json::json!(["runtime-js/src/a.ts"]));
+        assert_eq!(detail["count"], 1);
+        let parked = env.store.list()[0].parked.clone().unwrap();
+        assert!(parked.contains("conflict"), "{parked}");
+        // A restart before the item is filed gets the same item.
+        assert_eq!(reconcile_with(&env).await.unwrap(), Some(report));
+    }
+
+    #[tokio::test]
+    async fn a_merge_commit_in_the_chain_is_a_conflict() {
+        let f = fixture(
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            IV,
+        );
+        // A side branch from the old base, merged.
+        let store_path = repo::store_dir(f.dir.path());
+        let mut side = files_of(&[("src/a.ts", A0), ("src/b.ts", "b side\n")]);
+        let side_id = commit_files(&store_path, &[&f.old_base], &side, "side");
+        side.insert("runtime-js/src/a.ts".into(), A_EDIT.as_bytes().to_vec());
+        let merge = commit_files(&store_path, &[&f.commits[0], &side_id], &side, "Merge side");
+        let env = env_for(&f, Fake::passing());
+        let (_, overlay, _) = env.store.read_active().unwrap().unwrap();
+        let r = reconcile(&env, &gen_meta(&f.old_base, &merge), &overlay, &f.new_base).await;
+        assert_eq!(
+            r.outcome,
+            Outcome::Conflict {
+                commit: merge,
+                paths: vec!["runtime-js/src/b.ts".into()],
+            }
+        );
+        assert_eq!(r.subject, "Merge side");
+    }
+
+    #[tokio::test]
+    async fn an_interface_change_names_every_commit_without_a_replay() {
+        let f = fixture(
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            &[
+                ("first", &[("src/a.ts", Some(A_EDIT))]),
+                (
+                    "second",
+                    &[("README.md", Some("mine\n")), ("src/n.ts", Some("n\n"))],
+                ),
+            ],
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            IV + 1,
+        );
+        let ev = Fake::passing();
+        let r = run(&f, &ev).await;
+        assert_eq!(
+            r.outcome,
+            Outcome::Conflict {
+                commit: f.commits[0].clone(),
+                paths: vec![
+                    "README.md".into(),
+                    "runtime-js/src/a.ts".into(),
+                    "runtime-js/src/n.ts".into()
+                ],
+            }
+        );
+        assert_eq!(r.subject, "first");
+        assert!(r.replayed.is_empty());
+        assert_eq!(ev.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_candidate_that_fails_its_check_boots_the_base() {
+        let f = fixture(
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            &[
+                ("edit a", &[("src/a.ts", Some(A_EDIT))]),
+                ("edit b", &[("src/b.ts", Some("b mine\n"))]),
+            ],
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            IV,
+        );
+        // Each change is fine on its own; the two together fail the smoke suite.
+        let ev = Fake::failing_when(|o| {
+            o.files.contains_key("src/a.ts") && o.files.contains_key("src/b.ts")
+        });
+        let r = run(&f, &ev).await;
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(w) if w.contains("smoke step turn")),
+            "{:?}",
+            r.outcome
+        );
+        let env = env_for(&f, ev.clone());
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert_eq!(env.store.active_generation(), None);
+        assert!(env.store.list()[0].parked.is_some());
+        let detail = report.notice_detail().unwrap();
+        assert_eq!(detail["result"], "failed");
+        assert_eq!(
+            detail["files"],
+            serde_json::json!(["runtime-js/src/a.ts", "runtime-js/src/b.ts"])
+        );
+        assert!(detail["reason"]
+            .as_str()
+            .unwrap()
+            .contains("smoke step turn"));
+    }
+
+    #[tokio::test]
+    async fn a_generation_without_a_commit_fails_clearly() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let env = env_for(&f, Fake::passing());
+        let (_, overlay, _) = env.store.read_active().unwrap().unwrap();
+        let r = reconcile(&env, &gen_meta(&f.old_base, ""), &overlay, &f.new_base).await;
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(w) if w.contains("no record of the commit")),
+            "{:?}",
+            r.outcome
+        );
+        assert_eq!(r.edited, ["runtime-js/src/a.ts"]);
+    }
+
+    #[tokio::test]
+    async fn a_change_outside_src_alone_is_carried_over_and_the_base_runs() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("docs", &[("README.md", Some("mine\n"))])],
+            &[("src/a.ts", A1)],
+            IV,
+        );
+        let ev = Fake::passing();
+        let env = env_for(&f, ev.clone());
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert_eq!(ev.calls(), 0, "nothing of PiDroid's code to check");
+        assert!(report.generation.is_none());
+        assert_eq!(env.store.active_generation(), None);
+        assert!(env.store.list()[0].parked.is_some());
+        assert!(matches!(report.notice, Some(UpdateNotice::Applied { .. })));
+    }
+
+    #[tokio::test]
+    async fn reconcile_is_idempotent_if_interrupted() {
+        let f = fixture(
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            &[("edit b", &[("src/b.ts", Some("b mine\n"))])],
+            &[("src/a.ts", A1), ("src/b.ts", B0)],
+            IV,
+        );
+        let expected = run(&f, &Fake::passing()).await.replayed;
         // A crash after the new generation is written and before `active` is flipped.
         let env = env_for(&f, Fake::passing());
         env.store.fail_next_install_before_flip();
@@ -1150,13 +1516,15 @@ mod tests {
             "still the old one"
         );
         drop(env);
-        // The next start (a fresh store sweeps the unflipped directory) does it all again, cleanly.
+        // The next start (a fresh store sweeps the unflipped directory) does it all again, with the same commits.
         let env = env_for(&f, Fake::passing());
         let ids: Vec<u64> = env.store.list().iter().map(|g| g.id).collect();
         assert_eq!(ids, [f.old_id], "no half-written generation is left");
         let report = reconcile_with(&env).await.unwrap().unwrap();
         let id = report.generation.unwrap();
         assert_eq!(env.store.active_generation(), Some(id));
+        let (_, _, meta) = env.store.read_active().unwrap().unwrap();
+        assert_eq!(&meta.commit, expected.last().unwrap());
         let listed = env.store.list();
         assert_eq!(listed.len(), 2);
         assert!(listed
@@ -1165,41 +1533,35 @@ mod tests {
             .unwrap()
             .parked
             .is_some());
-        assert_eq!(report.parked, ["src/a.ts"]);
-        // And a cut after the flip (the old generation not yet parked) finds nothing left to do.
-        assert_eq!(
-            read_notice_record(f.dir.path()).as_ref(),
-            Some(&StartReport {
-                generation: None,
-                ..report.clone()
-            }),
-            "the owed item survives"
-        );
-        assert_eq!(
-            reconcile_with(&env).await.unwrap(),
-            Some(StartReport {
-                generation: None,
-                ..report
-            })
-        );
+        // And a cut after the flip finds nothing left to do but the item.
+        let owed = StartReport {
+            generation: None,
+            ..report
+        };
+        assert_eq!(reconcile_with(&env).await.unwrap(), Some(owed));
     }
 
     #[tokio::test]
-    async fn a_check_that_could_not_run_parks_nothing_and_the_next_start_retries() {
-        let o = overlay_of(vec![
-            ("src/a.ts", edited(A0, A_EDIT)),
-            ("src/b.ts", edited(B0, "b mine\n")),
-        ]);
+    async fn a_check_that_could_not_run_sets_nothing_aside_and_the_next_start_retries() {
         let f = fixture(
             &[("src/a.ts", A0), ("src/b.ts", B0)],
-            o.clone(),
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
             &[("src/a.ts", A0), ("src/b.ts", B0)],
-            crate::agent::INTERFACE_VERSION,
+            IV,
         );
-        // The converter times out: nothing is parked, no item is filed, the original code boots.
+        // An item a cut-off run owed is withdrawn too: what happens is not known yet.
+        write_notice_record(
+            f.dir.path(),
+            &StartReport {
+                notice: Some(UpdateNotice::Applied { base: "x".into() }),
+                generation: None,
+            },
+        )
+        .unwrap();
+        // The converter times out: nothing is set aside, no item is filed, the original code boots.
         let env = env_for(&f, Fake::passing().transient(true));
         let report = reconcile_with(&env).await.unwrap().unwrap();
-        assert!(!report.notice_needed() && report.whole.is_none() && report.generation.is_none());
+        assert!(!report.notice_needed() && report.generation.is_none());
         assert_eq!(
             env.store.active_generation(),
             None,
@@ -1211,18 +1573,15 @@ mod tests {
             listed[0].parked.is_none(),
             "the generation is not set aside"
         );
-        assert!(!parked_dir(f.dir.path()).exists());
         assert!(read_notice_record(f.dir.path()).is_none());
-        // The same start repeated before anything changed: still nothing lost (the watchdog sees the base only).
         drop(env);
-        // The next start, with the converter answering: the edits are checked and kept.
+        // The next start, with the converter answering: the commits are replayed and installed.
         let env = env_for(&f, Fake::passing());
         let report = reconcile_with(&env).await.unwrap().unwrap();
         let id = report.generation.expect("a new generation");
         assert_eq!(env.store.active_generation(), Some(id));
-        let (_, kept, meta) = env.store.read_active().unwrap().unwrap();
-        assert_eq!(kept, o);
-        assert_eq!(meta.base_commit, NEW);
+        let (_, _, meta) = env.store.read_active().unwrap().unwrap();
+        assert_eq!(meta.base_commit, f.new_commit());
         assert!(!deferred_path(f.dir.path()).exists());
         let old = env
             .store
@@ -1230,20 +1589,29 @@ mod tests {
             .into_iter()
             .find(|g| g.id == f.old_id)
             .unwrap();
-        assert!(
-            old.parked.is_some(),
-            "replaced by the new one, as a normal reconcile does"
+        assert!(old.parked.is_some(), "replaced by the new one");
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_read_from_disk_defers() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
         );
+        std::fs::remove_dir_all(repo::store_dir(f.dir.path())).unwrap();
+        let r = run(&f, &Fake::passing()).await;
+        assert!(matches!(r.outcome, Outcome::Deferred(_)), "{:?}", r.outcome);
     }
 
     #[tokio::test]
     async fn a_choice_made_in_settings_cancels_a_deferred_check() {
-        let o = overlay_of(vec![("src/a.ts", edited(A0, A_EDIT))]);
         let f = fixture(
             &[("src/a.ts", A0)],
-            o,
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
             &[("src/a.ts", A0)],
-            crate::agent::INTERFACE_VERSION,
+            IV,
         );
         let env = env_for(&f, Fake::passing().transient(true));
         reconcile_with(&env).await.unwrap();
@@ -1254,74 +1622,6 @@ mod tests {
         let env = env_for(&f, Fake::passing());
         assert_eq!(reconcile_with(&env).await.unwrap(), None);
         assert_eq!(env.store.active_generation(), None);
-    }
-
-    #[test]
-    fn parked_files_of_an_earlier_update_survive_the_next_one() {
-        let root = tempfile::tempdir().unwrap();
-        let file = |path: &str, text: &str| ParkedFile {
-            path: path.into(),
-            entry: OverlayEntry::New {
-                bytes: text.as_bytes().to_vec(),
-            },
-            reason: "r".into(),
-        };
-        write_parked(root.path(), "build-one", &[file("src/a.ts", "first")]).unwrap();
-        write_parked(root.path(), "build-two", &[file("src/b.ts", "second")]).unwrap();
-        let top = parked_dir(root.path());
-        assert_eq!(
-            std::fs::read_to_string(top.join("build-one/src/a.ts")).unwrap(),
-            "first"
-        );
-        assert_eq!(
-            std::fs::read_to_string(top.join("build-two/src/b.ts")).unwrap(),
-            "second"
-        );
-        assert!(top.join("build-one").join(WHY_FILE).is_file());
-        // A rerun of the same build (a cut-off start) replaces only its own folder.
-        write_parked(root.path(), "build-two", &[file("src/c.ts", "third")]).unwrap();
-        assert!(!top.join("build-two/src/b.ts").exists());
-        assert!(top.join("build-two/src/c.ts").is_file());
-        assert!(top.join("build-one/src/a.ts").is_file());
-        // A link the agent left in the place of the folder is replaced, never written through.
-        #[cfg(unix)]
-        {
-            let outside = tempfile::tempdir().unwrap();
-            std::fs::remove_dir_all(top.join("build-one")).unwrap();
-            std::os::unix::fs::symlink(outside.path(), top.join("build-one")).unwrap();
-            write_parked(root.path(), "build-one", &[file("src/a.ts", "again")]).unwrap();
-            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
-            assert!(top.join("build-one/src/a.ts").is_file());
-        }
-    }
-
-    #[tokio::test]
-    async fn a_stale_notice_record_is_withdrawn_when_nothing_is_parked() {
-        let o = overlay_of(vec![("src/a.ts", edited(A0, A_EDIT))]);
-        let f = fixture(
-            &[("src/a.ts", A0)],
-            o,
-            &[("src/a.ts", A0)],
-            crate::agent::INTERFACE_VERSION,
-        );
-        // An earlier, cut-off run owed an item for files that are not parked now.
-        write_notice_record(
-            f.dir.path(),
-            &StartReport {
-                parked: vec!["src/gone.ts".into()],
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let env = env_for(&f, Fake::passing());
-        let report = reconcile_with(&env).await.unwrap().unwrap();
-        assert!(!report.notice_needed());
-        assert!(read_notice_record(f.dir.path()).is_none());
-        assert_eq!(
-            reconcile_with(&env).await.unwrap(),
-            None,
-            "no spurious item at the next start"
-        );
     }
 
     #[tokio::test]
@@ -1337,31 +1637,31 @@ mod tests {
         };
         assert_eq!(reconcile_with(&env).await.unwrap(), None);
         // An overlay on the base it was made against.
-        write_base(
-            dir.path(),
-            OLD,
-            crate::agent::INTERFACE_VERSION,
-            &[("src/a.ts", A0)],
+        let commit = "c".repeat(40);
+        write_base(dir.path(), &commit, IV, &[("src/a.ts", A0)]);
+        let mut o = Overlay::default();
+        o.files.insert(
+            "src/a.ts".into(),
+            OverlayEntry::Edited {
+                bytes: A_EDIT.as_bytes().to_vec(),
+                base_hash: hex_sha256(A0.as_bytes()),
+            },
         );
-        std::fs::write(
-            dir.path().join("js/base").join(crate::resources::STAMP),
-            super::super::source::BASE_SHA256,
-        )
-        .unwrap();
-        let o = overlay_of(vec![("src/a.ts", edited(A0, A_EDIT))]);
-        let id = store.install(&o, gen_meta(OLD)).unwrap();
+        let id = store.install(&o, gen_meta(&commit, &commit)).unwrap();
         assert_eq!(reconcile_with(&env).await.unwrap(), None);
         assert_eq!(store.active_generation(), Some(id));
         assert_eq!(ev.calls(), 0);
     }
 }
 
-/// The same rules over the real pipeline: Rolldown in the converter, the engine, the smoke suite in a sandbox child.
+/// The replay over the real pipeline: Rolldown in the converter, the engine, the smoke suite in a sandbox child.
 #[cfg(all(test, feature = "test-hooks", feature = "convert-child"))]
 mod pipeline_tests {
+    use super::test_git;
     use super::*;
     use crate::broker::SystemClock;
     use crate::convert::ChildRunner;
+    use crate::jsbuild::overlay::hex_sha256;
     use crate::jsbuild::test_support::{dist_base_tree, MemoCompiler};
     use crate::runtime_child::{DesktopSpawner, ProcessSandbox};
     use std::time::Duration;
@@ -1404,22 +1704,59 @@ mod pipeline_tests {
         BaseTree { dir, manifest: m }
     }
 
-    use crate::jsbuild::source::BaseManifest;
+    /// The real base's `src` as a commit of the store at `root`, with `readme` as its README.
+    fn base_commit(root: &Path, tree: &Tree, readme: &str) -> String {
+        let store = repo::store_dir(root);
+        let mut files: Vec<(String, Vec<u8>)> = tree
+            .files
+            .iter()
+            .filter(|(p, _)| p.starts_with("src/"))
+            .map(|(p, b)| (format!("runtime-js/{p}"), b.clone()))
+            .collect();
+        files.push(("README.md".into(), readme.as_bytes().to_vec()));
+        test_git::commit(
+            &store,
+            &[],
+            files.iter().map(|(p, b)| (p.as_str(), b.as_slice())),
+            "PiDroid",
+        )
+    }
 
+    /// The real base before and after an update that changes only the README, and a user commit on the old one that
+    /// appends `append` to `path`. Reconciled, then written.
     async fn reconcile_edit(path: &str, append: &str) -> (Reconciled, Option<StartReport>) {
         let Some(base) = dist_base_tree() else {
             panic!("no real tree")
         };
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(GenerationStore::open(dir.path()).unwrap());
-        install_real_base(dir.path(), base, "oldcommit");
-        let mut bytes = base.files[path].clone();
-        bytes.extend_from_slice(append.as_bytes());
+        test_git::init(&repo::store_dir(dir.path()));
+        let old_base = base_commit(dir.path(), base, "one\n");
+        let new_commit = base_commit(dir.path(), base, "two\n");
+        let mut edited = base.clone();
+        edited
+            .files
+            .get_mut(path)
+            .unwrap()
+            .extend_from_slice(append.as_bytes());
+        let mut files: Vec<(String, Vec<u8>)> = edited
+            .files
+            .iter()
+            .filter(|(p, _)| p.starts_with("src/"))
+            .map(|(p, b)| (format!("runtime-js/{p}"), b.clone()))
+            .collect();
+        files.push(("README.md".into(), b"one\n".to_vec()));
+        let tip = test_git::commit(
+            &repo::store_dir(dir.path()),
+            &[&old_base],
+            files.iter().map(|(p, b)| (p.as_str(), b.as_slice())),
+            "edit",
+        );
         let mut o = Overlay::default();
         o.files.insert(
             path.to_string(),
-            OverlayEntry::Edited {
-                bytes,
+            super::super::overlay::OverlayEntry::Edited {
+                bytes: edited.files[path].clone(),
                 base_hash: hex_sha256(&base.files[path]),
             },
         );
@@ -1427,8 +1764,8 @@ mod pipeline_tests {
             .install(
                 &o,
                 GenMeta {
-                    base_commit: "oldcommit".into(),
-                    commit: "oldcommit".into(),
+                    base_commit: old_base,
+                    commit: tip,
                     interface: crate::agent::INTERFACE_VERSION,
                     created_ms: 1,
                     smoke: Default::default(),
@@ -1437,8 +1774,7 @@ mod pipeline_tests {
                 },
             )
             .unwrap();
-        // The APK update: the same source under a new build commit.
-        let new_base = install_real_base(dir.path(), base, "newcommit");
+        let new_base = install_real_base(dir.path(), base, &new_commit);
         let env = ReconcileEnv {
             root: dir.path().to_path_buf(),
             store: store.clone(),
@@ -1452,17 +1788,18 @@ mod pipeline_tests {
     }
 
     #[tokio::test]
-    async fn a_kept_edit_passes_the_real_smoke_suite_and_becomes_the_new_generation() {
+    async fn a_replayed_edit_passes_the_real_smoke_suite_and_becomes_the_new_generation() {
         let (rec, report) =
             reconcile_edit("src/interface-version.ts", "\n// kept across the update\n").await;
-        assert_eq!(rec.outcome, Outcome::Applied, "{:?}", rec.parked);
+        assert_eq!(rec.outcome, Outcome::Applied);
         assert!(rec.candidate.as_ref().is_some_and(|c| c.passed));
         let report = report.unwrap();
-        assert!(report.generation.is_some() && !report.notice_needed());
+        assert!(report.generation.is_some());
+        assert!(matches!(report.notice, Some(UpdateNotice::Applied { .. })));
     }
 
     #[tokio::test]
-    async fn a_kept_edit_that_does_not_start_parks_the_whole_overlay() {
+    async fn a_replayed_edit_that_does_not_start_boots_the_base() {
         let (rec, report) = reconcile_edit(
             "src/interface-version.ts",
             "\nthrow new Error(\"broken on purpose\");\n",
@@ -1471,12 +1808,12 @@ mod pipeline_tests {
         // The code's own failure (the edit does not compile): a missing sandbox binary or a converter timeout is `Deferred`,
         // never this.
         assert!(
-            matches!(&rec.outcome, Outcome::WholeParked(why) if why.contains("did not compile")),
+            matches!(&rec.outcome, Outcome::Failed(why) if why.contains("did not compile")),
             "{:?}",
             rec.outcome
         );
         let report = report.unwrap();
-        assert!(report.generation.is_none() && report.notice_needed());
-        assert_eq!(report.parked, ["src/interface-version.ts"]);
+        assert!(report.generation.is_none());
+        assert!(matches!(report.notice, Some(UpdateNotice::Failed { .. })));
     }
 }

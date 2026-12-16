@@ -216,9 +216,8 @@ fn skeleton(dir: &Path, bare: bool) -> io::Result<()> {
         &dir.join("HEAD"),
         format!("ref: refs/heads/{BRANCH}\n").as_bytes(),
     )?;
-    let mut config = format!(
-        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = {bare}\n"
-    );
+    let mut config =
+        format!("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = {bare}\n");
     if !bare {
         config.push_str(&format!(
             "\tlogallrefupdates = true\n[remote \"origin\"]\n\turl = {ORIGIN}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\
@@ -267,23 +266,37 @@ fn add_pack(shipped: &Shipped, packs: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Whether the repository (`git_dir`) has the tag `refs/tags/<tag>`, loose or packed.
-fn ref_exists(git_dir: &Path, tag: &str) -> bool {
-    if exists(&git_dir.join("refs").join("tags").join(tag)) {
+/// Whether the repository (`git_dir`) has the ref `refs/<dir>/<name>`, loose or packed.
+fn ref_exists_in(git_dir: &Path, dir: &[&str], name: &str) -> bool {
+    let mut loose = git_dir.join("refs");
+    for part in dir {
+        loose.push(part);
+    }
+    if exists(&loose.join(name)) {
         return true;
     }
-    let name = format!(" refs/tags/{tag}");
-    fs::read_to_string(git_dir.join("packed-refs")).is_ok_and(|p| p.lines().any(|l| l.ends_with(&name)))
+    let full = format!(" refs/{}/{name}", dir.join("/"));
+    fs::read_to_string(git_dir.join("packed-refs"))
+        .is_ok_and(|p| p.lines().any(|l| l.ends_with(&full)))
 }
 
-/// Writes the tag `refs/tags/<tag>` at `commit` unless the repository (`git_dir`) already has a ref of that name.
-/// Never overwrites. Returns whether it was written.
-fn add_tag(git_dir: &Path, tag: &str, commit: ObjectId) -> io::Result<bool> {
-    let file = git_dir.join("refs").join("tags").join(tag);
-    if ref_exists(git_dir, tag) {
+/// Whether the repository (`git_dir`) has the tag `refs/tags/<tag>`, loose or packed.
+fn ref_exists(git_dir: &Path, tag: &str) -> bool {
+    ref_exists_in(git_dir, &["tags"], tag)
+}
+
+/// Writes the ref `refs/<dir>/<name>` at `commit` unless the repository (`git_dir`) already has a ref of that name.
+/// `refs/<dir>` must already be real directories. Never overwrites. Returns whether it was written.
+fn add_ref(git_dir: &Path, dir: &[&str], name: &str, commit: ObjectId) -> io::Result<bool> {
+    let mut parent = git_dir.join("refs");
+    for part in dir {
+        parent.push(part);
+    }
+    let file = parent.join(name);
+    if ref_exists_in(git_dir, dir, name) {
         return Ok(false);
     }
-    let tmp = git_dir.join(format!("pidroid-tag-{}.tmp", std::process::id()));
+    let tmp = git_dir.join(format!("pidroid-ref-{}.tmp", std::process::id()));
     {
         let mut f = create_new_file(&tmp)?;
         writeln!(f, "{commit}")?;
@@ -294,12 +307,141 @@ fn add_tag(git_dir: &Path, tag: &str, commit: ObjectId) -> io::Result<bool> {
     let _ = fs::remove_file(&tmp);
     match linked {
         Ok(()) => {
-            crate::datadir::sync_dir(&git_dir.join("refs").join("tags"))?;
+            crate::datadir::sync_dir(&parent)?;
             Ok(true)
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// Writes the tag `refs/tags/<tag>` at `commit` unless the repository (`git_dir`) already has a ref of that name.
+/// Never overwrites. Returns whether it was written.
+fn add_tag(git_dir: &Path, tag: &str, commit: ObjectId) -> io::Result<bool> {
+    add_ref(git_dir, &["tags"], tag, commit)
+}
+
+/// The name of the ref, under `refs/pidroid/rebased/`, that holds the installed commits replayed onto the shipped
+/// commit `repo_commit`.
+pub fn rebased_name(repo_commit: &str) -> String {
+    repo_commit[..12.min(repo_commit.len())].to_string()
+}
+
+/// The full name of the ref [`add_rebased`] writes for the shipped commit `repo_commit`.
+pub fn rebased_ref(repo_commit: &str) -> String {
+    format!("refs/pidroid/rebased/{}", rebased_name(repo_commit))
+}
+
+/// What [`add_rebased`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebasedReport {
+    /// The ref was written (with the objects it needs).
+    Written,
+    /// A ref of that name was already there; it was left as it is.
+    Exists,
+    /// There is no working copy, or something at its path is not a repository Rust may add files to; nothing written.
+    NotARepo,
+}
+
+/// Creates `dir` if it is missing; whether it is a real directory afterwards.
+fn ensure_real_dir(dir: &Path) -> io::Result<bool> {
+    match fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    Ok(is_real_dir(dir))
+}
+
+/// Writes one object as a loose object of the git directory `git_dir`, unless it is there already. `objects` must be
+/// a real directory; its fan-out directory is created when missing and must be a real directory too (`Ok(false)`
+/// otherwise, nothing written).
+fn add_loose_object(
+    git_dir: &Path,
+    id: ObjectId,
+    kind: gix::objs::Kind,
+    data: &[u8],
+) -> io::Result<bool> {
+    use flate2::write::ZlibEncoder;
+    let hex = id.to_string();
+    let fan = git_dir.join("objects").join(&hex[..2]);
+    if !ensure_real_dir(&fan)? {
+        return Ok(false);
+    }
+    let file = fan.join(&hex[2..]);
+    if exists(&file) {
+        return Ok(true);
+    }
+    let tmp = fan.join(format!("tmp_obj_pidroid_{}", std::process::id()));
+    {
+        let out = create_new_file(&tmp)?;
+        let mut z = ZlibEncoder::new(out, flate2::Compression::default());
+        z.write_all(format!("{} {}\0", kind, data.len()).as_bytes())?;
+        z.write_all(data)?;
+        z.finish()?.sync_all()?;
+    }
+    let linked = fs::hard_link(&tmp, &file);
+    let _ = fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    Ok(true)
+}
+
+/// Adds the replayed commits to the user's working copy at `work`: the objects of `commits` (parents first, ending
+/// with `tip`) that it lacks, read from Rust's `store` and written as loose objects, then the ref
+/// [`rebased_ref`]`(repo_commit)` at `tip`. Objects go first, so the ref never names a commit the working copy does
+/// not have. Only plain files are written, each after checking that every directory from `.git` down is a real
+/// directory, and an existing file or ref is never overwritten; `HEAD`, branches, the index, the configuration and the
+/// work tree are not touched.
+pub fn add_rebased(
+    work: &Path,
+    store: &gix::Repository,
+    commits: &[ObjectId],
+    tip: ObjectId,
+    repo_commit: &str,
+) -> io::Result<RebasedReport> {
+    let dot_git = work.join(".git");
+    let objects = dot_git.join("objects");
+    if !is_real_dir(work)
+        || !is_real_dir(&dot_git)
+        || !is_real_dir(&objects)
+        || !is_real_dir(&dot_git.join("refs"))
+        || exists(&dot_git.join("commondir"))
+    {
+        return Ok(RebasedReport::NotARepo);
+    }
+    let name = rebased_name(repo_commit);
+    let dir = ["pidroid", "rebased"];
+    if ref_exists_in(&dot_git, &dir, &name) {
+        return Ok(RebasedReport::Exists);
+    }
+    let Ok(repo) = git::open_isolated(work) else {
+        return Ok(RebasedReport::NotARepo);
+    };
+    let has = |id: ObjectId| repo.has_object(id);
+    let missing =
+        git::missing_objects(store, &has, commits, git::ImportCaps::default()).map_err(from_git)?;
+    drop(repo);
+    for (id, kind, data) in &missing {
+        if !add_loose_object(&dot_git, *id, *kind, data)? {
+            return Ok(RebasedReport::NotARepo);
+        }
+    }
+    let mut at = dot_git.join("refs");
+    for part in dir {
+        at.push(part);
+        if !ensure_real_dir(&at)? {
+            return Ok(RebasedReport::NotARepo);
+        }
+    }
+    Ok(if add_ref(&dot_git, &dir, &name, tip)? {
+        RebasedReport::Written
+    } else {
+        RebasedReport::Exists
+    })
 }
 
 #[cfg(feature = "test-hooks")]
@@ -376,7 +518,9 @@ fn seed_working_copy(
     }
     let target = repos.join("pidroid");
     match fs::symlink_metadata(&target) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => create_working_copy(root, &repos, &target, shipped),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            create_working_copy(root, &repos, &target, shipped)
+        }
         Err(e) => Err(e),
         Ok(_) => update_working_copy(root, &target, shipped),
     }
@@ -504,4 +648,114 @@ pub fn ensure_grant(root: &Path, vfs_files: &Path, admin: &GrantAdmin) -> Result
         log::warn!(target: "pidroid::jsbuild", "removing the working-copy grant marker: {e}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jsbuild::reconcile::test_git;
+
+    /// A store with a base commit and two commits on it, and a working copy that has only the base.
+    struct Rebased {
+        _dir: tempfile::TempDir,
+        store: PathBuf,
+        work: PathBuf,
+        base: String,
+        commits: Vec<ObjectId>,
+    }
+
+    fn rebased() -> Rebased {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, work) = (dir.path().join("store"), dir.path().join("work"));
+        test_git::init(&store);
+        let base = test_git::commit(
+            &store,
+            &[],
+            [("a.ts", &b"a\n"[..]), ("d/b.ts", b"b\n")],
+            "base",
+        );
+        let one = test_git::commit(
+            &store,
+            &[&base],
+            [("a.ts", &b"one\n"[..]), ("d/b.ts", b"b\n")],
+            "one",
+        );
+        let two = test_git::commit(
+            &store,
+            &[&one],
+            [("a.ts", &b"one\n"[..]), ("d/b.ts", b"two\n")],
+            "two",
+        );
+        test_git::init(&work);
+        test_git::run(
+            &work,
+            &["fetch", "-q", &store.to_string_lossy(), &base],
+            &[],
+        );
+        let commits = [one, two]
+            .iter()
+            .map(|h| ObjectId::from_hex(h.as_bytes()).unwrap())
+            .collect();
+        Rebased {
+            _dir: dir,
+            store,
+            work,
+            base,
+            commits,
+        }
+    }
+
+    fn add(r: &Rebased) -> io::Result<RebasedReport> {
+        let store = git::open_isolated(&r.store).unwrap();
+        add_rebased(&r.work, &store, &r.commits, r.commits[1], &r.base)
+    }
+
+    #[test]
+    fn the_rebased_commits_and_their_ref_are_added_and_nothing_else_moves() {
+        let r = rebased();
+        let head = std::fs::read(r.work.join(".git/HEAD")).unwrap();
+        assert_eq!(add(&r).unwrap(), RebasedReport::Written);
+        let name = rebased_ref(&r.base);
+        assert_eq!(name, format!("refs/pidroid/rebased/{}", &r.base[..12]));
+        let tip = test_git::run(&r.work, &["rev-parse", &name], &[]);
+        assert_eq!(tip, r.commits[1].to_string());
+        // Every object is there and readable by git.
+        test_git::run(&r.work, &["fsck", "--no-dangling", &tip], &[]);
+        assert_eq!(
+            test_git::run(&r.work, &["show", &format!("{tip}:d/b.ts")], &[]),
+            "two"
+        );
+        assert_eq!(std::fs::read(r.work.join(".git/HEAD")).unwrap(), head);
+        assert!(!r.work.join(".git/index").exists());
+        assert!(!r.work.join(".git/refs/heads/main").exists());
+        // A second time: the ref is there, and is left as it is.
+        assert_eq!(add(&r).unwrap(), RebasedReport::Exists);
+    }
+
+    #[test]
+    fn a_missing_or_odd_working_copy_gets_nothing() {
+        let r = rebased();
+        std::fs::remove_dir_all(&r.work).unwrap();
+        assert_eq!(add(&r).unwrap(), RebasedReport::NotARepo);
+        assert!(!r.work.exists());
+
+        #[cfg(unix)]
+        {
+            // A planted symlink in refs/ or objects/ is never written through.
+            let r = rebased();
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), r.work.join(".git/refs/pidroid")).unwrap();
+            assert_eq!(add(&r).unwrap(), RebasedReport::NotARepo);
+            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+            let r = rebased();
+            let fan = &r.commits[1].to_string()[..2];
+            let _ = std::fs::remove_dir_all(r.work.join(".git/objects").join(fan));
+            std::os::unix::fs::symlink(outside.path(), r.work.join(".git/objects").join(fan))
+                .unwrap();
+            assert_eq!(add(&r).unwrap(), RebasedReport::NotARepo);
+            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+            assert!(!r.work.join(".git/refs/pidroid").exists());
+        }
+    }
 }

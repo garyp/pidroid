@@ -20,3 +20,9 @@ From the final review and its re-review:
 - After the self-heal retry, a failed second load can show a different message from the error it returns.
 - The failed-load screen's go-back copy says 'the button on this screen', which is wrong for in-app switch failures.
 
+
+## Notes
+
+**2026-12-16T12:06:19Z**
+
+M7 is obsolete: write_parked and src-parked are gone (the first-start replay, pid-2n3p).

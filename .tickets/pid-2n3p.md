@@ -1,6 +1,6 @@
 ---
 id: pid-2n3p
-status: open
+status: closed
 deps: [pid-oy8n]
 links: []
 created: 2026-12-16T08:39:51Z
