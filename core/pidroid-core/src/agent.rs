@@ -1348,7 +1348,7 @@ async fn reconcile_after_update(
     let Some(detail) = report.and_then(|r| r.notice_detail()) else {
         return;
     };
-    match policy.add_notice(NoticeKind::SourceEditsParked, detail) {
+    match policy.add_notice(NoticeKind::SourceUpdate, detail) {
         Ok(_) => {
             // Filed: the record that it was owed goes. A cut between the two files it again, once more.
             let at = root.clone();

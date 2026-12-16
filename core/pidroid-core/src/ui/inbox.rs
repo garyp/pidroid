@@ -202,7 +202,7 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             },
         ),
         // The paths and the commit's first line come from the user's repository; cleaned and capped here.
-        NoticeKind::SourceEditsParked => source_update_text(&n.detail),
+        NoticeKind::SourceUpdate => source_update_text(&n.detail),
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -212,7 +212,7 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
     }
 }
 
-/// A `SourceEditsParked` notice's title and body: what became of the user's installed changes after an update
+/// A `SourceUpdate` notice's title and body: what became of the user's installed changes after an update
 /// ([`crate::jsbuild::StartReport::notice_detail`]).
 fn source_update_text(detail: &serde_json::Value) -> (String, String) {
     let clean = |s: &str| crate::ext::proposal::clean(&s.chars().take(200).collect::<String>());
@@ -260,7 +260,7 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
         Some("applied") => (
             "Your code changes were carried over".into(),
             format!(
-                "PiDroid was updated, and your changes to its own code were carried over to the new version (branch \
+                "PiDroid was updated, and your changes to its own code were carried over to the new version (ref \
                  pidroid/rebased/{rebased}). Move your branch there before your next change."
             ),
         ),
@@ -887,24 +887,24 @@ mod tests {
     #[test]
     fn source_update_texts() {
         let (title, body) = notice_text(&notice(
-            NoticeKind::SourceEditsParked,
+            NoticeKind::SourceUpdate,
             json!({"result": "applied", "base": "0123456789ab", "rebased": "0123456789ab"}),
         ));
         assert_eq!(title, "Your code changes were carried over");
         assert_eq!(
             body,
-            "PiDroid was updated, and your changes to its own code were carried over to the new version (branch pidroid/rebased/0123456789ab). Move your branch there before your next change."
+            "PiDroid was updated, and your changes to its own code were carried over to the new version (ref pidroid/rebased/0123456789ab). Move your branch there before your next change."
         );
         let (_, body) = notice_text(&notice(
-            NoticeKind::SourceEditsParked,
+            NoticeKind::SourceUpdate,
             json!({"result": "applied", "base": "0123456789ab", "rebased": "0123456789ab-fedcba987654"}),
         ));
         assert!(
-            body.contains("(branch pidroid/rebased/0123456789ab-fedcba987654)"),
+            body.contains("(ref pidroid/rebased/0123456789ab-fedcba987654)"),
             "{body}"
         );
         let (title, body) = notice_text(&notice(
-            NoticeKind::SourceEditsParked,
+            NoticeKind::SourceUpdate,
             json!({
                 "result": "conflict",
                 "base": "0123456789ab",
@@ -919,7 +919,7 @@ mod tests {
             "PiDroid was updated, and your change \"Make it \u{FFFD}blue\" conflicts with the new version in runtime-js/src/a.ts, runtime-js/src/b.ts and 1 more. PiDroid is running without your changes for now. Ask the assistant to rebase your branch onto the tag pidroid-base-0123456789ab."
         );
         let (title, body) = notice_text(&notice(
-            NoticeKind::SourceEditsParked,
+            NoticeKind::SourceUpdate,
             json!({
                 "result": "failed",
                 "base": "0123456789ab",
