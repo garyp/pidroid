@@ -266,6 +266,13 @@ pub fn install_base(root: &Path) -> io::Result<BaseTree> {
     Ok(base)
 }
 
+/// [`install_base`] without seeding the source repository, for a caller that runs after this start's seeding (the
+/// agent's start seeds once, first).
+pub fn install_base_unseeded(root: &Path) -> io::Result<BaseTree> {
+    let _installing = BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    install_base_from(root, BASE_TGZ, BASE_SHA256)
+}
+
 /// Held while the base directory is unpacked or swapped (`install_archive` works in fixed `base.tmp` and `base.old`
 /// names): by [`install_base`] and by the repair in [`BaseTree::load_tree_verified`]. A reader that finds the base
 /// unreadable waits on it too.

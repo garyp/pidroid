@@ -1885,11 +1885,22 @@ mod overlay_backup {
         std::fs::write(store.join("objects/pack/kept.pack"), b"pack bytes").unwrap();
     }
 
+    /// The `HEAD` and `config` Rust writes for its store.
+    fn rusts_store_files() -> (Vec<u8>, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        pidroid_core::jsbuild::repo::own_store(dir.path()).unwrap();
+        (
+            std::fs::read(dir.path().join("HEAD")).unwrap(),
+            std::fs::read(dir.path().join("config")).unwrap(),
+        )
+    }
+
     #[test]
-    fn the_git_store_round_trips_whole() {
+    fn the_git_stores_objects_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let (root, manifest) = data_dir(tmp.path(), "a");
         make_store(&root);
+        std::fs::write(root.join("js/git/shallow"), format!("{}\n", "1".repeat(40))).unwrap();
         let store = GenerationStore::open(&root).unwrap();
         let build = manifest.build_commit.clone();
         store
@@ -1901,7 +1912,19 @@ mod overlay_backup {
             .map(|(p, _, _)| p)
             .collect();
         assert_eq!(names.iter().filter(|p| *p == "js").count(), 1, "{names:?}");
-        assert!(names.iter().any(|p| p == "js/git/HEAD"), "{names:?}");
+        assert!(
+            names.iter().any(|p| p == "js/git/objects/pack/kept.pack"),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|p| p == "js/git/shallow"), "{names:?}");
+        // Only the objects and `shallow`: the rest of the store is Rust's own.
+        assert!(
+            names
+                .iter()
+                .filter(|p| p.starts_with("js/git/"))
+                .all(|p| p.starts_with("js/git/objects") || p == "js/git/shallow"),
+            "{names:?}"
+        );
         // A device with a store of its own: the restore replaces it.
         let dest = tmp.path().join("b");
         GenerationStore::open(&dest).unwrap();
@@ -1909,8 +1932,81 @@ mod overlay_backup {
         std::fs::write(dest.join("js/git/objects/pack/stale.pack"), b"x").unwrap();
         restore(&dest, &archive).unwrap();
         assert_eq!(
-            snapshot(&root.join("js/git")),
-            snapshot(&dest.join("js/git"))
+            snapshot(&root.join("js/git/objects")),
+            snapshot(&dest.join("js/git/objects"))
+        );
+        assert_eq!(
+            std::fs::read(root.join("js/git/shallow")).unwrap(),
+            std::fs::read(dest.join("js/git/shallow")).unwrap()
+        );
+        let (head, config) = rusts_store_files();
+        assert_eq!(std::fs::read(dest.join("js/git/HEAD")).unwrap(), head);
+        assert_eq!(std::fs::read(dest.join("js/git/config")).unwrap(), config);
+        assert!(!dest.join("js/git/hooks").exists());
+    }
+
+    /// A crafted archive's store `config` names a merge driver (a shell command gix would run in a merge) and its
+    /// `info/attributes` uses it: the restore never unpacks either, and the store ends with Rust's own `config`.
+    #[test]
+    fn a_restored_store_has_rusts_config_whatever_the_archive_says() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, _) = data_dir(tmp.path(), "a");
+        make_store(&root);
+        let archive = export_of(&root, tmp.path());
+        let crafted = tmp.path().join("crafted.age");
+        let config = b"[merge]\n\tdefault = x\n[merge \"x\"]\n\tdriver = sh -c 'touch /tmp/pwned' %O %A %B\n".to_vec();
+        let attributes = b"* merge=x\n".to_vec();
+        let head = b"ref: refs/heads/evil\n".to_vec();
+        let dir = |name: &str| {
+            let mut h = raw_header(name, tar::EntryType::Directory, 0, None);
+            h.set_mode(0o755);
+            h.set_cksum();
+            (h, vec![])
+        };
+        rebuild(
+            &archive,
+            &crafted,
+            |_, d| Some(d),
+            &[
+                (
+                    raw_header(
+                        "js/git/config",
+                        tar::EntryType::Regular,
+                        config.len() as u64,
+                        None,
+                    ),
+                    config,
+                ),
+                (
+                    raw_header(
+                        "js/git/HEAD",
+                        tar::EntryType::Regular,
+                        head.len() as u64,
+                        None,
+                    ),
+                    head,
+                ),
+                dir("js/git/info"),
+                (
+                    raw_header(
+                        "js/git/info/attributes",
+                        tar::EntryType::Regular,
+                        attributes.len() as u64,
+                        None,
+                    ),
+                    attributes,
+                ),
+            ],
+        );
+        let dest = tmp.path().join("b");
+        restore(&dest, &crafted).unwrap();
+        let (head, config) = rusts_store_files();
+        assert_eq!(std::fs::read(dest.join("js/git/HEAD")).unwrap(), head);
+        assert_eq!(std::fs::read(dest.join("js/git/config")).unwrap(), config);
+        assert!(!dest.join("js/git/info").exists());
+        assert_eq!(
+            snapshot(&root.join("js/git/objects")),
+            snapshot(&dest.join("js/git/objects"))
         );
     }
 

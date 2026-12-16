@@ -282,11 +282,16 @@ fn a_cut_off_seed_is_cleaned_up() {
     let env = Env::new();
     let work = tempfile::tempdir().unwrap();
     let base = base(work.path(), &[("a.txt", "a\n")], false);
-    let leftover = env.files().join("repos").join(".pidroid-seed-1");
+    let leftover = env.root.path().join("js/working-copy.tmp");
     std::fs::create_dir_all(leftover.join(".git")).unwrap();
     std::fs::write(leftover.join("half.txt"), "x").unwrap();
+    // A folder of the user's whose name looks like a scratch folder is theirs.
+    let users = env.files().join("repos").join(".pidroid-seed-1");
+    std::fs::create_dir_all(&users).unwrap();
+    std::fs::write(users.join("notes.txt"), "mine").unwrap();
     assert_eq!(env.seed(&base), SeedReport::Created);
     assert!(!leftover.exists());
+    assert_eq!(std::fs::read(users.join("notes.txt")).unwrap(), b"mine");
     assert_eq!(git(&env.copy(), &["status", "--porcelain"]), "");
 }
 
@@ -354,6 +359,20 @@ async fn the_write_grant_is_set_once() {
     let agent = common::within("restart", Agent::start(cfg()))
         .await
         .unwrap();
+    assert!(agent
+        .grants()
+        .list()
+        .unwrap()
+        .into_iter()
+        .all(|g| !is_ours(&g)));
+    common::within("close", agent.close()).await.unwrap();
+
+    // A working copy the user deleted comes back at the next start, without the grant they revoked.
+    std::fs::remove_dir_all(dir.path().join("vfs/files/repos/pidroid")).unwrap();
+    let agent = common::within("restart", Agent::start(cfg()))
+        .await
+        .unwrap();
+    assert!(dir.path().join("vfs/files/repos/pidroid/.git").is_dir());
     assert!(agent
         .grants()
         .list()

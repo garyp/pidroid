@@ -10,8 +10,8 @@
 //! dirty one), so git does not look for the missing history.
 //!
 //! Rust checks out only in folders it created itself: the store has no work tree, and a new working copy is built in
-//! a `.pidroid-seed-<pid>` folder and renamed into place, so a cut-off start leaves only that folder (removed by the
-//! next call). A working copy that already exists is the user's: Rust adds the pack's files, the `shallow` entry and
+//! `<data>/js/working-copy.tmp` (Rust's own state, on the same file system as `/files`, which is `<data>/vfs/files`)
+//! and renamed into place, so a cut-off start leaves only that folder (removed by the next call). A working copy that already exists is the user's: Rust adds the pack's files, the `shallow` entry and
 //! the base tag to it, writing plain files only after checking that the directories involved are real directories,
 //! and touches nothing else (not `HEAD`, branches, the index, the configuration or the work tree).
 
@@ -41,11 +41,15 @@ pub fn base_tag(repo_commit: &str) -> String {
     format!("pidroid-base-{}", &repo_commit[..12.min(repo_commit.len())])
 }
 
-/// Prefix of the folder a new working copy is built in, inside `<files>/repos`.
-const SEED_PREFIX: &str = ".pidroid-seed-";
+/// The folder in `<data>/js` a new working copy is built in.
+const SEED_DIR: &str = "working-copy.tmp";
 
 /// The file in `<data>/js` that says the write grant on the working copy is still owed ([`ensure_grant`]).
 const GRANT_PENDING: &str = "working-copy-grant";
+
+/// The file in `<data>/js` that says a working copy was created once, so its write grant was owed once: a working copy
+/// created again later (the user deleted it) gets no grant ([`ensure_grant`]).
+const GRANT_STAMP: &str = "working-copy-seeded";
 
 /// The bare store Rust keeps: `<data>/js/git`.
 pub fn store_dir(root: &Path) -> PathBuf {
@@ -207,24 +211,55 @@ fn copy_synced(src: &Path, tmp: &Path, dest: &Path) -> io::Result<()> {
     crate::datadir::sync_dir(dest.parent().unwrap_or(Path::new(".")))
 }
 
+/// The `HEAD` Rust writes: on the branch.
+fn head_text() -> String {
+    format!("ref: refs/heads/{BRANCH}\n")
+}
+
+/// The `config` Rust writes for the store (`bare`) or a new working copy. The working copy's says `symlinks` and
+/// `filemode` are false: [`git::checkout`] writes symlinks and executables as plain files, because the VFS the agent
+/// works through has neither.
+fn config_text(bare: bool) -> String {
+    if bare {
+        return "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n".to_string();
+    }
+    format!(
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tsymlinks = false\n\tbare = false\n\
+         \tlogallrefupdates = true\n[remote \"origin\"]\n\turl = {ORIGIN}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\
+         [branch \"{BRANCH}\"]\n\tremote = origin\n\tmerge = refs/heads/{BRANCH}\n"
+    )
+}
+
 /// The directories of a git directory at `dir` (bare or the `.git` of a working copy), with `HEAD` on the branch.
 fn skeleton(dir: &Path, bare: bool) -> io::Result<()> {
     for sub in ["objects/pack", "objects/info", "refs/heads", "refs/tags"] {
         fs::create_dir_all(dir.join(sub))?;
     }
-    write_atomic(
-        &dir.join("HEAD"),
-        format!("ref: refs/heads/{BRANCH}\n").as_bytes(),
-    )?;
-    let mut config =
-        format!("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = {bare}\n");
-    if !bare {
-        config.push_str(&format!(
-            "\tlogallrefupdates = true\n[remote \"origin\"]\n\turl = {ORIGIN}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\
-             [branch \"{BRANCH}\"]\n\tremote = origin\n\tmerge = refs/heads/{BRANCH}\n"
-        ));
+    write_atomic(&dir.join("HEAD"), head_text().as_bytes())?;
+    write_atomic(&dir.join("config"), config_text(bare).as_bytes())
+}
+
+/// Makes the store at `store` (an existing directory) Rust's own again, whatever a restore or anything else left in it:
+/// its `HEAD` and `config` are the ones Rust writes (rewritten only when they differ), its `info/` directory (attributes,
+/// excludes, grafts: Rust writes none) is removed, and the directories a repository needs exist. Only `objects/` and
+/// `shallow` are kept as they are. gix reads the repository's own `config` even in isolation, and a merge's drivers come
+/// from it, so this runs before the store is used at every start, and on a restored store before it is checked.
+pub fn own_store(store: &Path) -> io::Result<()> {
+    if !is_real_dir(store) {
+        return Err(invalid("the source store is not a directory"));
     }
-    write_atomic(&dir.join("config"), config.as_bytes())
+    for sub in ["objects/pack", "objects/info", "refs/heads", "refs/tags"] {
+        fs::create_dir_all(store.join(sub))?;
+    }
+    for (name, text) in [("HEAD", head_text()), ("config", config_text(true))] {
+        let path = store.join(name);
+        let same = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            && fs::read(&path).is_ok_and(|have| have == text.as_bytes());
+        if !same {
+            write_atomic(&path, text.as_bytes())?;
+        }
+    }
+    remove_any(&store.join("info"))
 }
 
 /// Adds `id` to the `shallow` file in git directory `dir` (one commit id per line), keeping what it has.
@@ -509,6 +544,11 @@ pub fn seed(root: &Path, vfs_files: &Path, base: &BaseTree) -> io::Result<SeedRe
     if SKIPPED.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(SeedReport::Unchanged);
     }
+    // The store is made Rust's own before anything else can fail: the start's replay merges in it.
+    let store = store_dir(root);
+    if is_real_dir(&store) && fs::read_dir(&store)?.next().is_some() {
+        own_store(&store)?;
+    }
     let mut shipped = Shipped::find(base)?;
     seed_store(root, &mut shipped)?;
     seed_working_copy(root, vfs_files, &mut shipped)
@@ -561,13 +601,6 @@ fn seed_working_copy(
         Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&repos)?,
         Err(e) => return Err(e),
     }
-    // Leftovers of a cut-off start (this process's id is not the id of the one that was cut off).
-    for entry in fs::read_dir(&repos)? {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(SEED_PREFIX) {
-            remove_any(&entry.path())?;
-        }
-    }
     let target = repos.join("pidroid");
     match fs::symlink_metadata(&target) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -584,7 +617,10 @@ fn create_working_copy(
     target: &Path,
     shipped: &mut Shipped,
 ) -> io::Result<SeedReport> {
-    let tmp = repos.join(format!("{SEED_PREFIX}{}", std::process::id()));
+    let js = root.join("js");
+    let tmp = js.join(SEED_DIR);
+    // What a cut-off start left.
+    remove_any(&tmp)?;
     let built = (|| -> io::Result<()> {
         fs::create_dir(&tmp)?;
         let dot_git = tmp.join(".git");
@@ -602,11 +638,15 @@ fn create_working_copy(
         git::checkout(&repo, shipped.commit, &tmp).map_err(from_git)?;
         drop(repo);
         crate::export::sync_tree(&tmp)?;
-        // The grant is owed before the folder appears, so a cut between the two never leaves a working copy
-        // without it.
-        write_atomic(&root.join("js").join(GRANT_PENDING), b"pending\n")?;
+        // The grant is owed before the folder appears, so a cut between the two never leaves a first working copy
+        // without it; the stamp after it, so a cut between those two owes it again (once more).
+        if !exists(&js.join(GRANT_STAMP)) {
+            write_atomic(&js.join(GRANT_PENDING), b"pending\n")?;
+            write_atomic(&js.join(GRANT_STAMP), b"seeded\n")?;
+        }
         fs::rename(&tmp, target)?;
-        crate::datadir::sync_dir(repos)
+        crate::datadir::sync_dir(repos)?;
+        crate::datadir::sync_dir(&js)
     })();
     match built {
         Ok(()) => Ok(SeedReport::Created),
@@ -678,8 +718,9 @@ pub fn grant_spec() -> GrantSpec {
 }
 
 /// Sets the write grant on the working copy once: [`seed`] leaves a marker in `<data>/js` (Rust's own state, not the
-/// user's files) when it creates the working copy; this sets the grant (unless an equal one exists) and removes the
-/// marker, so a grant the user revokes is never set again. Does nothing while the working copy is missing.
+/// user's files) when it creates the first working copy of this data directory; this sets the grant (unless an equal
+/// one exists) and removes the marker, so a grant the user revokes is never set again, even when the user deletes the
+/// working copy and a later start creates it again. Does nothing while the working copy is missing.
 pub fn ensure_grant(root: &Path, vfs_files: &Path, admin: &GrantAdmin) -> Result<(), BrokerError> {
     let marker = root.join("js").join(GRANT_PENDING);
     if !exists(&marker) || !is_real_dir(&vfs_files.join("repos").join("pidroid")) {

@@ -1369,7 +1369,7 @@ async fn load_js(
     cfg: JsInputs,
     data_dir: &DataDir,
 ) -> Result<(Arc<BundleCode>, Arc<crate::jsbuild::Derived>, String, bool), AgentError> {
-    use crate::jsbuild::{install_base, BytecodeCache, JsStatus, PipelineEnv};
+    use crate::jsbuild::{install_base_unseeded, BytecodeCache, JsStatus, PipelineEnv};
     let status = cfg.status.clone();
     let fail = |message: String, retryable: bool| {
         status.set(JsStatus::Failed {
@@ -1394,7 +1394,8 @@ async fn load_js(
     // overlay's entries: no base file is read or hashed on a hit. The files are read, and checked against those
     // digests, only when the cache misses (`load_effective_lazy`).
     let (base, overlay, tree_hash, cache) = tokio::task::spawn_blocking(move || {
-        let base = install_base(&root)?;
+        // The start seeded the source repository already ([`seed_source_repository`]).
+        let base = install_base_unseeded(&root)?;
         let installed = started.elapsed();
         let cache = BytecodeCache::open(&root.join("js").join("cache"))?;
         let overlay = active_overlay(&root)?;

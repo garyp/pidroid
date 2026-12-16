@@ -98,7 +98,10 @@ are not in git.
 - **Where it lives.** `/files/repos/pidroid`, where the `git` tool's clones go and where the conversation-folder
   picker looks, so a conversation can run in it. The first start unpacks the shipped pack there if the folder doesn't
   exist (a cheap file copy: the pack plus refs, `shallow` and a checkout of the tree). It is the user's: the user and
-  the agent can commit, branch and reset as in any repository.
+  the agent can commit, branch and reset as in any repository. The VFS has no symlinks or file modes, so the
+  checkout writes a symlink as a plain file holding its target and an executable as a plain file, and the working
+  copy's config sets `core.symlinks` and `core.filemode` to false, as git does on such file systems. The index and
+  every commit keep both modes; the `git` built-in's `add` keeps a staged symlink's mode as git does then.
 - **The base commit.** The APK's base manifest records the shipped commit's id (the dirty or root commit for those
   builds), and Rust takes it only from there. Refs in the repository are conveniences for the agent and the user:
   each shipped build adds the tag `pidroid-base-<short id>`, but Rust never trusts a ref for a decision.
@@ -120,8 +123,11 @@ exact, immutable snapshot even though the repository sits in a folder the agent 
 git, and the JS never writes Rust's state.
 
 The repository is untrusted input. Rust opens it isolated: no config includes, no alternates, no hooks, no
-system or user config, objects only from the repository's own object directory, and size limits on objects, trees and
-the number of commits it walks. Ancestry is checked against the base commit id from the APK manifest, never against a
+system or user config, objects only from the repository's own object directory, and size limits on objects, trees
+(entries and bytes per walk, since a tree can repeat one subtree many times) and the number of commits it walks.
+Rust's store is Rust's own state: its `HEAD` and `config` are rewritten at every start and its `info/` removed, and
+the replay's merges run only gix's built-in drivers, whatever a configuration says (gix runs a configured
+`merge.<name>.driver` as a shell command). Ancestry is checked against the base commit id from the APK manifest, never against a
 ref or tag.
 
 ### 3. Editing and approving
@@ -187,8 +193,9 @@ the step never counting for the boot watchdog. Only its per-file rules change, t
 
 ### 6. Backup
 
-The backup carries the generations (unchanged) and Rust's store whole, shipped pack included: a restore under another
-APK needs the old base's objects to replay onto the new one. The working copy is backed up with the rest of `/files`.
+The backup carries the generations (unchanged) and Rust's store's objects and `shallow` file, shipped pack included:
+a restore under another APK needs the old base's objects to replay onto the new one. Nothing else of the store is
+backed up or restored; the restore writes Rust's own `HEAD` and `config`. The working copy is backed up with the rest of `/files`.
 A restored generation whose base commit differs from the installed APK's goes through section 4, as after an update.
 Version bump, no migration.
 

@@ -50,7 +50,7 @@ pub use reconcile::{
     Outcome, ReconcileEnv, Reconciled, StartReport, UpdateNotice,
 };
 pub use source::{
-    install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
+    install_base, install_base_unseeded, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
     JS_DATA_VERSION, QUICKJS_VERSION,
 };
 pub use watchdog::{Begun, BootWatchdog, ParkReason, MAX_FAILED_BOOTS};
