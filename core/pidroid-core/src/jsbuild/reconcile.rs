@@ -59,7 +59,9 @@ use super::card::cut_chars;
 use super::generations::{replace_atomic, GenMeta, GenerationStore, SmokeResults};
 use super::git::{self, GitError, Picked};
 use super::overlay::Overlay;
-use super::proposal::{commit_overlay, first_line, ProposedCommit, StagedSource, MAX_MESSAGES};
+use super::proposal::{
+    commit_overlay, first_line, OverlayFailure, ProposedCommit, StagedSource, MAX_MESSAGES,
+};
 use super::repo::{self, RebasedReport};
 use super::source::{install_base, BaseManifest, BaseTree};
 use crate::broker::Clock;
@@ -215,6 +217,16 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest) -> Replay {
         Ok(s) => s,
         Err(e) => return replay_error("PiDroid could not open its own copy of its source", e),
     };
+    // The new shipped commit comes from the pack this start's seeding adds to the store. Without it (the seeding did not
+    // finish: a full disk) the check cannot run, and the next start's seeding tries again. The user's own commits are
+    // not checked here: nothing adds them back to the store later, so their absence is a failure, reported below.
+    match git::read_commit(&store, onto) {
+        Ok(_) => {}
+        Err(GitError::NotFound) => {
+            return Replay::Deferred("PiDroid's copy of its new source is not ready".into())
+        }
+        Err(e) => return replay_error("PiDroid could not read its new source", e),
+    }
     let chain = match git::first_parent_chain(&store, from, tip, MAX_COMMITS) {
         Ok(c) => c,
         Err(GitError::MergeCommit(id)) => return conflict_of(&store, id, None),
@@ -268,7 +280,12 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest) -> Replay {
     messages.reverse();
     let (overlay, outside_src) = match commit_overlay(&store, onto, at, &manifest.files) {
         Ok(o) => o,
-        Err(why) => return Replay::Failed(why),
+        Err(OverlayFailure::Git { error, .. }) => {
+            return replay_error("PiDroid could not read the carried-over code", error)
+        }
+        Err(OverlayFailure::Refused(why)) => {
+            return Replay::Failed(format!("the carried-over code cannot be installed: {why}"))
+        }
     };
     if let Err(e) = overlay.validate(manifest) {
         return Replay::Failed(format!("the carried-over code cannot be installed: {e}"));
@@ -424,6 +441,9 @@ pub enum UpdateNotice {
     Applied {
         /// The new shipped commit.
         base: String,
+        /// The name, under `refs/pidroid/rebased/`, of the ref that holds the carried-over commits
+        /// ([`repo::add_rebased`]).
+        rebased: String,
     },
     /// `commit` conflicts with the new version in `paths`; the base runs alone.
     Conflict {
@@ -459,7 +479,8 @@ impl StartReport {
     }
 
     /// The item's detail, as the Inbox reads it (`crate::ui::inbox`): `result` (`applied`, `conflict` or `failed`),
-    /// `base` (12 hex digits of the new shipped commit) and, by result, `subject`, `reason`, `files` (at most
+    /// `base` (12 hex digits of the new shipped commit) and, by result, `rebased` (the ref's name under
+    /// `refs/pidroid/rebased/`), `subject`, `reason`, `files` (at most
     /// [`NOTICE_PATHS`]) and `count`.
     pub fn notice_detail(&self) -> Option<serde_json::Value> {
         let short = |base: &str| repo::rebased_name(base);
@@ -467,9 +488,10 @@ impl StartReport {
             paths.iter().take(NOTICE_PATHS).cloned().collect()
         };
         Some(match self.notice.as_ref()? {
-            UpdateNotice::Applied { base } => serde_json::json!({
+            UpdateNotice::Applied { base, rebased } => serde_json::json!({
                 "result": "applied",
                 "base": short(base),
+                "rebased": rebased,
             }),
             UpdateNotice::Conflict {
                 base,
@@ -595,26 +617,31 @@ fn working_copy(root: &Path) -> PathBuf {
     root.join("vfs").join("files").join("repos").join("pidroid")
 }
 
-/// Adds the replayed commits and their ref to the working copy. Anything that goes wrong is logged: the working copy is
-/// the user's, and the replay does not depend on it.
-fn add_to_working_copy(root: &Path, replayed: &[String], repo_commit: &str) {
+/// Adds the replayed commits and their ref to the working copy, and returns the ref's name under
+/// `refs/pidroid/rebased/`. Anything that goes wrong is logged: the working copy is the user's, and the replay does not
+/// depend on it. Without a ref written or found, the name is the one a working copy seeded later would be told to use.
+fn add_to_working_copy(root: &Path, replayed: &[String], repo_commit: &str) -> String {
+    let default = repo::rebased_name(repo_commit);
     let ids: Option<Vec<ObjectId>> = replayed.iter().map(|h| parse_id(h)).collect();
     let (Some(ids), Some(tip)) = (ids, replayed.last().and_then(|h| parse_id(h))) else {
-        return;
+        return default;
     };
     let added = git::open_isolated(&repo::store_dir(root))
         .map_err(|e| std::io::Error::other(e.to_string()))
         .and_then(|store| repo::add_rebased(&working_copy(root), &store, &ids, tip, repo_commit));
     match added {
-        Ok(RebasedReport::Written) => {}
-        Ok(RebasedReport::Exists) => {
-            log::info!(target: "pidroid::jsbuild", "the working copy already has {}", repo::rebased_ref(repo_commit))
+        Ok(RebasedReport::Written(name) | RebasedReport::Exists(name)) => name,
+        Ok(RebasedReport::Taken) => {
+            log::warn!(target: "pidroid::jsbuild", "the working copy's refs for the carried-over commits are taken by other commits");
+            default
         }
         Ok(RebasedReport::NotARepo) => {
-            log::info!(target: "pidroid::jsbuild", "no working copy to add the carried-over commits to")
+            log::info!(target: "pidroid::jsbuild", "no working copy to add the carried-over commits to");
+            default
         }
         Err(e) => {
-            log::warn!(target: "pidroid::jsbuild", "adding the carried-over commits to the working copy: {e}")
+            log::warn!(target: "pidroid::jsbuild", "adding the carried-over commits to the working copy: {e}");
+            default
         }
     }
 }
@@ -680,10 +707,11 @@ fn persist(
         return Ok(StartReport::default());
     }
     // 2. The replayed commits for the user, and the item that is owed.
-    add_to_working_copy(root, &replayed, &repo_commit);
+    let rebased = add_to_working_copy(root, &replayed, &repo_commit);
     let mut report = StartReport {
         notice: Some(UpdateNotice::Applied {
             base: repo_commit.clone(),
+            rebased,
         }),
         generation: None,
     };
@@ -1258,13 +1286,18 @@ mod tests {
         let owed = StartReport {
             notice: Some(UpdateNotice::Applied {
                 base: f.new_commit(),
+                rebased: f.new_commit()[..12].to_string(),
             }),
             generation: None,
         };
         assert_eq!(read_notice_record(f.dir.path()), Some(owed.clone()));
         assert_eq!(
             report.notice_detail().unwrap(),
-            serde_json::json!({"result": "applied", "base": &f.new_commit()[..12]})
+            serde_json::json!({
+                "result": "applied",
+                "base": &f.new_commit()[..12],
+                "rebased": &f.new_commit()[..12],
+            })
         );
         assert_eq!(reconcile_with(&env).await.unwrap(), Some(owed));
         clear_notice_record(f.dir.path());
@@ -1306,7 +1339,10 @@ mod tests {
         write_notice_record(
             f.dir.path(),
             &StartReport {
-                notice: Some(UpdateNotice::Applied { base: "x".into() }),
+                notice: Some(UpdateNotice::Applied {
+                    base: "x".into(),
+                    rebased: "x".into(),
+                }),
                 generation: None,
             },
         )
@@ -1553,7 +1589,10 @@ mod tests {
         write_notice_record(
             f.dir.path(),
             &StartReport {
-                notice: Some(UpdateNotice::Applied { base: "x".into() }),
+                notice: Some(UpdateNotice::Applied {
+                    base: "x".into(),
+                    rebased: "x".into(),
+                }),
                 generation: None,
             },
         )
@@ -1603,6 +1642,88 @@ mod tests {
         std::fs::remove_dir_all(repo::store_dir(f.dir.path())).unwrap();
         let r = run(&f, &Fake::passing()).await;
         assert!(matches!(r.outcome, Outcome::Deferred(_)), "{:?}", r.outcome);
+    }
+
+    #[tokio::test]
+    async fn a_store_without_the_new_shipped_commit_defers_and_sets_nothing_aside() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        // This start's seeding did not add the new pack (a full disk): the store lacks the new shipped commit.
+        let hex = f.new_commit();
+        std::fs::remove_file(
+            repo::store_dir(f.dir.path())
+                .join(".git/objects")
+                .join(&hex[..2])
+                .join(&hex[2..]),
+        )
+        .unwrap();
+        let ev = Fake::passing();
+        let r = run(&f, &ev).await;
+        assert!(
+            matches!(&r.outcome, Outcome::Deferred(w) if w.contains("not ready")),
+            "{:?}",
+            r.outcome
+        );
+        let env = env_for(&f, ev.clone());
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert!(!report.notice_needed());
+        assert_eq!(env.store.active_generation(), None, "the base boots now");
+        assert!(env.store.list()[0].parked.is_none(), "nothing is set aside");
+        assert!(
+            deferred_path(f.dir.path()).exists(),
+            "the next start checks again"
+        );
+        assert_eq!(ev.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_rebased_ref_at_other_commits_is_kept_and_the_item_names_the_new_one() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        // A working copy that has the new shipped commit and, under this update's ref name, other commits (an earlier
+        // replay of a generation the user has since rolled back from).
+        let work = working_copy(f.dir.path());
+        test_git::init(&work);
+        let store = repo::store_dir(f.dir.path());
+        for id in [f.new_commit(), f.old_base.clone()] {
+            test_git::run(&work, &["fetch", "-q", &store.to_string_lossy(), &id], &[]);
+        }
+        let first = format!("refs/pidroid/rebased/{}", &f.new_commit()[..12]);
+        test_git::run(&work, &["update-ref", &first, &f.old_base], &[]);
+        let env = env_for(&f, Fake::passing());
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        let (_, _, meta) = env.store.read_active().unwrap().unwrap();
+        let name = format!("{}-{}", &f.new_commit()[..12], &meta.commit[..12]);
+        assert_eq!(
+            report.notice,
+            Some(UpdateNotice::Applied {
+                base: f.new_commit(),
+                rebased: name.clone(),
+            })
+        );
+        assert_eq!(report.notice_detail().unwrap()["rebased"], name.as_str());
+        assert_eq!(
+            test_git::run(
+                &work,
+                &["rev-parse", &format!("refs/pidroid/rebased/{name}")],
+                &[]
+            ),
+            meta.commit,
+            "the item and the ref agree"
+        );
+        assert_eq!(
+            test_git::run(&work, &["rev-parse", &first], &[]),
+            f.old_base,
+            "the earlier ref is not overwritten"
+        );
     }
 
     #[tokio::test]

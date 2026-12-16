@@ -1055,7 +1055,11 @@ async fn update_with_a_clean_change_carries_it_over() {
     let notices = update_notices(&agent);
     assert_eq!(
         notices,
-        [json!({"result": "applied", "base": &u.base.repo_commit[..12]})]
+        [json!({
+            "result": "applied",
+            "base": &u.base.repo_commit[..12],
+            "rebased": &u.base.repo_commit[..12],
+        })]
     );
     assert!(agent
         .notices()
@@ -1257,13 +1261,13 @@ async fn replay_works_with_the_working_copy_deleted() {
         0,
     );
     std::fs::remove_dir_all(working_copy(dir.path())).unwrap();
-    // The start's seeding would make a new working copy; this start has none.
+    // `reconcile_with` installs the base, which seeds a new working copy; this start runs with none. Switched back
+    // before any assertion, so the process-wide switch outlives nothing but this call.
     pidroid_core::jsbuild::repo::debug_skip(true);
     let env = reconcile_env(dir.path());
-    let report = within("reconcile", pidroid_core::jsbuild::reconcile_with(&env))
-        .await
-        .unwrap()
-        .unwrap();
+    let report = within("reconcile", pidroid_core::jsbuild::reconcile_with(&env)).await;
+    pidroid_core::jsbuild::repo::debug_skip(false);
+    let report = report.unwrap().unwrap();
     assert!(!working_copy(dir.path()).exists());
     let id = report.generation.expect("carried over");
     assert_eq!(active(dir.path()), Some(id));

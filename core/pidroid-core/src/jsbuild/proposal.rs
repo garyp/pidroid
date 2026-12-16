@@ -475,6 +475,15 @@ pub(crate) fn first_line(message: &[u8]) -> String {
         .collect()
 }
 
+/// Why [`commit_overlay`] did not give an overlay. Each caller words a git failure for its own flow.
+#[derive(Debug)]
+pub(crate) enum OverlayFailure {
+    /// Reading the store failed; `shipped` says whether it was the shipped commit's files.
+    Git { shipped: bool, error: GitError },
+    /// The commit's `runtime-js/src` cannot be installed, in plain words.
+    Refused(String),
+}
+
 /// The overlay that turns the shipped commit's `runtime-js/src` into `tip`'s, both read from Rust's `store`, and how many
 /// files the two commits differ in outside `runtime-js/src`. `manifest` is the installed base's file hashes. A
 /// non-directory in the place of `runtime-js/src`, or a non-file in it, is refused in plain words.
@@ -483,13 +492,17 @@ pub(crate) fn commit_overlay(
     shipped: ObjectId,
     tip: ObjectId,
     manifest: &BTreeMap<String, String>,
-) -> Result<(Overlay, usize), String> {
+) -> Result<(Overlay, usize), OverlayFailure> {
+    let git_err = |error| OverlayFailure::Git {
+        shipped: false,
+        error,
+    };
     // `runtime-js/src` itself must be a directory: a symlink or file in its place is refused like any non-file.
-    if let Some((path, kind)) = git::non_tree_on_path(store, tip, SRC_DIR).map_err(read_failed)? {
-        return Err(format!(
+    if let Some((path, kind)) = git::non_tree_on_path(store, tip, SRC_DIR).map_err(git_err)? {
+        return Err(OverlayFailure::Refused(format!(
             "{path} is {}; only regular files can be installed.",
             kind_text(kind)
-        ));
+        )));
     }
     let src = |id: ObjectId| -> Result<BTreeMap<String, Entry>, GitError> {
         Ok(git::files_under(store, id, SRC_DIR)?
@@ -497,14 +510,13 @@ pub(crate) fn commit_overlay(
             .map(|(p, e)| (format!("src/{p}"), e))
             .collect())
     };
-    let now = src(tip).map_err(read_failed)?;
-    let was = src(shipped).map_err(|e| match e {
-        GitError::NotFound => "PiDroid's own copy of the installed source is missing. Restart PiDroid and propose again.".to_string(),
-        e => read_failed(e),
+    let now = src(tip).map_err(git_err)?;
+    let was = src(shipped).map_err(|error| OverlayFailure::Git {
+        shipped: true,
+        error,
     })?;
-    let overlay = overlay_between(&now, &was, manifest)?;
-    let outside_src =
-        git::changed_files_outside(store, shipped, tip, SRC_DIR).map_err(read_failed)?;
+    let overlay = overlay_between(&now, &was, manifest).map_err(OverlayFailure::Refused)?;
+    let outside_src = git::changed_files_outside(store, shipped, tip, SRC_DIR).map_err(git_err)?;
     Ok((overlay, outside_src))
 }
 
@@ -567,7 +579,15 @@ pub(crate) fn propose_commit(
         messages.push(first_line(&commit.message));
     }
     messages.reverse();
-    let (overlay, outside_src) = commit_overlay(&store, shipped, tip, &base.files)?;
+    let (overlay, outside_src) =
+        commit_overlay(&store, shipped, tip, &base.files).map_err(|e| match e {
+            OverlayFailure::Git {
+                shipped: true,
+                error: GitError::NotFound,
+            } => "PiDroid's own copy of the installed source is missing. Restart PiDroid and propose again.".to_string(),
+            OverlayFailure::Git { error, .. } => read_failed(error),
+            OverlayFailure::Refused(why) => why,
+        })?;
     if overlay.files == eff.overlay.files {
         return Err(NO_CHANGE.into());
     }
