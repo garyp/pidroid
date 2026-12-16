@@ -105,11 +105,12 @@ impl Default for ImportCaps {
 /// Depth limit for tree recursion (git itself has none; real source trees are far shallower).
 const MAX_TREE_DEPTH: usize = 64;
 
-/// The most tree entries one walk ([`files_under`], [`changed_paths`], [`changed_files_outside`]) visits. A tree can
+/// The most tree entries one walk ([`files_under`], [`changed_paths`], [`changed_files_outside`], and each side of
+/// the merge [`cherry_pick`] makes) visits. A tree can
 /// name one subtree many times, so a small repository can describe a huge tree; the walk stops with `TooLarge` past
 /// this. PiDroid's whole repository has about 1,500 files (1,451 at the time of writing) and `runtime-js/src` about
 /// 130.
-const MAX_WALK_ENTRIES: usize = 20_000;
+pub const MAX_WALK_ENTRIES: usize = 20_000;
 
 /// The most bytes (trees and blobs) one walk reads, for the same reason as [`MAX_WALK_ENTRIES`]. PiDroid's whole
 /// repository is about 22 MB of blobs and `runtime-js/src` about 1 MB.
@@ -383,6 +384,14 @@ fn changed_paths_outside(
     Ok(paths)
 }
 
+/// `TooLarge` when the trees `a` and `b` differ by more than one capped walk ([`MAX_WALK_ENTRIES`] tree entries or
+/// [`MAX_WALK_BYTES`] bytes of trees) can compare. Descends only into directories whose ids differ, as gix's tree
+/// diff does.
+fn within_walk_caps(repo: &gix::Repository, a: ObjectId, b: ObjectId) -> Result<(), GitError> {
+    let mut walk = Walk::default();
+    diff_trees(repo, Some(a), Some(b), &[], "", 0, &mut walk, &mut Vec::new())
+}
+
 fn tree_entries(
     repo: &gix::Repository,
     id: Option<ObjectId>,
@@ -533,6 +542,10 @@ pub fn cherry_pick(
         None => ObjectId::empty_tree(repo.object_hash()),
     };
     let onto_commit = read_commit(repo, onto)?;
+    // gix's merge diffs the base against each side with no limit and keeps every change in memory, so a commit that
+    // adds a tree naming one subtree many times would exhaust memory. Walking each side with the caps first stops it.
+    within_walk_caps(repo, base_tree, onto_commit.tree)?;
+    within_walk_caps(repo, base_tree, picked.tree)?;
     let repo = &without_commands(repo)?;
     let options = repo.tree_merge_options().map_err(git)?;
     let mut outcome = repo
@@ -1673,6 +1686,11 @@ mod tests {
         ));
         assert!(matches!(
             changed_files_outside(&repo, empty, huge, "other"),
+            Err(GitError::TooLarge)
+        ));
+        // The merge a cherry-pick makes is walked with the same caps before gix diffs it.
+        assert!(matches!(
+            cherry_pick(&repo, huge, empty),
             Err(GitError::TooLarge)
         ));
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
