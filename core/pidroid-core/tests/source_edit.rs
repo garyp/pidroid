@@ -446,6 +446,101 @@ async fn a_merge_commit_is_refused() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// `git mktree` in `dir` with `lines` on its input: the id of the tree.
+fn mktree(dir: &Path, lines: &str) -> String {
+    use std::io::Write;
+    let mut child = std::process::Command::new("git")
+        .args(["mktree"])
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(lines.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// Every commit since the installed version is walked, not only the tip: one that adds a tree too large to read is
+/// refused even when a later commit removes it again.
+#[tokio::test]
+async fn a_commit_too_large_to_read_is_refused_even_when_a_later_one_reverts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agent, _s) = start(dir.path(), vec![propose("huge then reverted")]).await;
+    let work = working_copy(dir.path());
+    // 1,000 x 1,000 x 1,000 files in a few hundred KB of trees.
+    let blob = git(&work, &["hash-object", "-w", "--stdin"]);
+    let mut id = blob;
+    for kind in ["100644 blob", "040000 tree", "040000 tree"] {
+        let lines: String = (0..1000).map(|i| format!("{kind} {id}\te{i}\n")).collect();
+        id = mktree(&work, &lines);
+    }
+    let head_tree = git(&work, &["rev-parse", "HEAD^{tree}"]);
+    let mut listing = git(&work, &["ls-tree", &head_tree]);
+    listing.push_str(&format!("\n040000 tree {id}\thuge\n"));
+    let huge = mktree(&work, &listing);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let add = git(
+        &work,
+        &["commit-tree", &huge, "-p", &head, "-m", "Add a huge tree"],
+    );
+    let file = work.join("runtime-js").join(FILE);
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n// after\n");
+    std::fs::write(&file, text).unwrap();
+    git(&work, &["add", "-A"]);
+    let small = git(&work, &["write-tree"]);
+    let remove = git(
+        &work,
+        &["commit-tree", &small, "-p", &add, "-m", "Remove it"],
+    );
+    git(&work, &["update-ref", "refs/heads/main", &remove]);
+    let started = std::time::Instant::now();
+    let t = step(&agent, 0).await;
+    assert!(
+        t.contains(&format!(
+            "Commit {} \"Add a huge tree\" changes too much to read",
+            &add[..12]
+        )),
+        "{t}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    assert!(agent.source_proposals().card().is_none());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// When the plain rebased ref name was taken, the refusal names the suffixed ref the update wrote instead.
+#[tokio::test]
+async fn an_unrelated_commit_names_the_suffixed_rebased_ref() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agent, _s) = start(dir.path(), vec![propose("unrelated")]).await;
+    let work = working_copy(dir.path());
+    let (_, short) = shipped(dir.path());
+    let tag = format!("pidroid-base-{short}");
+    let suffixed = format!("pidroid/rebased/{short}-0123456789ab");
+    git(&work, &["update-ref", &format!("refs/{suffixed}"), &tag]);
+    git(&work, &["checkout", "-q", "--orphan", "other"]);
+    std::fs::write(work.join("runtime-js").join(FILE), "export {};\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "A different history"]);
+    let t = step(&agent, 0).await;
+    assert!(
+        t.contains(&format!(
+            "carried your installed commits over to it as {suffixed}:"
+        )),
+        "{t}"
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn proposing_what_already_runs_says_so() {
     let dir = tempfile::tempdir().unwrap();

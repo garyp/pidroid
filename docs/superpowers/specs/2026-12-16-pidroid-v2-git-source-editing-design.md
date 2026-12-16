@@ -125,6 +125,9 @@ git, and the JS never writes Rust's state.
 The repository is untrusted input. Rust opens it isolated: no config includes, no alternates, no hooks, no
 system or user config, objects only from the repository's own object directory, and size limits on objects, trees
 (entries and bytes per walk, since a tree can repeat one subtree many times) and the number of commits it walks.
+A proposal walks every commit since the base against its parent, not only the tip, and the replay walks both sides
+of each merge with the same caps before gix diffs them (gix's merge has no limit), so a commit too large to walk is
+refused at proposal and fails a replay rather than exhausting memory.
 Rust's store is Rust's own state: its `HEAD` and `config` are rewritten at every start and its `info/` removed, and
 the replay's merges run only gix's built-in drivers, whatever a configuration says (gix runs a configured
 `merge.<name>.driver` as a shell command). Ancestry is checked against the base commit id from the APK manifest, never against a

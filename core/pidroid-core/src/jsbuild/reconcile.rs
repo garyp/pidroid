@@ -168,7 +168,9 @@ fn replay_error(what: &str, e: GitError) -> Replay {
     match e {
         GitError::Io(e) => Replay::Deferred(format!("{what}: {e}")),
         GitError::TooLarge => Replay::Failed(format!(
-            "{what}: there are more than {MAX_COMMITS} commits or 64 MiB of changes to carry over"
+            "{what}: they are too large to carry over (at most {MAX_COMMITS} commits, {} files and folders changed \
+             in one commit, and 64 MiB of changes)",
+            git::MAX_WALK_ENTRIES
         )),
         GitError::NotFound => Replay::Failed(format!("{what}: part of their history is missing")),
         e => Replay::Failed(format!("{what}: {e}")),
@@ -1435,6 +1437,77 @@ mod tests {
             }
         );
         assert_eq!(r.subject, "Merge side");
+    }
+
+    /// A commit with `tree` and the one `parent`, written with gix (git's own tools do not write a tree whose
+    /// entries repeat one subtree without reading it all).
+    fn raw_commit(store: &gix::Repository, tree: ObjectId, parent: ObjectId, message: &str) -> ObjectId {
+        let sig = gix::actor::Signature {
+            name: "Ann".into(),
+            email: "ann@example.com".into(),
+            time: gix::date::Time::new(1_767_225_600, 0),
+        };
+        let commit = gix::objs::Commit {
+            tree,
+            parents: [parent].into_iter().collect(),
+            author: sig.clone(),
+            committer: sig,
+            encoding: None,
+            message: message.into(),
+            extra_headers: Vec::new(),
+        };
+        store.write_object(&commit).unwrap().detach()
+    }
+
+    /// A tree of 1,000 entries that all name `id` (of `kind`).
+    fn fan(store: &gix::Repository, kind: gix::objs::tree::EntryKind, id: ObjectId) -> ObjectId {
+        let mut entries: Vec<gix::objs::tree::Entry> = (0..1000)
+            .map(|i| gix::objs::tree::Entry {
+                mode: kind.into(),
+                filename: format!("e{i}").into(),
+                oid: id,
+            })
+            .collect();
+        entries.sort();
+        store
+            .write_object(gix::objs::Tree { entries })
+            .unwrap()
+            .detach()
+    }
+
+    #[tokio::test]
+    async fn a_commit_too_large_to_walk_fails_the_replay_without_merging_it() {
+        use gix::objs::tree::EntryKind;
+        let f = fixture(
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            IV,
+        );
+        let store = f.store();
+        let edit = ObjectId::from_hex(f.commits[0].as_bytes()).unwrap();
+        let edit_tree = git::read_commit(&store, edit).unwrap().tree;
+        // The first commit adds 1,000 x 1,000 x 1,000 files in a few hundred KB of trees; the second removes them, so
+        // the tip is ordinary.
+        let blob = store.write_blob(b"x\n").unwrap().detach();
+        let top = fan(&store, EntryKind::Tree, fan(&store, EntryKind::Tree, fan(&store, EntryKind::Blob, blob)));
+        let mut editor = store.edit_tree(edit_tree).unwrap();
+        editor.upsert("x", EntryKind::Tree, top).unwrap();
+        let huge_tree = editor.write().unwrap().detach();
+        let add = raw_commit(&store, huge_tree, edit, "add a huge tree\n");
+        let remove = raw_commit(&store, edit_tree, add, "remove it\n");
+
+        let env = env_for(&f, Fake::passing());
+        let (_, overlay, _) = env.store.read_active().unwrap().unwrap();
+        let meta = gen_meta(&f.old_base, &remove.to_string());
+        let started = std::time::Instant::now();
+        let r = reconcile(&env, &meta, &overlay, &f.new_base).await;
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(w) if w.contains("too large to carry over")),
+            "{:?}",
+            r.outcome
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[tokio::test]

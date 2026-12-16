@@ -324,15 +324,36 @@ fn no_repository() -> String {
 /// The refusal of a commit that does not descend from the shipped commit `base`. When the working copy `repo` has the
 /// ref [`rebased_ref`] for `base`, which reconciliation writes when it carried the installed commits over to `base`,
 /// the refusal names it (spec §4.5). The ref is only named, never read: the repository is untrusted.
-fn not_a_descendant(repo: &gix::Repository, base: &str) -> String {
-    let rebased = rebased_ref(base);
-    let has_rebased = repo
-        .try_find_reference(rebased.as_str())
+/// The name (without `refs/`) of the ref under which the working copy holds the installed commits carried over to the
+/// shipped commit `base`: `pidroid/rebased/<12 hex>` or, when that name was taken, one of the
+/// `pidroid/rebased/<12 hex>-<tip 12 hex>` refs [`super::repo::add_rebased`] writes then (the last in name order).
+fn rebased_ref_in(repo: &gix::Repository, base: &str) -> Option<String> {
+    let plain = rebased_ref(base);
+    if repo
+        .try_find_reference(plain.as_str())
         .ok()
         .flatten()
-        .is_some();
-    if has_rebased {
-        let name = rebased.trim_start_matches("refs/");
+        .is_some()
+    {
+        return Some(plain.trim_start_matches("refs/").to_string());
+    }
+    let prefix = format!("{plain}-");
+    let refs = repo.references().ok()?;
+    let mut names: Vec<String> = refs
+        .prefixed("refs/pidroid/rebased/")
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|r| r.name().as_bstr().to_str_lossy().into_owned())
+        .filter(|n| n.starts_with(&prefix))
+        .collect();
+    names.sort();
+    names
+        .pop()
+        .map(|n| n.trim_start_matches("refs/").to_string())
+}
+
+fn not_a_descendant(repo: &gix::Repository, base: &str) -> String {
+    if let Some(name) = rebased_ref_in(repo, base) {
         return format!(
             "This commit isn't based on the PiDroid version you have installed ({}). PiDroid already carried your installed commits over to it as {name}: move your branch there (cherry-pick any later commits onto it) and propose again.",
             short(base),
@@ -342,6 +363,18 @@ fn not_a_descendant(repo: &gix::Repository, base: &str) -> String {
         "This commit isn't based on the PiDroid version you have installed ({}). Rebase it onto the tag {} and propose again.",
         short(base),
         base_tag(base)
+    )
+}
+
+/// The refusal of a commit whose change against its parent is larger than PiDroid walks.
+fn too_large_commit(store: &gix::Repository, id: ObjectId) -> String {
+    let subject = git::read_commit(store, id)
+        .map(|c| format!(" \"{}\"", first_line(&c.message)))
+        .unwrap_or_default();
+    format!(
+        "Commit {}{subject} changes too much to read: PiDroid compares at most {} files and folders (64 MiB of trees) per commit. Drop that commit from the branch (rebase without it) and propose again.",
+        short(&id.to_string()),
+        git::MAX_WALK_ENTRIES,
     )
 }
 
@@ -589,6 +622,17 @@ pub(crate) fn propose_commit(
         Err(GitError::NotFound) => return Err(not_a_descendant(&repo, &base.repo_commit)),
         Err(e) => return Err(read_failed(e)),
     };
+    // Every commit is walked, not only the tip: an update carries each one over with a merge (see reconcile.rs), and a
+    // commit whose change is too large to walk would fail there, after the user approved.
+    let mut parent = shipped;
+    for id in &chain {
+        match git::changed_paths(&store, parent, *id) {
+            Ok(_) => {}
+            Err(GitError::TooLarge) => return Err(too_large_commit(&store, *id)),
+            Err(e) => return Err(read_failed(e)),
+        }
+        parent = *id;
+    }
     let mut messages = Vec::new();
     for id in chain.iter().rev().take(MAX_MESSAGES) {
         let commit = git::read_commit(&store, *id).map_err(read_failed)?;
