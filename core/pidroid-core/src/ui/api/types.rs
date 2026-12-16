@@ -456,6 +456,12 @@ pub struct UiSourceProposal {
     pub providers: Vec<UiProviderCard>,
     /// The first 12 characters of the commit of the build this change is made on (the APK's).
     pub from_commit: String,
+    /// The first 12 characters of the proposed commit.
+    pub commit: String,
+    /// The first lines of the commit messages since the shipped commit, oldest first: agent text, cleaned and cut.
+    pub messages: Vec<String>,
+    /// How many changed files outside `runtime-js/src` (anywhere in the repository) the commit has; they are not installed.
+    pub outside_src: i64,
 }
 
 /// One kept generation of PiDroid's own code (Settings, PiDroid's own code).
