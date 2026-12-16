@@ -199,7 +199,11 @@ async fn a_commit_on_the_shipped_base_reaches_the_card() {
 #[tokio::test]
 async fn a_commit_from_an_unrelated_history_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let (agent, _s) = start(dir.path(), vec![propose("unrelated")]).await;
+    let (agent, _s) = start(
+        dir.path(),
+        vec![propose("unrelated"), propose("unrelated again")],
+    )
+    .await;
     let work = working_copy(dir.path());
     git(&work, &["checkout", "-q", "--orphan", "other"]);
     std::fs::write(work.join("runtime-js").join(FILE), "export {};\n").unwrap();
@@ -211,6 +215,19 @@ async fn a_commit_from_an_unrelated_history_is_refused() {
         t,
         format!(
             "This commit isn't based on the PiDroid version you have installed ({short}). Rebase it onto the tag pidroid-base-{short} and propose again."
+        )
+    );
+    // When an update carried the installed commits over, the refusal names the ref they are on.
+    let tag = format!("pidroid-base-{short}");
+    git(
+        &work,
+        &["update-ref", &format!("refs/pidroid/rebased/{short}"), &tag],
+    );
+    let t = step(&agent, 1).await;
+    assert_eq!(
+        t,
+        format!(
+            "This commit isn't based on the PiDroid version you have installed ({short}). PiDroid already carried your installed commits over to it as pidroid/rebased/{short}: move your branch there (cherry-pick any later commits onto it) and propose again."
         )
     );
     assert!(agent.source_proposals().card().is_none());

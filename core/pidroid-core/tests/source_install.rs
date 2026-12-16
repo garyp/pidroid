@@ -930,13 +930,13 @@ fn plus(text: String, tail: &str) -> Option<String> {
     Some(format!("{text}{tail}"))
 }
 
-/// The notices of `kind` `SourceEditsParked` (the update's items).
+/// The notices of `kind` `SourceUpdate` (the update's items).
 fn update_notices(agent: &Agent) -> Vec<Value> {
     agent
         .notices()
         .unwrap()
         .into_iter()
-        .filter(|n| n.kind == pidroid_core::policy::NoticeKind::SourceEditsParked)
+        .filter(|n| n.kind == pidroid_core::policy::NoticeKind::SourceUpdate)
         .map(|n| n.detail)
         .collect()
 }

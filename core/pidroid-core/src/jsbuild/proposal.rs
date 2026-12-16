@@ -30,7 +30,7 @@ use super::card::{card, SourceCard};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
 use super::overlay::{Overlay, OverlayEntry, OverlayError};
-use super::repo::{base_tag, store_dir, WORKING_COPY};
+use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::capability::FsOp;
 use crate::broker::Broker;
@@ -321,7 +321,23 @@ fn no_repository() -> String {
     format!("There is no PiDroid repository at {WORKING_COPY}.")
 }
 
-fn not_a_descendant(base: &str) -> String {
+/// The refusal of a commit that does not descend from the shipped commit `base`. When the working copy `repo` has the
+/// ref [`rebased_ref`] for `base`, which reconciliation writes when it carried the installed commits over to `base`,
+/// the refusal names it (spec §4.5). The ref is only named, never read: the repository is untrusted.
+fn not_a_descendant(repo: &gix::Repository, base: &str) -> String {
+    let rebased = rebased_ref(base);
+    let has_rebased = repo
+        .try_find_reference(rebased.as_str())
+        .ok()
+        .flatten()
+        .is_some();
+    if has_rebased {
+        let name = rebased.trim_start_matches("refs/");
+        return format!(
+            "This commit isn't based on the PiDroid version you have installed ({}). PiDroid already carried your installed commits over to it as {name}: move your branch there (cherry-pick any later commits onto it) and propose again.",
+            short(base),
+        );
+    }
     format!(
         "This commit isn't based on the PiDroid version you have installed ({}). Rebase it onto the tag {} and propose again.",
         short(base),
@@ -552,7 +568,7 @@ pub(crate) fn propose_commit(
     // Ancestry is the commits' own parent links, which the hash of each commit fixes: the ref only said where to start.
     match git::is_ancestor(&repo, shipped, tip, MAX_COMMITS) {
         Ok(true) => {}
-        Ok(false) | Err(GitError::NotFound) => return Err(not_a_descendant(&base.repo_commit)),
+        Ok(false) | Err(GitError::NotFound) => return Err(not_a_descendant(&repo, &base.repo_commit)),
         Err(e) => return Err(read_failed(e)),
     }
     let store = git::open_isolated(&store_dir(root)).map_err(|e| {
@@ -570,7 +586,7 @@ pub(crate) fn propose_commit(
                 base_tag(&base.repo_commit)
             ))
         }
-        Err(GitError::NotFound) => return Err(not_a_descendant(&base.repo_commit)),
+        Err(GitError::NotFound) => return Err(not_a_descendant(&repo, &base.repo_commit)),
         Err(e) => return Err(read_failed(e)),
     };
     let mut messages = Vec::new();
