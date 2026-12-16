@@ -5,7 +5,7 @@ lockfile_version = 5
 [[tools.android-cli]]
 version = "1.1.17205650"
 backend = "http:android-cli"
-specifiers = ["1.1.17205650"]
+specifiers = ["1"]
 unsupported_platforms = [
     "linux-arm64",
     "linux-arm64-musl",
@@ -34,7 +34,7 @@ url = "https://dl.google.com/android/cli/1.1.17205650/windows_x86_64/android.exe
 [[tools.android-sdk]]
 version = "24.0"
 backend = "vfox:jdx/vfox-android-sdk"
-specifiers = ["24.0"]
+specifiers = ["24"]
 
 [tools.android-sdk."platforms.linux-arm64"]
 checksum = "sha256:c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3"
@@ -67,7 +67,7 @@ url = "https://dl.google.com/android/repository/commandlinetools-win-17093898_la
 [[tools.cargo-deny]]
 version = "0.22.3"
 backend = "aqua:EmbarkStudios/cargo-deny"
-specifiers = ["0.22.3"]
+specifiers = ["0.22"]
 
 [tools.cargo-deny."platforms.linux-arm64"]
 checksum = "sha256:7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d"
@@ -108,7 +108,7 @@ url_api = "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets
 [[tools.cargo-nextest]]
 version = "0.9.152"
 backend = "aqua:nextest-rs/nextest/cargo-nextest"
-specifiers = ["0.9.152"]
+specifiers = ["0.9"]
 
 [tools.cargo-nextest."platforms.linux-arm64"]
 checksum = "sha256:ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07"
@@ -155,22 +155,22 @@ url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/74540
 [[tools."cargo:cargo-expand"]]
 version = "1.0.127"
 backend = "cargo:cargo-expand"
-specifiers = ["1.0.127"]
+specifiers = ["1.0"]
 
 [[tools."cargo:cargo-ndk"]]
 version = "4.1.2"
 backend = "cargo:cargo-ndk"
-specifiers = ["4.1.2"]
+specifiers = ["4"]
 
 [[tools."cargo:flutter_rust_bridge_codegen"]]
 version = "2.13.0"
 backend = "cargo:flutter_rust_bridge_codegen"
-specifiers = ["2.13.0"]
+specifiers = ["2.13"]
 
 [[tools.flutter]]
 version = "3.50.1"
 backend = "http:flutter"
-specifiers = ["3.50.1"]
+specifiers = ["3.50"]
 unsupported_platforms = [
     "linux-arm64",
     "linux-arm64-musl",

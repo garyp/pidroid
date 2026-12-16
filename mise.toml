@@ -1,22 +1,24 @@
-# Pinned development tools: `mise install`, then `mise run setup-android` and `mise run setup-flutter`.
+# Development tools as version constraints (a prefix takes the newest match); mise.lock pins the exact versions and
+# their checksums, so move a tool with `mise lock --update <tool>`. Run `mise install`, then `mise run setup-android`
+# and `mise run setup-flutter`.
 # Run commands through mise (`mise exec -- scripts/test.sh`) or with `mise activate` in your shell.
-# Rust itself comes from rust-toolchain.toml. mise.lock holds the download checksums.
+# Rust itself comes from rust-toolchain.toml.
 [settings]
 lockfile = true
 
 [tools]
-flutter = "3.50.1"
-"cargo:flutter_rust_bridge_codegen" = "2.13.0"
-# flutter_rust_bridge_codegen reads the crate through cargo-expand and would install the newest one, unpinned.
-"cargo:cargo-expand" = "1.0.127"
-"cargo:cargo-ndk" = "4.1.2"
-cargo-nextest = "0.9.152"
-cargo-deny = "0.22.3"
+flutter = "3.50"
+"cargo:flutter_rust_bridge_codegen" = "2.13"
+# flutter_rust_bridge_codegen reads the crate through cargo-expand, so cargo-expand is a tool here too and the lock pins it.
+"cargo:cargo-expand" = "1.0"
+"cargo:cargo-ndk" = "4"
+cargo-nextest = "0.9"
+cargo-deny = "0.22"
 # Google's `android` CLI.
-android-cli = "1.1.17205650"
+android-cli = "1"
 # The command-line tools: sdkmanager and avdmanager, with the emulator and platform-tools on PATH. It installs no SDK
 # packages; `mise run setup-android` does.
-android-sdk = "24.0"
+android-sdk = "24"
 
 [env]
 # Where the Android SDK lives: an ANDROID_HOME already in your environment wins (for example your laptop's own SDK),
