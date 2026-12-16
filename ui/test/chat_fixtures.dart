@@ -399,6 +399,9 @@ UiSourceProposal sourceProposal({
   List<UiSourceFile>? files,
   List<UiSmokeStep>? smoke,
   List<UiProviderCard> providers = const [],
+  String commit = '0a1b2c3d4e5f',
+  List<String> messages = const ['Greet the user by name'],
+  int outsideSrc = 0,
 }) => UiSourceProposal(
   id: id,
   description: description,
@@ -442,4 +445,7 @@ UiSourceProposal sourceProposal({
   appliesWhenIdle: true,
   providers: providers,
   fromCommit: 'fedcba987654',
+  commit: commit,
+  messages: messages,
+  outsideSrc: outsideSrc,
 );

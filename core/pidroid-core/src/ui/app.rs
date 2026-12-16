@@ -567,11 +567,19 @@ impl App {
     /// returns it normalized. [`AppError::Invalid`]: a malformed id, a busy conversation (a
     /// change would reach the turn under way), a folder [`check_folder`] refuses or one that is
     /// not a folder, `no such conversation` for an unlisted one.
-    pub async fn set_conversation_folder(&self, id: &str, folder: &str) -> Result<String, AppError> {
+    pub async fn set_conversation_folder(
+        &self,
+        id: &str,
+        folder: &str,
+    ) -> Result<String, AppError> {
         check_conversation_id(id)?;
         let folder = check_folder(folder).map_err(AppError::Invalid)?;
         let slot = self.slot().await;
-        match self.running(&slot)?.set_conversation_folder(id, &folder).await {
+        match self
+            .running(&slot)?
+            .set_conversation_folder(id, &folder)
+            .await
+        {
             Ok(()) => Ok(folder),
             Err(AgentError::Runtime(RuntimeError::Js(m)))
                 if js_message(&m).starts_with("Busy:") =>
@@ -1386,6 +1394,9 @@ fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
             })
             .collect(),
         from_commit: c.from_commit.clone(),
+        commit: c.commit.clone(),
+        messages: c.messages.clone(),
+        outside_src: to_i64(c.outside_src),
     }
 }
 

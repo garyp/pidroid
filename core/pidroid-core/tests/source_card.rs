@@ -162,6 +162,21 @@ async fn propose_waits_for_the_candidate_then_shows_the_card_and_records_the_ans
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The card names the proposed commit (12 hex) and carries its messages; `outside_src` is carried too.
+#[tokio::test]
+async fn card_carries_commit_and_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _s) = start(dir.path(), vec![propose_call("tail")], false).await;
+    let head = commit_append(dir.path(), FILE, "\n// tail\n");
+    step(&app).await;
+    let c = card(&app).await;
+    assert_eq!(c.commit, head[..12]);
+    assert_eq!(c.commit.len(), 12);
+    assert_eq!(c.messages, vec![format!("Append to {FILE}")]);
+    assert_eq!(c.outside_src, 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_second_proposal_replaces_the_card_and_the_old_answer_is_refused() {
     let dir = tempfile::tempdir().unwrap();

@@ -3023,6 +3023,15 @@ class UiSourceProposal {
   /// The first 12 characters of the commit of the build this change is made on (the APK's).
   final String fromCommit;
 
+  /// The first 12 characters of the proposed commit.
+  final String commit;
+
+  /// The first lines of the commit messages since the shipped commit, oldest first: agent text, cleaned and cut.
+  final List<String> messages;
+
+  /// How many changed files outside `runtime-js/src` (anywhere in the repository) the commit has; they are not installed.
+  final PlatformInt64 outsideSrc;
+
   const UiSourceProposal({
     required this.id,
     required this.description,
@@ -3034,6 +3043,9 @@ class UiSourceProposal {
     required this.appliesWhenIdle,
     required this.providers,
     required this.fromCommit,
+    required this.commit,
+    required this.messages,
+    required this.outsideSrc,
   });
 
   @override
@@ -3047,7 +3059,10 @@ class UiSourceProposal {
       smoke.hashCode ^
       appliesWhenIdle.hashCode ^
       providers.hashCode ^
-      fromCommit.hashCode;
+      fromCommit.hashCode ^
+      commit.hashCode ^
+      messages.hashCode ^
+      outsideSrc.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3063,7 +3078,10 @@ class UiSourceProposal {
           smoke == other.smoke &&
           appliesWhenIdle == other.appliesWhenIdle &&
           providers == other.providers &&
-          fromCommit == other.fromCommit;
+          fromCommit == other.fromCommit &&
+          commit == other.commit &&
+          messages == other.messages &&
+          outsideSrc == other.outsideSrc;
 }
 
 /// A surface pinned to Home, in Home order.

@@ -49,6 +49,34 @@ bool framed(Finder f) => find
     .isNotEmpty;
 
 void main() {
+  testWidgets('source_card_shows_commit_and_messages', (tester) async {
+    await pumpCard(
+      tester,
+      sourceProposal(messages: ['Greet by name', 'Fix the <b>greeting</b>']),
+      FakeGateway(),
+    );
+    expect(find.text('Commit 0a1b2c3d4e5f'), findsOneWidget);
+    // Commit messages are agent text: in a frame, as plain text.
+    final first = find.text('\u2022 Greet by name');
+    expect(first, findsOneWidget);
+    expect(framed(first), isTrue);
+    expect(find.text('\u2022 Fix the <b>greeting</b>'), findsOneWidget);
+    expect(find.textContaining('other file'), findsNothing);
+  });
+
+  testWidgets('source_card_counts_files_outside_src', (tester) async {
+    await pumpCard(tester, sourceProposal(outsideSrc: 1), FakeGateway());
+    expect(
+      find.text("1 other file in this commit isn't installed on the phone."),
+      findsOneWidget,
+    );
+    await pumpCard(tester, sourceProposal(outsideSrc: 3), FakeGateway());
+    expect(
+      find.text("3 other files in this commit aren't installed on the phone."),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('source_card_shows_files_smoke_and_idle_line', (tester) async {
     await pumpCard(tester, sourceProposal(), FakeGateway());
     expect(find.byType(TrustedFrame), findsOneWidget);

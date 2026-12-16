@@ -4920,8 +4920,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSourceProposal dco_decode_ui_source_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return UiSourceProposal(
       id: dco_decode_String(arr[0]),
       description: dco_decode_String(arr[1]),
@@ -4933,6 +4933,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       appliesWhenIdle: dco_decode_bool(arr[7]),
       providers: dco_decode_list_ui_provider_card(arr[8]),
       fromCommit: dco_decode_String(arr[9]),
+      commit: dco_decode_String(arr[10]),
+      messages: dco_decode_list_String(arr[11]),
+      outsideSrc: dco_decode_i_64(arr[12]),
     );
   }
 
@@ -7159,6 +7162,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_appliesWhenIdle = sse_decode_bool(deserializer);
     var var_providers = sse_decode_list_ui_provider_card(deserializer);
     var var_fromCommit = sse_decode_String(deserializer);
+    var var_commit = sse_decode_String(deserializer);
+    var var_messages = sse_decode_list_String(deserializer);
+    var var_outsideSrc = sse_decode_i_64(deserializer);
     return UiSourceProposal(
       id: var_id,
       description: var_description,
@@ -7170,6 +7176,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       appliesWhenIdle: var_appliesWhenIdle,
       providers: var_providers,
       fromCommit: var_fromCommit,
+      commit: var_commit,
+      messages: var_messages,
+      outsideSrc: var_outsideSrc,
     );
   }
 
@@ -9119,6 +9128,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.appliesWhenIdle, serializer);
     sse_encode_list_ui_provider_card(self.providers, serializer);
     sse_encode_String(self.fromCommit, serializer);
+    sse_encode_String(self.commit, serializer);
+    sse_encode_list_String(self.messages, serializer);
+    sse_encode_i_64(self.outsideSrc, serializer);
   }
 
   @protected
