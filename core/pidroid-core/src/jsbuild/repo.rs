@@ -320,6 +320,25 @@ fn ref_exists(git_dir: &Path, tag: &str) -> bool {
     ref_exists_in(git_dir, &["tags"], tag)
 }
 
+/// Moves the finished temp file `tmp` to `to`, only if `to` does not exist (a plain rename would replace it), and
+/// removes `tmp` afterwards if it is still there. Fails [`io::ErrorKind::AlreadyExists`] when `to` exists. It hard
+/// links first; Android's SELinux policy refuses `link(2)` for app files (`EACCES`), so on `PermissionDenied` it
+/// falls back to `renameat2(RENAME_NOREPLACE)` ([`rename_no_replace`](crate::ext::snapshot::rename_no_replace)),
+/// which is just as create-only.
+fn link_new(tmp: &Path, to: &Path) -> io::Result<()> {
+    let result = match fs::hard_link(tmp, to) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => rename_new(tmp, to),
+        r => r,
+    };
+    let _ = fs::remove_file(tmp);
+    result
+}
+
+/// The create-only rename [`link_new`] falls back to.
+fn rename_new(tmp: &Path, to: &Path) -> io::Result<()> {
+    crate::ext::snapshot::rename_no_replace(tmp, to)
+}
+
 /// Writes the ref `refs/<dir>/<name>` at `commit` unless the repository (`git_dir`) already has a ref of that name.
 /// `refs/<dir>` must already be real directories. Never overwrites. Returns whether it was written.
 fn add_ref(git_dir: &Path, dir: &[&str], name: &str, commit: ObjectId) -> io::Result<bool> {
@@ -337,9 +356,7 @@ fn add_ref(git_dir: &Path, dir: &[&str], name: &str, commit: ObjectId) -> io::Re
         writeln!(f, "{commit}")?;
         f.sync_all()?;
     }
-    // A hard link fails when the name exists, where a rename would replace it.
-    let linked = fs::hard_link(&tmp, &file);
-    let _ = fs::remove_file(&tmp);
+    let linked = link_new(&tmp, &file);
     match linked {
         Ok(()) => {
             crate::datadir::sync_dir(&parent)?;
@@ -440,8 +457,7 @@ fn add_loose_object(
         z.write_all(data)?;
         z.finish()?.sync_all()?;
     }
-    let linked = fs::hard_link(&tmp, &file);
-    let _ = fs::remove_file(&tmp);
+    let linked = link_new(&tmp, &file);
     match linked {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -745,6 +761,23 @@ pub fn ensure_grant(root: &Path, vfs_files: &Path, admin: &GrantAdmin) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rename_fallback_keeps_create_only_semantics() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        fs::write(&a, "new").unwrap();
+        rename_new(&a, &b).unwrap();
+        assert_eq!(fs::read_to_string(&b).unwrap(), "new");
+        assert!(!a.exists());
+        fs::write(&a, "other").unwrap();
+        let e = rename_new(&a, &b).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&b).unwrap(), "new");
+        let e = link_new(&a, &b).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(!a.exists());
+    }
+
     use super::*;
     use crate::jsbuild::reconcile::test_git;
 
