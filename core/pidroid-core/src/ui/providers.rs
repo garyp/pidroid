@@ -88,7 +88,9 @@ impl App {
         if let Some(agent) = slot.as_ref() {
             match agent.refreshable_providers().await {
                 Ok(ids) => refreshable.extend(ids),
-                Err(e) => log::warn!(target: "pidroid::ui", "reading the refreshable providers: {e}"),
+                Err(e) => {
+                    log::warn!(target: "pidroid::ui", "reading the refreshable providers: {e}")
+                }
             }
             match agent.models().await {
                 Ok(models) => {

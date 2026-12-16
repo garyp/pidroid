@@ -1441,7 +1441,12 @@ mod tests {
 
     /// A commit with `tree` and the one `parent`, written with gix (git's own tools do not write a tree whose
     /// entries repeat one subtree without reading it all).
-    fn raw_commit(store: &gix::Repository, tree: ObjectId, parent: ObjectId, message: &str) -> ObjectId {
+    fn raw_commit(
+        store: &gix::Repository,
+        tree: ObjectId,
+        parent: ObjectId,
+        message: &str,
+    ) -> ObjectId {
         let sig = gix::actor::Signature {
             name: "Ann".into(),
             email: "ann@example.com".into(),
@@ -1490,7 +1495,11 @@ mod tests {
         // The first commit adds 1,000 x 1,000 x 1,000 files in a few hundred KB of trees; the second removes them, so
         // the tip is ordinary.
         let blob = store.write_blob(b"x\n").unwrap().detach();
-        let top = fan(&store, EntryKind::Tree, fan(&store, EntryKind::Tree, fan(&store, EntryKind::Blob, blob)));
+        let top = fan(
+            &store,
+            EntryKind::Tree,
+            fan(&store, EntryKind::Tree, fan(&store, EntryKind::Blob, blob)),
+        );
         let mut editor = store.edit_tree(edit_tree).unwrap();
         editor.upsert("x", EntryKind::Tree, top).unwrap();
         let huge_tree = editor.write().unwrap().detach();

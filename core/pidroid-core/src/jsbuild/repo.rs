@@ -221,7 +221,8 @@ fn head_text() -> String {
 /// works through has neither.
 fn config_text(bare: bool) -> String {
     if bare {
-        return "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n".to_string();
+        return "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n"
+            .to_string();
     }
     format!(
         "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tsymlinks = false\n\tbare = false\n\

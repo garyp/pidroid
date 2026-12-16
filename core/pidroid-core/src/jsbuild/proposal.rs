@@ -601,7 +601,9 @@ pub(crate) fn propose_commit(
     // Ancestry is the commits' own parent links, which the hash of each commit fixes: the ref only said where to start.
     match git::is_ancestor(&repo, shipped, tip, MAX_COMMITS) {
         Ok(true) => {}
-        Ok(false) | Err(GitError::NotFound) => return Err(not_a_descendant(&repo, &base.repo_commit)),
+        Ok(false) | Err(GitError::NotFound) => {
+            return Err(not_a_descendant(&repo, &base.repo_commit))
+        }
         Err(e) => return Err(read_failed(e)),
     }
     let store = git::open_isolated(&store_dir(root)).map_err(|e| {

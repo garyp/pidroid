@@ -379,7 +379,16 @@ fn changed_paths_outside(
     let skip: Vec<&str> = skip.split('/').filter(|p| !p.is_empty()).collect();
     let mut paths = Vec::new();
     let mut walk = Walk::default();
-    diff_trees(repo, Some(ta), Some(tb), &skip, "", 0, &mut walk, &mut paths)?;
+    diff_trees(
+        repo,
+        Some(ta),
+        Some(tb),
+        &skip,
+        "",
+        0,
+        &mut walk,
+        &mut paths,
+    )?;
     paths.sort();
     Ok(paths)
 }
@@ -389,7 +398,16 @@ fn changed_paths_outside(
 /// diff does.
 fn within_walk_caps(repo: &gix::Repository, a: ObjectId, b: ObjectId) -> Result<(), GitError> {
     let mut walk = Walk::default();
-    diff_trees(repo, Some(a), Some(b), &[], "", 0, &mut walk, &mut Vec::new())
+    diff_trees(
+        repo,
+        Some(a),
+        Some(b),
+        &[],
+        "",
+        0,
+        &mut walk,
+        &mut Vec::new(),
+    )
 }
 
 fn tree_entries(
@@ -1618,7 +1636,11 @@ mod tests {
         std::fs::write(&attributes, "* merge=other\n").unwrap();
         run(
             f.dir.path(),
-            &["config", "core.attributesFile", &attributes.to_string_lossy()],
+            &[
+                "config",
+                "core.attributesFile",
+                &attributes.to_string_lossy(),
+            ],
         );
         std::fs::create_dir_all(f.dir.path().join(".git/info")).unwrap();
         std::fs::write(f.dir.path().join(".git/info/attributes"), "* merge=evil\n").unwrap();
@@ -1635,7 +1657,10 @@ mod tests {
             Default::default(),
             options,
         );
-        assert!(marker.exists(), "the configured driver runs in a plain gix merge");
+        assert!(
+            marker.exists(),
+            "the configured driver runs in a plain gix merge"
+        );
         std::fs::remove_file(&marker).unwrap();
         // The cherry-pick merges with the built-in text driver.
         let Picked::Commit(id) = cherry_pick(&repo, f.user, f.newbase).unwrap() else {
