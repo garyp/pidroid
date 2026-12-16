@@ -965,23 +965,24 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J55. The assistant changes a line of PiDroid's own code, and the user rolls it back
 
 - **Preconditions:** key set; the original code runs (no change installed); a new conversation.
-- **Steps:** `edit_source` on `src/builtins/source-edit/index.ts` (`replace`), an `edit` of the draft that changes
-  the wording `a copy of the file` to `a copy of the file (edited on this phone)`, `propose_source_change`. Inbox: the
-  card `Change PiDroid itself?` with the diff and `Build: passed`; **Install**. Then `edit_source` on another file
-  (`src/interface-version.ts`). Settings → PiDroid's own code → **Original code**, then `edit_source` on that file again.
-- **Expected:** `propose_source_change` answers `Snapshotted 1 changed file` once the build and the smoke tests passed
+- **Steps:** an `edit` of `runtime-js/src/builtins/git/index.ts` in the working copy at `/files/repos/pidroid` that
+  changes the start of the `git` tool's description to `Run a git operation (edited on this phone) with isomorphic-git`,
+  the `git` tool's `add` and `commit`, `propose_source_change`. Inbox: the card `Change PiDroid itself?` with the diff
+  and `Build: passed`; **Install**. Then `tool_search` for `isomorphic-git`. Settings → PiDroid's own code →
+  **Original code**, then `tool_search` again.
+- **Expected:** `propose_source_change` answers `Proposed commit` once the build and the smoke tests passed
   (the line `INFO edit_builtin: the candidate was built and smoke tested in about <n> ms` is the first build's time); the
   card shows the new wording in its diff; after Install the card goes, one version is the running code and the agent
-  restarts when it is idle; a following turn's `edit_source` result says `a copy of the file (edited on this phone)`;
-  after Original code no version runs and the result says `a copy of the file.` again.
-- **Crosses:** JS (`source-edit` built-in, `fs-tools`) → core (`source_edit`, `source_propose`, the candidate build in
+  restarts when it is idle; a following `tool_search` result shows `Run a git operation (edited on this phone)`;
+  after Original code no version runs and the result shows `Run a git operation with` again.
+- **Crosses:** JS (`source-edit` built-in, `fs-tools`) → core (`source_propose`, the candidate build in
   the converter and the smoke suite in the runtime child, the install at idle, the bytecode cache) → UI (`SourceCard`,
   `SourcePage`).
 
 ### J56. An edit that does not build never gets a card
 
 - **Preconditions:** key set; a new conversation.
-- **Steps:** as J55, but the `edit` leaves a string unterminated (`: "a copy of the file;`), then `propose_source_change`.
+- **Steps:** as J55, but the `edit` of `src/builtins/source-edit/index.ts` leaves a string unterminated (`"/files/repos/pidroid;`), then `propose_source_change`.
   Inbox.
 - **Expected:** the tool call fails, and its result starts `The change was not proposed to the user, because the
   candidate did not pass` and names `src/builtins/source-edit/index.ts` (the build's located error); the Inbox has no

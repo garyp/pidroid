@@ -2,7 +2,7 @@
 
 PiDroid's own JavaScript is TypeScript source under `runtime-js/src/` (the file tools, the built-in extensions, the harness
 adapter and the rest). You can change it from the phone. The user approves each change on a card, and PiDroid then
-runs the new code. You can also send the user's approved changes back to git as a pull request.
+runs the new code. You can also push your commits to a branch and open a pull request.
 
 Two things are not editable here: npm packages (Pi Durable, pi-ai and the rest) and the build configuration. Only
 files under `runtime-js/src/` are.
@@ -26,10 +26,10 @@ While an approved change waits to be installed, you cannot propose another one.
 
 ## The card
 
-The user sees a card with each file's diff against the code that runs now, whether each file is edited, new or
-deleted, the build and smoke results, and the base each file was edited from. It says
-"Applies when the agent is idle". The user answers Install or Reject. The card has no fingerprint: this code is untrusted, like an installed
-extension.
+The user sees a card with the commit, its message and the diff of each file against the code that runs now (edited, new
+or deleted), the build and smoke results, and how many other changed files in the commit are not installed. It says
+"Applies when the agent is idle". The user answers Install or Reject. The card has no fingerprint: this code is
+untrusted, like an installed extension.
 
 On Install, PiDroid keeps exactly the commit the card showed, whatever the repository says now. It waits until no turn is
 running, then restarts the agent on the new code. A turn is never cut off by an install. The task Durable keeps
@@ -47,24 +47,19 @@ those components and needs an update for that.
 
 ## Send the changes to git
 
-`open_pull_request` takes a title and an optional body. It makes a branch from the commit this PiDroid was built from,
-with the installed version's files, and opens a pull request against `main` of `garyp/pidroid`. It returns the
-address. The body lists the version, the commits and the smoke results.
-
-It needs the user's GitHub token (Settings → Secrets): a fine-grained token for `garyp/pidroid` with Contents and
-Pull requests, read and write. You never see the token. It is refused when no change is installed, when this PiDroid
-was built from an unknown or uncommitted state, or when the build's commit is not on `main`. It makes several web
-requests to `api.github.com`; the user approves them on cards while the call waits.
+Your commits stay in the repository on the phone, and nothing needs a network or an account to install them. To share
+them, push a branch with the `git` tool's `push`, and pass `args.pullRequest` (`{title, body?}`) to open a pull request
+against the repository's default branch. It uses the user's GitHub token (Settings → Secrets) and the user approves
+each host on a card. The remote must have the commit your work is based on (the `pidroid-base-*` tag names it). When it
+lacks it, `fetch` `origin/main`, check it out on a new branch and `cherryPick` your commits onto it first, oldest first.
 
 ## After a PiDroid update
 
-When PiDroid is updated, each edit is checked against the new code. An edit whose file did not change in the update
-stays. An edit the update already contains is dropped. Any other edit is parked: the new code runs without it, and
-the Inbox says so. If the kept edits together do not build or pass the smoke test, all of them are parked.
-
-Parked files are readable in `/workspace/src-parked/<build commit>/`, one folder per update, with the same paths.
-`PARKED.md` there says why, and a `<path>.deleted` file marks a deletion. To put an edit back, make the
-change again on the current file in the repository using the parked copy, commit it and propose it as usual.
+When PiDroid is updated, the commits that were installed are replayed onto the new version's code at first start. When
+they apply cleanly, they are installed again without asking, and the working copy gets the result as
+`refs/pidroid/rebased/<12 hex digits of the new base commit>`. When they conflict, the new code runs without them and
+the Inbox asks the user to have you rebase onto the new `pidroid-base-<12 hex digits>` tag. Rebase with `fetch`, then
+`cherryPick` each of your commits onto the new base, oldest first, and propose the result as usual.
 
 ## Limits
 
@@ -72,11 +67,10 @@ change again on the current file in the repository using the parked copy, commit
 - An edit that changes the A2UI component catalog needs a new version of PiDroid.
 - An import must come from the npm files PiDroid ships. An import outside them fails to build.
 - One version of the changes is active at a time.
-- A pull request needs a build from a clean commit that is on `main` of `garyp/pidroid`.
-- A version parked by the boot watchdog or by an update cannot be turned on again from Settings. Its edits stay
-  readable as parked files, which you can re-apply.
+- Only `runtime-js/src` of a commit is installed.
+- A version set aside by the boot watchdog cannot be turned on again from Settings. Its commits stay in the
+  repository, where you can propose them again.
 - Two times PiDroid is killed by Android in a row while it starts on new code count as two failed starts.
-- Opening a pull request shows about six network cards, one for each GitHub path, unless the user allows the whole
-  site.
-- If the check after an update cannot run on a phone, PiDroid stays on the original code. The edits are not lost.
+- Pushing needs the user's GitHub token and a remote that has the base commit.
+- If the check after an update cannot run on a phone, PiDroid stays on the original code. The commits are not lost.
 - This code is untrusted, and the card has no fingerprint.
