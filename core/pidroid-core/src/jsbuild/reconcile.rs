@@ -63,7 +63,7 @@ use super::proposal::{
     commit_overlay, first_line, OverlayFailure, ProposedCommit, StagedSource, MAX_MESSAGES,
 };
 use super::repo::{self, RebasedReport};
-use super::source::{install_base, BaseManifest, BaseTree};
+use super::source::{install_base, install_base_unseeded, BaseManifest, BaseTree};
 use crate::broker::Clock;
 
 /// Most paths a notice names.
@@ -541,7 +541,8 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| std::io::Error::other(format!("the task failed: {e}")))?
 }
 
-/// Opens the generation store of `root` and runs [`reconcile_with`].
+/// Opens the generation store of `root` and runs [`reconcile_with`], for a start that has already seeded the source
+/// repository ([`install_base`]): the base is installed here without seeding it again.
 pub async fn reconcile_on_start(
     root: &Path,
     evaluator: Arc<dyn Evaluate>,
@@ -555,7 +556,7 @@ pub async fn reconcile_on_start(
         evaluator,
         clock,
     };
-    reconcile_with(&env).await
+    reconcile_inner(&env, false).await
 }
 
 /// What the start has to do for the active generation.
@@ -574,14 +575,23 @@ enum Prep {
 /// a file's base hash does), and writes the result. `Ok(Some(report))` is something to tell the user, a fresh one or one
 /// a cut-off start left owed ([`StartReport::notice_needed`]); file it, then call [`clear_notice_record`]. `Err` leaves
 /// the old generation active (the next start tries again).
+/// The base is installed, and the source repository seeded from it, first ([`install_base`]).
 pub async fn reconcile_with(env: &ReconcileEnv) -> std::io::Result<Option<StartReport>> {
+    reconcile_inner(env, true).await
+}
+
+async fn reconcile_inner(env: &ReconcileEnv, seed: bool) -> std::io::Result<Option<StartReport>> {
     let (root, store) = (env.root.clone(), env.store.clone());
     let prep = blocking(move || {
         resume_deferred(&root, &store)?;
         let Some((id, overlay, meta)) = store.read_active()? else {
             return Ok(Prep::Nothing);
         };
-        let base = install_base(&root)?;
+        let base = if seed {
+            install_base(&root)?
+        } else {
+            install_base_unseeded(&root)?
+        };
         let fits = meta.base_commit == base.manifest.repo_commit
             && overlay.validate(&base.manifest).is_ok();
         Ok(if fits {

@@ -29,10 +29,14 @@
 //!                          `files/**` and `parked` reason (parked ones too). Never the bytecode
 //!                          cache, the boot watchdog's `boot.json`, `reconcile-*.json` or a
 //!                          `pending` marker: those are this device's own state (format 3)
-//! js/git/**                Rust's own git store ([`crate::jsbuild::repo::store_dir`]), whole: the
-//!                          shipped pack and the installed commits, regular files and directories
-//!                          (format 3). A restore under a newer APK needs the old base's objects to
-//!                          replay the generations onto the new one
+//! js/git/objects/**        Rust's own git store's objects ([`crate::jsbuild::repo::store_dir`]): the
+//! js/git/shallow           shipped pack and the installed commits, regular files and directories, and
+//!                          its `shallow` file (format 3). A restore under a newer APK needs the old
+//!                          base's objects to replay the generations onto the new one. Nothing else of
+//!                          the store is exported or restored: its `HEAD` and `config` are Rust's own,
+//!                          written again by the restore and at every start
+//!                          ([`crate::jsbuild::repo::own_store`]), because gix runs the merge drivers a
+//!                          repository's `config` names
 //! ```
 //!
 //! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
@@ -524,7 +528,8 @@ fn append_overlay<W: Write>(
     Ok(())
 }
 
-/// Checks the store a backup brought, unpacked at `<staging>/js/git`: when it holds anything, it must open as a plain
+/// Checks the store a backup brought, unpacked at `<staging>/js/git` (only its `objects/` and `shallow`): when it holds
+/// anything, it gets Rust's own `HEAD` and `config` ([`crate::jsbuild::repo::own_store`]) and must then open as a plain
 /// repository (git directory and object directories real, no alternates). An absent or empty one is fine.
 fn check_store(staging: &Path) -> Result<(), ExportError> {
     let dir = crate::jsbuild::repo::store_dir(staging);
@@ -537,6 +542,7 @@ fn check_store(staging: &Path) -> Result<(), ExportError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(io_err(&dir)(e)),
     }
+    crate::jsbuild::repo::own_store(&dir).map_err(io_err(&dir))?;
     crate::jsbuild::git::open_isolated(&dir)
         .map(drop)
         .map_err(|e| corrupt(format!("{STORE_DIR}: {e}")))
@@ -555,8 +561,8 @@ fn append_js_dir<W: Write>(
     Ok(())
 }
 
-/// Appends Rust's git store ([`STORE_DIR`]), whole: every regular file and directory (a symlink is skipped, as
-/// everywhere). Nothing is written when the device has no store yet.
+/// Appends Rust's git store ([`STORE_DIR`]): its `objects/` directory (every regular file and directory; a symlink
+/// is skipped, as everywhere) and its `shallow` file. Nothing is written when the device has no store yet.
 fn append_store<W: Write>(
     tar: &mut tar::Builder<W>,
     root: &Path,
@@ -569,7 +575,19 @@ fn append_store<W: Write>(
     }
     append_js_dir(tar, js_dir, tar_err)?;
     append(tar, STORE_DIR, None::<(&[u8], u64)>).map_err(tar_err)?;
-    walk(&dir, STORE_DIR, &mut |path, rel, is_dir| {
+    let shallow = dir.join("shallow");
+    if std::fs::symlink_metadata(&shallow).is_ok_and(|m| m.is_file()) {
+        let f = File::open(&shallow).map_err(io_err(&shallow))?;
+        let len = f.metadata().map_err(io_err(&shallow))?.len();
+        append(tar, &format!("{STORE_DIR}/shallow"), Some((f, len))).map_err(tar_err)?;
+    }
+    let objects = dir.join("objects");
+    if !std::fs::symlink_metadata(&objects).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let objects_rel = format!("{STORE_DIR}/objects");
+    append(tar, &objects_rel, None::<(&[u8], u64)>).map_err(tar_err)?;
+    walk(&objects, &objects_rel, &mut |path, rel, is_dir| {
         if is_dir {
             return append(tar, rel, None::<(&[u8], u64)>).map_err(tar_err);
         }
@@ -936,7 +954,9 @@ fn stage(
         let path = entry.path().map_err(read_err)?.into_owned();
         // `entry.path()` and `entry.size()` are what `unpack_in` writes: they honour GNU long
         // names and PAX `path` and `size` records, which the raw header fields do not.
-        let (rel, is_dir) = check_entry(&path, entry.header(), entry.size())?;
+        let Some((rel, is_dir)) = check_entry(&path, entry.header(), entry.size())? else {
+            continue;
+        };
         if !is_dir && rel.starts_with("vfs/") {
             files += 1;
         } else if !is_dir && rel.ends_with(".db") {
@@ -1157,7 +1177,7 @@ impl Read for HashingReader {
 }
 
 /// Checks one archive entry against the unpacking rules and returns its path (`/`-joined)
-/// and whether it is a directory. `path` and `size` are the entry's own (`Entry::path`,
+/// and whether it is a directory, or `None` for an entry that is skipped (not unpacked). `path` and `size` are the entry's own (`Entry::path`,
 /// `Entry::size`), never the raw header's: tar 0.4.46 lets a PAX record override both
 /// (`archive.rs` `next_entry_raw`, `entry.rs` `path`). The other fields checked here are read
 /// from the header as unpacking reads them: the entry type, and the mode (a PAX record
@@ -1166,7 +1186,7 @@ fn check_entry(
     path: &Path,
     header: &tar::Header,
     size: u64,
-) -> Result<(String, bool), ExportError> {
+) -> Result<Option<(String, bool)>, ExportError> {
     let unsafe_ = |why: &str| Err(ExportError::UnsafeArchive(format!("{path:?}: {why}")));
     // Only regular files and directories. There is no size cap: neither age nor tar
     // compresses, so the unpacked bytes never exceed the archive's. A cap must come back if
@@ -1205,9 +1225,12 @@ fn check_entry(
         ["config", "mcp.json"] => !is_dir,
         ["config", "providers.json"] => !is_dir,
         ["js"] | ["js", "overlay"] => is_dir,
-        // Rust's git store: any regular file or directory below it; the whole store is checked after unpacking.
+        // Rust's git store: its objects and `shallow` (the store is checked after unpacking). Anything else in it is
+        // skipped, never unpacked: the rest of the store is Rust's own (`HEAD`, `config`), written by the restore.
         ["js", "git"] => is_dir,
-        ["js", "git", ..] => true,
+        ["js", "git", "objects", ..] => true,
+        ["js", "git", "shallow"] => !is_dir,
+        ["js", "git", ..] => return Ok(None),
         ["js", "overlay", "version" | "active"] => !is_dir,
         ["js", "overlay", id, rest @ ..]
             if id.parse::<u64>().is_ok_and(|n| n.to_string() == *id) =>
@@ -1251,7 +1274,7 @@ fn check_entry(
             return unsafe_("an overlay file over its size cap");
         }
     }
-    Ok((rel, is_dir))
+    Ok(Some((rel, is_dir)))
 }
 
 /// fsyncs every file and directory under `dir`, `dir` included, children before their

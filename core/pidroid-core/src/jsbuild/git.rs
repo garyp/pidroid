@@ -105,6 +105,47 @@ impl Default for ImportCaps {
 /// Depth limit for tree recursion (git itself has none; real source trees are far shallower).
 const MAX_TREE_DEPTH: usize = 64;
 
+/// The most tree entries one walk ([`files_under`], [`changed_paths`], [`changed_files_outside`]) visits. A tree can
+/// name one subtree many times, so a small repository can describe a huge tree; the walk stops with `TooLarge` past
+/// this. PiDroid's whole repository has about 1,500 files (1,451 at the time of writing) and `runtime-js/src` about
+/// 130.
+const MAX_WALK_ENTRIES: usize = 20_000;
+
+/// The most bytes (trees and blobs) one walk reads, for the same reason as [`MAX_WALK_ENTRIES`]. PiDroid's whole
+/// repository is about 22 MB of blobs and `runtime-js/src` about 1 MB.
+const MAX_WALK_BYTES: u64 = 64 << 20;
+
+/// What one walk has visited and read so far, against [`MAX_WALK_ENTRIES`] and [`MAX_WALK_BYTES`].
+#[derive(Default)]
+struct Walk {
+    entries: usize,
+    bytes: u64,
+}
+
+impl Walk {
+    fn count(&mut self, entries: usize, bytes: usize) -> Result<(), GitError> {
+        self.entries = self.entries.saturating_add(entries);
+        self.bytes = self.bytes.saturating_add(bytes as u64);
+        if self.entries > MAX_WALK_ENTRIES || self.bytes > MAX_WALK_BYTES {
+            return Err(GitError::TooLarge);
+        }
+        Ok(())
+    }
+
+    fn tree(&mut self, repo: &gix::Repository, id: ObjectId) -> Result<gix::objs::Tree, GitError> {
+        let data = read_kind(repo, id, Kind::Tree)?;
+        let tree = gix::objs::TreeRef::from_bytes(&data, repo.object_hash()).map_err(git)?;
+        self.count(tree.entries.len(), data.len())?;
+        Ok(tree.into_owned())
+    }
+
+    fn blob(&mut self, repo: &gix::Repository, id: ObjectId) -> Result<Vec<u8>, GitError> {
+        let data = read_kind(repo, id, Kind::Blob)?;
+        self.count(0, data.len())?;
+        Ok(data)
+    }
+}
+
 fn real_dir(path: &Path, what: &str) -> Result<(), GitError> {
     let meta = std::fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
@@ -204,7 +245,8 @@ fn read_tree(repo: &gix::Repository, id: ObjectId) -> Result<gix::objs::Tree, Gi
 }
 
 /// The regular files below `prefix` (a `/`-separated directory path, empty for the root) in `commit`'s tree, keyed by
-/// their path relative to `prefix`. A missing `prefix` gives an empty map.
+/// their path relative to `prefix`. A missing `prefix` gives an empty map. `TooLarge` past [`MAX_WALK_ENTRIES`] entries
+/// or [`MAX_WALK_BYTES`] bytes below `prefix`.
 pub fn files_under(
     repo: &gix::Repository,
     commit: ObjectId,
@@ -223,7 +265,7 @@ pub fn files_under(
         }
     }
     let mut out = BTreeMap::new();
-    collect_files(repo, tree_id, "", 0, &mut out)?;
+    collect_files(repo, tree_id, "", 0, &mut Walk::default(), &mut out)?;
     Ok(out)
 }
 
@@ -232,12 +274,13 @@ fn collect_files(
     tree_id: ObjectId,
     dir: &str,
     depth: usize,
+    walk: &mut Walk,
     out: &mut BTreeMap<String, Entry>,
 ) -> Result<(), GitError> {
     if depth > MAX_TREE_DEPTH {
         return Err(GitError::TooLarge);
     }
-    for entry in read_tree(repo, tree_id)?.entries {
+    for entry in walk.tree(repo, tree_id)?.entries {
         check_component(entry.filename.as_ref())?;
         let name = entry
             .filename
@@ -249,9 +292,9 @@ fn collect_files(
             format!("{dir}/{name}")
         };
         match entry.mode.kind() {
-            EntryKind::Tree => collect_files(repo, entry.oid, &path, depth + 1, out)?,
+            EntryKind::Tree => collect_files(repo, entry.oid, &path, depth + 1, walk, out)?,
             EntryKind::Blob => {
-                let bytes = read_kind(repo, entry.oid, Kind::Blob)?;
+                let bytes = walk.blob(repo, entry.oid)?;
                 out.insert(path, Entry::File { bytes });
             }
             EntryKind::BlobExecutable => {
@@ -305,6 +348,7 @@ pub fn non_tree_on_path(
 /// How many files differ between the trees of commits `a` and `b` outside the directory `skip` (a `/`-separated path):
 /// a file that is added, removed, changed or whose mode changed counts once, and every file of a directory that only
 /// one side has counts. Compares entry ids and descends only into directories whose ids differ, so no blob is read.
+/// `TooLarge` past [`MAX_WALK_ENTRIES`] tree entries or [`MAX_WALK_BYTES`] bytes of trees.
 pub fn changed_files_outside(
     repo: &gix::Repository,
     a: ObjectId,
@@ -333,7 +377,8 @@ fn changed_paths_outside(
     let (ta, tb) = (read_commit(repo, a)?.tree, read_commit(repo, b)?.tree);
     let skip: Vec<&str> = skip.split('/').filter(|p| !p.is_empty()).collect();
     let mut paths = Vec::new();
-    diff_trees(repo, Some(ta), Some(tb), &skip, "", 0, &mut paths)?;
+    let mut walk = Walk::default();
+    diff_trees(repo, Some(ta), Some(tb), &skip, "", 0, &mut walk, &mut paths)?;
     paths.sort();
     Ok(paths)
 }
@@ -341,17 +386,20 @@ fn changed_paths_outside(
 fn tree_entries(
     repo: &gix::Repository,
     id: Option<ObjectId>,
+    walk: &mut Walk,
 ) -> Result<BTreeMap<Vec<u8>, (EntryKind, ObjectId)>, GitError> {
     let Some(id) = id else {
         return Ok(BTreeMap::new());
     };
-    Ok(read_tree(repo, id)?
+    Ok(walk
+        .tree(repo, id)?
         .entries
         .into_iter()
         .map(|e| (e.filename.to_vec(), (e.mode.kind(), e.oid)))
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn diff_trees(
     repo: &gix::Repository,
     a: Option<ObjectId>,
@@ -359,12 +407,13 @@ fn diff_trees(
     skip: &[&str],
     dir: &str,
     depth: usize,
+    walk: &mut Walk,
     out: &mut Vec<String>,
 ) -> Result<(), GitError> {
     if depth > MAX_TREE_DEPTH {
         return Err(GitError::TooLarge);
     }
-    let (ea, eb) = (tree_entries(repo, a)?, tree_entries(repo, b)?);
+    let (ea, eb) = (tree_entries(repo, a, walk)?, tree_entries(repo, b, walk)?);
     let names: std::collections::BTreeSet<&Vec<u8>> = ea.keys().chain(eb.keys()).collect();
     for name in names {
         let (x, y) = (ea.get(name), eb.get(name));
@@ -387,12 +436,12 @@ fn diff_trees(
             format!("{dir}/{}", name.to_str_lossy())
         };
         if skipped && (da.is_some() || db.is_some()) {
-            diff_trees(repo, da, db, &skip[1..], &path, depth + 1, out)?;
+            diff_trees(repo, da, db, &skip[1..], &path, depth + 1, walk, out)?;
             continue;
         }
         if da.is_some() || db.is_some() {
             // A directory on at least one side: the other side's file (if it is not a directory) counts too.
-            diff_trees(repo, da, db, &[], &path, depth + 1, out)?;
+            diff_trees(repo, da, db, &[], &path, depth + 1, walk, out)?;
             if (x.is_some() && da.is_none()) || (y.is_some() && db.is_none()) {
                 out.push(path);
             }
@@ -484,6 +533,7 @@ pub fn cherry_pick(
         None => ObjectId::empty_tree(repo.object_hash()),
     };
     let onto_commit = read_commit(repo, onto)?;
+    let repo = &without_commands(repo)?;
     let options = repo.tree_merge_options().map_err(git)?;
     let mut outcome = repo
         .merge_trees(
@@ -529,6 +579,41 @@ pub fn cherry_pick(
     Ok(Picked::Commit(
         repo.write_object(&new).map_err(git)?.detach(),
     ))
+}
+
+/// A copy of `repo` whose configuration has no `merge`, `filter` or `diff` section and no `core.attributesFile`, so a
+/// merge in it runs only gix's built-in drivers. gix builds a merge's drivers from the repository's configuration
+/// (`Repository::merge_resource_cache`, `gix-0.91.0/src/repository/merge.rs`: `merge.default` and
+/// `merge.<name>.driver`) and runs a configured driver as a shell command (`gix-merge-0.24.0/src/blob/platform/merge.rs`).
+/// The store's configuration is Rust's own ([`super::repo`] rewrites it at every start), but a merge never depends on
+/// that: an attribute naming a driver that is not configured falls back to a built-in one.
+fn without_commands(repo: &gix::Repository) -> Result<gix::Repository, GitError> {
+    let mut repo = repo.clone();
+    let mut config = repo.config_snapshot_mut();
+    for name in ["merge", "filter", "diff"] {
+        let ids: Vec<_> = config
+            .sections_and_ids_by_name(name)
+            .into_iter()
+            .flatten()
+            .map(|(_, id)| id)
+            .collect();
+        for id in ids {
+            config.remove_section_by_id(id);
+        }
+    }
+    let cores: Vec<_> = config
+        .sections_and_ids_by_name("core")
+        .into_iter()
+        .flatten()
+        .map(|(_, id)| id)
+        .collect();
+    for id in cores {
+        if let Some(mut core) = config.section_mut_by_id(id) {
+            while core.remove("attributesFile").is_some() {}
+        }
+    }
+    config.commit().map_err(git)?;
+    Ok(repo)
 }
 
 struct Copier<'a> {
@@ -762,7 +847,12 @@ fn check_tree_names(repo: &gix::Repository, tree: ObjectId, depth: usize) -> Res
 }
 
 /// Writes `commit`'s tree into `workdir` and writes the repository's index (`<git dir>/index`) to match, so
-/// `git status` in `workdir` is clean once `HEAD` names `commit`.
+/// `git status` in `workdir` is clean once `HEAD` names `commit` (with `core.symlinks` and `core.filemode` false).
+///
+/// Every entry is written as a plain file, as git does with `core.symlinks` and `core.filemode` false: a symlink
+/// (mode 120000) as a file whose text is the link's target, an executable without its executable bit. The VFS the agent
+/// reads the working copy through refuses symlinks and has no modes, so a real symlink there would break every git
+/// operation that walks the tree; the index keeps both modes, so commits keep them too.
 ///
 /// `workdir` must be missing or empty (a `.git` directory is allowed): a file or symlink already there could
 /// redirect a write outside it, so checkout refuses anything else. A tree with a `.`, `..` or `.git` path
@@ -783,6 +873,8 @@ pub fn checkout(repo: &gix::Repository, commit: ObjectId, workdir: &Path) -> Res
         .checkout_options(gix::worktree::stack::state::attributes::Source::IdMapping)
         .map_err(git)?;
     options.destination_is_initially_empty = true;
+    options.fs.symlink = false;
+    options.fs.executable_bit = false;
     let objects = repo.objects.clone().into_arc()?;
     let interrupt = AtomicBool::new(false);
     let outcome = gix::worktree::state::checkout(
@@ -1499,6 +1591,136 @@ mod tests {
             Err(GitError::TooLarge)
         ));
         import(&from, &into, tip, null, ImportCaps::default()).unwrap();
+    }
+
+    #[test]
+    fn cherry_pick_runs_no_merge_driver_the_configuration_names() {
+        let f = fixture((2, "user line"), (9, "new base line"));
+        let marker = f.dir.path().join("driver-ran");
+        let command = format!("touch {} && false", marker.display());
+        run(f.dir.path(), &["config", "merge.default", "evil"]);
+        run(f.dir.path(), &["config", "merge.evil.driver", &command]);
+        run(f.dir.path(), &["config", "merge.other.driver", &command]);
+        let attributes = f.dir.path().join("attributes");
+        std::fs::write(&attributes, "* merge=other\n").unwrap();
+        run(
+            f.dir.path(),
+            &["config", "core.attributesFile", &attributes.to_string_lossy()],
+        );
+        std::fs::create_dir_all(f.dir.path().join(".git/info")).unwrap();
+        std::fs::write(f.dir.path().join(".git/info/attributes"), "* merge=evil\n").unwrap();
+        let repo = open_isolated(f.dir.path()).unwrap();
+        // gix itself, with this configuration, runs the driver.
+        let options = repo.tree_merge_options().unwrap();
+        let picked = read_commit(&repo, f.user).unwrap();
+        let parent = read_commit(&repo, picked.parents[0]).unwrap();
+        let onto = read_commit(&repo, f.newbase).unwrap();
+        let _ = repo.merge_trees(
+            parent.tree,
+            onto.tree,
+            picked.tree,
+            Default::default(),
+            options,
+        );
+        assert!(marker.exists(), "the configured driver runs in a plain gix merge");
+        std::fs::remove_file(&marker).unwrap();
+        // The cherry-pick merges with the built-in text driver.
+        let Picked::Commit(id) = cherry_pick(&repo, f.user, f.newbase).unwrap() else {
+            panic!("expected a commit")
+        };
+        assert!(!marker.exists(), "a configured merge driver ran");
+        assert_eq!(
+            blob_text(&repo, id, "a.ts"),
+            with_line(9, "new base line").replace("line 2\n", "user line\n")
+        );
+    }
+
+    /// A tree of `n` entries named `e0`.. that all point to `id` with `kind`.
+    fn fan(repo: &gix::Repository, n: usize, kind: EntryKind, id: ObjectId) -> ObjectId {
+        let mut entries: Vec<gix::objs::tree::Entry> = (0..n)
+            .map(|i| gix::objs::tree::Entry {
+                mode: kind.into(),
+                filename: format!("e{i}").into(),
+                oid: id,
+            })
+            .collect();
+        entries.sort();
+        repo.write_object(gix::objs::Tree { entries })
+            .unwrap()
+            .detach()
+    }
+
+    #[test]
+    fn a_tree_that_repeats_one_subtree_is_refused_without_walking_it_all() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        let repo = open_isolated(dir.path()).unwrap();
+        let blob = repo.write_blob(vec![b'x'; 1024]).unwrap().detach();
+        // 1,000 x 1,000 x 1,000 files of 1 KiB in a few hundred KB of trees.
+        let leaves = fan(&repo, 1000, EntryKind::Blob, blob);
+        let middle = fan(&repo, 1000, EntryKind::Tree, leaves);
+        let top = fan(&repo, 1000, EntryKind::Tree, middle);
+        let huge = hostile_commit(&repo, &[("src", EntryKind::Tree, top)]);
+        let empty = hostile_commit(&repo, &[]);
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            files_under(&repo, huge, "src"),
+            Err(GitError::TooLarge)
+        ));
+        assert!(matches!(
+            changed_paths(&repo, empty, huge),
+            Err(GitError::TooLarge)
+        ));
+        assert!(matches!(
+            changed_files_outside(&repo, empty, huge, "other"),
+            Err(GitError::TooLarge)
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        // Many files that fit the caps are read.
+        let small = hostile_commit(&repo, &[("src", EntryKind::Tree, leaves)]);
+        assert_eq!(files_under(&repo, small, "src").unwrap().len(), 1000);
+        assert_eq!(changed_paths(&repo, empty, small).unwrap().len(), 1000);
+    }
+
+    #[test]
+    fn checkout_writes_symlinks_and_executables_as_plain_files() {
+        let src = tempfile::tempdir().unwrap();
+        init(src.path());
+        write(src.path(), "a.ts", "a\n");
+        write(src.path(), "run.sh", "#!/bin/sh\n");
+        std::os::unix::fs::symlink("a.ts", src.path().join("link")).unwrap();
+        run(src.path(), &["add", "-A"]);
+        run(src.path(), &["update-index", "--chmod=+x", "run.sh"]);
+        run(src.path(), &["commit", "-q", "-m", "modes"]);
+        let c = id(src.path(), "HEAD");
+
+        let dst = tempfile::tempdir().unwrap();
+        init(dst.path());
+        run(dst.path(), &["config", "core.symlinks", "false"]);
+        run(dst.path(), &["config", "core.filemode", "false"]);
+        let from = open_isolated(src.path()).unwrap();
+        let into = open_isolated(dst.path()).unwrap();
+        let null = ObjectId::null(from.object_hash());
+        import(&from, &into, c, null, ImportCaps::default()).unwrap();
+        checkout(&into, c, dst.path()).unwrap();
+        run(
+            dst.path(),
+            &["update-ref", "refs/heads/main", &c.to_string()],
+        );
+        let link = std::fs::symlink_metadata(dst.path().join("link")).unwrap();
+        assert!(link.is_file(), "the symlink is a plain file");
+        assert_eq!(
+            std::fs::read_to_string(dst.path().join("link")).unwrap(),
+            "a.ts"
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let script = std::fs::metadata(dst.path().join("run.sh")).unwrap();
+        assert_eq!(script.permissions().mode() & 0o111, 0);
+        // The index keeps both modes, and git sees a clean tree.
+        let staged = run(dst.path(), &["ls-files", "-s"]);
+        assert!(staged.contains("120000 "), "{staged}");
+        assert!(staged.contains("100755 "), "{staged}");
+        assert_eq!(run(dst.path(), &["status", "--porcelain"]), "");
     }
 
     #[test]
