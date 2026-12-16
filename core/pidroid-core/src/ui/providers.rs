@@ -9,7 +9,7 @@
 //! data directory's, opened meanwhile so no boot takes it. The first usable provider (a key
 //! saved, or a custom provider saved usable) boots a stopped agent (Decision 8).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use url::Url;
@@ -84,7 +84,12 @@ impl App {
         let reg = self.registry(&CustomStore::open(&self.config_dir())?, &keys)?;
         // The running agent's model list, the one `App::models` filters; none while stopped.
         let mut counts = HashMap::<String, u32>::new();
+        let mut refreshable = HashSet::<String>::new();
         if let Some(agent) = slot.as_ref() {
+            match agent.refreshable_providers().await {
+                Ok(ids) => refreshable.extend(ids),
+                Err(e) => log::warn!(target: "pidroid::ui", "reading the refreshable providers: {e}"),
+            }
             match agent.models().await {
                 Ok(models) => {
                     for m in models {
@@ -94,7 +99,7 @@ impl App {
                 Err(e) => log::warn!(target: "pidroid::ui", "reading the model list: {e}"),
             }
         }
-        Ok(ui_providers(&reg, &counts))
+        Ok(ui_providers(&reg, &counts, &refreshable))
     }
 
     /// Stores `key` as provider `provider`'s API key: a built-in id, or a saved custom
@@ -267,6 +272,31 @@ impl App {
             .map_err(|reason| AppError::Failed(format!("Could not fetch models: {reason}")))
     }
 
+    /// Asks the runtime to refresh provider `provider`'s model list and returns when the running agent has it (the
+    /// Settings button, offered where [`UiProvider::can_refresh_models`]; the runtime also refreshes a list at boot
+    /// and when its key changes). pi-ai decides which providers have a list to refresh.
+    /// [`AppError::NotRunning`] while stopped; `invalid` for an id no provider has; a failed fetch is
+    /// `Could not refresh models: <reason>`, and the previous list stays; a provider that needs a key and has none
+    /// stored cannot be refreshed (`Could not refresh models: add a key first`).
+    pub async fn refresh_provider_models(&self, provider: &str) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        if agent.registry()?.status(provider).is_none() {
+            return Err(no_provider(provider));
+        }
+        if !agent.registry()?.usable().iter().any(|id| id == provider) {
+            return Err(AppError::Failed(
+                "Could not refresh models: add a key first".into(),
+            ));
+        }
+        agent.refresh_models(provider).await.map_err(|e| {
+            AppError::Failed(format!(
+                "Could not refresh models: {}",
+                crate::mcp::shown_reason(&e.to_string())
+            ))
+        })
+    }
+
     /// Adds models `ids` to saved custom provider `name`, each with default fields, in one save
     /// checked by [`App::save_custom_provider`]'s rules (the model id rule, no duplicate, at most
     /// 200 in all); its key is kept. The number added.
@@ -384,7 +414,11 @@ fn no_provider(id: &str) -> AppError {
 
 /// Every provider of `reg` for Settings, built-ins first. `counts` is the running agent's model
 /// count per provider id (a built-in's `model_count`; empty while stopped).
-fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider> {
+fn ui_providers(
+    reg: &Registry,
+    counts: &HashMap<String, u32>,
+    refreshable: &HashSet<String>,
+) -> Vec<UiProvider> {
     let api_key = || UiAuthMethod {
         id: API_KEY_METHOD.into(),
         kind: UiAuthKind::ApiKey,
@@ -422,6 +456,7 @@ fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider
                 local_network: None,
                 models: None,
                 extension_name: None,
+                can_refresh_models: refreshable.contains(&id),
                 kind: kind.into(),
                 name,
                 id,
@@ -555,7 +590,7 @@ mod tests {
     }
 
     fn row_of(reg: &Registry, counts: &HashMap<String, u32>, id: &str) -> UiProvider {
-        ui_providers(reg, counts)
+        ui_providers(reg, counts, &HashSet::new())
             .into_iter()
             .find(|p| p.id == id)
             .unwrap_or_else(|| panic!("no row {id}"))
@@ -594,7 +629,7 @@ mod tests {
         assert_eq!(open.origin_host, "key.example.test, api.example.test:8443");
 
         // Built-ins keep their kind and have no extension.
-        let rows = ui_providers(&registry(&d, true), &HashMap::new());
+        let rows = ui_providers(&registry(&d, true), &HashMap::new(), &HashSet::new());
         assert!(rows
             .iter()
             .filter(|p| p.kind == "builtin")

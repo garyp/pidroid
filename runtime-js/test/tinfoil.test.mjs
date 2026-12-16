@@ -592,6 +592,27 @@ test("thinking_shapes_the_list_does_not_name_are_handled", async () => {
   }
 });
 
+test("tools_are_left_out_of_requests_to_models_that_cannot_call_them", async () => {
+  const mock = await enclave();
+  try {
+    mock.modelsReply = { status: 200, body: { data: [chatEntry("no-tools", { tool_calling: false }), chatEntry("tools", { tool_calling: true })] } };
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    // Both stay listed, so a conversation with the model still works.
+    assert.deepEqual(idsOf(models), ["no-tools", "tools"]);
+    const tool = { name: "lookup", description: "look up", parameters: { type: "object", properties: {} } };
+    const toolsSent = async id => {
+      const reply = await models.completeSimple(models.getModel("ext-tinfoil", id), { messages: [{ role: "user", content: "hi", timestamp: 1 }], tools: [tool] });
+      assert.equal(reply.stopReason, "stop", reply.errorMessage);
+      return JSON.parse(mock.opened.at(-1)).tools;
+    };
+    assert.equal(await toolsSent("no-tools"), undefined);
+    assert.equal((await toolsSent("tools")).length, 1);
+  } finally {
+    mock.close();
+  }
+});
+
 test("decision_request_fails_when_the_enclave_cannot_be_verified", async () => {
   const mock = await enclave();
   try {

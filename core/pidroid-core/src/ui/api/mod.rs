@@ -722,6 +722,13 @@ pub async fn fetch_provider_models(name: String) -> Result<UiFetchedModels, UiEr
     .await
 }
 
+/// Fetches extension provider `provider`'s model list again and returns when the running agent has it.
+/// `not_running` while stopped; `invalid` for an id no extension provider has; `failed` with
+/// `Could not refresh models: <reason>` (the previous list stays).
+pub async fn refresh_provider_models(provider: String) -> Result<(), UiError> {
+    run(|app| async move { app.refresh_provider_models(&provider).await }).await
+}
+
 /// Adds models `ids` to custom provider `name`, each with default fields; returns how many.
 /// `invalid` past 200 models, for a bad or duplicate id or an unknown provider.
 pub async fn add_provider_models(name: String, ids: Vec<String>) -> Result<u32, UiError> {

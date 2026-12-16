@@ -8,7 +8,7 @@
 // the enclave client's fetch; the provider sets it on every call and ignores any other. Decision models are classifier models on
 // pi-ai's `openai-decisions` API (`dist/api/openai-decisions.js`), whose `classify` takes `options.fetch` the same way.
 import { createAssistantMessageEventStream, envApiKeyAuth } from "@earendil-works/pi-ai";
-import type { AssistantMessageEventStream, ClassifierModel, Model, ProviderStreams } from "@earendil-works/pi-ai";
+import type { AssistantMessageEventStream, ClassifierModel, Model, ProviderStreams, TranscriptContext } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
@@ -39,7 +39,7 @@ type TinfoilThinking = {
 type TinfoilDecision = { id: string; name: string; contextWindow: number; image: boolean; input: number; output: number; cacheRead?: number };
 
 /** One chat model of `/v1/models`: id, display name, context window (tokens), image input, USD per million tokens, and thinking (absent: the model does not think). */
-type TinfoilModel = { id: string; name: string; contextWindow: number; image: boolean; input: number; output: number; cacheRead?: number; thinking?: TinfoilThinking };
+type TinfoilModel = { id: string; name: string; contextWindow: number; image: boolean; tools: boolean; input: number; output: number; cacheRead?: number; thinking?: TinfoilThinking };
 
 /** Tinfoil's public model list: keyless metadata, not prompt data, so it is not sent through the enclave. */
 const MODELS_PATH = "/v1/models";
@@ -117,7 +117,7 @@ function pricesOf(e: Record<string, unknown>): { input: number; output: number; 
 export function parseModels(body: unknown): TinfoilModel[] {
   return listedOf(body, "chat", CHAT_ENDPOINT).map(({ e, id, name, contextWindow }) => {
     const thinking = thinkingOf(e);
-    return { id, name, contextWindow, image: e.multimodal === true, ...pricesOf(e), ...(thinking !== undefined ? { thinking } : {}) };
+    return { id, name, contextWindow, image: e.multimodal === true, tools: e.tool_calling !== false, ...pricesOf(e), ...(thinking !== undefined ? { thinking } : {}) };
   });
 }
 
@@ -260,11 +260,24 @@ function withoutNoise<T extends { errorMessage?: string }>(result: T): T {
   return result;
 }
 
-/** `streams` with `fetch` set on every call. */
-function through(streams: ProviderStreams, fetchImpl: typeof fetch): ProviderStreams {
+/**
+ * `streams` with `fetch` set on every call, and the tools left out of a request to a model in `toolless`: Tinfoil says
+ * those models cannot call tools, and pi-ai's `Model` has no field for it, so the conversation continues without them.
+ */
+function through(streams: ProviderStreams, fetchImpl: typeof fetch, toolless: ReadonlySet<string>): ProviderStreams {
+  // The transcript declares tools on its system messages.
+  const without = (model: { id: string }, context: TranscriptContext): TranscriptContext => {
+    if (!toolless.has(model.id)) return context;
+    const messages = context.messages.map(m => {
+      if (m.role !== "system" || (m.toolsAdded === undefined && m.toolsRemoved === undefined)) return m;
+      const { toolsAdded: _added, toolsRemoved: _removed, ...rest } = m;
+      return rest;
+    });
+    return { ...context, messages };
+  };
   return {
-    stream: (model, context, options) => trimmed(streams.stream(model, context, { ...options, fetch: fetchImpl })),
-    streamSimple: (model, context, options) => trimmed(streams.streamSimple(model, context, { ...options, fetch: fetchImpl })),
+    stream: (model, context, options) => trimmed(streams.stream(model, without(model, context), { ...options, fetch: fetchImpl })),
+    streamSimple: (model, context, options) => trimmed(streams.streamSimple(model, without(model, context), { ...options, fetch: fetchImpl })),
   };
 }
 
@@ -294,11 +307,16 @@ export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider
   // it, but egress needs the key's placeholder on it once a key is stored (`tinfoilFetch`). `refreshModelsAuth:
   // "configured"` runs the refresh once the provider has a key, so the list appears with the key, as every provider's
   // models do; pi-ai keeps the previous list when a refresh throws.
+  // The chat models the last list says cannot call tools.
+  const toolless = new Set<string>();
   const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<(Model<"openai-completions"> | ClassifierModel<"openai-decisions">)[]> => {
     const response = await plainFetch(`${origin}${MODELS_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
     if (!response.ok) throw new Error(`Tinfoil model list: HTTP ${response.status}`);
     const body: unknown = await response.json();
-    return [...parseModels(body).map(m => modelOf(origin, m)), ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
+    const chat = parseModels(body);
+    toolless.clear();
+    for (const m of chat) if (!m.tools) toolless.add(m.id);
+    return [...chat.map(m => modelOf(origin, m)), ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
   };
   // A decision request carries the conversation's state, so it is sealed to the attested enclave like a chat request.
   const decisions = openAIDecisionsApi();
@@ -309,7 +327,7 @@ export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider
     auth: { apiKey: envApiKeyAuth("Tinfoil", ["TINFOIL_API_KEY"]) },
     models: [],
     fetchModels,
-    api: through(openAICompletionsApi(), enclave.fetch),
+    api: through(openAICompletionsApi(), enclave.fetch, toolless),
     classifiers: { "openai-decisions": { classify: async (model, context, options) => withoutNoise(await decisions.classify(model, context, { ...options, fetch: enclave.fetch })) } },
   });
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.

@@ -320,6 +320,59 @@ test("refresh_settled_waits_for_the_list_within_a_bound", async () => {
   await set.refreshSettled("ext-none", 5000);
 });
 
+test("refresh_now_fetches_the_list_again_and_reports_a_failure", async () => {
+  const { set } = boot();
+  const { p, calls } = dynamic("ext-dyn", async n => {
+    if (n === 3) throw new Error("network down");
+    return n === 1 ? [["ext-dyn", "a"]] : [["ext-dyn", "a"], ["ext-dyn", "b"]];
+  });
+  set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await set.refreshSettled("ext-dyn", 5000);
+  assert.deepEqual(modelIds(set), ["ext-dyn/a"]);
+  // An explicit refresh asks again, and has the new list when it resolves.
+  await set.refreshNow("ext-dyn");
+  assert.equal(calls.n, 2);
+  assert.deepEqual(modelIds(set), ["ext-dyn/a", "ext-dyn/b"]);
+  // A failure rejects with the provider's message, and the list stays.
+  await assert.rejects(set.refreshNow("ext-dyn"), /network down/);
+  assert.deepEqual(modelIds(set), ["ext-dyn/a", "ext-dyn/b"]);
+  // No key stored: pi-ai runs no refresh for a provider that is not configured, and nothing fails.
+  set.apply([listed("ext-dyn", "demo")]);
+  await set.refreshNow("ext-dyn");
+  assert.equal(calls.n, 3);
+});
+
+test("a_refresh_superseded_by_another_is_not_an_error", async () => {
+  const { set } = boot();
+  const { p } = dynamic("ext-dyn", async n => {
+    if (n > 1) await new Promise(r => setTimeout(r, 20));
+    return n === 1 ? [["ext-dyn", "a"]] : [["ext-dyn", "a"], ["ext-dyn", "b"]];
+  });
+  set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await set.refreshSettled("ext-dyn", 5000);
+  // Two taps in a row: both resolve, and the list is the newer one's.
+  await Promise.all([set.refreshNow("ext-dyn"), set.refreshNow("ext-dyn")]);
+  assert.deepEqual(modelIds(set), ["ext-dyn/a", "ext-dyn/b"]);
+});
+
+test("refreshable_lists_the_providers_with_a_dynamic_list", async () => {
+  const { set } = boot();
+  const { p } = dynamic("ext-dyn", async () => [["ext-dyn", "a"]]);
+  set.apply([listed("ext-dyn", "demo"), listed("ext-static", "demo")]);
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }, { default: extension("demo"), p: provider("ext-static") }], {}, ["ext-dyn", "ext-static"]);
+  assert.deepEqual(set.refreshable(), ["ext-dyn"]);
+});
+
+test("refresh_now_refuses_a_provider_with_no_model_list", async () => {
+  const { set } = boot();
+  set.apply([listed("ext-static", "demo", { placeholder: KEY("ext-static") })]);
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p: provider("ext-static") }], {}, ["ext-static"]);
+  await assert.rejects(set.refreshNow("ext-static"), /^Error: invalid: ext-static has no model list to refresh/);
+  await assert.rejects(set.refreshNow("ext-unknown"), /^Error: invalid: ext-unknown has no model list to refresh/);
+});
+
 test("a_failed_refresh_is_logged_and_keeps_the_list", async () => {
   const { set } = boot();
   const { p } = dynamic("ext-dyn", async n => {

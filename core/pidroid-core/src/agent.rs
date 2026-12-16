@@ -2343,6 +2343,23 @@ impl Agent {
         self.send_providers(&mut stale).await
     }
 
+    /// The ids of the providers whose model list can be fetched again (`refreshProviderModels` takes them).
+    pub async fn refreshable_providers(&self) -> Result<Vec<String>, AgentError> {
+        let ids = self.call("refreshableProviders", json!([])).await?;
+        serde_json::from_value(ids)
+            .map_err(|e| AgentError::BadResult(format!("refreshableProviders: {e}")))
+    }
+
+    /// Fetches provider `provider`'s model list again (`refreshProviderModels`) and returns when the runtime has it.
+    /// The runtime is sent the current provider list first if its last `setProviders` failed, so a key saved meanwhile
+    /// is known. A failure of the fetch is the runtime's error; the previous list stays.
+    pub async fn refresh_models(&self, provider: &str) -> Result<(), AgentError> {
+        self.sync_providers().await?;
+        self.call("refreshProviderModels", json!([provider]))
+            .await
+            .map(|_| ())
+    }
+
     /// [`Agent::apply_providers`] of the registry as it is now, after the set of active
     /// extensions changed (turned on, off, or off by a failed load): the extensions' providers
     /// are routed, bound and listed to the runtime as the active versions declare them. A

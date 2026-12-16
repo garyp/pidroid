@@ -2299,6 +2299,10 @@ class UiProvider {
   /// show it in an agent frame.
   final String? extensionName;
 
+  /// The running agent can fetch the provider's model list again (pi-ai's `refreshModels`: the
+  /// provider has a dynamic list; false while stopped).
+  final bool canRefreshModels;
+
   const UiProvider({
     required this.id,
     required this.name,
@@ -2318,6 +2322,7 @@ class UiProvider {
     this.localNetwork,
     this.models,
     this.extensionName,
+    required this.canRefreshModels,
   });
 
   @override
@@ -2339,7 +2344,8 @@ class UiProvider {
       baseUrl.hashCode ^
       localNetwork.hashCode ^
       models.hashCode ^
-      extensionName.hashCode;
+      extensionName.hashCode ^
+      canRefreshModels.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2363,7 +2369,8 @@ class UiProvider {
           baseUrl == other.baseUrl &&
           localNetwork == other.localNetwork &&
           models == other.models &&
-          extensionName == other.extensionName;
+          extensionName == other.extensionName &&
+          canRefreshModels == other.canRefreshModels;
 }
 
 /// One model provider on an install card: Rust wrote every line (names and hosts cleaned); show

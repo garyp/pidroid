@@ -635,6 +635,24 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
                   : "${modelsText(_p.modelCount)} in PiDroid's built-in list",
             ),
           ),
+          if (_p.canRefreshModels)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  // A provider that takes a key has no list to fetch until one is stored.
+                  onPressed: _busy || (_p.takesKey && !_p.hasKey)
+                      ? null
+                      : () => _run(
+                          () => widget.gateway.refreshProviderModels(_p.id),
+                          'Models refreshed.',
+                        ),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Refresh models'),
+                ),
+              ),
+            ),
         ],
       ),
     );
