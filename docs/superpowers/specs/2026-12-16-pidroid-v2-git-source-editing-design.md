@@ -144,19 +144,18 @@ based on `B1`):
 
 1. Rust adds the new APK's pack to the phone repository's objects and creates the tag `pidroid/base/<new>`. It touches
    no branch and no working-tree file.
-2. The new base boots first, as today's fallback does, so the app is usable at once. Then, in the background, Rust
-   replays the installed generation's commits onto `B2` with gix, one cherry-pick per commit (`merge_trees` of the
-   commit's parent tree, the new base and the commit's tree), stopping at the first conflict. The commits replayed
+2. Before booting, in the first start's setup step that `jsbuild/reconcile.rs` runs today, Rust replays the
+   installed generation's commits onto `B2` with gix, one cherry-pick per commit (`merge_trees` of the commit's parent
+   tree, the new base and the commit's tree), stopping at the first conflict. The commits replayed
    are those reachable from the installed commit and not from `B1`, along first parents, oldest first, as
    `git rebase` does; a merge commit among them counts as a conflict (step 4). No agent, no network, no JS. A commit
    that becomes empty (it was upstreamed) is dropped.
 3. **No conflict:** the result is a new commit chain on `B2`, stored under the ref `pidroid/rebased/<new>`. Rust builds
    and smoke-tests its `runtime-js/src` exactly as a proposal, and if it passes, installs it as a new generation with no
-   new approval (it is the user's approved edits applied to the new trusted base, as the current design keeps
-   unchanged files without asking). It applies at the next idle moment, like any install. The Inbox says the edits
-   were carried over and names the ref. If the build or
+   new approval (owner, 2026-12-16: "Install without asking after a clean rebase") and boots it. The Inbox says the
+   edits were carried over and names the ref. If the build or
    smoke test fails, the base runs alone and the Inbox says why, as a conflict would.
-4. **Conflict:** the new base runs alone, the edits are kept on their old commits, and the Inbox item names the
+4. **Conflict:** the new base boots alone, the edits are kept on their old commits, and the Inbox item names the
    conflicting commit and files. From that item, the agent rebases the branch itself with isomorphic-git
    (`cherryPick` with `abortOnConflict: false`, resolving the markers), and the result goes through section 3 as a
    normal proposal.
@@ -165,7 +164,11 @@ based on `B1`):
    based on the installed APK's base tag is refused with that instruction.
 
 An interface-version change still refuses the whole overlay, as today, and goes to step 4 with every commit listed.
-Removed: `jsbuild/reconcile.rs`'s per-file rules and `/workspace/src-parked`.
+
+The rest of today's setup step stays as it is: the write order that lets a start cut off anywhere rerun cleanly, a
+check that could not run (converter timeout, full disk) deferring to the next start without parking anything, and
+the step never counting for the boot watchdog. Only its per-file rules change, to the replay above; they and
+`/workspace/src-parked` are removed.
 
 ### 5. Publishing (optional)
 
@@ -201,14 +204,15 @@ Version bump, no migration.
   it fits: Rust needs a verified reader before any JS runs, and the agent already has isomorphic-git.
 - **D4:** The boot rebase runs in Rust with gix (cherry-pick per commit), not in a JS runtime, so it needs no JS boot
   and never touches the working tree.
-- **D5:** A clean boot rebase that passes the build and smoke test installs with no new approval.
+- **D5:** A clean boot rebase that passes the build and smoke test installs with no new approval (owner,
+  2026-12-16).
 - **D6:** The user's branch is never moved by Rust; the rebased chain gets its own ref.
 - **D7:** Dirty and unknown builds ship a commit that matches what they run; publishing moves the branch onto
   `origin/main` by cherry-picking.
 - **D8:** The first start grants always-allow writes on `/files/repos/pidroid`.
 - **D9:** The `github` built-in goes; the `git` built-in's push opens pull requests.
-- **D10:** After an update the new base boots first and the rebase, build and smoke test run in the background,
-  applying at the next idle moment, so boot time and the boot watchdog are unchanged.
+- **D10:** The rebase, build and smoke test run in the first start's setup step before booting, as reconciliation does
+  today (owner, 2026-12-16); its cut-off safety, deferral and watchdog rules stay.
 
 ## Builder check (2026-12-16)
 
@@ -219,7 +223,8 @@ A builder read the design against the code. Its points and how each was settled:
 - The manifest's base commit for dirty and unknown builds, and overlay paths: settled in sections 1 and 3.
 - Symlinks and mode changes: refused (section 3).
 - Tags keyed by version code collide on rebuilt debug builds: tags are keyed by commit id, and Rust ignores them.
-- Boot-time cost and the watchdog: D10.
+- Boot-time cost and the watchdog: today's setup step already builds and smoke-tests before booting and is exempt
+  from the watchdog; the replay runs there (D10).
 - Merge commits in the history to replay: first-parent replay, a merge counts as a conflict (section 4).
 - The shallow history has no merge base for rebasing onto `origin/main`: cherry-pick doesn't need one (section 5).
 - Producing the pack in `build.rs` breaks source tarballs: the APK build script makes it (section 1).
@@ -227,7 +232,7 @@ A builder read the design against the code. Its points and how each was settled:
 - `push` with `pullRequest` already exists: D9.
 - Write prompts: D8. Backup against another base: section 6.
 - Auto-installing a clean rebase (D5) is the user's approved edits merged onto the new base, not the exact diff they
-  approved: left to the owner.
+  approved: the owner chose to install it without asking.
 
 ## What's left to the builder
 
