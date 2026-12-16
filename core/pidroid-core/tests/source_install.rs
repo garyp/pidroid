@@ -1415,6 +1415,53 @@ async fn restore_with_a_different_base_runs_reconcile_on_first_start() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// A backup made on an earlier PiDroid (an installed generation on an earlier shipped commit), restored on a phone
+/// whose APK ships a newer commit: the backup carries Rust's store whole, so the first start replays the commits onto
+/// the new base as after an update, and the change is carried over.
+#[tokio::test]
+async fn restore_under_a_newer_apk_replays_the_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, dest) = (tmp.path().join("src"), tmp.path().join("dest"));
+    let fs = {
+        pidroid_core::jsbuild::install_base(&src).unwrap();
+        base_text(&src, FS_SEARCH)
+    };
+    let u = an_update(
+        &src,
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    pidroid_core::export::debug_set_work_factor(Some(10));
+    let archive = tmp.path().join("backup.age");
+    pidroid_core::export::export_dir(&src, &archive, "pass").unwrap();
+    let digest = pidroid_core::export::inspect_archive(&archive, "pass")
+        .unwrap()
+        .digest;
+    pidroid_core::export::restore(
+        &dest,
+        &archive,
+        "pass",
+        pidroid_core::export::RestoreConfirm::Digest(digest),
+    )
+    .unwrap();
+    // As exported: the generation is on the earlier base, and the store holds that base's objects.
+    assert_eq!(active(&dest), Some(1));
+    assert_eq!(active_meta(&dest).base_commit, u.old_base);
+
+    let cfg = || config(&dest, "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(&dest, cfg).await;
+    assert_eq!(agent.debug_boots(), 1);
+    let meta = active_meta(&dest);
+    assert_eq!(meta.base_commit, u.base.repo_commit);
+    assert_ne!(meta.commit, u.tip(), "a new commit");
+    assert!(show(&dest, &meta.commit, &format!("runtime-js/{FS_SEARCH}")).ends_with("\n// mine\n"));
+    assert!(active_file(&dest, FS_SEARCH).ends_with("\n// mine\n"));
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "applied");
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Installs a generation (as the active one) that replaces `from` (which occurs once) with `to` in `file` of the
 /// installed base.
 fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &str) -> u64 {
