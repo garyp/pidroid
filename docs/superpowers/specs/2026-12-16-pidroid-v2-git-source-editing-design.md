@@ -98,8 +98,14 @@ are not in git.
   picker looks, so a conversation can run in it. The first start unpacks the shipped pack there if the folder doesn't
   exist (a cheap file copy: the pack plus refs, `shallow` and a checkout of the tree). It is the user's: the user and
   the agent can commit, branch and reset as in any repository.
-- **The base ref.** Each shipped build is recorded as the tag `pidroid/base/<versionCode>` pointing at its commit (or
-  at the dirty commit). Rust uses it as the base for diffs and rebases.
+- **The base commit.** The APK's base manifest records the shipped commit's id (the dirty or root commit for those
+  builds), and Rust takes it only from there. Refs in the repository are conveniences for the agent and the user:
+  each shipped build adds the tag `pidroid-base-<short id>`, but Rust never trusts a ref for a decision.
+- **Who produces the pack.** The APK build script (beside `scripts/build-android-libs.sh`), not `build.rs`: it needs
+  only the build commit's own objects, so a shallow CI clone works. A `-dirty` or `unknown` build writes its extra or
+  root commit into a temporary repository, never the developer's.
+- **Writes without prompts.** `/files` writes ask by default. The first start adds an always-allow write grant for
+  `/files/repos/pidroid` (the user can revoke it in Settings), so offline editing isn't a stream of prompts.
 
 ### 2. Reading the repository in Rust
 
@@ -108,14 +114,21 @@ it). Git objects are content-addressed and gix verifies each object's hash when 
 exact, immutable snapshot even though the repository sits in a folder the agent can write. Rust never runs the JS's
 git, and the JS never writes Rust's state.
 
+The repository is untrusted input. Rust opens it isolated: no config includes, no alternates, no hooks, no
+system or user config, objects only from the repository's own object directory, and size limits on objects, trees and
+the number of commits it walks. Ancestry is checked against the base commit id from the APK manifest, never against a
+ref or tag.
+
 ### 3. Editing and approving
 
 - **The agent** edits `runtime-js/src` in `/files/repos/pidroid` with the file tools and commits with the `git`
   built-in, on any branch.
 - **`propose_source_change(ref?)`** (the `source-edit` built-in, reduced to this one tool) names a commit, by default
-  the repository's `HEAD`. Rust resolves it, checks that the base tag of the installed APK is an ancestor of it, and
-  takes the commit's `runtime-js/src` as the candidate overlay (the files that differ from the base tag's). Changes
-  outside `runtime-js/src` are allowed in the commit and ignored for install; the card says how many there were.
+  the repository's `HEAD`. Rust resolves it, checks that the installed APK's base commit is an ancestor of it, and
+  takes the commit's `runtime-js/src` as the candidate overlay: the files that differ from the base commit's, with
+  `runtime-js/` stripped so overlay paths stay `src/...` and each file keeps its base hash. Only regular files count:
+  a symlink, submodule or executable-bit change under `runtime-js/src` refuses the proposal. Changes outside
+  `runtime-js/src` are allowed in the commit and ignored for install; the card says how many files there were.
 - **Everything after that is unchanged:** the same path and size checks (`Overlay::validate`), candidate build, smoke
   suite, approval card and install. The card gains the commit id and the commit messages since the base. The pin is the
   commit id plus the overlay's hash.
@@ -131,14 +144,17 @@ based on `B1`):
 
 1. Rust adds the new APK's pack to the phone repository's objects and creates the tag `pidroid/base/<new>`. It touches
    no branch and no working-tree file.
-2. Rust replays the installed generation's commits (`B1..installed`) onto `B2` with gix, one cherry-pick per commit
-   (`merge_trees` of the commit's parent tree, the new base and the commit's tree), stopping at the first conflict.
-   This runs in the core before any JS starts: no agent, no network. A commit that becomes empty (it was upstreamed)
-   is dropped.
+2. The new base boots first, as today's fallback does, so the app is usable at once. Then, in the background, Rust
+   replays the installed generation's commits onto `B2` with gix, one cherry-pick per commit (`merge_trees` of the
+   commit's parent tree, the new base and the commit's tree), stopping at the first conflict. The commits replayed
+   are those reachable from the installed commit and not from `B1`, along first parents, oldest first, as
+   `git rebase` does; a merge commit among them counts as a conflict (step 4). No agent, no network, no JS. A commit
+   that becomes empty (it was upstreamed) is dropped.
 3. **No conflict:** the result is a new commit chain on `B2`, stored under the ref `pidroid/rebased/<new>`. Rust builds
    and smoke-tests its `runtime-js/src` exactly as a proposal, and if it passes, installs it as a new generation with no
    new approval (it is the user's approved edits applied to the new trusted base, as the current design keeps
-   unchanged files without asking). The Inbox says the edits were carried over and names the ref. If the build or
+   unchanged files without asking). It applies at the next idle moment, like any install. The Inbox says the edits
+   were carried over and names the ref. If the build or
    smoke test fails, the base runs alone and the Inbox says why, as a conflict would.
 4. **Conflict:** the new base runs alone, the edits are kept on their old commits, and the Inbox item names the
    conflicting commit and files. From that item, the agent rebases the branch itself with isomorphic-git
@@ -154,15 +170,17 @@ Removed: `jsbuild/reconcile.rs`'s per-file rules and `/workspace/src-parked`.
 ### 5. Publishing (optional)
 
 - **Push:** the `git` built-in's `push`, with the user's sealed GitHub token (unchanged egress binding), as for any
-  repository. Before pushing, a branch whose base commit the remote lacks is rebased onto `origin/main`.
-- **Pull request:** the `github` built-in keeps only `open_pull_request(branch, title, body)`, which calls GitHub's
-  pulls API for a branch already pushed. The Git Data API upload and `jsbuild/export_overlay.rs` are removed. (The
-  `git` built-in's `push` with `args.pullRequest` may already cover this; the builder picks one and removes the other.)
+  repository. Before pushing, a branch whose base commit the remote lacks is moved onto `origin/main`: fetch it, then
+  cherry-pick the branch's own commits (those after the APK's base commit, which the agent can read from the tag)
+  onto it. Cherry-pick needs only each commit's parent, not a merge base, so the shallow history is enough.
+- **Pull request:** the `git` built-in's `push` already opens one with `args.pullRequest` (Phase 7b). The `github`
+  built-in and `jsbuild/export_overlay.rs` are removed.
 - None of this is needed for sections 1 to 4.
 
 ### 6. Backup
 
 The backup carries the generations (unchanged) and the repository's refs and the objects not in the shipped pack.
+A restored generation whose base commit differs from the installed APK's goes through section 4, as after an update.
 Version bump, no migration.
 
 ## Constraints
@@ -185,7 +203,31 @@ Version bump, no migration.
   and never touches the working tree.
 - **D5:** A clean boot rebase that passes the build and smoke test installs with no new approval.
 - **D6:** The user's branch is never moved by Rust; the rebased chain gets its own ref.
-- **D7:** Dirty and unknown builds ship a commit that matches what they run; publishing rebases onto `origin/main`.
+- **D7:** Dirty and unknown builds ship a commit that matches what they run; publishing moves the branch onto
+  `origin/main` by cherry-picking.
+- **D8:** The first start grants always-allow writes on `/files/repos/pidroid`.
+- **D9:** The `github` built-in goes; the `git` built-in's push opens pull requests.
+- **D10:** After an update the new base boots first and the rebase, build and smoke test run in the background,
+  applying at the next idle moment, so boot time and the boot watchdog are unchanged.
+
+## Builder check (2026-12-16)
+
+A builder read the design against the code. Its points and how each was settled:
+
+- Refs in an agent-writable repository can't be trusted: Rust uses the manifest's base commit and opens the
+  repository isolated (section 2).
+- The manifest's base commit for dirty and unknown builds, and overlay paths: settled in sections 1 and 3.
+- Symlinks and mode changes: refused (section 3).
+- Tags keyed by version code collide on rebuilt debug builds: tags are keyed by commit id, and Rust ignores them.
+- Boot-time cost and the watchdog: D10.
+- Merge commits in the history to replay: first-parent replay, a merge counts as a conflict (section 4).
+- The shallow history has no merge base for rebasing onto `origin/main`: cherry-pick doesn't need one (section 5).
+- Producing the pack in `build.rs` breaks source tarballs: the APK build script makes it (section 1).
+- `/files` exists (`Mount::Files`, `core/pidroid-core/src/vfs/path.rs`), and Rust reads it under the VFS root.
+- `push` with `pullRequest` already exists: D9.
+- Write prompts: D8. Backup against another base: section 6.
+- Auto-installing a clean rebase (D5) is the user's approved edits merged onto the new base, not the exact diff they
+  approved: left to the owner.
 
 ## What's left to the builder
 
