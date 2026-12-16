@@ -1,6 +1,6 @@
 ---
 id: pid-qhj6
-status: open
+status: closed
 deps: [pid-ba05]
 links: []
 created: 2026-12-14T12:25:20Z
@@ -30,3 +30,7 @@ Tag: `git-source` (this epic and its children). Design: docs/superpowers/specs/2
 **2026-12-16T15:29:17Z**
 
 PR to follow from branch claude/git-source-editing-1797407902
+
+**2026-12-16T20:35:12Z**
+
+Done in garyp/pidroid PR #143 (branch claude/git-source-editing-17974428387072). Follow-ups: pid-0g9e, pid-nbhj, pid-a5ak, pid-au2b, pid-9s9q, pid-49z9.
