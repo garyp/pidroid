@@ -165,3 +165,28 @@ test("inherited_git_variables_are_ignored", () => {
     delete process.env.GIT_DIR;
   }
 });
+
+// The base archive takes `runtime-js/src` from disk, so an untracked file there is in the shipped commit too (one that
+// `.gitignore` excludes is in neither); untracked files elsewhere are not.
+test("untracked_files_under_runtime_js_src_are_in_the_dirty_commit", () => {
+  const repo = fixture();
+  fs.mkdirSync(path.join(repo, "runtime-js/src/sub"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "runtime-js/src/sub/new.ts"), "export const n = 1;\n");
+  fs.writeFileSync(path.join(repo, "runtime-js/src/scratch.log"), "x\n");
+  fs.writeFileSync(path.join(repo, ".gitignore"), "*.log\n");
+  git(repo, "add", ".gitignore");
+  git(repo, "commit", "-q", "-m", "ignore logs");
+  fs.writeFileSync(path.join(repo, "elsewhere.txt"), "x\n");
+  const head = git(repo, "rev-parse", "HEAD");
+  const before = snapshot(repo);
+  const out = path.join(tmp(), "repo");
+  const { commit, dirty } = packRepo(repo, out);
+  assert.equal(dirty, true);
+  assert.deepEqual(snapshot(repo), before);
+  const { dest } = unpack(out, head);
+  assert.equal(git(dest, "log", "-1", "--format=%P", commit), head);
+  assert.equal(git(dest, "show", `${commit}:runtime-js/src/sub/new.ts`), "export const n = 1;");
+  assert.throws(() => git(dest, "cat-file", "-e", `${commit}:runtime-js/src/scratch.log`));
+  assert.throws(() => git(dest, "cat-file", "-e", `${commit}:elsewhere.txt`));
+  assert.equal(packRepo(repo, path.join(tmp(), "again")).commit, commit);
+});
