@@ -274,7 +274,11 @@ async fn export_then_restore() {
     let out = cli_with(vec![], "test-pass\n", args.clone()).await;
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--yes"));
-    assert_eq!(lines(&out)[0]["grants"], json!([]));
+    // The only grant a fresh data dir holds is the seeded write grant on PiDroid's source repository.
+    assert_eq!(
+        lines(&out)[0]["grants"],
+        json!([{"verb": "write", "path": "/fs/files/repos/pidroid", "match": "prefix", "mode": "allow", "scope": "always"}])
+    );
     assert!(!dest.exists(), "a preview changes nothing");
 
     let out = cli_with(vec![], "wrong\n", {
