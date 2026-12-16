@@ -1,6 +1,6 @@
 ---
 id: pid-k8em
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-15T03:36:02Z
@@ -17,3 +17,9 @@ Only the owner holds a Tinfoil key, and tests never use real keys, so the Tinfoi
 
 A Tinfoil chat completes on a phone, and tinfoil_status reports verified.
 
+
+## Notes
+
+**2026-12-16T11:21:06Z**
+
+2026-12-16, owner: tested the PR 138 build on a phone with a real key. The model list appears, Tinfoil models chat, and the thinking levels work. The owner did not report a tinfoil_status check; closed at the owner's request.
