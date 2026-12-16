@@ -1845,6 +1845,115 @@ mod overlay_backup {
         overlay.validate(&dest_manifest).unwrap();
     }
 
+    /// A bare repository as Rust's store (`js/git`), with one extra file so a round trip is visible.
+    fn make_store(root: &Path) {
+        let store = root.join("js/git");
+        let out = std::process::Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&store)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        std::fs::write(store.join("objects/pack/kept.pack"), b"pack bytes").unwrap();
+    }
+
+    #[test]
+    fn the_git_store_round_trips_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, manifest) = data_dir(tmp.path(), "a");
+        make_store(&root);
+        let store = GenerationStore::open(&root).unwrap();
+        let build = manifest.build_commit.clone();
+        store
+            .install(&fitting(&manifest, "one"), meta(&manifest, &build, "one"))
+            .unwrap();
+        let archive = export_of(&root, tmp.path());
+        let names: Vec<String> = entries(&decrypt(&archive))
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect();
+        assert_eq!(names.iter().filter(|p| *p == "js").count(), 1, "{names:?}");
+        assert!(names.iter().any(|p| p == "js/git/HEAD"), "{names:?}");
+        // A device with a store of its own: the restore replaces it.
+        let dest = tmp.path().join("b");
+        GenerationStore::open(&dest).unwrap();
+        make_store(&dest);
+        std::fs::write(dest.join("js/git/objects/pack/stale.pack"), b"x").unwrap();
+        restore(&dest, &archive).unwrap();
+        assert_eq!(
+            snapshot(&root.join("js/git")),
+            snapshot(&dest.join("js/git"))
+        );
+    }
+
+    #[test]
+    fn a_backup_without_a_store_leaves_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, _) = data_dir(tmp.path(), "a");
+        let archive = export_of(&root, tmp.path());
+        let dest = tmp.path().join("b");
+        GenerationStore::open(&dest).unwrap();
+        make_store(&dest);
+        restore(&dest, &archive).unwrap();
+        // Empty is as good as absent: the next start seeds a fresh store.
+        assert!(std::fs::read_dir(dest.join("js/git"))
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(true));
+    }
+
+    #[test]
+    fn a_symlink_or_alternates_in_the_store_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, _) = data_dir(tmp.path(), "a");
+        make_store(&root);
+        let archive = export_of(&root, tmp.path());
+        let dest = tmp.path().join("b");
+        // A symlink entry.
+        let linked = tmp.path().join("linked.age");
+        rebuild(
+            &archive,
+            &linked,
+            |_, d| Some(d),
+            &[(
+                raw_header(
+                    "js/git/objects/link",
+                    tar::EntryType::Symlink,
+                    0,
+                    Some("/etc"),
+                ),
+                vec![],
+            )],
+        );
+        let err = restore(&dest, &linked).unwrap_err();
+        assert!(matches!(err, ExportError::UnsafeArchive(_)), "{err:?}");
+        // An alternates file points the store at objects outside it.
+        let alt = tmp.path().join("alt.age");
+        rebuild(
+            &archive,
+            &alt,
+            |_, d| Some(d),
+            &[
+                (
+                    raw_header("js/git/objects/info", tar::EntryType::Directory, 0, None),
+                    vec![],
+                ),
+                (
+                    raw_header(
+                        "js/git/objects/info/alternates",
+                        tar::EntryType::Regular,
+                        4,
+                        None,
+                    ),
+                    b"/tmp".to_vec(),
+                ),
+            ],
+        );
+        assert!(restore(&dest, &alt).is_err());
+        assert!(!dest.join("js/git/objects/info/alternates").exists());
+    }
+
     #[test]
     fn cache_is_not_in_the_archive() {
         let tmp = tempfile::tempdir().unwrap();

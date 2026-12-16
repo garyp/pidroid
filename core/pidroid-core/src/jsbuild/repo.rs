@@ -516,6 +516,10 @@ pub fn seed(root: &Path, vfs_files: &Path, base: &BaseTree) -> io::Result<SeedRe
 
 fn seed_store(root: &Path, shipped: &mut Shipped) -> io::Result<()> {
     let store = store_dir(root);
+    // An empty directory is what a restore of a backup without a store leaves: the same as none.
+    if is_real_dir(&store) && fs::read_dir(&store)?.next().is_none() {
+        fs::remove_dir(&store)?;
+    }
     if !exists(&store) {
         let tmp = root.join("js").join("git.tmp");
         remove_any(&tmp)?;

@@ -1,6 +1,6 @@
 ---
 id: pid-1jb3
-status: open
+status: closed
 deps: [pid-dalh]
 links: []
 created: 2026-12-16T08:39:51Z

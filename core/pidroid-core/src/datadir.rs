@@ -99,7 +99,7 @@ pub(crate) const REPLACED_DONE: &str = ".replaced-done";
 /// Prefix of an export's snapshot directory (`.export-<random>`).
 pub(crate) const EXPORT_STAGING_PREFIX: &str = ".export-";
 /// The directories a restore replaces, relative to the root; `keys/` is never among them.
-pub(crate) const SWAPPED: [&str; 8] = [
+pub(crate) const SWAPPED: [&str; 9] = [
     "db",
     "policy",
     "config",
@@ -108,6 +108,7 @@ pub(crate) const SWAPPED: [&str; 8] = [
     "vfs/workspace",
     "vfs/inbox",
     "js/overlay",
+    "js/git",
 ];
 
 #[derive(Debug, thiserror::Error)]
