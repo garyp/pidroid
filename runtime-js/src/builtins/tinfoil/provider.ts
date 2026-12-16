@@ -7,10 +7,11 @@
 // client (`dist/api/openai-completions.js`, `createClient`), so every chat request, and the SDK's retries, go through
 // the enclave client's fetch; the provider sets it on every call and ignores any other.
 import { createAssistantMessageEventStream, envApiKeyAuth } from "@earendil-works/pi-ai";
-import type { AssistantMessageEventStream, Model, ProviderStreams } from "@earendil-works/pi-ai";
+import type { AssistantMessageEventStream, ClassifierModel, Model, ProviderStreams } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIDecisionsApi } from "@earendil-works/pi-ai/api/openai-decisions.lazy";
 import { providerFetch, providerKey } from "pidroid:model";
 import { FAILURE_PREFIX, createEnclave } from "./enclave.ts";
 import type { Enclave, EnclaveEnv } from "./enclave.ts";
@@ -33,6 +34,9 @@ type TinfoilThinking = {
   disable?: Record<string, unknown>;
 };
 
+/** One decision model of `/v1/models`: id, display name, context window (tokens) and USD per million tokens. */
+type TinfoilDecision = { id: string; name: string; contextWindow: number; input: number; output: number; cacheRead?: number };
+
 /** One chat model of `/v1/models`: id, display name, context window (tokens), image input, USD per million tokens, and thinking (absent: the model does not think). */
 type TinfoilModel = { id: string; name: string; contextWindow: number; image: boolean; input: number; output: number; cacheRead?: number; thinking?: TinfoilThinking };
 
@@ -40,6 +44,8 @@ type TinfoilModel = { id: string; name: string; contextWindow: number; image: bo
 const MODELS_PATH = "/v1/models";
 /** The endpoint the provider's chat requests use. */
 const CHAT_ENDPOINT = "/v1/chat/completions";
+/** The endpoint decision models take. */
+const DECISIONS_ENDPOINT = "/v1/decisions";
 /** The longest id or name kept (model names are untrusted text), and the most models kept from one list. */
 const MAX_TEXT = 100;
 const MAX_MODELS = 200;
@@ -65,42 +71,55 @@ function thinkingOf(entry: Record<string, unknown>): TinfoilThinking | undefined
   };
 }
 
+/** What every kept `/v1/models` entry has: id, shown name, context window and its raw entry. */
+type Listed = { e: Record<string, unknown>; id: string; name: string; contextWindow: number };
+
 /**
- * The chat models of a `/v1/models` body (`{ data: [...] }`): the entries with `type: "chat"`, an id, a name and a
- * context window. Any other entry, or one of the wrong shape, is dropped; a prices field that is missing or not a
- * number reads as zero. Throws when the body is not a list at all, so a refresh that got an error page fails and the
- * previous list stays.
+ * The entries of a `/v1/models` body (`{ data: [...] }`) of `type`, each with an id, a name, a context window and (when it
+ * names its endpoints) `endpoint` among them. Any other entry, or one of the wrong shape, is dropped. Throws when the body
+ * is not a list at all, so a refresh that got an error page fails and the previous list stays.
  */
-export function parseModels(body: unknown): TinfoilModel[] {
+function listedOf(body: unknown, type: string, endpoint: string): Listed[] {
   const data = (body as { data?: unknown } | null)?.data;
   if (!Array.isArray(data)) throw new Error("Tinfoil model list: no `data` array");
   const seen = new Set<string>();
-  const out: TinfoilModel[] = [];
+  const out: Listed[] = [];
   for (const entry of data) {
     if (out.length >= MAX_MODELS) break;
-    if (entry === null || typeof entry !== "object") continue;
-    const e = entry as Record<string, unknown>;
-    // A model whose `endpoints` lack chat completions cannot be reached by this provider; a missing or empty list is trusted.
-    if (Array.isArray(e.endpoints) && e.endpoints.length > 0 && !e.endpoints.includes(CHAT_ENDPOINT)) continue;
-    if (e.type !== "chat" || !isText(e.id) || !isText(e.name) || !isCount(e.context_window) || seen.has(e.id)) continue;
-    // pi-ai's `Model` has no flag for an experimental model, so the name says it; the cap applies to the shown name.
-    const name = e.experimental === true ? `${e.name} (experimental)` : e.name;
+    if (!isRecord(entry)) continue;
+    // A model whose `endpoints` lack the endpoint cannot be reached by this provider; a missing or empty list is trusted.
+    if (Array.isArray(entry.endpoints) && entry.endpoints.length > 0 && !entry.endpoints.includes(endpoint)) continue;
+    if (entry.type !== type || !isText(entry.id) || !isText(entry.name) || !isCount(entry.context_window) || seen.has(entry.id)) continue;
+    // pi-ai's models have no flag for an experimental model, so the name says it; the cap applies to the shown name.
+    const name = entry.experimental === true ? `${entry.name} (experimental)` : entry.name;
     if (name.length > MAX_TEXT) continue;
-    const thinking = thinkingOf(e);
-    const pricing = (e.pricing ?? {}) as Record<string, unknown>;
-    seen.add(e.id);
-    out.push({
-      id: e.id,
-      name,
-      contextWindow: e.context_window,
-      image: e.multimodal === true,
-      input: isPrice(pricing.inputTokenPricePer1M) ? pricing.inputTokenPricePer1M : 0,
-      output: isPrice(pricing.outputTokenPricePer1M) ? pricing.outputTokenPricePer1M : 0,
-      ...(isPrice(pricing.cachedInputTokenPricePer1M) ? { cacheRead: pricing.cachedInputTokenPricePer1M } : {}),
-      ...(thinking !== undefined ? { thinking } : {}),
-    });
+    seen.add(entry.id);
+    out.push({ e: entry, id: entry.id, name, contextWindow: entry.context_window });
   }
   return out;
+}
+
+/** `e`'s prices in USD per million tokens; a field that is missing or not a number reads as zero. */
+function pricesOf(e: Record<string, unknown>): { input: number; output: number; cacheRead?: number } {
+  const pricing = (e.pricing ?? {}) as Record<string, unknown>;
+  return {
+    input: isPrice(pricing.inputTokenPricePer1M) ? pricing.inputTokenPricePer1M : 0,
+    output: isPrice(pricing.outputTokenPricePer1M) ? pricing.outputTokenPricePer1M : 0,
+    ...(isPrice(pricing.cachedInputTokenPricePer1M) ? { cacheRead: pricing.cachedInputTokenPricePer1M } : {}),
+  };
+}
+
+/** The chat models of a `/v1/models` body: the entries with `type: "chat"`. */
+export function parseModels(body: unknown): TinfoilModel[] {
+  return listedOf(body, "chat", CHAT_ENDPOINT).map(({ e, id, name, contextWindow }) => {
+    const thinking = thinkingOf(e);
+    return { id, name, contextWindow, image: e.multimodal === true, ...pricesOf(e), ...(thinking !== undefined ? { thinking } : {}) };
+  });
+}
+
+/** The decision models of a `/v1/models` body: the entries with `type: "decision"`, which take `/v1/decisions`. */
+export function parseDecisionModels(body: unknown): TinfoilDecision[] {
+  return listedOf(body, "decision", DECISIONS_ENDPOINT).map(({ e, id, name, contextWindow }) => ({ id, name, contextWindow, ...pricesOf(e) }));
 }
 
 /** pi's thinking levels, lowest first. */
@@ -172,6 +191,21 @@ function thinkingSettings(t: TinfoilThinking): Pick<Model<"openai-completions">,
     reasoning: true,
     thinkingLevelMap: levelsWith(canDisable && !inexpressible ? offEffort : null),
     compat: { thinkingFormat: "chat-template", chatTemplateKwargs: kwargs },
+  };
+}
+
+/** `m` as a pi-ai classifier model (pi-ai's `openai-decisions` API: `POST <baseUrl>/decisions`). */
+function decisionModelOf(origin: string, m: TinfoilDecision): ClassifierModel<"openai-decisions"> {
+  return {
+    type: "classifier",
+    id: m.id,
+    name: m.name,
+    api: "openai-decisions",
+    provider: TINFOIL_ID,
+    baseUrl: `${origin}/v1`,
+    input: ["text"],
+    cost: { input: m.input, output: m.output, cacheRead: m.cacheRead ?? 0, cacheWrite: 0 },
+    contextWindow: m.contextWindow,
   };
 }
 
@@ -249,11 +283,14 @@ export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider
   // it, but egress needs the key's placeholder on it once a key is stored (`tinfoilFetch`). `refreshModelsAuth:
   // "configured"` runs the refresh once the provider has a key, so the list appears with the key, as every provider's
   // models do; pi-ai keeps the previous list when a refresh throws.
-  const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<Model<"openai-completions">[]> => {
+  const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<(Model<"openai-completions"> | ClassifierModel<"openai-decisions">)[]> => {
     const response = await plainFetch(`${origin}${MODELS_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
     if (!response.ok) throw new Error(`Tinfoil model list: HTTP ${response.status}`);
-    return parseModels(await response.json()).map(m => modelOf(origin, m));
+    const body: unknown = await response.json();
+    return [...parseModels(body).map(m => modelOf(origin, m)), ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
   };
+  // A decision request carries the conversation's state, so it is sealed to the attested enclave like a chat request.
+  const decisions = openAIDecisionsApi();
   const created = createProvider({
     id: TINFOIL_ID,
     name: "Tinfoil",
@@ -262,6 +299,7 @@ export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider
     models: [],
     fetchModels,
     api: through(openAICompletionsApi(), enclave.fetch),
+    classifiers: { "openai-decisions": { classify: (model, context, options) => decisions.classify(model, context, { ...options, fetch: enclave.fetch }) } },
   });
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
   const provider: Provider = { ...created, refreshModelsAuth: "configured" };

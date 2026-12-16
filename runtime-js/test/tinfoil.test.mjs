@@ -130,6 +130,8 @@ async function enclave() {
     lists: [],
     /** What `/v1/models` answers: the recorded list, or `{ status, body }` to answer otherwise. */
     modelsReply: { status: 200, body: recordedModels },
+    /** What a sealed `/v1/decisions` request is answered with. */
+    decisionReply: { answers: [{ type: "predicate", name: "ok", probability: 0.9 }], usage: { input_tokens: 1000000, output_tokens: 0 } },
   };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -149,7 +151,7 @@ async function enclave() {
       return;
     }
     const encapsulated = req.headers[PROTOCOL.ENCAPSULATED_KEY_HEADER.toLowerCase()];
-    if (url.pathname !== "/v1/chat/completions" || encapsulated === undefined) {
+    if ((url.pathname !== "/v1/chat/completions" && url.pathname !== "/v1/decisions") || encapsulated === undefined) {
       record.plain = true;
       res.writeHead(400).end("not sealed");
       return;
@@ -185,7 +187,10 @@ async function enclave() {
     const nonce = crypto.getRandomValues(new Uint8Array(32));
     const keys = await deriveResponseKeys(await context.Export(enc.encode(EXPORT_LABEL), EXPORT_LENGTH), record.requestEnc, nonce);
     const frames = [];
-    for (const [seq, event] of sse("Hello from the enclave").entries()) {
+    const decision = url.pathname === "/v1/decisions";
+    // A decision answer is one JSON body; a chat answer is a stream of events.
+    const events = decision ? [JSON.stringify(state.decisionReply)] : sse("Hello from the enclave");
+    for (const [seq, event] of events.entries()) {
       const sealed = await encryptChunk(keys, seq, enc.encode(event));
       const framed = new Uint8Array(4 + sealed.length);
       new DataView(framed.buffer).setUint32(0, sealed.length);
@@ -193,7 +198,7 @@ async function enclave() {
       if (state.mode === "tamper" && seq === 1) framed[framed.length - 1] ^= 1;
       frames.push(framed);
     }
-    res.writeHead(200, { "content-type": "text/event-stream", [PROTOCOL.RESPONSE_NONCE_HEADER]: bytesToHex(nonce) }).end(Buffer.concat(frames));
+    res.writeHead(200, { "content-type": decision ? "application/json" : "text/event-stream", [PROTOCOL.RESPONSE_NONCE_HEADER]: bytesToHex(nonce) }).end(Buffer.concat(frames));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   state.origin = `https://127.0.0.1:${server.address().port}`;
@@ -596,6 +601,42 @@ test("endpoint_and_name_checks", async () => {
     await models.refresh({ providers: ["ext-tinfoil"] });
     // An empty endpoint list is trusted, and a name over the cap once " (experimental)" is added is dropped.
     assert.deepEqual(idsOf(models), ["empty-endpoints", "ok"]);
+  } finally {
+    mock.close();
+  }
+});
+
+test("decision_models_classify_through_the_enclave", async () => {
+  const mock = await enclave();
+  try {
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    // The decision models are classifiers: they are not in the chat list.
+    assert.equal(idsOf(models).some(id => id.startsWith("decision-")), false);
+    const classifiers = models.getAllModels("ext-tinfoil").filter(x => x.type === "classifier");
+    assert.deepEqual(classifiers.map(x => x.id), ["decision-large", "decision-medium", "decision-small"]);
+    const large = models.getModelOfType("classifier", "ext-tinfoil", "decision-large");
+    assert.deepEqual(
+      { name: large.name, api: large.api, baseUrl: large.baseUrl, input: large.input, contextWindow: large.contextWindow, cost: large.cost },
+      { name: "Decision Large (experimental)", api: "openai-decisions", baseUrl: `${mock.origin}/v1`, input: ["text"], contextWindow: 32768, cost: { input: 0.4, output: 0, cacheRead: 0, cacheWrite: 0 } },
+    );
+    const result = await models.classify(large, {
+      state: { message: "The change works perfectly, thanks." },
+      questions: { ok: { type: "bool", instructions: "Does the user approve?", criteria: { true: "Approval", false: "No approval" } } },
+    });
+    assert.equal(result.stopReason, "stop", result.errorMessage);
+    assert.deepEqual(result.answers, { ok: { type: "bool", probability: 0.9 } });
+    // Priced at the model's catalog price (USD 0.4 per million input tokens).
+    assert.equal(result.usage.cost.total, 0.4);
+    // The request was sealed to the attested enclave, never sent in the clear.
+    const request = mock.seen.filter(r => r.path === "/v1/decisions");
+    assert.equal(request.length, 1);
+    assert.equal(request[0].plain, false);
+    assert.equal(request[0].body.includes("works perfectly"), false);
+    const sent = JSON.parse(mock.opened.at(-1));
+    assert.equal(sent.model, "decision-large");
+    assert.equal(sent.questions[0].name, "ok");
+    assert.equal(mock.attestations().length, 1);
   } finally {
     mock.close();
   }
