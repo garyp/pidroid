@@ -259,7 +259,9 @@ pub fn install_base(root: &Path) -> io::Result<BaseTree> {
     // failure here is logged and never fails the start; the next start tries again.
     match super::repo::seed(root, &root.join("vfs").join("files"), &base) {
         Ok(report) => log::info!(target: "pidroid::jsbuild", "source repository: {report:?}"),
-        Err(e) => log::error!(target: "pidroid::jsbuild", "seeding PiDroid's source repository: {e}"),
+        Err(e) => {
+            log::error!(target: "pidroid::jsbuild", "seeding PiDroid's source repository: {e}")
+        }
     }
     Ok(base)
 }
