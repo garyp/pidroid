@@ -270,13 +270,18 @@ impl App {
     /// Fetches extension provider `provider`'s model list again and returns when the running agent has it (the
     /// Settings button; the runtime also refreshes it at boot and when its key changes). [`AppError::NotRunning`]
     /// while stopped; `invalid` for an id no extension provider has; a failed fetch is
-    /// `Could not refresh models: <reason>`, and the previous list stays. A provider with no key stored is not
-    /// refreshed and nothing fails.
+    /// `Could not refresh models: <reason>`, and the previous list stays; a provider that needs a key and has none
+    /// stored cannot be refreshed (`Could not refresh models: add a key first`).
     pub async fn refresh_provider_models(&self, provider: &str) -> Result<(), AppError> {
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
         if agent.registry()?.ext(provider).is_none() {
             return Err(no_provider(provider));
+        }
+        if !agent.registry()?.usable().iter().any(|id| id == provider) {
+            return Err(AppError::Failed(
+                "Could not refresh models: add a key first".into(),
+            ));
         }
         agent.refresh_models(provider).await.map_err(|e| {
             AppError::Failed(format!(

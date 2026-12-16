@@ -133,8 +133,18 @@ void main() {
     await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
     await tester.tap(find.text('Example'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Refresh models'));
+    // With no key stored there is no list to fetch: the button is off.
+    final button = find.widgetWithText(OutlinedButton, 'Refresh models');
+    expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+    await tester.enterText(find.byType(TextField), 'test-key');
+    await tester.tap(find.text('Save key'));
     await tester.pumpAndSettle();
+    ScaffoldMessenger.of(
+      tester.element(find.byType(BuiltinProviderPage)),
+    ).clearSnackBars();
+    await tester.pump();
+    await tester.tap(find.text('Refresh models'));
+    await tester.pump(const Duration(milliseconds: 500));
     expect(gateway.calls, contains('refreshProviderModels(ext-x)'));
     expect(find.text('Models refreshed.'), findsOneWidget);
 

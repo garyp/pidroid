@@ -641,7 +641,8 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
               child: Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: OutlinedButton.icon(
-                  onPressed: _busy
+                  // A provider that takes a key has no list to fetch until one is stored.
+                  onPressed: _busy || (_p.takesKey && !_p.hasKey)
                       ? null
                       : () => _run(
                           () => widget.gateway.refreshProviderModels(_p.id),

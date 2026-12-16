@@ -374,7 +374,7 @@ export class ProviderSet {
    * refresh a key change starts). A refresh already running for it is superseded. Rejects with the provider's own error
    * when the refresh failed (its previous list stays), and with `invalid: …` when the provider is not registered or has
    * no dynamic list. A provider with no key stored is not refreshed (pi-ai runs a refresh only once the provider is
-   * configured) and nothing fails.
+   * configured) and nothing fails: callers check for the key first.
    */
   async refreshNow(id: string): Promise<void> {
     if (this.models.getProvider(id)?.refreshModels === undefined) throw new Error(`invalid: ${id} has no model list to refresh`);
@@ -391,6 +391,11 @@ export class ProviderSet {
     this.#refreshing.get(id)?.controller.abort();
     this.#refreshing.set(id, { done, controller });
     const result = await run;
+    // A newer refresh aborted this one and now owns the list: wait for it rather than report the abort.
+    if (controller.signal.aborted) {
+      await this.#refreshing.get(id)?.done;
+      return;
+    }
     for (const [, error] of result.errors) throw error instanceof Error ? error : new Error(String(error));
   }
 

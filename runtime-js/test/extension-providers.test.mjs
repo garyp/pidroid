@@ -343,6 +343,20 @@ test("refresh_now_fetches_the_list_again_and_reports_a_failure", async () => {
   assert.equal(calls.n, 3);
 });
 
+test("a_refresh_superseded_by_another_is_not_an_error", async () => {
+  const { set } = boot();
+  const { p } = dynamic("ext-dyn", async n => {
+    if (n > 1) await new Promise(r => setTimeout(r, 20));
+    return n === 1 ? [["ext-dyn", "a"]] : [["ext-dyn", "a"], ["ext-dyn", "b"]];
+  });
+  set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await set.refreshSettled("ext-dyn", 5000);
+  // Two taps in a row: both resolve, and the list is the newer one's.
+  await Promise.all([set.refreshNow("ext-dyn"), set.refreshNow("ext-dyn")]);
+  assert.deepEqual(modelIds(set), ["ext-dyn/a", "ext-dyn/b"]);
+});
+
 test("refresh_now_refuses_a_provider_with_no_model_list", async () => {
   const { set } = boot();
   set.apply([listed("ext-static", "demo", { placeholder: KEY("ext-static") })]);
