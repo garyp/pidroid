@@ -88,11 +88,15 @@ pub struct ImportCaps {
     pub max_total: u64,
 }
 
+impl ImportCaps {
+    const DEFAULT_MAX_OBJECT: u64 = 16 << 20;
+}
+
 impl Default for ImportCaps {
     fn default() -> Self {
         ImportCaps {
             max_commits: 1000,
-            max_object: 16 << 20,
+            max_object: Self::DEFAULT_MAX_OBJECT,
             max_total: 64 << 20,
         }
     }
@@ -135,12 +139,31 @@ pub fn open_isolated(git_dir: &Path) -> Result<gix::Repository, GitError> {
     if std::fs::symlink_metadata(objects.join("info").join("alternates")).is_ok() {
         return Err(GitError::Refused("the repository uses alternates".into()));
     }
+    // gix takes configuration and objects from the directory `commondir` names.
+    if std::fs::symlink_metadata(dir.join("commondir")).is_ok() {
+        return Err(GitError::Refused(
+            "the repository has a commondir file".into(),
+        ));
+    }
     let options = gix::open::Options::isolated().open_path_as_is(true);
     gix::open_opts(dir, options).map_err(git)
 }
 
-/// Reads an object and checks that its content hashes to `id`.
-fn read_verified(repo: &gix::Repository, id: ObjectId) -> Result<(Kind, Vec<u8>), GitError> {
+/// The size limit for one object read outside [`import`] (which has its own in [`ImportCaps`]).
+const MAX_OBJECT: u64 = ImportCaps::DEFAULT_MAX_OBJECT;
+
+/// Reads an object of at most `max` bytes (its header is checked before the content is read) and checks that its
+/// content hashes to `id`.
+fn read_verified(
+    repo: &gix::Repository,
+    id: ObjectId,
+    max: u64,
+) -> Result<(Kind, Vec<u8>), GitError> {
+    match repo.find_header(id) {
+        Ok(header) if header.size() > max => return Err(GitError::TooLarge),
+        Ok(_) => {}
+        Err(_) => return Err(GitError::NotFound),
+    }
     let object = repo
         .try_find_object(id)
         .map_err(git)?
@@ -152,11 +175,11 @@ fn read_verified(repo: &gix::Repository, id: ObjectId) -> Result<(Kind, Vec<u8>)
             "object {id} does not match its hash"
         )));
     }
-    Ok((object.kind, object.data.clone()))
+    Ok((object.kind, object.detach().data))
 }
 
 fn read_kind(repo: &gix::Repository, id: ObjectId, want: Kind) -> Result<Vec<u8>, GitError> {
-    let (kind, data) = read_verified(repo, id)?;
+    let (kind, data) = read_verified(repo, id, MAX_OBJECT)?;
     if kind != want {
         return Err(GitError::Refused(format!(
             "object {id} is a {kind}, not a {want}"
@@ -212,6 +235,7 @@ fn collect_files(
         return Err(GitError::TooLarge);
     }
     for entry in read_tree(repo, tree_id)?.entries {
+        check_component(entry.filename.as_ref())?;
         let name = entry
             .filename
             .to_str()
@@ -367,29 +391,38 @@ struct Copier<'a> {
     from: &'a gix::Repository,
     into: &'a gix::Repository,
     caps: ImportCaps,
+    /// Bytes read from `from` so far, for every kind of object.
     total: u64,
 }
 
 impl Copier<'_> {
-    /// Copies one object unless `into` has it; returns its content when it was copied.
-    fn copy(&mut self, id: ObjectId) -> Result<Option<(Kind, Vec<u8>)>, GitError> {
-        if self.into.has_object(id) {
-            return Ok(None);
-        }
-        let header = self.from.find_header(id).map_err(|_| GitError::NotFound)?;
-        let size = header.size();
-        if size > self.caps.max_object || self.total.saturating_add(size) > self.caps.max_total {
+    /// Reads one object from `from` within the caps and counts its bytes.
+    fn fetch(&mut self, id: ObjectId) -> Result<(Kind, Vec<u8>), GitError> {
+        let (kind, data) = read_verified(self.from, id, self.caps.max_object)?;
+        self.total = self.total.saturating_add(data.len() as u64);
+        if self.total > self.caps.max_total {
             return Err(GitError::TooLarge);
         }
-        let (kind, data) = read_verified(self.from, id)?;
-        self.total += data.len() as u64;
-        let written = self.into.write_buf(kind, &data).map_err(git)?;
+        Ok((kind, data))
+    }
+
+    fn store(&self, id: ObjectId, kind: Kind, data: &[u8]) -> Result<(), GitError> {
+        let written = self.into.write_buf(kind, data).map_err(git)?;
         if written != id {
             return Err(GitError::Refused(format!(
                 "object {id} was written as {written}"
             )));
         }
-        Ok(Some((kind, data)))
+        Ok(())
+    }
+
+    /// Copies one object unless `into` has it.
+    fn copy(&mut self, id: ObjectId) -> Result<(), GitError> {
+        if self.into.has_object(id) {
+            return Ok(());
+        }
+        let (kind, data) = self.fetch(id)?;
+        self.store(id, kind, &data)
     }
 
     /// A tree's children first, then the tree, so a tree in `into` always has everything below it.
@@ -400,23 +433,25 @@ impl Copier<'_> {
         if self.into.has_object(id) {
             return Ok(());
         }
-        let tree = read_tree(self.from, id)?;
+        let (kind, data) = self.fetch(id)?;
+        if kind != Kind::Tree {
+            return Err(GitError::Refused(format!("object {id} is not a tree")));
+        }
+        let tree = gix::objs::TreeRef::from_bytes(&data, self.from.object_hash()).map_err(git)?;
         for entry in &tree.entries {
             match entry.mode.kind() {
-                EntryKind::Tree => self.copy_tree(entry.oid, depth + 1)?,
+                EntryKind::Tree => self.copy_tree(entry.oid.to_owned(), depth + 1)?,
                 EntryKind::Commit => {}
-                _ => {
-                    self.copy(entry.oid)?;
-                }
+                _ => self.copy(entry.oid.to_owned())?,
             }
         }
-        self.copy(id)?;
-        Ok(())
+        self.store(id, kind, &data)
     }
 }
 
 /// Copies the objects of the commits reachable from `tip` and not from `stop` (whose own objects `into` already
-/// has) into `into`, each checked against its hash and the `caps`. Returns the commits, parents before children.
+/// has) into `into`, each checked against its hash and the `caps` (every byte read counts toward `max_total`).
+/// Returns the commits, parents before children.
 /// Parents are written before a commit and its tree before it, so a commit in `into` is always complete.
 pub fn import(
     from: &gix::Repository,
@@ -425,8 +460,15 @@ pub fn import(
     stop: ObjectId,
     caps: ImportCaps,
 ) -> Result<Vec<ObjectId>, GitError> {
+    let mut copier = Copier {
+        from,
+        into,
+        caps,
+        total: 0,
+    };
     // Post-order walk: a commit is listed after all its parents.
     let mut order: Vec<ObjectId> = Vec::new();
+    let mut raw: std::collections::HashMap<ObjectId, (Vec<u8>, ObjectId)> = Default::default();
     let mut seen: HashSet<ObjectId> = HashSet::new();
     let mut stack: Vec<(ObjectId, bool)> = vec![(tip, false)];
     while let Some((id, expanded)) = stack.pop() {
@@ -440,36 +482,84 @@ pub fn import(
         if seen.len() > caps.max_commits {
             return Err(GitError::TooLarge);
         }
-        stack.push((id, true));
-        for parent in read_commit(from, id)?.parents.iter().rev() {
-            stack.push((*parent, false));
+        let (kind, data) = copier.fetch(id)?;
+        if kind != Kind::Commit {
+            return Err(GitError::Refused(format!("object {id} is not a commit")));
         }
+        let (tree, parents): (ObjectId, Vec<ObjectId>) = {
+            let commit =
+                gix::objs::CommitRef::from_bytes(&data, from.object_hash()).map_err(git)?;
+            (commit.tree(), commit.parents().collect())
+        };
+        stack.push((id, true));
+        for parent in parents.into_iter().rev() {
+            stack.push((parent, false));
+        }
+        raw.insert(id, (data, tree));
     }
-    let mut copier = Copier {
-        from,
-        into,
-        caps,
-        total: 0,
-    };
     for id in &order {
-        let tree = read_commit(from, *id)?.tree;
-        copier.copy_tree(tree, 0)?;
-        copier.copy(*id)?;
+        let (data, tree) = &raw[id];
+        copier.copy_tree(*tree, 0)?;
+        if !into.has_object(*id) {
+            copier.store(*id, Kind::Commit, data)?;
+        }
     }
     Ok(order)
 }
 
+/// Whether `name` may be written to disk as one path component.
+fn check_component(name: &[u8]) -> Result<(), GitError> {
+    let bad = name.is_empty()
+        || name == b"."
+        || name == b".."
+        || name.eq_ignore_ascii_case(b".git")
+        || name.contains(&b'/')
+        || name.contains(&0);
+    if bad {
+        return Err(GitError::Refused(format!(
+            "unsafe path component {:?}",
+            name.as_bstr()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a tree with an unsafe path component anywhere below it, without reading any blob.
+fn check_tree_names(repo: &gix::Repository, tree: ObjectId, depth: usize) -> Result<(), GitError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(GitError::TooLarge);
+    }
+    for entry in read_tree(repo, tree)?.entries {
+        check_component(entry.filename.as_ref())?;
+        if entry.mode.is_tree() {
+            check_tree_names(repo, entry.oid, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes `commit`'s tree into `workdir` and writes the repository's index (`<git dir>/index`) to match, so
-/// `git status` in `workdir` is clean once `HEAD` names `commit`. Existing files are overwritten.
+/// `git status` in `workdir` is clean once `HEAD` names `commit`.
+///
+/// `workdir` must be missing or empty (a `.git` directory is allowed): a file or symlink already there could
+/// redirect a write outside it, so checkout refuses anything else. A tree with a `.`, `..` or `.git` path
+/// component is refused before anything is written.
 pub fn checkout(repo: &gix::Repository, commit: ObjectId, workdir: &Path) -> Result<(), GitError> {
     let tree = read_commit(repo, commit)?.tree;
+    check_tree_names(repo, tree, 0)?;
     std::fs::create_dir_all(workdir)?;
+    for entry in std::fs::read_dir(workdir)? {
+        if entry?.file_name() != ".git" {
+            return Err(GitError::Refused(
+                "the checkout directory is not empty".into(),
+            ));
+        }
+    }
     let mut index = repo.index_from_tree(&tree).map_err(git)?;
     let mut options = repo
         .checkout_options(gix::worktree::stack::state::attributes::Source::IdMapping)
         .map_err(git)?;
-    options.overwrite_existing = true;
-    options.destination_is_initially_empty = false;
+    options.destination_is_initially_empty = true;
     let objects = repo.objects.clone().into_arc()?;
     let interrupt = AtomicBool::new(false);
     let outcome = gix::worktree::state::checkout(
@@ -918,5 +1008,165 @@ mod tests {
         );
         assert_eq!(run(dst.path(), &["status", "--porcelain"]), "");
         assert_eq!(run(dst.path(), &["ls-files"]).lines().count(), 3);
+    }
+
+    /// Writes a root commit whose root tree holds `entries` (name, mode, id), without git's own path checks.
+    fn hostile_commit(repo: &gix::Repository, entries: &[(&str, EntryKind, ObjectId)]) -> ObjectId {
+        let mut list: Vec<gix::objs::tree::Entry> = entries
+            .iter()
+            .map(|(name, kind, oid)| gix::objs::tree::Entry {
+                mode: (*kind).into(),
+                filename: (*name).into(),
+                oid: *oid,
+            })
+            .collect();
+        list.sort();
+        let tree = repo
+            .write_object(gix::objs::Tree { entries: list })
+            .unwrap()
+            .detach();
+        let sig = gix::actor::Signature {
+            name: "t".into(),
+            email: "t@example.com".into(),
+            time: gix::date::Time::now_utc(),
+        };
+        let commit = gix::objs::Commit {
+            tree,
+            parents: Default::default(),
+            author: sig.clone(),
+            committer: sig,
+            encoding: None,
+            message: "hostile\n".into(),
+            extra_headers: Vec::new(),
+        };
+        repo.write_object(&commit).unwrap().detach()
+    }
+
+    #[test]
+    fn open_refuses_commondir() {
+        let real = tempfile::tempdir().unwrap();
+        init(real.path());
+        std::fs::write(real.path().join(".git/commondir"), "/elsewhere/.git\n").unwrap();
+        assert!(matches!(
+            open_isolated(real.path()),
+            Err(GitError::Refused(_))
+        ));
+        assert!(matches!(
+            open_isolated(&real.path().join(".git")),
+            Err(GitError::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn unsafe_path_components_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        let repo = open_isolated(dir.path()).unwrap();
+        let blob = repo.write_blob(b"x").unwrap().detach();
+        for name in [".git", ".GIT", "..", "."] {
+            let c = hostile_commit(&repo, &[(name, EntryKind::Blob, blob)]);
+            assert!(
+                matches!(files_under(&repo, c, ""), Err(GitError::Refused(_))),
+                "{name}"
+            );
+            let out = tempfile::tempdir().unwrap();
+            assert!(
+                matches!(checkout(&repo, c, out.path()), Err(GitError::Refused(_))),
+                "{name}"
+            );
+            assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0, "{name}");
+        }
+        // Nested below a directory too.
+        let inner = repo
+            .write_object(gix::objs::Tree {
+                entries: vec![gix::objs::tree::Entry {
+                    mode: EntryKind::Blob.into(),
+                    filename: ".git".into(),
+                    oid: blob,
+                }],
+            })
+            .unwrap()
+            .detach();
+        let c = hostile_commit(&repo, &[("sub", EntryKind::Tree, inner)]);
+        assert!(matches!(
+            files_under(&repo, c, ""),
+            Err(GitError::Refused(_))
+        ));
+        let out = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            checkout(&repo, c, out.path()),
+            Err(GitError::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn checkout_refuses_a_dirty_workdir_with_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        let repo = open_isolated(dir.path()).unwrap();
+        let blob = repo.write_blob(b"x").unwrap().detach();
+        let sub = repo
+            .write_object(gix::objs::Tree {
+                entries: vec![gix::objs::tree::Entry {
+                    mode: EntryKind::Blob.into(),
+                    filename: "f".into(),
+                    oid: blob,
+                }],
+            })
+            .unwrap()
+            .detach();
+        let c = hostile_commit(&repo, &[("link", EntryKind::Tree, sub)]);
+        let outside = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), work.path().join("link")).unwrap();
+        assert!(matches!(
+            checkout(&repo, c, work.path()),
+            Err(GitError::Refused(_))
+        ));
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn object_caps_apply_to_every_kind_before_reading() {
+        let from_dir = tempfile::tempdir().unwrap();
+        init(from_dir.path());
+        for n in 0..20 {
+            write(from_dir.path(), &format!("f{n}.ts"), "some text\n");
+        }
+        let tip = commit(from_dir.path(), "many files");
+        let into_dir = tempfile::tempdir().unwrap();
+        run(into_dir.path(), &["init", "-q", "--bare", "."]);
+        let from = open_isolated(from_dir.path()).unwrap();
+        let into = open_isolated(into_dir.path()).unwrap();
+        let null = ObjectId::null(from.object_hash());
+        // The root tree (about 700 bytes) is over a 100-byte object cap.
+        let caps = ImportCaps {
+            max_object: 100,
+            ..ImportCaps::default()
+        };
+        assert!(matches!(
+            import(&from, &into, tip, null, caps),
+            Err(GitError::TooLarge)
+        ));
+        // Commit and tree bytes count toward the total (the blobs alone are 200 bytes).
+        let caps = ImportCaps {
+            max_total: 250,
+            ..ImportCaps::default()
+        };
+        assert!(matches!(
+            import(&from, &into, tip, null, caps),
+            Err(GitError::TooLarge)
+        ));
+        import(&from, &into, tip, null, ImportCaps::default()).unwrap();
+    }
+
+    #[test]
+    fn files_under_refuses_an_oversized_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        std::fs::write(dir.path().join("big.bin"), vec![7u8; 17 << 20]).unwrap();
+        let c = commit(dir.path(), "big");
+        let repo = open_isolated(dir.path()).unwrap();
+        assert!(matches!(files_under(&repo, c, ""), Err(GitError::TooLarge)));
     }
 }
