@@ -35,8 +35,8 @@ type TinfoilThinking = {
   disable?: Record<string, unknown>;
 };
 
-/** One decision model of `/v1/models`: id, display name, context window (tokens) and USD per million tokens. */
-type TinfoilDecision = { id: string; name: string; contextWindow: number; input: number; output: number; cacheRead?: number };
+/** One decision model of `/v1/models`: id, display name, context window (tokens), image input and USD per million tokens. */
+type TinfoilDecision = { id: string; name: string; contextWindow: number; image: boolean; input: number; output: number; cacheRead?: number };
 
 /** One chat model of `/v1/models`: id, display name, context window (tokens), image input, USD per million tokens, and thinking (absent: the model does not think). */
 type TinfoilModel = { id: string; name: string; contextWindow: number; image: boolean; input: number; output: number; cacheRead?: number; thinking?: TinfoilThinking };
@@ -100,7 +100,10 @@ function listedOf(body: unknown, type: string, endpoint: string): Listed[] {
   return out;
 }
 
-/** `e`'s prices in USD per million tokens; a field that is missing or not a number reads as zero. */
+/**
+ * `e`'s prices in USD per million tokens; a field that is missing or not a number reads as zero. pi-ai's cost has no
+ * per-request price, so `requestPrice` is not part of the cost it reports.
+ */
 function pricesOf(e: Record<string, unknown>): { input: number; output: number; cacheRead?: number } {
   const pricing = (e.pricing ?? {}) as Record<string, unknown>;
   return {
@@ -120,7 +123,7 @@ export function parseModels(body: unknown): TinfoilModel[] {
 
 /** The decision models of a `/v1/models` body: the entries with `type: "decision"`, which take `/v1/decisions`. */
 export function parseDecisionModels(body: unknown): TinfoilDecision[] {
-  return listedOf(body, "decision", DECISIONS_ENDPOINT).map(({ e, id, name, contextWindow }) => ({ id, name, contextWindow, ...pricesOf(e) }));
+  return listedOf(body, "decision", DECISIONS_ENDPOINT).map(({ e, id, name, contextWindow }) => ({ id, name, contextWindow, image: e.multimodal === true, ...pricesOf(e) }));
 }
 
 /** pi's thinking levels, lowest first. */
@@ -204,7 +207,7 @@ function decisionModelOf(origin: string, m: TinfoilDecision): ClassifierModel<"o
     api: "openai-decisions",
     provider: TINFOIL_ID,
     baseUrl: `${origin}/v1`,
-    input: ["text"],
+    input: m.image ? ["text", "image"] : ["text"],
     cost: { input: m.input, output: m.output, cacheRead: m.cacheRead ?? 0, cacheWrite: 0 },
     contextWindow: m.contextWindow,
   };
@@ -248,6 +251,13 @@ function trimmed(source: AssistantMessageEventStream): AssistantMessageEventStre
     }
   })();
   return out;
+}
+
+/** `result` of a classify call with a failure's message cut to start at {@link FAILURE_PREFIX}, as {@link trimmed} does for chat. */
+function withoutNoise<T extends { errorMessage?: string }>(result: T): T {
+  const at = result.errorMessage?.indexOf(FAILURE_PREFIX) ?? -1;
+  if (at > 0) result.errorMessage = result.errorMessage!.slice(at);
+  return result;
 }
 
 /** `streams` with `fetch` set on every call. */
@@ -300,7 +310,7 @@ export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider
     models: [],
     fetchModels,
     api: through(openAICompletionsApi(), enclave.fetch),
-    classifiers: { "openai-decisions": { classify: (model, context, options) => decisions.classify(model, context, { ...options, fetch: enclave.fetch }) } },
+    classifiers: { "openai-decisions": { classify: async (model, context, options) => withoutNoise(await decisions.classify(model, context, { ...options, fetch: enclave.fetch })) } },
   });
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
   const provider: Provider = { ...created, refreshModelsAuth: "configured" };

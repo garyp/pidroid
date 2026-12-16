@@ -604,8 +604,22 @@ test("decision_request_fails_when_the_enclave_cannot_be_verified", async () => {
     });
     // Reported as a failed result, and nothing about the request left in the clear.
     assert.equal(result.stopReason, "error");
-    assert.match(result.errorMessage, /Tinfoil enclave verification failed: /);
+    assert.match(result.errorMessage, /^Tinfoil enclave verification failed: /);
     assert.equal(mock.seen.some(r => r.path === "/v1/decisions"), false);
+  } finally {
+    mock.close();
+  }
+});
+
+test("a multimodal decision model takes images", async () => {
+  const mock = await enclave();
+  try {
+    const decision = recordedModels.data.find(m => m.id === "decision-small");
+    mock.modelsReply = { status: 200, body: { data: [{ ...decision, id: "sees", multimodal: true }, decision] } };
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    assert.deepEqual(models.getModelOfType("classifier", "ext-tinfoil", "sees").input, ["text", "image"]);
+    assert.deepEqual(models.getModelOfType("classifier", "ext-tinfoil", "decision-small").input, ["text"]);
   } finally {
     mock.close();
   }
