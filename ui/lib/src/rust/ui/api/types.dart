@@ -2299,8 +2299,8 @@ class UiProvider {
   /// show it in an agent frame.
   final String? extensionName;
 
-  /// The running agent can fetch the provider's model list again (an extension provider with a
-  /// dynamic list; false while stopped).
+  /// The running agent can fetch the provider's model list again (pi-ai's `refreshModels`: the
+  /// provider has a dynamic list; false while stopped).
   final bool canRefreshModels;
 
   const UiProvider({

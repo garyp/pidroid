@@ -272,15 +272,16 @@ impl App {
             .map_err(|reason| AppError::Failed(format!("Could not fetch models: {reason}")))
     }
 
-    /// Fetches extension provider `provider`'s model list again and returns when the running agent has it (the
-    /// Settings button; the runtime also refreshes it at boot and when its key changes). [`AppError::NotRunning`]
-    /// while stopped; `invalid` for an id no extension provider has; a failed fetch is
+    /// Asks the runtime to refresh provider `provider`'s model list and returns when the running agent has it (the
+    /// Settings button, offered where [`UiProvider::can_refresh_models`]; the runtime also refreshes a list at boot
+    /// and when its key changes). pi-ai decides which providers have a list to refresh.
+    /// [`AppError::NotRunning`] while stopped; `invalid` for an id no provider has; a failed fetch is
     /// `Could not refresh models: <reason>`, and the previous list stays; a provider that needs a key and has none
     /// stored cannot be refreshed (`Could not refresh models: add a key first`).
     pub async fn refresh_provider_models(&self, provider: &str) -> Result<(), AppError> {
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
-        if agent.registry()?.ext(provider).is_none() {
+        if agent.registry()?.status(provider).is_none() {
             return Err(no_provider(provider));
         }
         if !agent.registry()?.usable().iter().any(|id| id == provider) {
@@ -455,7 +456,7 @@ fn ui_providers(
                 local_network: None,
                 models: None,
                 extension_name: None,
-                can_refresh_models: false,
+                can_refresh_models: refreshable.contains(&id),
                 kind: kind.into(),
                 name,
                 id,
@@ -523,7 +524,6 @@ fn ui_providers(
         r.origin_host = hosts.join(", ");
         r.key_hint = d.key_hint.clone();
         r.extension_name = Some(e.ext.clone());
-        r.can_refresh_models = refreshable.contains(&d.id);
         r
     });
     builtins.chain(customs).chain(exts).collect()
