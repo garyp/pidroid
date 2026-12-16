@@ -20,8 +20,21 @@ export const TINFOIL_ID = "ext-tinfoil";
 /** Tinfoil's inference origin: the only origin the provider reaches. */
 export const TINFOIL_ORIGIN = "https://inference.tinfoil.sh";
 
-/** One chat model of `/v1/models`: id, display name, context window (tokens), image input, and USD per million tokens. */
-type TinfoilModel = { id: string; name: string; contextWindow: number; image: boolean; input: number; output: number; cacheRead?: number };
+/**
+ * How a Tinfoil model takes thinking, from its `/v1/models` entry: `efforts` are `supported_efforts` (`none` turns
+ * thinking off), `effortMap` renames pi's levels to Tinfoil's, and `enable` / `disable` are the `chat_template_kwargs` the
+ * entry's `reasoning_params` gives for chat completions (`"$EFFORT"` stands for the chosen effort). A model with no
+ * `reasoning_params` has no switch: it thinks as it does, and takes `reasoning_effort` only if its efforts are OpenAI's.
+ */
+type TinfoilThinking = {
+  efforts: string[];
+  effortMap: Record<string, string>;
+  enable?: Record<string, unknown>;
+  disable?: Record<string, unknown>;
+};
+
+/** One chat model of `/v1/models`: id, display name, context window (tokens), image input, USD per million tokens, and thinking (absent: the model does not think). */
+type TinfoilModel = { id: string; name: string; contextWindow: number; image: boolean; input: number; output: number; cacheRead?: number; thinking?: TinfoilThinking };
 
 /** Tinfoil's public model list: keyless metadata, not prompt data, so it is not sent through the enclave. */
 const MODELS_PATH = "/v1/models";
@@ -32,6 +45,23 @@ const MAX_MODELS = 200;
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
 const isPrice = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const isText = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && v.length <= MAX_TEXT;
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** `entry`'s thinking, or undefined when it does not think. Untrusted fields of the wrong shape read as absent. */
+function thinkingOf(entry: Record<string, unknown>): TinfoilThinking | undefined {
+  if (entry.reasoning !== true) return undefined;
+  const efforts = Array.isArray(entry.supported_efforts) ? entry.supported_efforts.filter(isText) : [];
+  const params = isRecord(entry.reasoning_params) ? entry.reasoning_params : {};
+  const effortMap: Record<string, string> = {};
+  if (isRecord(params.effort_map)) for (const [level, effort] of Object.entries(params.effort_map)) if (isText(effort)) effortMap[level] = effort;
+  const chat = isRecord(params.params) && isRecord(params.params["/v1/chat/completions"]) ? params.params["/v1/chat/completions"] : {};
+  return {
+    efforts,
+    effortMap,
+    ...(isRecord(chat.enable) && isRecord(chat.enable.chat_template_kwargs) ? { enable: chat.enable.chat_template_kwargs } : {}),
+    ...(isRecord(chat.disable) && isRecord(chat.disable.chat_template_kwargs) ? { disable: chat.disable.chat_template_kwargs } : {}),
+  };
+}
 
 /**
  * The chat models of a `/v1/models` body (`{ data: [...] }`): the entries with `type: "chat"`, an id, a name and a
@@ -59,15 +89,43 @@ export function parseModels(body: unknown): TinfoilModel[] {
       input: isPrice(pricing.inputTokenPricePer1M) ? pricing.inputTokenPricePer1M : 0,
       output: isPrice(pricing.outputTokenPricePer1M) ? pricing.outputTokenPricePer1M : 0,
       ...(isPrice(pricing.cachedInputTokenPricePer1M) ? { cacheRead: pricing.cachedInputTokenPricePer1M } : {}),
+      ...(thinkingOf(e) !== undefined ? { thinking: thinkingOf(e)! } : {}),
     });
   }
   return out;
 }
 
+/** pi's thinking levels, lowest first. */
+const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
 /**
- * `m` as a pi-ai model. `reasoning` is false: Tinfoil's models take their thinking switches as `chat_template_kwargs`,
- * which pi-ai's OpenAI-completions API does not send, so no thinking level is offered.
+ * The pi-ai model settings for how `t` takes thinking (pi-ai 1.8.0 `dist/api/openai-completions.js`, `chat-template`
+ * thinking format and `thinkingLevelMap`). A level the model's efforts do not include is `null`, which pi's picker
+ * leaves out, so a model that cannot turn thinking off offers no `off`.
  */
+function thinkingSettings(t: TinfoilThinking): Pick<Model<"openai-completions">, "thinkingLevelMap" | "compat"> {
+  const canDisable = t.disable !== undefined || t.efforts.includes("none");
+  const thinkingLevelMap: Record<string, string | null> = {};
+  for (const level of LEVELS) {
+    const effort = level === "off" ? "none" : (t.effortMap[level] ?? level);
+    thinkingLevelMap[level] = level === "off" ? (canDisable ? effort : null) : t.efforts.includes(effort) ? effort : null;
+  }
+  if (t.enable === undefined) {
+    // No switch to send. OpenAI's three efforts go as `reasoning_effort`; any other model's efforts have no known field.
+    const openai = t.efforts.length > 0 && t.efforts.every(e => e === "low" || e === "medium" || e === "high");
+    return { thinkingLevelMap, compat: { thinkingFormat: "openai", supportsReasoningEffort: openai } };
+  }
+  // A key `enable` and `disable` give opposite booleans is pi's on/off; "$EFFORT" is the chosen effort (left out at off).
+  const chatTemplateKwargs: Record<string, string | number | boolean | null | { $var: "thinking.enabled" | "thinking.effort"; omitWhenOff?: boolean }> = {};
+  for (const [key, value] of Object.entries(t.enable)) {
+    if (value === "$EFFORT") chatTemplateKwargs[key] = { $var: "thinking.effort", omitWhenOff: true };
+    else if (typeof value === "boolean" && t.disable?.[key] === !value) chatTemplateKwargs[key] = { $var: "thinking.enabled" };
+    else if (value === null || ["string", "number", "boolean"].includes(typeof value)) chatTemplateKwargs[key] = value as string | number | boolean | null;
+  }
+  return { thinkingLevelMap, compat: { thinkingFormat: "chat-template", chatTemplateKwargs } };
+}
+
+/** `m` as a pi-ai model. `/v1/models` names no output limit: the context window is the ceiling. */
 function modelOf(origin: string, m: TinfoilModel): Model<"openai-completions"> {
   return {
     id: m.id,
@@ -75,13 +133,13 @@ function modelOf(origin: string, m: TinfoilModel): Model<"openai-completions"> {
     api: "openai-completions",
     provider: TINFOIL_ID,
     baseUrl: `${origin}/v1`,
-    reasoning: false,
+    reasoning: m.thinking !== undefined,
     input: m.image ? ["text", "image"] : ["text"],
     cost: { input: m.input, output: m.output, cacheRead: m.cacheRead ?? 0, cacheWrite: 0 },
     contextWindow: m.contextWindow,
-    // `/v1/models` names no output limit: the context window is the ceiling, and pi-ai caps each request at the room
-    // the conversation leaves in it (`clampMaxTokensToContext`).
+    // pi-ai caps each request at the room the conversation leaves in the window (`clampMaxTokensToContext`).
     maxTokens: m.contextWindow,
+    ...(m.thinking !== undefined ? thinkingSettings(m.thinking) : {}),
   };
 }
 

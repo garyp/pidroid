@@ -504,6 +504,43 @@ test("failed_attestation_is_not_refetched_for_a_while", async () => {
 /** The ids the provider lists after a refresh. */
 const idsOf = models => models.getModels("ext-tinfoil").map(x => x.id);
 
+/** The pi thinking levels `model` offers, as pi's own picker computes them. */
+const levelsOf = model => ["off", "minimal", "low", "medium", "high", "xhigh", "max"].filter(l => model.reasoning ? model.thinkingLevelMap?.[l] !== null : l === "off");
+
+/** The `chat_template_kwargs` and `reasoning_effort` of the last request `model` sent, at thinking level `level`. */
+async function sentFor(models, mock, id, level) {
+  const model = models.getModel("ext-tinfoil", id);
+  const reply = await models.completeSimple(model, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }, level === "off" ? {} : { reasoning: level });
+  assert.equal(reply.stopReason, "stop", reply.errorMessage);
+  const body = JSON.parse(mock.opened.at(-1));
+  return { kwargs: body.chat_template_kwargs, effort: body.reasoning_effort };
+}
+
+test("thinking_follows_the_model_list", async () => {
+  const mock = await enclave();
+  try {
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    const get = id => models.getModel("ext-tinfoil", id);
+    // The levels a model offers come from its supported efforts: `none` is off, and the model's effort map renames levels.
+    assert.deepEqual(levelsOf(get("llama3-3-70b")), ["off"]);
+    assert.deepEqual(levelsOf(get("deepseek-v4-1-flash")), ["off", "low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(levelsOf(get("glm-5-3")), ["low", "medium", "high", "max"]);
+    assert.deepEqual(levelsOf(get("gpt-oss-120b")), ["low", "medium", "high"]);
+    assert.deepEqual(levelsOf(get("kimi-k3-1-pro")), ["low", "high", "max"]);
+    // The switch Tinfoil documents for the model goes in the request, and turns thinking off at level off.
+    assert.deepEqual(await sentFor(models, mock, "deepseek-v4-1-flash", "off"), { kwargs: { thinking: false }, effort: undefined });
+    assert.deepEqual(await sentFor(models, mock, "deepseek-v4-1-flash", "medium"), { kwargs: { reasoning_effort: "high", thinking: true }, effort: undefined });
+    assert.deepEqual(await sentFor(models, mock, "gemma4-31b", "off"), { kwargs: { enable_thinking: false }, effort: undefined });
+    assert.deepEqual(await sentFor(models, mock, "gemma4-31b", "low"), { kwargs: { enable_thinking: true }, effort: undefined });
+    assert.deepEqual(await sentFor(models, mock, "glm-5-3", "high"), { kwargs: { reasoning_effort: "max" }, effort: undefined });
+    assert.deepEqual(await sentFor(models, mock, "gpt-oss-120b", "high"), { kwargs: undefined, effort: "high" });
+    assert.deepEqual(await sentFor(models, mock, "llama3-3-70b", "off"), { kwargs: undefined, effort: undefined });
+  } finally {
+    mock.close();
+  }
+});
+
 test("models_come_from_refresh", async () => {
   const mock = await enclave();
   try {
@@ -515,7 +552,7 @@ test("models_come_from_refresh", async () => {
     const kimi = models.getModel("ext-tinfoil", "kimi-k3-1-pro");
     assert.deepEqual(
       { name: kimi.name, api: kimi.api, baseUrl: kimi.baseUrl, reasoning: kimi.reasoning, input: kimi.input, contextWindow: kimi.contextWindow, cost: kimi.cost },
-      { name: "Kimi K3.1 Pro", api: "openai-completions", baseUrl: `${mock.origin}/v1`, reasoning: false, input: ["text", "image"], contextWindow: 1048576, cost: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 0 } },
+      { name: "Kimi K3.1 Pro", api: "openai-completions", baseUrl: `${mock.origin}/v1`, reasoning: true, input: ["text", "image"], contextWindow: 1048576, cost: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 0 } },
     );
     const llama = models.getModel("ext-tinfoil", "llama3-3-70b");
     assert.deepEqual([llama.input, llama.cost.cacheRead], [["text"], 0]);
