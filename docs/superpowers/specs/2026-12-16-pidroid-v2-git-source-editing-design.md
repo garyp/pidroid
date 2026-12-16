@@ -187,7 +187,8 @@ the step never counting for the boot watchdog. Only its per-file rules change, t
 
 ### 6. Backup
 
-The backup carries the generations (unchanged) and the repository's refs and the objects not in the shipped pack.
+The backup carries the generations (unchanged) and Rust's store whole, shipped pack included: a restore under another
+APK needs the old base's objects to replay onto the new one. The working copy is backed up with the rest of `/files`.
 A restored generation whose base commit differs from the installed APK's goes through section 4, as after an update.
 Version bump, no migration.
 
