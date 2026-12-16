@@ -7,6 +7,7 @@ pub mod card;
 pub mod derived;
 pub mod export_overlay;
 pub mod generations;
+pub mod git;
 pub mod install;
 pub mod overlay;
 pub mod pipeline;

@@ -1,6 +1,6 @@
 ---
 id: pid-8sxy
-status: open
+status: closed
 deps: [pid-lyji]
 links: []
 created: 2026-12-16T08:39:50Z
