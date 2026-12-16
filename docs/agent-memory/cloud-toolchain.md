@@ -37,3 +37,6 @@ last-checked: 2026-12-16
   ```
 - The codemode and sandbox tests need the `pidroid-codemode` and `pidroid-runtime` (test-hooks) binaries built first
   when run outside `test.sh`.
+- `mise exec` tries to install any missing tool first; nextest comes from GitHub's API, which can answer 403 here, and
+  the command then fails before it runs. Set `MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0` to run with the tools
+  already installed (e.g. for `scripts/emulator-selftest.sh`).

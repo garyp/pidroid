@@ -18,3 +18,4 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Journey models](journey-models.md): device journeys default to a text-only model; desktop tests use Anthropic
 - [Adding an npm dependency](npm-deps-notices.md): regenerate notices; gen-notices without the Anytype client; test.sh holds the audit ignore list
 - [Journey subsets](journey-subsets.md): journeys build on earlier ones; a UI_ONLY subset needs its dependencies
+- [Android refuses hard links](android-hard-links.md): link(2) is EACCES on device; fall back to rename_no_replace; KEEP_LOGCAT for core logs
