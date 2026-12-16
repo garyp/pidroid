@@ -15,6 +15,8 @@ cargo-deny = "0.22.3"
 
 [tasks.setup-flutter]
 description = "Point Flutter and ui/android/local.properties at ANDROID_HOME and the mise-installed SDK"
+# The script uses `set -o pipefail`; mise's default shell can be `sh` (dash), which has no such option.
+shell = "bash -c"
 run = '''
 set -euo pipefail
 : "${ANDROID_HOME:?set ANDROID_HOME (see ui/android/README.md)}"
