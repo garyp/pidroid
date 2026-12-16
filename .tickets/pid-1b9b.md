@@ -1,0 +1,19 @@
+---
+id: pid-1b9b
+status: open
+deps: []
+links: []
+created: 2026-12-16T09:30:04Z
+type: feature
+priority: 2
+parent: pid-0bg8
+tags: [ext-providers]
+---
+# Manual refresh button for a provider's model list
+
+Owner request 2026-12-16 while testing Tinfoil: Settings > Providers should have a button that refreshes a provider's model list on demand (the runtime refreshes only at boot and when a key changes: ProviderSet.#refreshModels in runtime-js/src/providers.ts). Needs a Rust App/Agent call into the runtime, a frb API entry (regenerate bindings) and a Dart button on the provider card. Needs Flutter in the environment to build and test.
+
+## Acceptance Criteria
+
+A provider card has a Refresh models button; it refetches the list, updates the model count and reports a failure.
+
