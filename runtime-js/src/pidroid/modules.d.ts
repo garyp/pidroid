@@ -16,6 +16,8 @@ declare module "pidroid:model" {
   export const ext: Model["ext"];
   export const providerFetch: Model["providerFetch"];
   export const providerKey: Model["providerKey"];
+  export const onKeyChange: Model["onKeyChange"];
+  export const setTools: Model["setTools"];
 }
 declare module "pidroid:device" {
   type Device = ReturnType<typeof import("./device.ts").bind>;

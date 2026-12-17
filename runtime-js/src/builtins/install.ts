@@ -15,7 +15,7 @@ import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@e
 import type { JsonValue } from "@earendil-works/chord/json";
 import { withCancel } from "@earendil-works/chord/context";
 import { bindCall, bindSignal, declareCapabilities, ensureBound, leaseOf, threadOf } from "../approvals.ts";
-import { collectProviders, fillRequests, offerProviders } from "../extensions.ts";
+import { collectProviders, fillRequests, installRuntimeExtension, offerProviders, uninstallRuntimeExtension } from "../extensions.ts";
 
 export type JsonObject = { [key: string]: JsonValue };
 
@@ -123,10 +123,36 @@ export function installBuiltin(
   for (const tool of Object.keys(capabilities)) {
     if (!tools.has(tool)) throw new Error(`built-in ${ext}: capabilities name "${tool}", which it does not define`);
   }
+  builtinVersions.set(ext, version);
   for (const t of extension.tools ?? []) toolOwners.set(t.name, { ext, ver: version });
   registry.install({ ...extension, tools: extension.tools?.map(t => stampTool(t, ext, version)) });
   for (const [tool, templates] of Object.entries(capabilities)) {
     declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
   }
   offerProviders(ext, providers);
+}
+
+/** Each installed built-in's version, by name. */
+const builtinVersions = new Map<string, string>();
+
+/** The tool names each built-in has installed through `setBuiltinTools`. */
+const extraTools = new Map<string, string[]>();
+
+/**
+ * Makes `tools` the tools built-in `ext` offers beyond those it exports, replacing the last list (`pidroid:model`'s
+ * `setTools`). They are the tools of an extension the runtime installs while it runs (`installRuntimeExtension`),
+ * `<ext>-tools`, stamped as `ext`'s own; an empty list uninstalls it. Upstream: `Registry.install` replaces an
+ * installed extension in place and `uninstall` removes it (pi-durable `dist/harness/types.d.ts`, `Registry`). A
+ * conversation's next request sees the change. Throws for a name not installed as a built-in, or a tool name another
+ * extension provides.
+ */
+export function setBuiltinTools(ext: string, tools: ToolRegistration[]): void {
+  const ver = builtinVersions.get(ext);
+  if (ver === undefined) throw new Error(`setTools: ${ext} is not a built-in`);
+  const name = `${ext}-tools`;
+  if (tools.length === 0) uninstallRuntimeExtension(name);
+  else installRuntimeExtension({ name, tools: tools.map(t => stampTool(t, ext, ver)) });
+  for (const t of extraTools.get(ext) ?? []) toolOwners.delete(t);
+  extraTools.set(ext, tools.map(t => t.name));
+  for (const t of tools) toolOwners.set(t.name, { ext, ver });
 }

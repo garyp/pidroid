@@ -59,7 +59,9 @@
     "model": [
       "ext",
       "providerFetch",
-      "providerKey"
+      "providerKey",
+      "onKeyChange",
+      "setTools"
     ]
   },
   "publicBuiltins": [

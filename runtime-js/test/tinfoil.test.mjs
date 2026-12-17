@@ -35,17 +35,15 @@ const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-tinfoil-"))
 await bundleNode({
   contents:
     'export { createTinfoil, tinfoil, Tinfoil } from "./src/builtins/tinfoil/index.ts";\n' +
-    'export { TinfoilWeb } from "./src/builtins/tinfoil/instance.ts";\n' +
     'export { TRUST } from "./src/builtins/tinfoil/enclave.ts";\n' +
     'export { Verifier, KEY_X25519_HPKE_V1_FORMAT, CRYPTO_MATERIAL_ID_HPKE, CRYPTO_MATERIAL_ID_HPKE_PQ } from "@tinfoilsh/verifier";\n' +
     'export { ProviderSet } from "./src/providers.ts";\n' +
     'export { installBuiltin } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { bindProviders, bindRegistry } from "./src/extensions.ts";\n' +
-    'export { setKeyLookup } from "./src/pidroid/model.ts";\n' +
+    'export { notifyKeys, setKeyLookup, setToolHost } from "./src/pidroid/model.ts";\n' +
     'export { declarationOf, toolTraits } from "./src/approvals.ts";\n' +
-    'export { offerKeyedTools, resetKeyedTools, syncKeyedTools } from "./src/keyed-tools.ts";\n' +
-    'export { ownerOf } from "./src/builtins/install.ts";\n' +
+    'export { ownerOf, setBuiltinTools } from "./src/builtins/install.ts";\n' +
     'export { tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
     'export { createRegistry } from "@earendil-works/pi-durable";\n' +
     'export { createModels } from "@earendil-works/pi-ai/models";\n',
@@ -956,7 +954,7 @@ async function withSearch(run) {
   m.setKeyLookup(() => PLACEHOLDER);
   try {
     const built = tinfoilFor(mock, web);
-    await run({ mock, web, built, call: (name, args) => built.webExtension.tools.find(t => t.name === name).execute(args, {}, {}) });
+    await run({ mock, web, built, call: (name, args) => built.webTools.find(t => t.name === name).execute(args, {}, {}) });
   } finally {
     mock.close();
     web.close();
@@ -1072,7 +1070,7 @@ test("web_tools_need_a_stored_key", async () => {
   try {
     const built = m.createTinfoil({ origin: mock.origin, websearchOrigin: web.origin, keyStored: () => false });
     for (const [name, args] of [["web_search", { query: "q" }], ["tinfoil_web_fetch", { urls: ["https://a.example/"] }]]) {
-      const r = await built.webExtension.tools.find(t => t.name === name).execute(args, {}, {});
+      const r = await built.webTools.find(t => t.name === name).execute(args, {}, {});
       assert.equal(r.isError, true);
       assert.match(r.output[0].text, /needs a Tinfoil key/);
     }
@@ -1112,43 +1110,41 @@ test("web_tools_are_installed_only_while_the_key_is_stored", () => {
   m.bindRegistry(registry, m.Stamp);
   const set = new m.ProviderSet();
   m.bindProviders(set);
+  m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
+  m.setToolHost(m.setBuiltinTools);
   const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
   m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil });
-  m.resetKeyedTools();
-  m.offerKeyedTools("ext-tinfoil", "tinfoil", pkg.version, m.TinfoilWeb);
-  const names = () => registry.snapshot().tools().map(t => t.tool.name);
-  const sync = () => m.syncKeyedTools(id => set.placeholder(id) !== undefined);
+  const names = () => registry.snapshot().tools().map(t => t.tool.name).filter(n => n === "web_search" || n.startsWith("tinfoil"));
   const row = withKey => ({ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", ...(withKey ? { placeholder: PLACEHOLDER } : {}) });
 
   set.apply([row(false)]);
-  sync();
-  assert.deepEqual(names().filter(n => n === "web_search" || n.startsWith("tinfoil")), ["tinfoil_status"]);
+  m.notifyKeys(true);
+  assert.deepEqual(names(), ["tinfoil_status"]);
 
   set.apply([row(true)]);
-  sync();
-  sync();
-  assert.deepEqual(names().filter(n => n === "web_search" || n.startsWith("tinfoil")), ["tinfoil_status", "web_search", "tinfoil_web_fetch"]);
+  m.notifyKeys(false);
+  m.notifyKeys(false);
+  assert.deepEqual(names(), ["tinfoil_status", "web_search", "tinfoil_web_fetch"]);
   assert.deepEqual(m.ownerOf("web_search"), { ext: "tinfoil", ver: pkg.version });
   // The stamp stays the last extension.
   assert.equal(registry.snapshot().installed().at(-1).name, m.Stamp.name);
 
   set.apply([row(false)]);
-  sync();
-  assert.deepEqual(names().filter(n => n === "web_search" || n === "tinfoil_web_fetch"), []);
-  m.resetKeyedTools();
+  m.notifyKeys(false);
+  assert.deepEqual(names(), ["tinfoil_status"]);
+  assert.equal(m.ownerOf("web_search"), undefined);
 });
 
-test("keyed_tools_refuse_a_name_another_extension_has", () => {
+test("tools_set_by_a_built_in_refuse_a_name_another_extension_has", () => {
   const registry = m.createRegistry();
   registry.install(m.Stamp);
   m.bindRegistry(registry, m.Stamp);
   const set = new m.ProviderSet();
   m.bindProviders(set);
-  const tool = { name: "web_search", description: "x", parameters: m.TinfoilWeb.tools[0].parameters, replay: "safe", execute: async () => ({ output: [] }) };
+  const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
+  m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil });
+  const tool = { name: "web_search", description: "x", parameters: { type: "object", properties: {} }, replay: "safe", execute: async () => ({ output: [] }) };
   registry.install({ name: "other", tools: [tool] });
-  m.resetKeyedTools();
-  m.offerKeyedTools("ext-tinfoil", "tinfoil", "1.0.0", m.TinfoilWeb);
-  set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", placeholder: PLACEHOLDER }]);
-  assert.throws(() => m.syncKeyedTools(id => set.placeholder(id) !== undefined), /tool "web_search" is already provided by other/);
-  m.resetKeyedTools();
+  assert.throws(() => m.setBuiltinTools("tinfoil", [tool]), /tool "web_search" is already provided by other/);
+  assert.throws(() => m.setBuiltinTools("nobody", [tool]), /not a built-in/);
 });
