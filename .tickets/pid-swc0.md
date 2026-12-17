@@ -1,6 +1,6 @@
 ---
 id: pid-swc0
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-17T19:46:18Z

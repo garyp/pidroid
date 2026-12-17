@@ -37,6 +37,15 @@ last-checked: 2026-12-16
       redirect(repositories)
   }
   ```
+  Flutter's own Gradle build (`flutter_tools/gradle`) declares no plugin repository and gets the plugin portal, which forwards
+  Kotlin artifacts to Maven Central (429). Also put the mirror first in `pluginManagement` and re-add the portal only when
+  that list then holds just the mirror, after the settings are evaluated (confirmed 2026-12-17, journey passed):
+  ```groovy
+  beforeSettings { s -> s.pluginManagement.repositories.maven { url = mirror } }  // after the redirect calls
+  gradle.settingsEvaluated { s ->
+      if (s.pluginManagement.repositories.size() == 1) s.pluginManagement.repositories.gradlePluginPortal()
+  }
+  ```
 - The codemode and sandbox tests need the `pidroid-codemode` and `pidroid-runtime` (test-hooks) binaries built first
   when run outside `test.sh`.
 - `mise exec` tries to install any missing tool first; nextest comes from GitHub's API, which can answer 403 here, and
