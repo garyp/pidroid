@@ -32,7 +32,7 @@ A model can call web_search and web_fetch while a Tinfoil key is stored; every r
 - **A request budget for the tools** is wanted but is a separate feature (pid-5rae): the first version relies on
   approvals. There is no generic per-origin or per-tool rate limit today (`ratePerHour` exists only for device sources,
   `device/mod.rs`; `ModelBudget` in `gateway.rs` counts model routes only).
-- **Toggle the tools in the provider's settings:** wanted; separate feature (pid-11ri) unless it turns out to need no new
+- **Toggle the tools in the provider's settings:** wanted; separate feature (pid-la9h) unless it turns out to need no new
   plumbing. Until then the extension's own on/off switch in Settings -> Extensions disables the whole extension, provider
   included, so it is not a substitute.
 - **Request-flag variant** (`web_search_options` on a chat request): separate feature (pid-11ri).
