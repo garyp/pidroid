@@ -554,6 +554,7 @@ mod tests {
 
     fn decl(id: &str, keyed: bool) -> ExtProviderDecl {
         ExtProviderDecl {
+ tool_origins: vec![],
             id: id.into(),
             name: "Example".into(),
             key_hint: Some("example.test/keys".into()),

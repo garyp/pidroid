@@ -1,0 +1,5 @@
+{
+  "source": "GET https://websearch.tinfoil.sh/.well-known/tinfoil-attestation?nonce=<nonce>, keyless",
+  "verifyAt": "2026-12-17T14:34:31.000Z",
+  "nonce": "a75b06e9b76e8dd0c31f3a64714beee2739ca376c636437145a14bce6d75baf8"
+}

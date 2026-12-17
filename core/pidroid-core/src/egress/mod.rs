@@ -1554,7 +1554,7 @@ impl Inner {
         mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
         // Every hop to a route's origin is metered, however it is authorized.
-        let metered = routes.iter().any(|r| r.origin == origin);
+        let metered = routes.iter().any(|r| r.origin == origin && !r.tool);
         let route = self.claimed_route(req, &origin, routes, claim, pin, who.ext)?;
         // An MCP endpoint's URL: configuring the server is the grant; its body is checked
         // instead (decisions 3 and 11). Elsewhere on a configured server's origin (a pinned
@@ -1685,7 +1685,10 @@ impl Inner {
         };
         let named = claim.key.as_deref().or(claim.tag.as_deref());
         let Some(provider) = named else {
-            let on_route = pin.is_none() && routes.iter().any(|r| r.matches(&req.method, &req.url));
+            let on_route = pin.is_none()
+                && routes
+                    .iter()
+                    .any(|r| !r.tool && r.matches(&req.method, &req.url));
             return match on_route {
                 true => Err(refuse("a model request names no provider".into())),
                 false => Ok(None),
@@ -1705,6 +1708,8 @@ impl Inner {
                 "a request to provider {provider} carries a credential other than its saved key ({})",
                 claim.stray_credential.as_deref().unwrap_or_default()
             ))),
+            // A tool origin: the hop names the provider and carries its key, and goes by `net:`.
+            Some(route) if route.tool => Ok(None),
             Some(route) => Ok(Some(route)),
             None if routes.iter().any(|r| r.provider == provider) => Err(no_route()),
             None => Err(refuse(format!("provider {provider} is not configured"))),

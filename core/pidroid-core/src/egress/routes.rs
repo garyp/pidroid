@@ -34,6 +34,10 @@ pub struct ModelRoute {
     pub methods: Option<Vec<String>>,
     /// A matching hop may connect to a private, loopback or link-local address.
     pub local_network: bool,
+    /// Not a model route: the origin is a tool's server that the provider's key may go to (an
+    /// extension provider's `toolOrigins`). A hop to it names the provider and carries its key
+    /// but is authorized by `net:` and is not metered by the model budget.
+    pub tool: bool,
 }
 
 impl ModelRoute {
@@ -101,6 +105,7 @@ mod tests {
 
     fn route(provider: &str, origin: &str, prefix: &str, methods: Option<&[&str]>) -> ModelRoute {
         ModelRoute {
+ tool: false,
             provider: provider.into(),
             origin: origin.into(),
             path_prefix: Some(prefix.into()),

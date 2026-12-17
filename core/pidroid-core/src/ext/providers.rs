@@ -66,13 +66,18 @@ pub struct ExtProviderDecl {
     pub key: Option<ExtKey>,
     /// Every origin the provider may reach, one route each.
     pub origins: Vec<ExtOrigin>,
+    /// Origins the provider's key may go to that are not model routes (a tool's server, for
+    /// example): no route, no model budget. Requests to them are ordinary `net` requests, so
+    /// they are asked about and audited like any other.
+    #[serde(default)]
+    pub tool_origins: Vec<String>,
 }
 
 /// Where a provider's key may go, and in which header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtKey {
     /// The origins (at least one, as [`Url::origin`] serializes them), each also one of the provider's
-    /// `origins`.
+    /// `origins` or `tool_origins`.
     pub origins: Vec<String>,
     /// One of the presets' headers (`authorization`, `x-api-key`, `x-goog-api-key`).
     pub header: String,
@@ -122,17 +127,28 @@ impl ExtProviderDecl {
         })
     }
 
-    /// Where the provider may be reached: one route per declared origin, in order.
+    /// Where the provider may be reached: one model route per declared origin, in order, then one
+    /// tool route per tool origin.
     pub fn routes(&self) -> Vec<ModelRoute> {
+        let tools = self.tool_origins.iter().map(|o| ModelRoute {
+            provider: self.id.clone(),
+            origin: o.clone(),
+            path_prefix: None,
+            methods: None,
+            local_network: false,
+            tool: true,
+        });
         self.origins
             .iter()
             .map(|o| ModelRoute {
+ tool: false,
                 provider: self.id.clone(),
                 origin: o.origin.clone(),
                 path_prefix: o.path_prefix.clone(),
                 methods: o.methods.clone(),
                 local_network: o.local_network,
             })
+            .chain(tools)
             .collect()
     }
 }
@@ -154,7 +170,11 @@ fn parse_one(id: &str, decl: &Value) -> Result<ExtProviderDecl, String> {
     let Value::Object(obj) = decl else {
         return Err(format!("{at}: not an object"));
     };
-    no_other_keys(&at, obj, &["name", "keyHint", "key", "origins"])?;
+    no_other_keys(
+        &at,
+        obj,
+        &["name", "keyHint", "key", "origins", "toolOrigins"],
+    )?;
     let name = match obj.get("name") {
         Some(Value::String(s)) => s.clone(),
         Some(_) => return Err(format!("{at}.name: not a string")),
@@ -189,9 +209,10 @@ fn parse_one(id: &str, decl: &Value) -> Result<ExtProviderDecl, String> {
         Some(_) => return Err(format!("{at}.keyHint: not a string")),
     };
     let origins = origins(&at, obj.get("origins"))?;
+    let tool_origins = tool_origins(&at, obj.get("toolOrigins"), &origins)?;
     let key = match obj.get("key") {
         None => None,
-        Some(k) => Some(key(&format!("{at}.key"), k, &origins)?),
+        Some(k) => Some(key(&format!("{at}.key"), k, &origins, &tool_origins)?),
     };
     Ok(ExtProviderDecl {
         id: id.to_owned(),
@@ -199,7 +220,43 @@ fn parse_one(id: &str, decl: &Value) -> Result<ExtProviderDecl, String> {
         key_hint,
         key,
         origins,
+        tool_origins,
     })
+}
+
+/// `toolOrigins`: https origins (no path, no plain http) that are not also model origins.
+fn tool_origins(
+    at: &str,
+    v: Option<&Value>,
+    origins: &[ExtOrigin],
+) -> Result<Vec<String>, String> {
+    let field = format!("{at}.toolOrigins");
+    let list = match v {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(list)) => list,
+        Some(_) => return Err(format!("{field}: not a list")),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (i, o) in list.iter().enumerate() {
+        let at = format!("{field}[{i}]");
+        let Value::String(o) = o else {
+            return Err(format!("{at}: not a string"));
+        };
+        let o = canonical_origin(&at, o)?;
+        if !o.starts_with("https://") {
+            return Err(format!("{at}: {o} is not https"));
+        }
+        if origins.iter().any(|d| d.origin == o) {
+            return Err(format!(
+                "{at}: {o} is already one of the provider's model origins"
+            ));
+        }
+        if out.contains(&o) {
+            return Err(format!("{at}: {o} is listed twice"));
+        }
+        out.push(o);
+    }
+    Ok(out)
 }
 
 /// Whether `id` has the shape of an extension provider's id ([`check_id`]'s rule).
@@ -358,7 +415,12 @@ fn methods(at: &str, v: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn key(at: &str, v: &Value, origins: &[ExtOrigin]) -> Result<ExtKey, String> {
+fn key(
+    at: &str,
+    v: &Value,
+    origins: &[ExtOrigin],
+    tool_origins: &[String],
+) -> Result<ExtKey, String> {
     let Value::Object(obj) = v else {
         return Err(format!("{at}: not an object"));
     };
@@ -369,7 +431,11 @@ fn key(at: &str, v: &Value, origins: &[ExtOrigin]) -> Result<ExtKey, String> {
     if list.is_empty() {
         return Err(format!("{at}.origins: an empty list; at least one origin"));
     }
-    let declared: BTreeSet<&str> = origins.iter().map(|o| o.origin.as_str()).collect();
+    let declared: BTreeSet<&str> = origins
+        .iter()
+        .map(|o| o.origin.as_str())
+        .chain(tool_origins.iter().map(String::as_str))
+        .collect();
     let mut key_origins: Vec<String> = Vec::new();
     for (i, o) in list.iter().enumerate() {
         let at = format!("{at}.origins[{i}]");
@@ -378,7 +444,7 @@ fn key(at: &str, v: &Value, origins: &[ExtOrigin]) -> Result<ExtKey, String> {
         };
         let o = canonical_origin(&at, o)?;
         if !declared.contains(o.as_str()) {
-            return Err(format!("{at}: {o} is not one of the provider's origins"));
+            return Err(format!("{at}: {o} is not one of the provider's origins or toolOrigins"));
         }
         if o.starts_with("http://") && !origins.iter().any(|d| d.origin == o && d.local_network) {
             return Err(format!(
@@ -581,6 +647,37 @@ mod tests {
             e.starts_with("pidroid.providers.ext-tinfoil.keyHint:"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn tool_origins_hold_a_key_but_no_model_route() {
+        let ok = accepted(|p| {
+            p["toolOrigins"] = json!(["https://websearch.tinfoil.sh"]);
+            p["key"]["origins"] = json!(["https://inference.tinfoil.sh", "https://websearch.tinfoil.sh"]);
+        });
+        let d = &ok[0];
+        assert_eq!(d.tool_origins, ["https://websearch.tinfoil.sh"]);
+        let tool: Vec<_> = d.routes().into_iter().filter(|r| r.tool).collect();
+        assert_eq!(tool.len(), 1);
+        assert_eq!(tool[0].origin, "https://websearch.tinfoil.sh");
+        assert_eq!(d.routes().len(), 4);
+        assert!(!d.key_origins_local());
+    }
+
+    #[test]
+    fn tool_origins_refused_when_wrong() {
+        for (value, why) in [
+            (json!("https://a.example"), "not a list"),
+            (json!([7]), "not a string"),
+            (json!(["https://a.example/x"]), "canonically"),
+            (json!(["http://a.example"]), "not https"),
+            (json!(["https://inference.tinfoil.sh"]), "model origins"),
+            (json!(["https://a.example", "https://a.example"]), "twice"),
+        ] {
+            let e = refused(|p| p["toolOrigins"] = value.clone());
+            assert!(e.starts_with("pidroid.providers.ext-tinfoil.toolOrigins"), "{e}");
+            assert!(e.contains(why), "{why}: {e}");
+        }
     }
 
     #[test]

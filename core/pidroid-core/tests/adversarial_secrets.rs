@@ -332,6 +332,7 @@ fn egress_with(
     let routes = bound
         .iter()
         .map(|o| ModelRoute {
+            tool: false,
             provider: id.into(),
             origin: o.to_string(),
             path_prefix: None,

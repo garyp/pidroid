@@ -9,7 +9,8 @@
         "keyHint": "Create a key at tinfoil.sh",
         "key": {
           "origins": [
-            "https://inference.tinfoil.sh"
+            "https://inference.tinfoil.sh",
+            "https://websearch.tinfoil.sh"
           ],
           "header": "authorization",
           "prefix": "Bearer "
@@ -18,6 +19,9 @@
           {
             "origin": "https://inference.tinfoil.sh"
           }
+        ],
+        "toolOrigins": [
+          "https://websearch.tinfoil.sh"
         ]
       }
     }

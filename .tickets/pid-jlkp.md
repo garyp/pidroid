@@ -1,8 +1,8 @@
 ---
 id: pid-jlkp
-status: open
+status: closed
 deps: []
-links: [pid-n77x, pid-5rae, pid-hjg7, pid-la9h, pid-11ri]
+links: [pid-n77x, pid-5rae, pid-hjg7, pid-la9h, pid-11ri, pid-tfxo]
 created: 2026-12-16T19:43:47Z
 type: feature
 priority: 3
@@ -64,3 +64,9 @@ with the nested-request idea as its second mode). In both modes the parent model
 - Open: that extension tool code can drive a pi-ai request through the shared enclave client; whether the nested call shows up in
   Durable's usage records; whether Tinfoil accepts `web_search_options` together with function tools (the nested request has
   no function tools, so this does not block it).
+
+## Notes
+
+**2026-12-17T14:44:55Z**
+
+Built 2026-12-17. Rust: provider manifest field toolOrigins (ext/providers.rs): the key may go to those origins; each is a ModelRoute with tool: true that egress authorizes by net: and does not meter; the install card names them. JS: runtime-js/src/builtins/tinfoil/websearch.ts (web_search results/answer modes, web_fetch; upstream pi-mcp McpClient over the enclave fetch), a second enclave client pinned to tinfoilsh/confidential-websearch, tinfoil_status reports both. Deviations: (a) the approval card shows the query through the declaration's agentSays line, because a net request's args are only method and url (broker/request.rs); (b) the tools are always registered and return a 'needs a Tinfoil key' error without a key, since a tool list cannot be conditional on a stored key; (c) answer mode's chat request is ordinary model traffic. Not verified without a key: see pid-tfxo (response shapes, direct MCP cost, notification reply, whether the attestation GET raises its own card). Tests: runtime-js/test/tinfoil.test.mjs (recorded websearch attestation fixture), core egress_routes tool_origin_hop_is_net_and_unmetered, ext::providers tests.

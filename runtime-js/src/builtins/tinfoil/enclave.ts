@@ -28,6 +28,8 @@ export type EnclaveEnv = {
   origin: string;
   /** The fetch every request goes through (it tags the request with the provider id). */
   fetch: typeof fetch;
+  /** The workload the enclave must run; the model router's ({@link TRUST}) when absent. */
+  trust?: Trust;
 };
 
 /** The prefix of every failure about the enclave's identity or its responses. */
@@ -56,6 +58,13 @@ export const TRUST: Trust = {
   repo: "tinfoilsh/confidential-model-router",
   project: "tinfoilsh/confidential-model-router",
 };
+
+/**
+ * The workload the web-search enclave (`websearch.tinfoil.sh`) must run: Tinfoil's `confidential-websearch` server, pinned
+ * to its repository as Tinfoil's MCP web-search guide does (docs.tinfoil.sh/guides/mcp-websearch.md,
+ * "Calling from a Tinfoil SDK").
+ */
+export const WEBSEARCH_TRUST: Trust = { kind: "repoPin", repo: "tinfoilsh/confidential-websearch" };
 
 /** How long a failed creation is remembered, so a run of requests does not fetch the document each time. */
 const FAILURE_MS = 15_000;
@@ -156,7 +165,7 @@ export class Enclave {
   async #create(): Promise<EnclaveHTTPClient> {
     const { EnclaveHTTPClient } = await loadTinfoil();
     const { origin, fetch: send } = this.#env;
-    return EnclaveHTTPClient.create(this.#host, TRUST, {
+    return EnclaveHTTPClient.create(this.#host, this.#env.trust ?? TRUST, {
       transport: { kind: "ehbp", fetch: send },
       fetchAttestation: async (_host, nonce, { signal }) => {
         const res = await send(`${origin}${ATTESTATION_PATH}?nonce=${hex(nonce)}`, { signal });
@@ -193,7 +202,7 @@ export class Enclave {
   }
 }
 
-/** The enclave client of `origin`, with `fetch` for every request. */
-export function createEnclave(origin: string, fetchImpl: typeof fetch): Enclave {
-  return new Enclave({ origin, fetch: fetchImpl });
+/** The enclave client of `origin` (running `trust`, the model router by default), with `fetch` for every request. */
+export function createEnclave(origin: string, fetchImpl: typeof fetch, trust?: Trust): Enclave {
+  return new Enclave({ origin, fetch: fetchImpl, ...(trust !== undefined ? { trust } : {}) });
 }

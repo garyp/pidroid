@@ -243,7 +243,7 @@ impl Registry {
     /// [`Self::routes`]'s order, each once (an extension provider has a route per origin).
     pub fn routed(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for r in self.routes() {
+        for r in self.routes().into_iter().filter(|r| !r.tool) {
             if !out.contains(&r.provider) {
                 out.push(r.provider);
             }
@@ -389,6 +389,7 @@ mod tests {
 
     fn decl(id: &str, keyed: bool, origins: &[&str]) -> ExtProviderDecl {
         ExtProviderDecl {
+ tool_origins: vec![],
             id: id.into(),
             name: "Example".into(),
             key_hint: None,

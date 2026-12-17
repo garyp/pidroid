@@ -136,7 +136,8 @@ The origins above illustrate the shape. The extension tasks find the real lists 
   *ext*)" (see Trusted text).
 - **keyHint:** optional, ≤ 120 characters, plain text, card-unsafe characters replaced.
 - **key:** optional. Absent means a keyless provider. `origins` lists one or more https origins (exact, as
-  `Url::origin` serializes; plain http only for a `localNetwork` origin), each of which must also be in `origins`.
+  `Url::origin` serializes; plain http only for a `localNetwork` origin), each of which must also be in `origins` or
+  in `toolOrigins`.
   `header` and `prefix` come from a closed set, the existing header presets (`secrets/presets.rs`):
   `authorization`/`Bearer `, `x-api-key`/``, `x-goog-api-key`/``. One slot only (OpenRouter-style two-slot bindings
   are not needed yet).
@@ -146,6 +147,12 @@ The origins above illustrate the shape. The extension tasks find the real lists 
   names its provider (by its placeholder or its tag) and egress keys routes and bindings by provider, never by address
   ([2i design](2026-12-07-pidroid-v2-phase2i-provider-keys-design.md), Intent). The one refusal is the existing rule
   that a provider and an MCP server never share an origin (spec §7.3).
+- **toolOrigins:** optional list of https origins (as `origins` writes them, none also in `origins`) that the provider's
+  key may go to but that are not model routes: a tool's server, such as Tinfoil's web-search enclave. Each becomes a
+  `ModelRoute` with `tool: true`. A hop to one names the provider and carries its key like a model hop, but is
+  authorized by `net:` (a card, or a grant, per request), is audited as any `net` request, and is not metered by the
+  model budget; `model:` is never allowed for it. A provider's key stays with its own tag or placeholder, so no other
+  extension can use it there.
 - There are no count limits on providers or origins (owner, 2026-12-14): the snapshot is size-capped already, and
   Rust enforces whatever is declared.
 

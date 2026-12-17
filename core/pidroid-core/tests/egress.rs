@@ -58,6 +58,7 @@ fn provider_binding(origins: &[&str]) -> (SecretBinding, String) {
 /// The model route of these tests: `anthropic` on its origin, any path and method.
 fn model_route() -> EgressRoutes {
     EgressRoutes::new(vec![ModelRoute {
+        tool: false,
         provider: "anthropic".into(),
         origin: ANTHROPIC.into(),
         path_prefix: None,

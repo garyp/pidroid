@@ -1,0 +1,19 @@
+---
+id: pid-tfxo
+status: open
+deps: []
+links: [pid-jlkp]
+created: 2026-12-17T14:44:50Z
+type: task
+priority: 2
+parent: pid-0bg8
+tags: [ext-providers, tinfoil, owner, tests]
+---
+# Live check of web_search and web_fetch with a real Tinfoil key
+
+Follow-up to pid-jlkp, which built the tools against a loopback web-search enclave (recorded attestation, mock MCP server). Needs a real Tinfoil key, so the owner stores one on a phone or emulator, then check: (1) the response shapes of search and fetch match what runtime-js/src/builtins/tinfoil/websearch.ts renders (docs.tinfoil.sh/guides/mcp-websearch.md is the only source so far); (2) what a direct MCP call costs (the docs give USD 0.05 only for the chat-request form used by answer mode) and then say so in the tool description; (3) the real server's answer to notifications/initialized over EHBP (websearch.ts treats a failed one as sent); (4) the approval flow: the attestation GET to websearch.tinfoil.sh/.well-known/tinfoil-attestation is a net request of its own that is not covered by the call's POST /mcp request, so it may raise a second card, and the MCP requests must carry the call's lease (the fetch shim follows AbortSignal.any); fix either by declaring it or by attesting through the call; (5) answer mode with a real model and web_search_options; (6) tinfoil_status reports both enclaves.
+
+## Acceptance Criteria
+
+web_search (both modes) and web_fetch work on a device with a real key, with one approval card per call, and the cost is documented.
+

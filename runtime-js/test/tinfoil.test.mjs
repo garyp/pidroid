@@ -24,6 +24,9 @@ const FIXTURES = "test/fixtures/tinfoil";
 const document = fs.readFileSync(path.join(FIXTURES, "attestation.json"));
 const recordedModels = JSON.parse(fs.readFileSync(path.join(FIXTURES, "models.json"), "utf8"));
 const meta = JSON.parse(fs.readFileSync(path.join(FIXTURES, "meta.json"), "utf8"));
+// The web-search enclave's recorded document (`https://websearch.tinfoil.sh`, same way as the inference one's).
+const webDocument = fs.readFileSync(path.join(FIXTURES, "websearch-attestation.json"));
+const webMeta = JSON.parse(fs.readFileSync(path.join(FIXTURES, "websearch-meta.json"), "utf8"));
 const enc = new TextEncoder();
 
 installFakeHost();
@@ -39,6 +42,7 @@ await bundleNode({
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { bindProviders, bindRegistry } from "./src/extensions.ts";\n' +
     'export { setKeyLookup } from "./src/pidroid/model.ts";\n' +
+    'export { declarationOf, toolTraits } from "./src/approvals.ts";\n' +
     'export { tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
     'export { createRegistry } from "@earendil-works/pi-durable";\n' +
     'export { createModels } from "@earendil-works/pi-ai/models";\n',
@@ -48,6 +52,8 @@ const m = await import(pathToFileURL(out).href);
 
 /** The HPKE key (hex) the verifier's result names in place of the real enclave's: the current mock's. */
 let seamKey;
+/** The same for the web-search enclave's document. */
+let seamKeyWeb;
 
 // The client sends to `https://127.0.0.1:<port>`; the mocks listen on plain HTTP there.
 const realFetch = globalThis.fetch;
@@ -63,12 +69,11 @@ globalThis.fetch = async (input, init) => {
  * `facts` with the mock's X25519 key as the only HPKE key, and a freshness deadline as far from now as the real one
  * is from the recorded time (the client checks freshness against the real clock).
  */
-async function seamFacts(facts) {
-  const key = await seamKey();
+async function seamFacts(facts, verifyAt, key) {
   const material = facts.cryptoMaterial
     .filter(i => i.id !== m.CRYPTO_MATERIAL_ID_HPKE_PQ)
     .map(i => (i.id === m.CRYPTO_MATERIAL_ID_HPKE ? { ...i, format: m.KEY_X25519_HPKE_V1_FORMAT, data: key } : i));
-  const window = facts.freshnessExpiresAt.getTime() - Date.parse(meta.verifyAt);
+  const window = facts.freshnessExpiresAt.getTime() - Date.parse(verifyAt);
   return Object.create(Object.getPrototypeOf(facts), {
     ...Object.getOwnPropertyDescriptors(facts),
     cryptoMaterial: { value: Object.freeze(material), enumerable: true },
@@ -96,8 +101,17 @@ m.Verifier.create = async (...args) => {
     get(target, name) {
       if (name === "verifyV3At") {
         return async (doc, _nonce, pin) => {
-          const report = await target.verifyV3At(doc, hexToBytes(meta.nonce), pin, new Date(meta.verifyAt));
-          return seamReport(report, await seamFacts(report.verifiedFacts));
+          // The document says which recording it is: each has its own nonce and time.
+          let nonce;
+          try {
+            nonce = JSON.parse(new TextDecoder().decode(doc)).challenge?.nonce;
+          } catch {
+            // Not a document: the inference recording's checks reject it.
+          }
+          const recorded = nonce === webMeta.nonce ? webMeta : meta;
+          const key = await (recorded === webMeta ? seamKeyWeb : seamKey)();
+          const report = await target.verifyV3At(doc, hexToBytes(recorded.nonce), pin, new Date(recorded.verifyAt));
+          return seamReport(report, await seamFacts(report.verifiedFacts, recorded.verifyAt, key));
         };
       }
       const value = Reflect.get(target, name, target);
@@ -131,6 +145,12 @@ async function enclave() {
     /** What `/v1/models` answers: the recorded list, or `{ status, body }` to answer otherwise. */
     modelsReply: { status: 200, body: recordedModels },
     /** What a sealed `/v1/decisions` request is answered with. */
+    /** Each JSON-RPC message the mock opened at `/mcp`. */
+    rpc: [],
+    /** How `tools/call` is answered: `(params) => result`. */
+    mcp: () => ({ content: [], isError: false }),
+    /** What a non-streaming sealed chat is answered with. */
+    chatJson: { choices: [{ index: 0, message: { role: "assistant", content: "An answer." }, finish_reason: "stop" }] },
     decisionReply: { answers: [{ type: "predicate", name: "ok", probability: 0.9 }], usage: { input_tokens: 1000000, output_tokens: 0 } },
   };
   const server = http.createServer(async (req, res) => {
@@ -151,7 +171,7 @@ async function enclave() {
       return;
     }
     const encapsulated = req.headers[PROTOCOL.ENCAPSULATED_KEY_HEADER.toLowerCase()];
-    if ((url.pathname !== "/v1/chat/completions" && url.pathname !== "/v1/decisions") || encapsulated === undefined) {
+    if ((url.pathname !== "/v1/chat/completions" && url.pathname !== "/v1/decisions" && url.pathname !== "/mcp") || encapsulated === undefined) {
       record.plain = true;
       res.writeHead(400).end("not sealed");
       return;
@@ -187,9 +207,30 @@ async function enclave() {
     const nonce = crypto.getRandomValues(new Uint8Array(32));
     const keys = await deriveResponseKeys(await context.Export(enc.encode(EXPORT_LABEL), EXPORT_LENGTH), record.requestEnc, nonce);
     const frames = [];
-    const decision = url.pathname === "/v1/decisions";
-    // A decision answer is one JSON body; a chat answer is a stream of events.
-    const events = decision ? [JSON.stringify(state.decisionReply)] : sse("Hello from the enclave");
+    let decision = url.pathname === "/v1/decisions";
+    // A decision answer is one JSON body; a chat answer is a stream of events (or one JSON body when not streamed).
+    let events = decision ? [JSON.stringify(state.decisionReply)] : sse("Hello from the enclave");
+    let status = 200;
+    const extra = {};
+    if (url.pathname === "/mcp") {
+      const rpc = JSON.parse(plaintext);
+      state.rpc.push(rpc);
+      decision = true;
+      if (rpc.method === "initialize") {
+        extra["mcp-session-id"] = "session-1";
+        events = [JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "mock-websearch", version: "1" } } })];
+      } else if (rpc.id === undefined) {
+        status = 202;
+        events = [];
+      } else if (rpc.method === "tools/call") {
+        events = [JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: state.mcp(rpc.params) })];
+      } else {
+        events = [JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "no such method" } })];
+      }
+    } else if (url.pathname === "/v1/chat/completions" && JSON.parse(plaintext).stream === false) {
+      decision = true;
+      events = [JSON.stringify(state.chatJson)];
+    }
     for (const [seq, event] of events.entries()) {
       const sealed = await encryptChunk(keys, seq, enc.encode(event));
       const framed = new Uint8Array(4 + sealed.length);
@@ -198,7 +239,7 @@ async function enclave() {
       if (state.mode === "tamper" && seq === 1) framed[framed.length - 1] ^= 1;
       frames.push(framed);
     }
-    res.writeHead(200, { "content-type": decision ? "application/json" : "text/event-stream", [PROTOCOL.RESPONSE_NONCE_HEADER]: bytesToHex(nonce) }).end(Buffer.concat(frames));
+    res.writeHead(status, { "content-type": decision ? "application/json" : "text/event-stream", [PROTOCOL.RESPONSE_NONCE_HEADER]: bytesToHex(nonce), ...extra }).end(Buffer.concat(frames));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   state.origin = `https://127.0.0.1:${server.address().port}`;
@@ -206,13 +247,23 @@ async function enclave() {
   state.close = () => server.close();
   state.attestations = () => state.seen.filter(r => r.path === "/.well-known/tinfoil-attestation");
   state.chats = () => state.seen.filter(r => r.path === "/v1/chat/completions");
+  state.mcps = () => state.seen.filter(r => r.path === "/mcp");
   return state;
 }
 
 /** The provider against `mock`, as the runtime builds it (tagged, with the key's placeholder), the mock's key attested. */
-function tinfoilFor(mock) {
+function tinfoilFor(mock, web = undefined) {
   seamKey = () => mock.identity.getPublicKeyHex();
-  return m.createTinfoil({ origin: mock.origin });
+  if (web !== undefined) seamKeyWeb = () => web.identity.getPublicKeyHex();
+  // Without a web-search mock the second enclave points at a port nothing listens on: tests that do not use it never reach it.
+  return m.createTinfoil({ origin: mock.origin, websearchOrigin: web?.origin ?? "https://127.0.0.1:1", keyStored: () => true });
+}
+
+/** A loopback web-search enclave: the recorded web-search document, the mock's key attested. */
+async function webEnclave() {
+  const web = await enclave();
+  web.doc = webDocument;
+  return web;
 }
 
 /** A model registry holding `provider`, with `key` stored as its credential. */
@@ -329,30 +380,37 @@ test("key_change_with_failed_reverification_refuses", async () => {
 
 test("status_tool_reports", async () => {
   const mock = await enclave();
+  const web = await webEnclave();
   try {
-    const good = tinfoilFor(mock);
+    const good = tinfoilFor(mock, web);
     const tool = good.extension.tools.find(t => t.name === "tinfoil_status");
     const result = await tool.execute({}, {}, {});
     assert.equal(result.details.verified, true);
-    assert.deepEqual(Object.keys(result.details).sort(), ["checkedAt", "measurement", "release", "verified"]);
+    assert.deepEqual(Object.keys(result.details).sort(), ["checkedAt", "measurement", "release", "verified", "websearch"]);
     assert.equal(result.details.release, meta.release);
     assert.equal(result.details.checkedAt, meta.verifyAt);
     assert.match(result.details.measurement, /^sev-snp:[0-9a-f]{96}$/);
     assert.match(result.output[0].text, /verified: tinfoilsh\/confidential-model-router release v0\.0\.187/);
+    // The web-search enclave is the second: its own recording, its own repository.
+    assert.deepEqual(Object.keys(result.details.websearch).sort(), ["checkedAt", "measurement", "release", "verified"]);
+    assert.equal(result.details.websearch.verified, true);
+    assert.equal(result.details.websearch.checkedAt, webMeta.verifyAt);
+    assert.match(result.output[0].text, /web-search enclave is verified: tinfoilsh\/confidential-websearch release /);
 
     // The same document with its challenge changed does not verify: the status says why.
     const doc = JSON.parse(document.toString("utf8"));
     doc.challenge.nonce = "00".repeat(32);
     mock.doc = Buffer.from(JSON.stringify(doc));
-    const bad = tinfoilFor(mock);
+    const bad = tinfoilFor(mock, web);
     const failed = await bad.extension.tools.find(t => t.name === "tinfoil_status").execute({}, {}, {});
     assert.equal(failed.details.verified, false);
-    assert.deepEqual(Object.keys(failed.details).sort(), ["reason", "verified"]);
+    assert.deepEqual(Object.keys(failed.details).sort(), ["reason", "verified", "websearch"]);
     assert.equal(typeof failed.details.reason, "string");
     assert.equal(failed.details.reason.length > 0, true);
     assert.equal(failed.isError, true);
   } finally {
     mock.close();
+    web.close();
   }
 });
 
@@ -872,4 +930,175 @@ test("malformed_entries_dropped", async () => {
   } finally {
     mock.close();
   }
+});
+
+// --- web_search and web_fetch -------------------------------------------------------------------------------------
+
+const searchPayload = {
+  results: [
+    { title: "Alpha", url: "https://alpha.example/a", content: "Alpha excerpt", published_date: "2026-01-02", injection_check: "passed" },
+    { title: "Beta", url: "https://beta.example/b", content: "Beta excerpt", injection_check: "passed" },
+  ],
+  pii_masked: true,
+  redacted_query: "hiking trails",
+  prompt_injection: { status: "passed", passed: 2, blocked: 1 },
+};
+const asResult = payload => ({ content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload, isError: false });
+const PLACEHOLDER = "pidroid-secret:provider-ext-tinfoil";
+
+/** Both loopback enclaves and the Tinfoil built-in against them, with a key stored. */
+async function withSearch(run) {
+  const mock = await enclave();
+  const web = await webEnclave();
+  m.setKeyLookup(() => PLACEHOLDER);
+  try {
+    const built = tinfoilFor(mock, web);
+    await run({ mock, web, built, call: (name, args) => built.extension.tools.find(t => t.name === name).execute(args, {}, {}) });
+  } finally {
+    mock.close();
+    web.close();
+    m.setKeyLookup(() => undefined);
+  }
+}
+
+test("web_search_results_goes_sealed_to_the_web_search_enclave", async () => {
+  await withSearch(async ({ mock, web, call }) => {
+    web.mcp = () => asResult(searchPayload);
+    const r = await call("web_search", { query: "john@example.com hiking trails (plaintext marker)", max_results: 5, allowed_domains: ["alpha.example"] });
+    assert.notEqual(r.isError, true, r.output[0].text);
+    const out = r.output[0].text;
+    assert.match(out, /searched as: hiking trails/);
+    assert.match(out, /1\. Alpha\n {3}https:\/\/alpha\.example\/a\n {3}2026-01-02\n {3}Alpha excerpt/);
+    assert.match(out, /2\. Beta/);
+    assert.match(out, /1 result\(s\) were dropped/);
+    // The web-search enclave was attested, the inference enclave was not touched, and nothing went out in the clear.
+    assert.equal(web.attestations().length, 1);
+    assert.equal(mock.seen.length, 0);
+    assert.equal(web.seen.some(x => x.plain), false);
+    for (const x of web.mcps()) {
+      assert.equal(x.body.includes("plaintext marker"), false);
+      assert.equal(x.headers.authorization, `Bearer ${PLACEHOLDER}`);
+      assert.equal(x.headers["x-pidroid-provider"], "ext-tinfoil");
+      assert.equal(x.headers["x-tinfoil-tool-pii-check"], "true");
+      assert.equal(x.headers["x-tinfoil-tool-injection-check"], "true");
+    }
+    // initialize, initialized, then the call with the model's arguments.
+    assert.deepEqual(web.rpc.map(x => x.method), ["initialize", "notifications/initialized", "tools/call"]);
+    assert.equal(web.rpc[2].params.name, "search");
+    assert.deepEqual(web.rpc[2].params.arguments, { query: "john@example.com hiking trails (plaintext marker)", max_results: 5, allowed_domains: ["alpha.example"] });
+  });
+});
+
+test("web_search_server_error_is_reported", async () => {
+  await withSearch(async ({ web, call }) => {
+    web.mcp = () => ({ content: [{ type: "text", text: "PII check is down" }], structuredContent: { error_code: "pii_check_unavailable" }, isError: true });
+    const r = await call("web_search", { query: "anything" });
+    assert.equal(r.isError, true);
+    assert.match(r.output[0].text, /PII check is down.*pii_check_unavailable/);
+  });
+});
+
+test("web_search_answer_mode_asks_a_chat_model_with_the_search_option", async () => {
+  await withSearch(async ({ mock, web, call }) => {
+    mock.chatJson = {
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Paris, per [source](https://a.example).", annotations: [
+        { type: "url_citation", url_citation: { url: "https://a.example", title: "A" } },
+        { type: "url_citation", url_citation: { url: "https://a.example", title: "A" } },
+      ] } }],
+    };
+    const r = await call("web_search", { query: "capital of France (plaintext marker)", mode: "answer", allowed_domains: ["a.example"] });
+    assert.notEqual(r.isError, true, r.output[0].text);
+    assert.match(r.output[0].text, /^Paris, per/);
+    assert.match(r.output[0].text, /Sources:\n1\. A: https:\/\/a\.example$/);
+    // One sealed chat request to the inference enclave; the web-search enclave was not used.
+    assert.equal(mock.chats().length, 1);
+    assert.equal(mock.chats()[0].body.includes("plaintext marker"), false);
+    const sent = JSON.parse(mock.opened[0]);
+    assert.equal(sent.model, "gpt-oss-120b");
+    assert.equal(sent.stream, false);
+    assert.deepEqual(sent.messages, [{ role: "user", content: "capital of France (plaintext marker)" }]);
+    assert.deepEqual(sent.web_search_options, { filters: { allowed_domains: ["a.example"] } });
+    assert.equal(mock.chats()[0].headers.authorization, `Bearer ${PLACEHOLDER}`);
+    assert.equal(web.seen.length, 0);
+  });
+});
+
+test("web_search_answer_mode_checks_the_model_against_the_list", async () => {
+  await withSearch(async ({ mock, built, call }) => {
+    await built.provider.fetchModels?.({ signal: new AbortController().signal }).catch(() => undefined);
+    const models = modelsWith(built.provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    const bad = await call("web_search", { query: "q", mode: "answer", model: "no-such-model" });
+    assert.equal(bad.isError, true);
+    assert.match(bad.output[0].text, /Unknown model "no-such-model"\. Tinfoil chat models: .*llama3-3-70b/);
+    assert.equal(mock.chats().length, 0);
+    const ok = await call("web_search", { query: "q", mode: "answer", model: "llama3-3-70b" });
+    assert.notEqual(ok.isError, true, ok.output[0].text);
+    assert.equal(JSON.parse(mock.opened.at(-1)).model, "llama3-3-70b");
+  });
+});
+
+test("web_fetch_reads_pages_and_reports_failures", async () => {
+  await withSearch(async ({ web, call }) => {
+    web.mcp = () => asResult({
+      pages: [{ url: "https://a.example/", content: "Page A", truncated: false }],
+      results: [
+        { url: "https://a.example/", status: "completed", content: "Page A", truncated: true },
+        { url: "https://b.example/", status: "failed", error: "timeout" },
+        { url: "https://c.example/", status: "completed", content: "x", injection_check: "blocked" },
+      ],
+    });
+    const r = await call("web_fetch", { urls: ["https://a.example/", "https://b.example/"], max_content_chars: 1000 });
+    assert.notEqual(r.isError, true, r.output[0].text);
+    assert.match(r.output[0].text, /=== https:\/\/a\.example\/ \(cut\) ===\nPage A/);
+    assert.match(r.output[0].text, /=== https:\/\/b\.example\/ ===\n\(timeout\)/);
+    const rpc = web.rpc.at(-1);
+    assert.equal(rpc.params.name, "fetch");
+    assert.deepEqual(rpc.params.arguments, { urls: ["https://a.example/", "https://b.example/"], max_content_chars: 1000 });
+    // A non-http URL never leaves the process.
+    const before = web.seen.length;
+    const refused = await call("web_fetch", { urls: ["file:///etc/passwd"] });
+    assert.equal(refused.isError, true);
+    assert.equal(web.seen.length, before);
+  });
+});
+
+test("web_tools_need_a_stored_key", async () => {
+  const mock = await enclave();
+  const web = await webEnclave();
+  try {
+    const built = m.createTinfoil({ origin: mock.origin, websearchOrigin: web.origin, keyStored: () => false });
+    for (const [name, args] of [["web_search", { query: "q" }], ["web_fetch", { urls: ["https://a.example/"] }]]) {
+      const r = await built.extension.tools.find(t => t.name === name).execute(args, {}, {});
+      assert.equal(r.isError, true);
+      assert.match(r.output[0].text, /needs a Tinfoil key/);
+    }
+    assert.equal(web.seen.length + mock.seen.length, 0);
+  } finally {
+    mock.close();
+    web.close();
+  }
+});
+
+test("web_tools_declare_a_net_request_and_untrusted_content", () => {
+  for (const name of ["web_search", "web_fetch"]) {
+    const declaration = m.declarationOf(name);
+    assert.deepEqual(declaration.declare({ query: "q", urls: ["https://a.example/"] }, "/"), [
+      { verb: "call", path: "/net/https/sh.tinfoil.websearch/mcp", args: { method: "POST", url: "https://websearch.tinfoil.sh/mcp" } },
+    ]);
+    assert.deepEqual(m.toolTraits(name), { untrustedContent: true });
+  }
+  const says = m.declarationOf("web_search").agentSays;
+  assert.equal(says({ query: "tide times" }), "Search the web (results) for: tide times");
+  assert.equal(says({ query: "tide times", mode: "answer", model: "llama3-3-70b" }), "Search the web (answer with llama3-3-70b) for: tide times");
+  assert.match(says({ query: "q", mode: "answer" }), /with gpt-oss-120b/);
+  assert.match(m.declarationOf("web_fetch").agentSays({ urls: ["https://a.example/", "https://b.example/"] }), /^Fetch 2 page\(s\): https:\/\/a\.example\/, https:\/\/b\.example\//);
+});
+
+test("manifest_gives_the_key_to_the_web_search_origin_as_a_tool_origin", () => {
+  const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
+  const decl = pkg.pidroid.providers["ext-tinfoil"];
+  assert.deepEqual(decl.toolOrigins, ["https://websearch.tinfoil.sh"]);
+  assert.deepEqual(decl.key.origins, ["https://inference.tinfoil.sh", "https://websearch.tinfoil.sh"]);
+  assert.deepEqual(decl.origins.map(o => o.origin), ["https://inference.tinfoil.sh"]);
 });

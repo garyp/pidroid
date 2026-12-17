@@ -35,6 +35,7 @@ const CUSTOM_ORIGIN: &str = "https://custom.test";
 /// A custom route: `prefix` on [`CUSTOM_ORIGIN`], `GET` and `POST`.
 fn custom_route(prefix: &str) -> ModelRoute {
     ModelRoute {
+        tool: false,
         provider: CUSTOM.into(),
         origin: CUSTOM_ORIGIN.into(),
         path_prefix: Some(prefix.into()),
@@ -453,6 +454,7 @@ async fn local_network_route_only() {
     let port = server.origin().rsplit(':').next().unwrap().to_string();
     let origin = format!("http://llm.lan:{port}");
     let route = ModelRoute {
+        tool: false,
         provider: CUSTOM.into(),
         origin: origin.clone(),
         path_prefix: Some("/v1/".into()),
@@ -488,6 +490,7 @@ async fn private_address_without_flag_blocked() {
     let port = server.origin().rsplit(':').next().unwrap().to_string();
     let origin = format!("http://llm.lan:{port}");
     let route = ModelRoute {
+        tool: false,
         provider: CUSTOM.into(),
         origin: origin.clone(),
         path_prefix: Some("/v1/".into()),
@@ -859,6 +862,7 @@ async fn saved_custom_provider_key_only_under_its_prefix() {
 async fn two_providers_keys_refused() {
     let server = ScriptedServer::start(vec![("/p/a", ok(1)), ("/q/a", ok(1))]).await;
     let route = |provider: &str, prefix: &str| ModelRoute {
+        tool: false,
         provider: provider.into(),
         ..custom_route(prefix)
     };
@@ -917,6 +921,7 @@ async fn tag_case_and_repeats() {
         providers: vec!["custom-p".into()],
         rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
         routes: vec![ModelRoute {
+            tool: false,
             provider: "custom-p".into(),
             ..custom_route("/p/")
         }],
@@ -973,6 +978,7 @@ async fn tag_case_and_repeats() {
 /// `provider`'s route: [`custom_route`] `prefix` on [`CUSTOM_ORIGIN`].
 fn route_of(provider: &str, prefix: &str) -> ModelRoute {
     ModelRoute {
+        tool: false,
         provider: provider.into(),
         ..custom_route(prefix)
     }
@@ -1167,6 +1173,7 @@ async fn keyed_hop_never_takes_local_flag() {
     let port = server.origin().rsplit(':').next().unwrap().to_string();
     let origin = format!("http://llm.lan:{port}");
     let p = ModelRoute {
+        tool: false,
         provider: "custom-p".into(),
         origin: origin.clone(),
         path_prefix: None,
@@ -1174,6 +1181,7 @@ async fn keyed_hop_never_takes_local_flag() {
         local_network: false,
     };
     let q = ModelRoute {
+        tool: false,
         provider: "custom-q".into(),
         origin: origin.clone(),
         path_prefix: Some("/v1/".into()),
@@ -1252,6 +1260,7 @@ async fn pinned_hop_tag_refused() {
     )])
     .await;
     let on_lan = ModelRoute {
+        tool: false,
         origin: lan_origin.clone(),
         local_network: true,
         ..custom_route("/v1/")
@@ -1412,6 +1421,7 @@ async fn shared_builtin_origin_keys_apart() {
 /// An extension provider `id` with a key (`Bearer`) for `ORIGIN_EXT`, reaching only it.
 fn ext_decl(id: &str, keyed: bool) -> ExtProviderDecl {
     ExtProviderDecl {
+        tool_origins: vec![],
         id: id.into(),
         name: "Example".into(),
         key_hint: None,
@@ -1668,4 +1678,55 @@ async fn keyed_ext_provider_tag_alone_only_off_key_origins() {
         authorizations(&server),
         [Some(format!("Bearer {KEY}")), None]
     );
+}
+
+const TOOL_ORIGIN: &str = "https://tool.test";
+
+/// A keyed extension provider that also declares `TOOL_ORIGIN` as a tool origin its key may go to.
+fn tool_decl(id: &str) -> ExtProviderDecl {
+    let mut d = ext_decl(id, true);
+    d.tool_origins = vec![TOOL_ORIGIN.into()];
+    d.key.as_mut().unwrap().origins.push(TOOL_ORIGIN.into());
+    d
+}
+
+/// A hop to a tool origin carries the provider's key and goes by `net:` (a card without a
+/// grant), is not metered by the model budget, and a tagged hop with no key is refused.
+#[tokio::test]
+async fn tool_origin_hop_is_net_and_unmetered() {
+    let server = ScriptedServer::start(vec![("/mcp", ok(2))]).await;
+    let d = tool_decl("ext-tool");
+    let binding = d.binding().unwrap();
+    let reg = ext_registry(&[d], std::slice::from_ref(&binding));
+    assert_eq!(reg.routed(), ["ext-tool"]);
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: vec![(binding, KEY.into())],
+        rewrites: vec![(TOOL_ORIGIN.into(), server.origin())],
+        routes: reg.routes(),
+        net: vec![TOOL_ORIGIN.into()],
+        ..Setup::default()
+    })
+    .await;
+    let v = f
+        .fetch(
+            "POST",
+            &format!("{TOOL_ORIGIN}/mcp"),
+            placeholder("ext-tool"),
+        )
+        .await;
+    assert_eq!(passed(&v), 200, "{v}");
+    assert_eq!(f.requests(), 0, "a tool origin is not metered");
+    assert_eq!(authorizations(&server), [Some(format!("Bearer {KEY}"))]);
+    // Named by its tag alone, with the key stored: refused as on a model route.
+    let m = refused(
+        &f.fetch(
+            "POST",
+            &format!("{TOOL_ORIGIN}/mcp"),
+            json!([tag("ext-tool")]),
+        )
+        .await,
+        "CapabilityDenied",
+    );
+    assert!(m.contains("named without its saved key"), "{m}");
 }
