@@ -242,6 +242,18 @@ the last dialog.
 - A handler that throws ends the task; its error shows as a snackbar naming the extension.
 - `onAction` handlers usually finish in one phase. A handler's CPU is the runtime's 2 s slice per run.
 
+**Approvals in runs** (owner, 2026-12-17: option 1 of three). A run's gated requests (a fetch, a file write, `ext_propose`)
+go through the same broker checks as a tool call, with the run's lease. Its approval cards attach to a row in the chat
+for the run, as they attach to a tool call's row:
+
+- A command always gets a row, "Ran /<name> · <extension>", anchored by a transcript entry the model does not see
+  (Durable `submit({type: "write", entry: {kind: "pidroid.ext-run", data}})`, pi-durable README "Custom entries"), and
+  shaped by the feed (`MESSAGE_KINDS`, runtime-js/src/ui-feed.ts) like a tool row: status, and its approval cards
+  attached by task id.
+- An `onAction` run gets a row only when it first needs a card, so ordinary taps on a status segment or widget don't
+  fill the chat. (My call.)
+- The alternatives were cards in the Inbox only, or refusing gated requests in runs.
+
 **Commands in the `/` sheet.** The runtime reports registered commands (name, description, extension) to Rust with the
 rest of the boot report, and the composer's `/` sheet (ui/lib/composer.dart) lists them in a **Commands** section
 before prompts and skills. Choosing one with text after it runs it with that text as `args`. Name clashes get Pi's
@@ -265,8 +277,11 @@ Rust records who owns what at the points where it is the one deciding:
   extension's row, an uninstall or disable releases it, and a report that claims a tool another loaded extension owns
   is refused. The loader is JS, so against hostile extension code this is still advisory (§3),
   but no single call chooses its own attribution any more.
-- Inside a `pidroid.ext-run` task, Rust mints the run's lease when it routes the tap or command, so the extension is
-  Rust's own record.
+- Inside a `pidroid.ext-run` task, the extension is Rust's own record. When Rust routes a tap or command it records a
+  pending route (extension, command or action, conversation) and passes its token to JS; when the runner task starts,
+  JS reports the task id with the token, and Rust mints the run's lease bound to that task and to a pseudo-tool name
+  `run:<ext>/<command>` (or `run:<ext>/action`). From then on the run passes the gate like a tool call (§5.6,
+  "Approvals in runs").
 - Outside both (a hook, a background task), the extension name comes from the module instance, as today. This is
   advisory and documented as such (§3).
 - The same lookup replaces the caller-claimed id in `ext_propose`, `open_pull_request` and `js_overlay_export`, and in
@@ -318,6 +333,14 @@ commands, and the catalog functions. A worked example extension ships beside the
 | D10 | pid-gykd, pid-vx3n | Not in this phase; independent. |
 | D11 | Command argument autocompletion | Later, ticketed. |
 | D12 | Split | Renderers move to Phase 8b (owner). |
+| D13 | Approvals for gated requests in commands and taps | A chat row per command run that holds its cards; `onAction` runs get a row only when they need a card (owner chose the row; the lazy row is my call). |
+| D14 | Where commands and `onAction` are declared | Registered through `pidroid:ui`, not as new `defineExtension` fields. |
+| D15 | A run whose extension changes | Aborted on disable, uninstall or reinstall; Stop and conversation abort cancel runs too. |
+| D16 | Tool-to-extension table | Keyed by extension and version; replaced on reinstall, released on uninstall or disable; runtime-created extensions report too. |
+| D17 | Status line look | A close match inside `AgentContentFrame`, fed display-ready text from `/app`; no golden test. |
+| D18 | App-action functions | A separate `pidroid-app` catalog, given to slot and custom-input surfaces only. |
+| D19 | Slots outside the conversation tab | Shown only on their conversation's tab; a dialog for another conversation waits with the drawer's waiting badge. |
+| D20 | `sendUserMessage` replays | Deduplicated automatically by a `requestId` from the run and call index. |
 
 ## 8. Left to the builder
 
