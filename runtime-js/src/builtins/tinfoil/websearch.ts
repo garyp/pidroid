@@ -251,7 +251,7 @@ function says(args: Record<string, unknown>): string | undefined {
     const model = mode === "answer" ? ` with ${typeof args.model === "string" ? args.model : DEFAULT_ANSWER_MODEL}` : "";
     return `Search the web (${mode}${model}) for: ${cut(args.query, MAX_QUERY_CHARS)}`;
   }
-  if (Array.isArray(args.urls)) return `Fetch ${args.urls.length} page(s): ${cut(args.urls.filter(u => typeof u === "string").join(", "), 300)}`;
+  if (Array.isArray(args.urls)) return `Fetch ${args.urls.length} page(s): ${args.urls.filter(u => typeof u === "string").join(", ")}`;
   return undefined;
 }
 
@@ -263,7 +263,13 @@ const domains = () => opt(arr(str(), { maxItems: 20, description: "Only return r
 /** The two tools over `env`. */
 export function webSearchTools(env: WebSearchEnv) {
   // Without a key a call declares no request, so it asks nothing and fails at once with the message naming the key.
-  const request = () => (env.keyStored() ? [netRequest("POST", `${env.websearchOrigin}/mcp`)] : []);
+  // The card names the host the call's text goes to: the search enclave, or in answer mode the inference enclave that
+  // runs the chat model. A fetch card lists every URL in full (`says`), since a URL can carry data.
+  const request = (args: Record<string, unknown>) => {
+    if (!env.keyStored()) return [];
+    const answerMode = args.mode === "answer" && typeof args.query === "string";
+    return [netRequest("POST", answerMode ? `${env.inferenceOrigin}/v1/chat/completions` : `${env.websearchOrigin}/mcp`)];
+  };
   declareCapabilities("web_search", request, says);
   declareCapabilities("tinfoil_web_fetch", request, says);
   const search = defineTool({

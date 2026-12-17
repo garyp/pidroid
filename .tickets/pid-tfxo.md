@@ -23,3 +23,7 @@ web_search (both modes) and web_fetch work on a device with a real key, with one
 **2026-12-17T19:46:17Z**
 
 2026-12-17: item (4) is partly covered without a key: core tests ext_tool_origin.rs (real runtime, mock tool server) show a tool's request to a tool origin runs under the call's lease with one card and the key injected, and tinfoil_web_tools.rs shows the card text. Still needs a live check: the websearch enclave's attestation GET (not mocked in Rust), plus items 1, 2, 3, 5, 6. The fetch tool is named tinfoil_web_fetch (a built-in web_fetch exists).
+
+**2026-12-17T21:37:12Z**
+
+Review finding, unconfirmed: web_search and tinfoil_web_fetch declare the same request (POST websearch.tinfoil.sh/mcp), so an Always/1 hour grant given on a search card may also cover fetch calls. Check how PolicyStore keys the grant; if it holds, give fetch its own declared request or ask every time. Also check allowed_domains/category/max_results are not shown on the card (low risk).

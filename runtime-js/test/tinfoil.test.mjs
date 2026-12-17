@@ -1090,6 +1090,10 @@ test("web_tools_declare_a_net_request_and_untrusted_content", () => {
       { verb: "call", path: "/net/https/sh.tinfoil.websearch/mcp", args: { method: "POST", url: "https://websearch.tinfoil.sh/mcp" } },
     ]);
     assert.deepEqual(m.toolTraits(name), { untrustedContent: true });
+    // Answer mode names the inference enclave that runs the chat model.
+    if (name === "web_search") {
+      assert.deepEqual(declaration.declare({ query: "q", mode: "answer" }, "/").map(r => r.args.url), ["https://inference.tinfoil.sh/v1/chat/completions"]);
+    }
     // No key, no request: the call asks nothing and fails with the message naming the key.
     stored = false;
     assert.deepEqual(declaration.declare({ query: "q" }, "/"), []);
@@ -1099,6 +1103,8 @@ test("web_tools_declare_a_net_request_and_untrusted_content", () => {
   assert.equal(says({ query: "tide times" }), "Search the web (results) for: tide times");
   assert.equal(says({ query: "tide times", mode: "answer", model: "llama3-3-70b" }), "Search the web (answer with llama3-3-70b) for: tide times");
   assert.match(says({ query: "q", mode: "answer" }), /with gpt-oss-120b/);
+  const longUrl = "https://a.example/" + "x".repeat(900) + "?secret=1";
+  assert.ok(m.declarationOf("tinfoil_web_fetch").agentSays({ urls: ["https://b.example/", longUrl] }).endsWith(longUrl), "every URL shown in full");
   assert.match(m.declarationOf("tinfoil_web_fetch").agentSays({ urls: ["https://a.example/", "https://b.example/"] }), /^Fetch 2 page\(s\): https:\/\/a\.example\/, https:\/\/b\.example\//);
 });
 

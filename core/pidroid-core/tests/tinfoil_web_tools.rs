@@ -101,21 +101,25 @@ async fn a_call_without_a_tinfoil_key_is_refused() {
 /// ends the call before anything is attested or sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_asks_first_and_shows_the_query() {
-    for (tool, input, says) in [
+    for (tool, input, says, url) in [
         (
             "web_search",
             json!({"query": "tide times in Oslo"}),
             "Search the web (results) for: tide times in Oslo",
+            "https://websearch.tinfoil.sh/mcp",
         ),
         (
             "web_search",
             json!({"query": "tide times", "mode": "answer", "model": "llama3-3-70b"}),
             "Search the web (answer with llama3-3-70b) for: tide times",
+            // Answer mode sends the query to the inference enclave's chat model.
+            "https://inference.tinfoil.sh/v1/chat/completions",
         ),
         (
             "tinfoil_web_fetch",
             json!({"urls": ["https://a.example/p"]}),
             "Fetch 1 page(s): https://a.example/p",
+            "https://websearch.tinfoil.sh/mcp",
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -129,10 +133,7 @@ async fn a_search_asks_first_and_shows_the_query() {
         assert_eq!(pending[0].tool, tool);
         assert_eq!(pending[0].agent_says.as_deref(), Some(says));
         let fields = pidroid_core::broker::card::card_details(&pending[0].request, None);
-        assert!(
-            fields.contains(&("url".into(), "https://websearch.tinfoil.sh/mcp".into())),
-            "{fields:?}"
-        );
+        assert!(fields.contains(&("url".into(), url.into())), "{fields:?}");
         assert!(
             fields.contains(&("method".into(), "POST".into())),
             "{fields:?}"
