@@ -17,3 +17,9 @@ Add a ui/integration_test/app_test.dart journey that needs no Tinfoil account: s
 
 The journey passes on an emulator without network access to Tinfoil.
 
+
+## Notes
+
+**2026-12-17T20:06:58Z**
+
+Journey web_search_asks_first written (ui/integration_test/app_test.dart, shards.txt, flutter analyze clean). Not yet run on an emulator: the Android build needs the Maven Central mirror init script (docs/agent-memory/cloud-toolchain.md), which auto mode blocks until the owner approves. Run: UI_ONLY=web_search_asks_first scripts/emulator-selftest.sh ui. Close this ticket when it passes.

@@ -29,6 +29,7 @@
 10 skill_propose_add
 9 extension_skill_install
 13 web_fetch_html
+15 web_search_asks_first
 6 codemode_card_in_chat
 16 extension_fetch_card
 40 ext_provider_lifecycle
