@@ -110,8 +110,9 @@ ui.setSlot(slot: "status" | "statusLine" | "aboveComposer" | "belowComposer", ke
            surface: SlotSurface | undefined, opts?: { conversationId?: string; order?: number }, context?)
 ui.updateSlot(slot, key, path: string, value: unknown, opts?, context?)   // data-model update, A2UI semantics
 
-// Commands, declared on the extension
-defineExtension({ name, tools, commands: [defineCommand({ name, description, handler })], onAction })
+// Commands and taps, registered through the extension's own pidroid:ui instance (as Pi's pi.registerCommand)
+ui.registerCommand(name, { description, handler: async (args: string, ctx) => { ... } })
+ui.onAction(async (action, ctx) => { ... })   // taps on this extension's slot surfaces
 
 // Inside a command handler or onAction: ctx.ui
 await ctx.ui.custom(surface, opts?)      // replaces the composer; resolves with the action, or undefined on cancel
@@ -121,6 +122,13 @@ await ctx.ui.input(title, placeholder?)
 ctx.ui.notify(message, level?)           // a transient snackbar
 await ctx.sendUserMessage(text, { deliverAs?: "steer" | "followUp"; triggerTurn?: boolean })
 ```
+
+Commands and `onAction` are registered through `pidroid:ui`, not as new fields on Pi Durable's `defineExtension`:
+`installExtension` (runtime-js/src/extensions.ts) rebuilds an extension from Durable's known fields only, and
+`isExtension` requires tools, hooks or sections. The registry is per extension and version and is rebuilt at every boot
+as the extension modules load, so `pidroid.ext-run` looks the handler up by `(ext, name)` when it runs. An extension
+that only registers commands needs no tools; the loader accepts it (builder's call how: a marker field, or an empty
+`tools` list). (Builder check; my call.)
 
 `SlotSurface` is `{ components, data? }`: a flat A2UI v1.0 component list with one `root`, using the runtime's catalogs,
 the same form `pidroid.toolViews` components take. Extensions write it as JSON, or compile Express with the a2ui
@@ -156,7 +164,9 @@ Every UI slot surface's data model has a read-only branch the app fills, `/app`,
 conversation data without JS:
 
 - `/app/conversation`: `provider`, `providerLabel`, `model`, `modelName`, `thinkingLevel`, `contextTokens`,
-  `contextWindow`, `folder`, `busy`. Sourced from the feed's `FeedAgent` and `FeedLive` (runtime-js/src/ui-feed.ts), which
+  `contextWindow`, `folder`, `busy`, plus display-ready text so surfaces need no formatting functions:
+  `folderName` (the last path segment, empty for `/workspace`, as `ChatStatsLine` shows it today), `contextText`
+  (`formatTokens` output such as `12k/200k`, with `–` for unknown counts). Sourced from the feed's `FeedAgent` and `FeedLive` (runtime-js/src/ui-feed.ts), which
   Rust already holds for the open conversation.
 
 Flutter writes `/app` into each slot surface's processor when the values change; writes from an extension to `/app`
@@ -174,6 +184,10 @@ so the picker stays native.
 reports, or a status-line extension that failed to render). The "Choose model" chip for a conversation with no model
 remains Flutter's.
 
+The match is close, not pixel-exact: the whole line now sits inside `AgentContentFrame` (an anti-goal in §2 forbids
+extension UI outside it), and the badge is drawn with basic-catalog components. No golden test; a widget test checks
+the text and the tap. (Builder check; my call.)
+
 A third-party extension can add a segment beside it (`status`), or replace the whole line (`statusLine`).
 
 ### 5.5 Catalog functions for app actions
@@ -183,8 +197,11 @@ A PiDroid catalog (in Flutter's `pidroidCatalog()` and the runtime catalog notes
 
 - `openModelPicker()`: opens the native model picker for the current conversation.
 
-They run in Flutter without reaching JS or Rust. They are offered to slot surfaces only, not to chat surfaces the
-model draws, so a model-drawn button cannot open app screens. The list is meant to grow (open Settings, open the
+They run in Flutter without reaching JS or Rust. Flutter implements them by subclassing a2ui_core's
+`FunctionImplementation` with `requiresUserActivation: true` (a2ui_core `lib/src/core/catalog.dart`; checked on 0.11.0,
+confirm on the pinned 0.10.0). They live in their own small catalog, `pidroid-app`, which only slot and custom-input
+surfaces get: Rust refuses that catalog id on chat surfaces, and the runtime's catalogs for `render_ui` omit it, so a
+model-drawn button cannot open app screens. The list is meant to grow (open Settings, open the
 working folder) as extensions need them, one reviewed function at a time.
 
 ### 5.6 Taps, commands and custom input as Durable tasks
@@ -213,6 +230,13 @@ while surviving suspension and process death. The rule for extension authors, th
 tools that park: code before a dialog runs again on every wake, so keep its side effects idempotent, or do them after
 the last dialog.
 
+- `ctx.sendUserMessage` before a dialog is idempotent on its own: the runtime gives it a `requestId` derived from the
+  run's task id and the call's index, and Durable's inbox drops the repeat. (Builder check; my call.)
+- Each run records the extension and version it started on. Disabling, uninstalling or reinstalling the extension
+  aborts its runs and clears any custom input they show, so a rerun never replays answers into code that changed. The
+  Stop button and a conversation abort cancel that conversation's runs the same way. (Builder check; my call.)
+- The task kind is PiDroid's built-in one, so a run never becomes a Durable task with a missing definition; a missing
+  handler (an extension that failed to load) ends the run with an error snackbar.
 - Cancel (Android back or a cancel button) resolves the dialog with `undefined`.
 - At most one custom input per conversation. A second request while one is showing queues behind it.
 - A handler that throws ends the task; its error shows as a snackbar naming the extension.
@@ -221,7 +245,12 @@ the last dialog.
 **Commands in the `/` sheet.** The runtime reports registered commands (name, description, extension) to Rust with the
 rest of the boot report, and the composer's `/` sheet (ui/lib/composer.dart) lists them in a **Commands** section
 before prompts and skills. Choosing one with text after it runs it with that text as `args`. Name clashes get Pi's
-suffixes in load order (`review:1`, `review:2`). Commands run whether or not the agent is busy; `sendUserMessage`
+suffixes in load order (`review:1`, `review:2`). Composer slots and custom input belong to their conversation: they show above, below or in place of the
+composer only while that conversation is the open tab. On Home and Settings no slots show. A dialog opened for a
+conversation that isn't open waits; the conversation's row in the drawer shows the existing waiting-on-you badge until
+it is answered. (Builder check; my call.)
+
+Commands run whether or not the agent is busy; `sendUserMessage`
 follows Durable's inbox (`whenBusy` "steer" or "followUp").
 
 ### 5.7 Attribution (pid-z0h7)
@@ -230,9 +259,11 @@ Rust records who owns what at the points where it is the one deciding:
 
 - A slot set or update made inside a tool call is attributed from the call's lease: `Broker::lease_tool(token)`
   (core/pidroid-core/src/broker/approvals.rs) gives the tool, and Rust's tool-to-extension table gives the extension.
-  The table is reported once per extension by the loader when it installs the extension (`installExtension`,
-  runtime-js/src/extensions.ts, which already checks tool names are unique) and frozen after that: a later call cannot
-  re-claim another extension's tool. The loader is JS, so against hostile extension code this is still advisory (§3),
+  The loader reports each extension's tools to Rust when it installs that extension (`installExtension`,
+  runtime-js/src/extensions.ts, which already checks tool names are unique), including extensions the runtime creates
+  while it runs (the `mcp-http` built-in's). Rust keys the table by extension and version: a reinstall replaces that
+  extension's row, an uninstall or disable releases it, and a report that claims a tool another loaded extension owns
+  is refused. The loader is JS, so against hostile extension code this is still advisory (§3),
   but no single call chooses its own attribution any more.
 - Inside a `pidroid.ext-run` task, Rust mints the run's lease when it routes the tap or command, so the extension is
   Rust's own record.
