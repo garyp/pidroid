@@ -17,3 +17,25 @@ From the pid-n77x spike. Tinfoil runs a whole search loop server-side when a cha
 
 A decision on the consent model, and a build ticket if it goes ahead.
 
+
+## Owner proposal and assessment (2026-12-17)
+
+Owner proposal: a `web_search` tool the model calls when it wants to search; the tool shows a per-call approval card (the usual
+scopes apply: once, this conversation, 1 hour, always); on approval its result tells the model the search is approved, and the
+next model request carries the request flag, so the model searches while answering. This supersedes the "coarse consent"
+options above and works:
+
+- The flag is derived from the transcript, so no per-conversation setting is needed: the provider wrapper (provider.ts
+  `through()`, pi-ai `onPayload`) adds `web_search_options` only when the last transcript message is a successful `web_search` tool
+  result. It lasts for that one request, survives a restart (Durable replays the transcript), and an injected agent cannot forge
+  a tool result.
+- The card shows the arguments the model gave (its stated topic), not the queries the enclave makes; nothing checks that they
+  match. The MCP tools (pid-jlkp) approve the real query, so build them first.
+- The tool must declare a request in the existing grammar. The honest one is `call` on the `/net` path of
+  `websearch.tinfoil.sh`, since that is where the data conceptually goes; egress never sees such a hop, so enforcement is the
+  wrapper's transcript rule, not egress.
+- One approval covers a whole server-side loop (several searches and fetches, one USD 0.05 fee; the loop's limit is not
+  documented). Put the fee in the tool description or arguments.
+- Open: how to offer the tool only while a Tinfoil model is active (a non-Tinfoil model would be told "approved" and not
+  search); whether Tinfoil accepts `web_search_options` together with function tools in one request, and how it behaves across
+  several tool rounds (needs a real key).
