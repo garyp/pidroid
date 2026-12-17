@@ -9,7 +9,7 @@ priority: 4
 parent: pid-0bg8
 tags: [ext-providers, tinfoil]
 ---
-# Tinfoil web search as a chat-request option, with the user's consent
+# Tinfoil web search as a subagent or chat-request option (after the tool, pid-jlkp)
 
 From the pid-n77x spike. Tinfoil runs a whole search loop server-side when a chat request carries web_search_options (USD 0.05 per request that searched). It can be added by the provider wrapper (provider.ts through(): pi-ai's onPayload hook edits the body). Owner question 2026-12-17: why not approve it when the agent adds the flag? Answer: approvals bind concrete call parameters before a tool runs (spec 7.3 Approvals), and here there is no tool call to gate; the model request is sealed to the enclave (egress cannot read the body) and the queries are made inside the enclave, so PiDroid never sees them and no card could show them. What is possible is a coarse consent: either the user turns on a per-conversation Web search switch (a user decision, shown in the composer), or the agent calls a small tool that asks 'Allow Tinfoil to search the web for this conversation? Queries are not shown' and sets a conversation flag that the wrapper reads. Both need a per-conversation setting and a way to pass it to the wrapper (pi-ai's options carry no custom field; a model variant or a runtime-side lookup by conversation). Decide which, if either, after the tool version (pid-jlkp) ships; it is cheaper but blind and Tinfoil-models-only.
 
@@ -55,3 +55,10 @@ argument as the prompt, and return the answer and citations as the tool result.
 - Unverified: that extension tool code can drive a pi-ai request through the shared enclave client (it is in the same extension
   as the provider, so it should).
 - Suggested place: an optional second tool after the MCP tools.
+
+## Decision (owner, 2026-12-17)
+
+The owner prefers the nested-request alternative, folded into one `web_search` tool with `results` and `answer` modes: see pid-jlkp,
+"Combined design". What stays here is the later step: once subagents exist (the Phase 7 design), `answer` mode can be a
+subagent running on a Tinfoil model with the request flag on for its whole conversation. The transcript-derived flag and the
+per-conversation switch above are not planned.
