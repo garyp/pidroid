@@ -1,5 +1,5 @@
 // `tinfoil_status`: whether the Tinfoil enclaves passed verification, and which ones they are: the inference enclave
-// models run in, and the web-search enclave `web_search` and `web_fetch` use. The details are the result the user's card
+// models run in, and the web-search enclave `web_search` and `tinfoil_web_fetch` use. The details are the result the user's card
 // shows; there is no badge elsewhere.
 import { defineTool } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";

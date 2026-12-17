@@ -157,6 +157,11 @@ export function installRuntimeExtension(ext: Extension): void {
   if (r.snapshot().extension(ext.name) !== undefined && !runtimeInstalled.has(ext.name)) {
     throw new Error(`${ext.name} is the name of another extension`);
   }
+  // As an installed extension's: no tool may share a name with another extension's (the model could not tell them apart).
+  for (const tool of ext.tools ?? []) {
+    const owner = toolOwner(r, tool.name, ext.name);
+    if (owner !== undefined) throw new Error(`tool "${tool.name}" is already provided by ${owner}`);
+  }
   r.install(ext);
   runtimeInstalled.add(ext.name);
   r.uninstall(last);

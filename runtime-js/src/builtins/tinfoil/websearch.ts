@@ -1,4 +1,4 @@
-// `web_search` and `web_fetch`: Tinfoil's confidential web search as agent tools.
+// `web_search` and `tinfoil_web_fetch`: Tinfoil's confidential web search as agent tools.
 //
 // Both reach Tinfoil's `confidential-websearch` server (`https://websearch.tinfoil.sh`), an enclave whose identity the
 // client verifies (enclave.ts, `WEBSEARCH_TRUST`) and whose requests are sealed to the key it attests. The server is
@@ -16,7 +16,7 @@
 //
 // What comes back is text from the open web: both tools declare `untrustedContent`, which has the approvals extension
 // frame it for the model. The server's own prompt-injection screening and PII masking of queries are asked for on every
-// request (`X-Tinfoil-Tool-*` headers). `web_fetch` is capped in pages and characters.
+// request (`X-Tinfoil-Tool-*` headers). `tinfoil_web_fetch` is capped in pages and characters.
 import { defineTool } from "@earendil-works/pi-durable";
 import { McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
@@ -24,7 +24,7 @@ import { arr, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { declareCapabilities, declareToolTraits, netRequest } from "../../approvals.ts";
 import type { Enclave } from "./enclave.ts";
 
-/** The web-search enclave's origin: the only one these tools reach for `results` mode and `web_fetch`. */
+/** The web-search enclave's origin: the only one these tools reach for `results` mode and `tinfoil_web_fetch`. */
 export const WEBSEARCH_ORIGIN = "https://websearch.tinfoil.sh";
 const MCP_URL = `${WEBSEARCH_ORIGIN}/mcp`;
 /** The model `answer` mode uses when the call names none. */
@@ -33,7 +33,7 @@ export const DEFAULT_ANSWER_MODEL = "gpt-oss-120b";
 /** Most characters of one result's content, and of the whole text a tool returns. */
 const MAX_RESULT_CHARS = 1500;
 const MAX_OUTPUT_CHARS = 40_000;
-/** Most pages one `web_fetch` takes, and the characters kept of each. */
+/** Most pages one `tinfoil_web_fetch` takes, and the characters kept of each. */
 const MAX_FETCH_URLS = 5;
 const DEFAULT_PAGE_CHARS = 20_000;
 const MAX_PAGE_CHARS = 50_000;
@@ -257,9 +257,9 @@ function says(args: Record<string, unknown>): string | undefined {
 }
 
 declareCapabilities("web_search", () => [netRequest("POST", MCP_URL)], says);
-declareCapabilities("web_fetch", () => [netRequest("POST", MCP_URL)], says);
+declareCapabilities("tinfoil_web_fetch", () => [netRequest("POST", MCP_URL)], says);
 declareToolTraits("web_search", { untrustedContent: true });
-declareToolTraits("web_fetch", { untrustedContent: true });
+declareToolTraits("tinfoil_web_fetch", { untrustedContent: true });
 
 const domains = () => opt(arr(str(), { maxItems: 20, description: "Only return results from these domains." }));
 
@@ -314,7 +314,7 @@ export function webSearchTools(env: WebSearchEnv) {
   });
 
   const fetchPages = defineTool({
-    name: "web_fetch",
+    name: "tinfoil_web_fetch",
     description:
       "Read the current text of web pages through Tinfoil's confidential server (the URLs are sent encrypted to a verified " +
       `enclave; do not put private values in a URL). Up to ${MAX_FETCH_URLS} URLs a call, each cut to \`max_content_chars\` ` +

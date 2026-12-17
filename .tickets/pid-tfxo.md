@@ -17,3 +17,9 @@ Follow-up to pid-jlkp, which built the tools against a loopback web-search encla
 
 web_search (both modes) and web_fetch work on a device with a real key, with one approval card per call, and the cost is documented.
 
+
+## Notes
+
+**2026-12-17T19:46:17Z**
+
+2026-12-17: item (4) is partly covered without a key: core tests ext_tool_origin.rs (real runtime, mock tool server) show a tool's request to a tool origin runs under the call's lease with one card and the key injected, and tinfoil_web_tools.rs shows the card text. Still needs a live check: the websearch enclave's attestation GET (not mocked in Rust), plus items 1, 2, 3, 5, 6. The fetch tool is named tinfoil_web_fetch (a built-in web_fetch exists).
