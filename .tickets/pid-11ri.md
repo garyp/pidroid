@@ -39,3 +39,19 @@ options above and works:
 - Open: how to offer the tool only while a Tinfoil model is active (a non-Tinfoil model would be told "approved" and not
   search); whether Tinfoil accepts `web_search_options` together with function tools in one request, and how it behaves across
   several tool rounds (needs a real key).
+
+## Alternative: the tool makes its own request (owner question 2026-12-17)
+
+The tool cannot add the flag to the main model's next request (the agent loop builds that after the tool returns), but after
+approval its `execute()` could send its own chat request to a Tinfoil model with `web_search_options`, using the tool's `query`
+argument as the prompt, and return the answer and citations as the tool result.
+
+- Gains: the card shows exactly the prompt that is sent; any main model can use it (Anthropic, say), which removes the
+  model-switching problem; no transcript rule or `onPayload` edit; the request goes to Tinfoil's inference origin, so it is model
+  traffic and the model budget already covers it.
+- Costs: the main model sees a summary written by another model, not raw results (the MCP tools in pid-jlkp return those); a
+  second model's tokens plus the USD 0.05 fee; a Tinfoil model has to be chosen (a default, probably a setting); the nested model
+  sees only the query, not the conversation; unknown whether the nested call shows up in Durable's usage records.
+- Unverified: that extension tool code can drive a pi-ai request through the shared enclave client (it is in the same extension
+  as the provider, so it should).
+- Suggested place: an optional second tool after the MCP tools.
