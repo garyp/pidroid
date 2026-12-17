@@ -35,12 +35,12 @@ A model can call web_search and web_fetch while a Tinfoil key is stored; every r
 - **Toggle the tools in the provider's settings:** wanted; separate feature (pid-la9h) unless it turns out to need no new
   plumbing. Until then the extension's own on/off switch in Settings -> Extensions disables the whole extension, provider
   included, so it is not a substitute.
-- **Request-flag variant** (`web_search_options` on a chat request): separate feature (pid-11ri).
+- **Request-flag variant** (`web_search_options` on a chat request): becomes `answer` mode below; its later subagent form is pid-11ri.
 
 ## Combined design (owner, 2026-12-17)
 
 The owner chose one `web_search` tool with two modes (superseding the "web_search and web_fetch over MCP" split above, and
-taking the nested-request alternative from pid-11ri as its second mode). In both modes the parent model writes the query.
+with the nested-request idea as its second mode). In both modes the parent model writes the query.
 
 - `query` (required): the text sent; the approval card shows exactly it.
 - `mode` (optional, default `results`):
@@ -56,7 +56,7 @@ taking the nested-request alternative from pid-11ri as its second mode). In both
 - Filters passed through in both modes: `allowed_domains`, `category`, `max_results` (the latter for `results`).
 - The card shows mode, query and, for `answer`, the model. The per-call approval scopes apply (once, conversation, 1 hour,
   always); the `answer` request is declared as a `net` request on the websearch origin so the card is honest about where the
-  query goes (see pid-11ri).
+  query goes.
 - `web_fetch` stays a separate tool (results style only).
 - Later, `answer` mode becomes a subagent whose whole conversation runs on a Tinfoil model with the flag on
   (docs/superpowers/specs/2026-12-07-pidroid-v2-phase7-subagents-design.md). Keep the tool's schema (`query`, `mode`, `model`) free
