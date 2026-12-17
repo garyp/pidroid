@@ -2,7 +2,7 @@
 id: pid-jlkp
 status: open
 deps: []
-links: [pid-n77x]
+links: [pid-n77x, pid-5rae, pid-hjg7, pid-la9h, pid-11ri]
 created: 2026-12-16T19:43:47Z
 type: feature
 priority: 3
@@ -17,3 +17,22 @@ Build the tool from the pid-n77x spike (findings there). Add `web_search` and `w
 
 A model can call web_search and web_fetch while a Tinfoil key is stored; every request is sealed to the attested websearch enclave; the cost and budget treatment is decided and documented; tests pass.
 
+
+## Owner decisions (2026-12-17)
+
+- **Approval:** every search (and every fetch) asks the user first, because it sends information to a server that is not the
+  model provider, even indirectly. The tools declare their request so the existing approval path asks: `call` on the
+  websearch origin's `/net` path (a `net` request is `ask` by default), with the query in the card's `args`.
+- **Not a model route, no model budget:** calls to `websearch.tinfoil.sh/mcp` do not count against the model budget. Today a
+  provider's `key.origins` must be a subset of its declared `origins`, and every declared origin is a model route (budget,
+  no per-call cards; `core/pidroid-core/src/ext/providers.rs` `key()`, `egress/routes.rs`). So the websearch origin cannot hold the
+  Tinfoil key as things are. Needed first, and generic: let a provider declare origins that its key may go to but that are
+  not model routes (for example `pidroid.providers.<id>.toolOrigins`, read by the same validator; routes are built only from
+  `origins`). Hops to such an origin are ordinary `/net` hops: asked, audited, no model budget.
+- **A request budget for the tools** is wanted but is a separate feature (pid-5rae): the first version relies on
+  approvals. There is no generic per-origin or per-tool rate limit today (`ratePerHour` exists only for device sources,
+  `device/mod.rs`; `ModelBudget` in `gateway.rs` counts model routes only).
+- **Toggle the tools in the provider's settings:** wanted; separate feature (pid-11ri) unless it turns out to need no new
+  plumbing. Until then the extension's own on/off switch in Settings -> Extensions disables the whole extension, provider
+  included, so it is not a substitute.
+- **Request-flag variant** (`web_search_options` on a chat request): separate feature (pid-11ri).
