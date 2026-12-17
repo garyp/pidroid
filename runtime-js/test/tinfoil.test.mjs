@@ -41,9 +41,9 @@ await bundleNode({
     'export { installBuiltin } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { bindProviders, bindRegistry } from "./src/extensions.ts";\n' +
-    'export { notifyKeys, setKeyLookup, setToolHost } from "./src/pidroid/model.ts";\n' +
+    'export { setKeyLookup } from "./src/pidroid/model.ts";\n' +
     'export { declarationOf, toolTraits } from "./src/approvals.ts";\n' +
-    'export { ownerOf, setBuiltinTools } from "./src/builtins/install.ts";\n' +
+    'export { ownerOf } from "./src/builtins/install.ts";\n' +
     'export { tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
     'export { createRegistry } from "@earendil-works/pi-durable";\n' +
     'export { createModels } from "@earendil-works/pi-ai/models";\n',
@@ -1082,12 +1082,18 @@ test("web_tools_need_a_stored_key", async () => {
 });
 
 test("web_tools_declare_a_net_request_and_untrusted_content", () => {
+  let stored = true;
+  m.createTinfoil({ keyStored: () => stored });
   for (const name of ["web_search", "tinfoil_web_fetch"]) {
     const declaration = m.declarationOf(name);
     assert.deepEqual(declaration.declare({ query: "q", urls: ["https://a.example/"] }, "/"), [
       { verb: "call", path: "/net/https/sh.tinfoil.websearch/mcp", args: { method: "POST", url: "https://websearch.tinfoil.sh/mcp" } },
     ]);
     assert.deepEqual(m.toolTraits(name), { untrustedContent: true });
+    // No key, no request: the call asks nothing and fails with the message naming the key.
+    stored = false;
+    assert.deepEqual(declaration.declare({ query: "q" }, "/"), []);
+    stored = true;
   }
   const says = m.declarationOf("web_search").agentSays;
   assert.equal(says({ query: "tide times" }), "Search the web (results) for: tide times");
@@ -1104,47 +1110,19 @@ test("manifest_gives_the_key_to_the_web_search_origin_as_a_tool_origin", () => {
   assert.deepEqual(decl.origins.map(o => o.origin), ["https://inference.tinfoil.sh"]);
 });
 
-test("web_tools_are_installed_only_while_the_key_is_stored", () => {
-  const registry = m.createRegistry();
-  registry.install(m.Stamp);
-  m.bindRegistry(registry, m.Stamp);
-  const set = new m.ProviderSet();
-  m.bindProviders(set);
-  m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
-  m.setToolHost(m.setBuiltinTools);
-  const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
-  m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil });
-  const names = () => registry.snapshot().tools().map(t => t.tool.name).filter(n => n === "web_search" || n.startsWith("tinfoil"));
-  const row = withKey => ({ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", ...(withKey ? { placeholder: PLACEHOLDER } : {}) });
-
-  set.apply([row(false)]);
-  m.notifyKeys(true);
-  assert.deepEqual(names(), ["tinfoil_status"]);
-
-  set.apply([row(true)]);
-  m.notifyKeys(false);
-  m.notifyKeys(false);
-  assert.deepEqual(names(), ["tinfoil_status", "web_search", "tinfoil_web_fetch"]);
-  assert.deepEqual(m.ownerOf("web_search"), { ext: "tinfoil", ver: pkg.version });
-  // The stamp stays the last extension.
-  assert.equal(registry.snapshot().installed().at(-1).name, m.Stamp.name);
-
-  set.apply([row(false)]);
-  m.notifyKeys(false);
-  assert.deepEqual(names(), ["tinfoil_status"]);
-  assert.equal(m.ownerOf("web_search"), undefined);
-});
-
-test("tools_set_by_a_built_in_refuse_a_name_another_extension_has", () => {
-  const registry = m.createRegistry();
-  registry.install(m.Stamp);
-  m.bindRegistry(registry, m.Stamp);
-  const set = new m.ProviderSet();
-  m.bindProviders(set);
-  const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
-  m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil });
-  const tool = { name: "web_search", description: "x", parameters: { type: "object", properties: {} }, replay: "safe", execute: async () => ({ output: [] }) };
-  registry.install({ name: "other", tools: [tool] });
-  assert.throws(() => m.setBuiltinTools("tinfoil", [tool]), /tool "web_search" is already provided by other/);
-  assert.throws(() => m.setBuiltinTools("nobody", [tool]), /not a built-in/);
+test("web_tools_are_deferred_and_named_in_the_prompt_only_while_the_key_is_stored", async () => {
+  let stored = false;
+  const t = m.createTinfoil({ keyStored: () => stored });
+  const tools = t.extension.tools.filter(x => x.name === "web_search" || x.name === "tinfoil_web_fetch");
+  assert.equal(tools.length, 2);
+  assert.ok(tools.every(x => x.deferred === true), "deferred: not offered until tool_search loads them");
+  const [sec] = t.extension.sections;
+  assert.equal(await sec.render({}, {}), undefined);
+  stored = true;
+  const text = await sec.render({}, {});
+  assert.match(text, /web_search/);
+  assert.match(text, /tinfoil_web_fetch/);
+  assert.match(text, /tool_search/);
+  stored = false;
+  assert.equal(await sec.render({}, {}), undefined);
 });

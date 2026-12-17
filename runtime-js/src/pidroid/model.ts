@@ -3,9 +3,7 @@
 // provider the extension declared, and decides from the provider's declared origins whether the hop and any key it
 // carries may go. The `ext-` check below only catches a typo early: egress is the control. It confines a tagged hop to
 // the named provider's origins and sends a key only where that provider's binding allows. PiDroid does not patch the
-// global `fetch`; a provider opts in by using this one. `onKeyChange` and `setTools` let a built-in offer tools only while a provider's key is stored. Each extension imports its own instance (build-plugin.mjs; Rust's loader for installed ones).
-
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+// global `fetch`; a provider opts in by using this one. Each extension imports its own instance (build-plugin.mjs; Rust's loader for installed ones).
 
 /** The request header egress reads to attribute a hop to an extension provider. */
 export const PROVIDER_HEADER = "x-pidroid-provider";
@@ -16,33 +14,6 @@ let keyLookup: (ext: string, id: string) => string | undefined = () => undefined
 /** Points `providerKey` at the runtime's provider set (harness-adapter, at boot). */
 export function setKeyLookup(lookup: (ext: string, id: string) => string | undefined): void {
   keyLookup = lookup;
-}
-
-/** How the runtime installs the tools an extension offers (`setToolHost`); nothing until it is set. */
-let toolHost: (ext: string, tools: ToolRegistration[]) => void = () => undefined;
-
-/** Points `setTools` at the runtime's installer (harness-adapter, at boot). */
-export function setToolHost(host: (ext: string, tools: ToolRegistration[]) => void): void {
-  toolHost = host;
-}
-
-/** A listener `onKeyChange` registered: its extension, provider id, callback and the last state it was told. */
-type KeyListener = { ext: string; id: string; fn: (hasKey: boolean) => void; last: boolean | undefined };
-
-const keyListeners: KeyListener[] = [];
-
-/**
- * Tells each `onKeyChange` listener whether its provider's key is stored now. The runtime calls it after the provider
- * list is applied: at boot with `all` (every listener hears its state, whatever it heard before) and after every later
- * change (a listener hears only a flip).
- */
-export function notifyKeys(all: boolean): void {
-  for (const l of keyListeners) {
-    const has = keyLookup(l.ext, l.id) !== undefined;
-    if (!all && has === l.last) continue;
-    l.last = has;
-    l.fn(has);
-  }
 }
 
 function checkId(fn: string, id: unknown): asserts id is string {
@@ -66,17 +37,6 @@ export function bind(ext: string): {
    * the key's header. Throws `TypeError` for an id that does not start with `ext-`.
    */
   providerKey(id: string): string | undefined;
-  /**
-   * Calls `listener` with whether provider `id`'s key is stored: at boot, and each time storing or removing the key
-   * flips it. Throws `TypeError` for an id that does not start with `ext-`.
-   */
-  onKeyChange(id: string, listener: (hasKey: boolean) => void): void;
-  /**
-   * Sets the tools this extension offers beyond those it exports: the list replaces the previous one, and an empty
-   * list withdraws them. They are gated and stamped as the extension's own, and a conversation's next request sees the
-   * change. A name another extension provides is refused. Built-ins only.
-   */
-  setTools(tools: ToolRegistration[]): void;
 } {
   return {
     ext,
@@ -92,13 +52,6 @@ export function bind(ext: string): {
     providerKey(id) {
       checkId("providerKey", id);
       return keyLookup(ext, id);
-    },
-    onKeyChange(id, listener) {
-      checkId("onKeyChange", id);
-      keyListeners.push({ ext, id, fn: listener, last: undefined });
-    },
-    setTools(tools) {
-      toolHost(ext, tools);
     },
   };
 }

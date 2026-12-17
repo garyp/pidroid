@@ -26,7 +26,6 @@ import type { Enclave } from "./enclave.ts";
 
 /** The web-search enclave's origin: the only one these tools reach for `results` mode and `tinfoil_web_fetch`. */
 export const WEBSEARCH_ORIGIN = "https://websearch.tinfoil.sh";
-const MCP_URL = `${WEBSEARCH_ORIGIN}/mcp`;
 /** The model `answer` mode uses when the call names none. */
 export const DEFAULT_ANSWER_MODEL = "gpt-oss-120b";
 
@@ -256,8 +255,6 @@ function says(args: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-declareCapabilities("web_search", () => [netRequest("POST", MCP_URL)], says);
-declareCapabilities("tinfoil_web_fetch", () => [netRequest("POST", MCP_URL)], says);
 declareToolTraits("web_search", { untrustedContent: true });
 declareToolTraits("tinfoil_web_fetch", { untrustedContent: true });
 
@@ -265,6 +262,10 @@ const domains = () => opt(arr(str(), { maxItems: 20, description: "Only return r
 
 /** The two tools over `env`. */
 export function webSearchTools(env: WebSearchEnv) {
+  // Without a key a call declares no request, so it asks nothing and fails at once with the message naming the key.
+  const request = () => (env.keyStored() ? [netRequest("POST", `${env.websearchOrigin}/mcp`)] : []);
+  declareCapabilities("web_search", request, says);
+  declareCapabilities("tinfoil_web_fetch", request, says);
   const search = defineTool({
     name: "web_search",
     description:
@@ -284,6 +285,8 @@ export function webSearchTools(env: WebSearchEnv) {
       max_results: opt(int({ minimum: 1, maximum: 30, description: "results mode: how many hits (default 8)." })),
     }),
     replay: "safe",
+    // Offered once `tool_search` loads it; the extension's prompt section points the model there while a key is stored.
+    deferred: true,
     outputLimits: { maxBytes: 65_536 },
     execute: async (args, _api, context) => {
       if (!env.keyStored()) return text(NO_KEY, true);
@@ -325,6 +328,8 @@ export function webSearchTools(env: WebSearchEnv) {
       max_content_chars: opt(int({ minimum: 500, maximum: MAX_PAGE_CHARS, description: `Characters kept per page (default ${DEFAULT_PAGE_CHARS}).` })),
     }),
     replay: "safe",
+    // Offered once `tool_search` loads it; the extension's prompt section points the model there while a key is stored.
+    deferred: true,
     outputLimits: { maxBytes: 262_144 },
     execute: async (args, _api, context) => {
       if (!env.keyStored()) return text(NO_KEY, true);

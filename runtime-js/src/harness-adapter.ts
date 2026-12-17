@@ -89,7 +89,7 @@ import {
   unwatchConversations,
   watchConversations,
 } from "./builtins/conversation-meta/index.ts";
-import { installBuiltin, setBuiltinTools } from "./builtins/install.ts";
+import { installBuiltin } from "./builtins/install.ts";
 import { Stamp } from "./builtins/stamp/index.ts";
 import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
@@ -121,7 +121,7 @@ import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
 import { GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
-import { notifyKeys, setKeyLookup, setToolHost } from "./pidroid/model.ts";
+import { setKeyLookup } from "./pidroid/model.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { exportPages } from "./export-md.ts";
@@ -404,7 +404,6 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // Before any extension installs: the `Provider`s the built-ins and installed extensions export are offered to it.
   bindProviders(set);
   setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
-  setToolHost(setBuiltinTools);
   const models = set.models;
   debugToolsOn = cfg.debugTools === true;
   failSetProviders = false;
@@ -467,8 +466,6 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   registry.install(Stamp);
   // Installed extensions (Rust loads them after `boot`, before `resume`) go in before `Stamp`, which stays last.
   bindRegistry(registry, Stamp);
-  // Built-ins that offer tools by key (`onKeyChange`) hear their provider's state.
-  notifyKeys(true);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });
@@ -752,7 +749,6 @@ export function setProviders(list: BootProvider[]): void {
   if (!providerSet) throw new Error("not booted");
   if (failSetProviders) throw new Error("debug: setProviders fails");
   providerSet.apply(list);
-  notifyKeys(false);
   providersSeen = JSON.stringify(list);
 }
 

@@ -11,7 +11,7 @@ import { bundleNode, PIDROID_MODULES } from "../build-plugin.mjs";
 async function loadModel() {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-model-")), "out.mjs");
   await bundleNode({
-    contents: 'export { bind, notifyKeys, setKeyLookup, setToolHost } from "./src/pidroid/model.ts";\nexport { ProviderSet } from "./src/providers.ts";\n',
+    contents: 'export { bind, setKeyLookup } from "./src/pidroid/model.ts";\nexport { ProviderSet } from "./src/providers.ts";\n',
     out,
   });
   return import(pathToFileURL(out).href);
@@ -30,7 +30,7 @@ async function withFetch(fn) {
 }
 
 test("model_module_exports", () => {
-  assert.deepEqual(PIDROID_MODULES.model, ["ext", "providerFetch", "providerKey", "onKeyChange", "setTools"]);
+  assert.deepEqual(PIDROID_MODULES.model, ["ext", "providerFetch", "providerKey"]);
 });
 
 test("provider_fetch_sets_tag", async () => {
@@ -72,33 +72,4 @@ test("provider_key_is_the_declaring_extensions_placeholder_while_stored", async 
   set.apply([{ id: "ext-acme", kind: "extension", ext: "acme", name: "Acme" }]);
   assert.equal(acme.providerKey("ext-acme"), undefined);
   assert.throws(() => acme.providerKey("openai"), TypeError);
-});
-
-test("onKeyChange_hears_the_boot_state_and_each_flip", async () => {
-  const { bind, notifyKeys, setKeyLookup } = await loadModel();
-  let has = false;
-  setKeyLookup(() => (has ? "pidroid-secret:provider-ext-acme" : undefined));
-  const heard = [];
-  bind("acme").onKeyChange("ext-acme", v => heard.push(v));
-  assert.throws(() => bind("acme").onKeyChange("acme", () => {}), TypeError);
-  notifyKeys(true);
-  notifyKeys(false);
-  has = true;
-  notifyKeys(false);
-  notifyKeys(false);
-  has = false;
-  notifyKeys(false);
-  notifyKeys(true);
-  assert.deepEqual(heard, [false, true, false, false]);
-  setKeyLookup(() => undefined);
-});
-
-test("setTools_hands_the_list_to_the_runtime_with_the_extension_name", async () => {
-  const { bind, setToolHost } = await loadModel();
-  const calls = [];
-  setToolHost((ext, tools) => calls.push([ext, tools]));
-  bind("acme").setTools([{ name: "t" }]);
-  bind("acme").setTools([]);
-  assert.deepEqual(calls, [["acme", [{ name: "t" }]], ["acme", []]]);
-  setToolHost(() => undefined);
 });

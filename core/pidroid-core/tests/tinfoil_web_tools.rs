@@ -1,5 +1,6 @@
-//! The Tinfoil built-in's `web_search` and `tinfoil_web_fetch` in the real runtime, against a scripted model: they are offered
-//! only while a Tinfoil key is stored, and a call parks on one `net:` card for the web-search enclave's `POST /mcp`
+//! The Tinfoil built-in's `web_search` and `tinfoil_web_fetch` in the real runtime, against a scripted model: they are
+//! deferred tools (loaded with `tool_search`), they refuse a call while no Tinfoil key is stored, and a call with a key
+//! parks on one `net:` card for the web-search enclave's `POST /mcp`
 //! whose "the agent says" line shows mode and query. The calls here are denied, so no enclave is attested or reached and
 //! no key is needed (the stored key is the test key); the tools' behaviour against a mock enclave is in
 //! `runtime-js/test/tinfoil.test.mjs`.
@@ -9,7 +10,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{script, test_config, tool_call_sse, tool_results, within, TEST_KEY};
+use common::{script, test_config, tool_calls_sse, tool_results, within, TEST_KEY};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::datadir::DataDir;
@@ -55,7 +56,11 @@ async fn start(cfg: AgentConfig) -> Agent {
 async fn agent_calling(dir: &std::path::Path, tool: &str, input: Value, keyed: bool) -> Agent {
     let model = ScriptedServer::start(vec![(
         "/v1/messages",
-        vec![script(&tool_call_sse(tool, &input)), script(HELLO)],
+        vec![
+            script(&tool_calls_sse(&[("tool_search", json!({"query": tool}))])),
+            script(&tool_calls_sse(&[(tool, input)])),
+            script(HELLO),
+        ],
     )])
     .await;
     let cfg = test_config(dir, &model.origin());
@@ -71,9 +76,9 @@ async fn agent_calling(dir: &std::path::Path, tool: &str, input: Value, keyed: b
     start(cfg).await
 }
 
-/// Without a key the tools do not exist: the call is an unknown tool and no card is asked.
+/// Without a key the call is refused with a message naming the key, and no card is asked.
 #[tokio::test(flavor = "multi_thread")]
-async fn tools_are_absent_without_a_tinfoil_key() {
+async fn a_call_without_a_tinfoil_key_is_refused() {
     for (tool, input) in [
         ("web_search", json!({"query": "tide times"})),
         ("tinfoil_web_fetch", json!({"urls": ["https://a.example/"]})),
@@ -86,7 +91,7 @@ async fn tools_are_absent_without_a_tinfoil_key() {
         assert_eq!(outcome, SubmitOutcome::Answered, "{tool}");
         assert!(agent.approvals().pending().unwrap().is_empty(), "{tool}");
         let result = tool_results(&agent).await.pop().unwrap();
-        assert!(result.contains(tool), "{result}");
+        assert!(result.contains("Tinfoil key"), "{result}");
         assert!(!result.contains("CapabilityDenied"), "{result}");
         within("close", agent.close()).await.unwrap();
     }

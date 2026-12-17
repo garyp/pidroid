@@ -74,3 +74,7 @@ Built 2026-12-17. Rust: provider manifest field toolOrigins (ext/providers.rs): 
 **2026-12-17T19:46:18Z**
 
 Follow-up 2026-12-17 (owner questions): (1) web_search and tinfoil_web_fetch are now a second extension, tinfoil-web, installed only while a Tinfoil key is stored (runtime-js/src/keyed-tools.ts, installRuntimeExtension, called at boot and from setProviders); (2) the fetch tool is tinfoil_web_fetch because a built-in web_fetch already exists, and installRuntimeExtension now refuses a tool name another extension has; (3) keyless mock tests added: core tests ext_tool_origin.rs and tinfoil_web_tools.rs, runtime-js/test/tinfoil.test.mjs.
+
+**2026-12-17T20:34:49Z**
+
+Web tools are now deferred tools of the tinfoil extension: a prompt section names them (load with tool_search) only while the key is stored, and a call without a key declares no request and returns the needs-a-key message. This replaced installing/uninstalling a second extension by key (no runtime hooks needed; Pi Durable has no per-request tool availability).

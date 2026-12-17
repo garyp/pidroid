@@ -2452,7 +2452,7 @@ void journeys() {
   });
 
   pidroidTest('web_search_asks_first', (tester) async {
-    // The Tinfoil web tools exist only while a Tinfoil key is stored. With one stored (any text: nothing is sent), a
+    // The Tinfoil web tools are deferred and refuse a call without a Tinfoil key. With one stored (any text: nothing is sent), a
     // search asks first, naming the host and the query, and Deny sends nothing. The mock model scripts the call.
     // A real key's responses are checked by hand (ticket pid-tfxo); desktop coverage of this flow is
     // `tinfoil_web_tools.rs`.
@@ -2461,6 +2461,11 @@ void journeys() {
     try {
       await startApp(tester);
       await openNewConversation(tester);
+      // The tool is deferred: the model loads it with tool_search first.
+      var before = await callTool(tester, 'tool_search', {
+        'query': 'web_search',
+      });
+      await waitAnswer(tester, before, 'Tool result:');
       await callTool(tester, 'web_search', {'query': 'tide times'});
       final card = await cardWith(
         tester,
