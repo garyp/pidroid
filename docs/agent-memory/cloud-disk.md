@@ -1,11 +1,13 @@
 ---
 name: Cloud session disk space
 description: The debug build fills the disk; what to delete and how to resume test.sh when it does
-last-checked: 2026-12-15
+last-checked: 2026-12-16
 ---
 
 - `core/target/debug` grows to about 22 GB, and the session's disk allowance is tight. Build with
-  `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_INCREMENTAL=0` to keep it smaller.
+  `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_INCREMENTAL=0` to keep it smaller, focused runs too: a `--lib` run of
+  `pidroid-core` with the default debug info passed 9 GB before it linked; with both set, that run plus five
+  test-hooks integration binaries and clippy came to about 5 GB (2026-12-16).
 - Safe to delete when space runs out (all rebuildable): `core/target/debug`, `core/target/x86_64-linux-android`,
   `ui/android/app/build`, `ui/build`. Don't delete `core/target/release` or anything else.
 - `scripts/test.sh` refuses to start with under 25 GB free (`PIDROID_MIN_FREE_GB`). When the disk fills during a run,
@@ -19,3 +21,7 @@ last-checked: 2026-12-15
   Unstripped, the build reached 21 GB and filled a disk with 21 GB free (2026-12-15).
 - The UI and Android sections (`--from ui`) don't use `core/target/debug`: delete it first and run them with a lower
   `PIDROID_MIN_FREE_GB` (12 was enough, 2026-12-15).
+- A failing nextest run in the `workspace` section ends the section before the `pidroid-bundle --features build`
+  and doctest steps: run those two by hand after fixing (2026-12-16). With ~16 GB free the test-hooks debug build plus
+  the `remote` pass fills the disk: delete `core/target/debug` before `--from ui`, and the `cleanup` section (needs a
+  rebuild for `cargo nextest list`) is skipped.

@@ -1,13 +1,13 @@
-//! The source-change card: `propose_source_change` stages the drafts, **waits** for the candidate to be
+//! The source-change card: `propose_source_change` stages a commit, **waits** for the candidate to be
 //! built and smoke tested, and only a candidate that passed gets a card in the Inbox. The user's answer is recorded
 //! (`source_install.rs` covers the install); a newer proposal replaces a pending one; an install is refused when the
 //! installed source moved on after the card was made.
 
 mod common;
 
-use common::{script, test_config, tool_calls_sse, within};
+use common::{commit_append, script, test_config, tool_calls_sse, within};
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,14 +21,6 @@ use test_support::ScriptedServer;
 /// A file of the base's `src/` that exists in every build.
 const FILE: &str = "src/host.ts";
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
-
-fn draft(dir: &Path, rel: &str) -> PathBuf {
-    dir.join("vfs/workspace/src-drafts").join(rel)
-}
-
-fn base_file(dir: &Path, rel: &str) -> String {
-    std::fs::read_to_string(dir.join("js/base").join(rel)).unwrap()
-}
 
 /// An app whose model makes one tool call per turn, in order.
 async fn start(
@@ -47,8 +39,10 @@ async fn start(
         .collect();
     let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let mut cfg = test_config(dir, &server.origin());
+    // The proposals read PiDroid's repository, which the first start seeds.
+    cfg.debug_skip_source_repo = false;
     if real_converter {
-        // The memoized converter answers every tree with the base build; a draft that does not build needs Rolldown.
+        // The memoized converter answers every tree with the base build; a commit that does not build needs Rolldown.
         cfg.debug_js_pipeline = Some((
             Arc::new(pidroid_core::convert::ChildRunner::beside_current_exe()),
             Arc::new(pidroid_core::jsbuild::test_support::MemoCompiler),
@@ -87,11 +81,9 @@ async fn inbox_until(app: &App, what: &str, ok: impl Fn(&UiInbox) -> bool) -> Ar
     }
 }
 
-/// Edits `FILE` in the drafts: the base's text with `tail` appended.
-fn write_draft(dir: &Path, tail: &str) {
-    let p = draft(dir, FILE);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    std::fs::write(&p, format!("{}{tail}", base_file(dir, FILE))).unwrap();
+/// Commits `tail` appended to `FILE`.
+fn commit_tail(dir: &Path, tail: &str) {
+    commit_append(dir, FILE, tail);
 }
 
 async fn card(app: &App) -> UiSourceProposal {
@@ -106,29 +98,20 @@ fn propose_call(description: &str) -> (&'static str, Value) {
     ("propose_source_change", json!({"description": description}))
 }
 
-fn edit_call() -> (&'static str, Value) {
-    ("edit_source", json!({"path": FILE}))
-}
-
 #[tokio::test]
 async fn propose_waits_for_the_candidate_then_shows_the_card_and_records_the_answer() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _s) = start(
         dir.path(),
-        vec![
-            edit_call(),
-            propose_call("add a comment"),
-            propose_call("again"),
-        ],
+        vec![propose_call("add a comment"), propose_call("again")],
         false,
     )
     .await;
-    step(&app).await;
-    write_draft(dir.path(), "\n// added by the agent\n");
+    commit_tail(dir.path(), "\n// added by the agent\n");
     // No card before the propose call returns, and one by the time it has: the call waited.
     assert!(app.watch_inbox().borrow().source.is_none());
     let t = step(&app).await;
-    assert!(t.starts_with("Snapshotted 1 changed file ("), "{t}");
+    assert!(t.contains(": 1 changed file ("), "{t}");
     let c = card(&app).await;
     assert_eq!(c.description, "add a comment");
     assert_eq!(c.files.len(), 1);
@@ -151,7 +134,7 @@ async fn propose_waits_for_the_candidate_then_shows_the_card_and_records_the_ans
     let manifest: BaseManifest =
         serde_json::from_slice(&std::fs::read(dir.path().join("js/base/manifest.json")).unwrap())
             .unwrap();
-    assert!(manifest.build_commit.starts_with(&c.from_commit));
+    assert!(manifest.repo_commit.starts_with(&c.from_commit));
 
     // Install is recorded: the card leaves, a second answer is refused.
     within("install", app.answer_source_proposal(c.id.clone(), true))
@@ -179,20 +162,34 @@ async fn propose_waits_for_the_candidate_then_shows_the_card_and_records_the_ans
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The card names the proposed commit (12 hex) and carries its messages; `outside_src` is carried too.
+#[tokio::test]
+async fn card_carries_commit_and_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _s) = start(dir.path(), vec![propose_call("tail")], false).await;
+    let head = commit_append(dir.path(), FILE, "\n// tail\n");
+    step(&app).await;
+    let c = card(&app).await;
+    assert_eq!(c.commit, head[..12]);
+    assert_eq!(c.commit.len(), 12);
+    assert_eq!(c.messages, vec![format!("Append to {FILE}")]);
+    assert_eq!(c.outside_src, 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_second_proposal_replaces_the_card_and_the_old_answer_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _s) = start(
         dir.path(),
-        vec![edit_call(), propose_call("first"), propose_call("second")],
+        vec![propose_call("first"), propose_call("second")],
         false,
     )
     .await;
-    step(&app).await;
-    write_draft(dir.path(), "\n// one\n");
+    commit_tail(dir.path(), "\n// one\n");
     step(&app).await;
     let first = card(&app).await;
-    write_draft(dir.path(), "\n// two\n");
+    commit_tail(dir.path(), "\n// two\n");
     step(&app).await;
     let second = inbox_until(&app, "the second card", |i| {
         i.source.as_ref().is_some_and(|c| c.description == "second")
@@ -216,9 +213,8 @@ async fn a_second_proposal_replaces_the_card_and_the_old_answer_is_refused() {
 #[tokio::test]
 async fn a_change_that_does_not_build_gets_no_card() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, _s) = start(dir.path(), vec![edit_call(), propose_call("broken")], true).await;
-    step(&app).await;
-    write_draft(dir.path(), "\nexport const = ;\n");
+    let (app, _s) = start(dir.path(), vec![propose_call("broken")], true).await;
+    commit_tail(dir.path(), "\nexport const = ;\n");
     let t = step(&app).await;
     assert!(
         t.contains("did not pass") && t.contains("propose again"),
@@ -231,9 +227,8 @@ async fn a_change_that_does_not_build_gets_no_card() {
 #[tokio::test]
 async fn install_is_refused_when_the_installed_source_moved_on() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, _s) = start(dir.path(), vec![edit_call(), propose_call("late")], false).await;
-    step(&app).await;
-    write_draft(dir.path(), "\n// late\n");
+    let (app, _s) = start(dir.path(), vec![propose_call("late")], false).await;
+    commit_tail(dir.path(), "\n// late\n");
     step(&app).await;
     let c = card(&app).await;
     // Another change is installed after the card was made.
@@ -245,7 +240,8 @@ async fn install_is_refused_when_the_installed_source_moved_on() {
         .install(
             &Overlay::default(),
             GenMeta {
-                base_commit: m.build_commit,
+                base_commit: m.repo_commit.clone(),
+                commit: m.repo_commit,
                 interface: m.interface_version,
                 created_ms: 1,
                 smoke: SmokeResults { results: vec![] },

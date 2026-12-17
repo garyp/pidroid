@@ -525,6 +525,12 @@ pub struct AgentConfig {
     /// (`tests/common`) set it.
     #[cfg(feature = "test-hooks")]
     pub debug_skip_resources_sync: bool,
+    /// Test-only: the start does not seed the source repository (the store and the working copy under
+    /// `vfs/files/repos`: about 1,450 files that an export would carry and that a text search would find). `false`
+    /// by default; the desktop tests' helpers (`tests/common`) set it. It sets a process-wide switch
+    /// ([`crate::jsbuild::repo::debug_skip`]), so agents of one process share it.
+    #[cfg(feature = "test-hooks")]
+    pub debug_skip_source_repo: bool,
     /// Test-only: an image download's deadline instead of [`crate::media::IMAGE_FETCH_TIMEOUT`] (30 s).
     #[cfg(feature = "test-hooks")]
     pub debug_image_fetch_timeout: Option<Duration>,
@@ -611,6 +617,8 @@ impl AgentConfig {
             debug_ext_tests_wall: None,
             #[cfg(feature = "test-hooks")]
             debug_skip_resources_sync: false,
+            #[cfg(feature = "test-hooks")]
+            debug_skip_source_repo: false,
             #[cfg(feature = "test-hooks")]
             debug_image_fetch_timeout: None,
             #[cfg(feature = "test-hooks")]
@@ -1304,6 +1312,17 @@ async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> CountedStar
     }
 }
 
+/// Installs the base and seeds the source repository from it ([`crate::jsbuild::install_base`]). A failure is
+/// logged and fails nothing here: [`load_js`] installs the base again and reports what is wrong with it.
+async fn seed_source_repository(data_dir: &DataDir) {
+    let root = data_dir.root().to_path_buf();
+    match tokio::task::spawn_blocking(move || crate::jsbuild::install_base(&root)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => log::error!(target: "pidroid::agent", "installing the base: {e}"),
+        Err(e) => log::error!(target: "pidroid::agent", "installing the base: {e}"),
+    }
+}
+
 /// Reconciles the active overlay generation with the installed base ([`crate::jsbuild::reconcile_on_start`]) and files the
 /// one Inbox item it owes, if any. Nothing here fails the start: a reconciliation that cannot finish leaves the old
 /// generation active, and the load that follows reports what is wrong with it (the next start tries again).
@@ -1326,15 +1345,10 @@ async fn reconcile_after_update(
             return;
         }
     };
-    let Some(report) = report.filter(|r| r.notice_needed()) else {
+    let Some(detail) = report.and_then(|r| r.notice_detail()) else {
         return;
     };
-    let detail = json!({
-        "files": report.notice_paths(),
-        "count": report.parked.len(),
-        "reason": report.whole,
-    });
-    match policy.add_notice(NoticeKind::SourceEditsParked, detail) {
+    match policy.add_notice(NoticeKind::SourceUpdate, detail) {
         Ok(_) => {
             // Filed: the record that it was owed goes. A cut between the two files it again, once more.
             let at = root.clone();
@@ -1355,7 +1369,7 @@ async fn load_js(
     cfg: JsInputs,
     data_dir: &DataDir,
 ) -> Result<(Arc<BundleCode>, Arc<crate::jsbuild::Derived>, String, bool), AgentError> {
-    use crate::jsbuild::{install_base, BytecodeCache, JsStatus, PipelineEnv};
+    use crate::jsbuild::{install_base_unseeded, BytecodeCache, JsStatus, PipelineEnv};
     let status = cfg.status.clone();
     let fail = |message: String, retryable: bool| {
         status.set(JsStatus::Failed {
@@ -1380,7 +1394,8 @@ async fn load_js(
     // overlay's entries: no base file is read or hashed on a hit. The files are read, and checked against those
     // digests, only when the cache misses (`load_effective_lazy`).
     let (base, overlay, tree_hash, cache) = tokio::task::spawn_blocking(move || {
-        let base = install_base(&root)?;
+        // The start seeded the source repository already ([`seed_source_repository`]).
+        let base = install_base_unseeded(&root)?;
         let installed = started.elapsed();
         let cache = BytecodeCache::open(&root.join("js").join("cache"))?;
         let overlay = active_overlay(&root)?;
@@ -1507,6 +1522,8 @@ impl Agent {
             return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
         }
         boot_phases_start();
+        #[cfg(feature = "test-hooks")]
+        crate::jsbuild::repo::debug_skip(cfg.debug_skip_source_repo);
         let js_inputs = JsInputs::of(&cfg);
         // What a proposed source change is built and smoke tested with (`source_propose`).
         let candidate_env = {
@@ -1583,8 +1600,12 @@ impl Agent {
         // in a row is set aside here, so the load below builds the base.
         // The start it counted stands only once the code has run (its build described itself, or the runtime booted it);
         // any other way out of this function takes the count back when `counted` drops.
-        // After an APK update the overlay is reconciled with the new base first: what no longer fits is
-        // parked, the rest becomes a new generation. It is not a boot, so the watchdog does not see it.
+        // After an APK update the installed commits are replayed onto the new base first: a clean replay that passes
+        // its check becomes a new generation, anything else leaves the base to boot alone. It is not a boot, so the
+        // watchdog does not see it.
+        // The source repository (the store and the working copy) is seeded first: it comes from the base's shipped
+        // pack, and the reconciliation reads the store.
+        seed_source_repository(&data_dir).await;
         reconcile_after_update(&data_dir, candidate_env.clone(), &policy).await;
         let mut counted = watchdog_begin(&data_dir, &policy).await;
         let (js_code, derived, build_key, cached_base) =
@@ -1660,6 +1681,14 @@ impl Agent {
             ..Defaults::default()
         };
         let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
+        // The working copy's write grant, owed once after the copy was created.
+        if let Err(e) = crate::jsbuild::repo::ensure_grant(
+            data_dir.root(),
+            &data_dir.vfs_root().join("files"),
+            &broker.admin(),
+        ) {
+            log::error!(target: "pidroid::agent", "granting writes to the source working copy: {e}");
+        }
         // A `net` card names the saved keys on its origin, read from the live bindings (C22).
         let egress_secrets = EgressSecrets::new(bindings);
         let live = egress_secrets.clone();
@@ -4190,15 +4219,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "ext_edit".into(),
         crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
     );
-    // `edit_source` and `propose_source_change`: the `source-edit` built-in's only.
-    host.insert(
-        "source_edit".into(),
-        crate::jsbuild::proposal::edit_host_fn(
-            vfs.clone(),
-            settings.data_dir.root().to_path_buf(),
-            settings.broker.clone(),
-        ),
-    );
+    // `propose_source_change`: the `source-edit` built-in's only.
     host.insert(
         "source_propose".into(),
         crate::jsbuild::proposal::propose_host_fn(
@@ -4207,14 +4228,6 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.source_proposals.clone(),
             settings.broker.clone(),
             settings.candidate_env.clone(),
-        ),
-    );
-    // `js_overlay_export`: the `github` built-in's `open_pull_request`.
-    host.insert(
-        "js_overlay_export".into(),
-        crate::jsbuild::export_overlay::host_fn(
-            settings.data_dir.root().to_path_buf(),
-            settings.broker.clone(),
         ),
     );
     host.insert(

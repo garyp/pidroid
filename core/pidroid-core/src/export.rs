@@ -29,19 +29,27 @@
 //!                          `files/**` and `parked` reason (parked ones too). Never the bytecode
 //!                          cache, the boot watchdog's `boot.json`, `reconcile-*.json` or a
 //!                          `pending` marker: those are this device's own state (format 3)
+//! js/git/objects/**        Rust's own git store's objects ([`crate::jsbuild::repo::store_dir`]): the
+//! js/git/shallow           shipped pack and the installed commits, regular files and directories, and
+//!                          its `shallow` file (format 3). A restore under a newer APK needs the old
+//!                          base's objects to replay the generations onto the new one. Nothing else of
+//!                          the store is exported or restored: its `HEAD` and `config` are Rust's own,
+//!                          written again by the restore and at every start
+//!                          ([`crate::jsbuild::repo::own_store`]), because gix runs the merge drivers a
+//!                          repository's `config` names
 //! ```
 //!
-//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported (so the
-//! parked edits' readable copies in `workspace/src-parked` are not: the generations that hold
-//! them are). Attachments are part of backups (owner 2026-11-28): format 2 added
-//! `vfs/inbox`; format 3 added the overlay generations. An older archive is
+//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
+//! Attachments are part of backups (owner 2026-11-28): format 2 added
+//! `vfs/inbox`; format 3 added the overlay generations and the git store (an archive without the store restores
+//! with an empty one). An older archive is
 //! refused (no migration before release).
 //!
-//! A restore replaces `js/overlay` as one directory, in the same swap as the others, so the
-//! generations and `active` arrive together or not at all; the restored `active` is kept as
+//! A restore replaces `js/overlay` and `js/git` as directories, in the same swap as the others, so the
+//! generations, `active` and the store they replay from arrive together or not at all; the restored `active` is kept as
 //! exported. Nothing is compared with the base here: the first start after the restore
 //! reconciles the active generation with the installed base when its commit or a base hash
-//! differs ([`crate::jsbuild::reconcile`]), which parks what no longer fits. A restored
+//! differs ([`crate::jsbuild::reconcile`]), replaying its commits onto the installed base. A restored
 //! generation starts with no boot count, as `boot.json` is not restored.
 //!
 //! An archive is untrusted input (the restore threat model of Task 17): it may be crafted or
@@ -97,6 +105,8 @@ const POLICY_DB: &str = "policy/policy.db";
 const SURFACES_DB: &str = "db/surfaces.db";
 /// The overlay generations' directory in the archive (and under the data directory).
 const OVERLAY_DIR: &str = "js/overlay";
+/// Rust's git store in the archive (and under the data directory): [`crate::jsbuild::repo::store_dir`].
+const STORE_DIR: &str = "js/git";
 /// The VFS mounts that are exported.
 const VFS_EXPORTED: [&str; 3] = ["vfs/files", "vfs/extensions", "vfs/inbox"];
 /// How long a snapshot waits between tries while its database is busy.
@@ -392,7 +402,9 @@ fn write_archive(
             append(&mut tar, rel, Some((f, len))).map_err(&tar_err)
         })?;
     }
-    append_overlay(&mut tar, root, &tar_err)?;
+    let mut js_dir = false;
+    append_overlay(&mut tar, root, &mut js_dir, &tar_err)?;
+    append_store(&mut tar, root, &mut js_dir, &tar_err)?;
     // The user's instructions: replaced atomically, so the file read is one whole version. One
     // over the cap (changed outside PiDroid) is exported cut, as the agent sees it and as a
     // restore accepts it.
@@ -453,6 +465,7 @@ fn write_archive(
 fn append_overlay<W: Write>(
     tar: &mut tar::Builder<W>,
     root: &Path,
+    js_dir: &mut bool,
     tar_err: &dyn Fn(io::Error) -> ExportError,
 ) -> Result<(), ExportError> {
     use crate::jsbuild::generations::{BackupError, GenerationStore};
@@ -470,9 +483,8 @@ fn append_overlay<W: Write>(
     }
     let dir = store.dir();
     let version = std::fs::read(dir.join("version")).map_err(io_err(dir))?;
-    for rel in ["js", OVERLAY_DIR] {
-        append(tar, rel, None::<(&[u8], u64)>).map_err(tar_err)?;
-    }
+    append_js_dir(tar, js_dir, tar_err)?;
+    append(tar, OVERLAY_DIR, None::<(&[u8], u64)>).map_err(tar_err)?;
     let version_rel = format!("{OVERLAY_DIR}/version");
     let len = version.len() as u64;
     append(tar, &version_rel, Some((&version[..], len))).map_err(tar_err)?;
@@ -514,6 +526,81 @@ fn append_overlay<W: Write>(
         .map_err(tar_err)?;
     }
     Ok(())
+}
+
+/// Checks the store a backup brought, unpacked at `<staging>/js/git` (only its `objects/` and `shallow`): when it holds
+/// anything, it gets Rust's own `HEAD` and `config` ([`crate::jsbuild::repo::own_store`]) and must then open as a plain
+/// repository (git directory and object directories real, no alternates). An absent or empty one is fine.
+fn check_store(staging: &Path) -> Result<(), ExportError> {
+    let dir = crate::jsbuild::repo::store_dir(staging);
+    match std::fs::read_dir(&dir) {
+        Ok(mut entries) => {
+            if entries.next().is_none() {
+                return Ok(());
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_err(&dir)(e)),
+    }
+    crate::jsbuild::repo::own_store(&dir).map_err(io_err(&dir))?;
+    crate::jsbuild::git::open_isolated(&dir)
+        .map(drop)
+        .map_err(|e| corrupt(format!("{STORE_DIR}: {e}")))
+}
+
+/// Appends the `js` directory entry once, whichever of the overlay and the store comes first.
+fn append_js_dir<W: Write>(
+    tar: &mut tar::Builder<W>,
+    written: &mut bool,
+    tar_err: &dyn Fn(io::Error) -> ExportError,
+) -> Result<(), ExportError> {
+    if !*written {
+        append(tar, "js", None::<(&[u8], u64)>).map_err(tar_err)?;
+        *written = true;
+    }
+    Ok(())
+}
+
+/// Appends Rust's git store ([`STORE_DIR`]): its `objects/` directory (every regular file and directory; a symlink
+/// is skipped, as everywhere) and its `shallow` file. Nothing is written when the device has no store yet.
+fn append_store<W: Write>(
+    tar: &mut tar::Builder<W>,
+    root: &Path,
+    js_dir: &mut bool,
+    tar_err: &dyn Fn(io::Error) -> ExportError,
+) -> Result<(), ExportError> {
+    let dir = crate::jsbuild::repo::store_dir(root);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    append_js_dir(tar, js_dir, tar_err)?;
+    append(tar, STORE_DIR, None::<(&[u8], u64)>).map_err(tar_err)?;
+    let shallow = dir.join("shallow");
+    if std::fs::symlink_metadata(&shallow).is_ok_and(|m| m.is_file()) {
+        let f = File::open(&shallow).map_err(io_err(&shallow))?;
+        let len = f.metadata().map_err(io_err(&shallow))?.len();
+        append(tar, &format!("{STORE_DIR}/shallow"), Some((f, len))).map_err(tar_err)?;
+    }
+    let objects = dir.join("objects");
+    if !std::fs::symlink_metadata(&objects).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let objects_rel = format!("{STORE_DIR}/objects");
+    append(tar, &objects_rel, None::<(&[u8], u64)>).map_err(tar_err)?;
+    walk(&objects, &objects_rel, &mut |path, rel, is_dir| {
+        if is_dir {
+            return append(tar, rel, None::<(&[u8], u64)>).map_err(tar_err);
+        }
+        // The store is read while the app may be writing it: a temporary file that is renamed or removed between the
+        // walk and the open is not part of the store.
+        let f = match File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_err(path)(e)),
+        };
+        let len = f.metadata().map_err(io_err(path))?.len();
+        append(tar, rel, Some((f, len))).map_err(tar_err)
+    })
 }
 
 /// The bytes to archive for the instructions file at `path`: `None` when it is absent, the
@@ -765,6 +852,9 @@ fn restore_inner(
     // directory), as every start does.
     crate::jsbuild::generations::GenerationStore::open(root)
         .map_err(|e| ExportError::Io(e.to_string()))?;
+    // The store is swapped the same way, so the live one must exist; an empty one reads as absent at the next start.
+    let live_store = crate::jsbuild::repo::store_dir(root);
+    std::fs::create_dir_all(&live_store).map_err(io_err(&live_store))?;
     for rel in SWAPPED {
         let d = staging.join(rel);
         std::fs::create_dir_all(&d).map_err(io_err(&d))?;
@@ -864,7 +954,9 @@ fn stage(
         let path = entry.path().map_err(read_err)?.into_owned();
         // `entry.path()` and `entry.size()` are what `unpack_in` writes: they honour GNU long
         // names and PAX `path` and `size` records, which the raw header fields do not.
-        let (rel, is_dir) = check_entry(&path, entry.header(), entry.size())?;
+        let Some((rel, is_dir)) = check_entry(&path, entry.header(), entry.size())? else {
+            continue;
+        };
         if !is_dir && rel.starts_with("vfs/") {
             files += 1;
         } else if !is_dir && rel.ends_with(".db") {
@@ -960,6 +1052,9 @@ fn stage(
     // reconciliation's job at the next start.
     crate::jsbuild::generations::GenerationStore::check_archived(staging)
         .map_err(|e| corrupt(format!("{OVERLAY_DIR}: {e}")))?;
+    // And Rust's git store: it must open as a plain repository (no symlinked directories, no alternates).
+    // Whether it holds the commits the generations replay from is reconciliation's job at the next start.
+    check_store(staging)?;
     // And the custom providers.
     match std::fs::read(staging.join(PROVIDERS_CONFIG)) {
         Ok(bytes) => crate::providers::custom::check_config(&bytes)
@@ -1082,7 +1177,7 @@ impl Read for HashingReader {
 }
 
 /// Checks one archive entry against the unpacking rules and returns its path (`/`-joined)
-/// and whether it is a directory. `path` and `size` are the entry's own (`Entry::path`,
+/// and whether it is a directory, or `None` for an entry that is skipped (not unpacked). `path` and `size` are the entry's own (`Entry::path`,
 /// `Entry::size`), never the raw header's: tar 0.4.46 lets a PAX record override both
 /// (`archive.rs` `next_entry_raw`, `entry.rs` `path`). The other fields checked here are read
 /// from the header as unpacking reads them: the entry type, and the mode (a PAX record
@@ -1091,7 +1186,7 @@ fn check_entry(
     path: &Path,
     header: &tar::Header,
     size: u64,
-) -> Result<(String, bool), ExportError> {
+) -> Result<Option<(String, bool)>, ExportError> {
     let unsafe_ = |why: &str| Err(ExportError::UnsafeArchive(format!("{path:?}: {why}")));
     // Only regular files and directories. There is no size cap: neither age nor tar
     // compresses, so the unpacked bytes never exceed the archive's. A cap must come back if
@@ -1130,6 +1225,12 @@ fn check_entry(
         ["config", "mcp.json"] => !is_dir,
         ["config", "providers.json"] => !is_dir,
         ["js"] | ["js", "overlay"] => is_dir,
+        // Rust's git store: its objects and `shallow` (the store is checked after unpacking). Anything else in it is
+        // skipped, never unpacked: the rest of the store is Rust's own (`HEAD`, `config`), written by the restore.
+        ["js", "git"] => is_dir,
+        ["js", "git", "objects", ..] => true,
+        ["js", "git", "shallow"] => !is_dir,
+        ["js", "git", ..] => return Ok(None),
         ["js", "overlay", "version" | "active"] => !is_dir,
         ["js", "overlay", id, rest @ ..]
             if id.parse::<u64>().is_ok_and(|n| n.to_string() == *id) =>
@@ -1173,7 +1274,7 @@ fn check_entry(
             return unsafe_("an overlay file over its size cap");
         }
     }
-    Ok((rel, is_dir))
+    Ok(Some((rel, is_dir)))
 }
 
 /// fsyncs every file and directory under `dir`, `dir` included, children before their

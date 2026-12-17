@@ -7,7 +7,10 @@
 
 mod common;
 
-use common::{script, test_config, tool_calls_sse, tool_results, within};
+use common::{
+    commit_append, commit_edits, script, test_config, tool_calls_sse, tool_results, within,
+    working_copy,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,25 +32,6 @@ const HOST: &str = "src/host.ts";
 const FS_SEARCH: &str = "src/builtins/fs-search/index.ts";
 const FS_SEARCH_PACKAGE: &str = "src/builtins/fs-search/package.json";
 
-fn draft(dir: &Path, rel: &str) -> PathBuf {
-    dir.join("vfs/workspace/src-drafts").join(rel)
-}
-
-/// The draft `edit_source` made of `rel`, with `from` replaced by `to` (which must occur once).
-fn edit_draft(dir: &Path, rel: &str, from: &str, to: &str) {
-    let p = draft(dir, rel);
-    let text = std::fs::read_to_string(&p).unwrap();
-    assert_eq!(text.matches(from).count(), 1, "{rel}: {from:?}");
-    std::fs::write(&p, text.replacen(from, to, 1)).unwrap();
-}
-
-fn append_draft(dir: &Path, rel: &str, tail: &str) {
-    let p = draft(dir, rel);
-    let mut text = std::fs::read_to_string(&p).unwrap();
-    text.push_str(tail);
-    std::fs::write(&p, text).unwrap();
-}
-
 /// The scripts of a model that makes one tool call per turn, in order.
 fn scripts(calls: &[(&'static str, Value)]) -> Vec<Vec<Step>> {
     calls
@@ -59,10 +43,6 @@ fn scripts(calls: &[(&'static str, Value)]) -> Vec<Vec<Step>> {
             ]
         })
         .collect()
-}
-
-fn edit_call(path: &'static str) -> (&'static str, Value) {
-    ("edit_source", json!({ "path": path }))
 }
 
 fn propose_call(description: &'static str) -> (&'static str, Value) {
@@ -87,6 +67,8 @@ fn config(
     build: Build,
 ) -> (pidroid_core::agent::AgentConfig, Arc<BaseConverter>) {
     let mut cfg = test_config(dir, origin);
+    // The proposals read PiDroid's repository, which the first start seeds.
+    cfg.debug_skip_source_repo = false;
     let counted = Arc::new(BaseConverter::new());
     cfg.debug_js_pipeline = Some((
         match build {
@@ -138,12 +120,11 @@ impl Rig {
             .expect("a tool result")
     }
 
-    /// Proposes `HOST` with a comment appended: `edit_source`, the edit, `propose_source_change`. Returns the card's id.
+    /// Commits `tail` appended to `HOST` and proposes it (`propose_source_change`). Returns the card's id.
     async fn propose_comment(&self, tail: &str) -> String {
-        self.step().await;
-        append_draft(&self.dir, HOST, tail);
+        commit_append(&self.dir, HOST, tail);
         let t = self.step().await;
-        assert!(t.starts_with("Snapshotted 1 changed file ("), "{t}");
+        assert!(t.contains(": 1 changed file ("), "{t}");
         self.agent
             .source_proposals()
             .card()
@@ -201,17 +182,17 @@ async fn restart(dir: &Path, cfg: impl Fn() -> pidroid_core::agent::AgentConfig)
 }
 
 #[tokio::test]
-async fn install_installs_the_shown_snapshot_and_restarts_when_idle() {
+async fn install_installs_the_shown_commit_and_restarts_when_idle() {
     let dir = tempfile::tempdir().unwrap();
     let rig = start(
         dir.path(),
-        scripts(&[edit_call(HOST), propose_call("add a comment")]),
+        scripts(&[propose_call("add a comment")]),
         Build::Base,
     )
     .await;
     let id = rig.propose_comment("\n// shown on the card\n").await;
-    // The draft changes after the card was shown: the install is of the snapshot, not of the drafts.
-    append_draft(dir.path(), HOST, "// edited after the card\n");
+    // The repository changes after the card was shown: the install is of the commit the card named.
+    commit_append(dir.path(), HOST, "// edited after the card\n");
     assert_eq!(active(dir.path()), None);
     rig.agent.answer_source_proposal(&id, true).unwrap();
     rig.booted(2).await;
@@ -233,8 +214,8 @@ async fn install_waits_for_a_running_turn_and_a_parked_task_survives_the_restart
     let gate = Arc::new(tokio::sync::Notify::new());
     let mut gated = vec![Step::Gate(gate.clone())];
     gated.extend(script(HELLO));
-    let mut all = scripts(&[edit_call(HOST), propose_call("a comment")]);
-    // Request 5: the write that parks. 6: the turn that is running when the user installs. 7: the write's answer.
+    let mut all = scripts(&[propose_call("a comment")]);
+    // Request 3: the write that parks. 4: the turn that is running when the user installs. 5: the write's answer.
     all.push(script(TOOL_WRITE));
     all.push(gated);
     all.push(script(HELLO));
@@ -255,7 +236,7 @@ async fn install_waits_for_a_running_turn_and_a_parked_task_survives_the_restart
         tokio::spawn(async move { agent.submit("long", "long1", Some(&other)).await })
     };
     within("the request", async {
-        while rig.server.requests().len() < 6 {
+        while rig.server.requests().len() < 4 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -302,11 +283,7 @@ async fn crash_between_generation_write_and_restart_boots_the_new_generation_onc
     let gate = Arc::new(tokio::sync::Notify::new());
     let mut gated = vec![Step::Gate(gate.clone())];
     gated.extend(script(HELLO));
-    let mut all = scripts(&[
-        edit_call(FS_SEARCH),
-        edit_call(FS_SEARCH_PACKAGE),
-        propose_call("an echo tool"),
-    ]);
+    let mut all = scripts(&[propose_call("an echo tool")]);
     all.push(gated);
     let rig = start(dir.path(), all, Build::Real).await;
     let id = add_echo_tool(&rig).await;
@@ -315,7 +292,7 @@ async fn crash_between_generation_write_and_restart_boots_the_new_generation_onc
         tokio::spawn(async move { agent.submit("long", "long1", None).await })
     };
     within("the request", async {
-        while rig.server.requests().len() < 7 {
+        while rig.server.requests().len() < 3 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -356,25 +333,26 @@ async fn crash_between_generation_write_and_restart_boots_the_new_generation_onc
     within("close", agent.close()).await.unwrap();
 }
 
-/// `edit_source` and `propose_source_change` for a new tool on `fs-search` (and its tool view), through the model.
-/// The card's id.
+/// A commit that adds a tool to `fs-search` (and its tool view), proposed through the model. The card's id.
 async fn add_echo_tool(rig: &Rig) -> String {
-    rig.step().await;
-    edit_draft(
+    commit_edits(
         &rig.dir,
-        FS_SEARCH,
-        "export const FsSearch = defineExtension({ name: \"fs-search\", tools: [grep, find, ls] });",
-        "const echo = defineTool({\n  name: \"smoke_echo\",\n  description: \"Echoes its text.\",\n  parameters: obj({ text: str({ description: \"What to echo\" }) }),\n  replay: \"safe\",\n  execute: async args => ({ output: [{ type: \"text\", text: `echo:${args.text}` }] }),\n});\n\nexport const FsSearch = defineExtension({ name: \"fs-search\", tools: [grep, find, ls, echo] });",
-    );
-    rig.step().await;
-    edit_draft(
-        &rig.dir,
-        FS_SEARCH_PACKAGE,
-        "\"ls\": { \"displayName\": \"List folder\", \"icon\": \"search\", \"summary\": \"{args.path}\" }",
-        "\"ls\": { \"displayName\": \"List folder\", \"icon\": \"search\", \"summary\": \"{args.path}\" },\n      \"smoke_echo\": { \"displayName\": \"Echo\", \"icon\": \"search\", \"summary\": \"{args.text}\" }",
+        &[
+            (
+                FS_SEARCH,
+                "export const FsSearch = defineExtension({ name: \"fs-search\", tools: [grep, find, ls] });",
+                "const echo = defineTool({\n  name: \"smoke_echo\",\n  description: \"Echoes its text.\",\n  parameters: obj({ text: str({ description: \"What to echo\" }) }),\n  replay: \"safe\",\n  execute: async args => ({ output: [{ type: \"text\", text: `echo:${args.text}` }] }),\n});\n\nexport const FsSearch = defineExtension({ name: \"fs-search\", tools: [grep, find, ls, echo] });",
+            ),
+            (
+                FS_SEARCH_PACKAGE,
+                "\"ls\": { \"displayName\": \"List folder\", \"icon\": \"search\", \"summary\": \"{args.path}\" }",
+                "\"ls\": { \"displayName\": \"List folder\", \"icon\": \"search\", \"summary\": \"{args.path}\" },\n      \"smoke_echo\": { \"displayName\": \"Echo\", \"icon\": \"search\", \"summary\": \"{args.text}\" }",
+            ),
+        ],
+        "Add an echo tool",
     );
     let t = rig.step().await;
-    assert!(t.starts_with("Snapshotted 2 changed files ("), "{t}");
+    assert!(t.contains(": 2 changed files ("), "{t}");
     rig.agent
         .source_proposals()
         .card()
@@ -392,8 +370,6 @@ async fn overlay_adds_a_tool_to_a_builtin_end_to_end() {
     let rig = start(
         dir.path(),
         scripts(&[
-            edit_call(FS_SEARCH),
-            edit_call(FS_SEARCH_PACKAGE),
             propose_call("an echo tool"),
             ("smoke_echo", json!({ "text": "hi" })),
             ("smoke_echo", json!({ "text": "again" })),
@@ -464,19 +440,15 @@ async fn rollback_to_base_only_and_to_an_older_generation() {
     let dir = tempfile::tempdir().unwrap();
     let rig = start(
         dir.path(),
-        scripts(&[
-            edit_call(HOST),
-            propose_call("first"),
-            propose_call("second"),
-        ]),
+        scripts(&[propose_call("first"), propose_call("second")]),
         Build::Base,
     )
     .await;
     let first = rig.propose_comment("\n// one\n").await;
     rig.agent.answer_source_proposal(&first, true).unwrap();
     rig.booted(2).await;
-    // The second proposal is made on the first: the draft already holds its edit.
-    append_draft(dir.path(), HOST, "// two\n");
+    // The second proposal is made on the first: its commit is on top of the first one.
+    commit_append(dir.path(), HOST, "// two\n");
     rig.step().await;
     let second = rig
         .agent
@@ -523,7 +495,8 @@ fn install_empty_generation(dir: &Path) -> u64 {
         .install(
             &Overlay::default(),
             GenMeta {
-                base_commit: base.manifest.build_commit.clone(),
+                base_commit: base.manifest.repo_commit.clone(),
+                commit: base.manifest.repo_commit.clone(),
                 interface: base.manifest.interface_version,
                 created_ms: 7,
                 smoke: Default::default(),
@@ -650,7 +623,8 @@ async fn rollback_is_reachable_with_the_agent_down() {
                 .install(
                     &Overlay::default(),
                     GenMeta {
-                        base_commit: base.manifest.build_commit.clone(),
+                        base_commit: base.manifest.repo_commit.clone(),
+                        commit: base.manifest.repo_commit.clone(),
                         interface: base.manifest.interface_version,
                         created_ms: 7,
                         smoke: Default::default(),
@@ -712,7 +686,8 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
             .install(
                 &overlay,
                 GenMeta {
-                    base_commit: base.manifest.build_commit.clone(),
+                    base_commit: base.manifest.repo_commit.clone(),
+                    commit: base.manifest.repo_commit.clone(),
                     interface: base.manifest.interface_version,
                     created_ms: 7,
                     smoke: Default::default(),
@@ -750,72 +725,627 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
     within("close", agent.close()).await.unwrap();
 }
 
-/// An overlay that no longer fits the installed base (what an APK update leaves): the start reconciles it before the
-/// watchdog sees it. The base boots, the edit stays readable for the agent, one Inbox item says so, no boot is counted and
-/// no watchdog notice is filed; the next start files nothing more.
-#[tokio::test]
-async fn an_overlay_that_no_longer_fits_is_parked_at_start_with_one_inbox_item() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = pidroid_core::jsbuild::install_base(dir.path()).unwrap();
-    let mut overlay = Overlay::default();
-    overlay.files.insert(
-        HOST.to_string(),
-        pidroid_core::jsbuild::OverlayEntry::Edited {
-            bytes: b"export {};\n".to_vec(),
-            // The base file this edit was made against is not the installed one.
-            base_hash: "0".repeat(64),
-        },
+/// Runs `git` in `dir` with no user or system configuration, fixed identities and `env`.
+fn git_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> String {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Ann")
+        .env("GIT_AUTHOR_EMAIL", "ann@example.com")
+        .env("GIT_COMMITTER_NAME", "Ann")
+        .env("GIT_COMMITTER_EMAIL", "ann@example.com");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    GenerationStore::open(dir.path())
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// Writes a commit into the working copy of `root` whose tree is `tree_of`'s with `edits` (`(path from the
+/// repository's root, new text)`, `None` deletes), with `parents`, touching no ref, index or work-tree file. Its id.
+fn commit_tree(
+    root: &Path,
+    tree_of: &str,
+    parents: &[&str],
+    edits: &[(&str, Option<&str>)],
+    message: &str,
+) -> String {
+    let work = working_copy(root);
+    let scratch = tempfile::tempdir().unwrap();
+    let index = scratch.path().join("index");
+    let env = [("GIT_INDEX_FILE", index.as_path())];
+    git_env(&work, &["read-tree", tree_of], &env);
+    for (path, text) in edits {
+        match text {
+            Some(text) => {
+                let file = scratch.path().join("blob");
+                std::fs::write(&file, text).unwrap();
+                let blob = git_env(&work, &["hash-object", "-w", &file.to_string_lossy()], &[]);
+                git_env(
+                    &work,
+                    &[
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &format!("100644,{blob},{path}"),
+                    ],
+                    &env,
+                );
+            }
+            None => {
+                git_env(&work, &["update-index", "--force-remove", path], &env);
+            }
+        }
+    }
+    let tree = git_env(&work, &["write-tree"], &env);
+    let mut args = vec!["commit-tree", tree.as_str(), "-m", message];
+    for p in parents {
+        args.push("-p");
+        args.push(*p);
+    }
+    git_env(&work, &args, &[])
+}
+
+/// `runtime-js/<path>` at `rev` in the working copy of `root`.
+fn show(root: &Path, rev: &str, path: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["show", &format!("{rev}:{path}")])
+        .current_dir(working_copy(root))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The line the older PiDroid had at the end of [`HOST`] and the installed one does not: what the update changed.
+const OLD_LINE: &str = "// a line the earlier PiDroid had\n";
+
+/// An installed generation made on an earlier PiDroid, as an APK update leaves it: in the working copy and Rust's
+/// store, the earlier shipped commit (the installed one with [`OLD_LINE`] added to [`HOST`]) and the user's `commits`
+/// on it (each a message and its edits, `(path from runtime-js/, new text or None)`), installed as the active
+/// generation from the last one.
+struct Update {
+    old_base: String,
+    commits: Vec<String>,
+    base: BaseManifest,
+}
+
+impl Update {
+    fn tip(&self) -> &str {
+        self.commits.last().unwrap()
+    }
+
+    /// The ref the replay writes into the working copy.
+    fn rebased_ref(&self) -> String {
+        format!("refs/pidroid/rebased/{}", &self.base.repo_commit[..12])
+    }
+}
+
+/// The text of `runtime-js/<path>` in the installed base.
+fn base_text(dir: &Path, path: &str) -> String {
+    std::fs::read_to_string(dir.join("js/base").join(path)).unwrap()
+}
+
+fn an_update(
+    dir: &Path,
+    commits: &[(&str, &[(&str, Option<String>)])],
+    interface_delta: i64,
+) -> Update {
+    // The first start: the base, the store and the working copy.
+    let base = pidroid_core::jsbuild::install_base(dir).unwrap().manifest;
+    let shipped = base.repo_commit.clone();
+    let host_now = base_text(dir, HOST);
+    let host_then = format!("{host_now}{OLD_LINE}");
+    let old_base = commit_tree(
+        dir,
+        &shipped,
+        &[],
+        &[(&format!("runtime-js/{HOST}"), Some(&host_then))],
+        "PiDroid, an earlier version",
+    );
+    let mut ids: Vec<String> = Vec::new();
+    let mut overlay = Overlay::default();
+    for (message, edits) in commits {
+        let parent = ids.last().cloned().unwrap_or_else(|| old_base.clone());
+        let full: Vec<(String, Option<&str>)> = edits
+            .iter()
+            .map(|(p, t)| {
+                let path = if p.starts_with("src/") {
+                    format!("runtime-js/{p}")
+                } else {
+                    p.to_string()
+                };
+                (path, t.as_deref())
+            })
+            .collect();
+        let refs: Vec<(&str, Option<&str>)> = full.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+        ids.push(commit_tree(dir, &parent, &[&parent], &refs, message));
+        for (p, t) in edits.iter() {
+            if !p.starts_with("src/") {
+                continue;
+            }
+            let then = if *p == HOST {
+                host_then.clone()
+            } else {
+                base_text(dir, p)
+            };
+            let base_hash = pidroid_core::jsbuild::overlay::hex_sha256(then.as_bytes());
+            let entry = match t {
+                Some(t) => pidroid_core::jsbuild::OverlayEntry::Edited {
+                    bytes: t.as_bytes().to_vec(),
+                    base_hash,
+                },
+                None => pidroid_core::jsbuild::OverlayEntry::Deleted { base_hash },
+            };
+            overlay.files.insert(p.to_string(), entry);
+        }
+    }
+    // The proposal that installed them imported them into the store.
+    let oid = |h: &str| gix::ObjectId::from_hex(h.as_bytes()).unwrap();
+    let wc = pidroid_core::jsbuild::git::open_isolated(&working_copy(dir)).unwrap();
+    let store = pidroid_core::jsbuild::git::open_isolated(&dir.join("js/git")).unwrap();
+    pidroid_core::jsbuild::git::import(
+        &wc,
+        &store,
+        oid(ids.last().unwrap()),
+        oid(&shipped),
+        Default::default(),
+    )
+    .unwrap();
+    GenerationStore::open(dir)
         .unwrap()
         .install(
             &overlay,
             GenMeta {
-                base_commit: "an-older-build".into(),
-                interface: base.manifest.interface_version,
+                base_commit: old_base.clone(),
+                commit: ids.last().unwrap().clone(),
+                interface: (i64::from(base.interface_version) + interface_delta) as u32,
                 created_ms: 7,
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
-                description: "old edit".into(),
+                description: "my change".into(),
             },
         )
         .unwrap();
+    Update {
+        old_base,
+        commits: ids,
+        base,
+    }
+}
+
+/// `text` with `tail` appended.
+fn plus(text: String, tail: &str) -> Option<String> {
+    Some(format!("{text}{tail}"))
+}
+
+/// The notices of `kind` `SourceUpdate` (the update's items).
+fn update_notices(agent: &Agent) -> Vec<Value> {
+    agent
+        .notices()
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == pidroid_core::policy::NoticeKind::SourceUpdate)
+        .map(|n| n.detail)
+        .collect()
+}
+
+/// The working copy's `HEAD`, its branch and `git status`, which the replay must not change.
+fn user_state(dir: &Path) -> (String, String, String) {
+    let work = working_copy(dir);
+    (
+        git_env(&work, &["rev-parse", "HEAD"], &[]),
+        git_env(&work, &["symbolic-ref", "HEAD"], &[]),
+        git_env(&work, &["status", "--porcelain"], &[]),
+    )
+}
+
+/// The generations' metadata, newest last.
+fn active_meta(dir: &Path) -> GenMeta {
+    let (_, _, meta) = GenerationStore::peek(dir).unwrap().active().unwrap();
+    meta
+}
+
+/// A reconciliation run outside an agent start, building with the base build.
+fn reconcile_env(dir: &Path) -> pidroid_core::jsbuild::ReconcileEnv {
+    let (cfg, converter) = config(dir, "http://127.0.0.1:9", Build::Base);
+    pidroid_core::jsbuild::ReconcileEnv {
+        root: dir.to_path_buf(),
+        store: Arc::new(GenerationStore::open(dir).unwrap()),
+        evaluator: Arc::new(pidroid_core::jsbuild::CandidateEnv::new(
+            converter,
+            Arc::new(pidroid_core::jsbuild::test_support::MemoCompiler),
+            cfg.sandbox.clone(),
+        )),
+        clock: Arc::new(pidroid_core::broker::SystemClock),
+    }
+}
+
+/// Two commits that do not touch what the update changed: replayed onto the new base, built, checked and installed at
+/// the start, before the watchdog sees anything. The working copy gets the replayed commits under their ref, and its
+/// `HEAD`, branch and work tree stay as they were. One Inbox item names the ref; the next start files nothing more.
+#[tokio::test]
+async fn update_with_a_clean_change_carries_it_over() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let u = an_update(
+        dir.path(),
+        &[
+            (
+                "Comment fs-search",
+                &[(FS_SEARCH, plus(fs.clone(), "\n// mine\n"))],
+            ),
+            (
+                "Comment it again",
+                &[(FS_SEARCH, plus(fs, "\n// mine\n// and more\n"))],
+            ),
+        ],
+        0,
+    );
+    let before = user_state(dir.path());
     let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
     let agent = restart(dir.path(), cfg).await;
     assert_eq!(agent.debug_boots(), 1);
-    assert_eq!(active(dir.path()), None, "the base boots");
-    // One folder per update, named for its build.
-    let folders: Vec<_> = std::fs::read_dir(dir.path().join("vfs/workspace/src-parked"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    assert_eq!(folders.len(), 1, "{folders:?}");
+    let meta = active_meta(dir.path());
+    assert_eq!(meta.base_commit, u.base.repo_commit);
+    assert_ne!(meta.commit, u.tip(), "a new commit");
+    assert_eq!(meta.description, "my change");
+    let work = working_copy(dir.path());
+    // Two replayed commits on the new base, in the working copy under their ref.
     assert_eq!(
-        std::fs::read(folders[0].join(HOST)).unwrap(),
-        b"export {};\n"
+        git_env(&work, &["rev-parse", &u.rebased_ref()], &[]),
+        meta.commit
     );
-    let notices = agent.notices().unwrap();
-    let parked_notices = notices
-        .iter()
-        .filter(|n| n.kind == pidroid_core::policy::NoticeKind::SourceEditsParked)
-        .count();
-    assert_eq!(parked_notices, 1, "{notices:?}");
-    assert!(notices
+    assert_eq!(
+        git_env(
+            &work,
+            &[
+                "rev-list",
+                "--first-parent",
+                &format!("{}..{}", u.base.repo_commit, meta.commit)
+            ],
+            &[]
+        )
+        .lines()
+        .count(),
+        2
+    );
+    git_env(
+        &work,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            &u.base.repo_commit,
+            &meta.commit,
+        ],
+        &[],
+    );
+    assert_eq!(
+        git_env(
+            &work,
+            &["log", "-1", "--format=%s %an %cn %ce", &meta.commit],
+            &[]
+        ),
+        "Comment it again Ann PiDroid build@pidroid.invalid"
+    );
+    assert!(
+        show(dir.path(), &meta.commit, &format!("runtime-js/{FS_SEARCH}"))
+            .ends_with("// mine\n// and more\n")
+    );
+    // The update's own change stands.
+    assert!(!show(dir.path(), &meta.commit, &format!("runtime-js/{HOST}")).contains(OLD_LINE));
+    assert!(active_file(dir.path(), FS_SEARCH).ends_with("// mine\n// and more\n"));
+    assert_eq!(
+        user_state(dir.path()),
+        before,
+        "HEAD, the branch and the work tree are untouched"
+    );
+    let notices = update_notices(&agent);
+    assert_eq!(
+        notices,
+        [json!({
+            "result": "applied",
+            "base": &u.base.repo_commit[..12],
+            "rebased": &u.base.repo_commit[..12],
+        })]
+    );
+    assert!(agent
+        .notices()
+        .unwrap()
         .iter()
         .all(|n| n.kind != pidroid_core::policy::NoticeKind::SourceBootFallback));
-    assert!(!dir.path().join("js/overlay/reconcile-notice.json").exists());
     let list = list_generations(dir.path());
-    assert_eq!(list.len(), 1);
-    assert!(list[0].parked.is_some());
+    assert_eq!(list.len(), 2);
+    assert!(list
+        .iter()
+        .any(|g| g.meta.commit == u.tip() && g.parked.is_some()));
     within("close", agent.close()).await.unwrap();
     let agent = restart(dir.path(), cfg).await;
-    assert_eq!(agent.notices().unwrap().len(), notices.len());
+    assert_eq!(update_notices(&agent).len(), 1);
+    assert_eq!(active_meta(dir.path()), meta);
     within("close", agent.close()).await.unwrap();
 }
 
-/// A backup made against another build is restored with its generation active (a restore compares
-/// nothing with the base), and the first start reconciles it as after an APK update: the edit that no longer fits is
-/// parked and readable, the base boots, one Inbox item says so, and no watchdog count carried over.
+/// A commit that edits what the update changed: the base boots alone, the generation is set aside, and one Inbox item
+/// names the commit and its file.
+#[tokio::test]
+async fn update_with_overlapping_change_boots_the_base_and_names_the_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let host = base_text(dir.path(), HOST);
+    let u = an_update(
+        dir.path(),
+        &[
+            ("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))]),
+            (
+                "Reword the last line\n\nMore about it.",
+                &[(HOST, plus(host, "// my version of that line\n"))],
+            ),
+        ],
+        0,
+    );
+    let before = user_state(dir.path());
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(active(dir.path()), None, "the base boots");
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "conflict");
+    assert_eq!(notices[0]["subject"], "Reword the last line");
+    assert_eq!(notices[0]["files"], json!([format!("runtime-js/{HOST}")]));
+    assert_eq!(notices[0]["base"], &u.base.repo_commit[..12]);
+    let list = list_generations(dir.path());
+    assert_eq!(list.len(), 1);
+    assert!(list[0].parked.is_some());
+    let work = working_copy(dir.path());
+    assert!(std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "-q", &u.rebased_ref()])
+        .current_dir(&work)
+        .output()
+        .unwrap()
+        .stdout
+        .is_empty());
+    assert_eq!(user_state(dir.path()), before);
+    within("close", agent.close()).await.unwrap();
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(update_notices(&agent).len(), 1, "no second item");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A commit the new base already has is dropped; the rest is carried over on top of the new base.
+#[tokio::test]
+async fn upstreamed_commit_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let host = base_text(dir.path(), HOST);
+    let u = an_update(
+        dir.path(),
+        &[
+            ("Drop the old line", &[(HOST, Some(host))]),
+            ("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))]),
+        ],
+        0,
+    );
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    let meta = active_meta(dir.path());
+    let work = working_copy(dir.path());
+    // One commit, right on the new base.
+    assert_eq!(
+        git_env(&work, &["rev-parse", &format!("{}^", meta.commit)], &[]),
+        u.base.repo_commit
+    );
+    assert_eq!(
+        git_env(&work, &["log", "-1", "--format=%s", &meta.commit], &[]),
+        "Comment fs-search"
+    );
+    let (_, overlay, _) = GenerationStore::peek(dir.path()).unwrap().active().unwrap();
+    assert_eq!(overlay.files.keys().collect::<Vec<_>>(), [FS_SEARCH]);
+    assert_eq!(update_notices(&agent)[0]["result"], "applied");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A merge commit among the installed commits is a conflict: the base boots, and the item names the merge.
+#[tokio::test]
+async fn a_merge_commit_in_the_chain_counts_as_a_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let u = an_update(
+        dir.path(),
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    let side = commit_tree(
+        dir.path(),
+        &u.old_base,
+        &[&u.old_base],
+        &[("README.md", Some("side\n"))],
+        "Side",
+    );
+    let merge = commit_tree(
+        dir.path(),
+        u.tip(),
+        &[u.tip(), &side],
+        &[("README.md", Some("side\n"))],
+        "Merge the side branch",
+    );
+    let oid = |h: &str| gix::ObjectId::from_hex(h.as_bytes()).unwrap();
+    pidroid_core::jsbuild::git::import(
+        &pidroid_core::jsbuild::git::open_isolated(&working_copy(dir.path())).unwrap(),
+        &pidroid_core::jsbuild::git::open_isolated(&dir.path().join("js/git")).unwrap(),
+        oid(&merge),
+        oid(&u.base.repo_commit),
+        Default::default(),
+    )
+    .unwrap();
+    let store = GenerationStore::open(dir.path()).unwrap();
+    let (_, overlay, mut meta) = store.read_active().unwrap().unwrap();
+    meta.commit = merge;
+    store.install(&overlay, meta).unwrap();
+    drop(store);
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(active(dir.path()), None);
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "conflict");
+    assert_eq!(notices[0]["subject"], "Merge the side branch");
+    assert_eq!(notices[0]["files"], json!(["README.md"]));
+    within("close", agent.close()).await.unwrap();
+}
+
+/// An interface-version change: nothing is replayed or built, and the item lists every commit's files.
+#[tokio::test]
+async fn interface_change_lists_every_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let pkg = base_text(dir.path(), FS_SEARCH_PACKAGE);
+    an_update(
+        dir.path(),
+        &[
+            ("First", &[(FS_SEARCH, plus(fs, "\n// mine\n"))]),
+            (
+                "Second",
+                &[
+                    (FS_SEARCH_PACKAGE, plus(pkg, "\n")),
+                    ("README.md", Some("mine\n".into())),
+                ],
+            ),
+        ],
+        -1,
+    );
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(active(dir.path()), None);
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "conflict");
+    assert_eq!(notices[0]["subject"], "First");
+    assert_eq!(
+        notices[0]["files"],
+        json!([
+            "README.md",
+            format!("runtime-js/{FS_SEARCH}"),
+            format!("runtime-js/{FS_SEARCH_PACKAGE}"),
+        ])
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
+/// With the working copy gone, the replay still runs from the store: the generation is carried over, and nothing is
+/// written where the working copy was.
+#[tokio::test]
+async fn replay_works_with_the_working_copy_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let u = an_update(
+        dir.path(),
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    std::fs::remove_dir_all(working_copy(dir.path())).unwrap();
+    // `reconcile_with` installs the base, which seeds a new working copy; this start runs with none. Switched back
+    // before any assertion, so the process-wide switch outlives nothing but this call.
+    pidroid_core::jsbuild::repo::debug_skip(true);
+    let env = reconcile_env(dir.path());
+    let report = within("reconcile", pidroid_core::jsbuild::reconcile_with(&env)).await;
+    pidroid_core::jsbuild::repo::debug_skip(false);
+    let report = report.unwrap().unwrap();
+    assert!(!working_copy(dir.path()).exists());
+    let id = report.generation.expect("carried over");
+    assert_eq!(active(dir.path()), Some(id));
+    let meta = active_meta(dir.path());
+    assert_eq!(meta.base_commit, u.base.repo_commit);
+    assert_ne!(meta.commit, u.tip());
+    assert!(active_file(dir.path(), FS_SEARCH).ends_with("// mine\n"));
+    assert!(matches!(
+        report.notice,
+        Some(pidroid_core::jsbuild::UpdateNotice::Applied { .. })
+    ));
+}
+
+/// A start cut off after the replay and before the new generation is active leaves the old one active; the next start
+/// replays again to the same commits and installs them.
+#[tokio::test]
+async fn cut_off_replay_reruns() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let u = an_update(
+        dir.path(),
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    let old = active(dir.path());
+    let env = reconcile_env(dir.path());
+    env.store.fail_next_install_before_flip();
+    assert!(
+        within("reconcile", pidroid_core::jsbuild::reconcile_with(&env))
+            .await
+            .is_err()
+    );
+    drop(env);
+    assert_eq!(active(dir.path()), old, "still the old generation");
+    let work = working_copy(dir.path());
+    let written = git_env(&work, &["rev-parse", &u.rebased_ref()], &[]);
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    let meta = active_meta(dir.path());
+    assert_eq!(meta.commit, written, "the same commits again");
+    assert_eq!(update_notices(&agent).len(), 1);
+    let list = list_generations(dir.path());
+    assert_eq!(list.len(), 2, "no half-written generation is left");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A commit that also changes a file outside `runtime-js/src` is carried over whole: the README change is in the
+/// replayed commit, and only the JS is installed.
+#[tokio::test]
+async fn a_change_outside_src_rides_along() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let readme = show(dir.path(), "HEAD", "README.md");
+    an_update(
+        dir.path(),
+        &[(
+            "Comment fs-search and say so",
+            &[
+                (FS_SEARCH, plus(fs, "\n// mine\n")),
+                ("README.md", plus(readme, "\nfs-search has a comment.\n")),
+            ],
+        )],
+        0,
+    );
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    let meta = active_meta(dir.path());
+    assert!(show(dir.path(), &meta.commit, "README.md").ends_with("\nfs-search has a comment.\n"));
+    let (_, overlay, _) = GenerationStore::peek(dir.path()).unwrap().active().unwrap();
+    assert_eq!(overlay.files.keys().collect::<Vec<_>>(), [FS_SEARCH]);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A generation whose commit is not in the store (here a backup made against another build, restored with its
+/// generation active): the first start cannot replay it, so the base boots, the generation is set aside and one Inbox
+/// item says why. No watchdog count carried over.
 #[tokio::test]
 async fn restore_with_a_different_base_runs_reconcile_on_first_start() {
     let tmp = tempfile::tempdir().unwrap();
@@ -835,7 +1365,8 @@ async fn restore_with_a_different_base_runs_reconcile_on_first_start() {
         .install(
             &overlay,
             GenMeta {
-                base_commit: "the-exporting-build".into(),
+                base_commit: "1".repeat(40),
+                commit: "2".repeat(40),
                 interface: base.manifest.interface_version,
                 created_ms: 7,
                 smoke: Default::default(),
@@ -865,25 +1396,69 @@ async fn restore_with_a_different_base_runs_reconcile_on_first_start() {
     let agent = restart(&dest, cfg).await;
     assert_eq!(agent.debug_boots(), 1);
     assert_eq!(active(&dest), None, "the base boots");
-    let folders: Vec<_> = std::fs::read_dir(dest.join("vfs/workspace/src-parked"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    assert_eq!(folders.len(), 1, "{folders:?}");
-    assert_eq!(
-        std::fs::read(folders[0].join(HOST)).unwrap(),
-        b"export {};\n"
-    );
-    let parked_notices = agent
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "failed");
+    assert_eq!(notices[0]["files"], json!([format!("runtime-js/{HOST}")]));
+    assert!(agent
         .notices()
         .unwrap()
         .iter()
-        .filter(|n| n.kind == pidroid_core::policy::NoticeKind::SourceEditsParked)
-        .count();
-    assert_eq!(parked_notices, 1);
+        .all(|n| n.kind != pidroid_core::policy::NoticeKind::SourceBootFallback));
+    assert!(!dest.join("js/overlay/reconcile-notice.json").exists());
     let list = list_generations(&dest);
     assert_eq!(list.len(), 1);
     assert!(list[0].parked.is_some());
+    within("close", agent.close()).await.unwrap();
+    let agent = restart(&dest, cfg).await;
+    assert_eq!(update_notices(&agent).len(), 1);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A backup made on an earlier PiDroid (an installed generation on an earlier shipped commit), restored on a phone
+/// whose APK ships a newer commit: the backup carries Rust's store whole, so the first start replays the commits onto
+/// the new base as after an update, and the change is carried over.
+#[tokio::test]
+async fn restore_under_a_newer_apk_replays_the_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, dest) = (tmp.path().join("src"), tmp.path().join("dest"));
+    let fs = {
+        pidroid_core::jsbuild::install_base(&src).unwrap();
+        base_text(&src, FS_SEARCH)
+    };
+    let u = an_update(
+        &src,
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    pidroid_core::export::debug_set_work_factor(Some(10));
+    let archive = tmp.path().join("backup.age");
+    pidroid_core::export::export_dir(&src, &archive, "pass").unwrap();
+    let digest = pidroid_core::export::inspect_archive(&archive, "pass")
+        .unwrap()
+        .digest;
+    pidroid_core::export::restore(
+        &dest,
+        &archive,
+        "pass",
+        pidroid_core::export::RestoreConfirm::Digest(digest),
+    )
+    .unwrap();
+    // As exported: the generation is on the earlier base, and the store holds that base's objects.
+    assert_eq!(active(&dest), Some(1));
+    assert_eq!(active_meta(&dest).base_commit, u.old_base);
+
+    let cfg = || config(&dest, "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(&dest, cfg).await;
+    assert_eq!(agent.debug_boots(), 1);
+    let meta = active_meta(&dest);
+    assert_eq!(meta.base_commit, u.base.repo_commit);
+    assert_ne!(meta.commit, u.tip(), "a new commit");
+    assert!(show(&dest, &meta.commit, &format!("runtime-js/{FS_SEARCH}")).ends_with("\n// mine\n"));
+    assert!(active_file(&dest, FS_SEARCH).ends_with("\n// mine\n"));
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "applied");
     within("close", agent.close()).await.unwrap();
 }
 
@@ -907,7 +1482,8 @@ fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &s
         .install(
             &overlay,
             GenMeta {
-                base_commit: base.manifest.build_commit.clone(),
+                base_commit: base.manifest.repo_commit.clone(),
+                commit: base.manifest.repo_commit.clone(),
                 interface: base.manifest.interface_version,
                 created_ms: 7,
                 smoke: Default::default(),

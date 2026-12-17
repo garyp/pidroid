@@ -117,10 +117,10 @@ pub enum NoticeKind {
     /// An overlay generation of PiDroid's own code kept the app from starting twice in a row, so the boot watchdog set it
     /// aside and the original code runs. `{generation}`.
     SourceBootFallback,
-    /// An APK update brought a new version of PiDroid's code, and some of the user's code edits no longer fit it, so they were
-    /// set aside. `{files, count, whole, reason}`: the parked paths (capped), how many, whether the whole
-    /// overlay was set aside, and why.
-    SourceEditsParked,
+    /// An APK update brought a new version of PiDroid's code, and the user's installed commits were replayed onto it
+    /// ([`crate::jsbuild::StartReport::notice_detail`]): carried over, in conflict with it, or failing its check.
+    /// `{result, base, rebased, subject, files, count, reason}`.
+    SourceUpdate,
 }
 
 impl NoticeKind {
@@ -143,7 +143,7 @@ impl NoticeKind {
         Self::DevicePermissionOff,
         Self::SourceInstallFailed,
         Self::SourceBootFallback,
-        Self::SourceEditsParked,
+        Self::SourceUpdate,
     ];
 
     /// The stored name.
@@ -166,7 +166,8 @@ impl NoticeKind {
             Self::DevicePermissionOff => "DevicePermissionOff",
             Self::SourceInstallFailed => "SourceInstallFailed",
             Self::SourceBootFallback => "SourceBootFallback",
-            Self::SourceEditsParked => "SourceEditsParked",
+            // The stored name is part of `policy.db`'s format (schema version 10) and stays as it is.
+            Self::SourceUpdate => "SourceEditsParked",
         }
     }
 

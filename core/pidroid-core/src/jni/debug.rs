@@ -1471,7 +1471,8 @@ fn source_loop_install(core: &Core) -> Result<Value, String> {
         .install(
             &overlay,
             GenMeta {
-                base_commit: base.manifest.build_commit.clone(),
+                base_commit: base.manifest.repo_commit.clone(),
+                commit: base.manifest.repo_commit.clone(),
                 interface: base.manifest.interface_version,
                 created_ms: SystemClock.now_ms(),
                 smoke: Default::default(),

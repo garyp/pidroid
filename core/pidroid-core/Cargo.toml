@@ -118,6 +118,10 @@ http-body-util = { workspace = true }
 # The debug mock model server, started by the debug JNI (`test-hooks` only; spec C25).
 test-support = { path = "../test-support", optional = true }
 
+# PiDroid's JS source as a git working copy: Rust reads, replays and checks out commits itself
+# (src/jsbuild/git.rs). Smallest feature set: no network, credential, HTTP or command features.
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "merge", "worktree-mutation", "unstable"] }
+
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.
 [build-dependencies]

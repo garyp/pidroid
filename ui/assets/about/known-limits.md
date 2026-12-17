@@ -80,15 +80,15 @@ PiDroid 2.0.
   other built-in change (tools, tool views, skills, what extensions may import) works from the phone.
 - **An import from outside the shipped npm files fails.** An edit can use only the package files PiDroid carries.
 - **One version of your changes is active at a time.**
-- **A pull request needs a build from a clean commit on `garyp/pidroid`.** PiDroid refuses when its build commit is
-  unknown, has uncommitted changes, or is not on `main`.
+- **Sharing a change needs a remote that has the commit PiDroid was built from.** The AI fetches `origin/main` and
+  cherry-picks its commits onto it before it pushes a branch.
 - **The code you approve is untrusted, and its card has no fingerprint.** The signed trusted side is a later phase.
 - **A version set aside by PiDroid cannot be turned on again from Settings.** PiDroid sets a version aside when it
-  keeps PiDroid from starting, or when an update leaves it out. Its edits stay as parked files the AI can re-apply.
+  keeps PiDroid from starting, or when an update leaves it out. Its commits stay in the working copy, where the AI can propose them again.
 - **Two times Android stops PiDroid in a row while it starts on new code count as two failed starts.** The second
   one sets the version aside, though the code was not at fault.
-- **Opening a pull request shows about six network cards.** There is one for each GitHub address the request uses,
-  unless you allow the whole site.
+- **Pushing a branch shows network cards.** There is one for each GitHub address the push uses, unless you allow the
+  whole site.
 - **If the check after an update can never run on your phone, PiDroid stays on the original code.** Your edits are
   not lost.
 

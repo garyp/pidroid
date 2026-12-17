@@ -2,8 +2,8 @@
 //!
 //! An install consumes the user's approval ([`SourceProposals::take_approved`]) on every attempt, whether it then
 //! succeeds or fails: while the approval stays, no new proposal can be staged. It installs exactly what the card showed:
-//! the pinned [`super::DraftSet`] and the bytecode of the candidate that passed ([`CandidateReport::bundle`]), never the
-//! drafts as they are now. In order:
+//! the pinned [`super::ProposedCommit`] and the bytecode of the candidate that passed ([`CandidateReport::bundle`]), never the
+//! working copy as it is later. In order:
 //!
 //! 1. the approval is checked against itself (the report is of this snapshot) and against the disk (the same generation is
 //!    still active on the same base build, [`StagedSource::is_current`]);
@@ -126,11 +126,11 @@ fn write_generation(
 ) -> Result<(u64, Option<u64>), InstallError> {
     let Approved { staged, report, .. } = approved;
     // The report is of this snapshot, the snapshot is the one that was pinned, and the candidate passed.
-    let pinned = staged.drafts.digest;
+    let pinned = staged.proposed.digest;
     if report.digest != pinned
         || report.based_on != staged.based_on
         || report.base_commit != staged.base_commit
-        || staged.drafts.overlay.digest() != pinned
+        || staged.proposed.overlay.digest() != pinned
     {
         return Err(InstallError::NotWhatWasShown);
     }
@@ -139,7 +139,7 @@ fn write_generation(
     };
     let (base, base_tree) = read_base(root)?;
     let store = GenerationStore::open(root).map_err(disk)?;
-    if !staged.is_current(&store, &base.manifest.build_commit) {
+    if !staged.is_current(&store, &base.manifest.repo_commit) {
         return Err(InstallError::Stale);
     }
     let active = store.read_active().map_err(disk)?;
@@ -151,7 +151,7 @@ fn write_generation(
         interface: crate::agent::INTERFACE_VERSION,
     };
     let tree = staged
-        .drafts
+        .proposed
         .overlay
         .apply(&base_tree)
         .map_err(|e| InstallError::Disk(format!("the edits do not apply: {e}")))?;
@@ -182,13 +182,16 @@ fn write_generation(
     }
     let meta = GenMeta {
         base_commit: staged.base_commit.clone(),
+        commit: staged.proposed.commit.clone(),
         interface: crate::agent::INTERFACE_VERSION,
         created_ms: now_ms,
         smoke: SmokeResults::from_steps(&report.smoke),
         snapshot_digest: hex(&pinned),
         description: cut_chars(staged.description.trim(), MAX_DESCRIPTION_CHARS),
     };
-    let id = store.install(&staged.drafts.overlay, meta).map_err(disk)?;
+    let id = store
+        .install(&staged.proposed.overlay, meta)
+        .map_err(disk)?;
     Ok((id, previous))
 }
 
@@ -314,7 +317,7 @@ mod tests {
     use crate::jsbuild::candidate::CandidateReport;
     use crate::jsbuild::card::card as make_card;
     use crate::jsbuild::overlay::{hex_sha256, Overlay, OverlayEntry};
-    use crate::jsbuild::proposal::{DraftSet, StagedSource};
+    use crate::jsbuild::proposal::{ProposedCommit, StagedSource};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -330,6 +333,7 @@ mod tests {
         let mut m = BaseManifest {
             files: Default::default(),
             build_commit: COMMIT.into(),
+            repo_commit: COMMIT.into(),
             interface_version: crate::agent::INTERFACE_VERSION,
             rolldown: pidroid_bundle::ROLLDOWN_VERSION.into(),
             quickjs: "q".into(),
@@ -355,10 +359,9 @@ mod tests {
     }
 
     fn staged(overlay: Overlay, based_on: Option<u64>) -> StagedSource {
-        let digest = overlay.digest();
         StagedSource {
             description: "tidy a".into(),
-            drafts: Arc::new(DraftSet { overlay, digest }),
+            proposed: Arc::new(ProposedCommit::for_test(overlay)),
             based_on,
             base_commit: COMMIT.into(),
         }
@@ -525,6 +528,7 @@ mod tests {
                 &edit(&base, "src/b.ts", "y\n"),
                 GenMeta {
                     base_commit: COMMIT.into(),
+                    commit: COMMIT.into(),
                     interface: 1,
                     created_ms: 1,
                     smoke: Default::default(),
@@ -705,6 +709,7 @@ mod tests {
                 &edit(&base, "src/a.ts", "one\n"),
                 GenMeta {
                     base_commit: COMMIT.into(),
+                    commit: COMMIT.into(),
                     interface: 1,
                     created_ms: 1,
                     smoke: Default::default(),

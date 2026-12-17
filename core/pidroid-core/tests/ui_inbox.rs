@@ -791,18 +791,18 @@ async fn notice_texts() {
 }
 
 /// `NoticeKind::ALL` (18 kinds, among them `McpSignInNeeded`, `DevicePermissionOff`, `SourceInstallFailed`,
-/// `SourceBootFallback` and `SourceEditsParked`) lists the kind, so it is stored and read back by name.
+/// `SourceBootFallback` and `SourceUpdate`) lists the kind, so it is stored and read back by name.
 #[tokio::test]
 async fn notice_kinds_all() {
     assert_eq!(NoticeKind::ALL.len(), 18);
     for kind in [
         NoticeKind::SourceInstallFailed,
         NoticeKind::SourceBootFallback,
-        NoticeKind::SourceEditsParked,
+        NoticeKind::SourceUpdate,
     ] {
         assert!(NoticeKind::ALL.contains(&kind), "{kind:?}");
     }
-    assert_eq!(NoticeKind::SourceEditsParked.as_str(), "SourceEditsParked");
+    assert_eq!(NoticeKind::SourceUpdate.as_str(), "SourceEditsParked");
     assert!(NoticeKind::ALL.contains(&NoticeKind::McpSignInNeeded));
     assert!(NoticeKind::ALL.contains(&NoticeKind::DevicePermissionOff));
     assert_eq!(

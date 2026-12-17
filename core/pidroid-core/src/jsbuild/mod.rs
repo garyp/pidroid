@@ -5,8 +5,8 @@ pub mod cache;
 pub mod candidate;
 pub mod card;
 pub mod derived;
-pub mod export_overlay;
 pub mod generations;
+pub mod git;
 pub mod install;
 pub mod overlay;
 pub mod pipeline;
@@ -15,6 +15,7 @@ pub mod pipeline;
 pub mod prefill;
 pub mod proposal;
 pub mod reconcile;
+pub mod repo;
 pub mod source;
 #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
 pub mod test_support;
@@ -43,13 +44,13 @@ pub use pipeline::{
     CompileError, JsStatus, JsStatusHub, Loaded, Phase, PipelineEnv, PipelineError,
     RuntimeCompiler,
 };
-pub use proposal::{snapshot_drafts, DraftSet, SourceProposals, StagedSource};
+pub use proposal::{ProposedCommit, SourceProposals, StagedSource};
 pub use reconcile::{
     clear_deferred, clear_notice_record, reconcile, reconcile_on_start, reconcile_with, Evaluate,
-    Outcome, ParkedFile, ReconcileEnv, Reconciled, StartReport,
+    Outcome, ReconcileEnv, Reconciled, StartReport, UpdateNotice,
 };
 pub use source::{
-    install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
-    JS_DATA_VERSION, QUICKJS_VERSION,
+    install_base, install_base_unseeded, open_js_dir, BaseManifest, BaseTree, JsDirError,
+    BASE_SHA256, BASE_TGZ, JS_DATA_VERSION, QUICKJS_VERSION,
 };
 pub use watchdog::{Begun, BootWatchdog, ParkReason, MAX_FAILED_BOOTS};

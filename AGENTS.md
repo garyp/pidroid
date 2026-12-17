@@ -29,6 +29,12 @@
 - This applies to PiDroid's own code only. Use an upstream library's own migrations (e.g. Pi Durable's
   `SqliteStorage` schema upgrades) rather than refusing its older data (owner, 2026-12-04).
 
+## Offline self-modification (owner, 2026-12-16)
+
+- Self-modification is core app functionality and must work fully offline from install: no network, account or token.
+  Pushing upstream and tickets are optional extensions to it. Owner decision 34
+  (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs against it.
+
 ## Dependencies (owner, 2026-11-26)
 
 - **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled

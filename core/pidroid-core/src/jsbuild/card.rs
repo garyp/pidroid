@@ -6,7 +6,7 @@
 //! length cap, and the UI shows them as plain text.
 //!
 //! The diff is cut by the extension card's own constants and routine ([`diff_detail`]), against the effective source:
-//! a stale draft copy that would silently revert an approved edit shows as a diff the user can see. There is no
+//! a commit that would silently revert an approved edit shows as a diff the user can see. There is no
 //! fingerprint on this card (spec decision 5).
 
 use pidroid_bundle::Tree;
@@ -26,6 +26,8 @@ pub const MAX_PATH_CHARS: usize = 200;
 pub const MAX_SMOKE_DETAIL_CHARS: usize = 200;
 /// The base's commit as the card shows it, in characters.
 pub const COMMIT_CHARS: usize = 12;
+/// Longest commit message line on the card, in characters.
+pub const MAX_MESSAGE_CHARS: usize = 200;
 /// A file's hash as the card shows it, in hex digits.
 pub const HASH_CHARS: usize = 12;
 
@@ -113,8 +115,15 @@ pub struct SourceCard {
     /// The built-in model providers the change adds, changes or drops, in built-in then id order (the
     /// install card's provider entries; a declaration the change leaves alone is not listed).
     pub providers: Vec<ProviderCardEntry>,
-    /// The base build's commit (the APK's), at most [`COMMIT_CHARS`] characters.
+    /// The shipped commit the change is against (the APK's), at most [`COMMIT_CHARS`] characters.
     pub from_commit: String,
+    /// The proposed commit, at most [`COMMIT_CHARS`] characters.
+    pub commit: String,
+    /// The first lines of the commit messages since the shipped commit, oldest first, each cleaned and cut
+    /// ([`MAX_MESSAGE_CHARS`]).
+    pub messages: Vec<String>,
+    /// How many files outside `runtime-js/src`, anywhere in the repository, the commit changes. They are not installed.
+    pub outside_src: u64,
 }
 
 /// What the running code calls itself in a provider entry's `Changed from …` line.
@@ -163,8 +172,8 @@ fn src_files(t: &Tree) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// The card of `staged`, whose candidate `report` passed, against `effective` (the source the user runs now: the base
-/// with the active overlay) and `base` (the APK's base tree, which the overlay applies to). `commit` is the base
-/// build's commit. `Err`, for the core's log and never a card, when the report did not pass or is not of `staged`.
+/// with the active overlay) and `base` (the APK's base tree, which the overlay applies to). `commit` is the shipped
+/// commit the change is against. `Err`, for the core's log and never a card, when the report did not pass or is not of `staged`.
 pub fn card(
     staged: &StagedSource,
     effective: &Tree,
@@ -175,14 +184,14 @@ pub fn card(
     if !report.passed {
         return Err("a card is only built for a candidate that passed".into());
     }
-    if report.digest != staged.drafts.digest
+    if report.digest != staged.proposed.digest
         || report.based_on != staged.based_on
         || report.base_commit != staged.base_commit
     {
         return Err("the candidate report is not of this proposal".into());
     }
     let candidate = staged
-        .drafts
+        .proposed
         .overlay
         .apply(base)
         .map_err(|e| format!("the edits do not apply to the base: {e}"))?;
@@ -263,6 +272,14 @@ pub fn card(
         applies_when_idle: true,
         providers: provider_changes(report.derived.as_ref()),
         from_commit: cut_chars(commit, COMMIT_CHARS),
+        commit: cut_chars(&staged.proposed.commit, COMMIT_CHARS),
+        messages: staged
+            .proposed
+            .messages
+            .iter()
+            .map(|m| cut_chars(m, MAX_MESSAGE_CHARS))
+            .collect(),
+        outside_src: staged.proposed.outside_src as u64,
     })
 }
 
@@ -270,7 +287,7 @@ pub fn card(
 mod tests {
     use super::*;
     use crate::jsbuild::overlay::{Overlay, OverlayEntry};
-    use crate::jsbuild::proposal::DraftSet;
+    use crate::jsbuild::proposal::ProposedCommit;
     use std::sync::Arc;
 
     fn tree(files: &[(&str, &str)]) -> Tree {
@@ -291,10 +308,9 @@ mod tests {
     }
 
     fn staged(overlay: Overlay, description: &str) -> StagedSource {
-        let digest = overlay.digest();
         StagedSource {
             description: description.into(),
-            drafts: Arc::new(DraftSet { overlay, digest }),
+            proposed: Arc::new(ProposedCommit::for_test(overlay)),
             based_on: None,
             base_commit: "0123456789abcdef".into(),
         }
@@ -462,7 +478,7 @@ mod tests {
             .any(|l| l.kind == DiffKind::Removed && l.text == "-b"));
     }
 
-    /// The overlay is whole: a draft copy made before an approved edit would revert it. The card diffs against what the
+    /// The overlay is whole: a commit made without an approved edit would revert it. The card diffs against what the
     /// user runs now, so the revert shows, and a carried-over edit the candidate keeps does not.
     #[test]
     fn card_diffs_against_the_effective_source() {
@@ -471,7 +487,7 @@ mod tests {
         let mut eff = b.clone();
         eff.files.insert("src/a.ts".into(), b"approved\n".to_vec());
         eff.files.insert("src/b.ts".into(), b"kept\n".to_vec());
-        // The candidate keeps b.ts, and a stale draft puts a.ts back to the base's text: no overlay entry for it.
+        // The candidate keeps b.ts, and the commit puts a.ts back to the base's text: no overlay entry for it.
         let s = staged(overlay(vec![edited(&b, "src/b.ts", "kept\n")]), "stale");
         let c = card(&s, &eff, &b, &passed(&s), "c").unwrap();
         assert_eq!(c.files.len(), 1, "{:?}", c.files);

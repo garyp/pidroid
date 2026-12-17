@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
@@ -16,7 +17,7 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const bundled = path.join(tmp, "git-fs.mjs");
 await bundleNode({
   contents: [
-    'export { envFs } from "./src/builtins/git/fs.ts";',
+    'export { addKeepingSymlinks, envFs } from "./src/builtins/git/fs.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
@@ -64,7 +65,9 @@ test("errors_carry_posix_codes", async () => {
   assert.equal(await code(f.rmdir(`${root}/plain`)), "ENOTDIR");
   assert.equal(await code(f.rmdir(`${root}/nothing`)), "ENOENT");
   assert.equal(await code(f.readlink(`${root}/a`)), "ENOTSUP");
-  assert.equal(await code(f.symlink("t", `${root}/l`)), "ENOTSUP");
+  // A symlink is written as a plain file holding its target, as git does with `core.symlinks` false.
+  await f.symlink("t", `${root}/l`);
+  assert.equal(await f.readFile(`${root}/l`, "utf8"), "t");
   await f.chmod(`${root}/a`, 0o755);
 });
 
@@ -81,7 +84,8 @@ test("stat_reports_modes", async () => {
   await f.writeFile(`${root}/a`, "abc");
   await f.mkdir(`${root}/d`);
   const file = await f.stat(`${root}/a`);
-  assert.equal(file.mode, 0o100644);
+  // 0: the mode is unknown, so isomorphic-git compares by content and keeps the staged mode.
+  assert.equal(file.mode, 0);
   assert.equal(file.size, 3);
   assert.ok(file.isFile() && !file.isDirectory() && !file.isSymbolicLink());
   assert.ok(file.mtimeMs > 0);
@@ -129,4 +133,99 @@ test("isomorphic_git_round_trip_over_vfs_execution_env", async () => {
   assert.equal(log[0].commit.message.trim(), "first");
   assert.ok(fs.existsSync(path.join(root, "files/r/.git/HEAD")));
   useHost({});
+});
+
+/** Runs the real `git` in `cwd` with no user or system configuration. */
+function realGit(cwd, args, input) {
+  const out = spawnSync("git", args, {
+    cwd,
+    input,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_SYSTEM: "/dev/null",
+      GIT_AUTHOR_NAME: "Ann",
+      GIT_AUTHOR_EMAIL: "ann@example.com",
+      GIT_COMMITTER_NAME: "Ann",
+      GIT_COMMITTER_EMAIL: "ann@example.com",
+      LC_ALL: "C",
+    },
+  });
+  assert.equal(out.status, 0, `git ${args.join(" ")}: ${out.stderr}`);
+  return out.stdout.trim();
+}
+
+// The working copy Rust seeds (`core/pidroid-core/src/jsbuild/repo.rs`) holds a symlink (mode 120000) as a plain file
+// whose text is the link's target and an executable (100755) as a plain file, with `core.symlinks` and `core.filemode`
+// false, because the VFS has neither. The agent's whole-tree operations over the VFS keep both modes.
+test("symlink_and_executable_entries_survive_whole_tree_operations_over_the_vfs", async () => {
+  const root = fs.mkdtempSync(path.join(tmp, "modes-"));
+  const work = path.join(root, "files/r");
+  fs.mkdirSync(work, { recursive: true });
+  realGit(work, ["init", "-q", "-b", "main", "."]);
+  realGit(work, ["config", "core.symlinks", "false"]);
+  realGit(work, ["config", "core.filemode", "false"]);
+  fs.writeFileSync(path.join(work, "a.txt"), "a\n");
+  fs.writeFileSync(path.join(work, "b.txt"), "b\n");
+  fs.writeFileSync(path.join(work, "run.sh"), "#!/bin/sh\n");
+  fs.writeFileSync(path.join(work, "link"), "a.txt");
+  realGit(work, ["add", "a.txt", "b.txt"]);
+  realGit(work, ["update-index", "--add", "--chmod=+x", "run.sh"]);
+  const linkBlob = realGit(work, ["hash-object", "-w", "link"]);
+  realGit(work, ["update-index", "--add", "--cacheinfo", `120000,${linkBlob},link`]);
+  realGit(work, ["commit", "-q", "-m", "base"]);
+  realGit(work, ["tag", "base1"]);
+  // A new base on main, and the user's branch from the old one.
+  fs.writeFileSync(path.join(work, "b.txt"), "b2\n");
+  fs.writeFileSync(path.join(work, "link"), "b.txt");
+  realGit(work, ["add", "b.txt"]);
+  const newLink = realGit(work, ["hash-object", "-w", "link"]);
+  realGit(work, ["update-index", "--cacheinfo", `120000,${newLink},link`]);
+  realGit(work, ["commit", "-q", "-m", "new base"]);
+  realGit(work, ["tag", "base2"]);
+  realGit(work, ["checkout", "-q", "-b", "user", "base1"]);
+  const modes = rev => realGit(work, ["ls-tree", rev]).split("\n").map(l => l.split(/\s+/).slice(0, 1).concat(l.split("\t")[1]).join(" "));
+  const want = ["100644 a.txt", "100644 b.txt", "120000 link", "100755 run.sh"];
+  assert.deepEqual(modes("HEAD"), want);
+
+  useHost(vfsHostOver(root));
+  try {
+    const gitFs = m.envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT);
+    const dir = "/files/r";
+    const author = { name: "T", email: "t@example.com" };
+    const clean = [
+      ["a.txt", 1, 1, 1],
+      ["b.txt", 1, 1, 1],
+      ["link", 1, 1, 1],
+      ["run.sh", 1, 1, 1],
+    ];
+    assert.deepEqual(await m.git.statusMatrix({ fs: gitFs, dir }), clean);
+    await gitFs.promises.writeFile(`${dir}/a.txt`, "a by the user\n");
+    await m.addKeepingSymlinks(m.git, { fs: gitFs, dir, filepath: "." });
+    const mine = await m.git.commit({ fs: gitFs, dir, message: "user change", author });
+    assert.deepEqual(modes(mine), want);
+    assert.deepEqual(await m.git.statusMatrix({ fs: gitFs, dir }), clean);
+    // The offline rebase: the new base checked out, the user's commit picked onto it.
+    await m.git.checkout({ fs: gitFs, dir, ref: "base2" });
+    assert.equal(fs.readFileSync(path.join(work, "b.txt"), "utf8"), "b2\n");
+    // A symlink that changed is written as a plain file holding its new target.
+    assert.equal(fs.readFileSync(path.join(work, "link"), "utf8"), "b.txt");
+    assert.deepEqual(await m.git.statusMatrix({ fs: gitFs, dir }), clean);
+    // As `docs/own-code.md` says: a branch at the tag, checked out.
+    await m.git.checkout({ fs: gitFs, dir, ref: "user" });
+    await m.git.branch({ fs: gitFs, dir, ref: "rebased", object: "base2" });
+    await m.git.checkout({ fs: gitFs, dir, ref: "rebased" });
+    assert.equal(fs.readFileSync(path.join(work, "a.txt"), "utf8"), "a\n");
+    const picked = await m.git.cherryPick({ fs: gitFs, dir, oid: mine, committer: author });
+    assert.deepEqual(modes(picked), want);
+    assert.equal(realGit(work, ["show", `${picked}:a.txt`]), "a by the user");
+    assert.equal(realGit(work, ["show", `${picked}:b.txt`]), "b2");
+    assert.equal(realGit(work, ["show", `${picked}:link`]), "b.txt");
+    assert.deepEqual(await m.git.statusMatrix({ fs: gitFs, dir }), clean);
+    // Real git agrees the work tree is clean.
+    assert.equal(realGit(work, ["status", "--porcelain"]), "");
+  } finally {
+    useHost({});
+  }
 });

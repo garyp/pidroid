@@ -1605,25 +1605,50 @@ Future<List<UiJsGeneration>> waitGenerations(
   }
 }
 
-/// `edit_source` (replace) of [path], then an `edit` of the draft that replaces [from] with [to]: the first two
-/// steps of the agent changing PiDroid's own code. Both answers come without a card (the workspace).
-Future<void> draftSourceEdit(
+/// The agent changing PiDroid's own code: an `edit` of [path] (under `runtime-js/`) in the working copy that replaces
+/// [from] with [to], then the `git` tool's `add` and `commit`. All three answers come without a card (the working copy
+/// has an always-allow write grant).
+Future<void> commitSourceEdit(
   WidgetTester tester,
   String path,
   String from,
   String to,
 ) async {
-  const drafts = '/workspace/src-drafts';
-  var before = await callTool(tester, 'edit_source', {
-    'path': path,
-    'replace': true,
+  const repo = '/files/repos/pidroid';
+  // The first start grants writes to the working copy; without that grant the `edit` below files a card.
+  final grants = await RustGateway().grants();
+  if (!grants.any(
+    (g) =>
+        g.verb == 'write' &&
+        g.matching == 'prefix' &&
+        g.path.endsWith('/files/repos/pidroid'),
+  )) {
+    throw StateError(
+      'no write grant on the working copy: '
+      '${[for (final g in grants) '${g.verb} ${g.matching} ${g.path}'].join('; ')}',
+    );
+  }
+  var before = await callTool(tester, 'tool_search', {
+    'query': 'isomorphic-git',
   });
-  await answerWithoutCard(tester, before, 'Tool result: Created $drafts/$path');
+  await answerWithoutCard(tester, before, '- git:');
   before = await callTool(tester, 'edit', {
-    'path': '$drafts/$path',
+    'path': '$repo/runtime-js/$path',
     'edits': [
       {'oldText': from, 'newText': to},
     ],
+  });
+  await answerWithoutCard(tester, before, 'Tool result:');
+  before = await callTool(tester, 'git', {
+    'op': 'add',
+    'dir': repo,
+    'args': {'filepath': 'runtime-js/$path'},
+  });
+  await answerWithoutCard(tester, before, 'Tool result:');
+  before = await callTool(tester, 'git', {
+    'op': 'commit',
+    'dir': repo,
+    'args': {'message': 'Journey: change $path'},
   });
   await answerWithoutCard(tester, before, 'Tool result:');
 }
@@ -4642,11 +4667,12 @@ describe("$name", () => {
   pidroidTest('edit_builtin', (tester) async {
     // J55: the agent changes a harmless line of PiDroid's own code, the Inbox card shows it,
     // Install puts it in (the agent restarts at idle), a later turn shows the changed text, and `Original code` in
-    // Settings brings the original text back. The change is `edit_source`'s own "a copy of the file" wording, seen
-    // by `edit_source` on another file. Logs how long the candidate's build and smoke tests took.
-    const file = 'src/builtins/source-edit/index.ts';
-    const seen = 'src/interface-version.ts';
-    const edited = 'a copy of the file (edited on this phone)';
+    // Settings brings the original text back. The change is the start of the `git` tool's description, which
+    // `tool_search` shows. Logs how long the candidate's build and smoke tests took.
+    const file = 'src/builtins/git/index.ts';
+    const original = 'Run a git operation with isomorphic-git (https';
+    const edited =
+        'Run a git operation (edited on this phone) with isomorphic-git (https';
     await startApp(tester);
     final baseline = (await waitGenerations(
       tester,
@@ -4654,22 +4680,17 @@ describe("$name", () => {
       'the original code runs',
     )).length;
     await openNewConversation(tester);
-    await draftSourceEdit(
-      tester,
-      file,
-      ': "a copy of the file";',
-      ': "$edited";',
-    );
+    await commitSourceEdit(tester, file, original, edited);
     final built = Stopwatch()..start();
     var before = await callTool(tester, 'propose_source_change', {
-      'description': 'Journey: say where the draft copy was made.',
+      'description': 'Journey: reword the git tool description.',
     });
     await withProgress(
       'the candidate build and smoke tests',
       () => waitAnswer(
         tester,
         before,
-        'Snapshotted 1 changed file',
+        'Proposed commit',
         timeout: const Duration(minutes: 3),
       ),
     );
@@ -4715,20 +4736,20 @@ describe("$name", () => {
       throw StateError('generations: ${_generationsText(list)}');
     }
     // The agent restarts once it is idle, then answers from the new code. A turn that comes before the restart
-    // (the restart waits for it to end) still shows the original text, so ask again until the new one shows.
+    // (the restart waits for it to end) still shows the original text, so ask again until the new one shows. Each
+    // search is in a new conversation: `tool_search` finds only tools the conversation has not loaded yet.
     await goTo(tester, 'Chat');
-    await waitUntil(tester, () => _conv != null, 'a conversation shown');
     var answer = '';
     for (var attempt = 1; attempt <= 6 && !answer.contains(edited); attempt++) {
-      before = await callTool(tester, 'edit_source', {
-        'path': seen,
-        'replace': true,
+      await openNewConversation(tester);
+      before = await callTool(tester, 'tool_search', {
+        'query': 'isomorphic-git',
       });
       try {
         answer = await waitAnswer(
           tester,
           before,
-          'Tool result: Created /workspace/src-drafts/$seen',
+          '- git:',
           timeout: const Duration(seconds: 60),
         );
       } on TimeoutException catch (e) {
@@ -4741,11 +4762,11 @@ describe("$name", () => {
     // Rollback to the original code alone: Settings → PiDroid's own code → Original code.
     await openSettings(tester, "PiDroid's own code");
     await tap(tester, find.text('Original code'));
-    final original = find.descendant(
+    final originalRow = find.descendant(
       of: find.byKey(const ValueKey('original')),
       matching: find.byIcon(Icons.radio_button_checked),
     );
-    await waitFor(tester, original, timeout: const Duration(seconds: 90));
+    await waitFor(tester, originalRow, timeout: const Duration(seconds: 90));
     await waitGenerations(
       tester,
       (l) => l.isNotEmpty && !l.any((g) => g.active),
@@ -4754,16 +4775,11 @@ describe("$name", () => {
     // Back out of the pushed settings page: the drawer is on the shell's pages only.
     await settledBack(tester);
     await goTo(tester, 'Chat');
-    before = await callTool(tester, 'edit_source', {
-      'path': seen,
-      'replace': true,
-    });
-    answer = await waitAnswer(
-      tester,
-      before,
-      'Tool result: Created /workspace/src-drafts/$seen',
-    );
-    if (answer.contains(edited) || !answer.contains('a copy of the file.')) {
+    await openNewConversation(tester);
+    before = await callTool(tester, 'tool_search', {'query': 'isomorphic-git'});
+    answer = await waitAnswer(tester, before, '- git:');
+    if (answer.contains(edited) ||
+        !answer.contains('Run a git operation with')) {
       throw StateError('the original text did not come back: $answer');
     }
   });
@@ -4775,11 +4791,11 @@ describe("$name", () => {
     await startApp(tester);
     final installed = (await RustGateway().jsGenerations()).length;
     await openNewConversation(tester);
-    await draftSourceEdit(
+    await commitSourceEdit(
       tester,
       file,
-      ': "a copy of the file";',
-      ': "a copy of the file;',
+      'export const REPOSITORY = "/files/repos/pidroid";',
+      'export const REPOSITORY = "/files/repos/pidroid;',
     );
     final before = await callTool(tester, 'propose_source_change', {
       'description': 'Journey: a change that cannot build.',

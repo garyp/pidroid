@@ -108,8 +108,6 @@ import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
 import { Git } from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
-import { Github } from "./builtins/github/index.ts";
-import githubPkg from "./builtins/github/package.json";
 import { Tickets } from "./builtins/tickets/index.ts";
 import ticketsPkg from "./builtins/tickets/package.json";
 import * as tinfoilNs from "./builtins/tinfoil/index.ts";
@@ -446,7 +444,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
-  // `edit_source` and `propose_source_change`.
+  // `propose_source_change`.
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
   // `git`: isomorphic-git on a folder of the file system.
   installBuiltin(registry, "git", gitPkg, Git);
@@ -454,8 +452,6 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "tickets", ticketsPkg, Tickets);
   // The conversation's folder, when it is not `/workspace`.
   installBuiltin(registry, "working-folder", workingFolderPkg, WorkingFolder);
-  // `open_pull_request`: the active generation as a pull request, through the sealed GitHub token.
-  installBuiltin(registry, "github", githubPkg, Github);
   // The Tinfoil model provider and `tinfoil_status`: the namespace is how the `Provider` it exports reaches `ProviderSet`.
   installBuiltin(registry, "tinfoil", tinfoilPkg, tinfoilNs.Tinfoil, tinfoilNs);
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);

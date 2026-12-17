@@ -53,6 +53,7 @@ committed_copy() {
   local dir="$T/committed-$1"
   mkdir -p "$dir/scripts" "$dir/ui/android/app"
   cp "$ROOT/ui/android/app/build.gradle.kts" "$dir/ui/android/app/"
+  cp "$ROOT/scripts/android-env.sh" "$dir/scripts/"
   awk -v fp="$1" '/^RELEASE_CERT_SHA256=""$/ { print "RELEASE_CERT_SHA256=\"" fp "\""; n++; next } { print } END { exit n != 1 }' \
     "$ROOT/scripts/release-check.sh" >"$dir/scripts/release-check.sh"
   chmod +x "$dir/scripts/release-check.sh"

@@ -8,6 +8,8 @@
 //! this very tree (`pidroid-prefill`, [`super::prefill`]); [`install_base`] seeds it into
 //! `<data>/js/cache/` when its entry is absent, so a fresh install's first boot is a cache hit. It
 //! is an ordinary cache entry, checked by its hashes on `get`, and not part of the manifest.
+//! It also holds `repo/`, the shipped git repository (a one-commit pack, see `runtime-js/scripts/pack-repo.mjs`),
+//! likewise outside `files`; the manifest's `repo_commit` names its commit.
 //!
 //! `<data>/js/version` holds [`JS_DATA_VERSION`]. Pre-release there is no migration (`AGENTS.md`):
 //! [`open_js_dir`] refuses another version.
@@ -33,7 +35,7 @@ pub const BASE_CACHE_DIR: &str = "base-cache";
 
 /// The version of the layout under `<data>/js/`, stored in `<data>/js/version`. Bump it when that
 /// layout changes; [`open_js_dir`] then refuses the older data.
-pub const JS_DATA_VERSION: u32 = 1;
+pub const JS_DATA_VERSION: u32 = 2;
 
 /// `manifest.json` inside the archive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +44,9 @@ pub struct BaseManifest {
     pub files: BTreeMap<String, String>,
     /// The commit the APK was built from (`ui::debug_info::GIT_COMMIT`).
     pub build_commit: String,
+    /// The commit of the shipped git repository (`repo/` in the archive), 40 lowercase hex: `HEAD` of a clean build,
+    /// else the synthetic "Uncommitted changes in this build" commit. The base commit Rust trusts.
+    pub repo_commit: String,
     /// `pidroid_runtime::bundle::INTERFACE_VERSION` at build time.
     pub interface_version: u32,
     /// `pidroid_bundle::ROLLDOWN_VERSION`.
@@ -245,8 +250,25 @@ pub fn open_js_dir(root: &Path) -> Result<PathBuf, JsDirError> {
 }
 
 /// Unpacks [`BASE_TGZ`] into `<root>/js/base` unless its stamp already holds [`BASE_SHA256`]
-/// (opening `<root>/js` first, so older JS data is refused), and reads its manifest.
+/// (opening `<root>/js` first, so older JS data is refused), reads its manifest and seeds the source repository
+/// ([`super::repo::seed`]).
 pub fn install_base(root: &Path) -> io::Result<BaseTree> {
+    let _installing = BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = install_base_from(root, BASE_TGZ, BASE_SHA256)?;
+    // The store and the working copy come from the base's shipped pack. They are not what the build reads, so a
+    // failure here is logged and never fails the start; the next start tries again.
+    match super::repo::seed(root, &root.join("vfs").join("files"), &base) {
+        Ok(report) => log::info!(target: "pidroid::jsbuild", "source repository: {report:?}"),
+        Err(e) => {
+            log::error!(target: "pidroid::jsbuild", "seeding PiDroid's source repository: {e}")
+        }
+    }
+    Ok(base)
+}
+
+/// [`install_base`] without seeding the source repository, for a caller that runs after this start's seeding (the
+/// agent's start seeds once, first).
+pub fn install_base_unseeded(root: &Path) -> io::Result<BaseTree> {
     let _installing = BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     install_base_from(root, BASE_TGZ, BASE_SHA256)
 }
@@ -447,6 +469,7 @@ mod tests {
         let mut m = BaseManifest {
             files: BTreeMap::new(),
             build_commit: String::new(),
+            repo_commit: String::new(),
             interface_version: 1,
             rolldown: String::new(),
             quickjs: String::new(),
@@ -457,6 +480,27 @@ mod tests {
         assert!(m.digests().is_err());
         m.files.insert("src/a.ts".into(), "ab".repeat(32));
         assert_eq!(m.digests().unwrap()["src/a.ts"], [0xab; 32]);
+    }
+
+    /// The manifest names the commit of the shipped pack (`runtime-js/dist/repo/commit`), which `build.rs` also packs
+    /// as `repo/` outside `files`.
+    #[test]
+    fn manifest_names_the_shipped_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let base = install_base(root.path()).unwrap();
+        let commit = &base.manifest.repo_commit;
+        assert!(
+            commit.len() == 40
+                && commit
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        let shipped = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/dist/repo/commit"),
+        )
+        .unwrap();
+        assert_eq!(commit, shipped.trim());
+        assert!(!base.manifest.files.keys().any(|p| p.starts_with("repo/")));
     }
 
     #[test]
@@ -642,13 +686,16 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let js = root.path().join("js");
             std::fs::create_dir_all(&js).unwrap();
-            std::fs::write(js.join("version.tmp"), "1").unwrap();
+            std::fs::write(js.join("version.tmp"), JS_DATA_VERSION.to_string()).unwrap();
             if with_base {
                 std::fs::create_dir_all(js.join("base.tmp/src")).unwrap();
                 std::fs::create_dir_all(js.join("base.old")).unwrap();
             }
             open_js_dir(root.path()).unwrap();
-            assert_eq!(std::fs::read_to_string(js.join("version")).unwrap(), "1");
+            assert_eq!(
+                std::fs::read_to_string(js.join("version")).unwrap(),
+                JS_DATA_VERSION.to_string()
+            );
             assert!(
                 !js.join("version.tmp").exists()
                     && !js.join("base.tmp").exists()
@@ -659,7 +706,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let js = root.path().join("js");
         std::fs::create_dir_all(&js).unwrap();
-        std::fs::write(js.join("version.tmp"), "1").unwrap();
+        std::fs::write(js.join("version.tmp"), JS_DATA_VERSION.to_string()).unwrap();
         std::fs::write(js.join("stray"), "x").unwrap();
         assert_eq!(
             open_js_dir(root.path()).unwrap_err().to_string(),

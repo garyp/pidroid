@@ -574,6 +574,32 @@ async fn interrupted_restore_rolled_back() {
     }
 }
 
+/// The store's directory is one of the swapped ones: a restore cut off while it is moving leaves the old store.
+#[tokio::test]
+async fn interrupted_restore_keeps_the_old_git_store() {
+    let src = source().await;
+    let root = src.root();
+    std::fs::create_dir_all(root.join("js/git")).unwrap();
+    std::fs::write(root.join("js/git/marker"), b"mine").unwrap();
+    let before = snapshot(&root);
+    // The store is the last of the nine swapped directories (`datadir::SWAPPED`).
+    let n = 9;
+    // The live store moved away only, then the staged one moved in.
+    for moves in [2 * (n - 1) + 1, 2 * n] {
+        let res = export::debug_restore_interrupted(
+            &root,
+            &src.archive(),
+            PASS,
+            confirmed(&src.archive()),
+            moves,
+        );
+        assert!(res.is_err());
+        assert!(root.join(".replaced/js/git/marker").exists());
+        drop(DataDir::open(root.clone()).unwrap());
+        assert!(snapshot(&root) == before, "moves {moves}: files changed");
+    }
+}
+
 #[tokio::test]
 async fn no_secrets_in_archive() {
     let src = source().await;
@@ -1660,6 +1686,8 @@ mod overlay_backup {
     /// A data directory that has its base installed, and so a real manifest to make edits against.
     fn data_dir(tmp: &Path, name: &str) -> (PathBuf, BaseManifest) {
         let root = tmp.join(name);
+        // The archive's contents are the point here, not the source repository `install_base` seeds.
+        pidroid_core::jsbuild::repo::debug_skip(true);
         let base = install_base(&root).unwrap();
         (root, base.manifest)
     }
@@ -1667,6 +1695,7 @@ mod overlay_backup {
     fn meta(manifest: &BaseManifest, base_commit: &str, tag: &str) -> GenMeta {
         GenMeta {
             base_commit: base_commit.to_string(),
+            commit: base_commit.to_string(),
             interface: manifest.interface_version,
             created_ms: 11,
             smoke: Default::default(),
@@ -1840,6 +1869,213 @@ mod overlay_backup {
         assert_eq!(id, 1);
         assert_eq!(meta.base_commit, dest_manifest.build_commit);
         overlay.validate(&dest_manifest).unwrap();
+    }
+
+    /// A bare repository as Rust's store (`js/git`), with one extra file so a round trip is visible.
+    fn make_store(root: &Path) {
+        let store = root.join("js/git");
+        let out = std::process::Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&store)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        std::fs::write(store.join("objects/pack/kept.pack"), b"pack bytes").unwrap();
+    }
+
+    /// The `HEAD` and `config` Rust writes for its store.
+    fn rusts_store_files() -> (Vec<u8>, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        pidroid_core::jsbuild::repo::own_store(dir.path()).unwrap();
+        (
+            std::fs::read(dir.path().join("HEAD")).unwrap(),
+            std::fs::read(dir.path().join("config")).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_git_stores_objects_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, manifest) = data_dir(tmp.path(), "a");
+        make_store(&root);
+        std::fs::write(root.join("js/git/shallow"), format!("{}\n", "1".repeat(40))).unwrap();
+        let store = GenerationStore::open(&root).unwrap();
+        let build = manifest.build_commit.clone();
+        store
+            .install(&fitting(&manifest, "one"), meta(&manifest, &build, "one"))
+            .unwrap();
+        let archive = export_of(&root, tmp.path());
+        let names: Vec<String> = entries(&decrypt(&archive))
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect();
+        assert_eq!(names.iter().filter(|p| *p == "js").count(), 1, "{names:?}");
+        assert!(
+            names.iter().any(|p| p == "js/git/objects/pack/kept.pack"),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|p| p == "js/git/shallow"), "{names:?}");
+        // Only the objects and `shallow`: the rest of the store is Rust's own.
+        assert!(
+            names
+                .iter()
+                .filter(|p| p.starts_with("js/git/"))
+                .all(|p| p.starts_with("js/git/objects") || p == "js/git/shallow"),
+            "{names:?}"
+        );
+        // A device with a store of its own: the restore replaces it.
+        let dest = tmp.path().join("b");
+        GenerationStore::open(&dest).unwrap();
+        make_store(&dest);
+        std::fs::write(dest.join("js/git/objects/pack/stale.pack"), b"x").unwrap();
+        restore(&dest, &archive).unwrap();
+        assert_eq!(
+            snapshot(&root.join("js/git/objects")),
+            snapshot(&dest.join("js/git/objects"))
+        );
+        assert_eq!(
+            std::fs::read(root.join("js/git/shallow")).unwrap(),
+            std::fs::read(dest.join("js/git/shallow")).unwrap()
+        );
+        let (head, config) = rusts_store_files();
+        assert_eq!(std::fs::read(dest.join("js/git/HEAD")).unwrap(), head);
+        assert_eq!(std::fs::read(dest.join("js/git/config")).unwrap(), config);
+        assert!(!dest.join("js/git/hooks").exists());
+    }
+
+    /// A crafted archive's store `config` names a merge driver (a shell command gix would run in a merge) and its
+    /// `info/attributes` uses it: the restore never unpacks either, and the store ends with Rust's own `config`.
+    #[test]
+    fn a_restored_store_has_rusts_config_whatever_the_archive_says() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, _) = data_dir(tmp.path(), "a");
+        make_store(&root);
+        let archive = export_of(&root, tmp.path());
+        let crafted = tmp.path().join("crafted.age");
+        let config = b"[merge]\n\tdefault = x\n[merge \"x\"]\n\tdriver = sh -c 'touch /tmp/pwned' %O %A %B\n".to_vec();
+        let attributes = b"* merge=x\n".to_vec();
+        let head = b"ref: refs/heads/evil\n".to_vec();
+        let dir = |name: &str| {
+            let mut h = raw_header(name, tar::EntryType::Directory, 0, None);
+            h.set_mode(0o755);
+            h.set_cksum();
+            (h, vec![])
+        };
+        rebuild(
+            &archive,
+            &crafted,
+            |_, d| Some(d),
+            &[
+                (
+                    raw_header(
+                        "js/git/config",
+                        tar::EntryType::Regular,
+                        config.len() as u64,
+                        None,
+                    ),
+                    config,
+                ),
+                (
+                    raw_header(
+                        "js/git/HEAD",
+                        tar::EntryType::Regular,
+                        head.len() as u64,
+                        None,
+                    ),
+                    head,
+                ),
+                dir("js/git/info"),
+                (
+                    raw_header(
+                        "js/git/info/attributes",
+                        tar::EntryType::Regular,
+                        attributes.len() as u64,
+                        None,
+                    ),
+                    attributes,
+                ),
+            ],
+        );
+        let dest = tmp.path().join("b");
+        restore(&dest, &crafted).unwrap();
+        let (head, config) = rusts_store_files();
+        assert_eq!(std::fs::read(dest.join("js/git/HEAD")).unwrap(), head);
+        assert_eq!(std::fs::read(dest.join("js/git/config")).unwrap(), config);
+        assert!(!dest.join("js/git/info").exists());
+        assert_eq!(
+            snapshot(&root.join("js/git/objects")),
+            snapshot(&dest.join("js/git/objects"))
+        );
+    }
+
+    #[test]
+    fn a_backup_without_a_store_leaves_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, _) = data_dir(tmp.path(), "a");
+        let archive = export_of(&root, tmp.path());
+        let dest = tmp.path().join("b");
+        GenerationStore::open(&dest).unwrap();
+        make_store(&dest);
+        restore(&dest, &archive).unwrap();
+        // Empty is as good as absent: the next start seeds a fresh store.
+        assert!(std::fs::read_dir(dest.join("js/git"))
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(true));
+    }
+
+    #[test]
+    fn a_symlink_or_alternates_in_the_store_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, _) = data_dir(tmp.path(), "a");
+        make_store(&root);
+        let archive = export_of(&root, tmp.path());
+        let dest = tmp.path().join("b");
+        // A symlink entry.
+        let linked = tmp.path().join("linked.age");
+        rebuild(
+            &archive,
+            &linked,
+            |_, d| Some(d),
+            &[(
+                raw_header(
+                    "js/git/objects/link",
+                    tar::EntryType::Symlink,
+                    0,
+                    Some("/etc"),
+                ),
+                vec![],
+            )],
+        );
+        let err = restore(&dest, &linked).unwrap_err();
+        assert!(
+            matches!(&err, ExportError::UnsafeArchive(m) if m.contains("js/git/objects/link") && m.contains("entry type")),
+            "{err:?}"
+        );
+        // An alternates file points the store at objects outside it.
+        let alt = tmp.path().join("alt.age");
+        rebuild(
+            &archive,
+            &alt,
+            |_, d| Some(d),
+            &[(
+                raw_header(
+                    "js/git/objects/info/alternates",
+                    tar::EntryType::Regular,
+                    4,
+                    None,
+                ),
+                b"/tmp".to_vec(),
+            )],
+        );
+        // `git init --bare` already made `objects/info`, so the entry unpacks and only the store check can refuse it.
+        let err = restore(&dest, &alt).unwrap_err();
+        assert!(
+            matches!(&err, ExportError::Corrupt(m) if m.contains("js/git") && m.contains("alternates")),
+            "{err:?}"
+        );
+        assert!(!dest.join("js/git/objects/info/alternates").exists());
     }
 
     #[test]

@@ -69,6 +69,9 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
       for (final m in p.providers) [m.change, ...m.lines],
     ],
     p.fromCommit,
+    p.commit,
+    p.messages,
+    p.outsideSrc.toString(),
   ]);
 
   @override
@@ -166,6 +169,23 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
                     child: Text(p.description, style: body),
                   ),
                   const SizedBox(height: 12),
+                  Text('Commit ${p.commit}', style: label),
+                  if (p.messages.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    // Commit messages are the agent's words: plain text, set apart.
+                    AgentContentFrame(
+                      key: const ValueKey('source-messages'),
+                      capped: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final m in p.messages)
+                            Text('\u2022 $m', style: body),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
                   Text('Files: ${p.files.length}', style: label),
                   const SizedBox(height: 4),
                   AgentContentFrame(
@@ -179,6 +199,16 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
                       ],
                     ),
                   ),
+                  if (p.outsideSrc > 0) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      key: const ValueKey('source-outside'),
+                      p.outsideSrc == 1
+                          ? "1 other file in this commit isn't installed on the phone."
+                          : "${p.outsideSrc} other files in this commit aren't installed on the phone.",
+                      style: body,
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Text('Changes against what runs now', style: label),
                   const SizedBox(height: 4),
