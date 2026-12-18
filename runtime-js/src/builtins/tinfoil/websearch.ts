@@ -36,8 +36,11 @@ const MAX_OUTPUT_CHARS = 40_000;
 const MAX_FETCH_URLS = 5;
 const DEFAULT_PAGE_CHARS = 20_000;
 const MAX_PAGE_CHARS = 50_000;
-/** Longest query the server takes (its limit is about 400 characters). */
-const MAX_QUERY_CHARS = 400;
+/**
+ * Longest query a call may carry, and so the longest the approval card shows (it shows the whole query). The server's own
+ * limit is not documented; a query over it comes back as the server's error.
+ */
+const MAX_QUERY_CHARS = 2000;
 /** Most bytes read of a chat answer. */
 const MAX_ANSWER_BYTES = 1_000_000;
 /** How long one MCP request may take: a fetch of several large pages is slow. */
