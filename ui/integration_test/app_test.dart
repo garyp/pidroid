@@ -46,6 +46,7 @@ import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/inline_surface.dart';
 import 'package:pidroid/conversation/model_picker.dart';
 import 'package:pidroid/conversation/tool_row.dart';
+import 'package:pidroid/conversation/ui_slots.dart';
 import 'package:pidroid/gateway/gateway.dart';
 import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/home/home_page.dart';
@@ -337,20 +338,15 @@ Future<void> answerWithoutCard(
 Finder inSheet(Finder finder) =>
     find.descendant(of: find.byType(BottomSheet), matching: finder);
 
-/// Taps the chat's stats line (or its `Choose model` chip, before the agent is reported):
-/// the model picker opens.
+/// Taps the chat's status segment (the `status-line` built-in's, which reads `Choose model`
+/// before the agent is reported): the model picker opens.
 Future<void> openModelPicker(WidgetTester tester) async {
-  await waitFor(tester, find.byType(ChatStatsLine));
-  final chip = find.widgetWithText(ActionChip, 'Choose model');
-  await tap(
-    tester,
-    chip.evaluate().isNotEmpty
-        ? chip
-        : find.descendant(
-            of: find.byType(ChatStatsLine),
-            matching: find.byType(InkWell),
-          ),
+  final tapTarget = find.descendant(
+    of: find.byType(UiSlotRow),
+    matching: find.byType(TextButton),
   );
+  await waitFor(tester, tapTarget);
+  await tap(tester, tapTarget);
   await waitFor(tester, inSheet(find.text('Choose model')));
 }
 
@@ -399,9 +395,9 @@ Future<List<UiModel>> aModels({int count = 2}) async {
   return models;
 }
 
-/// The stats line's provider badge reading [name] (Rust text, outside the frame).
+/// The status segment's provider badge reading [name].
 Finder statsBadge(String name) =>
-    find.descendant(of: find.byType(ChatStatsLine), matching: find.text(name));
+    find.descendant(of: find.byType(UiSlotRow), matching: find.text(name));
 
 /// Closes the open (dismissible) sheet with a tap on its barrier.
 Future<void> closeSheet(WidgetTester tester) async {
@@ -2899,7 +2895,7 @@ describe("$name", () => {
     await waitFor(
       tester,
       find.descendant(
-        of: find.byType(ChatStatsLine),
+        of: find.byType(UiSlotRow),
         matching: find.byWidgetPredicate(
           (w) => w is Text && (w.data?.endsWith('/ $window') ?? false),
         ),

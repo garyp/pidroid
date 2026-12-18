@@ -82,6 +82,9 @@ Map<String, Object?> appData(UiChatAgent? agent, {required bool busy}) {
   final tokens = agent?.contextTokens?.toInt();
   final window = agent?.contextWindow?.toInt();
   final folder = agent?.folder;
+  final folderName = folder == null ? '' : folder.split('/').last;
+  final level = agent?.thinkingLevel ?? '';
+  final contextText = '${count(tokens)} / ${count(window)}';
   return {
     'conversation': {
       'provider': agent?.provider ?? '',
@@ -92,9 +95,14 @@ Map<String, Object?> appData(UiChatAgent? agent, {required bool busy}) {
       'thinkingLevel': agent?.thinkingLevel ?? '',
       'contextTokens': tokens,
       'contextWindow': window,
-      'contextText': '${count(tokens)} / ${count(window)}',
+      'contextText': contextText,
       'folder': folder ?? '',
-      'folderName': folder == null ? '' : folder.split('/').last,
+      'folderName': folderName,
+      // Display-ready parts of the status line, so a surface needs no conditional: the folder
+      // and its separator, and the thinking level and context use, each empty when there is
+      // nothing to show (no folder, no agent yet).
+      'folderPrefix': folderName.isEmpty ? '' : '$folderName · ',
+      'statsSuffix': agent == null ? '' : ' · thinking $level · $contextText',
       'busy': busy,
     },
   };

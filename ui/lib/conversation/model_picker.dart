@@ -26,70 +26,6 @@ String formatTokens(int n) {
   return k < 999.95 ? '${one(k)}k' : '${one(n / 1000000)}M';
 }
 
-/// One line: the provider's name as a badge (Rust text, outside the frame), then
-/// `<model name> · thinking <level> · <used> / <window>` (`–` for a count not known),
-/// after `<folder> · ` (the last segment) when the conversation's folder is not `/workspace`,
-/// ellipsized; tapping it opens [showModelPicker]. With no [agent] (none reported yet), a
-/// `Choose model` chip opens the picker instead, so a model can always be picked.
-///
-/// The model text is runtime-reported (`UiLive.agent`), so it sits in an
-/// [AgentContentFrame], like the conversation's title (preflight Q12); the badge and the tap
-/// target around it are PiDroid's.
-class ChatStatsLine extends StatelessWidget {
-  const ChatStatsLine({super.key, required this.agent, required this.onTap});
-
-  final UiChatAgent? agent;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final a = agent;
-    if (a == null) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-        child: Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: ActionChip(
-            avatar: const Icon(Icons.tune),
-            label: const Text('Choose model'),
-            onPressed: onTap,
-          ),
-        ),
-      );
-    }
-    String count(int? n) => n == null ? '–' : formatTokens(n);
-    final folder = a.folder == null ? '' : '${a.folder!.split('/').last} · ';
-    final text =
-        '$folder${a.modelName} · thinking ${a.thinkingLevel} · '
-        '${count(a.contextTokens?.toInt())} / ${count(a.contextWindow?.toInt())}';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: const BorderRadius.all(Radius.circular(12)),
-        child: Row(
-          children: [
-            // Empty when the conversation's provider is no longer known (removed).
-            if (a.providerName.isNotEmpty) ...[
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 160),
-                child: _Badge(a.providerName),
-              ),
-              const SizedBox(width: 8),
-            ],
-            Flexible(
-              child: _AgentLine(
-                text,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// A small outlined label of Rust text: a provider's name or its `Custom` or `Extension` badge.
 class _Badge extends StatelessWidget {
   const _Badge(this.text);
@@ -121,17 +57,15 @@ class _Badge extends StatelessWidget {
 
 /// Runtime-reported text (a model name) as one plain line in an [AgentContentFrame].
 class _AgentLine extends StatelessWidget {
-  const _AgentLine(this.text, {this.style});
+  const _AgentLine(this.text);
 
   final String text;
-  final TextStyle? style;
 
   @override
   Widget build(BuildContext context) => AgentContentFrame(
     capped: false,
     child: Text(
       text,
-      style: style,
       maxLines: 1,
       softWrap: false,
       overflow: TextOverflow.ellipsis,

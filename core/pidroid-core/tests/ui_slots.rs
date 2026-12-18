@@ -423,11 +423,14 @@ fn slot_args(ext: &str, text: &str) -> Value {
     })
 }
 
+/// The slot entries other than the `status-line` built-in's model segment, which every boot sets.
 fn held(agent: &Agent) -> Vec<SlotEntry> {
-    agent
+    let mut entries = agent
         .debug_surfaces()
         .slots_for("1", &["greeter".to_string()])
-        .unwrap()
+        .unwrap();
+    entries.retain(|e| e.ext != "status-line");
+    entries
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -558,7 +561,8 @@ async fn boot_drops_slots_of_unloaded_extensions() {
     let (agent, _server) = start(dir.path()).await;
     let order: Vec<String> = vec![];
     let kept: Vec<String> = names(&agent.debug_surfaces().slots_for("1", &order).unwrap());
-    assert_eq!(kept, ["a2ui/k", "greeter/k"]);
+    // The `status-line` built-in sets its segment at every boot.
+    assert_eq!(kept, ["a2ui/k", "greeter/k", "status-line/model"]);
     within("close", agent.close()).await.unwrap();
 }
 
@@ -651,7 +655,9 @@ mod stream {
         let app = running(dir.path()).await;
         let mut rx = watch_slots(&app, "1");
         until(&mut rx, |s| s.conversation_id == "1").await;
-        assert!(rx.borrow().status.is_empty());
+        // The `status-line` built-in's model segment is there from boot.
+        until(&mut rx, |s| s.status.len() == 1).await;
+        assert_eq!(rx.borrow().status[0].ext, "status-line");
         app.debug_slot_set(SlotName::Status, "demo", "k", None, Some(text("hi")))
             .await
             .unwrap();
@@ -664,18 +670,18 @@ mod stream {
         )
         .await
         .unwrap();
-        until(&mut rx, |s| s.status.len() == 1 && s.status_line.is_some()).await;
+        until(&mut rx, |s| s.status.len() == 2 && s.status_line.is_some()).await;
         {
             let s = rx.borrow();
             assert_eq!(s.conversation_id, "1");
-            assert_eq!(s.status[0].ext, "demo");
-            assert_eq!(s.status[0].slot, "status");
-            assert!(s.status[0].components_json.contains("hi"));
+            let demo = s.status.iter().find(|e| e.ext == "demo").unwrap();
+            assert_eq!(demo.slot, "status");
+            assert!(demo.components_json.contains("hi"));
         }
         app.debug_slot_set(SlotName::Status, "demo", "k", None, None)
             .await
             .unwrap();
-        until(&mut rx, |s| s.status.is_empty() && s.status_line.is_some()).await;
+        until(&mut rx, |s| s.status.len() == 1 && s.status_line.is_some()).await;
         // Another conversation does not see the scoped entry.
         let mut other = watch_slots(&app, "2");
         until(&mut other, |s| s.conversation_id == "2").await;

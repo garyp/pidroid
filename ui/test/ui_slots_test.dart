@@ -52,6 +52,21 @@ Widget host(Widget child, {FakeGateway? gateway}) => withSurfaceServices(
 );
 
 void main() {
+  test('app_data_status_line_parts', () {
+    Map<String, Object?> conv(Map<String, Object?> d) =>
+        d['conversation']! as Map<String, Object?>;
+    final none = conv(appData(null, busy: false));
+    expect(none['folderPrefix'], '');
+    expect(none['statsSuffix'], '');
+    expect(none['modelLabel'], 'Choose model');
+    final some = conv(
+      appData(chatAgent(folder: '/files/repos/pidroid'), busy: false),
+    );
+    expect(some['folderPrefix'], 'pidroid · ');
+    expect(some['statsSuffix'], ' · thinking off · 12.3k / 1M');
+    expect(conv(appData(chatAgent(), busy: false))['folderPrefix'], '');
+  });
+
   testWidgets('status_segments_render_side_by_side', (tester) async {
     await tester.pumpWidget(
       host(

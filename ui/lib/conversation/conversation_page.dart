@@ -41,8 +41,9 @@ import 'ui_slots.dart';
 /// `Updated "<id>" above`. Other tool rows use the tool views ([ToolRow]).
 ///
 /// The shell's app bar shows the conversation's title; its drawer lists the conversations.
-/// Above the feed, the [ChatStatsLine] (model, thinking level, context use) opens the
-/// model picker.
+/// Above the feed, the status row ([UiSlotRow]) shows what extensions put in the status
+/// slots; the `status-line` built-in's segment (model, thinking level, context use) opens the
+/// model picker. With nothing to show, the row takes no height.
 class ConversationPage extends StatefulWidget {
   const ConversationPage({
     super.key,
@@ -354,28 +355,16 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
     ];
-    final agent = _live.agent;
     return Column(
       children: [
         UiSlotsBuilder(
           gateway: _gateway,
           conversationId: conv.conversationId,
-          builder: (context, slots, live) => UiSlotRow.hasContent(slots)
-              ? UiSlotRow(
-                  slots: slots,
-                  conversationId: conv.conversationId,
-                  live: live,
-                )
-              : ChatStatsLine(
-                  agent: agent,
-                  onTap: () => showModelPicker(
-                    context,
-                    _gateway,
-                    widget.host,
-                    conv.conversationId,
-                    agent,
-                  ),
-                ),
+          builder: (context, slots, live) => UiSlotRow(
+            slots: slots,
+            conversationId: conv.conversationId,
+            live: live,
+          ),
         ),
         Expanded(child: _feed(entries)),
       ],

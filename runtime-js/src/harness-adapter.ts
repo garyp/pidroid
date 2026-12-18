@@ -1,7 +1,7 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations, each on its
 // own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
-// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github`, `tinfoil` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github`, `tinfoil`, `status-line` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
@@ -119,7 +119,9 @@ import workingFolderPkg from "./builtins/working-folder/package.json";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
 import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
+import { StatusLine, setStatusSegment } from "./builtins/status-line/index.ts";
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
+import statusLinePkg from "./builtins/status-line/package.json";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
@@ -481,6 +483,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);
   // each server's extension is installed while the runtime runs (`startMcp`).
   installBuiltin(registry, "mcp-http", mcpHttpPkg, McpHttp);
+  // The model segment of the status row; its surface is set at the end of `boot` (`setStatusSegment`).
+  installBuiltin(registry, "status-line", statusLinePkg, StatusLine);
   // Deferred tools cost no context until `tool_search` loads them: it is there whenever a built-in is deferred, whether
   // or not an MCP server is listed (Durable's `tool-search`, `dist/tool-search/tool-search.js`).
   if (registry.snapshot().tools().some(({ tool }) => tool.deferred === true)) registry.install(createToolSearchExtension());
@@ -578,6 +582,9 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     primeTemplates();
     // Lists the configured MCP servers and connects them in the background: a server that is down blocks nothing.
     if (cfg.mcpOff !== true) await startMcp().catch(() => {});
+    // Before the no-conversation return: the status row is the app's, not a conversation's. A refusal leaves the row
+    // empty and blocks nothing.
+    await setStatusSegment().catch(() => {});
     if (!selected) return null;
     await startUiFeed(selected, feedWindow);
     return String(selected.id);

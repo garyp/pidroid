@@ -4,6 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/app_catalog.dart';
+import 'package:pidroid/conversation/ui_slots.dart';
 import 'package:pidroid/conversation/model_picker.dart';
 import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/shell.dart';
@@ -21,9 +23,69 @@ const _gone = UiError(
   message: "This conversation's model is no longer available; choose another",
 );
 
-/// The stats line's text (one `Text` in the agent box).
+/// The components of the `status-line` built-in's segment
+/// (`runtime-js/src/builtins/status-line/index.ts`).
+const _statusSegment = r'''[
+  {"id":"root","component":"Button","variant":"borderless","child":"row",
+   "action":{"functionCall":{"@call":"openModelPicker","args":{}}}},
+  {"id":"row","component":"Row","align":"center","children":["provider","line"]},
+  {"id":"provider","component":"Text","variant":"caption",
+   "text":{"@path":"/app/conversation/providerLabel"}},
+  {"id":"line","component":"Text","variant":"caption",
+   "text":{"@call":"formatString","args":{"value":"${/app/conversation/folderPrefix}${/app/conversation/modelLabel}${/app/conversation/statsSuffix}"}}}
+]''';
+
+/// Pushes the status segment into conversation 1's status slot, as the runtime would, and
+/// the live state it reads (`/app`: the slots' own watch of it starts with the page, after
+/// [pumpChat] pushed the state), and settles.
+Future<void> showStatus(
+  WidgetTester tester,
+  FakeGateway gateway,
+  UiLive state,
+) async {
+  gateway.liveController.add(state);
+  gateway.emitSlots(
+    UiSlots(
+      conversationId: '1',
+      status: [
+        UiSlotSurface(
+          slot: 'status',
+          ext: 'status-line',
+          key: 'model',
+          catalogId: pidroidAppCatalogId,
+          componentsJson: _statusSegment,
+          dataJson: '{}',
+        ),
+      ],
+      aboveComposer: const [],
+      belowComposer: const [],
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+/// [pumpChat] with the status segment shown.
+Future<void> pumpStatusChat(
+  WidgetTester tester,
+  FakeGateway gateway, {
+  required UiConversation conv,
+  UiLive? state,
+  FakeHost? host,
+}) async {
+  await pumpChat(tester, gateway, conv: conv, state: state, host: host);
+  await showStatus(tester, gateway, state ?? live());
+}
+
+/// The status row.
+Finder statusRow() => find.byType(UiSlotRow);
+
+/// The status segment's tap target.
+Finder statusTap() =>
+    find.descendant(of: statusRow(), matching: find.byType(TextButton));
+
+/// The stats line's text (one `Text` in the status row).
 Finder statsText(String text) =>
-    find.descendant(of: find.byType(ChatStatsLine), matching: find.text(text));
+    find.descendant(of: statusRow(), matching: find.text(text));
 
 /// [finder] inside the open bottom sheet.
 Finder inSheet(Finder finder) =>
@@ -88,7 +150,7 @@ void main() {
   });
 
   testWidgets('stats_line_shows_model_thinking_context', (tester) async {
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       FakeGateway(),
       conv: conversation([]),
@@ -111,7 +173,7 @@ void main() {
   testWidgets('stats_line_shows_the_folder_when_not_the_workspace', (
     tester,
   ) async {
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       FakeGateway(),
       conv: conversation([]),
@@ -125,13 +187,13 @@ void main() {
 
   testWidgets('folder_row_shows_the_workspace_by_default', (tester) async {
     final gateway = FakeGateway()..modelsResult = [haikuModel];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     expect(
       find.descendant(
@@ -147,14 +209,14 @@ void main() {
       ..modelsResult = [haikuModel]
       ..nextFolderChoices = ['/workspace', '/files/repos/pidroid'];
     final host = FakeHost()..nextFolders = ['Docs'];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
       host: host,
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'Folder'));
     await tester.pumpAndSettle();
@@ -185,13 +247,13 @@ void main() {
     final gateway = FakeGateway()
       ..modelsResult = [haikuModel]
       ..failOnce['setConversationFolder'] = refused;
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'Folder'));
     await tester.pumpAndSettle();
@@ -211,7 +273,7 @@ void main() {
   });
 
   testWidgets('stats_line_unknown_usage', (tester) async {
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       FakeGateway(),
       conv: conversation([]),
@@ -226,8 +288,9 @@ void main() {
   // Fix round 1: no stats reported yet still leaves a way to pick a model.
   testWidgets('choose_model_without_agent', (tester) async {
     final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
-    await pumpChat(tester, gateway, conv: conversation([]));
-    await tester.tap(find.widgetWithText(ActionChip, 'Choose model'));
+    await pumpStatusChat(tester, gateway, conv: conversation([]));
+    expect(statsText('Choose model'), findsOneWidget);
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     expect(radios(tester).groupValue, isNull);
     // No level is known: the model pick only selects; the level pick sends both.
@@ -247,13 +310,13 @@ void main() {
   // Fix round 1: one pick at a time, so a stale revert cannot undo a later pick.
   testWidgets('picker_disabled_while_applying', (tester) async {
     final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     final hold = gateway.hold = Completer<void>();
     await tester.tap(find.text('Claude Sonnet 5.5'));
@@ -283,39 +346,39 @@ void main() {
     );
   });
 
-  testWidgets('stats_line_one_line', (tester) async {
+  // A long model name wraps inside the surface's frame: no overflow, and the row stays within
+  // the slot surface's height cap.
+  testWidgets('stats_line_long_name_stays_bounded', (tester) async {
     final name = 'N' * 300;
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       FakeGateway(),
       conv: conversation([]),
       state: live(agent: chatAgent(modelName: name)),
     );
-    final texts = tester.widgetList<Text>(
-      find.descendant(
-        of: find.descendant(
-          of: find.byType(ChatStatsLine),
-          matching: find.byType(AgentContentFrame),
-        ),
-        matching: find.byType(Text),
-      ),
-    );
-    expect(texts, hasLength(1));
-    expect(texts.single.maxLines, 1);
-    expect(texts.single.overflow, TextOverflow.ellipsis);
-    expect(texts.single.data, startsWith(name));
     expect(tester.takeException(), isNull);
+    expect(
+      find.descendant(
+        of: statusRow(),
+        matching: find.textContaining(name, findRichText: true),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.getSize(statusRow()).height,
+      lessThanOrEqualTo(slotSurfaceMaxHeight + 8),
+    );
   });
 
   testWidgets('picker_lists_models_and_levels', (tester) async {
     final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     expect(find.text('Choose model'), findsOneWidget);
     expect(find.text('Thinking'), findsOneWidget);
@@ -358,13 +421,13 @@ void main() {
         code: 'invalid',
         message: 'unknown model x',
       );
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     await tester.tap(find.text('Claude Sonnet 5.5'));
     await tester.pumpAndSettle();
@@ -385,7 +448,7 @@ void main() {
 
   testWidgets('picker_flags_unlisted_model', (tester) async {
     final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
@@ -398,7 +461,7 @@ void main() {
       ),
     );
     expect(statsText('claude-gone · thinking off · 12.3k / –'), findsOneWidget);
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     expect(find.text('This model is no longer available'), findsOneWidget);
     expect(radios(tester).groupValue, isNull);
@@ -516,7 +579,7 @@ void main() {
     final gateway = FakeGateway()
       ..modelsResult = [haikuModel, sonnetModel]
       ..failOnce['retryConversation'] = _gone;
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
@@ -552,13 +615,13 @@ void main() {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     expect(inSheet(find.text('Choose model')), findsOneWidget);
     final anthropic = inSheet(find.text('Anthropic'));
@@ -594,13 +657,13 @@ void main() {
         haikuModel,
         model('ext-fake', 'OpenAI', 'm1', badge: 'Extension'),
       ];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     final badge = inSheet(find.text('Extension'));
     expect(inSheet(find.text('OpenAI')), findsOneWidget);
@@ -618,13 +681,13 @@ void main() {
         model('custom-local', 'Local-AI', 'qwen:7b', badge: 'Custom'),
         model('openrouter', 'Router', 'gpt-x', name: 'GPT Ten'),
       ];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     final search = inSheet(find.widgetWithText(TextField, 'Search models'));
     expect(search, findsOneWidget);
@@ -654,13 +717,13 @@ void main() {
 
   testWidgets('no_match_text', (tester) async {
     final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     await tester.enterText(
       inSheet(find.widgetWithText(TextField, 'Search models')),
@@ -673,13 +736,13 @@ void main() {
 
   testWidgets('empty_state_opens_providers', (tester) async {
     final gateway = FakeGateway();
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     expect(
       inSheet(find.text('No models. Add a key in Settings → Providers.')),
@@ -699,7 +762,7 @@ void main() {
         for (var i = 0; i < 200; i++)
           model('anthropic', 'Anthropic', 'm$i', name: 'Model $i'),
       ];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
@@ -707,7 +770,7 @@ void main() {
         agent: chatAgent(modelId: 'm150', modelName: 'Model 150'),
       ),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     final row = inSheet(find.text('Model 150'));
     expect(row, findsOneWidget);
@@ -728,13 +791,13 @@ void main() {
         model('custom-b', 'b', 'gpt-x', name: 'GPT X', badge: 'Custom'),
         model('custom-a', 'a', 'gpt-x', name: 'GPT X', badge: 'Custom'),
       ];
-    await pumpChat(
+    await pumpStatusChat(
       tester,
       gateway,
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    await tester.tap(find.byType(ChatStatsLine));
+    await tester.tap(statusTap());
     await tester.pumpAndSettle();
     final rows = inSheet(find.text('GPT X'));
     expect(rows, findsNWidgets(2));
@@ -975,22 +1038,31 @@ void main() {
     expect(find.widgetWithText(TextField, 'hello'), findsOneWidget);
   });
 
-  // The provider name is Rust text: a badge outside the frame; the model text inside it.
+  // The provider's name and the model text are both extension text, in the surface's agent box;
+  // the name comes first.
   testWidgets('stats_line_badge', (tester) async {
+    await pumpStatusChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    final badge = statsText('Anthropic');
+    expect(badge, findsOneWidget);
+    final text = statsText('Claude Haiku 5.5 · thinking off · 12.3k / 1M');
+    expect(framed(badge), isTrue);
+    expect(framed(text), isTrue);
+    expect(tester.getTopLeft(badge).dx, lessThan(tester.getTopLeft(text).dx));
+  });
+
+  testWidgets('status_row_takes_no_height_without_a_segment', (tester) async {
     await pumpChat(
       tester,
       FakeGateway(),
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    final badge = find.descendant(
-      of: find.byType(ChatStatsLine),
-      matching: find.text('Anthropic'),
-    );
-    expect(badge, findsOneWidget);
-    expect(framed(badge), isFalse);
-    final text = statsText('Claude Haiku 5.5 · thinking off · 12.3k / 1M');
-    expect(framed(text), isTrue);
-    expect(tester.getTopLeft(badge).dx, lessThan(tester.getTopLeft(text).dx));
+    expect(tester.getSize(statusRow()).height, 0);
+    expect(find.text('Choose model'), findsNothing);
   });
 }
