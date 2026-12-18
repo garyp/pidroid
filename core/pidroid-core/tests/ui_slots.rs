@@ -624,8 +624,12 @@ mod stream {
     }
 
     fn watch_slots(app: &App, conversation: &str) -> watch::Receiver<Arc<UiSlots>> {
-        app.watch_ui_slots(conversation, &tokio::runtime::Handle::current())
-            .unwrap()
+        let (tx, rx) = watch::channel(Arc::new(UiSlots::default()));
+        app.watch_ui_slots(conversation, &tokio::runtime::Handle::current(), move |s| {
+            tx.send(s).is_ok()
+        })
+        .unwrap();
+        rx
     }
 
     /// Waits for a push satisfying `ok`.
@@ -646,13 +650,8 @@ mod stream {
         let dir = tempfile::tempdir().unwrap();
         let app = running(dir.path()).await;
         let mut rx = watch_slots(&app, "1");
-        assert_eq!(
-            **rx.borrow(),
-            UiSlots {
-                conversation_id: "1".into(),
-                ..UiSlots::default()
-            }
-        );
+        until(&mut rx, |s| s.conversation_id == "1").await;
+        assert!(rx.borrow().status.is_empty());
         app.debug_slot_set(SlotName::Status, "demo", "k", None, Some(text("hi")))
             .await
             .unwrap();
@@ -678,7 +677,9 @@ mod stream {
             .unwrap();
         until(&mut rx, |s| s.status.is_empty() && s.status_line.is_some()).await;
         // Another conversation does not see the scoped entry.
-        assert!(watch_slots(&app, "2").borrow().status_line.is_none());
+        let mut other = watch_slots(&app, "2");
+        until(&mut other, |s| s.conversation_id == "2").await;
+        assert!(other.borrow().status_line.is_none());
         within("shutdown", app.shutdown()).await.unwrap();
     }
 
@@ -740,13 +741,13 @@ mod stream {
         let second = app(dir.path());
         assert_eq!(second.start(true).await, AppStatus::Paused);
         let mut rx = watch_slots(&second, "1");
-        assert_eq!(rx.borrow().below_composer.len(), 1);
+        until(&mut rx, |s| s.below_composer.len() == 1).await;
         assert!(rx.borrow().below_composer[0]
             .components_json
             .contains("kept"));
         // A conversation id that is not one is refused.
         assert!(second
-            .watch_ui_slots("nope", &tokio::runtime::Handle::current())
+            .watch_ui_slots("nope", &tokio::runtime::Handle::current(), |_| true)
             .is_err());
         // Starting the agent keeps showing it.
         let status = within(
@@ -762,5 +763,27 @@ mod stream {
             .unwrap();
         until(&mut rx, |s| s.below_composer.is_empty()).await;
         within("shutdown", second.shutdown()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropped_consumer_ends_the_watch_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = running(dir.path()).await;
+        let base = app.debug_slots_watchers();
+        let mut rx = watch_slots(&app, "1");
+        until(&mut rx, |s| s.conversation_id == "1").await;
+        assert_eq!(app.debug_slots_watchers(), base + 1);
+        drop(rx);
+        // The task learns of it on the next change.
+        app.debug_slot_set(SlotName::Status, "demo", "k", None, Some(text("x")))
+            .await
+            .unwrap();
+        within("task ends", async {
+            while app.debug_slots_watchers() > base {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        within("shutdown", app.shutdown()).await.unwrap();
     }
 }

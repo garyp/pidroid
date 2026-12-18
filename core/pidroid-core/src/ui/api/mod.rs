@@ -406,12 +406,14 @@ pub fn watch_home(sink: StreamSink<Vec<UiSurface>>) -> Result<(), UiError> {
 }
 
 /// What conversation `conversation_id` shows in the chat screen's UI slots, then each change
-/// (at most one push per 250 ms; the newest state always arrives). `invalid`: not a
+/// (at most one push per 250 ms; the newest state always arrives; a push may repeat the state). `invalid`: not a
 /// conversation id.
 pub fn watch_ui_slots(conversation_id: String, sink: StreamSink<UiSlots>) -> Result<(), UiError> {
-    let rt = attached()?.rt.clone();
-    let rx = attached()?.app.watch_ui_slots(&conversation_id, &rt)?;
-    spawn_pump(rx, move |s| sink.add((*s).clone()).is_ok())
+    let a = attached()?;
+    a.app.watch_ui_slots(&conversation_id, &a.rt, move |s| {
+        sink.add((*s).clone()).is_ok()
+    })?;
+    Ok(())
 }
 
 /// The conversation list (pinned first, then the most recently updated), then each change.

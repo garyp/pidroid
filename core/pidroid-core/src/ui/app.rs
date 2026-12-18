@@ -162,16 +162,18 @@ impl App {
         self.slots_tick.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// What conversation `conversation_id` shows in each UI slot, then each change. Read from
-    /// `<data>/db` like Home, so it works while the agent is closed or suspended. Pushes are
-    /// at most [`SLOTS_PUSH_INTERVAL`] apart; a change inside the interval waits for its end,
-    /// so the newest state always arrives. The task ends when the receiver is dropped.
-    /// `rt` runs it.
+    /// What conversation `conversation_id` shows in each UI slot: `send` gets the state now,
+    /// then the state after each change. Read from `<data>/db` like Home, so it works while
+    /// the agent is closed or suspended. Sends are at most [`SLOTS_PUSH_INTERVAL`] apart; a
+    /// change inside the interval waits for its end, so the newest state always arrives.
+    /// The task `rt` runs ends when `send` returns `false` (the consumer is gone), which
+    /// it learns at the next change, since it sends on every change, even to an unchanged state.
     pub fn watch_ui_slots(
         &self,
         conversation_id: &str,
         rt: &tokio::runtime::Handle,
-    ) -> Result<watch::Receiver<Arc<UiSlots>>, AppError> {
+        mut send: impl FnMut(Arc<UiSlots>) -> bool + Send + 'static,
+    ) -> Result<(), AppError> {
         if !crate::ui::conversation::valid_conversation_id(conversation_id) {
             return Err(AppError::Invalid(format!(
                 "conversation id {:?} is not a conversation id",
@@ -180,41 +182,51 @@ impl App {
         }
         // Subscribed before the first read: a change in between is not missed.
         let mut tick = self.slots_tick.subscribe();
-        let (tx, rx) = watch::channel(self.read_ui_slots(conversation_id));
         let (app, conversation) = (self.me.clone(), conversation_id.to_owned());
         rt.spawn(async move {
+            let mut first = true;
             loop {
-                tokio::select! {
-                    _ = tx.closed() => return,
-                    r = tick.changed() => if r.is_err() { return },
+                if !first && tick.changed().await.is_err() {
+                    return;
                 }
+                first = false;
                 let Some(a) = app.upgrade() else { return };
-                let slots = a.read_ui_slots(&conversation);
-                drop(a);
-                tx.send_if_modified(|held| {
-                    let changed = *held != slots;
-                    if changed {
-                        *held = slots;
-                    }
-                    changed
-                });
-                tokio::select! {
-                    _ = tx.closed() => return,
-                    _ = tokio::time::sleep(SLOTS_PUSH_INTERVAL) => {}
+                let conv = conversation.clone();
+                let Ok(slots) = tokio::task::spawn_blocking(move || a.read_ui_slots(&conv)).await
+                else {
+                    return;
+                };
+                if !send(slots) {
+                    return;
                 }
+                tokio::time::sleep(SLOTS_PUSH_INTERVAL).await;
             }
         });
-        Ok(rx)
+        Ok(())
+    }
+
+    /// Test-only: how many [`App::watch_ui_slots`] tasks run.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_slots_watchers(&self) -> usize {
+        self.slots_tick.receiver_count()
     }
 
     /// Reads what `conversation` shows in each slot. A failing read (another version, say)
     /// logs and shows nothing. The load order comes from the running agent, else the last one
     /// it reported.
     fn read_ui_slots(&self, conversation: &str) -> Arc<UiSlots> {
-        let mut order = self.slot_order.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(agent) = self.agent.try_read().ok().and_then(|g| g.as_ref().map(|a| a.ext_load_order())) {
-            *order = agent;
-        }
+        let order = {
+            let mut order = self.slot_order.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(agent) = self
+                .agent
+                .try_read()
+                .ok()
+                .and_then(|g| g.as_ref().map(|a| a.ext_load_order()))
+            {
+                *order = agent;
+            }
+            order.clone()
+        };
         let entries = crate::ui_slots::read_slots(
             &self.cfg.agent.data_dir.join("db"),
             conversation,
