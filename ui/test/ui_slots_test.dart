@@ -453,6 +453,48 @@ void main() {
     );
     expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
   });
+
+  testWidgets('dialog_shrinks_when_the_keyboard_opens_after_it', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(800, 900)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: longSelect(40)));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      greaterThan((900 - 350) * slotStackMaxFraction),
+    );
+    tester.view.viewInsets = const FakeViewPadding(bottom: 350);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      lessThanOrEqualTo((900 - 350) * slotStackMaxFraction),
+    );
+    expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
+  });
+
+  testWidgets('dialog_scrolls_whole_in_a_tiny_room', (tester) async {
+    tester.view
+      ..physicalSize = const Size(800, 400)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: longSelect(40)));
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('asker asks'), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      lessThanOrEqualTo((400 - 250) * slotStackMaxFraction),
+    );
+  });
 }
 
 /// Run 7's first dialog: a `select` of [count] options, `Option 0` to `Option <count - 1>`.

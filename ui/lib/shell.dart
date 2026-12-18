@@ -291,14 +291,9 @@ class _PidroidShellState extends State<PidroidShell> {
     _slots = null;
     final current = _current;
     if (current == null) return;
-    _slotsSub = _gateway
-        .uiSlots(current)
-        .listen(
-          (s) {
-            if (s.conversationId == _current) setState(() => _slots = s);
-          },
-          onError: (Object _) {},
-        );
+    _slotsSub = _gateway.uiSlots(current).listen((s) {
+      if (s.conversationId == _current) setState(() => _slots = s);
+    }, onError: (Object _) {});
   }
 
   /// The dialog an extension run shows in [_current], while Chat shows it.
@@ -767,41 +762,45 @@ class _PidroidShellState extends State<PidroidShell> {
         onRequestFailed: _requestFailed,
       ),
       body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: KeyedSubtree(
-                key: ValueKey(_generation),
-                child: IndexedStack(
-                  index: _tab.index,
-                  children: [for (final t in ShellTab.values) _page(t)],
+        // The body's height follows the keyboard: a run's dialog takes its share of it.
+        child: LayoutBuilder(
+          builder: (context, box) => Column(
+            children: [
+              Expanded(
+                child: KeyedSubtree(
+                  key: ValueKey(_generation),
+                  child: IndexedStack(
+                    index: _tab.index,
+                    children: [for (final t in ShellTab.values) _page(t)],
+                  ),
                 ),
               ),
-            ),
-            _slotStack(above: true),
-            // A run's dialog takes the composer's place on Chat until it is answered.
-            if (_customInput case final custom?)
-              _slotUi(
-                (current, _) => UiCustomInputView(
-                  key: ValueKey('${custom.runId}/${custom.n}'),
-                  input: custom,
-                  conversationId: current,
-                  live: _live,
-                  onCancel: () => unawaited(_cancelCustomInput(custom)),
+              _slotStack(above: true),
+              // A run's dialog takes the composer's place on Chat until it is answered.
+              if (_customInput case final custom?)
+                _slotUi(
+                  (current, _) => UiCustomInputView(
+                    key: ValueKey('${custom.runId}/${custom.n}'),
+                    input: custom,
+                    conversationId: current,
+                    live: _live,
+                    onCancel: () => unawaited(_cancelCustomInput(custom)),
+                    room: box.maxHeight,
+                  ),
+                )
+              // The composer sends to the conversation Rust shows: not from Settings.
+              else if (_tab != ShellTab.settings)
+                Composer(
+                  state: _composer,
+                  onSend: _send,
+                  onStop: _stop,
+                  onAttach: _attach,
+                  skills: _gateway.skills,
+                  templates: _gateway.promptTemplates,
                 ),
-              )
-            // The composer sends to the conversation Rust shows: not from Settings.
-            else if (_tab != ShellTab.settings)
-              Composer(
-                state: _composer,
-                onSend: _send,
-                onStop: _stop,
-                onAttach: _attach,
-                skills: _gateway.skills,
-                templates: _gateway.promptTemplates,
-              ),
-            _slotStack(above: false),
-          ],
+              _slotStack(above: false),
+            ],
+          ),
         ),
       ),
     );

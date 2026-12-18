@@ -16,8 +16,12 @@ import 'model_picker.dart' show showModelPicker;
 const slotSurfaceMaxHeight = 160.0;
 
 /// The share of the screen's height a [UiSlotStack] may take before it scrolls, and of the
-/// height above the keyboard a [UiCustomInputView] may take.
+/// body's height ([UiCustomInputView.room]) a run's dialog may take.
 const slotStackMaxFraction = 0.4;
+
+/// Below this height a [UiCustomInputView] scrolls whole, header included, rather than keep
+/// its header over a scrolling frame.
+const customInputSplitMinHeight = 120.0;
 
 /// Watches the slots of [conversationId] and the live state (for the app's `/app` data),
 /// and builds [builder] with the newest of each; `slots` is null until the first push.
@@ -250,6 +254,7 @@ class UiCustomInputView extends StatelessWidget {
     required this.input,
     required this.conversationId,
     required this.onCancel,
+    required this.room,
     this.live,
   });
 
@@ -257,6 +262,11 @@ class UiCustomInputView extends StatelessWidget {
   final String conversationId;
   final VoidCallback onCancel;
   final UiLive? live;
+
+  /// The height the screen has for the chat, the composer and their slots (the Scaffold's
+  /// body, which shrinks while the keyboard is up). The dialog takes at most
+  /// [slotStackMaxFraction] of it.
+  final double room;
 
   void _openModelPicker(BuildContext context) {
     final services = SurfaceServices.of(context);
@@ -273,66 +283,77 @@ class UiCustomInputView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final title = input.title;
-    // Capped like the slot stacks, over the height the keyboard leaves, so a long dialog
-    // scrolls inside its frame and the chat above keeps its room. The window's own insets:
-    // the Scaffold takes the keyboard out of its body's MediaQuery.
-    final window = MediaQueryData.fromView(View.of(context));
-    final room = (window.size.height - window.viewInsets.bottom).clamp(
-      0.0,
-      double.infinity,
+    final cap = room * slotStackMaxFraction;
+    final header = Row(
+      children: [
+        Expanded(
+          child: Text(
+            '${input.ext} asks',
+            style: theme.textTheme.labelMedium,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        IconButton(
+          icon: const Icon(Icons.close),
+          tooltip: 'Cancel',
+          onPressed: onCancel,
+        ),
+      ],
     );
+    Widget frame({required bool capped}) => AgentContentFrame(
+      capped: capped,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (title != null && title.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(title, style: theme.textTheme.titleSmall),
+            ),
+          SurfaceView(
+            framed: false,
+            surface: UiSurface(
+              id: 'custom-${input.runId}-${input.n}',
+              catalogId: input.catalogId,
+              componentsJson: input.componentsJson,
+              dataJson: input.dataJson,
+              surfaceKey: 'custom:${input.runId}:${input.n}',
+              conversationId: conversationId,
+            ),
+            openModelPicker: () => _openModelPicker(context),
+            appData: appData(live?.agent, busy: live?.busy ?? false),
+          ),
+        ],
+      ),
+    );
+    const padding = EdgeInsets.fromLTRB(12, 4, 12, 8);
+    // Too little room for the header over a scrolling frame (landscape with the keyboard up):
+    // the whole dialog scrolls inside the cap.
+    if (cap < customInputSplitMinHeight) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: cap),
+        child: SingleChildScrollView(
+          padding: padding,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [header, frame(capped: false)],
+          ),
+        ),
+      );
+    }
+    // The header stays; the surface scrolls inside its frame.
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: room * slotStackMaxFraction),
+      constraints: BoxConstraints(maxHeight: cap),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        padding: padding,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '${input.ext} asks',
-                    style: theme.textTheme.labelMedium,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  tooltip: 'Cancel',
-                  onPressed: onCancel,
-                ),
-              ],
-            ),
-            Flexible(
-              child: AgentContentFrame(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (title != null && title.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Text(title, style: theme.textTheme.titleSmall),
-                      ),
-                    SurfaceView(
-                      framed: false,
-                      surface: UiSurface(
-                        id: 'custom-${input.runId}-${input.n}',
-                        catalogId: input.catalogId,
-                        componentsJson: input.componentsJson,
-                        dataJson: input.dataJson,
-                        surfaceKey: 'custom:${input.runId}:${input.n}',
-                        conversationId: conversationId,
-                      ),
-                      openModelPicker: () => _openModelPicker(context),
-                      appData: appData(live?.agent, busy: live?.busy ?? false),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            header,
+            Flexible(child: frame(capped: true)),
           ],
         ),
       ),
