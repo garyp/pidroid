@@ -665,12 +665,17 @@ class UiConversationMeta {
   final PlatformInt64 updatedMs;
   final bool pinned;
 
+  /// An extension run's dialog (custom input) for this conversation is showing or queued,
+  /// so it waits for the user. Read from the policy database, not reported by the runtime.
+  final bool waiting;
+
   const UiConversationMeta({
     required this.id,
     required this.title,
     required this.createdMs,
     required this.updatedMs,
     required this.pinned,
+    required this.waiting,
   });
 
   @override
@@ -679,7 +684,8 @@ class UiConversationMeta {
       title.hashCode ^
       createdMs.hashCode ^
       updatedMs.hashCode ^
-      pinned.hashCode;
+      pinned.hashCode ^
+      waiting.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -690,7 +696,8 @@ class UiConversationMeta {
           title == other.title &&
           createdMs == other.createdMs &&
           updatedMs == other.updatedMs &&
-          pinned == other.pinned;
+          pinned == other.pinned &&
+          waiting == other.waiting;
 }
 
 /// An item a grant already covers, on a picker card.

@@ -19,8 +19,8 @@ enum ShellTab { home, inbox, chat, settings }
 /// approvals badge), Chat and Settings, then **New conversation**, a search field that filters
 /// the titles here case-insensitively, and one row per conversation, pinned first (then Rust's
 /// order, the most recently updated first), with its title, its relative updated time and a
-/// pin icon. A long press on a row offers **Rename** and **Pin**/**Unpin**
-/// ([conversationActions]).
+/// pin icon, and a waiting icon while an extension's dialog for it is showing or queued. A long
+/// press on a row offers **Rename** and **Pin**/**Unpin** ([conversationActions]).
 ///
 /// The list and the selection live in Rust ([Gateway.conversations],
 /// [Gateway.openConversation]); a tap opens the conversation there, then calls [onOpen].
@@ -206,8 +206,20 @@ class _ShellDrawerState extends State<ShellDrawer> {
                 now,
               ),
             ),
-            trailing: r.pinned
-                ? const Icon(Icons.push_pin, semanticLabel: 'Pinned')
+            trailing: r.waiting || r.pinned
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (r.waiting)
+                        Icon(
+                          Icons.pending_actions,
+                          color: theme.colorScheme.primary,
+                          semanticLabel: 'Waiting for you',
+                        ),
+                      if (r.pinned)
+                        const Icon(Icons.push_pin, semanticLabel: 'Pinned'),
+                    ],
+                  )
                 : null,
             onTap: () => _request(r.id, () async {
               await _gateway.openConversation(r.id);

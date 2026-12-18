@@ -20,8 +20,8 @@ use pidroid_core::broker::{ApprovalAnswer, Broker, GrantScope, ManualClock};
 use pidroid_core::ext::ExtTools;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
-use pidroid_core::ui::api::types::UiRendererMessage;
 use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
+use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage};
 use pidroid_core::ui_runs::{
     read_custom_input, read_live_runs, RunRecord, UiRunNotice, ROUTE_TTL_MS,
 };
@@ -800,6 +800,62 @@ async fn second_dialog_queues() {
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Dropped);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Waits until the first conversation's list row has `waiting` `want`.
+async fn listed_waiting(
+    list: &mut tokio::sync::watch::Receiver<Arc<Vec<UiConversationMeta>>>,
+    want: bool,
+) {
+    within(&format!("the row waits: {want}"), async {
+        loop {
+            if list
+                .borrow_and_update()
+                .iter()
+                .any(|r| r.id == FIRST && r.waiting == want)
+            {
+                return;
+            }
+            if list.changed().await.is_err() {
+                panic!("the list ended");
+            }
+        }
+    })
+    .await;
+}
+
+/// A conversation's list row is `waiting` from its first dialog until its run has none left,
+/// and the list follows each change without a reload.
+#[tokio::test]
+async fn conversation_meta_waiting_follows_custom_input() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    let mut list = app.watch_conversations();
+    listed_waiting(&mut list, false).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    listed_waiting(&mut list, true).await;
+    // Answering the first dialog leaves the run's second one waiting.
+    within("answer", app.answer_custom_input(&first.run_id, 1, None))
+        .await
+        .unwrap();
+    shows(dir.path(), 2).await;
+    listed_waiting(&mut list, true).await;
+    // Cancelling the last dialog ends the wait.
+    within("cancel", app.answer_custom_input(&first.run_id, 2, None))
+        .await
+        .unwrap();
+    listed_waiting(&mut list, false).await;
+    // A run aborted while it waits ends the wait too.
+    ask(&app).await;
+    shows(dir.path(), 1).await;
+    listed_waiting(&mut list, true).await;
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
+    listed_waiting(&mut list, false).await;
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

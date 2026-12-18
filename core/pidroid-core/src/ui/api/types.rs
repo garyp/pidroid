@@ -351,6 +351,9 @@ pub struct UiConversationMeta {
     pub created_ms: i64,
     pub updated_ms: i64,
     pub pinned: bool,
+    /// An extension run's dialog (custom input) for this conversation is showing or queued,
+    /// so it waits for the user. Read from the policy database, not reported by the runtime.
+    pub waiting: bool,
 }
 
 /// One tool call of the current round, live. Every field is runtime-reported, like all of

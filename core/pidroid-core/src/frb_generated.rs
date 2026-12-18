@@ -5132,12 +5132,14 @@ impl SseDecode for crate::ui::api::types::UiConversationMeta {
         let mut var_createdMs = <i64>::sse_decode(deserializer);
         let mut var_updatedMs = <i64>::sse_decode(deserializer);
         let mut var_pinned = <bool>::sse_decode(deserializer);
+        let mut var_waiting = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiConversationMeta {
             id: var_id,
             title: var_title,
             created_ms: var_createdMs,
             updated_ms: var_updatedMs,
             pinned: var_pinned,
+            waiting: var_waiting,
         };
     }
 }
@@ -6997,6 +6999,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiConversationMeta
             self.created_ms.into_into_dart().into_dart(),
             self.updated_ms.into_into_dart().into_dart(),
             self.pinned.into_into_dart().into_dart(),
+            self.waiting.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9654,6 +9657,7 @@ impl SseEncode for crate::ui::api::types::UiConversationMeta {
         <i64>::sse_encode(self.created_ms, serializer);
         <i64>::sse_encode(self.updated_ms, serializer);
         <bool>::sse_encode(self.pinned, serializer);
+        <bool>::sse_encode(self.waiting, serializer);
     }
 }
 

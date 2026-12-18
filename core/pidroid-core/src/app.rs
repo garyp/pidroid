@@ -1370,7 +1370,11 @@ impl App {
                     self.feed.next_generation(),
                     agent.selected_conversation(),
                 );
-                self.feed.forward_list(agent.watch_conversations());
+                self.feed.forward_list(
+                    agent.watch_conversations(),
+                    agent.run_input_changes(),
+                    self.cfg.agent.data_dir.join("policy").join("policy.db"),
+                );
                 self.forward_skills(agent.skills().watch(), agent.skills().watch_problems());
                 inbox_changes = Some((
                     agent.broker_changes(),

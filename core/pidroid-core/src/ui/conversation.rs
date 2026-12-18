@@ -393,6 +393,7 @@ pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>,
             created_ms: row.created_ms,
             updated_ms: row.updated_ms,
             pinned: row.pinned,
+            waiting: false,
         });
     }
     let num = |id: &str| id.parse::<u64>().unwrap_or(0);

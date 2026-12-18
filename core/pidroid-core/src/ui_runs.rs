@@ -32,7 +32,7 @@
 //! each of them in that order (`review:1`, `review:2`), and each listed command's id names its extension, so running
 //! it (`App::run_command`) starts a command run of the extension that registered it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -475,6 +475,19 @@ pub fn read_custom_input(
         data_json: text("data"),
         title: v["title"].as_str().map(str::to_owned),
     }))
+}
+
+/// The conversations with a dialog showing or queued ([`UiCustomInput`]), read as
+/// [`read_custom_input`] reads: with a fresh read-only connection, so it works while no agent
+/// runs. A missing file has none.
+pub fn read_waiting_conversations(policy_db: &Path) -> Result<HashSet<String>, PolicyError> {
+    let Some(c) = open_read_only(policy_db)? else {
+        return Ok(HashSet::new());
+    };
+    let mut stmt =
+        c.prepare("SELECT DISTINCT conversation FROM ext_runs WHERE input_n IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
 }
 
 /// A read-only connection to the policy database at `policy_db`; `None` when it is missing or

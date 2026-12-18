@@ -430,20 +430,47 @@ impl ConvFeed {
     }
 
     /// Spawns the task that forwards a booted agent's conversation list
-    /// ([`crate::agent::Agent::watch_conversations`]). The list stays when the agent is gone.
+    /// ([`crate::agent::Agent::watch_conversations`]). Each row's `waiting` is read from the
+    /// policy database at `policy_db` ([`crate::ui_runs::read_waiting_conversations`]) and
+    /// re-read whenever `run_inputs` ticks, so the list follows a dialog being shown, answered
+    /// or dropped. The list stays when the agent is gone.
     pub(crate) fn forward_list(
         self: &Arc<Self>,
         mut rx: watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>>,
+        mut run_inputs: watch::Receiver<u64>,
+        policy_db: std::path::PathBuf,
     ) {
         let feed = self.clone();
         tokio::spawn(async move {
+            // What the agent reported last; the list held before it reports is kept.
+            let mut reported: Vec<UiConversationMeta> = feed.conversations.borrow().to_vec();
             loop {
-                let list = rx.borrow_and_update().clone();
-                if let Some(list) = list {
-                    feed.conversations.send_replace(list);
+                if let Some(list) = rx.borrow_and_update().clone() {
+                    reported = list.to_vec();
                 }
-                if rx.changed().await.is_err() {
-                    return;
+                run_inputs.borrow_and_update();
+                let waiting = crate::ui_runs::read_waiting_conversations(&policy_db)
+                    .unwrap_or_else(|e| {
+                        log::error!(target: LOG, "reading the waiting conversations: {e}");
+                        Default::default()
+                    });
+                let rows: Vec<UiConversationMeta> = reported
+                    .iter()
+                    .map(|r| UiConversationMeta {
+                        waiting: waiting.contains(&r.id),
+                        ..r.clone()
+                    })
+                    .collect();
+                feed.conversations.send_if_modified(|held| {
+                    let same = held.as_slice() == rows.as_slice();
+                    if !same {
+                        *held = Arc::new(rows);
+                    }
+                    !same
+                });
+                tokio::select! {
+                    r = rx.changed() => if r.is_err() { return },
+                    r = run_inputs.changed() => if r.is_err() { return },
                 }
             }
         });

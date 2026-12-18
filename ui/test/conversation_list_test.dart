@@ -24,6 +24,7 @@ UiConversationMeta meta(
   createdMs: 0,
   updatedMs: updatedMs,
   pinned: pinned,
+  waiting: false,
 );
 
 /// Pumps the app over [gateway], opens the drawer and pushes [rows] (the drawer's list).
