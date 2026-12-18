@@ -1,0 +1,380 @@
+//! The UI slot store in `surfaces.db`: stacking and last-wins resolution, scope, limits and
+//! pruning (spec §5.2).
+
+use pidroid_core::surfaces::{SurfaceError, SurfaceStore, BASIC_CATALOG_V1, SURFACES_DB};
+use pidroid_core::ui_slots::{SlotEntry, SlotName, SlotSurfaceIn};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+
+fn store() -> (tempfile::TempDir, SurfaceStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = SurfaceStore::open(dir.path()).unwrap();
+    (dir, s)
+}
+
+fn text(t: &str) -> SlotSurfaceIn {
+    SlotSurfaceIn {
+        catalog_id: BASIC_CATALOG_V1.into(),
+        components: json!([{"id": "root", "component": "Text", "text": t}]),
+        data: json!({}),
+    }
+}
+
+fn names(entries: &[SlotEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|e| format!("{}/{}", e.ext, e.key))
+        .collect()
+}
+
+fn load(order: &[&str]) -> Vec<String> {
+    order.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn older_surfaces_db_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    Connection::open(dir.path().join(SURFACES_DB))
+        .unwrap()
+        .pragma_update(None, "user_version", 2)
+        .unwrap();
+    match SurfaceStore::open(dir.path()) {
+        Err(SurfaceError::Version(2)) => {}
+        other => panic!("expected Version(2), got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn slot_names_parse_the_spec_names() {
+    for (s, slot, stacking) in [
+        ("status", SlotName::Status, true),
+        ("statusLine", SlotName::StatusLine, false),
+        ("aboveComposer", SlotName::AboveComposer, true),
+        ("belowComposer", SlotName::BelowComposer, true),
+    ] {
+        assert_eq!(s.parse::<SlotName>().unwrap(), slot);
+        assert_eq!(slot.stacking(), stacking);
+    }
+    assert!("footer".parse::<SlotName>().is_err());
+    assert!("Status".parse::<SlotName>().is_err());
+}
+
+#[test]
+fn stacking_order_is_ord_then_load_then_key() {
+    let (_d, s) = store();
+    let a = SlotName::AboveComposer;
+    for (ext, key, ord) in [
+        ("zed", "k", 0),
+        ("alpha", "b", 0),
+        ("alpha", "a", 0),
+        ("late", "k", 0),
+        ("beta", "k", 0),
+        ("alpha", "z", -5),
+        ("zed", "first", 9),
+    ] {
+        s.slot_set(a, ext, key, None, Some(text("x")), ord, 1)
+            .unwrap();
+    }
+    // An entry in another slot is not returned among these.
+    s.slot_set(
+        SlotName::BelowComposer,
+        "alpha",
+        "k",
+        None,
+        Some(text("x")),
+        0,
+        1,
+    )
+    .unwrap();
+    let got = s.slots_for("c1", &load(&["zed", "alpha"])).unwrap();
+    let above: Vec<_> = got.iter().filter(|e| e.slot == a).cloned().collect();
+    // ord -5, then ord 0 by load order (zed, alpha), those not loaded after by name, then ord 9.
+    assert_eq!(
+        names(&above),
+        [
+            "alpha/z",
+            "zed/k",
+            "alpha/a",
+            "alpha/b",
+            "beta/k",
+            "late/k",
+            "zed/first"
+        ]
+    );
+    assert_eq!(got.len(), above.len() + 1);
+}
+
+#[test]
+fn status_line_last_wins_and_falls_back_on_clear() {
+    let (_d, s) = store();
+    let sl = SlotName::StatusLine;
+    s.slot_set(sl, "one", "line", None, Some(text("1")), 0, 10)
+        .unwrap();
+    s.slot_set(sl, "two", "line", None, Some(text("2")), 0, 20)
+        .unwrap();
+    let got = s.slots_for("c1", &[]).unwrap();
+    assert_eq!(names(&got), ["two/line"]);
+    s.slot_set(sl, "two", "line", None, None, 0, 30).unwrap();
+    let got = s.slots_for("c1", &[]).unwrap();
+    assert_eq!(names(&got), ["one/line"]);
+    // Setting again moves the extension to the front.
+    s.slot_set(sl, "one", "line", None, Some(text("1b")), 0, 40)
+        .unwrap();
+    s.slot_set(sl, "two", "line", None, Some(text("2b")), 0, 35)
+        .unwrap();
+    assert_eq!(names(&s.slots_for("c1", &[]).unwrap()), ["one/line"]);
+    s.slot_set(sl, "one", "line", None, None, 0, 50).unwrap();
+    s.slot_set(sl, "two", "line", None, None, 0, 50).unwrap();
+    assert!(s.slots_for("c1", &[]).unwrap().is_empty());
+}
+
+#[test]
+fn conversation_row_overrides_global() {
+    let (_d, s) = store();
+    let st = SlotName::Status;
+    s.slot_set(st, "e", "k", None, Some(text("global")), 0, 1)
+        .unwrap();
+    s.slot_set(st, "e", "other", None, Some(text("other")), 0, 1)
+        .unwrap();
+    s.slot_set(st, "e", "k", Some("c1"), Some(text("local")), 0, 2)
+        .unwrap();
+    let c1 = s.slots_for("c1", &[]).unwrap();
+    assert_eq!(names(&c1), ["e/k", "e/other"]);
+    assert_eq!(c1[0].conversation_id.as_deref(), Some("c1"));
+    assert_eq!(c1[0].components[0]["text"], "local");
+    assert_eq!(c1[1].conversation_id, None);
+    let c2 = s.slots_for("c2", &[]).unwrap();
+    assert_eq!(c2[0].conversation_id, None);
+    assert_eq!(c2[0].components[0]["text"], "global");
+    // Clearing the conversation row reveals the global one again.
+    s.slot_set(st, "e", "k", Some("c1"), None, 0, 3).unwrap();
+    assert_eq!(
+        s.slots_for("c1", &[]).unwrap()[0].components[0]["text"],
+        "global"
+    );
+}
+
+#[test]
+fn ninth_key_is_refused() {
+    let (_d, s) = store();
+    let st = SlotName::Status;
+    for i in 0..8 {
+        s.slot_set(st, "e", &format!("k{i}"), None, Some(text("x")), 0, 1)
+            .unwrap();
+    }
+    let err = s
+        .slot_set(st, "e", "k8", None, Some(text("x")), 0, 1)
+        .unwrap_err();
+    assert!(err.to_string().starts_with("LimitExceeded"), "{err}");
+    // An existing key can still change, another extension and another slot have their own 8.
+    s.slot_set(st, "e", "k3", None, Some(text("y")), 0, 2)
+        .unwrap();
+    s.slot_set(st, "other", "k8", None, Some(text("x")), 0, 1)
+        .unwrap();
+    s.slot_set(
+        SlotName::AboveComposer,
+        "e",
+        "k8",
+        None,
+        Some(text("x")),
+        0,
+        1,
+    )
+    .unwrap();
+    // Clearing one frees a place.
+    s.slot_set(st, "e", "k0", None, None, 0, 3).unwrap();
+    s.slot_set(st, "e", "k8", None, Some(text("x")), 0, 3)
+        .unwrap();
+}
+
+#[test]
+fn entry_over_32k_is_refused() {
+    let (_d, s) = store();
+    let mut big = text("x");
+    big.data = json!({"pad": "x".repeat(32 * 1024)});
+    let err = s
+        .slot_set(SlotName::Status, "e", "k", None, Some(big), 0, 1)
+        .unwrap_err();
+    assert!(err.to_string().starts_with("LimitExceeded"), "{err}");
+    assert!(s.slots_for("c1", &[]).unwrap().is_empty());
+    // An update that grows an entry past the cap is refused too, leaving it unchanged.
+    s.slot_set(SlotName::Status, "e", "k", None, Some(text("x")), 0, 1)
+        .unwrap();
+    let err = s
+        .slot_update(
+            SlotName::Status,
+            "e",
+            "k",
+            None,
+            "/pad",
+            json!("x".repeat(33 * 1024)),
+        )
+        .unwrap_err();
+    assert!(err.to_string().starts_with("LimitExceeded"), "{err}");
+    assert_eq!(s.slots_for("c1", &[]).unwrap()[0].data, json!({}));
+}
+
+#[test]
+fn invalid_entries_are_refused() {
+    let (_d, s) = store();
+    let set =
+        |entry: SlotSurfaceIn| s.slot_set(SlotName::Status, "e", "k", None, Some(entry), 0, 1);
+    let mut e = text("x");
+    e.catalog_id = "https://example.com/catalog.json".into();
+    assert!(matches!(set(e), Err(SurfaceError::Invalid(_))));
+    let mut e = text("x");
+    e.components = json!([{"id": "root"}]);
+    assert!(matches!(set(e), Err(SurfaceError::Invalid(_))));
+    let mut e = text("x");
+    e.data = json!([1]);
+    assert!(matches!(set(e), Err(SurfaceError::Invalid(_))));
+    let mut e = text("x");
+    e.data = json!({"app": {}});
+    assert!(matches!(set(e), Err(SurfaceError::Invalid(_))));
+    let mut e = text("x");
+    e.catalog_id = "pidroid-app".into();
+    set(e).unwrap();
+    assert!(matches!(
+        s.slot_set(
+            SlotName::Status,
+            "e",
+            "bad key",
+            None,
+            Some(text("x")),
+            0,
+            1
+        ),
+        Err(SurfaceError::Invalid(_))
+    ));
+    assert!(matches!(
+        s.slot_set(
+            SlotName::Status,
+            "e",
+            "k",
+            Some("bad id"),
+            Some(text("x")),
+            0,
+            1
+        ),
+        Err(SurfaceError::Invalid(_))
+    ));
+}
+
+#[test]
+fn update_sets_data_at_a_pointer() {
+    let (_d, s) = store();
+    let st = SlotName::Status;
+    let mut e = text("x");
+    e.data = json!({"n": 1});
+    s.slot_set(st, "e", "k", None, Some(e), 0, 1).unwrap();
+    s.slot_update(st, "e", "k", None, "/a/b", json!(5)).unwrap();
+    s.slot_update(st, "e", "k", None, "/n", Value::Null)
+        .unwrap();
+    let got = s.slots_for("c1", &[]).unwrap();
+    assert_eq!(got[0].data, json!({"a": {"b": 5}}));
+    let before = s.changes().borrow().to_owned();
+    // The conversation-scoped row is a different row.
+    assert!(matches!(
+        s.slot_update(st, "e", "k", Some("c1"), "/a", json!(1)),
+        Err(SurfaceError::NotFound(_))
+    ));
+    assert!(matches!(
+        s.slot_update(st, "e", "nope", None, "/a", json!(1)),
+        Err(SurfaceError::NotFound(_))
+    ));
+    assert_eq!(*s.changes().borrow(), before);
+}
+
+#[test]
+fn update_under_app_is_refused() {
+    let (_d, s) = store();
+    let st = SlotName::Status;
+    s.slot_set(st, "e", "k", None, Some(text("x")), 0, 1)
+        .unwrap();
+    for p in ["/app", "/app/conversation/model", "/app/"] {
+        let err = s
+            .slot_update(st, "e", "k", None, p, json!("x"))
+            .unwrap_err();
+        assert!(
+            matches!(&err, SurfaceError::Invalid(m) if m.contains("/app is the app's")),
+            "{p}: {err}"
+        );
+    }
+    // The whole-model replace may not smuggle an `app` branch in.
+    assert!(matches!(
+        s.slot_update(st, "e", "k", None, "/", json!({"app": {}})),
+        Err(SurfaceError::Invalid(_))
+    ));
+    // `/application` is not under `/app`.
+    s.slot_update(st, "e", "k", None, "/application", json!(1))
+        .unwrap();
+}
+
+#[test]
+fn remove_ext_and_keep_only_prune() {
+    let (_d, s) = store();
+    for ext in ["a", "b", "c"] {
+        s.slot_set(SlotName::Status, ext, "k", None, Some(text("x")), 0, 1)
+            .unwrap();
+        s.slot_set(
+            SlotName::AboveComposer,
+            ext,
+            "k",
+            Some("c1"),
+            Some(text("x")),
+            0,
+            1,
+        )
+        .unwrap();
+    }
+    s.slots_remove_ext("a").unwrap();
+    let got = s.slots_for("c1", &[]).unwrap();
+    assert_eq!(got.len(), 4);
+    assert!(got.iter().all(|e| e.ext != "a"));
+    let keep: std::collections::BTreeSet<String> = ["c".to_string()].into();
+    s.slots_keep_only(&keep).unwrap();
+    let got = s.slots_for("c1", &[]).unwrap();
+    assert_eq!(names(&got), ["c/k", "c/k"]);
+    s.slots_keep_only(&Default::default()).unwrap();
+    assert!(s.slots_for("c1", &[]).unwrap().is_empty());
+}
+
+#[test]
+fn changes_tick_on_slot_writes_only_when_something_changed() {
+    let (_d, s) = store();
+    let rx = s.changes();
+    let n = |rx: &tokio::sync::watch::Receiver<u64>| *rx.borrow();
+    let start = n(&rx);
+    s.slot_set(SlotName::Status, "e", "k", None, Some(text("x")), 0, 1)
+        .unwrap();
+    assert_eq!(n(&rx), start + 1);
+    s.slots_remove_ext("nobody").unwrap();
+    s.slot_set(SlotName::Status, "e", "gone", None, None, 0, 1)
+        .unwrap();
+    assert_eq!(n(&rx), start + 1);
+    s.slots_remove_ext("e").unwrap();
+    assert_eq!(n(&rx), start + 2);
+}
+
+#[test]
+fn archive_check_accepts_v3() {
+    // A fresh store is v3 and carries `ui_slots`, which `check_archived` (unit-tested in
+    // `surfaces.rs`) compares against the schema.
+    let (dir, s) = store();
+    s.slot_set(SlotName::Status, "e", "k", None, Some(text("x")), 0, 1)
+        .unwrap();
+    drop(s);
+    let c = Connection::open(dir.path().join(SURFACES_DB)).unwrap();
+    let v: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 3);
+    let table: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'ui_slots'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(table, 1);
+}
