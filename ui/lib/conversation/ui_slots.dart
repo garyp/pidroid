@@ -4,6 +4,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../agent_frame.dart';
 import '../app_catalog.dart';
 import '../catalog.dart';
 import '../gateway/gateway.dart';
@@ -235,4 +236,92 @@ class _UiSlotSurfaceViewState extends State<UiSlotSurfaceView> {
       appData: appData(widget.live?.agent, busy: widget.live?.busy ?? false),
     ),
   );
+}
+
+/// An extension run's dialog ([UiCustomInput]) in place of the composer: a trusted header
+/// naming the extension Rust routed the run to, with a Cancel button, over the run's title and
+/// surface in an [AgentContentFrame]. Taps inside it go to the agent under the surface key
+/// `custom:<run>:<n>`, and Rust takes the first as the dialog's answer; [onCancel] answers it
+/// with nothing (the close button; the shell sends Android Back there too).
+class UiCustomInputView extends StatelessWidget {
+  const UiCustomInputView({
+    super.key,
+    required this.input,
+    required this.conversationId,
+    required this.onCancel,
+    this.live,
+  });
+
+  final UiCustomInput input;
+  final String conversationId;
+  final VoidCallback onCancel;
+  final UiLive? live;
+
+  void _openModelPicker(BuildContext context) {
+    final services = SurfaceServices.of(context);
+    showModelPicker(
+      context,
+      services.gateway,
+      services.host,
+      conversationId,
+      live?.agent,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final title = input.title;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${input.ext} asks',
+                  style: theme.textTheme.labelMedium,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'Cancel',
+                onPressed: onCancel,
+              ),
+            ],
+          ),
+          AgentContentFrame(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (title != null && title.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(title, style: theme.textTheme.titleSmall),
+                  ),
+                SurfaceView(
+                  framed: false,
+                  surface: UiSurface(
+                    id: 'custom-${input.runId}-${input.n}',
+                    catalogId: input.catalogId,
+                    componentsJson: input.componentsJson,
+                    dataJson: input.dataJson,
+                    surfaceKey: 'custom:${input.runId}:${input.n}',
+                    conversationId: conversationId,
+                  ),
+                  openModelPicker: () => _openModelPicker(context),
+                  appData: appData(live?.agent, busy: live?.busy ?? false),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

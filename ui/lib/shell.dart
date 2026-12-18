@@ -106,13 +106,14 @@ final _tapRoute = RegExp(
   r'^tap:(\d{1,19}):([A-Za-z0-9_-]{16,64}):([A-Za-z0-9_-]{1,64})$',
 );
 
-/// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
-/// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but
-/// Settings.
 /// The snackbar text of an extension run's message: the extension's name, then the run's text
 /// (Rust cleaned and cut it).
 String runNoticeText(UiRunNotice n) => '${n.ext}: ${n.message}';
 
+/// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
+/// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but
+/// Settings. On Chat, the conversation shown's extension widgets sit above and below the
+/// composer, and an extension run's dialog takes the composer's place until it is answered.
 class PidroidShell extends StatefulWidget {
   const PidroidShell({super.key, required this.gateway, required this.host});
 
@@ -152,6 +153,13 @@ class _PidroidShellState extends State<PidroidShell> {
   StreamSubscription<String>? _routeSub;
   StreamSubscription<UiConversation>? _conversationSub;
   StreamSubscription<List<UiConversationMeta>>? _conversationsSub;
+  StreamSubscription<UiSlots>? _slotsSub;
+  StreamSubscription<UiLive>? _liveSub;
+
+  /// The UI slots of [_current] (`null` until Rust's first push for it), and the live state
+  /// their `/app` data comes from.
+  UiSlots? _slots;
+  UiLive? _live;
 
   /// The conversation Rust shows (`null` before its first value): attachments are imported
   /// for it, and staged ones are dropped when it changes (they belong to their conversation).
@@ -203,6 +211,8 @@ class _PidroidShellState extends State<PidroidShell> {
     _routeSub?.cancel();
     _conversationSub?.cancel();
     _conversationsSub?.cancel();
+    _slotsSub?.cancel();
+    _liveSub?.cancel();
     _composer.dispose();
     super.dispose();
   }
@@ -219,6 +229,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _runNoticesSub?.cancel();
     _conversationSub?.cancel();
     _conversationsSub?.cancel();
+    _liveSub?.cancel();
     try {
       _status = _gateway.statusNow();
       _attached = true;
@@ -256,6 +267,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _conversationSub = _gateway.conversation().listen((c) {
       if (c.conversationId.isNotEmpty && c.conversationId != _current) {
         setState(() => _current = c.conversationId);
+        _watchSlots();
       }
       _noneShown = c.conversationId.isEmpty;
       _showing(c.conversationId);
@@ -264,6 +276,44 @@ class _PidroidShellState extends State<PidroidShell> {
       (rows) => setState(() => _conversations = rows),
       onError: (Object _) {},
     );
+    _liveSub = _gateway.live().listen(
+      (l) => setState(() => _live = l),
+      onError: (Object _) {},
+    );
+    _watchSlots();
+  }
+
+  /// Watches the UI slots of [_current] (none before a conversation is shown); a push for
+  /// another conversation is ignored.
+  void _watchSlots() {
+    _slotsSub?.cancel();
+    _slotsSub = null;
+    _slots = null;
+    final current = _current;
+    if (current == null) return;
+    _slotsSub = _gateway
+        .uiSlots(current)
+        .listen(
+          (s) {
+            if (s.conversationId == _current) setState(() => _slots = s);
+          },
+          onError: (Object _) {},
+        );
+  }
+
+  /// The dialog an extension run shows in [_current], while Chat shows it.
+  UiCustomInput? get _customInput =>
+      _tab == ShellTab.chat ? _slots?.customInput : null;
+
+  /// Cancels [input] (its close button, or Back): the run's dialog resolves with nothing. A
+  /// refusal (answered meanwhile, or the run ended) is not reported: Rust's next push shows
+  /// what is current.
+  Future<void> _cancelCustomInput(UiCustomInput input) async {
+    try {
+      await _gateway.answerCustomInput(input.runId, input.n, null);
+    } on UiError catch (e) {
+      if (kDebugMode) debugPrint('PidroidUi custom input cancel: ${e.message}');
+    }
   }
 
   /// The files [_requesting] took out of the composer, with the conversation they belong to,
@@ -646,37 +696,46 @@ class _PidroidShellState extends State<PidroidShell> {
     // Home, and Home leaves the app. A PopScope that cannot pop vetoes the route's pop before
     // its local history (the drawer's entry) is asked (`ModalRoute.popDisposition`), so it
     // can pop while the drawer is open.
+    // A run's dialog on Chat takes Back first: it is cancelled, and Chat stays.
+    final custom = _customInput;
     return PopScope(
       canPop: _tab == ShellTab.home || _drawerOpen,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) setState(() => _tab = ShellTab.home);
+        if (didPop) return;
+        if (custom != null) {
+          unawaited(_cancelCustomInput(custom));
+        } else {
+          setState(() => _tab = ShellTab.home);
+        }
       },
       child: _scaffold(context),
     );
   }
 
-  /// The extension widgets above or below the composer: only on Chat, for the conversation
-  /// shown.
-  Widget _slotStack({required bool above}) {
+  /// Extension UI around the composer, in [SurfaceServices]: only on Chat, for the
+  /// conversation shown.
+  Widget _slotUi(Widget Function(String conversation, UiSlots slots) build) {
     final current = _current;
-    if (_tab != ShellTab.chat || current == null) {
+    final slots = _slots;
+    if (_tab != ShellTab.chat || current == null || slots == null) {
       return const SizedBox.shrink();
     }
     return SurfaceServices(
       gateway: _gateway,
       host: widget.host,
       openUrl: _openSurfaceLink,
-      child: UiSlotsBuilder(
-        gateway: _gateway,
-        conversationId: current,
-        builder: (context, slots, live) => UiSlotStack(
-          surfaces: (above ? slots?.aboveComposer : slots?.belowComposer) ?? [],
-          conversationId: current,
-          live: live,
-        ),
-      ),
+      child: build(current, slots),
     );
   }
+
+  /// The extension widgets above or below the composer.
+  Widget _slotStack({required bool above}) => _slotUi(
+    (current, slots) => UiSlotStack(
+      surfaces: above ? slots.aboveComposer : slots.belowComposer,
+      conversationId: current,
+      live: _live,
+    ),
+  );
 
   /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
   /// catalogs across rebuilds.
@@ -720,8 +779,19 @@ class _PidroidShellState extends State<PidroidShell> {
               ),
             ),
             _slotStack(above: true),
+            // A run's dialog takes the composer's place on Chat until it is answered.
+            if (_customInput case final custom?)
+              _slotUi(
+                (current, _) => UiCustomInputView(
+                  key: ValueKey('${custom.runId}/${custom.n}'),
+                  input: custom,
+                  conversationId: current,
+                  live: _live,
+                  onCancel: () => unawaited(_cancelCustomInput(custom)),
+                ),
+              )
             // The composer sends to the conversation Rust shows: not from Settings.
-            if (_tab != ShellTab.settings)
+            else if (_tab != ShellTab.settings)
               Composer(
                 state: _composer,
                 onSend: _send,

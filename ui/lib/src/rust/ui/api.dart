@@ -238,6 +238,21 @@ Future<void> notificationTapped({
 }) =>
     RustLib.instance.api.crateUiApiNotificationTapped(taskId: taskId, key: key);
 
+/// Answers the custom input an extension run shows (`UiSlots.custom_input`): dialog `n` of run
+/// `run_id`, with `action_json` the tapped component's A2UI action (`{name, context}`), or
+/// `None` to cancel it (Android Back, the close button). Throws `invalid` when that dialog is not
+/// the one its conversation shows now (answered already, or its run ended), and for a malformed
+/// action.
+Future<void> answerCustomInput({
+  required String runId,
+  required int n,
+  String? actionJson,
+}) => RustLib.instance.api.crateUiApiAnswerCustomInput(
+  runId: runId,
+  n: n,
+  actionJson: actionJson,
+);
+
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
 /// directory, F3) into `/inbox/<kind>/<conversation_id>/…` under `name` sanitized; `kind` is
 /// `attachments` (the only kind: share-in is deferred to after v1), `conversation_id` the

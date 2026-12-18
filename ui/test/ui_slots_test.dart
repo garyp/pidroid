@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/app_catalog.dart';
+import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/ui_slots.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
@@ -38,13 +39,50 @@ UiSlots slotsOf({
   UiSlotSurface? statusLine,
   List<UiSlotSurface> above = const [],
   List<UiSlotSurface> below = const [],
+  UiCustomInput? customInput,
 }) => UiSlots(
   conversationId: '1',
   status: status,
   statusLine: statusLine,
   aboveComposer: above,
   belowComposer: below,
+  customInput: customInput,
 );
+
+/// Run 7's first dialog: a title and one `Green` button whose action is `select`.
+UiCustomInput greenDialog() => UiCustomInput(
+  runId: '7',
+  ext: 'asker',
+  n: 1,
+  catalogId: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+  componentsJson: jsonEncode([
+    {
+      'id': 'root',
+      'component': 'Button',
+      'child': 'label',
+      'action': {
+        'event': {
+          'name': 'select',
+          'context': {'index': 1},
+        },
+      },
+    },
+    {'id': 'label', 'component': 'Text', 'text': 'Green'},
+  ]),
+  dataJson: '{}',
+  title: 'Colour',
+);
+
+/// The app on Chat, showing conversation `1`.
+Future<FakeGateway> onChat(WidgetTester tester) async {
+  final gateway = FakeGateway()
+    ..current = const UiStatus(status: 'running', service: true);
+  await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+  await goTo(tester, 'Chat');
+  gateway.conversationController.add(conversation([]));
+  await tester.pump();
+  return gateway;
+}
 
 Widget host(Widget child, {FakeGateway? gateway}) => withSurfaceServices(
   gateway: gateway,
@@ -322,5 +360,49 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Basic text'), findsOneWidget);
+  });
+
+  testWidgets('custom_input_replaces_composer', (tester) async {
+    final gateway = await onChat(tester);
+    expect(find.byType(Composer), findsOneWidget);
+    gateway.emitSlots(slotsOf(customInput: greenDialog()));
+    await tester.pumpAndSettle();
+    expect(find.byType(Composer), findsNothing);
+    expect(find.text('Colour'), findsOneWidget);
+    // It names the extension that asks.
+    expect(find.textContaining('asker'), findsOneWidget);
+    await tester.tap(find.text('Green'));
+    await tester.pumpAndSettle();
+    final sent = gateway.uiMessages.single;
+    expect(sent.surfaceKey, 'custom:7:1');
+    expect(sent.conversationId, '1');
+    // Only on its conversation's Chat tab: Home has the composer.
+    await goTo(tester, 'Home');
+    expect(find.byType(Composer), findsOneWidget);
+    expect(find.text('Green'), findsNothing);
+    await goTo(tester, 'Chat');
+    expect(find.text('Green'), findsOneWidget);
+    // Answered: Rust's next push has none, and the composer is back.
+    gateway.emitSlots(slotsOf());
+    await tester.pumpAndSettle();
+    expect(find.byType(Composer), findsOneWidget);
+    expect(find.text('Colour'), findsNothing);
+  });
+
+  testWidgets('back_cancels_custom_input', (tester) async {
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: greenDialog()));
+    await tester.pumpAndSettle();
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('answerCustomInput(7, 1, null)'));
+    // Back answered the dialog; it did not leave Chat.
+    expect(find.text('Green'), findsOneWidget);
+    expect(gateway.uiMessages, isEmpty);
+    // The close button cancels too.
+    gateway.calls.clear();
+    await tester.tap(find.byTooltip('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerCustomInput(7, 1, null)']);
   });
 }

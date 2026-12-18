@@ -89,6 +89,11 @@ abstract interface class Gateway {
   /// The transient messages of extension runs (a run's `ctx.ui.notify` text, or why it
   /// failed), for any conversation, as Rust sends them; none is stored or sent again.
   Stream<UiRunNotice> runNotices();
+
+  /// Answers dialog [n] of extension run [runId] (`UiSlots.customInput`): [actionJson] is
+  /// the tapped component's action, `null` a cancel. Throws `invalid` when that dialog is not
+  /// showing any more.
+  Future<void> answerCustomInput(String runId, int n, String? actionJson);
   Future<bool> loadEarlier();
 
   /// Submits [text] with [attachments] (paths [importAttachment] returned for the conversation

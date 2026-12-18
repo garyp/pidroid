@@ -205,6 +205,10 @@ class FakeGateway implements Gateway {
   Stream<UiRunNotice> runNotices() => runNoticesController.stream;
 
   @override
+  Future<void> answerCustomInput(String runId, int n, String? actionJson) =>
+      _call('answerCustomInput($runId, $n, $actionJson)', null);
+
+  @override
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
 
   @override

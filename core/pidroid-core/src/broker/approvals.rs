@@ -1554,19 +1554,24 @@ impl Broker {
         }
         self.end_waiters(|w| w.task == task_id);
         let now = self.clock.now_ms();
-        let cancelled = self.policy.with_tx(|tx| {
-            crate::ui_runs::RunRoutes::end_in(tx, task_id)?;
+        let (ended, cancelled) = self.policy.with_tx(|tx| {
+            let ended = crate::ui_runs::RunRoutes::end_in(tx, task_id)?;
             tx.execute(
                 "UPDATE grants SET consumed = 1 WHERE scope = 'once' AND consumed = 0 \
                  AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
                 [task_id],
             )?;
-            Ok(tx.execute(
+            let cancelled = tx.execute(
                 "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2, delivered = 1 \
                  WHERE task_id = ?1 AND answer IS NULL",
                 params![task_id, now as i64],
-            )?)
+            )?;
+            Ok((ended, cancelled))
         })?;
+        if ended > 0 {
+            // Its dialog, if it showed one, is gone with it.
+            self.runs().inputs_changed();
+        }
         if cancelled > 0 {
             self.changed();
         }

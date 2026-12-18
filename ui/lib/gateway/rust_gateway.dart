@@ -89,6 +89,10 @@ class RustGateway implements Gateway {
   Stream<UiRunNotice> runNotices() => api.watchRunNotices();
 
   @override
+  Future<void> answerCustomInput(String runId, int n, String? actionJson) =>
+      api.answerCustomInput(runId: runId, n: n, actionJson: actionJson);
+
+  @override
   Future<bool> loadEarlier() => api.loadEarlier();
 
   @override

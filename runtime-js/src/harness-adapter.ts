@@ -122,7 +122,7 @@ import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { StatusLine, setStatusSegment } from "./builtins/status-line/index.ts";
 import statusLinePkg from "./builtins/status-line/package.json";
-import { ExtRun, runRequest, startRun } from "./builtins/ext-run/index.ts";
+import { EXT_RUN_TASK, ExtRun, answerRun as answerRunTask, runRequest, startRun } from "./builtins/ext-run/index.ts";
 import extRunPkg from "./builtins/ext-run/package.json";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
@@ -1121,6 +1121,63 @@ export async function runExtension(
   const taskId = await startRun(harness, conversation.id, r, routeToken);
   harness.resume();
   return { taskId: String(taskId) };
+}
+
+/**
+ * Delivers the answer to run `taskId`'s dialog `n` (`ext-run`'s `answerRun`): `action` is the tapped component's action
+ * (`{name, context}`), or `null` for a cancel. Rust checked that the dialog is the one its conversation shows. Returns
+ * Durable's result (`delivered`, `duplicate`, `closed`, `not_found`). A delivery wakes the run, so it starts the
+ * scheduler, as a submit does.
+ */
+export async function answerRun(taskId: string, n: number, action: unknown): Promise<string> {
+  const { harness } = booted();
+  const id = Number(taskId);
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid: a run's task id is a positive integer");
+  let answer: { value?: { name: string; context: Record<string, unknown> }; cancelled: boolean } = { cancelled: true };
+  if (action !== null) {
+    const a = action as { name?: unknown; context?: unknown };
+    if (typeof a !== "object" || typeof a.name !== "string") throw new Error("invalid: an answer is an action with a name");
+    const context = a.context !== null && typeof a.context === "object" && !Array.isArray(a.context) ? a.context : {};
+    answer = { value: { name: a.name, context: context as Record<string, unknown> }, cancelled: false };
+  }
+  const result = await answerRunTask(harness, id as TaskId, n, answer);
+  harness.resume();
+  return result;
+}
+
+/**
+ * Aborts runs `taskIds` (Rust's: their extension was turned off or replaced, or Stop) with upstream
+ * `Harness.abortTask()`; their abort handlers end their leases. An unknown or ended one is skipped.
+ */
+export async function abortRuns(taskIds: string[]): Promise<void> {
+  const { harness } = booted();
+  for (const t of taskIds) {
+    try {
+      await harness.abortTask(Number(t) as TaskId, BACKGROUND_CONTEXT);
+    } catch {
+      // Gone already (`Task <id> does not exist`).
+    }
+  }
+}
+
+/**
+ * The live `pidroid.ext-run` tasks, for Rust's sweep at boot: each one's task id, extension and version, and whether it
+ * sleeps (on a dialog).
+ */
+export async function liveRuns(): Promise<{ taskId: string; ext: string; version: string; sleeping: boolean }[]> {
+  const { harness } = booted();
+  const { tasks } = await harness.inspect(BACKGROUND_CONTEXT);
+  return tasks
+    .filter(t => t.record.kind === EXT_RUN_TASK && t.record.state.status !== "terminal")
+    .map(t => {
+      const r = (t.record.input as { request?: { ext?: unknown; version?: unknown } }).request;
+      return {
+        taskId: String(t.record.id),
+        ext: String(r?.ext ?? ""),
+        version: String(r?.version ?? ""),
+        sleeping: t.state.kind === "sleeping",
+      };
+    });
 }
 
 /**

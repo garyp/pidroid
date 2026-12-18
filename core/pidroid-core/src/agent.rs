@@ -2250,6 +2250,12 @@ impl Agent {
         self.settings.broker.subscribe()
     }
 
+    /// [`crate::ui_runs::RunRoutes::subscribe_inputs`]: bumped when an extension run's dialog
+    /// is shown, answered or gone.
+    pub(crate) fn run_input_changes(&self) -> watch::Receiver<u64> {
+        self.settings.broker.runs().subscribe_inputs()
+    }
+
     /// [`PolicyStore::subscribe_notices`]: bumped when a notice is added or dismissed.
     pub(crate) fn notice_changes(&self) -> watch::Receiver<u64> {
         self.settings.policy.subscribe_notices()
@@ -2788,6 +2794,7 @@ impl Agent {
                     NotPassed::Failed(reason) => {
                         if v.active {
                             turn_off(&self.settings, &v, &reason);
+                            abort_outdated_runs(&self.settings, &*self.parts.read().await).await;
                         } else {
                             record_failure(&self.settings, &v, &reason);
                         }
@@ -2803,9 +2810,14 @@ impl Agent {
         // Held until the version is active, so a restart cannot rebuild the runtime in between
         // (it would load the old active version).
         let parts = self.parts.read().await;
-        hot_load(&self.settings, &self.parts, parts, &v, true).await?;
+        let loaded = hot_load(&self.settings, &self.parts, parts, &v, true).await;
+        let parts = self.parts.read().await;
+        // Runs of the version replaced (or of one the load turned off) end: a rerun must not
+        // replay answers into changed code.
+        abort_outdated_runs(&self.settings, &parts).await;
+        loaded?;
         // Its tasks that were blocked can run again.
-        refresh_blocked_notice(&self.settings, &*self.parts.read().await).await;
+        refresh_blocked_notice(&self.settings, &parts).await;
         Ok(())
     }
 
@@ -2838,6 +2850,8 @@ impl Agent {
         self.settings.known.remove(name);
         self.settings.ext_tools.release(name);
         clear_slots(&self.settings, name);
+        // Its runs end with it, and so do the dialogs they show.
+        abort_outdated_runs(&self.settings, &parts).await;
         let args = Message::json(json!([name]).to_string());
         match parts.rt.call(MODULE, "uninstallExtension", args).await {
             Ok(_) => {}
@@ -3059,19 +3073,37 @@ impl Agent {
     /// The version an extension run records for `ext`: `builtin` for a built-in, else its
     /// active installed version.
     fn run_version(&self, ext: &str) -> Result<String, AgentError> {
-        if crate::jsbuild::derived::current()
-            .builtins
-            .contains_key(ext)
-        {
-            return Ok("builtin".into());
-        }
-        self.settings
-            .extensions
-            .active()?
-            .into_iter()
-            .find(|v| v.name == ext)
-            .map(|v| v.version)
+        current_run_version(&self.settings, ext)?
             .ok_or_else(|| ExtError::NotFound(format!("extension {ext}")).into())
+    }
+
+    /// Delivers the user's answer to dialog `n` of extension run `run_id` (spec §5.6):
+    /// `action` is the tapped component's A2UI action (`{name, context}`), `None` a cancel.
+    /// Only the dialog its conversation shows takes an answer
+    /// ([`crate::ui_runs::RunRoutes::is_shown`]); any other is `Ok(false)` and nothing is
+    /// sent. The runtime signals the run's task (`answerRun`), which wakes and reruns its
+    /// handler; then the dialog is cleared, so the next one waiting shows. A run that ended
+    /// meanwhile is forgotten.
+    pub async fn answer_custom_input(
+        &self,
+        run_id: &str,
+        n: u32,
+        action: Option<&Value>,
+    ) -> Result<bool, AgentError> {
+        let runs = self.broker().runs();
+        if !runs.is_shown(run_id, n)? {
+            return Ok(false);
+        }
+        let v = self.call("answerRun", json!([run_id, n, action])).await?;
+        match v.as_str() {
+            Some("delivered" | "duplicate") => {}
+            Some("closed" | "not_found") => {
+                self.broker().cancel_task(run_id)?;
+            }
+            _ => return Err(AgentError::BadResult(format!("answerRun: {v}"))),
+        }
+        runs.clear_input(run_id, n)?;
+        Ok(true)
     }
 
     /// Retries conversation `conversation`'s failed run (`pi.live.runFailure`) with a Durable
@@ -3105,7 +3137,8 @@ impl Agent {
     }
 
     /// Stop (Phase 4b carry a): asks the runtime to abort conversation `conversation`'s work
-    /// (`stopConversation`), and if its turn (a `submit`, `submitUiMessage` or
+    /// (`stopConversation`), its extension runs included (their records and dialogs end at
+    /// once, spec §5.6), and if its turn (a `submit`, `submitUiMessage` or
     /// `retryConversation` running here) has not ended within [`STOP_GRACE`], discards the
     /// runtime as after a crash: its child is killed first, the turn fails
     /// [`AgentError::RuntimeRestarted`], and the next call gets a fresh runtime, which aborts
@@ -3117,6 +3150,18 @@ impl Agent {
         check_conversation_id(Some(conversation))?;
         let generation = self.parts.read().await.generation;
         let mut turns = self.turns.subscribe();
+        // The conversation's extension runs end too, and the dialogs they show go at once.
+        let runs: Vec<String> = self
+            .broker()
+            .runs()
+            .stored_runs()?
+            .into_iter()
+            .filter(|r| r.conversation == conversation)
+            .map(|r| r.task_id)
+            .collect();
+        for id in &runs {
+            self.broker().cancel_task(id)?;
+        }
         let ended = async {
             // The runtime refused the stop itself (an unknown conversation): nothing to end.
             // Otherwise it answered, or died meanwhile (which ends the turn too).
@@ -3124,6 +3169,12 @@ impl Agent {
                 self.call("stopConversation", json!([conversation])).await
             {
                 return Err(e);
+            }
+            // The conversation's abort reaches its runs; aborted by id as well, so none waits on.
+            if !runs.is_empty() {
+                if let Err(e) = self.call("abortRuns", json!([runs])).await {
+                    log::warn!(target: "pidroid::agent", "aborting the stopped conversation's runs: {e}");
+                }
             }
             let _ = turns
                 .wait_for(|t| t.get(conversation).copied().unwrap_or(0) == 0)
@@ -4403,6 +4454,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.run_notices.clone()),
     );
     host.insert(
+        "ui_custom_show".into(),
+        crate::ui_runs::custom_show_host_fn(settings.broker.clone()),
+    );
+    host.insert(
         "ui_slot_update".into(),
         ui_slot_update_fn(
             settings.broker.clone(),
@@ -4657,7 +4712,126 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
         }
         Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
     }
+    sweep_runs(settings, parts).await;
     refresh_blocked_notice(settings, parts).await;
+}
+
+/// The runtime's live `pidroid.ext-run` tasks (`liveRuns`).
+#[derive(serde::Deserialize)]
+struct LiveRun {
+    #[serde(rename = "taskId")]
+    task_id: String,
+    sleeping: bool,
+}
+
+/// Brings the stored extension runs in step with the runtime's tasks at each boot: a stored
+/// run whose task is gone or ended is forgotten (the process died before it reported its
+/// end); a run parked on a dialog with no stored record (it lost it while no runtime ran) is
+/// aborted, since nothing can answer it; and runs of an extension turned off or replaced
+/// meanwhile are aborted ([`abort_outdated_runs`]). A run still starting (not yet past its
+/// gate) has no record yet and is left alone.
+async fn sweep_runs(settings: &Settings, parts: &Parts) {
+    let live = match parts
+        .rt
+        .call(MODULE, "liveRuns", Message::json("[]"))
+        .await
+        .and_then(json_result)
+        .map(|out| serde_json::from_str::<Vec<LiveRun>>(&out))
+    {
+        Ok(Ok(live)) => live,
+        Ok(Err(e)) => {
+            log::error!(target: "pidroid::agent", "liveRuns: {e}");
+            return;
+        }
+        Err(e) => {
+            log::warn!(target: "pidroid::agent", "listing extension runs: {e}");
+            return;
+        }
+    };
+    let stored = match settings.broker.runs().stored_runs() {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reading the stored extension runs: {e}");
+            return;
+        }
+    };
+    for run in stored
+        .iter()
+        .filter(|r| !live.iter().any(|l| l.task_id == r.task_id))
+    {
+        if let Err(e) = settings.broker.cancel_task(&run.task_id) {
+            log::error!(target: "pidroid::agent", "forgetting ended run {}: {e}", run.task_id);
+        }
+    }
+    let orphans: Vec<String> = live
+        .into_iter()
+        .filter(|l| l.sleeping && !stored.iter().any(|r| r.task_id == l.task_id))
+        .map(|l| l.task_id)
+        .collect();
+    abort_runs(settings, parts, orphans).await;
+    abort_outdated_runs(settings, parts).await;
+}
+
+/// Aborts extension runs `ids`: Rust's records end first ([`Broker::cancel_task`]: their
+/// leases, cards, stored rows and dialogs), then the runtime aborts their tasks (`abortRuns`).
+async fn abort_runs(settings: &Settings, parts: &Parts, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    for id in &ids {
+        if let Err(e) = settings.broker.cancel_task(id) {
+            log::error!(target: "pidroid::agent", "ending run {id}: {e}");
+        }
+    }
+    let args = Message::json(json!([ids]).to_string());
+    if let Err(e) = parts.rt.call(MODULE, "abortRuns", args).await {
+        log::warn!(target: "pidroid::agent", "aborting extension runs: {e}");
+    }
+}
+
+/// Aborts every stored extension run whose extension no longer has the version it started on
+/// (spec §5.6: it was turned off, uninstalled, or another version was made active), so a rerun
+/// never replays a dialog's answers into changed code, and drops the pending routes of such
+/// runs, whose gate then refuses them. A store that cannot be read leaves the runs as they are.
+async fn abort_outdated_runs(settings: &Settings, parts: &Parts) {
+    let runs = settings.broker.runs();
+    let outdated = |ext: &str, version: &str| match current_run_version(settings, ext) {
+        Ok(current) => current.as_deref() != Some(version),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "the version of {ext}: {e}");
+            false
+        }
+    };
+    runs.forget_routes_where(|r| outdated(&r.ext, &r.version));
+    let ids = match runs.stored_runs() {
+        Ok(stored) => stored
+            .into_iter()
+            .filter(|r| outdated(&r.ext, &r.version))
+            .map(|r| r.task_id)
+            .collect(),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reading the stored extension runs: {e}");
+            return;
+        }
+    };
+    abort_runs(settings, parts, ids).await;
+}
+
+/// The version an extension run of `ext` records: `builtin` for a built-in, else its active
+/// installed version; `None` when it has none.
+fn current_run_version(settings: &Settings, ext: &str) -> Result<Option<String>, ExtError> {
+    if crate::jsbuild::derived::current()
+        .builtins
+        .contains_key(ext)
+    {
+        return Ok(Some("builtin".into()));
+    }
+    Ok(settings
+        .extensions
+        .active()?
+        .into_iter()
+        .find(|v| v.name == ext)
+        .map(|v| v.version))
 }
 
 /// Whether every extension that is on is loaded in the current runtime: extensions are not
@@ -5169,7 +5343,10 @@ async fn retest_pass(
         return;
     };
     let _one = settings.activation.lock().await;
-    refresh_blocked_notice(&settings, &*parts.read().await).await;
+    let parts = parts.read().await;
+    // Versions the pass turned off end their runs.
+    abort_outdated_runs(&settings, &parts).await;
+    refresh_blocked_notice(&settings, &parts).await;
 }
 
 /// `v` as the store has it now, if the re-test pass should still handle it: active, stale, not
@@ -5961,7 +6138,7 @@ fn ui_slot_update_fn(
 }
 
 /// A [`SurfaceError`] as JS sees it: `invalid: …`, `LimitExceeded: …` or `SqlError: …`.
-fn surface_error(e: SurfaceError) -> String {
+pub(crate) fn surface_error(e: SurfaceError) -> String {
     match e {
         SurfaceError::Invalid(why) => format!("invalid: {why}"),
         e @ SurfaceError::TooLarge(_) => e.to_string(),

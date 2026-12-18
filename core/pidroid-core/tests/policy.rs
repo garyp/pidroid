@@ -74,7 +74,7 @@ fn schema_reopens() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 10);
+    assert_eq!(v, pidroid_core::policy::schema_version());
     let mode: String = c
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -133,9 +133,12 @@ fn version_6_refused() {
     let err = PolicyStore::open(&path).err().expect("version 6 opened");
     assert_eq!(
         err.to_string(),
-        "policy data corrupt: policy.db has schema version 6, but this build reads only version 10; \
-         clear PiDroid's storage (Android Settings → \
-         Apps → PiDroid → Storage & cache → Clear storage) and start again"
+        format!(
+            "policy data corrupt: policy.db has schema version 6, but this build reads only version {}; \
+             clear PiDroid's storage (Android Settings → \
+             Apps → PiDroid → Storage & cache → Clear storage) and start again",
+            pidroid_core::policy::schema_version()
+        )
     );
     // Its version and rows are as they were (opening it may switch the journal to WAL first).
     let c = rusqlite::Connection::open(&path).unwrap();
@@ -165,9 +168,12 @@ fn version_8_refused() {
     let err = PolicyStore::open(&path).err().expect("version 8 opened");
     assert_eq!(
         err.to_string(),
-        "policy data corrupt: policy.db has schema version 8, but this build reads only version 10; \
-         clear PiDroid's storage (Android Settings → \
-         Apps → PiDroid → Storage & cache → Clear storage) and start again"
+        format!(
+            "policy data corrupt: policy.db has schema version 8, but this build reads only version {}; \
+             clear PiDroid's storage (Android Settings → \
+             Apps → PiDroid → Storage & cache → Clear storage) and start again",
+            pidroid_core::policy::schema_version()
+        )
     );
     let c = rusqlite::Connection::open(&path).unwrap();
     let v: i64 = c
@@ -193,9 +199,12 @@ fn version_9_refused() {
     let err = PolicyStore::open(&path).err().expect("version 9 opened");
     assert_eq!(
         err.to_string(),
-        "policy data corrupt: policy.db has schema version 9, but this build reads only version 10; \
-         clear PiDroid's storage (Android Settings → \
-         Apps → PiDroid → Storage & cache → Clear storage) and start again"
+        format!(
+            "policy data corrupt: policy.db has schema version 9, but this build reads only version {}; \
+             clear PiDroid's storage (Android Settings → \
+             Apps → PiDroid → Storage & cache → Clear storage) and start again",
+            pidroid_core::policy::schema_version()
+        )
     );
     let c = rusqlite::Connection::open(&path).unwrap();
     let v: i64 = c

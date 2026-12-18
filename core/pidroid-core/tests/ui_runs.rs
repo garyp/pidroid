@@ -1,6 +1,8 @@
 //! Taps on extension slot surfaces run the owner's `onAction` in a `pidroid.ext-run` task, not
 //! a model turn (spec §5.6 "Routing", "One runner task"); the run's lease is bound by Rust's
-//! own route record and attributed to the extension (spec §5.7).
+//! own route record and attributed to the extension (spec §5.7). A run's dialogs show as its
+//! conversation's custom input, one at a time, and survive the agent closing and the process
+//! restarting; turning the extension off or replacing it, and Stop, abort its runs.
 
 mod common;
 
@@ -16,8 +18,9 @@ use pidroid_core::broker::{Broker, ManualClock};
 use pidroid_core::ext::ExtTools;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
+use pidroid_core::ui::api::types::UiCustomInput;
 use pidroid_core::ui::api::types::UiRendererMessage;
-use pidroid_core::ui_runs::{RunRecord, UiRunNotice, ROUTE_TTL_MS};
+use pidroid_core::ui_runs::{read_custom_input, RunRecord, UiRunNotice, ROUTE_TTL_MS};
 use pidroid_core::ui_slots::{read_slots, SlotEntry, SlotName, SlotSurfaceIn};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -539,5 +542,367 @@ async fn chat_tap_still_makes_a_turn() {
     .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
     assert_eq!(server.requests().len(), 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- Dialogs ----
+
+/// Extension `asker`: a tap on `ask` asks for a colour and a name, then shows both in its
+/// status entry `answered`; each pass of the handler counts itself in `passes`.
+fn asker() -> pidroid_core::ext::Snapshot {
+    inline(
+        "asker",
+        r#"import { defineExtension } from "@earendil-works/pi-durable";
+import { onAction, setSlot } from "pidroid:ui";
+export const E = defineExtension({ name: "asker", tools: [] });
+onAction(async (action, ctx) => {
+  if (action.name !== "ask") return;
+  const colour = await ctx.ui.select("Colour", ["red", "green"]);
+  const name = await ctx.ui.input("Name");
+  await setSlot("status", "answered", { components: [{ id: "root", component: "Text", text: JSON.stringify({ colour, name }) }] });
+});
+"#,
+    )
+}
+
+fn policy_db(dir: &Path) -> std::path::PathBuf {
+    dir.join("policy").join("policy.db")
+}
+
+/// The custom input the first conversation shows now.
+fn shown(dir: &Path) -> Option<UiCustomInput> {
+    read_custom_input(&policy_db(dir), FIRST).unwrap()
+}
+
+/// Waits until the first conversation shows dialog `n` (of any run), and returns it.
+async fn shows(dir: &Path, n: u32) -> UiCustomInput {
+    within("the dialog", async {
+        loop {
+            if let Some(c) = shown(dir).filter(|c| c.n == n) {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// How many dialogs wait in the first conversation, the one shown included.
+fn waiting(dir: &Path) -> i64 {
+    let c = rusqlite::Connection::open(policy_db(dir)).unwrap();
+    c.query_row(
+        "SELECT COUNT(*) FROM ext_runs WHERE conversation = ?1 AND input_n IS NOT NULL",
+        [FIRST],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// The stored runs.
+fn runs(dir: &Path) -> i64 {
+    let c = rusqlite::Connection::open(policy_db(dir)).unwrap();
+    c.query_row("SELECT COUNT(*) FROM ext_runs", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Taps `asker`'s status button with action `ask`.
+async fn ask(app: &App) {
+    let key = "slot:status:asker:btn";
+    let out = within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "ask", json!({})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+}
+
+/// What `asker` recorded in its `answered` entry, once it is there.
+async fn answered(dir: &Path) -> Value {
+    within("the run's end", async {
+        loop {
+            let entries: Vec<SlotEntry> = read_slots(&dir.join("db"), FIRST, &[]).unwrap();
+            if let Some(e) = entries.iter().find(|e| e.key == "answered") {
+                return serde_json::from_str(e.components[0]["text"].as_str().unwrap()).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// Run `id`'s Durable status.
+async fn task_status(app: &App, id: &str) -> String {
+    let out = app
+        .with_agent_reopened(async |a| {
+            a.debug_call("agent", "debugTaskStatus", &json!([id]).to_string())
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
+async fn with_button(app: &App) {
+    app.debug_slot_set(SlotName::Status, "asker", "btn", None, Some(text("ask")))
+        .await
+        .unwrap();
+}
+
+/// A dialog answered after the agent closed, and another after the process restarted, reach
+/// the right `await`s: the run finishes with both answers, and an answered dialog does not
+/// show again.
+#[tokio::test]
+async fn answer_after_agent_close_resumes_run() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    assert_eq!(first.ext, "asker");
+    assert_eq!(first.title.as_deref(), Some("Colour"));
+    assert_eq!(first.catalog_id, BASIC_CATALOG_V1);
+    assert!(first.components_json.contains("green"), "{first:?}");
+    // The run sleeps on its signal: the agent closes for real.
+    within("suspended", async {
+        while !app.debug_suspended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within(
+        "answer",
+        app.answer_custom_input(
+            &first.run_id,
+            1,
+            Some(json!({"name": "select", "context": {"index": 1}})),
+        ),
+    )
+    .await
+    .unwrap();
+    let second = shows(dir.path(), 2).await;
+    assert_eq!(second.run_id, first.run_id);
+    assert_eq!(second.title.as_deref(), Some("Name"));
+    // An answered dialog is gone: answering it again is refused.
+    let again = app
+        .answer_custom_input(
+            &first.run_id,
+            1,
+            Some(json!({"name": "select", "context": {}})),
+        )
+        .await
+        .unwrap_err();
+    assert!(again.to_string().contains("not showing"), "{again}");
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    // The process restarts: the dialog still shows, and its answer reaches the run.
+    let app = running(dir.path(), &server).await;
+    assert_eq!(shown(dir.path()), Some(second.clone()));
+    within(
+        "answer",
+        app.answer_custom_input(
+            &second.run_id,
+            2,
+            Some(json!({"name": "submit", "context": {"value": "Ann"}})),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answered(dir.path()).await,
+        json!({"colour": "green", "name": "Ann"})
+    );
+    within("the run's record ends", async {
+        while runs(dir.path()) > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(shown(dir.path()), None);
+    assert!(server.requests().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// One custom input per conversation: a second run's dialog waits behind the first, and each
+/// next dialog joins the back of the queue. A tap inside the custom input is its answer.
+#[tokio::test]
+async fn second_dialog_queues() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let a = shows(dir.path(), 1).await;
+    ask(&app).await;
+    within("the second run's dialog", async {
+        while waiting(dir.path()) < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    // The first still shows.
+    assert_eq!(shown(dir.path()).unwrap().run_id, a.run_id);
+    // Only the dialog shown can be answered.
+    let b_id = {
+        let c = rusqlite::Connection::open(policy_db(dir.path())).unwrap();
+        c.query_row(
+            "SELECT task_id FROM ext_runs WHERE task_id <> ?1",
+            [&a.run_id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let early = app.answer_custom_input(&b_id, 1, None).await.unwrap_err();
+    assert!(early.to_string().contains("not showing"), "{early}");
+    // A cancel of the first: its run asks its second question, behind the other run's first.
+    within("cancel", app.answer_custom_input(&a.run_id, 1, None))
+        .await
+        .unwrap();
+    within("the queue moves", async {
+        loop {
+            match shown(dir.path()) {
+                Some(c) if c.run_id == b_id && waiting(dir.path()) == 2 => return,
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    })
+    .await;
+    // A tap inside the custom input answers it.
+    let key = format!("custom:{b_id}:1");
+    let out = within(
+        "tap",
+        app.submit_ui_message(msg(
+            &key,
+            Some(FIRST),
+            &action(&key, "select", json!({"index": 0})),
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let next = shows(dir.path(), 2).await;
+    assert_eq!(next.run_id, a.run_id);
+    // A stale tap is dropped.
+    let out = app
+        .submit_ui_message(msg(
+            &key,
+            Some(FIRST),
+            &action(&key, "select", json!({"index": 1})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Dropped);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A new version of an extension made active, or the extension turned off, aborts its parked
+/// runs and clears their custom input: a rerun never replays answers into changed code.
+#[tokio::test]
+async fn reinstall_aborts_parked_run_and_clears_input() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    // The later install is the active one: 1.0.0.
+    install(dir.path(), &[at_version(asker(), "1.0.1"), asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    within(
+        "activate",
+        // The parked run lets the agent close: reopened, as the Settings screen's call is.
+        app.with_agent_reopened(async |a| a.activate("asker", "1.0.1").await),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    within("aborted", async {
+        while task_status(&app, &first.run_id).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let late = app
+        .answer_custom_input(&first.run_id, 1, None)
+        .await
+        .unwrap_err();
+    assert!(late.to_string().contains("not showing"), "{late}");
+
+    // The same for turning it off.
+    with_button(&app).await;
+    ask(&app).await;
+    let second = shows(dir.path(), 1).await;
+    within(
+        "deactivate",
+        app.with_agent_reopened(async |a| a.deactivate("asker").await),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    within("aborted", async {
+        while task_status(&app, &second.run_id).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Stop aborts the conversation's runs and clears their custom input.
+#[tokio::test]
+async fn stop_cancels_runs() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    within("aborted", async {
+        while task_status(&app, &first.run_id).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// At agent open, a stored run whose Durable task is gone is forgotten.
+#[tokio::test]
+async fn open_sweeps_runs_whose_task_is_gone() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    {
+        let clock = Arc::new(ManualClock::new(1_000_000));
+        let b = Broker::new(
+            PolicyStore::open(&policy_db(dir.path())).unwrap(),
+            Defaults::default(),
+            clock.clone(),
+        );
+        let mut record = acme_tap();
+        record.ext = "asker".into();
+        record.tool = "run:asker/action".into();
+        let token = b.runs().route(record, clock.now()).unwrap();
+        let v = check(
+            &b,
+            json!({"taskId": "999", "tool": "run:asker/action", "routeToken": token,
+                   "requests": []}),
+        );
+        assert_eq!(v["verdict"], "allow", "{v}");
+    }
+    assert_eq!(runs(dir.path()), 1);
+    let app = running(dir.path(), &server).await;
+    assert_eq!(runs(dir.path()), 0);
     within("shutdown", app.shutdown()).await.unwrap();
 }

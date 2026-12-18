@@ -118,6 +118,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiChatAgent dco_decode_box_autoadd_ui_chat_agent(dynamic raw);
 
   @protected
+  UiCustomInput dco_decode_box_autoadd_ui_custom_input(dynamic raw);
+
+  @protected
   UiCustomProviderInput dco_decode_box_autoadd_ui_custom_provider_input(
     dynamic raw,
   );
@@ -303,6 +306,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiChatAgent? dco_decode_opt_box_autoadd_ui_chat_agent(dynamic raw);
 
   @protected
+  UiCustomInput? dco_decode_opt_box_autoadd_ui_custom_input(dynamic raw);
+
+  @protected
   UiPackageReview? dco_decode_opt_box_autoadd_ui_package_review(dynamic raw);
 
   @protected
@@ -370,6 +376,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiCovered dco_decode_ui_covered(dynamic raw);
+
+  @protected
+  UiCustomInput dco_decode_ui_custom_input(dynamic raw);
 
   @protected
   UiCustomModel dco_decode_ui_custom_model(dynamic raw);
@@ -676,6 +685,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiCustomInput sse_decode_box_autoadd_ui_custom_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiCustomProviderInput sse_decode_box_autoadd_ui_custom_provider_input(
     SseDeserializer deserializer,
   );
@@ -915,6 +929,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiCustomInput? sse_decode_opt_box_autoadd_ui_custom_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiPackageReview? sse_decode_opt_box_autoadd_ui_package_review(
     SseDeserializer deserializer,
   );
@@ -1000,6 +1019,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiCovered sse_decode_ui_covered(SseDeserializer deserializer);
+
+  @protected
+  UiCustomInput sse_decode_ui_custom_input(SseDeserializer deserializer);
 
   @protected
   UiCustomModel sse_decode_ui_custom_model(SseDeserializer deserializer);
@@ -1337,6 +1359,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ui_custom_input(
+    UiCustomInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ui_custom_provider_input(
     UiCustomProviderInput self,
     SseSerializer serializer,
@@ -1649,6 +1677,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_custom_input(
+    UiCustomInput? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_package_review(
     UiPackageReview? self,
     SseSerializer serializer,
@@ -1749,6 +1783,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_covered(UiCovered self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_custom_input(UiCustomInput self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_custom_model(UiCustomModel self, SseSerializer serializer);

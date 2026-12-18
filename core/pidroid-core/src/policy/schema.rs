@@ -25,8 +25,8 @@ use super::PolicyError;
 /// approval and notice in the `{verb, path, args}` shape; `grants` keyed by verb and path with
 /// `match_kind`, `args_pin`, `conversation` and `label`; `approvals.conversation`, `thread`,
 /// `choices` and `covered` in place of version 9's picker. 11: `ext_runs`, the extension runs
-/// bound to a Durable task (`crate::ui_runs`).
-pub(crate) const VERSION: i64 = 11;
+/// bound to a Durable task (`crate::ui_runs`). 12: the dialog each run shows (`ext_runs.input_*`).
+pub(crate) const VERSION: i64 = 12;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"
@@ -156,6 +156,8 @@ const SCHEMA: &str = r#"
     -- Extension runs bound to their Durable task (crate::ui_runs), until the run ends: the
     -- extension and version Rust routed the run to, its pseudo-tool, the conversation and thread
     -- root it runs in, the SHA-256 (hex) of its route token, and how many messages it has sent.
+    -- While the run waits on a dialog: its number, its surface ({catalogId, components, data,
+    -- title?}) and its place in the conversation's queue (the lowest shows).
     CREATE TABLE ext_runs (
         task_id TEXT PRIMARY KEY,
         ext TEXT NOT NULL,
@@ -165,7 +167,10 @@ const SCHEMA: &str = r#"
         thread TEXT NOT NULL,
         token_hash TEXT NOT NULL,
         notices INTEGER NOT NULL DEFAULT 0,
-        created_ms INTEGER NOT NULL
+        created_ms INTEGER NOT NULL,
+        input_n INTEGER,
+        input_json TEXT,
+        input_seq INTEGER
     );
 "#;
 

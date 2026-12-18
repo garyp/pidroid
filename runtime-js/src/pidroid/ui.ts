@@ -16,15 +16,50 @@ import { hostCallUntil } from "../host.ts";
 /** How a run's `ctx.ui.notify` message reads: the app's transient message shows it. */
 export type NotifyLevel = "info" | "warning" | "error";
 
+/** A surface a run shows in place of the composer: A2UI components, data and catalog as for a slot surface. */
+export interface CustomSurface {
+  components: unknown[];
+  data?: unknown;
+  catalogId?: string;
+}
+
+/** How the user answered a custom input: the A2UI action of the component they tapped (its `name` and `context`). */
+export interface CustomAnswer {
+  name: string;
+  context: Record<string, unknown>;
+}
+
+/**
+ * A run's UI. `notify` shows a message naming the extension as a transient message in the app (at most three a run).
+ *
+ * The dialogs show a surface in place of the conversation's composer and resolve with the user's answer; a cancel
+ * (Android Back, or the close button) resolves `custom`, `select` and `input` with `undefined` and `confirm` with
+ * `false`. `custom` resolves with the action of the first tapped component that has an `event` action. A dialog ends
+ * the run's step: the run sleeps until it is answered, also across restarts, then the handler runs again from its
+ * top, and each dialog it already passed returns its stored answer at once. So code before a dialog runs again on
+ * every answer (a `notify` there shows again): keep its side effects idempotent, or do them after the last dialog.
+ * Await one dialog before asking the next. One custom input shows per conversation at a time; later ones wait in
+ * order, and they show only while their conversation is open.
+ */
+export interface RunUi {
+  notify(message: string, level?: NotifyLevel): void;
+  custom(surface: CustomSurface, opts?: { title?: string }): Promise<CustomAnswer | undefined>;
+  /** One button per option; the option tapped. */
+  select(title: string, options: string[]): Promise<string | undefined>;
+  /** `message` with No and Yes buttons; `true` for Yes. */
+  confirm(title: string, message: string): Promise<boolean>;
+  /** A text field and OK; the text entered. */
+  input(title: string, placeholder?: string): Promise<string | undefined>;
+}
+
 /**
  * What a run's handler gets besides its request: the conversation the run belongs to, a signal aborted when the run is
- * stopped (pass it to `fetch`, so Rust names the run's requests by its lease), and `ui.notify`, which shows a message
- * naming the extension as a transient message in the app (at most three a run).
+ * stopped (pass it to `fetch`, so Rust names the run's requests by its lease), and the run's UI.
  */
 export interface RunContext {
   conversationId: string;
   signal: AbortSignal;
-  ui: { notify(message: string, level?: NotifyLevel): void };
+  ui: RunUi;
 }
 
 /** A tap on one of the extension's slot surfaces: the A2UI action's `name` and `context`, and the surface's slot and key. */

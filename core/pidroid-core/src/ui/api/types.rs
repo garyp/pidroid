@@ -69,13 +69,42 @@ pub struct UiSlots {
     pub status_line: Option<UiSlotSurface>,
     pub above_composer: Vec<UiSlotSurface>,
     pub below_composer: Vec<UiSlotSurface>,
+    /// The dialog an extension run shows in place of the composer, if any: the oldest waiting
+    /// one; the others wait behind it.
+    pub custom_input: Option<UiCustomInput>,
+}
+
+/// A dialog of an extension run ([`crate::ui_runs`]): an A2UI surface shown in place of its
+/// conversation's composer until the user answers it
+/// ([`crate::app::App::answer_custom_input`]) or cancels it. Taps inside it use the surface
+/// key `custom:<run_id>:<n>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCustomInput {
+    /// The run's Durable task id.
+    pub run_id: String,
+    /// The extension the run belongs to, as Rust routed it.
+    pub ext: String,
+    /// The dialog's number in the run (1 for its first).
+    pub n: u32,
+    pub catalog_id: String,
+    /// A JSON array of A2UI v1.0 components.
+    pub components_json: String,
+    /// A JSON object: the surface's data model.
+    pub data_json: String,
+    /// Shown above the surface, cleaned and cut to 80 characters.
+    pub title: Option<String>,
 }
 
 impl UiSlots {
     /// Sorts `entries` (as [`crate::surfaces::SurfaceStore::slots_for`] orders them) into slots.
-    pub(crate) fn from_entries(conversation_id: &str, entries: Vec<SlotEntry>) -> Self {
+    pub(crate) fn from_entries(
+        conversation_id: &str,
+        entries: Vec<SlotEntry>,
+        custom_input: Option<UiCustomInput>,
+    ) -> Self {
         let mut out = Self {
             conversation_id: conversation_id.into(),
+            custom_input,
             ..Self::default()
         };
         for e in entries {
@@ -115,8 +144,6 @@ impl From<UiSurfaceInput> for SurfaceInput {
     }
 }
 
-/// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
-/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
 /// A transient message from an extension run (a tap on its surface, or its command): its
 /// `ctx.ui.notify` text, or why it failed. The app shows it briefly (a snackbar) naming the
 /// extension; it is not stored ([`crate::app::App::watch_run_notices`]).
@@ -133,6 +160,8 @@ pub struct UiRunNotice {
     pub message: String,
 }
 
+/// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
+/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiRendererMessage {
     /// The surface it comes from: the A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`) of an inline

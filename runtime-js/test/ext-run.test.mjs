@@ -1,6 +1,7 @@
 // The `ext-run` built-in's `pidroid.ext-run` task: one run of an extension's `onAction` handler per tap (spec §5.6
-// "One runner task"). A pi-durable Harness on `MemoryStorage` runs the task; the fake host stands in for Rust's broker
-// (the route-bound gate) and its notices.
+// "One runner task"), and its dialogs, which park the run on a signal and replay their answers when it reruns. A
+// pi-durable Harness on `MemoryStorage` runs the task; the fake host stands in for Rust's broker (the route-bound gate),
+// its notices and the custom input it shows.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,10 +19,11 @@ await bundleNode({
   nodeExternal: true,
   unchecked: true,
   contents: [
-    'export { ExtRun, startRun } from "./src/builtins/ext-run/index.ts";',
+    'export { ExtRun, answerRun, startRun } from "./src/builtins/ext-run/index.ts";',
     'export { bind } from "./src/pidroid/ui.ts";',
     'export { forgetExtensionUi } from "./src/pidroid/ui.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
+    'export { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
     'export { fauxProvider } from "@earendil-works/pi-ai/providers/faux";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
@@ -166,4 +168,218 @@ test("command_request_dispatches_to_command_seam", async () => {
   assert.equal(settled.state.outcome.status, "failed");
   assert.equal(calls.broker_check[0].tool, "run:acme/review");
   assert.match(calls.ui_run_notice[0].message, /no handler/);
+});
+
+// ---- Dialogs ----
+
+/** The host for dialog tests: `ui_custom_show` calls are recorded and each wakes `shown`'s waiters. */
+function dialogHost() {
+  const calls = host();
+  calls.ui_custom_show = [];
+  const waiters = [];
+  useHost({
+    broker_check: async json => (calls.broker_check.push(JSON.parse(json)), [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []]),
+    broker_task_ended: async json => (calls.broker_task_ended.push(JSON.parse(json)), ["0", []]),
+    ui_run_notice: async json => (calls.ui_run_notice.push(JSON.parse(json)), ["{}", []]),
+    ui_custom_show: async json => {
+      calls.ui_custom_show.push(JSON.parse(json));
+      for (const w of waiters.splice(0)) w();
+      return ["{}", []];
+    },
+  });
+  /** Resolves once `n` dialogs have been shown in all. */
+  calls.shown = async n => {
+    while (calls.ui_custom_show.length < n) await new Promise(resolve => waiters.push(resolve));
+  };
+  return calls;
+}
+
+/** Opens a Harness over `storage` with the ext-run task kind. */
+async function open(storage) {
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const registry = m.createRegistry();
+  registry.install(m.ExtRun);
+  return m.Harness.open(storage, { models, registry }, ctx);
+}
+
+/**
+ * Starts a run of `request` in a Harness over a fresh SQLite file and hands `drive` the harness, the task id and the
+ * file; resolves with the settled task. `drive` may return a new harness (it closed the first and opened another over
+ * the same file, as after a restart).
+ */
+async function dialogRun(request, drive) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-ext-run-db-"));
+  const db = path.join(dir, "session.sqlite");
+  let harness = await open(await m.openNodeSqliteStorage(db));
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    const taskId = await m.startRun(harness, conversation.id, request, "route-1");
+    harness.resume();
+    harness = (await drive(harness, taskId, db)) ?? harness;
+    return await harness.waitForTask(taskId, ctx);
+  } finally {
+    await harness.close(ctx);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const answer = (name, context) => ({ value: { name, context }, cancelled: false });
+
+test("answers_replay_in_order_after_rerun", async () => {
+  const calls = dialogHost();
+  const seen = [];
+  let passes = 0;
+  m.bind("acme").onAction(async (_action, c) => {
+    passes += 1;
+    const colour = await c.ui.select("Colour", ["red", "green"]);
+    const name = await c.ui.input("Name", "Your name");
+    seen.push({ colour, name });
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async (harness, taskId, db) => {
+      await calls.shown(1);
+      // The run sleeps on its first dialog; a new Harness over the same file (the process restarted) finds it.
+      await harness.close(ctx);
+      const reopened = await open(await m.openNodeSqliteStorage(db));
+      reopened.resume();
+      assert.equal(await m.answerRun(reopened, taskId, 1, answer("select", { index: 1 })), "delivered");
+      await calls.shown(2);
+      assert.equal(await m.answerRun(reopened, taskId, 2, answer("submit", { value: "Ann" })), "delivered");
+      return reopened;
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.deepEqual(seen, [{ colour: "green", name: "Ann" }]);
+    // Each wake reran the handler from the top; the first dialog was answered from the signal, not shown again.
+    assert.equal(passes, 3);
+    assert.deepEqual(calls.ui_custom_show.map(c => c.n), [1, 2]);
+    assert.ok(calls.ui_custom_show.every(c => c.call === "lease-1"));
+    assert.deepEqual(calls.ui_custom_show.map(c => c.title), ["Colour", "Name"]);
+    assert.equal(calls.broker_task_ended.length, 1);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("prefix_before_dialog_reruns", async () => {
+  const calls = dialogHost();
+  const counts = { before: 0, after: 0 };
+  m.bind("acme").onAction(async (_action, c) => {
+    counts.before += 1;
+    await c.ui.confirm("Sure?", "Really do it?");
+    counts.after += 1;
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async (harness, taskId) => {
+      await calls.shown(1);
+      await m.answerRun(harness, taskId, 1, answer("confirm", { ok: true }));
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    // Code before a dialog runs again on every wake; code after the last dialog runs once.
+    assert.deepEqual(counts, { before: 2, after: 1 });
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("cancel_resolves_undefined", async () => {
+  const calls = dialogHost();
+  let seen;
+  m.bind("acme").onAction(async (_action, c) => {
+    // Each pass reruns from the top; the last pass sees every answer.
+    seen = [
+      await c.ui.custom({ components: [{ id: "root", component: "Text", text: "Hi" }] }),
+      await c.ui.select("Pick", ["a", "b"]),
+      await c.ui.confirm("Sure?", "Go on?"),
+      await c.ui.input("Name"),
+    ];
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async (harness, taskId) => {
+      for (const n of [1, 2, 3, 4]) {
+        await calls.shown(n);
+        await m.answerRun(harness, taskId, n, { cancelled: true });
+      }
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.deepEqual(seen, [undefined, undefined, false, undefined]);
+    // `custom` defaults to the app's catalog and an empty data model.
+    assert.deepEqual(calls.ui_custom_show[0], {
+      call: "lease-1",
+      n: 1,
+      surface: { catalogId: "pidroid-app", components: [{ id: "root", component: "Text", text: "Hi" }], data: {} },
+    });
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("select_confirm_input_return_values", async () => {
+  const calls = dialogHost();
+  let seen;
+  m.bind("acme").onAction(async (_action, c) => {
+    seen = [
+      await c.ui.select("Pick", ["alpha", "beta"]),
+      await c.ui.confirm("Sure?", "Go on?"),
+      await c.ui.confirm("Again?", "Still?"),
+      await c.ui.input("Name", "Your name"),
+      await c.ui.custom({ components: [{ id: "root", component: "Text", text: "x" }], data: { a: 1 } }, { title: "Mine" }),
+    ];
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async (harness, taskId) => {
+      const answers = [
+        answer("select", { index: 0 }),
+        answer("confirm", { ok: true }),
+        answer("confirm", { ok: false }),
+        answer("submit", { value: "Bo" }),
+        answer("done", { k: "v" }),
+      ];
+      for (const [i, a] of answers.entries()) {
+        await calls.shown(i + 1);
+        await m.answerRun(harness, taskId, i + 1, a);
+      }
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.deepEqual(seen, ["alpha", true, false, "Bo", { name: "done", context: { k: "v" } }]);
+    const basic = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+    const [select, confirm, , input, custom] = calls.ui_custom_show;
+    // The built-in dialogs draw basic-catalog surfaces; their buttons answer with the event names above.
+    assert.equal(select.surface.catalogId, basic);
+    const buttons = select.surface.components.filter(x => x.component === "Button");
+    assert.deepEqual(buttons.map(b => b.action.event), [
+      { name: "select", context: { index: 0 } },
+      { name: "select", context: { index: 1 } },
+    ]);
+    assert.ok(select.surface.components.some(x => x.text === "alpha"));
+    assert.equal(confirm.title, "Sure?");
+    assert.ok(confirm.surface.components.some(x => x.text === "Go on?"));
+    const field = input.surface.components.find(x => x.component === "TextField");
+    assert.deepEqual(field.value, { "@path": "/value" });
+    assert.equal(field.placeholder, "Your name");
+    assert.deepEqual(input.surface.data, { value: "" });
+    assert.deepEqual(custom.surface.data, { a: 1 });
+    assert.equal(custom.title, "Mine");
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("a_bad_dialog_fails_the_run", async () => {
+  const calls = dialogHost();
+  m.bind("acme").onAction(async (_action, c) => {
+    await c.ui.select("Pick", []);
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async () => {});
+    assert.equal(settled.state.outcome.status, "failed", JSON.stringify(settled));
+    assert.match(calls.ui_run_notice[0].message, /at least one option/);
+    assert.deepEqual(calls.ui_custom_show, []);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
 });

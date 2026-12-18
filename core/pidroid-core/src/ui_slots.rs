@@ -134,7 +134,7 @@ fn has_app(data: &Value) -> bool {
 }
 
 /// The entry checks; the first failure is the reason. Returns the stored JSON.
-fn check_entry(e: &SlotSurfaceIn) -> Result<(String, String), SurfaceError> {
+pub(crate) fn check_entry(e: &SlotSurfaceIn) -> Result<(String, String), SurfaceError> {
     if e.catalog_id != BASIC_CATALOG_V1 && e.catalog_id != PIDROID_APP_CATALOG {
         return Err(SurfaceError::Invalid(format!(
             "catalog {:?} is not the basic catalog v1.0 or {PIDROID_APP_CATALOG}",

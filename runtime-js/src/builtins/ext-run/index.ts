@@ -13,10 +13,16 @@
 // `ctx.signal` is bound to that lease, so a `fetch` made with it names the run, and its gated requests ask on the
 // run's own cards. The run ends its lease (`broker_task_ended`) when it is terminal.
 //
-// The run is one phase, `run`, which reruns from its top after a restart (README "Sleeping and Waking Up": there is no
-// sleep in the middle of a phase). The request stays in the task input; a later phase that parks on a dialog keeps
-// what it needs in its checkpoint. Each run records the extension's version in its input (Rust's: the active
-// installed version, or `builtin`).
+// The run is one phase, `run`. Its dialogs (`ctx.ui.custom` and the `select`, `confirm` and `input` built on it) are
+// numbered in call order. The nth reads signal key `ui-<n>` (`pidroid.ui-answer`): a stored answer returns at once;
+// otherwise the dialog asks Rust to show its surface as the conversation's custom input (`ui_custom_show`), and the
+// phase ends asleep on that key (README "Sleeping and Waking Up": there is no sleep in the middle of a phase). The
+// answer (Rust's `answerRun`, after the user taps or cancels) wakes the task, and the phase runs the handler again from
+// its top: the dialogs it already passed return their stored answers (README "Signals": a key holds its value), so the
+// handler reaches the next unanswered one. Code before a dialog therefore runs again on every wake. The request stays
+// in the task input. Each run records the extension's version in its input (Rust's: the active installed version, or
+// `builtin`); Rust aborts a run whose extension is turned off or replaced, so a rerun never replays answers into code
+// that changed.
 import { defineExtension, defineSignal, defineTask } from "@earendil-works/pi-durable";
 import type { ConversationId, Harness, TaskId, TaskOutcome } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
@@ -25,7 +31,7 @@ import { bool, obj, opt, unknown } from "@earendil-works/pi-schema";
 import { bindCall, bindSignal, gateCall } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { actionHandlerOf, commandHandlerOf } from "../../pidroid/ui.ts";
-import type { NotifyLevel, RunContext } from "../../pidroid/ui.ts";
+import type { CustomAnswer, CustomSurface, NotifyLevel, RunContext } from "../../pidroid/ui.ts";
 
 /** The task kind of an extension run. */
 export const EXT_RUN_TASK = "pidroid.ext-run";
@@ -53,7 +59,16 @@ export type CommandRequest = { kind: "command"; ext: string; version: string; co
 export type RunRequest = ActionRequest | CommandRequest;
 
 type RunInput = { conversationId: string; routeToken: string; request: RunRequest };
-type RunState = { phase: "run" };
+/** `waiting`: the dialog the run sleeps on, once one parked it. */
+type RunState = { phase: "run"; waiting?: number };
+
+/** The signal key of a run's `n`th dialog. */
+const dialogKey = (n: number): string => `ui-${n}`;
+
+/** The basic A2UI catalog the built-in dialogs draw with. */
+const BASIC_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+/** The app's catalog: the basic one and PiDroid's app functions; the default for `custom`. */
+const APP_CATALOG = "pidroid-app";
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const isString = (v: unknown): v is string => typeof v === "string";
@@ -108,24 +123,146 @@ async function notice(lease: string, message: string, level: NotifyLevel, failed
 
 const failed = (message: string): TaskOutcome<null> => ({ status: "failed", error: { message } });
 
+/** How one pass of a run ended: its outcome, or parked on dialog `n`. */
+type Pass = { kind: "done"; outcome: TaskOutcome<null> } | { kind: "park"; n: number };
+
+const done = (outcome: TaskOutcome<null>): Pass => ({ kind: "done", outcome });
+
+/** A text button answering `event`. */
+function button(id: string, label: string, event: { name: string; context: Record<string, unknown> }, primary = false) {
+  return [
+    { id, component: "Button", child: `${id}-label`, action: { event }, ...(primary ? { variant: "primary" } : {}) },
+    { id: `${id}-label`, component: "Text", text: label },
+  ];
+}
+
+/** `select`'s surface: one button per option, each answering its index. */
+function selectSurface(options: string[]): CustomSurface {
+  if (!Array.isArray(options) || options.length === 0 || !options.every(isString)) {
+    throw new Error("invalid: select takes at least one option, each a string");
+  }
+  const ids = options.map((_, i) => `option-${i}`);
+  return {
+    catalogId: BASIC_CATALOG,
+    components: [
+      { id: "root", component: "Column", children: ids },
+      ...options.flatMap((o, i) => button(ids[i]!, o, { name: "select", context: { index: i } })),
+    ],
+  };
+}
+
+/** `confirm`'s surface: the message, then No and Yes. */
+function confirmSurface(message: string): CustomSurface {
+  return {
+    catalogId: BASIC_CATALOG,
+    components: [
+      { id: "root", component: "Column", children: ["message", "buttons"] },
+      { id: "message", component: "Text", text: String(message) },
+      { id: "buttons", component: "Row", children: ["no", "yes"] },
+      ...button("no", "No", { name: "confirm", context: { ok: false } }),
+      ...button("yes", "Yes", { name: "confirm", context: { ok: true } }, true),
+    ],
+  };
+}
+
+/** `input`'s surface: a text field bound to `/value`, and OK answering its text. */
+function inputSurface(placeholder: string | undefined): CustomSurface {
+  return {
+    catalogId: BASIC_CATALOG,
+    components: [
+      { id: "root", component: "Column", children: ["field", "ok"] },
+      {
+        id: "field",
+        component: "TextField",
+        label: "",
+        value: { "@path": "/value" },
+        ...(placeholder === undefined ? {} : { placeholder: String(placeholder) }),
+      },
+      ...button("ok", "OK", { name: "submit", context: { value: { "@path": "/value" } } }, true),
+    ],
+    data: { value: "" },
+  };
+}
+
+/** A dialog call that never resolves: the pass ends at the dialog it parked on. */
+const never = (): Promise<never> => new Promise<never>(() => {});
+
+/**
+ * The dialogs of one pass of a run: the nth call returns the answer stored under `ui-<n>`, or shows its surface and
+ * parks the pass (`parked` resolves with `n`; the call itself never resolves, as the pass ends there). Once the pass
+ * parks, no other dialog shows: one waiting at a time.
+ */
+function dialogs(lease: string, read: (n: number) => Promise<{ value?: unknown; cancelled: boolean } | undefined>) {
+  let count = 0;
+  let parking: number | undefined;
+  let park: (n: number) => void = () => {};
+  const parked = new Promise<number>(resolve => {
+    park = resolve;
+  });
+  const custom = async (surface: CustomSurface, opts?: { title?: string }): Promise<CustomAnswer | undefined> => {
+    if (surface === null || typeof surface !== "object" || !Array.isArray(surface.components)) {
+      throw new Error("invalid: a custom input is {components, data?, catalogId?}");
+    }
+    count += 1;
+    const n = count;
+    const stored = await read(n);
+    if (parking !== undefined) return never();
+    if (stored !== undefined) {
+      if (stored.cancelled || !isObject(stored.value)) return undefined;
+      const { name, context } = stored.value;
+      return { name: isString(name) ? name : "", context: isObject(context) ? context : {} };
+    }
+    parking = n;
+    await hostCall("ui_custom_show", {
+      call: lease,
+      n,
+      surface: { catalogId: surface.catalogId ?? APP_CATALOG, components: surface.components, data: surface.data ?? {} },
+      ...(opts?.title === undefined ? {} : { title: String(opts.title) }),
+    });
+    park(n);
+    return never();
+  };
+  const ui = {
+    custom,
+    select: async (title: string, options: string[]) => {
+      const a = await custom(selectSurface(options), { title });
+      const i = a?.context.index;
+      return typeof i === "number" && Number.isInteger(i) ? options[i] : undefined;
+    },
+    confirm: async (title: string, message: string) =>
+      (await custom(confirmSurface(message), { title }))?.context.ok === true,
+    input: async (title: string, placeholder?: string) => {
+      const v = (await custom(inputSurface(placeholder), { title }))?.context.value;
+      return isString(v) ? v : undefined;
+    },
+  };
+  return { ui, parked };
+}
+
 /**
  * One pass of run `taskId`: its gate (binding the lease to the route), then its handler with a context whose signal
- * is bound to the lease and stopped with `stop`. Resolves with the run's outcome; never throws for the handler's
- * sake.
+ * is bound to the lease and stopped with `stop`. Resolves with the run's outcome, or parked on a dialog; never throws
+ * for the handler's sake.
  */
-async function runHandler(taskId: string, input: RunInput, stop: AbortSignal, context: Context): Promise<TaskOutcome<null>> {
+async function runHandler(
+  taskId: string,
+  input: RunInput,
+  stop: AbortSignal,
+  read: (n: number) => Promise<{ value?: unknown; cancelled: boolean } | undefined>,
+  context: Context,
+): Promise<Pass> {
   const { request, conversationId } = input;
   const gate = await gateCall(taskId, conversationId, conversationId, pseudoTool(request), [], undefined, input.routeToken);
   if (gate.kind !== "run") {
     const why = gate.kind === "refused" ? gate.text : "the run's gate asked for approval";
     console.error(`pidroid: run ${taskId} of ${request.ext} did not start: ${why}`);
-    return failed(why);
+    return done(failed(why));
   }
   const lease = gate.lease;
   const handler = handlerFor(request);
   if (handler === undefined) {
     await notice(lease, missing(request), "error", true);
-    return failed(missing(request));
+    return done(failed(missing(request)));
   }
   const run = withCancel(context);
   const cancel = () => run.cancel();
@@ -133,18 +270,19 @@ async function runHandler(taskId: string, input: RunInput, stop: AbortSignal, co
   const signal = run.context.abortSignal as AbortSignal;
   bindCall(run.context, lease);
   bindSignal(signal, lease);
+  const { ui, parked } = dialogs(lease, read);
   const ctx: RunContext = {
     conversationId,
     signal,
-    ui: { notify: (message, level) => void notice(lease, String(message), level ?? "info") },
+    ui: { notify: (message, level) => void notice(lease, String(message), level ?? "info"), ...ui },
   };
   try {
-    await handler(ctx);
-    return { status: "completed", result: null };
+    const ran = handler(ctx).then(() => done({ status: "completed", result: null }));
+    return await Promise.race([ran, parked.then((n): Pass => ({ kind: "park", n }))]);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     await notice(lease, why, "error", true);
-    return failed(why);
+    return done(failed(why));
   } finally {
     stop.removeEventListener("abort", cancel);
     run.cancel();
@@ -166,8 +304,19 @@ export const ExtRunTask = defineTask<RunInput, RunState, null>({
   initial: () => ({ phase: "run" }),
   phases: {
     run: async (task, runtime, context) => {
-      const outcome = await runHandler(String(task.id), task.input, runtime.signal, context);
-      await runtime.commit(() => ({ status: "terminal", outcome }), context);
+      const read = async (n: number) => {
+        const state = await runtime.readSignal(UiAnswerSignal, dialogKey(n), context);
+        return state?.kind === "value" ? state.value : undefined;
+      };
+      const pass = await runHandler(String(task.id), task.input, runtime.signal, read, context);
+      if (pass.kind === "park") {
+        await runtime.commit(
+          () => ({ status: "sleeping", signals: [UiAnswerSignal.key(dialogKey(pass.n))], checkpoint: { phase: "run", waiting: pass.n } }),
+          context,
+        );
+        return;
+      }
+      await runtime.commit(() => ({ status: "terminal", outcome: pass.outcome }), context);
       await endRun(String(task.id));
     },
   },
@@ -198,4 +347,17 @@ export async function startRun(
     tx => tx.createTask(ExtRunTask, input, { ownership: { kind: "conversation" }, conversationId }),
     BACKGROUND_CONTEXT,
   );
+}
+
+/** An answer to a run's dialog: the tapped component's action as `value`, or `cancelled`. */
+export type UiAnswer = { value?: { name: string; context: Record<string, unknown> }; cancelled: boolean };
+
+/**
+ * Delivers `answer` to run `taskId`'s dialog `n` (signal key `ui-<n>`): Durable's result (`delivered`, `duplicate` once
+ * the dialog holds an answer, `closed` once the run ended, `not_found`). Rust checks that the dialog is the one its
+ * conversation shows before it calls this.
+ */
+export async function answerRun(harness: Harness, taskId: TaskId, n: number, answer: UiAnswer): Promise<string> {
+  if (!Number.isInteger(n) || n < 1) throw new Error("invalid: a dialog number is a positive integer");
+  return harness.signal(taskId, UiAnswerSignal, dialogKey(n), answer, BACKGROUND_CONTEXT);
 }

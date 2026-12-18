@@ -165,7 +165,8 @@ impl App {
         self.slots_tick.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// What conversation `conversation_id` shows in each UI slot: `send` gets the state now,
+    /// What conversation `conversation_id` shows in each UI slot, and the custom input it shows
+    /// ([`crate::ui_runs::read_custom_input`]): `send` gets the state now,
     /// then the state after each change. Read from `<data>/db` like Home, so it works while
     /// the agent is closed or suspended. Sends are at most [`SLOTS_PUSH_INTERVAL`] apart; a
     /// change inside the interval waits for its end, so the newest state always arrives.
@@ -236,7 +237,12 @@ impl App {
                     log::error!(target: LOG, "reading UI slots: {e}");
                     vec![]
                 });
-        Arc::new(UiSlots::from_entries(conversation, entries))
+        let policy_db = self.cfg.agent.data_dir.join("policy").join("policy.db");
+        let custom = crate::ui_runs::read_custom_input(&policy_db, conversation).unwrap_or_else(|e| {
+            log::error!(target: LOG, "reading the custom input: {e}");
+            None
+        });
+        Arc::new(UiSlots::from_entries(conversation, entries, custom))
     }
 
     /// Test-only: sets (or, with `entry` `None`, clears) a slot entry through the running
@@ -1068,6 +1074,17 @@ impl App {
         if let Some(slot_key) = parse_slot_key(&m.surface_key) {
             return self.run_slot_action(slot_key, conversation, &message).await;
         }
+        if let Some((run, n)) = parse_custom_key(&m.surface_key) {
+            // A tap inside a custom input is its answer; a renderer error is not sent.
+            let Some(action) = message.get("action") else {
+                return Ok(SubmitOutcome::Dropped);
+            };
+            return match self.answer_custom_input(run, n, Some(action.clone())).await {
+                Ok(()) => Ok(SubmitOutcome::Answered),
+                Err(AppError::Invalid(why)) if why == NOT_SHOWING => Ok(SubmitOutcome::Dropped),
+                Err(e) => Err(e),
+            };
+        }
         if message.get("error").is_some()
             && (m.surface_key.starts_with(TOOL_KEY_PREFIX)
                 || (target.is_some() && conversation != target))
@@ -1170,6 +1187,34 @@ impl App {
             .await
             .map_err(not_found)?;
         Ok(SubmitOutcome::Answered)
+    }
+
+    /// Answers dialog `n` of extension run `run_id` (the conversation's custom input,
+    /// [`UiCustomInput`]): `action` is the tapped component's A2UI action (its `name` and
+    /// `context` reach the run), `None` a cancel. Only the dialog its conversation shows now
+    /// takes an answer; any other is [`AppError::Invalid`] with [`NOT_SHOWING`]. A suspended
+    /// agent is reopened first ([`App::slot`]); the run then wakes and goes on.
+    ///
+    /// [`UiCustomInput`]: crate::ui::api::types::UiCustomInput
+    pub async fn answer_custom_input(
+        &self,
+        run_id: &str,
+        n: u32,
+        action: Option<serde_json::Value>,
+    ) -> Result<(), AppError> {
+        if !valid_run_id(run_id) || n == 0 {
+            return Err(AppError::Invalid(NOT_SHOWING.into()));
+        }
+        let answer = action.as_ref().map(custom_answer).transpose()?;
+        let guard = self.slot().await;
+        let shown = self
+            .running(&guard)?
+            .answer_custom_input(run_id, n, answer.as_ref())
+            .await?;
+        if !shown {
+            return Err(AppError::Invalid(NOT_SHOWING.into()));
+        }
+        Ok(())
     }
 
     /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a
@@ -1392,6 +1437,53 @@ const MAX_TOOL_KEY: usize = 17 + MAX_CALL_ID;
 /// An extension slot surface's key: this, then `<slot>:<ext>:<key>`.
 const SLOT_KEY_PREFIX: &str = "slot:";
 
+/// An extension run's custom input's surface key: this, then `<run id>:<n>`.
+const CUSTOM_KEY_PREFIX: &str = "custom:";
+
+/// The run id and dialog number of custom-input surface key `key` (`custom:<run id>:<n>`, the
+/// run id a Durable task id, `n` from 1); `None` for any other key.
+fn parse_custom_key(key: &str) -> Option<(&str, u32)> {
+    let (run, n) = key.strip_prefix(CUSTOM_KEY_PREFIX)?.split_once(':')?;
+    if !valid_run_id(run) {
+        return None;
+    }
+    let parsed = n.parse::<u32>().ok().filter(|p| *p > 0 && p.to_string() == n)?;
+    Some((run, parsed))
+}
+
+/// Whether `id` looks like a Durable task id: 1 to 20 ASCII digits.
+fn valid_run_id(id: &str) -> bool {
+    (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The answer a custom input's action carries to its run: its `name` and `context` only.
+fn custom_answer(action: &serde_json::Value) -> Result<serde_json::Value, AppError> {
+    let name = action
+        .get("name")
+        .and_then(|n| n.as_str())
+        .filter(|n| n.len() <= MAX_ACTION_NAME)
+        .ok_or_else(|| {
+            AppError::Invalid(format!(
+                "an answer is an action with a name of at most {MAX_ACTION_NAME} bytes"
+            ))
+        })?;
+    let context = match action.get("context") {
+        None => serde_json::json!({}),
+        Some(c) if c.is_object() => c.clone(),
+        Some(_) => return Err(AppError::Invalid("an answer's context is an object".into())),
+    };
+    let answer = serde_json::json!({"name": name, "context": context});
+    if answer.to_string().len() > MAX_UI_MESSAGE {
+        return Err(AppError::Invalid(format!(
+            "an answer is at most {MAX_UI_MESSAGE} bytes"
+        )));
+    }
+    Ok(answer)
+}
+
+/// Why an answer to a dialog that is not the one shown is refused.
+pub const NOT_SHOWING: &str = "That dialog is not showing any more";
+
 /// The slot, extension and key of slot surface key `key` (`slot:<slot>:<ext>:<key>`, the
 /// extension and key each 1 to 64 of `[A-Za-z0-9_-]`); `None` for any other key.
 fn parse_slot_key(key: &str) -> Option<(SlotName, &str, &str)> {
@@ -1411,6 +1503,14 @@ fn parse_slot_key(key: &str) -> Option<(SlotName, &str, &str)> {
 /// control characters (P6: a tool item's key), or a slot surface's key ([`parse_slot_key`]);
 /// else [`AppError::Invalid`].
 fn check_surface_key(key: &str) -> Result<(), AppError> {
+    if key.starts_with(CUSTOM_KEY_PREFIX) {
+        return match parse_custom_key(key) {
+            Some(_) => Ok(()),
+            None => Err(AppError::Invalid(
+                "a custom input's key is custom:<run id>:<n>".into(),
+            )),
+        };
+    }
     if key.starts_with(SLOT_KEY_PREFIX) {
         return match parse_slot_key(key) {
             Some(_) => Ok(()),
@@ -2423,7 +2523,9 @@ impl App {
     /// Spawns the task that recomputes the Inbox on every change of the running agent's
     /// approvals or notices, or of its secret bindings (a notice's key note, C22), and reloads Home on every change of its pinned surfaces
     /// ([`crate::surfaces::SurfaceStore::changes`]: pins, unpins and `pidroid:surface` data
-    /// updates). It ends once the agent's broker, policy store or surface store is gone.
+    /// updates). It ends once the agent's broker, policy store or surface store is gone. A
+    /// change of an extension run's dialog pushes the UI slots again.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_inbox(
         &self,
         mut approvals: watch::Receiver<u64>,
@@ -2433,6 +2535,7 @@ impl App {
         mut skills: watch::Receiver<u64>,
         mut secrets: watch::Receiver<u64>,
         mut source: watch::Receiver<u64>,
+        mut run_inputs: watch::Receiver<u64>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
@@ -2470,6 +2573,11 @@ impl App {
                     r = secrets.changed() => if r.is_err() { return } else { inbox = true },
                     // A source-change card shown, replaced, answered or dropped.
                     r = source.changed() => if r.is_err() { return } else { inbox = true },
+                    // An extension run's dialog shown, answered or gone: the slots carry it.
+                    r = run_inputs.changed() => match (r, app.upgrade()) {
+                        (Ok(()), Some(a)) => a.slots_tick.send_modify(|n| *n = n.wrapping_add(1)),
+                        _ => return,
+                    },
                 }
             }
         });
