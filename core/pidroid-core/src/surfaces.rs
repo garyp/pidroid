@@ -387,14 +387,13 @@ impl SurfaceStore {
     }
 }
 
-/// The pinned surfaces in Home order, read with a fresh read-only connection (no agent
-/// needed). A missing file, or one never given a schema, is an empty Home. Read defensively,
-/// since the file may come from a restored archive: rows over [`MAX_SURFACE_BYTES`] are
-/// skipped and at most [`MAX_SURFACES`] are returned.
-pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
+/// A fresh read-only connection to `db_dir/surfaces.db`, or `None` when there is nothing to
+/// read yet (no file, or one created but not yet given its schema, a start cut off in
+/// between). Any other stored version is [`SurfaceError::Version`].
+pub(crate) fn open_read_only(db_dir: &Path) -> Result<Option<Connection>, SurfaceError> {
     let path = db_dir.join(SURFACES_DB);
     if !path.exists() {
-        return Ok(vec![]);
+        return Ok(None);
     }
     let c = Connection::open_with_flags(
         &path,
@@ -403,11 +402,20 @@ pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
     harden(&c)?;
     c.busy_timeout(BUSY_TIMEOUT)?;
     match user_version(&c)? {
-        SURFACES_VERSION => {}
-        // Created but not yet given its schema (a start cut off in between).
-        0 => return Ok(vec![]),
-        other => return Err(SurfaceError::Version(other)),
+        SURFACES_VERSION => Ok(Some(c)),
+        0 => Ok(None),
+        other => Err(SurfaceError::Version(other)),
     }
+}
+
+/// The pinned surfaces in Home order, read with a fresh read-only connection (no agent
+/// needed). A missing file, or one never given a schema, is an empty Home. Read defensively,
+/// since the file may come from a restored archive: rows over [`MAX_SURFACE_BYTES`] are
+/// skipped and at most [`MAX_SURFACES`] are returned.
+pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
+    let Some(c) = open_read_only(db_dir)? else {
+        return Ok(vec![]);
+    };
     let mut stmt = c.prepare(&format!(
         "SELECT id, catalog_id, components, data, updated_ms, surface_key, conversation_id \
          FROM surfaces \

@@ -2,6 +2,7 @@
 
 use crate::broker::GrantScope;
 use crate::surfaces::{StoredSurface, SurfaceInput};
+use crate::ui_slots::{SlotEntry, SlotName};
 
 /// A surface pinned to Home, in Home order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,65 @@ pub struct UiSurfaceInput {
     pub surface_key: String,
     /// The conversation the surface comes from: a pin always has one (its actions go there).
     pub conversation_id: String,
+}
+
+/// One entry an extension holds in a chat-screen slot ([`crate::ui_slots`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSlotSurface {
+    /// The slot's name in the extension API (`status`, `statusLine`, `aboveComposer`,
+    /// `belowComposer`).
+    pub slot: String,
+    /// The extension that set it.
+    pub ext: String,
+    pub key: String,
+    pub catalog_id: String,
+    /// A JSON array of A2UI v1.0 components.
+    pub components_json: String,
+    /// A JSON object: the entry's data model.
+    pub data_json: String,
+}
+
+impl From<SlotEntry> for UiSlotSurface {
+    fn from(e: SlotEntry) -> Self {
+        Self {
+            slot: e.slot.as_str().into(),
+            ext: e.ext,
+            key: e.key,
+            catalog_id: e.catalog_id,
+            components_json: e.components.to_string(),
+            data_json: e.data.to_string(),
+        }
+    }
+}
+
+/// What one conversation shows in each slot, in display order ([`crate::app::App::watch_ui_slots`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UiSlots {
+    pub conversation_id: String,
+    pub status: Vec<UiSlotSurface>,
+    /// The one entry set last, if any.
+    pub status_line: Option<UiSlotSurface>,
+    pub above_composer: Vec<UiSlotSurface>,
+    pub below_composer: Vec<UiSlotSurface>,
+}
+
+impl UiSlots {
+    /// Sorts `entries` (as [`crate::surfaces::SurfaceStore::slots_for`] orders them) into slots.
+    pub(crate) fn from_entries(conversation_id: &str, entries: Vec<SlotEntry>) -> Self {
+        let mut out = Self {
+            conversation_id: conversation_id.into(),
+            ..Self::default()
+        };
+        for e in entries {
+            match e.slot {
+                SlotName::Status => out.status.push(e.into()),
+                SlotName::StatusLine => out.status_line = Some(e.into()),
+                SlotName::AboveComposer => out.above_composer.push(e.into()),
+                SlotName::BelowComposer => out.below_composer.push(e.into()),
+            }
+        }
+        out
+    }
 }
 
 impl From<StoredSurface> for UiSurface {

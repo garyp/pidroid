@@ -586,3 +586,181 @@ fn render_ui_with_pidroid_app_catalog_is_refused() {
         Err(SurfaceError::Invalid(_))
     ));
 }
+
+// App-level slot streaming ([`App::watch_ui_slots`]).
+
+mod stream {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::{text, within};
+    use crate::common::{config_without_key, keyed_row, TEST_KEY};
+    use pidroid_core::app::{App, AppConfig, AppStatus};
+    use pidroid_core::ui::api::types::UiSlots;
+    use pidroid_core::ui_slots::SlotName;
+    use pidroid_core::waker::RecordingPlatform;
+    use tokio::sync::watch;
+
+    const NO_SERVER: &str = "http://127.0.0.1:9";
+
+    fn app(dir: &Path) -> Arc<App> {
+        App::new(AppConfig::new(
+            config_without_key(dir, NO_SERVER),
+            RecordingPlatform::new(),
+        ))
+    }
+
+    async fn running(dir: &Path) -> Arc<App> {
+        let app = app(dir);
+        let status = within(
+            "set key",
+            app.set_provider_key(&keyed_row().expect("a built-in ships").id, TEST_KEY),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, AppStatus::Running);
+        app
+    }
+
+    fn watch_slots(app: &App, conversation: &str) -> watch::Receiver<Arc<UiSlots>> {
+        app.watch_ui_slots(conversation, &tokio::runtime::Handle::current())
+            .unwrap()
+    }
+
+    /// Waits for a push satisfying `ok`.
+    async fn until(rx: &mut watch::Receiver<Arc<UiSlots>>, ok: impl Fn(&UiSlots) -> bool) {
+        within("slots push", async {
+            loop {
+                if ok(&rx.borrow_and_update()) {
+                    return;
+                }
+                rx.changed().await.unwrap();
+            }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn watch_ui_slots_sees_set_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = running(dir.path()).await;
+        let mut rx = watch_slots(&app, "1");
+        assert_eq!(
+            **rx.borrow(),
+            UiSlots {
+                conversation_id: "1".into(),
+                ..UiSlots::default()
+            }
+        );
+        app.debug_slot_set(SlotName::Status, "demo", "k", None, Some(text("hi")))
+            .await
+            .unwrap();
+        app.debug_slot_set(
+            SlotName::StatusLine,
+            "demo",
+            "line",
+            Some("1"),
+            Some(text("ln")),
+        )
+        .await
+        .unwrap();
+        until(&mut rx, |s| s.status.len() == 1 && s.status_line.is_some()).await;
+        {
+            let s = rx.borrow();
+            assert_eq!(s.conversation_id, "1");
+            assert_eq!(s.status[0].ext, "demo");
+            assert_eq!(s.status[0].slot, "status");
+            assert!(s.status[0].components_json.contains("hi"));
+        }
+        app.debug_slot_set(SlotName::Status, "demo", "k", None, None)
+            .await
+            .unwrap();
+        until(&mut rx, |s| s.status.is_empty() && s.status_line.is_some()).await;
+        // Another conversation does not see the scoped entry.
+        assert!(watch_slots(&app, "2").borrow().status_line.is_none());
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn slot_pushes_are_throttled_to_250ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = running(dir.path()).await;
+        let mut rx = watch_slots(&app, "1");
+        let counter = tokio::spawn(async move {
+            let mut pushes = 0;
+            let mut last = None;
+            while tokio::time::timeout(Duration::from_millis(900), rx.changed())
+                .await
+                .is_ok_and(|r| r.is_ok())
+            {
+                pushes += 1;
+                last = Some(rx.borrow_and_update().clone());
+            }
+            (pushes, last)
+        });
+        for i in 0..100 {
+            app.debug_slot_set(
+                SlotName::AboveComposer,
+                "demo",
+                "k",
+                None,
+                Some(text(&format!("v{i}"))),
+            )
+            .await
+            .unwrap();
+        }
+        let (pushes, last) = counter.await.unwrap();
+        assert!((1..=5).contains(&pushes), "{pushes} pushes");
+        let last = last.expect("a push");
+        assert!(
+            last.above_composer[0].components_json.contains("v99"),
+            "the last push holds the last value: {last:?}"
+        );
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn slots_show_while_agent_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = running(dir.path()).await;
+        first
+            .debug_slot_set(
+                SlotName::BelowComposer,
+                "demo",
+                "k",
+                None,
+                Some(text("kept")),
+            )
+            .await
+            .unwrap();
+        within("shutdown", first.shutdown()).await.unwrap();
+        drop(first);
+
+        let second = app(dir.path());
+        assert_eq!(second.start(true).await, AppStatus::Paused);
+        let mut rx = watch_slots(&second, "1");
+        assert_eq!(rx.borrow().below_composer.len(), 1);
+        assert!(rx.borrow().below_composer[0]
+            .components_json
+            .contains("kept"));
+        // A conversation id that is not one is refused.
+        assert!(second
+            .watch_ui_slots("nope", &tokio::runtime::Handle::current())
+            .is_err());
+        // Starting the agent keeps showing it.
+        let status = within(
+            "set key",
+            second.set_provider_key(&keyed_row().unwrap().id, TEST_KEY),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, AppStatus::Running);
+        second
+            .debug_slot_set(SlotName::BelowComposer, "demo", "k", None, None)
+            .await
+            .unwrap();
+        until(&mut rx, |s| s.below_composer.is_empty()).await;
+        within("shutdown", second.shutdown()).await.unwrap();
+    }
+}

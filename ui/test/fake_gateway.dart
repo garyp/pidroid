@@ -35,6 +35,7 @@ class FakeGateway implements Gateway {
   final homeController = StreamController<List<UiSurface>>.broadcast(
     sync: true,
   );
+  final _slotsControllers = <String, StreamController<UiSlots>>{};
   final extensionsController = StreamController<List<UiExtension>>.broadcast(
     sync: true,
   );
@@ -182,6 +183,20 @@ class FakeGateway implements Gateway {
 
   @override
   Stream<List<UiSurface>> home() => homeController.stream;
+
+  StreamController<UiSlots> _slotsController(String conversationId) =>
+      _slotsControllers.putIfAbsent(
+        conversationId,
+        () => StreamController<UiSlots>.broadcast(sync: true),
+      );
+
+  /// Pushes [slots] to the watchers of its conversation.
+  void emitSlots(UiSlots slots) =>
+      _slotsController(slots.conversationId).add(slots);
+
+  @override
+  Stream<UiSlots> uiSlots(String conversationId) =>
+      _slotsController(conversationId).stream;
 
   @override
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);

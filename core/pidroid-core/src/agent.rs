@@ -2284,6 +2284,11 @@ impl Agent {
             .map_err(|e| AgentError::BadResult(format!("debugExtensions: {e}: {v}")))
     }
 
+    /// The extensions in load order ([`ExtTools::load_order`]), which orders UI slot entries.
+    pub fn ext_load_order(&self) -> Vec<String> {
+        self.settings.ext_tools.load_order()
+    }
+
     /// Test-only: the table of which extension owns each tool.
     #[cfg(feature = "test-hooks")]
     pub fn debug_ext_tools(&self) -> ExtTools {

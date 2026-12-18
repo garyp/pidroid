@@ -80,6 +80,11 @@ abstract interface class Gateway {
   Stream<UiLive> live();
   Stream<UiInbox> inbox();
   Stream<List<UiSurface>> home();
+
+  /// What conversation [conversationId] shows in each UI slot, then each change (at most one
+  /// push per 250 ms). Works while the agent is closed. Throws [UiError] (`invalid`: not a
+  /// conversation id).
+  Stream<UiSlots> uiSlots(String conversationId);
   Future<bool> loadEarlier();
 
   /// Submits [text] with [attachments] (paths [importAttachment] returned for the conversation

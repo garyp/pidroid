@@ -36,7 +36,7 @@ use types::{
     UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox,
     UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
     UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState,
-    UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiSkill, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -403,6 +403,15 @@ pub fn watch_extensions(sink: StreamSink<Vec<UiExtension>>) -> Result<(), UiErro
 pub fn watch_home(sink: StreamSink<Vec<UiSurface>>) -> Result<(), UiError> {
     let rx = attached()?.app.watch_home();
     spawn_pump(rx, move |h| sink.add((*h).clone()).is_ok())
+}
+
+/// What conversation `conversation_id` shows in the chat screen's UI slots, then each change
+/// (at most one push per 250 ms; the newest state always arrives). `invalid`: not a
+/// conversation id.
+pub fn watch_ui_slots(conversation_id: String, sink: StreamSink<UiSlots>) -> Result<(), UiError> {
+    let rt = attached()?.rt.clone();
+    let rx = attached()?.app.watch_ui_slots(&conversation_id, &rt)?;
+    spawn_pump(rx, move |s| sink.add((*s).clone()).is_ok())
 }
 
 /// The conversation list (pinned first, then the most recently updated), then each change.

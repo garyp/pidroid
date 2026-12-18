@@ -47,6 +47,12 @@ Stream<List<UiExtension>> watchExtensions() =>
 Stream<List<UiSurface>> watchHome() =>
     RustLib.instance.api.crateUiApiWatchHome();
 
+/// What conversation `conversation_id` shows in the chat screen's UI slots, then each change
+/// (at most one push per 250 ms; the newest state always arrives). `invalid`: not a
+/// conversation id.
+Stream<UiSlots> watchUiSlots({required String conversationId}) =>
+    RustLib.instance.api.crateUiApiWatchUiSlots(conversationId: conversationId);
+
 /// The conversation list (pinned first, then the most recently updated), then each change.
 /// Titles are untrusted plain text.
 Stream<List<UiConversationMeta>> watchConversations() =>

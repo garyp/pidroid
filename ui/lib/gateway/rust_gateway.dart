@@ -82,6 +82,10 @@ class RustGateway implements Gateway {
   Stream<List<UiSurface>> home() => api.watchHome();
 
   @override
+  Stream<UiSlots> uiSlots(String conversationId) =>
+      api.watchUiSlots(conversationId: conversationId);
+
+  @override
   Future<bool> loadEarlier() => api.loadEarlier();
 
   @override

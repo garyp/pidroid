@@ -29,7 +29,7 @@ use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
     UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
     UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
-    UiOpenLink, UiProviderCard, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSmokeStep,
+    UiOpenLink, UiProviderCard, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep,
     UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
@@ -159,8 +159,96 @@ impl App {
             }
         };
         self.home.send_replace(Arc::new(home));
+        self.slots_tick.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// What conversation `conversation_id` shows in each UI slot, then each change. Read from
+    /// `<data>/db` like Home, so it works while the agent is closed or suspended. Pushes are
+    /// at most [`SLOTS_PUSH_INTERVAL`] apart; a change inside the interval waits for its end,
+    /// so the newest state always arrives. The task ends when the receiver is dropped.
+    /// `rt` runs it.
+    pub fn watch_ui_slots(
+        &self,
+        conversation_id: &str,
+        rt: &tokio::runtime::Handle,
+    ) -> Result<watch::Receiver<Arc<UiSlots>>, AppError> {
+        if !crate::ui::conversation::valid_conversation_id(conversation_id) {
+            return Err(AppError::Invalid(format!(
+                "conversation id {:?} is not a conversation id",
+                conversation_id.chars().take(64).collect::<String>()
+            )));
+        }
+        // Subscribed before the first read: a change in between is not missed.
+        let mut tick = self.slots_tick.subscribe();
+        let (tx, rx) = watch::channel(self.read_ui_slots(conversation_id));
+        let (app, conversation) = (self.me.clone(), conversation_id.to_owned());
+        rt.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    r = tick.changed() => if r.is_err() { return },
+                }
+                let Some(a) = app.upgrade() else { return };
+                let slots = a.read_ui_slots(&conversation);
+                drop(a);
+                tx.send_if_modified(|held| {
+                    let changed = *held != slots;
+                    if changed {
+                        *held = slots;
+                    }
+                    changed
+                });
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    _ = tokio::time::sleep(SLOTS_PUSH_INTERVAL) => {}
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    /// Reads what `conversation` shows in each slot. A failing read (another version, say)
+    /// logs and shows nothing. The load order comes from the running agent, else the last one
+    /// it reported.
+    fn read_ui_slots(&self, conversation: &str) -> Arc<UiSlots> {
+        let mut order = self.slot_order.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(agent) = self.agent.try_read().ok().and_then(|g| g.as_ref().map(|a| a.ext_load_order())) {
+            *order = agent;
+        }
+        let entries = crate::ui_slots::read_slots(
+            &self.cfg.agent.data_dir.join("db"),
+            conversation,
+            &order,
+        )
+        .unwrap_or_else(|e| {
+            log::error!(target: LOG, "reading UI slots: {e}");
+            vec![]
+        });
+        Arc::new(UiSlots::from_entries(conversation, entries))
+    }
+
+    /// Test-only: sets (or, with `entry` `None`, clears) a slot entry through the running
+    /// agent's store.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_slot_set(
+        &self,
+        slot: crate::ui_slots::SlotName,
+        ext: &str,
+        key: &str,
+        conversation: Option<&str>,
+        entry: Option<crate::ui_slots::SlotSurfaceIn>,
+    ) -> Result<(), AppError> {
+        let now = self.cfg.agent.clock.now_ms();
+        let slot_guard = self.slot().await;
+        self.running(&slot_guard)?
+            .surfaces()
+            .slot_set(slot, ext, key, conversation, entry, 0, now)?;
+        Ok(())
     }
 }
+
+/// The shortest time between two pushes of [`App::watch_ui_slots`].
+pub const SLOTS_PUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The conversation feed of an [`App`]: the held entries of the conversation shown, the
 /// conversation list and what the UI watches. One per process; it outlives agent restarts.
@@ -2246,6 +2334,8 @@ impl App {
             loop {
                 let Some(a) = app.upgrade() else { return };
                 if inbox {
+                    // The extensions' load order may have changed: it orders slot entries.
+                    a.slots_tick.send_modify(|n| *n = n.wrapping_add(1));
                     approvals.borrow_and_update();
                     notices.borrow_and_update();
                     extensions.borrow_and_update();

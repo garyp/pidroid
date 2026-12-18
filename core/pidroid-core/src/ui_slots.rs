@@ -14,14 +14,15 @@
 //! the app's: stored data never holds one, and [`SurfaceStore::slot_update`] refuses to write it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::str::FromStr;
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::a2ui::{apply_pointer, validate_components};
 use crate::surfaces::{
-    check_key, SurfaceError, SurfaceStore, BASIC_CATALOG_V1, MAX_UPDATE_VALUE_BYTES,
+    check_key, open_read_only, SurfaceError, SurfaceStore, BASIC_CATALOG_V1, MAX_UPDATE_VALUE_BYTES,
 };
 
 /// The app-defined catalog id slot entries may use besides [`BASIC_CATALOG_V1`].
@@ -305,73 +306,7 @@ impl SurfaceStore {
         conversation: &str,
         order: &[String],
     ) -> Result<Vec<SlotEntry>, SurfaceError> {
-        check_key("conversation id", conversation)?;
-        let rows: Vec<SlotEntry> = {
-            let c = self.lock();
-            let mut stmt = c.prepare(
-                "SELECT slot, ext, key, conversation_id, catalog_id, components, data, ord, \
-                 set_ms FROM ui_slots WHERE conversation_id IN ('', ?1)",
-            )?;
-            let rows = stmt.query_map([conversation], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, i64>(7)?,
-                    r.get::<_, i64>(8)?,
-                ))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-                .into_iter()
-                .filter_map(|(slot, ext, key, scope, catalog_id, components, data, ord, set_ms)| {
-                    Some(SlotEntry {
-                        slot: slot.parse().ok()?,
-                        ext,
-                        key,
-                        conversation_id: (!scope.is_empty()).then_some(scope),
-                        catalog_id,
-                        components: serde_json::from_str(&components).ok()?,
-                        data: serde_json::from_str(&data).ok()?,
-                        ord,
-                        set_ms,
-                    })
-                })
-                .collect()
-        };
-        // A conversation's entry replaces the global one with the same slot, extension, key.
-        let mut by_id: BTreeMap<(SlotName, String, String), SlotEntry> = BTreeMap::new();
-        for e in rows {
-            let id = (e.slot, e.ext.clone(), e.key.clone());
-            match by_id.get(&id) {
-                Some(held) if held.conversation_id.is_some() && e.conversation_id.is_none() => {}
-                _ => {
-                    by_id.insert(id, e);
-                }
-            }
-        }
-        let load = |ext: &str| order.iter().position(|o| o == ext).unwrap_or(usize::MAX);
-        let mut stacking: Vec<SlotEntry> = vec![];
-        let mut last: Option<SlotEntry> = None;
-        for e in by_id.into_values() {
-            if e.slot.stacking() {
-                stacking.push(e);
-            } else if last.as_ref().is_none_or(|l| {
-                (e.set_ms, std::cmp::Reverse(load(&e.ext)), std::cmp::Reverse(&e.ext))
-                    > (l.set_ms, std::cmp::Reverse(load(&l.ext)), std::cmp::Reverse(&l.ext))
-            }) {
-                last = Some(e);
-            }
-        }
-        stacking.sort_by(|a, b| {
-            (a.slot, a.ord, load(&a.ext), &a.ext, &a.key)
-                .cmp(&(b.slot, b.ord, load(&b.ext), &b.ext, &b.key))
-        });
-        stacking.extend(last);
-        Ok(stacking)
+        resolve(&self.lock(), conversation, order)
     }
 
     /// Deletes every entry of extension `ext`.
@@ -405,4 +340,109 @@ impl SurfaceStore {
         }
         Ok(())
     }
+}
+
+/// What `conversation` shows in every slot ([`SurfaceStore::slots_for`]), read from
+/// `db_dir/surfaces.db` with a fresh read-only connection, so it works while no agent runs.
+/// A missing file, or one never given a schema, shows nothing.
+pub fn read_slots(
+    db_dir: &Path,
+    conversation: &str,
+    order: &[String],
+) -> Result<Vec<SlotEntry>, SurfaceError> {
+    match open_read_only(db_dir)? {
+        Some(c) => resolve(&c, conversation, order),
+        None => {
+            check_key("conversation id", conversation)?;
+            Ok(vec![])
+        }
+    }
+}
+
+/// [`SurfaceStore::slots_for`] on any connection to `surfaces.db`.
+fn resolve(
+    c: &Connection,
+    conversation: &str,
+    order: &[String],
+) -> Result<Vec<SlotEntry>, SurfaceError> {
+    check_key("conversation id", conversation)?;
+    let rows: Vec<SlotEntry> = {
+        let mut stmt = c.prepare(
+            "SELECT slot, ext, key, conversation_id, catalog_id, components, data, ord, \
+             set_ms FROM ui_slots WHERE conversation_id IN ('', ?1)",
+        )?;
+        let rows = stmt.query_map([conversation], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(
+                |(slot, ext, key, scope, catalog_id, components, data, ord, set_ms)| {
+                    Some(SlotEntry {
+                        slot: slot.parse().ok()?,
+                        ext,
+                        key,
+                        conversation_id: (!scope.is_empty()).then_some(scope),
+                        catalog_id,
+                        components: serde_json::from_str(&components).ok()?,
+                        data: serde_json::from_str(&data).ok()?,
+                        ord,
+                        set_ms,
+                    })
+                },
+            )
+            .collect()
+    };
+    // A conversation's entry replaces the global one with the same slot, extension, key.
+    let mut by_id: BTreeMap<(SlotName, String, String), SlotEntry> = BTreeMap::new();
+    for e in rows {
+        let id = (e.slot, e.ext.clone(), e.key.clone());
+        match by_id.get(&id) {
+            Some(held) if held.conversation_id.is_some() && e.conversation_id.is_none() => {}
+            _ => {
+                by_id.insert(id, e);
+            }
+        }
+    }
+    let load = |ext: &str| order.iter().position(|o| o == ext).unwrap_or(usize::MAX);
+    let mut stacking: Vec<SlotEntry> = vec![];
+    let mut last: Option<SlotEntry> = None;
+    for e in by_id.into_values() {
+        if e.slot.stacking() {
+            stacking.push(e);
+        } else if last.as_ref().is_none_or(|l| {
+            (
+                e.set_ms,
+                std::cmp::Reverse(load(&e.ext)),
+                std::cmp::Reverse(&e.ext),
+            ) > (
+                l.set_ms,
+                std::cmp::Reverse(load(&l.ext)),
+                std::cmp::Reverse(&l.ext),
+            )
+        }) {
+            last = Some(e);
+        }
+    }
+    stacking.sort_by(|a, b| {
+        (a.slot, a.ord, load(&a.ext), &a.ext, &a.key).cmp(&(
+            b.slot,
+            b.ord,
+            load(&b.ext),
+            &b.ext,
+            &b.key,
+        ))
+    });
+    stacking.extend(last);
+    Ok(stacking)
 }

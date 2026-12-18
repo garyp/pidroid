@@ -575,6 +575,12 @@ pub struct App {
     pub(crate) home: watch::Sender<Arc<Vec<UiSurface>>>,
     /// Held across each Home read and its publish, so an older read never replaces a newer.
     pub(crate) home_lock: Mutex<()>,
+    /// Ticks whenever the UI slot entries may have changed: with every Home reload and every
+    /// change of the extensions ([`App::watch_ui_slots`] recomputes on it).
+    pub(crate) slots_tick: watch::Sender<u64>,
+    /// The extensions' load order the running agent last reported, kept for reading slots
+    /// while no agent runs.
+    pub(crate) slot_order: Mutex<Vec<String>>,
     /// The conversation feed ([`App::watch_conversation`], [`App::watch_live`]); outlives
     /// agent restarts.
     pub(crate) feed: Arc<ConvFeed>,
@@ -724,6 +730,8 @@ impl App {
             agent: RwLock::new(None),
             home: watch::Sender::new(Arc::new(Vec::new())),
             home_lock: Mutex::new(()),
+            slots_tick: watch::Sender::new(0),
+            slot_order: Mutex::new(Vec::new()),
             feed: Arc::new(ConvFeed::default()),
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),
