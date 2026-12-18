@@ -1,6 +1,6 @@
 ---
 id: pid-95wg
-status: in_progress
+status: closed
 deps: [pid-xefg, pid-qkp4]
 links: []
 created: 2026-12-18T14:17:58Z
