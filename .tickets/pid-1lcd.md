@@ -1,6 +1,6 @@
 ---
 id: pid-1lcd
-status: open
+status: in_progress
 deps: [pid-xefg]
 links: [pid-z0h7]
 created: 2026-12-18T14:17:58Z
