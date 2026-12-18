@@ -17,3 +17,9 @@ Grants are keyed by verb and path, not tool (broker/grants.rs Grant::applies_to)
 
 A grant given for a search does not cover a fetch, tested; or the owner decides it is acceptable and the test records it.
 
+
+## Notes
+
+**2026-12-18T12:53:39Z**
+
+Owner (2026-12-18): a per-tool grant key is fine if easy; it is not (Grant has no tool field: policy schema, broker matching and the Settings grant UI all change), so this stays a known issue for now.
