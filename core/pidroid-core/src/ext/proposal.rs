@@ -279,6 +279,7 @@ fn host_of(origin: &str, local_network: bool) -> String {
 /// Changed from <previous>                                  (a declaration that differs)
 /// Your key for it is sent only to <hosts>.                 (not for a provider without a key)
 /// It can reach without asking: <hosts, `host (GET)` when limited to methods>.
+/// Its tools can reach <hosts>, each time you allow it.     (only with tool origins)
 /// ```
 pub(crate) fn provider_entries(
     old: &[ExtProviderDecl],
@@ -339,6 +340,13 @@ pub(crate) fn provider_entries(
                 "It can reach without asking: {}.",
                 reach.join(", ")
             ));
+            if !d.tool_origins.is_empty() {
+                let hosts: Vec<String> = d.tool_origins.iter().map(|o| host_of(o, false)).collect();
+                lines.push(format!(
+                    "Its tools can reach {}, each time you allow it.",
+                    hosts.join(", ")
+                ));
+            }
         }
         ProviderCardEntry {
             id: clean(&d.id),
@@ -818,6 +826,7 @@ mod tests {
     ) -> ExtProviderDecl {
         use crate::ext::{ExtKey, ExtOrigin};
         ExtProviderDecl {
+            tool_origins: vec![],
             id: id.into(),
             name: name.into(),
             key_hint: None,
@@ -836,6 +845,32 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn tool_origins_are_named_as_asked_each_time() {
+        let mut d = decl(
+            "ext-t",
+            "T",
+            Some("https://inference.t.example"),
+            &[("https://inference.t.example", None)],
+        );
+        d.tool_origins = vec!["https://search.t.example".into()];
+        d.key
+            .as_mut()
+            .unwrap()
+            .origins
+            .push("https://search.t.example".into());
+        let got = provider_entries(&[], None, &[d]);
+        assert_eq!(
+            got[0].key_origins,
+            ["inference.t.example", "search.t.example"]
+        );
+        assert_eq!(
+            got[0].lines.last().unwrap(),
+            "Its tools can reach search.t.example, each time you allow it."
+        );
+        assert_eq!(got[0].reach, ["inference.t.example"]);
     }
 
     #[test]

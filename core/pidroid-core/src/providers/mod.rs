@@ -146,6 +146,7 @@ pub fn oauth_binding(b: &BuiltinProvider, m: &OAuthMethod) -> SecretBinding {
 pub fn builtin_route(b: &BuiltinProvider) -> Option<ModelRoute> {
     let m = b.api_key()?;
     Some(ModelRoute {
+ tool: false,
         provider: b.id.to_string(),
         origin: m.origin.to_string(),
         path_prefix: None,

@@ -203,7 +203,8 @@ An extension can add a model provider: a service the user picks models from, bes
 - The id starts with `ext-` and then has 1 to 32 characters of `a-z`, `0-9` and `-`. It is the provider's pi-ai id. An id that a built-in, a custom provider or another enabled extension declares is refused.
 - `name` (1 to 40 characters) is what the user sees; `keyHint` (at most 120) tells them where to get a key.
 - `origins` lists every origin the provider may reach, written canonically (`https://host[:port]`, lower case, no path, no trailing slash). Each entry may add `pathPrefix` (starts and ends with `/`), `methods` (upper-case HTTP methods) and `localNetwork: true`, which a plain `http` origin needs. Requests to any other origin are refused.
-- `key` is optional: leave it out for a provider that takes no key. Otherwise `origins` are the origins (each one also in the provider's `origins`) that may receive the key, and `header` and `prefix` are one of `authorization` with `Bearer `, `x-api-key` with an empty prefix, or `x-goog-api-key` with an empty prefix.
+- `toolOrigins` is optional: https origins (none also in `origins`) that the key may go to but that are not model routes, such as the server of a tool the extension offers. A request to one is tagged and carries the key like a model request, but the user is asked first as for any network request (`net`), and the model budget does not count it.
+- `key` is optional: leave it out for a provider that takes no key. Otherwise `origins` are the origins (each one also in the provider's `origins` or `toolOrigins`) that may receive the key, and `header` and `prefix` are one of `authorization` with `Bearer `, `x-api-key` with an empty prefix, or `x-goog-api-key` with an empty prefix.
 
 Any other field is refused, naming it.
 

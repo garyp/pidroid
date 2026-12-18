@@ -10,6 +10,7 @@ last-checked: 2026-12-16
   it unset), then `mise run setup-flutter` points Flutter at it. No path is fixed: a session that already has an SDK
   elsewhere just exports `ANDROID_HOME`. Don't propose adding the install to the environment's setup script (the owner
   declined; `AGENTS.md`).
+- A fresh cloud session has no Flutter or Android SDK, but the docs install them: `curl https://mise.run | MISE_INSTALL_PATH=$HOME/.local/bin/mise sh`, then `mise trust`, `mise install` (about 10 min, compiles cargo tools), `mise run setup-android`, `mise run setup-flutter`; run through `mise exec --`. Read this file before saying the toolchain is unavailable (confirmed 2026-12-17).
 - `cargo-nextest` and `cargo-deny` may be missing too: `test.sh` names the exact `cargo install` lines.
 - Maven Central answered Gradle's user agent with HTTP 429 from the sandbox's egress while curl got 200
   (2026-12-15), so Android builds failed on uncached dependencies. A session-local init script fixed it: every
@@ -34,6 +35,15 @@ last-checked: 2026-12-16
   allprojects {
       redirect(buildscript.repositories)
       redirect(repositories)
+  }
+  ```
+  Flutter's own Gradle build (`flutter_tools/gradle`) declares no plugin repository and gets the plugin portal, which forwards
+  Kotlin artifacts to Maven Central (429). Also put the mirror first in `pluginManagement` and re-add the portal only when
+  that list then holds just the mirror, after the settings are evaluated (confirmed 2026-12-17, journey passed):
+  ```groovy
+  beforeSettings { s -> s.pluginManagement.repositories.maven { url = mirror } }  // after the redirect calls
+  gradle.settingsEvaluated { s ->
+      if (s.pluginManagement.repositories.size() == 1) s.pluginManagement.repositories.gradlePluginPortal()
   }
   ```
 - The codemode and sandbox tests need the `pidroid-codemode` and `pidroid-runtime` (test-hooks) binaries built first

@@ -1,0 +1,41 @@
+---
+id: pid-tfxo
+status: open
+deps: []
+links: [pid-jlkp]
+created: 2026-12-17T14:44:50Z
+type: task
+priority: 2
+parent: pid-0bg8
+tags: [ext-providers, tinfoil, owner, tests]
+---
+# Live check of web_search and web_fetch with a real Tinfoil key
+
+Follow-up to pid-jlkp, which built the tools against a loopback web-search enclave (recorded attestation, mock MCP server). Needs a real Tinfoil key, so the owner stores one on a phone or emulator, then check: (1) the response shapes of search and fetch match what runtime-js/src/builtins/tinfoil/websearch.ts renders (docs.tinfoil.sh/guides/mcp-websearch.md is the only source so far); (2) what a direct MCP call costs (the docs give USD 0.05 only for the chat-request form used by answer mode) and then say so in the tool description; (3) the real server's answer to notifications/initialized over EHBP (websearch.ts treats a failed one as sent); (4) the approval flow: the attestation GET to websearch.tinfoil.sh/.well-known/tinfoil-attestation is a net request of its own that is not covered by the call's POST /mcp request, so it may raise a second card, and the MCP requests must carry the call's lease (the fetch shim follows AbortSignal.any); fix either by declaring it or by attesting through the call; (5) answer mode with a real model and web_search_options; (6) tinfoil_status reports both enclaves.
+
+## Acceptance Criteria
+
+web_search (both modes) and web_fetch work on a device with a real key, with one approval card per call, and the cost is documented.
+
+
+## Notes
+
+**2026-12-17T19:46:17Z**
+
+2026-12-17: item (4) is partly covered without a key: core tests ext_tool_origin.rs (real runtime, mock tool server) show a tool's request to a tool origin runs under the call's lease with one card and the key injected, and tinfoil_web_tools.rs shows the card text. Still needs a live check: the websearch enclave's attestation GET (not mocked in Rust), plus items 1, 2, 3, 5, 6. The fetch tool is named tinfoil_web_fetch (a built-in web_fetch exists).
+
+**2026-12-17T21:37:12Z**
+
+Review finding, unconfirmed: web_search and tinfoil_web_fetch declare the same request (POST websearch.tinfoil.sh/mcp), so an Always/1 hour grant given on a search card may also cover fetch calls. Check how PolicyStore keys the grant; if it holds, give fetch its own declared request or ask every time. Also check allowed_domains/category/max_results are not shown on the card (low risk).
+
+**2026-12-18T10:02:39Z**
+
+Answered by a mock-enclave test (tinfoil_web_tools.rs an_allowed_search_reaches_the_enclave_through_egress): the attestation GET to websearch.tinfoil.sh raises its own card (its nonce is in the URL, so a one-time approval cannot be declared ahead), and the verifier retries each refusal with a new nonce, so a card per try. Check live how many cards a first search shows; consider whether the attestation read should ask at all.
+
+**2026-12-18T13:51:14Z**
+
+Spike (2026-12-18): answer mode through pi-ai works on the request side (onPayload adds web_search_options; the sealed request goes out as a normal streamed chat, with the model's thinking switch and a large max_completion_tokens) but pi-ai drops delta.annotations, so the url_citation sources are lost and only inline [n] markers stay; the provider also ignores a caller's options.fetch, so the response cannot be tee'd. Kept the raw fetch. Check live whether answers carry sources in the stream and whether streaming works with web_search_options.
+
+**2026-12-18T13:56:48Z**
+
+Check the server's real query length limit (we allow 2000 characters; a longer query than the server takes should come back as its error, readable in the tool result).

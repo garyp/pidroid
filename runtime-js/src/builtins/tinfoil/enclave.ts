@@ -28,6 +28,8 @@ export type EnclaveEnv = {
   origin: string;
   /** The fetch every request goes through (it tags the request with the provider id). */
   fetch: typeof fetch;
+  /** The workload the enclave must run; the model router's ({@link TRUST}) when absent. */
+  trust?: Trust;
 };
 
 /** The prefix of every failure about the enclave's identity or its responses. */
@@ -57,8 +59,17 @@ export const TRUST: Trust = {
   project: "tinfoilsh/confidential-model-router",
 };
 
+/**
+ * The workload the web-search enclave (`websearch.tinfoil.sh`) must run: Tinfoil's `confidential-websearch` server, pinned
+ * to its repository as Tinfoil's MCP web-search guide does (docs.tinfoil.sh/guides/mcp-websearch.md,
+ * "Calling from a Tinfoil SDK").
+ */
+export const WEBSEARCH_TRUST: Trust = { kind: "repoPin", repo: "tinfoilsh/confidential-websearch" };
+
 /** How long a failed creation is remembered, so a run of requests does not fetch the document each time. */
 const FAILURE_MS = 15_000;
+/** The reason of an enclave that has not been verified yet. */
+export const NOT_CHECKED = "not checked";
 const ATTESTATION_PATH = "/.well-known/tinfoil-attestation";
 
 /** Loaded on first use: a conversation that never uses Tinfoil does not load it. */
@@ -120,6 +131,8 @@ export class Enclave {
   #client: Promise<EnclaveHTTPClient> | undefined;
   #failure: { error: EnclaveError; until: number } | undefined;
   #last: VerificationAttempt | undefined;
+  /** The signal of the call now sealing a request: it names the call to egress, so the attestation fetch it may cause is asked about with it. */
+  #callSignal: AbortSignal | undefined;
 
   constructor(env: EnclaveEnv) {
     this.#env = env;
@@ -129,6 +142,11 @@ export class Enclave {
   /** The fetch that seals each request body to the attested key and opens the response. */
   readonly fetch: typeof fetch = (input, init) => this.#sealed(input, init);
 
+  /** The last verification's outcome, without verifying: "not checked" before there has been one. */
+  lastStatus(): Status {
+    return this.#last === undefined ? { verified: false, reason: NOT_CHECKED } : statusOf(this.#last);
+  }
+
   /** The last verification's outcome, verifying first when there has not been one or it is no longer fresh. */
   async status(): Promise<Status> {
     try {
@@ -136,7 +154,7 @@ export class Enclave {
     } catch {
       // `#last` holds the failure.
     }
-    return this.#last === undefined ? { verified: false, reason: "not checked" } : statusOf(this.#last);
+    return this.#last === undefined ? { verified: false, reason: NOT_CHECKED } : statusOf(this.#last);
   }
 
   /** The client, created (and the enclave verified) on first use; a failed creation is retried after a while. */
@@ -156,10 +174,11 @@ export class Enclave {
   async #create(): Promise<EnclaveHTTPClient> {
     const { EnclaveHTTPClient } = await loadTinfoil();
     const { origin, fetch: send } = this.#env;
-    return EnclaveHTTPClient.create(this.#host, TRUST, {
+    return EnclaveHTTPClient.create(this.#host, this.#env.trust ?? TRUST, {
       transport: { kind: "ehbp", fetch: send },
       fetchAttestation: async (_host, nonce, { signal }) => {
-        const res = await send(`${origin}${ATTESTATION_PATH}?nonce=${hex(nonce)}`, { signal });
+        const named = this.#callSignal === undefined ? signal : signal === undefined ? this.#callSignal : AbortSignal.any([signal, this.#callSignal]);
+        const res = await send(`${origin}${ATTESTATION_PATH}?nonce=${hex(nonce)}`, { signal: named });
         if (!res.ok) {
           await res.body?.cancel().catch(() => {});
           throw new Error(`the attestation endpoint answered ${res.status}`);
@@ -181,6 +200,7 @@ export class Enclave {
     }
     const url = new URL(request?.url ?? String(input));
     if (url.origin !== this.#env.origin) throw new EnclaveError(`refusing to send a request to ${url.origin}`);
+    this.#callSignal = init?.signal ?? request?.signal;
     const client = await this.#ensure();
     try {
       return await unverifiedErrors(await client.fetch(input, init));
@@ -193,7 +213,7 @@ export class Enclave {
   }
 }
 
-/** The enclave client of `origin`, with `fetch` for every request. */
-export function createEnclave(origin: string, fetchImpl: typeof fetch): Enclave {
-  return new Enclave({ origin, fetch: fetchImpl });
+/** The enclave client of `origin` (running `trust`, the model router by default), with `fetch` for every request. */
+export function createEnclave(origin: string, fetchImpl: typeof fetch, trust?: Trust): Enclave {
+  return new Enclave({ origin, fetch: fetchImpl, ...(trust !== undefined ? { trust } : {}) });
 }

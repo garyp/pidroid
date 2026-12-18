@@ -2451,6 +2451,44 @@ void journeys() {
     await waitFor(tester, find.text('Nothing needs you.'));
   });
 
+  pidroidTest('web_search_asks_first', (tester) async {
+    // The Tinfoil web tools are deferred and refuse a call without a Tinfoil key. With one stored (any text: nothing is sent), a
+    // search asks first, naming the host and the query, and Deny sends nothing. The mock model scripts the call.
+    // A real key's responses are checked by hand (ticket pid-tfxo); desktop coverage of this flow is
+    // `tinfoil_web_tools.rs`.
+    final g = RustGateway();
+    await g.setProviderKey('ext-tinfoil', 'throwaway-key');
+    try {
+      await startApp(tester);
+      await openNewConversation(tester);
+      // The tool is deferred: the model loads it with tool_search first.
+      var before = await callTool(tester, 'tool_search', {
+        'query': 'web_search',
+      });
+      await waitAnswer(tester, before, 'Tool result:');
+      await callTool(tester, 'web_search', {'query': 'tide times'});
+      final card = await cardWith(
+        tester,
+        'Search the web (results) for: tide times',
+      );
+      await waitFor(
+        tester,
+        find.descendant(
+          of: card,
+          matching: find.textContaining('websearch.tinfoil.sh'),
+        ),
+      );
+      await answerCard(tester, card, 'Deny');
+      await waitUntil(
+        tester,
+        () => find.byType(ApprovalCard).evaluate().isEmpty,
+        'the card closed',
+      );
+    } finally {
+      await g.removeProviderCredential('ext-tinfoil');
+    }
+  });
+
   pidroidTest('codemode_card_in_chat', (tester) async {
     // J24: a codemode script's nested call asks on the card in the chat, under the script's own
     // row ("Run script"); Allow (Once) lets the script go on, and it completes.

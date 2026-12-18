@@ -180,6 +180,7 @@ impl CustomProvider {
     /// `POST`, with its local-network switch.
     pub fn route(&self) -> ModelRoute {
         ModelRoute {
+ tool: false,
             provider: self.id(),
             origin: self.origin(),
             path_prefix: Some(self.path_prefix()),

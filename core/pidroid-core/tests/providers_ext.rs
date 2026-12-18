@@ -24,6 +24,7 @@ const NO_SERVER: &str = "http://127.0.0.1:9";
 
 fn decl(id: &str) -> ExtProviderDecl {
     ExtProviderDecl {
+        tool_origins: vec![],
         id: id.into(),
         name: "Example".into(),
         key_hint: None,
@@ -113,7 +114,13 @@ async fn tinfoil_key_can_be_set_before_a_boot() {
     let bindings = stored(dir.path());
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0].name, "provider-ext-tinfoil");
-    assert_eq!(bindings[0].origins, ["https://inference.tinfoil.sh"]);
+    assert_eq!(
+        bindings[0].origins,
+        [
+            "https://inference.tinfoil.sh",
+            "https://websearch.tinfoil.sh"
+        ]
+    );
     assert_eq!(bindings[0].auths.len(), 1);
     assert_eq!(bindings[0].auths[0].header, "authorization");
     assert_eq!(bindings[0].auths[0].prefix, "Bearer ");
@@ -150,6 +157,7 @@ async fn set_key_refused_for_unknown_ext_id() {
 fn lan_decl(id: &str, local_network: bool) -> ExtProviderDecl {
     let origin = "http://192.168.1.5:9".to_owned();
     ExtProviderDecl {
+        tool_origins: vec![],
         id: id.into(),
         name: "Lan".into(),
         key_hint: None,

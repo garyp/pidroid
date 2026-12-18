@@ -2373,6 +2373,7 @@ mod tests {
         use crate::providers::extension::ExtProvider;
         let ext = ExtProvider {
             decl: ExtProviderDecl {
+ tool_origins: vec![],
                 id: "ext-fake".into(),
                 name: "OpenAI".into(),
                 key_hint: None,

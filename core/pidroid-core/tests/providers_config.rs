@@ -413,6 +413,7 @@ fn base_url_normalization_table() {
     assert_eq!(
         p.route(),
         ModelRoute {
+            tool: false,
             provider: "custom-x".into(),
             origin: "https://example.com".into(),
             path_prefix: Some("/v1/".into()),

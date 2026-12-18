@@ -298,8 +298,17 @@ export function tinfoilFetch(tagged: typeof fetch = providerFetch(TINFOIL_ID), k
   };
 }
 
-/** The Tinfoil provider and its enclave client. Tests point `env` at a loopback enclave. */
-export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider: Provider; enclave: Enclave } {
+/**
+ * The Tinfoil provider and its enclave client. Tests point `env` at a loopback enclave. `fetch` is the tagged fetch every
+ * Tinfoil request goes through, and `chatModels()` the ids of the chat models the last model list named (empty before the
+ * first refresh).
+ */
+export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = {}): {
+  provider: Provider;
+  enclave: Enclave;
+  fetch: typeof fetch;
+  chatModels: () => string[];
+} {
   const origin = env.origin ?? TINFOIL_ORIGIN;
   const plainFetch = env.fetch ?? tinfoilFetch();
   const enclave = createEnclave(origin, plainFetch);
@@ -309,12 +318,14 @@ export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider
   // models do; pi-ai keeps the previous list when a refresh throws.
   // The chat models the last list says cannot call tools.
   const toolless = new Set<string>();
+  let chatIds: string[] = [];
   const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<(Model<"openai-completions"> | ClassifierModel<"openai-decisions">)[]> => {
     const response = await plainFetch(`${origin}${MODELS_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
     if (!response.ok) throw new Error(`Tinfoil model list: HTTP ${response.status}`);
     const body: unknown = await response.json();
     const chat = parseModels(body);
     toolless.clear();
+    chatIds = chat.map(m => m.id);
     for (const m of chat) if (!m.tools) toolless.add(m.id);
     return [...chat.map(m => modelOf(origin, m)), ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
   };
@@ -332,5 +343,5 @@ export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider
   });
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
   const provider: Provider = { ...created, refreshModelsAuth: "configured" };
-  return { provider, enclave };
+  return { provider, enclave, fetch: plainFetch, chatModels: () => [...chatIds] };
 }

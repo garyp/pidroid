@@ -201,6 +201,7 @@ mod tests {
 
     fn decl(id: &str) -> ExtProviderDecl {
         ExtProviderDecl {
+ tool_origins: vec![],
             id: id.into(),
             name: id.into(),
             key_hint: None,
@@ -249,11 +250,16 @@ mod tests {
         assert_eq!(tinfoil[0].id, "ext-tinfoil");
         assert_eq!(tinfoil[0].name, "Tinfoil");
         let key = tinfoil[0].key.as_ref().unwrap();
-        assert_eq!(key.origins, ["https://inference.tinfoil.sh"]);
+        assert_eq!(
+            key.origins,
+            ["https://inference.tinfoil.sh", "https://websearch.tinfoil.sh"]
+        );
         assert_eq!(
             (key.header.as_str(), key.prefix.as_str()),
             ("authorization", "Bearer ")
         );
+        // The web-search enclave holds the key but is not a model route.
+        assert_eq!(tinfoil[0].tool_origins, ["https://websearch.tinfoil.sh"]);
         assert_eq!(tinfoil[0].origins.len(), 1);
         assert_eq!(tinfoil[0].origins[0].origin, "https://inference.tinfoil.sh");
     }
