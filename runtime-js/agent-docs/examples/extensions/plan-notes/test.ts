@@ -76,16 +76,24 @@ describe("plan-notes", () => {
     for (let given = 0; given <= answers.length; given++) {
       const stored = answers.slice(0, given);
       let asked = 0;
+      let parkedHere: (v: string) => void = () => {};
+      const parked = new Promise<string>(resolve => {
+        parkedHere = resolve;
+      });
       const ctx = {
         conversationId: "c1",
         ui: {
           notify: vi.fn(),
-          input: vi.fn(async () => (asked < stored.length ? stored[asked++] : new Promise<never>(() => {}))),
+          input: vi.fn(async () => {
+            if (asked < stored.length) return stored[asked++];
+            parkedHere("parked");
+            return new Promise<never>(() => {});
+          }),
         },
         sendUserMessage: vi.fn(async (...a: unknown[]) => void sends.push(a[0])),
       };
       const pass = handler.handler("Release", ctx).then(() => "done");
-      const settled = await Promise.race([pass, new Promise<string>(resolve => setTimeout(() => resolve("parked"), 20))]);
+      const settled = await Promise.race([pass, parked]);
       expect(settled).toBe(given === answers.length ? "done" : "parked");
       expect(setSlotMock).toHaveBeenCalledTimes(given === answers.length ? 2 : 0);
     }

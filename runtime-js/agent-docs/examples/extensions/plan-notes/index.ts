@@ -12,7 +12,8 @@
 // - `onAction`: a tap on a step. The handler keeps no state of its own: the plan lives in the widget's data model, and
 //   each button's action context binds to it (`{ "@path": ... }`), so the tap carries the step's index and the plan as
 //   the surface shows it, and works after PiDroid restarts the runtime. A second tap that lands before the app has
-//   shown the first one's change still sees the old values; the later tap then wins.
+//   shown the first one's change still sees the old values: taps on two different steps both stick, but the count
+//   stays off by the missed tap until the next tap, and two quick taps on one step count once.
 //
 // The extension adds no tool, so `defineExtension` declares `tools: []`.
 import { defineExtension } from "@earendil-works/pi-durable";
