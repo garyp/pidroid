@@ -301,11 +301,20 @@ Rust records who owns what at the points where it is the one deciding:
 
 ### 5.9 Agent docs
 
-`runtime-js/agent-docs/docs/extensions.md`, section "Custom UI", grows subsections on UI slots (which exist, stacking
-vs last-wins, scope, limits, `/app` data), custom input and dialogs (the rerun rule above, with an example), `onAction`,
-commands, and the catalog functions. A worked example extension ships beside the existing examples: a small
-`plan-mode`-style extension with a command, a status segment and a widget. The a2ui skill
-(`/resources/skills/a2ui/SKILL.md`) gets a short note pointing extension authors to these sections.
+The UI material goes in a new file, `runtime-js/agent-docs/docs/extension-ui.md`, so extensions that need no UI don't
+read it, and `extensions.md` stays the core guide (owner, 2026-12-18):
+
+- `extension-ui.md` covers commands, UI slots (which exist, stacking vs last-wins, scope, limits, `/app` data), custom
+  input and dialogs (the rerun rule in §5.6, with an example), `onAction`, approvals in runs, the `pidroid-app` catalog
+  functions, and the existing UI material that moves out of `extensions.md`'s "Custom UI" section (tool views,
+  generated UI, pinned surfaces).
+- `extensions.md` keeps a short "Custom UI" section: one paragraph on what is possible and a link to `extension-ui.md`.
+- The pointers are updated to name the new file: the docs built-in's "When asked about" line
+  (runtime-js/src/builtins/docs/index.ts L15), the agent-docs README's opening paragraph, and the a2ui skill
+  (`/resources/skills/a2ui/SKILL.md`), which gets a short note pointing extension authors to it. Check
+  core/pidroid-core/tests/resources.rs for a list of shipped doc files that needs the new one.
+- A worked example extension ships beside the existing examples (`examples/extensions/`): a small `plan-mode`-style
+  extension with a command, a status segment, a widget and a dialog.
 
 ## 6. Testing
 
@@ -342,6 +351,7 @@ commands, and the catalog functions. A worked example extension ships beside the
 | D18 | App-action functions | A separate `pidroid-app` catalog, given to slot and custom-input surfaces only. |
 | D19 | Slots outside the conversation tab | Shown only on their conversation's tab; a dialog for another conversation waits with the drawer's waiting badge. |
 | D20 | `sendUserMessage` replays | Deduplicated automatically by a `requestId` from the run and call index. |
+| D21 | Agent docs layout | UI material in a new `extension-ui.md`; `extensions.md` links to it (owner). |
 
 ## 8. Left to the builder
 
