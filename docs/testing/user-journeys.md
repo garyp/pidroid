@@ -33,8 +33,12 @@ and the UI code in `ui/lib/`.
     leaves shown);
   - `sign_in`: `sign_in_openrouter`, `sign_in_chatgpt`, `sign_out_both` (opens the two conversations);
   - `calendar`: `calendar_turn_on_in_settings` (J51: the permissions off), `calendar_day_with_picker`
-    (J52: grants them, seeds, answers the card), `calendar_search_and_event` (J53: under J52's grant).
-  `export_restore` ends the process in the restore, so it is the last test of any run.
+    (J52: grants them, seeds, answers the card), `calendar_search_and_event` (J53: under J52's grant);
+  - `plan`: `extension_command_dialog`, `slot_tap_on_action` (J64 leaves the plan widget J65 taps).
+  Two tests end the process: `export_restore` in the restore, so it is the last test of any run, and
+  `extension_command_dialog`, whose driver stops the app and opens it again. Each writes the counts so far and its
+  name to a pending file first (`handOver`); the next start runs that test's continuation (`pidroidTest`'s
+  `resumed`) and then the tests after it.
   **Shards** (`UI_SHARDS=<n>`, default 3): the run without `UI_ONLY` packs the chains and the other
   tests into n shards by the seconds recorded in `shards.txt` (longest first onto the least loaded
   shard), builds one APK per shard (one at a time behind the flock: the APK path and Gradle project
@@ -421,24 +425,26 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** UI (`ShellDrawer`, `NavigationDrawer`) → frb `watch_conversations`,
   `open_conversation` → core → JS.
 
-### J22. Model picker, stats line and the default model
+### J22. Model picker, status row and the default model
 
 - **Preconditions:** key set for **A**; the default J1 stored (**A**'s first listed model). No model id is fixed:
   the journeys take **A**'s models from `models()` (C21: no provider is special).
-- **Steps:** in a new conversation, tap the stats line (or `Choose model` before it reports); the sheet
+- **Steps:** in a new conversation, tap the status row's model segment (J63; it reads `Choose model` before the
+  conversation reports its model); the sheet
   `Choose model` groups the models by provider; search for **A**'s second model, pick it, then its last thinking
   level; send a probe for its id. (Not walked since the journey audit of 2026-12-07: a conversation whose model pi-ai no
   longer lists, debug hook; Send; pick the same **A** model. Desktop `models.rs` and `model_picker_test.dart`.)
   Then Settings → **Default model** → another **A** model and its last level; a new
   conversation.
-- **Expected:** the sheet shows **A**'s name as a group header; the line reads
+- **Expected:** the sheet shows **A**'s name as a group header; the segment reads
   `<model> · thinking <level>` with the badge `<A name>` before it; the probe is found in the request; after the
-  answer the line ends `/ <the model's context window>`. The unlisted model never falls back: Send opens the
+  answer the segment ends `/ <the model's context window>`. The unlisted model never falls back: Send opens the
   required picker with Rust's reason (`This conversation's model is no longer available; choose another`); after
   a pick and **Continue** the message is sent. Settings showed `<A name> · <J1's model>` (the chat pickers changed
   only their conversations); after the pick it shows the new model and level, and the new conversation's request
   names its id.
-- **Crosses:** UI (`ChatStatsLine`, the model sheets, `withModelPick`, `DefaultAgentTiles`) → frb
+- **Crosses:** UI (`UiSlotRow` with the `status-line` built-in's segment, the model sheets, `withModelPick`,
+  `DefaultAgentTiles`) → frb
   (`models`, `configure_conversation`, `set_default_agent`, `watch_live`) → core (`policy.db`
   settings row, `model_unavailable`) → JS (pi-ai models, Durable `Conversation.configure`) → mock
   model.
@@ -686,11 +692,11 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   origin and `http://llm.test` to the in-app mock, whose plain answer ends ` (auth <ok|none|wrong>)`: whether the
   request's own API header held `test-key`. J37 needs two shipped built-ins: with fewer it fails at once (no
   custom stand-in: it would hold the mock's origin J38's `lan` needs).
-- **Steps:** Settings → Providers → **B** → `API key` `test-key` → Save key; a new conversation; tap the stats line;
-  search **B**'s name; pick **B**'s first listed model and its first level; close the sheet; send `hi`.
-- **Expected:** `Key saved.`; the picker shows **B**'s group header; the answer holds `auth ok`; the stats line's
-  badge is **B**'s name.
-- **Crosses:** UI (`BuiltinProviderPage`, the model sheet, `ChatStatsLine`) → frb `set_provider_key`, `models`,
+- **Steps:** Settings → Providers → **B** → `API key` `test-key` → Save key; a new conversation; tap the status row's
+  model segment; search **B**'s name; pick **B**'s first listed model and its first level; close the sheet; send `hi`.
+- **Expected:** `Key saved.`; the picker shows **B**'s group header; the answer holds `auth ok`; the model segment's
+  provider is **B**'s name.
+- **Crosses:** UI (`BuiltinProviderPage`, the model sheet, the status row) → frb `set_provider_key`, `models`,
   `configure_conversation` → core (sealed secrets, the registry's route and binding for **B**, egress's header
   slot) → JS (pi-ai, **B**'s API) → mock.
 
@@ -699,10 +705,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Preconditions:** the J37 data dir.
 - **Steps:** read Settings → Budgets' `Requests:` count; Settings → Providers → **Add custom provider**: `Name`
   `lan`, `Base URL` `http://llm.test/v1`, On my local network on, Takes a key off; Save; **Fetch models**; tick
-  `lan-a` and `lan-b`; **Add 2**. A new conversation; pick `lan-a` in the stats line's picker; send `hello lan`.
+  `lan-a` and `lan-b`; **Add 2**. A new conversation; pick `lan-a` in the model segment's picker; send `hello lan`.
   Read Budgets again.
 - **Expected:** `Provider saved.`; the fetch sheet lists `lan-a`, `lan-b` and `1 more not shown: id not supported`
-  (the mock's `bad id`); `Added 2 models.`; the stats line's badge is `lan`; the answer holds `auth none`; the
+  (the mock's `bad id`); `Added 2 models.`; the model segment's provider is `lan`; the answer holds `auth none`; the
   request count rose by at least 2 (the fetch and the turn, both metered through `lan`'s route, which exists from
   Save, C16).
 - **Crosses:** UI (`CustomProviderPage`, `FetchModelsSheet`) → frb `save_custom_provider`,
@@ -752,7 +758,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   required picker pick `lan-a` (`Also make this the default` on); Continue; send `hello, only lan`; Settings.
 - **Expected:** no built-in has a key and `models()` lists `lan`'s models only; the Providers screen shows `lan`
   under Custom and the built-in rows under their own names; the picker shows the `lan` group and no built-in name;
-  the answer holds `auth none` (the runtime still runs on `lan` alone); Chat's stats badge is `lan` and Chat
+  the answer holds `auth none` (the runtime still runs on `lan` alone); Chat's model segment names `lan` and Chat
   shows no built-in name; Settings' Default model reads `lan` and Settings shows no built-in name (C21: no
   provider is special).
 - **Crosses:** UI (Providers, the required picker, Chat, Settings) → frb → core (the boot gate on any usable
@@ -764,13 +770,13 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   rows in table order with the same origin host, skipping rows with no chat model; today `opencode` and
   `opencode-go`). Else it fails at once (`J46 needs both rows keyless`). It reads no other journey's state.
 - **Steps:** for each of the two rows: Settings → Providers → the row → `API key` `test-key` → Save key; back.
-  Then for each row: a new conversation; search the row's name in the stats line's picker; pick its first listed
+  Then for each row: a new conversation; search the row's name in the model segment's picker; pick its first listed
   model and first level; close the sheet; send `hello shared 1` (first row) or `hello shared 2` (second). Then
   each row → **Remove key** → **Remove**.
 - **Expected:** `Key saved.` twice; both pages show `Sent only to <the same host>.`; each answer holds
-  `auth ok` and its stats badge is that row's name; `Key removed.` twice; afterwards neither row has a key and the
+  `auth ok` and its model segment names that row; `Key removed.` twice; afterwards neither row has a key and the
   default model is what it was before J46 (picks are per conversation).
-- **Crosses:** UI (`BuiltinProviderPage`, the model sheet, `ChatStatsLine`) → frb `set_provider_key`,
+- **Crosses:** UI (`BuiltinProviderPage`, the model sheet, the status row) → frb `set_provider_key`,
   `remove_provider_credential` → core egress (the key names the provider) → JS → mock.
 
 ### J47. Anytype through the in-APK fake bridge
@@ -1052,6 +1058,45 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   schedule whose reporting run is in progress (no report is made), which needs a run that is still going when the
   cancel arrives; `runtime-js/test/schedule.test.mjs` covers it.
 
+### J63. The status row's model segment
+
+- **Preconditions:** key set; the default model stored (`ensureKey`).
+- **Steps:** a new conversation; send `hello`; tap the status row's model segment.
+- **Expected:** the segment is the `status-line` built-in's surface (slot `status`, key `model`): after the answer it
+  shows the default's provider name and `<model> · thinking <level>`; the tap opens the `Choose model` sheet with
+  the conversation's model picked. (Picking through it is J22.)
+- **Crosses:** JS (`status-line` built-in, `setSlot`) → core slot store → UI (`UiSlotRow`, `SurfaceView` with the
+  app's `/app` data, the `pidroid-app` catalog's `openModelPicker`) → the model sheet.
+
+### J64. An extension's command asks the user, across a force stop
+
+- **Preconditions:** key set; a new conversation.
+- **Steps:** the agent copies the shipped `plan-notes` example (`/resources/examples/extensions/plan-notes/`) into its
+  drafts with a `codemode` script and proposes it; Inbox → **Install**. Back in the conversation, type `Release` and
+  choose `/plan` under Commands in the `/` sheet. Answer the first dialog `Write tests`. While the second dialog is
+  open the driver force-stops the app and opens it again (`terminate`, `launch`). Open the drawer; open the
+  conversation. Answer `Ship it`, then an empty step.
+- **Expected:** the chat shows the run's row `Ran /plan · plan-notes`; the dialog (`plan-notes asks`, title
+  `Release`, the field's hint `First step`) shows in place of the composer. After the restart the conversation's
+  drawer row carries `Waiting for you`, and the second dialog (`Next step (empty to finish)`) shows again: the run
+  reran from the top with the first answer replayed. Once the plan ends the composer is back, the widget above it
+  shows `Release`, `○ Write tests` and `○ Ship it`, the status row shows `Plan 0/2` beside the model segment, and
+  the conversation holds `My plan "Release": 1. Write tests; 2. Ship it` as a user message with no answer after it.
+- **Crosses:** JS (`propose_extension`, `pidroid:ui` `registerCommand`, `ctx.ui.input`, the `pidroid.ext-run` task,
+  `setSlot`, `sendUserMessage` with `triggerTurn: false`) → core (the command list, run dialogs in `policy.db`, the
+  waiting flag, the slot store) → Android (`UserStop`: the force stop, the open that resumes) → UI (the `/` sheet's
+  Commands, `RunRow`, `UiCustomInputView`, the drawer badge, `UiSlotStack`, `UiSlotRow`).
+
+### J65. A tap on an extension's widget, with no model turn
+
+- **Preconditions:** J64's conversation with its plan.
+- **Steps:** tap `○ Ship it` in the widget above the composer.
+- **Expected:** the step reads `✓ Ship it` and the status row `Plan 1/2`; `○ Write tests` is unchanged. The mock
+  serves no request and no answer comes (the tap starts no turn), and the chat shows no run row for the tap.
+- **Crosses:** UI (`UiSlotSurfaceView`: the tap under the surface key `slot:aboveComposer:plan-notes:plan`) → core
+  (routing to the owning extension) → JS (the `pidroid.ext-run` task, `onAction`, `updateSlot`) → core slot store →
+  UI.
+
 ### The cold-start timing line
 
 Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_pipeline <b> ms, load <c2> ms),
@@ -1234,7 +1279,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J19 Killed mid-turn | fully (native): `all/lifecycle` `kill_resume_via_alarm` | same |
 | J20 User Stop | not (`--after-terminate` only records the exit reason) | `all/lifecycle` `user_stop_pauses` |
 | J21 Drawer navigation | not (new in the UX batch) | every journey navigates through the drawer (`goTo`); Back with the drawer: `ui:conversations_manage`. `ui:drawer_navigation` left (journey audit 2026-12-07): `shell_test.dart` `drawer_has_destinations_and_conversations`, `drawer_row_opens_conversation` |
-| J22 Model picker, stats, default | not (new in the UX batch) | `ui:model_picker_reaches_model`, `ui:settings_default_model`; a dropped model (`ui:model_unavailable_requires_pick`) left (journey audit 2026-12-07): `models.rs` `unavailable_conversation_model_needs_a_pick`, `model_picker_test.dart` `submit_model_unavailable_requires_pick` |
+| J22 Model picker, status row, default | not (new in the UX batch) | `ui:model_picker_reaches_model`, `ui:settings_default_model`; a dropped model (`ui:model_unavailable_requires_pick`) left (journey audit 2026-12-07): `models.rs` `unavailable_conversation_model_needs_a_pick`, `model_picker_test.dart` `submit_model_unavailable_requires_pick` |
 | J23 Permission request, fetch | not (desktop `web_fetch.rs`) | `ui:web_fetch_html` (its middle part; was `ui:request_grant_then_fetch`) (journey audit 2026-12-07) |
 | J24 Codemode card in the chat | not (new in plan 2c; desktop `codemode.rs`) | `ui:codemode_card_in_chat` |
 | J25 Codemode waits, stops, resumes | not (new in plan 2c; desktop `kill_while_parked_replays_after_answer`) | `all/lifecycle` `codemode_kill_replay` |
@@ -1275,6 +1320,9 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J60 A reminder survives the app being killed before it is due | not (new with the `schedule` built-in) | `all/lifecycle` `schedule_survives_kill` |
 | J61 A reminder fires under the awake cap's pause | not (new with the `schedule` built-in; desktop `app.rs` awake cap tests, `schedule.test.mjs`) | `ui:schedule_fires_under_awake_pause` |
 | J62 A cancelled reminder never fires | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`) | `ui:schedule_cancel_stays_silent` |
+| J63 The status row's model segment | not (new in Phase 8; JS `status-line.test.mjs`, widget tests `ui_slots_test.dart`, `shell_test.dart`) | `ui:status_line_extension`; picking a model: `ui:model_picker_reaches_model` |
+| J64 An extension's command asks the user, across a force stop | not (new in Phase 8; desktop `ui_runs.rs`, JS `ext-run.test.mjs`, widget tests `composer_test.dart`, `run_row_test.dart`, `ui_slots_test.dart`, `shell_test.dart`) | `ui:extension_command_dialog` (driver: `terminate`, `launch`) |
+| J65 A tap on an extension's widget, with no model turn | not (new in Phase 8; desktop `ui_slots.rs`, the `plan-notes` example's own tests) | `ui:slot_tap_on_action` |
 
 ### Run notes
 
