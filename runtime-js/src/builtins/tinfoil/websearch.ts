@@ -40,7 +40,8 @@ const MAX_PAGE_CHARS = 50_000;
 const MAX_QUERY_CHARS = 400;
 /** Most bytes read of a chat answer. */
 const MAX_ANSWER_BYTES = 1_000_000;
-const REQUEST_TIMEOUT_MS = 60_000;
+/** How long one MCP request may take: a fetch of several large pages is slow. */
+const REQUEST_TIMEOUT_MS = 120_000;
 
 /**
  * Search categories the server takes. Copied from the server's source, github.com/tinfoilsh/confidential-websearch: the
@@ -211,7 +212,15 @@ function renderAnswer(body: unknown): string {
   return content === "" ? "The model gave no answer." : `${content}${list}`;
 }
 
-/** `answer` mode: the query as a Tinfoil chat model's prompt, with the web search request option. */
+/**
+ * `answer` mode: the query as a Tinfoil chat model's prompt, with the web search request option.
+ *
+ * This is a plain request to the inference enclave and not a pi-ai model call because the answer's sources are needed:
+ * the server returns them as `url_citation` annotations on the message, and pi-ai's chat completions API drops
+ * annotations. Its `onPayload` hook could add `web_search_options`, but its result has no way to carry the sources, and the
+ * provider sets its own `fetch` on every call, so the raw response cannot be read from outside either (provider.ts
+ * `through`). The enclave client's `fetch` seals the request as every Tinfoil request is sealed.
+ */
 async function answer(
   env: WebSearchEnv,
   args: { query: string; model?: string; allowed_domains?: string[]; category?: string },
