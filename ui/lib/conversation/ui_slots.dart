@@ -15,7 +15,8 @@ import 'model_picker.dart' show showModelPicker;
 /// The tallest one slot surface gets; taller content scrolls inside its frame.
 const slotSurfaceMaxHeight = 160.0;
 
-/// The share of the screen's height a [UiSlotStack] may take before it scrolls.
+/// The share of the screen's height a [UiSlotStack] may take before it scrolls, and of the
+/// height above the keyboard a [UiCustomInputView] may take.
 const slotStackMaxFraction = 0.4;
 
 /// Watches the slots of [conversationId] and the live state (for the app's `/app` data),
@@ -272,55 +273,68 @@ class UiCustomInputView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final title = input.title;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '${input.ext} asks',
-                  style: theme.textTheme.labelMedium,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.close),
-                tooltip: 'Cancel',
-                onPressed: onCancel,
-              ),
-            ],
-          ),
-          AgentContentFrame(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+    // Capped like the slot stacks, over the height the keyboard leaves, so a long dialog
+    // scrolls inside its frame and the chat above keeps its room. The window's own insets:
+    // the Scaffold takes the keyboard out of its body's MediaQuery.
+    final window = MediaQueryData.fromView(View.of(context));
+    final room = (window.size.height - window.viewInsets.bottom).clamp(
+      0.0,
+      double.infinity,
+    );
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: room * slotStackMaxFraction),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
               children: [
-                if (title != null && title.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(title, style: theme.textTheme.titleSmall),
+                Expanded(
+                  child: Text(
+                    '${input.ext} asks',
+                    style: theme.textTheme.labelMedium,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                SurfaceView(
-                  framed: false,
-                  surface: UiSurface(
-                    id: 'custom-${input.runId}-${input.n}',
-                    catalogId: input.catalogId,
-                    componentsJson: input.componentsJson,
-                    dataJson: input.dataJson,
-                    surfaceKey: 'custom:${input.runId}:${input.n}',
-                    conversationId: conversationId,
-                  ),
-                  openModelPicker: () => _openModelPicker(context),
-                  appData: appData(live?.agent, busy: live?.busy ?? false),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: 'Cancel',
+                  onPressed: onCancel,
                 ),
               ],
             ),
-          ),
-        ],
+            Flexible(
+              child: AgentContentFrame(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (title != null && title.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(title, style: theme.textTheme.titleSmall),
+                      ),
+                    SurfaceView(
+                      framed: false,
+                      surface: UiSurface(
+                        id: 'custom-${input.runId}-${input.n}',
+                        catalogId: input.catalogId,
+                        componentsJson: input.componentsJson,
+                        dataJson: input.dataJson,
+                        surfaceKey: 'custom:${input.runId}:${input.n}',
+                        conversationId: conversationId,
+                      ),
+                      openModelPicker: () => _openModelPicker(context),
+                      appData: appData(live?.agent, busy: live?.busy ?? false),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -405,4 +405,83 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.calls, ['answerCustomInput(7, 1, null)']);
   });
+
+  testWidgets('long_dialog_scrolls_within_its_cap', (tester) async {
+    tester.view
+      ..physicalSize = const Size(800, 600)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: longSelect(40)));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      lessThanOrEqualTo(600 * slotStackMaxFraction),
+    );
+    // The chat above keeps its room.
+    expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(100));
+    // The last option scrolls into view inside the frame and answers.
+    await tester.scrollUntilVisible(
+      find.text('Option 39'),
+      100,
+      scrollable: find
+          .descendant(
+            of: find.byType(UiCustomInputView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(find.text('Option 39'));
+    await tester.pumpAndSettle();
+    expect(gateway.uiMessages.single.surfaceKey, 'custom:7:1');
+  });
+
+  testWidgets('dialog_cap_leaves_room_above_the_keyboard', (tester) async {
+    tester.view
+      ..physicalSize = const Size(800, 900)
+      ..devicePixelRatio = 1
+      ..viewInsets = const FakeViewPadding(bottom: 350);
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: longSelect(40)));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      lessThanOrEqualTo((900 - 350) * slotStackMaxFraction),
+    );
+    expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
+  });
 }
+
+/// Run 7's first dialog: a `select` of [count] options, `Option 0` to `Option <count - 1>`.
+UiCustomInput longSelect(int count) => UiCustomInput(
+  runId: '7',
+  ext: 'asker',
+  n: 1,
+  catalogId: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+  componentsJson: jsonEncode([
+    {
+      'id': 'root',
+      'component': 'Column',
+      'children': [for (var i = 0; i < count; i++) 'o$i'],
+    },
+    for (var i = 0; i < count; i++) ...[
+      {
+        'id': 'o$i',
+        'component': 'Button',
+        'child': 'l$i',
+        'action': {
+          'event': {
+            'name': 'select',
+            'context': {'index': i},
+          },
+        },
+      },
+      {'id': 'l$i', 'component': 'Text', 'text': 'Option $i'},
+    ],
+  ]),
+  dataJson: '{}',
+  title: 'Pick',
+);
