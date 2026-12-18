@@ -50,8 +50,9 @@ fi
 
 rm -rf "$dest"
 mkdir -p "$dest/data"
-# The lock, the extracted resources and the cache are rebuilt on open; keep the fixture small.
-(cd "$work/data" && tar --exclude=./LOCK --exclude=./vfs/resources --exclude=./cache -cf - .) |
+# The lock, the extracted resources, the cache and the JS build with its bytecode cache (`js/`) are rebuilt on open;
+# keep the fixture small.
+(cd "$work/data" && tar --exclude=./LOCK --exclude=./vfs/resources --exclude=./cache --exclude=./js -cf - .) |
   (cd "$dest/data" && tar -xf -)
 cp "$work/export.age" "$dest/export.age"
 
