@@ -1,6 +1,6 @@
 ---
 id: pid-idd8
-status: in_progress
+status: closed
 deps: [pid-xefg, pid-z47t]
 links: []
 created: 2026-12-18T14:17:58Z
