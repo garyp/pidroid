@@ -43,6 +43,8 @@ time_resolve
 ui_conversation
 ui_conversations
 ui_skills
+ui_slot_set
+ui_slot_update
 user_instructions_get
 vfs_canonical
 vfs_exists

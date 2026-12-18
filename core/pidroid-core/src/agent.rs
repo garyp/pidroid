@@ -2290,6 +2290,12 @@ impl Agent {
         self.settings.ext_tools.clone()
     }
 
+    /// Test-only: the store of pinned and slot surfaces.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_surfaces(&self) -> Arc<SurfaceStore> {
+        self.settings.surfaces.clone()
+    }
+
     /// Test-only: resolves once the re-test pass this agent started has finished.
     #[cfg(feature = "test-hooks")]
     pub async fn debug_retests_done(&self) {
@@ -2818,6 +2824,7 @@ impl Agent {
         self.settings.extensions.set_active(name, None)?;
         self.settings.known.remove(name);
         self.settings.ext_tools.release(name);
+        clear_slots(&self.settings, name);
         let args = Message::json(json!([name]).to_string());
         match parts.rt.call(MODULE, "uninstallExtension", args).await {
             Ok(_) => {}
@@ -4304,6 +4311,25 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         ext_runtime_tools_fn(settings.ext_tools.clone()),
     );
     host.insert(
+        "ui_slot_set".into(),
+        ui_slot_set_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.ext_tools.clone(),
+            settings.surfaces.clone(),
+            settings.clock.clone(),
+        ),
+    );
+    host.insert(
+        "ui_slot_update".into(),
+        ui_slot_update_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.ext_tools.clone(),
+            settings.surfaces.clone(),
+        ),
+    );
+    host.insert(
         "surface_apply".into(),
         surface_apply_fn(
             settings.broker.clone(),
@@ -4688,7 +4714,20 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
             }
         }
     }
+    // An extension that did not load this time has no surfaces in the app's slots.
+    let mut keep = settings.known.names();
+    keep.extend(crate::jsbuild::derived::current().builtins.keys().cloned());
+    if let Err(e) = settings.surfaces.slots_keep_only(&keep) {
+        log::error!(target: "pidroid::agent", "dropping slots of unloaded extensions: {e}");
+    }
     true
+}
+
+/// Removes every UI slot surface of extension `name` (it is off or gone).
+fn clear_slots(settings: &Settings, name: &str) {
+    if let Err(e) = settings.surfaces.slots_remove_ext(name) {
+        log::error!(target: "pidroid::agent", "clearing the slots of {name}: {e}");
+    }
 }
 
 /// Sets [`Settings::activating`] while it lives.
@@ -5183,6 +5222,7 @@ fn turn_off(settings: &Settings, v: &ExtensionVersion, reason: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .insert((v.name.clone(), v.version.clone()));
     settings.ext_tools.release(&v.name);
+    clear_slots(settings, &v.name);
     if let Err(e) = settings.extensions.set_active(&v.name, None) {
         log::error!(target: "pidroid::agent", "turning off {} {}: {e}", v.name, v.version);
     }
@@ -5645,6 +5685,185 @@ fn ext_runtime_tools_fn(tools: ExtTools) -> HostFn {
                 tools.set(&args.ext, "", args.tools)?;
             }
             Ok("{}".to_string())
+        }
+    })
+}
+
+/// A slot surface as `pidroid:ui`'s `setSlot` sends it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotSurfaceArg {
+    components: Value,
+    #[serde(default)]
+    data: Option<Value>,
+    #[serde(default, rename = "catalogId")]
+    catalog_id: Option<String>,
+}
+
+/// Arguments of `ui_slot_set`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct UiSlotSetArgs {
+    slot: String,
+    key: String,
+    #[serde(default, rename = "conversationId")]
+    conversation_id: Option<String>,
+    /// Absent: clear the entry.
+    #[serde(default)]
+    surface: Option<SlotSurfaceArg>,
+    #[serde(default)]
+    order: Option<i64>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// Arguments of `ui_slot_update`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct UiSlotUpdateArgs {
+    slot: String,
+    key: String,
+    #[serde(default, rename = "conversationId")]
+    conversation_id: Option<String>,
+    path: String,
+    /// Required; `null` is a value (it removes an object's key).
+    #[serde(default, deserialize_with = "crate::host_args::present")]
+    value: Option<Value>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// Host function `ui_slot_set` `{ext, call?, slot, key, conversationId?, surface?, order?}` ->
+/// `null`, called by `pidroid:ui`'s `setSlot`: holds `surface` (`{components, data?,
+/// catalogId?}`; the catalog defaults to the app's own) in `slot` under `key` for the
+/// extension, in `conversationId`'s scope (else every conversation's), or clears the entry
+/// when `surface` is absent ([`SurfaceStore::slot_set`]). The extension is the call's lease
+/// holder when `call` names a live call ([`attributed_ext`]), else the module instance's
+/// claim. It authorizes `write /ui/surfaces` as `surface_update` does. A bad slot, key or
+/// surface is `invalid`; too many keys or too large an entry, `LimitExceeded`.
+fn ui_slot_set_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    tools: ExtTools,
+    surfaces: Arc<SurfaceStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
+        let (known, tools) = (known.clone(), tools.clone());
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ui_slot_set arguments: {e}"))?;
+            let args: UiSlotSetArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad ui_slot_set arguments: {e}"))?;
+            let slot: crate::ui_slots::SlotName =
+                args.slot.parse().map_err(|e| format!("invalid: {e}"))?;
+            let ext = attributed_ext(
+                &broker,
+                &tools,
+                &known,
+                args.call.as_deref(),
+                args.ext.as_deref(),
+            )?;
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(
+                    &crate::broker::Request::surface(),
+                    Some(&ext),
+                    args.call.as_deref(),
+                    None,
+                    abort,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let now_ms = clock.now_ms();
+            tokio::task::spawn_blocking(move || {
+                let entry = args.surface.map(|s| crate::ui_slots::SlotSurfaceIn {
+                    catalog_id: s
+                        .catalog_id
+                        .unwrap_or_else(|| crate::ui_slots::PIDROID_APP_CATALOG.to_string()),
+                    components: s.components,
+                    data: s.data.unwrap_or_else(|| json!({})),
+                });
+                surfaces
+                    .slot_set(
+                        slot,
+                        &ext,
+                        &args.key,
+                        args.conversation_id.as_deref(),
+                        entry,
+                        args.order.unwrap_or(0),
+                        now_ms,
+                    )
+                    .map(|()| "null".to_string())
+                    .map_err(surface_error)
+            })
+            .await
+            .map_err(|e| format!("SqlError: ui_slot_set panicked: {e}"))?
+        }
+    })
+}
+
+/// Host function `ui_slot_update` `{ext, call?, slot, key, conversationId?, path, value}` ->
+/// `null`, called by `pidroid:ui`'s `updateSlot`: sets `value` at JSON Pointer `path` in the
+/// data of the extension's entry at `(slot, key, conversationId)`
+/// ([`SurfaceStore::slot_update`]). Attributed and authorized as [`ui_slot_set_fn`] is. A
+/// missing entry is `NotFound`.
+fn ui_slot_update_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    tools: ExtTools,
+    surfaces: Arc<SurfaceStore>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces) = (broker.clone(), surfaces.clone());
+        let (known, tools) = (known.clone(), tools.clone());
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ui_slot_update arguments: {e}"))?;
+            let mut args: UiSlotUpdateArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad ui_slot_update arguments: {e}"))?;
+            let value = args
+                .value
+                .take()
+                .ok_or("invalid: ui_slot_update needs a value")?;
+            let slot: crate::ui_slots::SlotName =
+                args.slot.parse().map_err(|e| format!("invalid: {e}"))?;
+            let ext = attributed_ext(
+                &broker,
+                &tools,
+                &known,
+                args.call.as_deref(),
+                args.ext.as_deref(),
+            )?;
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(
+                    &crate::broker::Request::surface(),
+                    Some(&ext),
+                    args.call.as_deref(),
+                    None,
+                    abort,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                surfaces
+                    .slot_update(
+                        slot,
+                        &ext,
+                        &args.key,
+                        args.conversation_id.as_deref(),
+                        &args.path,
+                        value,
+                    )
+                    .map(|()| "null".to_string())
+                    .map_err(surface_error)
+            })
+            .await
+            .map_err(|e| format!("SqlError: ui_slot_update panicked: {e}"))?
         }
     })
 }

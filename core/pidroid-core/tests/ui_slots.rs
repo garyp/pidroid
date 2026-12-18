@@ -1,7 +1,14 @@
 //! The UI slot store in `surfaces.db`: stacking and last-wins resolution, scope, limits and
 //! pruning (spec §5.2).
 
-use pidroid_core::surfaces::{SurfaceError, SurfaceStore, BASIC_CATALOG_V1, SURFACES_DB};
+mod common;
+
+use common::{inline, install, test_config, within};
+use pidroid_core::agent::Agent;
+use pidroid_core::runtime::Message;
+use pidroid_core::surfaces::{
+    SurfaceError, SurfaceInput, SurfaceStore, BASIC_CATALOG_V1, SURFACES_DB,
+};
 use pidroid_core::ui_slots::{SlotEntry, SlotName, SlotSurfaceIn};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -377,4 +384,205 @@ fn archive_check_accepts_v3() {
         )
         .unwrap();
     assert_eq!(table, 1);
+}
+
+// The `ui_slot_set` and `ui_slot_update` host functions, as `pidroid:ui` calls them.
+
+/// Extension `name` defining one tool, `greet`.
+fn greeter(name: &str) -> pidroid_core::ext::Snapshot {
+    inline(
+        name,
+        &format!(
+            r#"import {{ defineExtension, defineTool }} from "@earendil-works/pi-durable";
+import {{ obj }} from "@earendil-works/pi-schema";
+export const E = defineExtension({{ name: "{name}", tools: [defineTool({{ name: "greet", description: "x", parameters: obj({{}}), execute: async () => ({{ output: [] }}) }})] }});
+"#
+        ),
+    )
+}
+
+async fn start(dir: &std::path::Path) -> (Agent, test_support::ScriptedServer) {
+    let server = test_support::ScriptedServer::start(vec![]).await;
+    let agent = within("start", Agent::start(test_config(dir, &server.origin())))
+        .await
+        .unwrap();
+    (agent, server)
+}
+
+async fn host(agent: &Agent, name: &str, args: Value) -> Result<Value, String> {
+    let out = agent
+        .debug_host_call(name, Message::json(args.to_string()))
+        .await?;
+    Ok(serde_json::from_str(&out.json).unwrap())
+}
+
+fn slot_args(ext: &str, text: &str) -> Value {
+    json!({
+        "ext": ext, "slot": "status", "key": "k",
+        "surface": {"components": [{"id": "root", "component": "Text", "text": text}]},
+    })
+}
+
+fn held(agent: &Agent) -> Vec<SlotEntry> {
+    agent
+        .debug_surfaces()
+        .slots_for("1", &["greeter".to_string()])
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slot_set_host_fn_stores_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[greeter("greeter")]);
+    let (agent, _server) = start(dir.path()).await;
+    host(&agent, "ui_slot_set", slot_args("greeter", "hi"))
+        .await
+        .unwrap();
+    let entries = held(&agent);
+    assert_eq!(names(&entries), ["greeter/k"]);
+    // The catalog defaults to the app's superset catalog; the data to an empty model.
+    assert_eq!(entries[0].catalog_id, "pidroid-app");
+    assert_eq!(entries[0].data, json!({}));
+    host(
+        &agent,
+        "ui_slot_set",
+        json!({"ext": "greeter", "slot": "status", "key": "k", "surface": {
+            "components": [{"id": "root", "component": "Text", "text": {"path": "/n"}}],
+            "data": {"n": 1}, "catalogId": BASIC_CATALOG_V1}}),
+    )
+    .await
+    .unwrap();
+    host(
+        &agent,
+        "ui_slot_update",
+        json!({"ext": "greeter", "slot": "status", "key": "k", "path": "/n", "value": 2}),
+    )
+    .await
+    .unwrap();
+    let entries = held(&agent);
+    assert_eq!(entries[0].catalog_id, BASIC_CATALOG_V1);
+    assert_eq!(entries[0].data, json!({"n": 2}));
+    // No surface clears the entry; a bad slot or catalog is `invalid`.
+    host(
+        &agent,
+        "ui_slot_set",
+        json!({"ext": "greeter", "slot": "status", "key": "k"}),
+    )
+    .await
+    .unwrap();
+    assert!(held(&agent).is_empty());
+    let err = host(
+        &agent,
+        "ui_slot_set",
+        json!({"ext": "greeter", "slot": "footer", "key": "k"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.starts_with("invalid:"), "{err}");
+    let mut bad = slot_args("greeter", "x");
+    bad["surface"]["catalogId"] = json!("https://example.com/catalog.json");
+    let err = host(&agent, "ui_slot_set", bad).await.unwrap_err();
+    assert!(err.starts_with("invalid:"), "{err}");
+    let err = host(&agent, "ui_slot_set", slot_args("ghost", "x"))
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("BadHandle: unknown extension"), "{err}");
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slot_set_claiming_other_ext_in_a_call_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[greeter("greeter")]);
+    let (agent, _server) = start(dir.path()).await;
+    let v = host(
+        &agent,
+        "broker_check",
+        json!({"taskId": "t1", "tool": "greet", "requests": []}),
+    )
+    .await
+    .unwrap();
+    let lease = v["lease"].as_str().unwrap().to_string();
+    let mut args = slot_args("a2ui", "x");
+    args["call"] = json!(lease);
+    assert_eq!(
+        host(&agent, "ui_slot_set", args).await,
+        Err("CapabilityDenied: call belongs to greeter".into())
+    );
+    assert!(held(&agent).is_empty());
+    // With no claim, the lease's extension holds the entry.
+    let mut args = slot_args("greeter", "x");
+    args["call"] = json!(lease);
+    args.as_object_mut().unwrap().remove("ext");
+    host(&agent, "ui_slot_set", args).await.unwrap();
+    assert_eq!(names(&held(&agent)), ["greeter/k"]);
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deactivate_clears_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[greeter("greeter")]);
+    let (agent, _server) = start(dir.path()).await;
+    host(&agent, "ui_slot_set", slot_args("greeter", "hi"))
+        .await
+        .unwrap();
+    host(&agent, "ui_slot_set", slot_args("a2ui", "built-in"))
+        .await
+        .unwrap();
+    assert_eq!(held(&agent).len(), 2);
+    within("deactivate", agent.deactivate("greeter"))
+        .await
+        .unwrap();
+    assert_eq!(names(&held(&agent)), ["a2ui/k"]);
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn boot_drops_slots_of_unloaded_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[greeter("greeter")]);
+    let (agent, _server) = start(dir.path()).await;
+    host(&agent, "ui_slot_set", slot_args("greeter", "hi"))
+        .await
+        .unwrap();
+    host(&agent, "ui_slot_set", slot_args("a2ui", "built-in"))
+        .await
+        .unwrap();
+    // An entry whose extension is not installed (left by an earlier boot).
+    agent
+        .debug_surfaces()
+        .slot_set(SlotName::Status, "ghost", "k", None, Some(text("x")), 0, 1)
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+    let (agent, _server) = start(dir.path()).await;
+    let order: Vec<String> = vec![];
+    let kept: Vec<String> = names(&agent.debug_surfaces().slots_for("1", &order).unwrap());
+    assert_eq!(kept, ["a2ui/k", "greeter/k"]);
+    within("close", agent.close()).await.unwrap();
+}
+
+#[test]
+fn render_ui_with_pidroid_app_catalog_is_refused() {
+    // Chat surfaces (`render_ui`, pins) are basic-catalog only; `pidroid-app` is for slots.
+    let (_d, s) = store();
+    let pin = |catalog: &str| SurfaceInput {
+        catalog_id: catalog.into(),
+        components_json: json!([{"id": "root", "component": "Text", "text": "x"}]).to_string(),
+        data_json: "{}".into(),
+        surface_key: "s".into(),
+        conversation_id: Some("1".into()),
+    };
+    assert!(matches!(
+        s.pin(&pin("pidroid-app"), 1),
+        Err(SurfaceError::Invalid(_))
+    ));
+    s.pin(&pin(BASIC_CATALOG_V1), 1).unwrap();
+    let create = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "s", "catalogId": "pidroid-app",
+        "components": [{"id": "root", "component": "Text", "text": "x"}]}});
+    assert!(matches!(
+        s.apply_messages("1", &[create], 2),
+        Err(SurfaceError::Invalid(_))
+    ));
 }

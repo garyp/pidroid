@@ -40,6 +40,11 @@
     ]
   },
   "pidroidModules": {
+    "ui": [
+      "ext",
+      "setSlot",
+      "updateSlot"
+    ],
     "surface": [
       "ext",
       "update",

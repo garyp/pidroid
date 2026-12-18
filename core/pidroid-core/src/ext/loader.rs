@@ -401,6 +401,11 @@ impl KnownExtensions {
         *self.0.write().unwrap_or_else(|e| e.into_inner()) = names;
     }
 
+    /// The loaded extensions' names (the built-ins are not in it).
+    pub fn names(&self) -> BTreeSet<String> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Adds loaded extension `name`.
     pub fn insert(&self, name: &str) {
         self.0
