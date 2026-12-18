@@ -1,6 +1,6 @@
 ---
 id: pid-bgt4
-status: open
+status: in_progress
 deps: [pid-xefg, pid-m7x8]
 links: []
 created: 2026-12-18T14:17:58Z
