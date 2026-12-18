@@ -171,7 +171,8 @@ pub struct UiRunNotice {
 pub struct UiCommand {
     /// What [`crate::app::App::run_command`] takes: `<ext>/<name>`.
     pub id: String,
-    /// `/<name>`, or `/<name>:<n>` for the nth command of that name in extension load order.
+    /// `/<name>` when one extension registers the name; when two or more do, `/<name>:<n>` on
+    /// each, `n` counting from 1 in extension load order.
     pub label: String,
     /// The extension's text, cleaned of control and format characters and cut to 200
     /// characters.

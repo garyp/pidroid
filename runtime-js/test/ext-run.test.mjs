@@ -296,6 +296,24 @@ test("action_run_writes_row_only_when_asking", async () => {
   }
 });
 
+test("action_row_survives_handler_ending_at_once", async () => {
+  const calls = host();
+  // The card is answered and the handler returns at once: the run's own context is cancelled while the row's write is
+  // still in flight, and the row is written all the same.
+  m.bind("acme").onAction(async () => {
+    m.runsWaitingOnCards(new Set([calls.broker_check.at(-1).taskId]));
+  });
+  try {
+    const { settled, entries, taskId } = await run(tap("acme", "quick"));
+    assert.equal(settled.state.outcome.status, "completed");
+    const rows = entries.filter(e => e.kind === "pidroid.ext-run");
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].data, { taskId, ext: "acme", action: "quick" });
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
 // ---- Dialogs ----
 
 /** The host for dialog tests: `ui_custom_show` calls are recorded and each wakes `shown`'s waiters. */

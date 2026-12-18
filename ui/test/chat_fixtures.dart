@@ -114,10 +114,11 @@ UiApproval fsApproval({
   String taskId = 'task_1',
   bool onceAllowed = true,
   bool conversationAllowed = false,
+  String tool = 'write',
 }) => UiApproval(
   id: id,
   taskId: taskId,
-  tool: 'write',
+  tool: tool,
   what: 'write wants to write files at /files/notes.md',
   whatTool: 'write',
   whatToolAt: 0,

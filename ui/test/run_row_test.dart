@@ -3,6 +3,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/overlay.dart';
 import 'package:pidroid/conversation/run_row.dart';
@@ -33,6 +34,13 @@ UiItem runItem(
   redacted: false,
   truncatedBytes: 0,
 );
+
+/// A card filed by run [taskId] of `acme`'s `review` command (or of [tool]).
+UiApproval runCard(
+  String taskId, {
+  String id = 'apr_1',
+  String tool = 'run:acme/review',
+}) => fsApproval(id: id, taskId: taskId, tool: tool);
 
 Future<void> pumpRuns(
   WidgetTester tester,
@@ -67,8 +75,8 @@ Future<void> pumpRuns(
 
 void main() {
   test('run_row_takes_its_task_approvals', () {
-    final mine = fsApproval(taskId: '9');
-    final other = fsApproval(id: 'apr_2', taskId: '10');
+    final mine = runCard('9');
+    final other = runCard('10', id: 'apr_2');
     final rows = overlay(
       conversation([userItem('u1', 'hi'), runItem('5', '9')]),
       live(),
@@ -81,7 +89,7 @@ void main() {
   test('run_row_status_and_headline', () {
     final run = runItem('5', '9').run!;
     expect(
-      runRowStatus(run, [fsApproval(taskId: '9')], const ['9']),
+      runRowStatus(run, [runCard('9')], const ['9']),
       RunRowStatus.waiting,
     );
     expect(runRowStatus(run, const [], const ['9']), RunRowStatus.running);
@@ -108,7 +116,7 @@ void main() {
       tester,
       gateway,
       items: [runItem('5', '9', args: 'the diff')],
-      approvals: [fsApproval(taskId: '9')],
+      approvals: [runCard('9')],
       liveRuns: const ['9'],
     );
     expect(find.text('Ran /review:2 · acme'), findsOneWidget);
@@ -126,5 +134,45 @@ void main() {
     expect(find.text('Ran /review · acme'), findsOneWidget);
     expect(find.text('Done'), findsOneWidget);
     expect(find.byType(ApprovalCard), findsNothing);
+  });
+
+  test('run_row_takes_only_its_run_cards', () {
+    // A row's task id is the runtime's claim: it takes only that task's cards filed under the
+    // run's pseudo-tool, so a forged row cannot take a tool call's cards or another
+    // extension's.
+    final mine = runCard('9');
+    final toolCall = fsApproval(id: 'apr_2', taskId: '9');
+    final otherExt = runCard('9', id: 'apr_3', tool: 'run:evil/review');
+    final rows = overlay(conversation([runItem('5', '9')]), live(), [
+      mine,
+      toolCall,
+      otherExt,
+    ]);
+    expect([for (final a in rows.single.approvals) a.id], [mine.id]);
+    final tap = overlay(
+      conversation([runItem('6', '9', action: 'go')]),
+      live(),
+      [runCard('9', tool: 'run:acme/action'), mine],
+    );
+    expect([for (final a in tap.single.approvals) a.tool], ['run:acme/action']);
+  });
+
+  testWidgets('run_row_text_is_framed', (tester) async {
+    await pumpRuns(
+      tester,
+      FakeGateway(),
+      items: [runItem('5', '9', args: 'the diff')],
+      liveRuns: const ['9'],
+    );
+    final framed = find.descendant(
+      of: find.byType(AgentContentFrame),
+      matching: find.byType(Text),
+    );
+    Iterable<String> texts(Finder f) =>
+        tester.widgetList<Text>(f).map((t) => t.data ?? '');
+    expect(texts(framed), containsAll(['Ran /review · acme', 'the diff']));
+    // The status is PiDroid's chrome, outside the frame.
+    expect(find.text('Running'), findsOneWidget);
+    expect(texts(framed), isNot(contains('Running')));
   });
 }

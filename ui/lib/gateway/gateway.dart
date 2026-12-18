@@ -96,8 +96,8 @@ abstract interface class Gateway {
   Future<void> answerCustomInput(String runId, int n, String? actionJson);
 
   /// The commands extensions registered, for the composer's `/` sheet, in extension load
-  /// order: each one's [UiCommand.label] (`/review`, or `/review:2` for a second extension's
-  /// `review`) and its untrusted description (show it inside `AgentContentFrame`). The list
+  /// order: each one's [UiCommand.label] (`/review`; `/review:1` and `/review:2` when two
+  /// extensions register `review`) and its untrusted description (show it inside `AgentContentFrame`). The list
   /// PiDroid last had, also while it is suspended.
   Future<List<UiCommand>> commands();
 

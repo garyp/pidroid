@@ -16,7 +16,7 @@ use common::{inline, install, script, test_config, within};
 use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Defaults;
-use pidroid_core::broker::{Broker, ManualClock};
+use pidroid_core::broker::{ApprovalAnswer, Broker, GrantScope, ManualClock};
 use pidroid_core::ext::ExtTools;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
@@ -991,7 +991,8 @@ async fn run_rows(app: &App, pick: impl Fn(&[UiRunRow]) -> bool) -> Vec<UiRunRow
 }
 
 /// Two extensions registering `review` both stay runnable: the one loaded first lists as
-/// `/review`, the other as `/review:2`, and each id runs its own extension's handler.
+/// `/review:1`, the other as `/review:2`, and each id runs its own extension's handler. A name
+/// only one extension registers stays bare.
 #[tokio::test]
 async fn clashing_commands_get_suffixes_and_route_correctly() {
     let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
@@ -1013,7 +1014,7 @@ async fn clashing_commands_get_suffixes_and_route_correctly() {
         .collect();
     let review = |ext: &str| format!("{ext}/review");
     assert!(
-        labels.contains(&(review(first).as_str(), "/review", first)),
+        labels.contains(&(review(first).as_str(), "/review:1", first)),
         "{labels:?}"
     );
     assert!(
@@ -1143,5 +1144,83 @@ async fn gated_request_in_command_asks_on_its_row() {
         read_live_runs(&policy_db(dir.path()), FIRST).unwrap(),
         vec![card.task_id.clone()]
     );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Extension `prober`: a tap on its status button fetches `PAGE/a` with the run's signal.
+fn prober() -> pidroid_core::ext::Snapshot {
+    inline(
+        "prober",
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ onAction }} from "pidroid:ui";
+export const E = defineExtension({{ name: "prober", tools: [] }});
+onAction(async (_action, ctx) => {{ await fetch("{PAGE}/a", {{ signal: ctx.signal }}); }});
+"#
+        ),
+    )
+}
+
+/// A tap's gated request asks on a card of the run's task, and the run writes its row then
+/// (the broker reports the task waiting on the card): exactly one row, which names the card's
+/// task, and it stays after the card is answered and the run ends.
+#[tokio::test]
+async fn asking_tap_gets_one_row_with_its_card() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[prober()]);
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_wake_recheck_ms = Some(200);
+    cfg.origin_rewrites.push((PAGE.into(), server.origin()));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app.debug_slot_set(SlotName::Status, "prober", "btn", None, Some(text("probe")))
+        .await
+        .unwrap();
+    let key = "slot:status:prober:btn";
+    let out = within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "probe", json!({})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let card = within("the card", async {
+        loop {
+            let pending = app.with_agent(async |a| a.approvals().pending()).await;
+            if let Ok(Ok(p)) = pending {
+                if let Some(c) = p.into_iter().next() {
+                    return c;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(card.tool, "run:prober/action");
+    let rows = run_rows(&app, |r| !r.is_empty()).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].task_id, card.task_id);
+    assert_eq!(rows[0].ext, "prober");
+    assert_eq!(rows[0].action.as_deref(), Some("probe"));
+    assert_eq!(rows[0].command, None);
+    within(
+        "answer",
+        app.answer_approval(&card.id.0, ApprovalAnswer::Deny(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    within("the run's end", async {
+        while !read_live_runs(&policy_db(dir.path()), FIRST)
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let rows = run_rows(&app, |_| true).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].task_id, card.task_id);
     within("shutdown", app.shutdown()).await.unwrap();
 }

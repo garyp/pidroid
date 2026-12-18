@@ -162,9 +162,18 @@ type Conversation = { submit(draft: SubmissionDraft, context: Context): Promise<
 
 /**
  * The conversation-facing calls of one pass of run `taskId`: `row()` writes the run's row (once per pass; Durable drops
- * a rerun's), and `send` is `ctx.sendUserMessage`. Each opens the conversation's handle on first use.
+ * a rerun's), and `send` is `ctx.sendUserMessage`. Each opens the conversation's handle on first use. `send` runs on
+ * the handler's `context`; the row is written on the pass's `rowContext`, which the handler's end does not cancel, so
+ * a row whose write started (the run asked) lands even when the handler returns at once after the answer. `written()`
+ * is the row's write once started.
  */
-function conversationCalls(taskId: string, request: RunRequest, open: () => Promise<Conversation | undefined>, context: Context) {
+function conversationCalls(
+  taskId: string,
+  request: RunRequest,
+  open: () => Promise<Conversation | undefined>,
+  context: Context,
+  rowContext: Context,
+) {
   let handle: Promise<Conversation> | undefined;
   const conversation = () =>
     (handle ??= open().then(c => {
@@ -177,7 +186,7 @@ function conversationCalls(taskId: string, request: RunRequest, open: () => Prom
       .then(c =>
         c.submit(
           { type: "write", requestId: `run-${taskId}-row`, entry: { kind: EXT_RUN_ENTRY_KIND, data: rowData(taskId, request) } },
-          context,
+          rowContext,
         ),
       )
       .then(
@@ -203,7 +212,7 @@ function conversationCalls(taskId: string, request: RunRequest, open: () => Prom
     }
     await c.submit({ type: "input", content: text, requestId, whenBusy: deliverAs }, context);
   };
-  return { row, send };
+  return { row, send, written: () => rowWritten };
 }
 
 /** A text button answering `event`. */
@@ -350,7 +359,7 @@ async function runHandler(
   bindCall(run.context, lease);
   bindSignal(signal, lease);
   const { ui, parked } = dialogs(lease, read);
-  const { row, send } = conversationCalls(taskId, request, open, run.context);
+  const { row, send, written } = conversationCalls(taskId, request, open, run.context, context);
   const ctx: RunContext = {
     conversationId,
     signal,
@@ -370,6 +379,8 @@ async function runHandler(
     rowOnAsk.delete(taskId);
     stop.removeEventListener("abort", cancel);
     run.cancel();
+    // The pass commits only after its row, if it asked, is in the conversation.
+    await written();
   }
 }
 

@@ -195,8 +195,8 @@ export function bind(ext: string): {
   /**
    * Registers command `name` (a lowercase letter, then up to 31 lowercase letters, digits and `-`), replacing one this
    * extension registered under the same name. The composer's `/` sheet lists it with `description` under the
-   * Commands heading; when another extension has a command of the same name, the one loaded later shows as
-   * `/<name>:2` (`:3`, …). Choosing it runs `handler` once, in its own run, with the text typed in the composer as
+   * Commands heading; when other extensions have a command of the same name, each of them shows with a suffix in
+   * extension load order, `/<name>:1`, `/<name>:2` (as Pi numbers them). Choosing it runs `handler` once, in its own run, with the text typed in the composer as
    * `args`. A handler that throws ends its run, and its error shows briefly in the app naming the extension. An
    * extension that only registers commands still exports a `defineExtension`, with `tools: []`.
    */

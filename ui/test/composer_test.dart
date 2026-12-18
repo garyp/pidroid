@@ -557,7 +557,7 @@ void main() {
       ..nextCommands = const [
         UiCommand(
           id: 'acme/review',
-          label: '/review',
+          label: '/review:1',
           description: 'Review the diff',
           ext: 'acme',
         ),
@@ -579,7 +579,7 @@ void main() {
       tester.getTopLeft(commands).dy,
       lessThan(tester.getTopLeft(find.text('Prompts')).dy),
     );
-    for (final label in ['/review', '/review:2']) {
+    for (final label in ['/review:1', '/review:2']) {
       final row = find.text(label);
       expect(row, findsOneWidget);
       expect(
@@ -595,7 +595,7 @@ void main() {
     expect(find.text('Review the diff'), findsOneWidget);
     expect(find.text('beta'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('/review')).dy,
+      tester.getTopLeft(find.text('/review:1')).dy,
       lessThan(tester.getTopLeft(find.text('/review:2')).dy),
     );
   });

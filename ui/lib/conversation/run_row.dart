@@ -2,6 +2,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../agent_frame.dart';
 import '../src/rust/ui/api/types.dart';
 import 'tool_view.dart' show oneLine;
 
@@ -30,10 +31,11 @@ String runStatusText(RunRowStatus status) => switch (status) {
 };
 
 /// The row's headline: `Ran /<label> · <ext>` for a command ([label] is the `/` sheet's
-/// label, `/review:2` when two extensions share the name; `/<command>` when the sheet no
-/// longer lists it), `Action <name> · <ext>` for a tap on the extension's surface. The
-/// extension name is the one Rust routed the run to; the command name passed Rust's name
-/// check.
+/// label, `/review:1` and `/review:2` when two extensions share the name; `/<command>` when
+/// the sheet does not list it), `Action <name> · <ext>` for a tap on the extension's surface.
+/// Every field comes from the run's `pidroid.ext-run` transcript entry, which runtime code
+/// writes and Rust only caps in length: it is runtime-reported and advisory (spec §3), so the
+/// row shows it inside an [AgentContentFrame].
 String runHeadline(UiRunRow run, {String? label}) => run.command == null
     ? 'Action ${oneLine(run.action ?? '')} · ${run.ext}'
     : 'Ran ${label ?? '/${run.command}'} · ${run.ext}';
@@ -59,22 +61,43 @@ class RunRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final args = oneLine(run.args);
+    // The icon and the status are PiDroid's (from the run's cards and Rust's record of live
+    // runs); the headline and args are what the runtime wrote, so they sit in the agent box.
     return Card(
       margin: EdgeInsets.zero,
-      child: ListTile(
-        dense: true,
-        leading: Icon(
-          run.command == null ? Icons.touch_app_outlined : Icons.terminal,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Row(
+          children: [
+            Icon(
+              run.command == null ? Icons.touch_app_outlined : Icons.terminal,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: AgentContentFrame(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      runHeadline(run, label: label),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (args.isNotEmpty)
+                      Text(
+                        args,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Text(runStatusText(status), style: theme.textTheme.bodySmall),
+          ],
         ),
-        title: Text(
-          runHeadline(run, label: label),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: args.isEmpty
-            ? null
-            : Text(args, maxLines: 1, overflow: TextOverflow.ellipsis),
-        trailing: Text(runStatusText(status), style: theme.textTheme.bodySmall),
       ),
     );
   }

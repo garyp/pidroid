@@ -21,7 +21,7 @@ class ChatRow {
 
   /// The pending approvals whose `task_id` is this row's slot's or one of its
   /// `nestedTaskIds` (a codemode script's nested calls), or this extension
-  /// run row's task ([UiRunRow.taskId]), in task order; one
+  /// run row's task ([UiRunRow.taskId]) under the run's pseudo-tool, in task order; one
   /// task's approvals keep the order they were given in. Both a card declared before the call
   /// ran and one a running call's host call filed carry the call's task id. The slot only
   /// positions the cards; their content is the approvals' own (from `policy.db`).
@@ -34,7 +34,8 @@ class ChatRow {
 /// its call id (the newest item with that id); a slot whose call is not among the items is
 /// a row of its own, after the items; pending approvals attach to the row whose slot has
 /// their task id as its own or among its nested ones, or to the extension run row
-/// ([UiItemKind.run]) of their task; the streamed answer is the last row. Approvals that
+/// ([UiItemKind.run]) of their task when they were filed under its run's pseudo-tool
+/// (`run:<ext>/...`); the streamed answer is the last row. Approvals that
 /// attach nowhere are left to the Inbox.
 List<ChatRow> overlay(
   UiConversation conv,
@@ -48,6 +49,21 @@ List<ChatRow> overlay(
   }
   final used = <String>{};
   final rows = <ChatRow>[];
+
+  // A run row is the runtime's own entry, so its task id is only a claim: it takes the cards
+  // of that task filed under the run's pseudo-tool (`run:<ext>/<command>` or
+  // `run:<ext>/action`, the broker's record), never a tool call's.
+  List<UiApproval> takeRunCards(UiRunRow run) {
+    final cards = byTask[run.taskId];
+    if (cards == null) return const [];
+    final tool = 'run:${run.ext}/${run.command ?? 'action'}';
+    final mine = [
+      for (final a in cards)
+        if (a.tool == tool) a,
+    ];
+    cards.removeWhere((a) => a.tool == tool);
+    return mine;
+  }
 
   List<UiApproval> attach(UiSlot? slot) {
     if (slot == null) return const [];
@@ -73,9 +89,7 @@ List<ChatRow> overlay(
       }
     }
     if (item.run case final run?) {
-      rows.add(
-        ChatRow(item: item, approvals: byTask.remove(run.taskId) ?? const []),
-      );
+      rows.add(ChatRow(item: item, approvals: takeRunCards(run)));
       continue;
     }
     rows.add(ChatRow(item: item, slot: slot, approvals: attach(slot)));

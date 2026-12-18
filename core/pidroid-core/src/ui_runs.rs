@@ -28,8 +28,8 @@
 //!
 //! Extensions register commands in the runtime (`pidroid:ui` `registerCommand`), which reports
 //! the whole list whenever it changes (`ui_commands`, [`ExtCommands`]). The composer's `/` sheet
-//! lists them in extension load order; a name that two extensions share gets a suffix in that
-//! order (`review`, `review:2`), and each listed command's id names its extension, so running
+//! lists them in extension load order; a name that two or more extensions share is suffixed on
+//! each of them in that order (`review:1`, `review:2`), and each listed command's id names its extension, so running
 //! it (`App::run_command`) starts a command run of the extension that registered it.
 
 use std::collections::HashMap;
@@ -701,28 +701,37 @@ impl ExtCommands {
     }
 
     /// The commands of the extensions in `load_order` (others are not loaded), in that order
-    /// and, within an extension, in the order it registered them. A name listed before keeps
-    /// it; the nth command with a name gets `<name>:<n>`. The id is `<ext>/<name>`.
+    /// and, within an extension, in the order it registered them. A name only one of them
+    /// registers is labelled `/<name>`; a name two or more register is labelled `/<name>:<n>` on
+    /// every one, `n` counting from 1 in that order, as Pi numbers clashing commands
+    /// (spec docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md
+    /// §5.6). The id is `<ext>/<name>`.
     pub fn list(&self, load_order: &[String]) -> Vec<UiCommand> {
         let commands = self.lock().clone();
+        let listed: Vec<&ReportedCommand> = load_order
+            .iter()
+            .flat_map(|ext| commands.iter().filter(move |c| &c.ext == ext))
+            .collect();
+        let mut total: HashMap<&str, usize> = HashMap::new();
+        for c in &listed {
+            *total.entry(c.name.as_str()).or_default() += 1;
+        }
         let mut out = Vec::new();
-        let mut uses: HashMap<String, usize> = HashMap::new();
-        for ext in load_order {
-            for c in commands.iter().filter(|c| &c.ext == ext) {
-                let n = uses.entry(c.name.clone()).or_default();
-                *n += 1;
-                let label = if *n == 1 {
-                    format!("/{}", c.name)
-                } else {
-                    format!("/{}:{n}", c.name)
-                };
-                out.push(UiCommand {
-                    id: format!("{}/{}", c.ext, c.name),
-                    label,
-                    description: c.description.clone(),
-                    ext: c.ext.clone(),
-                });
-            }
+        let mut uses: HashMap<&str, usize> = HashMap::new();
+        for c in listed {
+            let n = uses.entry(c.name.as_str()).or_default();
+            *n += 1;
+            let label = if total[c.name.as_str()] == 1 {
+                format!("/{}", c.name)
+            } else {
+                format!("/{}:{n}", c.name)
+            };
+            out.push(UiCommand {
+                id: format!("{}/{}", c.ext, c.name),
+                label,
+                description: c.description.clone(),
+                ext: c.ext.clone(),
+            });
         }
         out
     }
@@ -823,6 +832,36 @@ mod tests {
         // A bad report keeps the list it found.
         assert!(commands.replace(vec![reported("acme", "Bad")]).is_err());
         assert_eq!(commands.list(&["acme".into()]).len(), 1);
+    }
+
+    /// A name one extension registers stays bare; a name two or more register is suffixed on
+    /// every one of them, `:1` up, in extension load order (Pi's numbering).
+    #[test]
+    fn clashing_names_are_all_suffixed_in_load_order() {
+        let commands = ExtCommands::default();
+        commands
+            .replace(vec![
+                reported("beta", "review"),
+                reported("alpha", "review"),
+                reported("alpha", "plan"),
+                reported("gamma", "review"),
+                reported("off", "plan"),
+            ])
+            .unwrap();
+        let order: Vec<String> = ["gamma", "alpha", "beta"].map(String::from).into();
+        let labels: Vec<(String, String)> = commands
+            .list(&order)
+            .into_iter()
+            .map(|c| (c.id, c.label))
+            .collect();
+        let want = [
+            ("gamma/review", "/review:1"),
+            ("alpha/review", "/review:2"),
+            ("alpha/plan", "/plan"),
+            ("beta/review", "/review:3"),
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()));
+        assert_eq!(labels, want);
     }
 
     #[test]
