@@ -1,6 +1,6 @@
 ---
 id: pid-f7kv
-status: open
+status: in_progress
 deps: [pid-xefg, pid-bgt4]
 links: []
 created: 2026-12-18T14:17:58Z
