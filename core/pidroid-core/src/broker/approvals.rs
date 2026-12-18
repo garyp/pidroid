@@ -1488,6 +1488,18 @@ impl Broker {
         self.lease_call(token).map(|c| c.tool)
     }
 
+    /// The extension a live lease token's call belongs to, from the tool the gate recorded for it
+    /// (the core's record, never the caller's claim): for a `run:<ext>/...` pseudo-tool, `<ext>`;
+    /// otherwise the owner of the tool in `tools` ([`crate::ext::ExtTools`], advisory). `None`
+    /// for an unknown or ended token, or a tool no extension is known to own.
+    pub fn lease_ext(&self, token: &str, tools: &crate::ext::ExtTools) -> Option<String> {
+        let tool = self.lease_tool(token)?;
+        match tool.strip_prefix("run:") {
+            Some(rest) => rest.split('/').next().map(str::to_owned),
+            None => tools.owner(&tool),
+        }
+    }
+
     /// The thread root a live lease token's call is attributed to; `None` for an unknown or
     /// ended token, or a call of no conversation.
     pub fn lease_thread(&self, token: &str) -> Option<String> {

@@ -73,7 +73,7 @@ use crate::egress::{
 };
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
-    api_stamp, ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, KnownExtensions,
+    api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, ExtTools, KnownExtensions,
     TestError, TranspileCache, TranspileError,
 };
 use crate::gateway::ModelBudget;
@@ -949,6 +949,8 @@ struct Settings {
     /// The extension names `pidroid:*` host functions accept: the built-ins and those the
     /// current runtime loaded.
     known: KnownExtensions,
+    /// Which extension owns each tool of the current runtime, for attributing a lease.
+    ext_tools: ExtTools,
     /// Why the extension store's start-up sweep failed, if it did: then no extension loads.
     extensions_unreadable: Option<String>,
     /// Whether the notice saying extensions were not loaded (unreadable, or skipped after
@@ -1888,6 +1890,7 @@ impl Agent {
             source_proposals: Default::default(),
             candidate_env,
             known: KnownExtensions::default(),
+            ext_tools: ExtTools::default(),
             extensions_unreadable,
             extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
             turned_off: Default::default(),
@@ -2279,6 +2282,12 @@ impl Agent {
         let v = self.call("debugExtensions", json!([])).await?;
         serde_json::from_value(v.clone())
             .map_err(|e| AgentError::BadResult(format!("debugExtensions: {e}: {v}")))
+    }
+
+    /// Test-only: the table of which extension owns each tool.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_ext_tools(&self) -> ExtTools {
+        self.settings.ext_tools.clone()
     }
 
     /// Test-only: resolves once the re-test pass this agent started has finished.
@@ -2808,6 +2817,7 @@ impl Agent {
         let generation = parts.generation;
         self.settings.extensions.set_active(name, None)?;
         self.settings.known.remove(name);
+        self.settings.ext_tools.release(name);
         let args = Message::json(json!([name]).to_string());
         match parts.rt.call(MODULE, "uninstallExtension", args).await {
             Ok(_) => {}
@@ -4125,7 +4135,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     settings
         .boots
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    // The new runtime reports each MCP server's connection afresh.
+    // The new runtime reports its extensions' tools afresh, as it reports each MCP server's connection.
+    settings.ext_tools.clear();
     settings.mcp.runtime_started();
     // The Anytype link binds while a runtime runs; a restart (a discard, an idle death) keeps
     // it attached and Ready (preflight F5).
@@ -4243,13 +4254,18 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             vfs.clone(),
             settings.extensions.clone(),
             settings.tests.clone(),
+            proposal_caller(settings),
         ),
     );
     // `edit_extension` (plan 2d Task 7, owner answer 13): the install flow's built-in copies an
     // installed version back into a draft.
     host.insert(
         "ext_edit".into(),
-        crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
+        crate::ext::proposal::edit_host_fn(
+            vfs.clone(),
+            settings.extensions.clone(),
+            proposal_caller(settings),
+        ),
     );
     // `propose_source_change`: the `source-edit` built-in's only.
     host.insert(
@@ -4284,10 +4300,15 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         clock: settings.broker.clock(),
     }));
     host.insert(
+        "ext_runtime_tools".into(),
+        ext_runtime_tools_fn(settings.ext_tools.clone()),
+    );
+    host.insert(
         "surface_apply".into(),
         surface_apply_fn(
             settings.broker.clone(),
             settings.known.clone(),
+            settings.ext_tools.clone(),
             settings.surfaces.clone(),
             settings.clock.clone(),
         ),
@@ -4766,7 +4787,17 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     })
     .await;
     match loaded {
-        Ok(Ok(_)) => Loaded::Ok,
+        Ok(Ok(result)) => {
+            // `installExtension`'s `{tools, providers}`.
+            let tools = serde_json::from_str::<Value>(&result.json)
+                .ok()
+                .and_then(|r| serde_json::from_value::<Vec<String>>(r.get("tools")?.clone()).ok())
+                .unwrap_or_default();
+            match settings.ext_tools.set(&v.name, &v.version, tools) {
+                Ok(()) => Loaded::Ok,
+                Err(reason) => Loaded::Failed(failed_to_load(&reason)),
+            }
+        }
         // Code that ran before the error (timers it set) stays until the runtime restarts.
         Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(failed_to_load(&e)),
         Ok(Err(e)) => Loaded::Stopped(e),
@@ -5143,6 +5174,7 @@ fn turn_off(settings: &Settings, v: &ExtensionVersion, reason: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert((v.name.clone(), v.version.clone()));
+    settings.ext_tools.release(&v.name);
     if let Err(e) = settings.extensions.set_active(&v.name, None) {
         log::error!(target: "pidroid::agent", "turning off {} {}: {e}", v.name, v.version);
     }
@@ -5515,18 +5547,25 @@ struct SurfaceApplyArgs {
 fn surface_apply_fn(
     broker: Arc<Broker>,
     known: KnownExtensions,
+    tools: ExtTools,
     surfaces: Arc<SurfaceStore>,
     clock: Arc<dyn Clock>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
         let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
-        let known = known.clone();
+        let (known, tools) = (known.clone(), tools.clone());
         async move {
             let v: Value = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
             let args: SurfaceApplyArgs = crate::host_args::parse(&v)
                 .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
-            let ext = known.check(args.ext.as_deref())?;
+            let ext = attributed_ext(
+                &broker,
+                &tools,
+                &known,
+                args.call.as_deref(),
+                args.ext.as_deref(),
+            )?;
             if ext != "a2ui" {
                 return Err("CapabilityDenied: surface_apply is only for the a2ui built-in".into());
             }
@@ -5541,7 +5580,7 @@ fn surface_apply_fn(
             let req = crate::broker::Request::surface();
             let abort = v.get("abortId").and_then(Value::as_str);
             broker
-                .ask_until(&req, Some(ext), args.call.as_deref(), None, abort)
+                .ask_until(&req, Some(&ext), args.call.as_deref(), None, abort)
                 .await
                 .map_err(|e| e.to_string())?;
             let now_ms = clock.now_ms();
@@ -5553,6 +5592,51 @@ fn surface_apply_fn(
             })
             .await
             .map_err(|e| format!("SqlError: surface_apply panicked: {e}"))?
+        }
+    })
+}
+
+/// The caller attribution of `ext_propose` and `ext_edit`.
+fn proposal_caller(settings: &Settings) -> crate::ext::proposal::Caller {
+    crate::ext::proposal::Caller {
+        broker: settings.broker.clone(),
+        tools: settings.ext_tools.clone(),
+        known: settings.known.clone(),
+    }
+}
+
+/// Arguments of `ext_runtime_tools`: `{ext, tools}` when the runtime installed an extension of
+/// its own (`installRuntimeExtension`), `{ext, released: true}` when it uninstalled it.
+#[derive(serde::Deserialize)]
+struct RuntimeToolsArgs {
+    ext: String,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    released: bool,
+}
+
+/// Host function `ext_runtime_tools`: records the tools of an extension the runtime makes
+/// itself (the `mcp-http` built-in's servers), which no install module reports, in
+/// [`ExtTools`]. The name of a built-in is refused: a built-in's tools are the build's.
+fn ext_runtime_tools_fn(tools: ExtTools) -> HostFn {
+    json_host_fn(move |json: String| {
+        let tools = tools.clone();
+        async move {
+            let args: RuntimeToolsArgs = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ext_runtime_tools arguments: {e}"))?;
+            if crate::jsbuild::derived::current()
+                .builtins
+                .contains_key(&args.ext)
+            {
+                return Err(format!("invalid: {} is a built-in", args.ext));
+            }
+            if args.released {
+                tools.release(&args.ext);
+            } else {
+                tools.set(&args.ext, "", args.tools)?;
+            }
+            Ok("{}".to_string())
         }
     })
 }

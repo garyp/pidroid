@@ -137,6 +137,37 @@ test("install_extension_checks_then_installs_before_stamp", () => {
   assert.throws(() => m.uninstallExtension("fs-tools"), /not an installed extension/);
 });
 
+// A runtime-made extension tells Rust its tools (`ext_runtime_tools`), in order, so Rust can attribute their leases; a
+// refusal there leaves the install in place.
+test("runtime_extension_reports_tools_to_rust", async () => {
+  const registry = bootRegistry();
+  const calls = [];
+  useHost({
+    ext_runtime_tools: async json => {
+      calls.push(JSON.parse(json));
+      return ["{}", []];
+    },
+  });
+  m.installRuntimeExtension(ext("mcp__docs", ["mcp__docs__echo", "mcp__docs__note"]));
+  m.uninstallRuntimeExtension("mcp__docs");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(calls, [
+    { ext: "mcp__docs", tools: ["mcp__docs__echo", "mcp__docs__note"] },
+    { ext: "mcp__docs", released: true },
+  ]);
+
+  useHost({
+    ext_runtime_tools: async () => {
+      throw new Error("invalid: tool x belongs to y");
+    },
+  });
+  m.installRuntimeExtension(ext("mcp__docs", ["mcp__docs__echo"]));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(names(registry), ["fs-tools", "mcp__docs", "stamp"]);
+  m.uninstallRuntimeExtension("mcp__docs");
+  useHost({});
+});
+
 // `mcp__` names PiDroid's MCP tools (plan 2e decision 13), as Rust's manifest check also refuses: an installed extension
 // may not shadow one, in any entry.
 test("install_extension_refuses_mcp_tool_names", () => {

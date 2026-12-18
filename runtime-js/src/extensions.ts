@@ -13,6 +13,7 @@ import { isExtension } from "./extension-shape.js";
 import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { stampTool, toolOwners } from "./builtins/install.ts";
+import { hostCall } from "./host.ts";
 
 let registry: Registry | undefined;
 let stamp: Extension | undefined;
@@ -166,6 +167,7 @@ export function installRuntimeExtension(ext: Extension): void {
   runtimeInstalled.add(ext.name);
   r.uninstall(last);
   r.install(last);
+  reportTools({ ext: ext.name, tools: (ext.tools ?? []).map(t => t.name) });
 }
 
 /** Uninstalls extension `name`, which `installRuntimeExtension` installed; nothing when it is not installed. */
@@ -174,6 +176,21 @@ export function uninstallRuntimeExtension(name: string): void {
   if (!runtimeInstalled.has(name)) return;
   r.uninstall({ name });
   runtimeInstalled.delete(name);
+  reportTools({ ext: name, released: true });
+}
+
+/** Reports calls in order, so a release never overtakes the install before it. */
+let toolReports: Promise<unknown> = Promise.resolve();
+
+/**
+ * Tells Rust which tools a runtime-made extension provides (or that it is gone), so it can attribute the leases of those
+ * tools to it (`ext_runtime_tools`). Best effort: a refusal leaves Rust without the row, as before it knew of them.
+ */
+function reportTools(args: { ext: string; tools?: string[]; released?: true }): void {
+  toolReports = toolReports.then(() => hostCall("ext_runtime_tools", args)).then(
+    () => {},
+    () => {},
+  );
 }
 
 /** Whether `name` is an installed extension (not a built-in). */

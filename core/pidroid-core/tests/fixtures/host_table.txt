@@ -11,6 +11,7 @@ diag_report
 ext_edit
 ext_faulted
 ext_propose
+ext_runtime_tools
 fetch_abort
 fetch_open
 fetch_read

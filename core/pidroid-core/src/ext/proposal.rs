@@ -23,6 +23,8 @@ use super::snapshot::{read_draft, Snapshot, EXTENSION_RULES};
 use super::store::{hex, ExtError, ExtensionStore};
 use super::tests::{ExtTests, TestError, TestReport};
 use crate::broker::capability::{card_unsafe, FsOp};
+use crate::broker::Broker;
+use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
 use crate::broker::card::template_line;
 use crate::ext::manifest::Template;
 use crate::runtime::{json_host_fn, HostFn};
@@ -563,6 +565,27 @@ struct ProposeArgs {
     name: String,
 }
 
+/// How `ext_propose` and `ext_edit` tell who calls: the lease of `call` names the extension
+/// ([`attributed_ext`]), and only [`PROPOSER`] is let through.
+#[derive(Clone)]
+pub(crate) struct Caller {
+    pub broker: Arc<Broker>,
+    pub tools: ExtTools,
+    pub known: KnownExtensions,
+}
+
+impl Caller {
+    /// `Ok` when the call is [`PROPOSER`]'s; `refusal` is the error for another extension.
+    fn proposer(&self, call: Option<&str>, claimed: Option<&str>, refusal: String) -> Result<(), String> {
+        let ext = attributed_ext(&self.broker, &self.tools, &self.known, call, claimed)?;
+        if ext == PROPOSER {
+            Ok(())
+        } else {
+            Err(refusal)
+        }
+    }
+}
+
 /// Host function `ext_propose {ext, call, name}` -> `{proposalId, version, digest}` (the
 /// digest's first 12 hex digits): proposes the draft `/workspace/ext-drafts/<name>`. Only
 /// [`PROPOSER`] may call it. The draft is resolved with the VFS's own [`Vfs::resolve`], which
@@ -572,12 +595,18 @@ struct ProposeArgs {
 /// In order: the draft is snapshotted, its manifest and the store's limits checked, its tests
 /// run in the sandbox (`tests`, holding no lock meanwhile), and only a passing suite is staged
 /// with its card.
-pub(crate) fn host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>, tests: Arc<ExtTests>) -> HostFn {
+pub(crate) fn host_fn(
+    vfs: Arc<Vfs>,
+    store: Arc<ExtensionStore>,
+    tests: Arc<ExtTests>,
+    caller: Caller,
+) -> HostFn {
     json_host_fn(move |json: String| {
         let (vfs, store, tests) = (vfs.clone(), store.clone(), tests.clone());
+        let caller = caller.clone();
         async move {
             let check = store.clone();
-            let snap = blocking(move || read(&vfs, &check, &json)).await?;
+            let snap = blocking(move || read(&vfs, &check, &caller, &json)).await?;
             let report = tests.run(&snap).await.map_err(|e| match e {
                 TestError::Failed(r) | TestError::ConverterFailed(r) => {
                     format!("The tests could not run, so nothing was proposed: {r}")
@@ -621,25 +650,28 @@ struct EditArgs {
 /// match the pin; a draft that already has files, unless `replace`. The copy is written beside
 /// a sibling unique to the call (`.<name>.edit-<id>`) and renamed into place, so a failure
 /// or a concurrent call leaves one complete copy (or the old draft, or nothing), never a mix.
-pub(crate) fn edit_host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>) -> HostFn {
+pub(crate) fn edit_host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>, caller: Caller) -> HostFn {
     json_host_fn(move |json: String| {
         let (vfs, store) = (vfs.clone(), store.clone());
+        let caller = caller.clone();
         async move {
-            let out = blocking(move || edit(&vfs, &store, &json)).await?;
+            let out = blocking(move || edit(&vfs, &store, &caller, &json)).await?;
             Ok(out.to_string())
         }
     })
 }
 
 /// [`edit_host_fn`]'s work.
-fn edit(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<Value, String> {
+fn edit(vfs: &Vfs, store: &ExtensionStore, caller: &Caller, json: &str) -> Result<Value, String> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| format!("BadHandle: bad ext_edit arguments: {e}"))?;
     let args: EditArgs = crate::host_args::parse(&v)
         .map_err(|e| format!("BadHandle: bad ext_edit arguments: {e}"))?;
-    if args.ext.as_deref() != Some(PROPOSER) {
-        return Err(format!("BadHandle: only {PROPOSER} edits extensions"));
-    }
+    caller.proposer(
+        args.call.as_deref(),
+        args.ext.as_deref(),
+        format!("BadHandle: only {PROPOSER} edits extensions"),
+    )?;
     let name = args.name.as_str();
     if !is_name(name) {
         return Err(
@@ -759,14 +791,16 @@ fn failures(report: &TestReport) -> String {
 /// Checks the arguments, resolves and snapshots the draft, checks its manifest, and that the
 /// store would stage it (not installed, room for another proposal), so a refusal does not
 /// wait for the tests.
-fn read(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<Snapshot, String> {
+fn read(vfs: &Vfs, store: &ExtensionStore, caller: &Caller, json: &str) -> Result<Snapshot, String> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| format!("BadHandle: bad ext_propose arguments: {e}"))?;
     let args: ProposeArgs = crate::host_args::parse(&v)
         .map_err(|e| format!("BadHandle: bad ext_propose arguments: {e}"))?;
-    if args.ext.as_deref() != Some(PROPOSER) {
-        return Err(format!("BadHandle: only {PROPOSER} proposes extensions"));
-    }
+    caller.proposer(
+        args.call.as_deref(),
+        args.ext.as_deref(),
+        format!("BadHandle: only {PROPOSER} proposes extensions"),
+    )?;
     if !is_name(&args.name) {
         return Err(
             "invalid: name: not 1-64 characters of lowercase letters, digits and hyphens".into(),
