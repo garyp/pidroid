@@ -78,6 +78,7 @@ import { Codemode, closeCodemode } from "./builtins/codemode/index.ts";
 import codemodePkg from "./builtins/codemode/package.json";
 import { Device } from "./builtins/device/index.ts";
 import { Calendar } from "./builtins/calendar/index.ts";
+import { ScheduledActions } from "./builtins/scheduled-actions/index.ts";
 import {
   ConversationMetaExtension,
   ConversationsDoc,
@@ -103,6 +104,7 @@ import fsSearchPkg from "./builtins/fs-search/package.json";
 import webFetchPkg from "./builtins/web-fetch/package.json";
 import devicePkg from "./builtins/device/package.json";
 import calendarPkg from "./builtins/calendar/package.json";
+import scheduledActionsPkg from "./builtins/scheduled-actions/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
@@ -441,6 +443,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "codemode", codemodePkg, Codemode);
   installBuiltin(registry, "device", devicePkg, Device);
   installBuiltin(registry, "calendar", calendarPkg, Calendar);
+  installBuiltin(registry, "scheduled-actions", scheduledActionsPkg, ScheduledActions);
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
