@@ -56,6 +56,7 @@ export {
   stopConversation,
   abortAfterDiscard,
   submitUiMessage,
+  runExtension,
   debugReport,
   blockedTasks,
   abortBlockedTasks,

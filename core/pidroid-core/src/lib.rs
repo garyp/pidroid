@@ -56,6 +56,7 @@ frb_hidden! {
     pub mod storage;
     pub mod surfaces;
     pub mod templates;
+    pub mod ui_runs;
     pub mod ui_slots;
     pub mod vfs;
     pub mod waker;

@@ -73,8 +73,8 @@ use crate::egress::{
 };
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
-    api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, ExtTools, KnownExtensions,
-    TestError, TranspileCache, TranspileError,
+    api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtTools, ExtensionStore,
+    ExtensionVersion, KnownExtensions, TestError, TranspileCache, TranspileError,
 };
 use crate::gateway::ModelBudget;
 use crate::mcp::McpState;
@@ -100,6 +100,7 @@ use crate::ui::conversation::{
     parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
     FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
+use crate::ui_runs::{RunRequest, RunStarted};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 // The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`). The bundle's code is
@@ -3001,6 +3002,68 @@ impl Agent {
         }
     }
 
+    /// Starts a run of an extension handler in conversation `conversation` (spec §5.6, "One
+    /// runner task"): records the run's route ([`crate::ui_runs::RunRoutes::route`]) and calls
+    /// the runtime's `runExtension`, which creates the `pidroid.ext-run` task and returns its id
+    /// at once, without waiting for the handler. The task's first gate presents the route's
+    /// token, which binds the run's lease to `run:<ext>/action` or `run:<ext>/<command>`. The
+    /// run's input records the extension's version: its active installed version, or `builtin`
+    /// for a built-in. An extension that is neither is [`ExtError::NotFound`].
+    pub async fn run_extension(
+        &self,
+        conversation: &str,
+        request: RunRequest,
+    ) -> Result<RunStarted, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let version = self.run_version(request.ext())?;
+        let runs = self.broker().runs();
+        let token = runs
+            .route(
+                request.ext(),
+                &request.pseudo_tool(),
+                conversation,
+                self.settings.clock.now_ms(),
+            )
+            .map_err(AgentError::BadResult)?;
+        let v = match self
+            .call(
+                "runExtension",
+                json!([conversation, request.to_wire(&version), token]),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                runs.forget_route(&token);
+                return Err(e);
+            }
+        };
+        match v["taskId"].as_str() {
+            Some(id) if !id.is_empty() => Ok(RunStarted {
+                task_id: id.to_owned(),
+            }),
+            _ => Err(AgentError::BadResult(format!("runExtension: {v}"))),
+        }
+    }
+
+    /// The version an extension run records for `ext`: `builtin` for a built-in, else its
+    /// active installed version.
+    fn run_version(&self, ext: &str) -> Result<String, AgentError> {
+        if crate::jsbuild::derived::current()
+            .builtins
+            .contains_key(ext)
+        {
+            return Ok("builtin".into());
+        }
+        self.settings
+            .extensions
+            .active()?
+            .into_iter()
+            .find(|v| v.name == ext)
+            .map(|v| v.version)
+            .ok_or_else(|| ExtError::NotFound(format!("extension {ext}")).into())
+    }
+
     /// Retries conversation `conversation`'s failed run (`pi.live.runFailure`) with a Durable
     /// `continue` under `request_id`, which also places the inputs queued behind it, and waits like
     /// [`Agent::submit`]. Runtime errors: `Busy: …` while a run works, `Nothing to retry` without a
@@ -4324,6 +4387,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.surfaces.clone(),
             settings.clock.clone(),
         ),
+    );
+    host.insert(
+        "ui_run_notice".into(),
+        crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.policy.clone()),
     );
     host.insert(
         "ui_slot_update".into(),

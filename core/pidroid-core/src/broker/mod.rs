@@ -241,6 +241,9 @@ pub struct Broker {
     closing: AtomicBool,
     /// What lists a choices source's items for its picker ([`Broker::set_choices`], P9).
     choices: std::sync::RwLock<Option<Arc<dyn ChoiceSource>>>,
+    /// The extension runs routed to the runtime and the tasks they are bound to
+    /// ([`crate::ui_runs`]), in memory only.
+    runs: crate::ui_runs::RunRoutes,
 }
 
 /// Abort id → switch, and the ids aborted before their host call registered.
@@ -387,7 +390,14 @@ impl Broker {
             aborts: Mutex::default(),
             closing: AtomicBool::new(false),
             choices: std::sync::RwLock::default(),
+            runs: crate::ui_runs::RunRoutes::default(),
         })
+    }
+
+    /// The extension runs' routes ([`crate::ui_runs`]): `broker_check` binds a run's lease
+    /// through them.
+    pub fn runs(&self) -> &crate::ui_runs::RunRoutes {
+        &self.runs
     }
 
     /// Sets what lists a choices source's items (P9): the agent's device, set when it builds

@@ -48,7 +48,7 @@ Stream<List<UiSurface>> watchHome() =>
     RustLib.instance.api.crateUiApiWatchHome();
 
 /// What conversation `conversation_id` shows in the chat screen's UI slots, then each change
-/// (at most one push per 250 ms; the newest state always arrives). `invalid`: not a
+/// (at most one push per 250 ms; the newest state always arrives; a push may repeat the state). `invalid`: not a
 /// conversation id.
 Stream<UiSlots> watchUiSlots({required String conversationId}) =>
     RustLib.instance.api.crateUiApiWatchUiSlots(conversationId: conversationId);

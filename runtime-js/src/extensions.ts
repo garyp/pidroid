@@ -14,6 +14,7 @@ import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { stampTool, toolOwners } from "./builtins/install.ts";
 import { hostCall } from "./host.ts";
+import { forgetExtensionUi } from "./pidroid/ui.ts";
 
 let registry: Registry | undefined;
 let stamp: Extension | undefined;
@@ -199,12 +200,13 @@ export function isInstalledExtension(name: string): boolean {
   return installed.has(name);
 }
 
-/** Uninstalls installed extension `name` (not a built-in). */
+/** Uninstalls installed extension `name` (not a built-in), with the `pidroid:ui` handlers it registered. */
 export function uninstallExtension(name: string): void {
   const { registry: r } = booted();
   if (!installed.has(name)) throw new Error(`${name} is not an installed extension`);
   r.uninstall({ name });
   forgetTools(name);
+  forgetExtensionUi(name);
   providerSet?.withdrawExtension(name);
   installed.delete(name);
 }

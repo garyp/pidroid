@@ -113,6 +113,22 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 n.detail["version"].as_str().unwrap_or("?")
             ),
         ),
+        // The name is the extension Rust routed the run to; the message is the run's own text,
+        // cut and made card-safe by `ui_run_notice`, and shown after the name.
+        NoticeKind::ExtensionMessage => {
+            let name = n.detail["name"].as_str().unwrap_or("?");
+            let message = n.detail["message"].as_str().unwrap_or("");
+            let title = if n.detail["failed"].as_bool() == Some(true) {
+                "An extension's action failed"
+            } else {
+                match n.detail["level"].as_str() {
+                    Some("error") => "An error from an extension",
+                    Some("warning") => "A warning from an extension",
+                    _ => "A message from an extension",
+                }
+            };
+            (title.into(), format!("{name}: {message}"))
+        }
         // `count` is Rust's (`Agent`'s `refresh_blocked_notice`).
         NoticeKind::TasksBlocked => {
             let n = n.detail["count"].as_u64().unwrap_or(0);

@@ -437,6 +437,9 @@ export async function threadOf(
  *   whose detail is a typed device error (`DeviceError {"code":…}`, B46: Android's permission off, nothing picked, an
  *   unsupported source, bad arguments) is refused with that text alone: nobody said no, and the code stays readable.
  * Anything else (an unknown verdict or deny reason) refuses it: the gate fails closed.
+ *
+ * An extension run (the `ext-run` built-in) passes the `routeToken` Rust handed it: Rust then binds the run's lease to
+ * the extension, pseudo-tool and conversation it recorded for the route, whatever `tool` and the ids say.
  */
 export async function gateCall(
   taskId: string,
@@ -445,8 +448,17 @@ export async function gateCall(
   tool: string,
   requests: Request[],
   agentSays: string | undefined,
+  routeToken?: string,
 ): Promise<GateOutcome> {
-  const v = await hostCall<Verdict>("broker_check", { taskId, conversationId, threadId, tool, requests, agentSays });
+  const v = await hostCall<Verdict>("broker_check", {
+    taskId,
+    conversationId,
+    threadId,
+    tool,
+    requests,
+    agentSays,
+    ...(routeToken === undefined ? {} : { routeToken }),
+  });
   const unknown: GateOutcome = { kind: "refused", text: "CapabilityDenied: unknown gate verdict" };
   switch (v.verdict) {
     case "allow":

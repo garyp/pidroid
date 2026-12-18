@@ -120,8 +120,9 @@ impl From<UiSurfaceInput> for SurfaceInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiRendererMessage {
     /// The surface it comes from: the A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`) of an inline
-    /// or pinned surface, or a tool item's key (`tool:<entry id>:<call id>`, at most 278
-    /// bytes) for a tool view (P6).
+    /// or pinned surface, a tool item's key (`tool:<entry id>:<call id>`, at most 278
+    /// bytes) for a tool view (P6), or `slot:<slot>:<ext>:<key>` for an extension's slot
+    /// surface (its taps run the extension's `onAction`, not a turn).
     pub surface_key: String,
     /// The surface's conversation: an inline surface's, a pinned row's; `None`: the one shown.
     pub conversation_id: Option<String>,
@@ -449,10 +450,11 @@ pub struct UiNotice {
     /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
     /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused`,
     /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off),
-    /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension),
-    /// `McpUnreachable`, `McpChanged`, `AnytypeApprovalNeeded`, `McpSignInNeeded` (which can
-    /// sign in to [`UiNotice::mcp_server`]), `DevicePermissionOff` (a device source's Android
-    /// permission is off; no action).
+    /// `ExtensionMessage` (an extension run's message or failure; no action), `TasksBlocked`
+    /// (which can stop the tasks blocked on a turned-off extension), `McpUnreachable`,
+    /// `McpChanged`, `AnytypeApprovalNeeded`, `McpSignInNeeded` (which can sign in to
+    /// [`UiNotice::mcp_server`]), `DevicePermissionOff` (a device source's Android permission
+    /// is off; no action).
     pub kind: String,
     pub title: String,
     pub body: String,

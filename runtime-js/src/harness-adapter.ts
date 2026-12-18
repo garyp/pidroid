@@ -1,7 +1,7 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations, each on its
 // own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
-// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github`, `tinfoil`, `status-line` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github`, `tinfoil`, `status-line`, `ext-run` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
@@ -122,6 +122,8 @@ import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { StatusLine, setStatusSegment } from "./builtins/status-line/index.ts";
 import statusLinePkg from "./builtins/status-line/package.json";
+import { ExtRun, runRequest, startRun } from "./builtins/ext-run/index.ts";
+import extRunPkg from "./builtins/ext-run/package.json";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
@@ -485,6 +487,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "mcp-http", mcpHttpPkg, McpHttp);
   // The model segment of the status row; its surface is set at the end of `boot` (`setStatusSegment`).
   installBuiltin(registry, "status-line", statusLinePkg, StatusLine);
+  // The `pidroid.ext-run` task kind: taps on extensions' slot surfaces run their handlers in it (`runExtension`).
+  installBuiltin(registry, "ext-run", extRunPkg, ExtRun);
   // Deferred tools cost no context until `tool_search` loads them: it is there whenever a built-in is deferred, whether
   // or not an MCP server is listed (Durable's `tool-search`, `dist/tool-search/tool-search.js`).
   if (registry.snapshot().tools().some(({ tool }) => tool.deferred === true)) registry.install(createToolSearchExtension());
@@ -1095,6 +1099,28 @@ export async function submitUiMessage(
   const submission = await next;
   if (submission === undefined) return { status: "dropped" };
   return outcomeOf(conversation, submission);
+}
+
+/**
+ * Starts a run of an extension handler (`ext-run`, spec §5.6 "One runner task") in listed conversation
+ * `conversationId`: `request` is Rust's `RunRequest` (a tap on a slot surface, or a command) with the extension's
+ * version, `routeToken` the route Rust recorded for it, which the run's gate presents. Resolves with the run's task id
+ * as soon as the task is stored, without waiting for the handler; Rust shows what the run reports. A run is a user's
+ * action, as a submit is: it starts the scheduler (a no-op once started). `NotFound: …` for an unlisted conversation,
+ * `invalid: …` for a malformed request.
+ */
+export async function runExtension(
+  conversationId: string,
+  request: unknown,
+  routeToken: string,
+): Promise<{ taskId: string }> {
+  const { harness } = booted();
+  if (typeof routeToken !== "string" || routeToken === "") throw new Error("invalid: a run needs its route token");
+  const r = runRequest(request);
+  const conversation = await conversationFor(conversationId);
+  const taskId = await startRun(harness, conversation.id, r, routeToken);
+  harness.resume();
+  return { taskId: String(taskId) };
 }
 
 /**

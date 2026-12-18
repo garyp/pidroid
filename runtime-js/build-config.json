@@ -43,7 +43,8 @@
     "ui": [
       "ext",
       "setSlot",
-      "updateSlot"
+      "updateSlot",
+      "onAction"
     ],
     "surface": [
       "ext",

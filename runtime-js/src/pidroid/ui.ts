@@ -3,9 +3,62 @@
 // (slot, key) again replaces it, and `undefined` removes it. Rust authorizes `write /ui/surfaces` (default allow),
 // checks the surface against the slot's catalog and size caps, and applies it all or nothing. Surfaces vanish with the
 // extension (disable, uninstall) and are dropped at boot when their extension did not load.
+//
+// `onAction` registers the extension's handler for taps on its slot surfaces. Rust routes each tap to the extension
+// that holds the tapped surface and the `ext-run` built-in's `pidroid.ext-run` task calls the handler (spec
+// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). The handlers live here, in
+// maps keyed by extension that the extensions' modules fill as they load (every boot), and `uninstallExtension`
+// clears.
 import type { Context } from "@earendil-works/chord/context";
 import { callOf } from "../approvals.ts";
 import { hostCallUntil } from "../host.ts";
+
+/** How a run's `ctx.ui.notify` message reads: the Inbox notice's title follows it. */
+export type NotifyLevel = "info" | "warning" | "error";
+
+/**
+ * What a run's handler gets besides its request: the conversation the run belongs to, a signal aborted when the run is
+ * stopped (pass it to `fetch`, so Rust names the run's requests by its lease), and `ui.notify`, which shows a message
+ * naming the extension in the Inbox (at most three a run).
+ */
+export interface RunContext {
+  conversationId: string;
+  signal: AbortSignal;
+  ui: { notify(message: string, level?: NotifyLevel): void };
+}
+
+/** A tap on one of the extension's slot surfaces: the A2UI action's `name` and `context`, and the surface's slot and key. */
+export interface SlotAction {
+  name: string;
+  context: Record<string, unknown>;
+  slot: string;
+  key: string;
+}
+
+export type ActionHandler = (action: SlotAction, ctx: RunContext) => Promise<void>;
+/** A command's handler: the text typed after the command, and the run's context. */
+export type CommandHandler = (args: string, ctx: RunContext) => Promise<void>;
+
+/** Each extension's `onAction` handler. */
+const actionHandlers = new Map<string, ActionHandler>();
+/** Each extension's command handlers, by command name. Nothing registers commands yet. */
+const commandHandlers = new Map<string, Map<string, CommandHandler>>();
+
+/** Extension `ext`'s `onAction` handler, if it registered one. */
+export function actionHandlerOf(ext: string): ActionHandler | undefined {
+  return actionHandlers.get(ext);
+}
+
+/** Extension `ext`'s handler of command `command`, if it registered one. */
+export function commandHandlerOf(ext: string, command: string): CommandHandler | undefined {
+  return commandHandlers.get(ext)?.get(command);
+}
+
+/** Forgets every handler extension `ext` registered (it was uninstalled). */
+export function forgetExtensionUi(ext: string): void {
+  actionHandlers.delete(ext);
+  commandHandlers.delete(ext);
+}
 
 /** An A2UI surface for a slot. `catalogId` defaults to `pidroid-app`, the app's superset catalog. */
 export interface SlotSurface {
@@ -42,6 +95,12 @@ export function bind(ext: string): {
     opts?: { conversationId?: string },
     context?: Context,
   ): Promise<void>;
+  /**
+   * Sets this extension's handler for taps on its slot surfaces, replacing any it set before. Each tap runs it once,
+   * in its own run: `action` is the tapped component's A2UI action (`name`, `context`) and the surface's `slot` and
+   * `key`. A handler that throws ends its run, and its error shows in the Inbox naming the extension.
+   */
+  onAction(handler: ActionHandler): void;
 } {
   return {
     ext,
@@ -77,6 +136,10 @@ export function bind(ext: string): {
         },
         context?.abortSignal,
       );
+    },
+    onAction: handler => {
+      if (typeof handler !== "function") throw new Error("invalid: onAction takes a function");
+      actionHandlers.set(ext, handler);
     },
   };
 }

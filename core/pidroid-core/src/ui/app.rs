@@ -29,8 +29,8 @@ use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
     UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
     UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
-    UiOpenLink, UiProviderCard, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep,
-    UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiOpenLink, UiProviderCard, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSlots,
+    UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -40,6 +40,8 @@ use crate::ui::conversation::{
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
+use crate::ui_runs::RunRequest;
+use crate::ui_slots::SlotName;
 use crate::vfs::path::check_folder;
 
 /// Most audit rows [`App::activity`] returns.
@@ -227,15 +229,12 @@ impl App {
             }
             order.clone()
         };
-        let entries = crate::ui_slots::read_slots(
-            &self.cfg.agent.data_dir.join("db"),
-            conversation,
-            &order,
-        )
-        .unwrap_or_else(|e| {
-            log::error!(target: LOG, "reading UI slots: {e}");
-            vec![]
-        });
+        let entries =
+            crate::ui_slots::read_slots(&self.cfg.agent.data_dir.join("db"), conversation, &order)
+                .unwrap_or_else(|e| {
+                    log::error!(target: LOG, "reading UI slots: {e}");
+                    vec![]
+                });
         Arc::new(UiSlots::from_entries(conversation, entries))
     }
 
@@ -252,9 +251,15 @@ impl App {
     ) -> Result<(), AppError> {
         let now = self.cfg.agent.clock.now_ms();
         let slot_guard = self.slot().await;
-        self.running(&slot_guard)?
-            .surfaces()
-            .slot_set(slot, ext, key, conversation, entry, 0, now)?;
+        self.running(&slot_guard)?.surfaces().slot_set(
+            slot,
+            ext,
+            key,
+            conversation,
+            entry,
+            0,
+            now,
+        )?;
         Ok(())
     }
 }
@@ -1059,6 +1064,9 @@ impl App {
         let message = check_ui_message(&m.message_json, &m.surface_key)?;
         let target = self.submit_target();
         let conversation = m.conversation_id.clone().or(target.clone());
+        if let Some(slot_key) = parse_slot_key(&m.surface_key) {
+            return self.run_slot_action(slot_key, conversation, &message).await;
+        }
         if message.get("error").is_some()
             && (m.surface_key.starts_with(TOOL_KEY_PREFIX)
                 || (target.is_some() && conversation != target))
@@ -1110,6 +1118,57 @@ impl App {
             .notification_tapped(task_id, key)
             .await
             .map_err(AppError::from)
+    }
+
+    /// A tap on an extension's slot surface (spec §5.6 "Routing"): runs the `onAction` of the
+    /// extension that holds the tapped entry in Rust's slot store ([`Agent::run_extension`]),
+    /// in `conversation`, and returns [`SubmitOutcome::Answered`] once the run has started
+    /// (not when it ends); no model turn. The owner is the store's, never the message's: a tap
+    /// on an entry the conversation does not show is [`SubmitOutcome::Dropped`], and so is a
+    /// renderer error from a slot surface. A tap with no conversation is
+    /// [`AppError::Invalid`]. A suspended agent is reopened first ([`App::slot`]).
+    ///
+    /// [`Agent::run_extension`]: crate::agent::Agent::run_extension
+    async fn run_slot_action(
+        &self,
+        (slot, ext, key): (SlotName, &str, &str),
+        conversation: Option<String>,
+        message: &serde_json::Value,
+    ) -> Result<SubmitOutcome, AppError> {
+        let Some(action) = message.get("action") else {
+            if cfg!(debug_assertions) {
+                log::debug!(target: LOG, "slot surface {slot:?}/{ext}/{key} error not sent: {message}");
+            }
+            return Ok(SubmitOutcome::Dropped);
+        };
+        let Some(conversation) = conversation else {
+            return Err(AppError::Invalid(
+                "a tap on a slot surface names its conversation".into(),
+            ));
+        };
+        let guard = self.slot().await;
+        let agent = self.running(&guard)?;
+        let order = agent.ext_load_order();
+        let owner = agent
+            .surfaces()
+            .slots_for(&conversation, &order)?
+            .into_iter()
+            .find(|e| e.slot == slot && e.ext == ext && e.key == key)
+            .map(|e| e.ext);
+        let Some(owner) = owner else {
+            return Ok(SubmitOutcome::Dropped);
+        };
+        let request = RunRequest::Action {
+            ext: owner,
+            slot: slot.as_str().to_owned(),
+            key: key.to_owned(),
+            action: action.clone(),
+        };
+        agent
+            .run_extension(&conversation, request)
+            .await
+            .map_err(not_found)?;
+        Ok(SubmitOutcome::Answered)
     }
 
     /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a
@@ -1329,9 +1388,36 @@ const TOOL_KEY_PREFIX: &str = "tool:";
 /// `:` and its call id (a tool item's key, `ui::conversation`).
 const MAX_TOOL_KEY: usize = 17 + MAX_CALL_ID;
 
-/// A surface id (`^[A-Za-z0-9_-]{1,64}$`), or `tool:` and 1 to [`MAX_TOOL_KEY`] bytes without
-/// control characters (P6: a tool item's key); else [`AppError::Invalid`].
+/// An extension slot surface's key: this, then `<slot>:<ext>:<key>`.
+const SLOT_KEY_PREFIX: &str = "slot:";
+
+/// The slot, extension and key of slot surface key `key` (`slot:<slot>:<ext>:<key>`, the
+/// extension and key each 1 to 64 of `[A-Za-z0-9_-]`); `None` for any other key.
+fn parse_slot_key(key: &str) -> Option<(SlotName, &str, &str)> {
+    let rest = key.strip_prefix(SLOT_KEY_PREFIX)?;
+    let mut parts = rest.split(':');
+    let (slot, ext, key) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let slot = slot.parse::<SlotName>().ok()?;
+    crate::surfaces::check_key("extension", ext).ok()?;
+    crate::surfaces::check_key("slot key", key).ok()?;
+    Some((slot, ext, key))
+}
+
+/// A surface id (`^[A-Za-z0-9_-]{1,64}$`), `tool:` and 1 to [`MAX_TOOL_KEY`] bytes without
+/// control characters (P6: a tool item's key), or a slot surface's key ([`parse_slot_key`]);
+/// else [`AppError::Invalid`].
 fn check_surface_key(key: &str) -> Result<(), AppError> {
+    if key.starts_with(SLOT_KEY_PREFIX) {
+        return match parse_slot_key(key) {
+            Some(_) => Ok(()),
+            None => Err(AppError::Invalid(
+                "a slot surface's key is slot:<slot>:<extension>:<key>".into(),
+            )),
+        };
+    }
     match key.strip_prefix(TOOL_KEY_PREFIX) {
         Some(k) if (1..=MAX_TOOL_KEY).contains(&k.len()) && !k.chars().any(char::is_control) => {
             Ok(())
