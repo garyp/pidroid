@@ -180,9 +180,10 @@ A built-in extension, `status-line`, sets one `status` segment with key `model`,
 `<folder> · <model> · thinking <level> · <used>/<window>`. A tap calls the catalog function `openModelPicker` (§5.5),
 so the picker stays native.
 
-`ChatStatsLine` stays as the Flutter fallback shown when no status surface is held (first boot before the runtime
-reports, or a status-line extension that failed to render). The "Choose model" chip for a conversation with no model
-remains Flutter's.
+`ChatStatsLine` is removed, with no Flutter fallback (owner, 2026-12-18). With no status surface held (before the
+runtime first reports, or when no extension fills the slot) the status row is empty and takes no height. The
+"Choose model" chip for a conversation with no model moves into the extension too: `/app/conversation` carries a
+display-ready `modelLabel` ("Choose model" when no model is set), and the same tap opens the picker.
 
 The match is close, not pixel-exact: the whole line now sits inside `AgentContentFrame` (an anti-goal in §2 forbids
 extension UI outside it), and the badge is drawn with basic-catalog components. No golden test; a widget test checks
@@ -290,7 +291,7 @@ Rust records who owns what at the points where it is the one deciding:
 ### 5.8 Flutter
 
 - `ConversationPage` (ui/lib/conversation/conversation_page.dart): the status line row becomes a `UiSlotRow` showing
-  the `statusLine` holder, else the `status` segments side by side, else `ChatStatsLine`.
+  the `statusLine` holder, else the `status` segments side by side, else nothing.
 - The shell's body column (ui/lib/shell.dart) gets `aboveComposer` and `belowComposer` stacks around the `Composer`, and
   shows the custom-input surface in the composer's place while one is open.
 - Each slot surface is a `SurfaceView` (ui/lib/home/surface_view.dart) in an `AgentContentFrame`, with strict
@@ -327,7 +328,7 @@ commands, and the catalog functions. A worked example extension ships beside the
 | D4 | Where do slot contents live? | Rust, as with Home pins (owner chose approach 1). |
 | D5 | Authoring model for dialogs that survive suspension | Straight-line async handlers rerun from the top with answers replayed, rather than explicit phase machines. |
 | D6 | Status line updates per token | Bindings to app-filled `/app/conversation` data; no JS per token. |
-| D7 | Fallback when no status surface | Keep `ChatStatsLine` in Flutter as the fallback. |
+| D7 | Fallback when no status surface | None: `ChatStatsLine` is removed and an empty slot takes no height (owner). |
 | D8 | pid-z0h7 | Folded in; attribution from leases where Rust has one, advisory elsewhere. |
 | D9 | Unplaced A2UI tickets (pid-8z7s, pid-s9q7, pid-2l6x, pid-lsyg) | Stay unplaced; not needed here. |
 | D10 | pid-gykd, pid-vx3n | Not in this phase; independent. |
