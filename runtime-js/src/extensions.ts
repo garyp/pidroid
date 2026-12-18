@@ -184,12 +184,13 @@ let toolReports: Promise<unknown> = Promise.resolve();
 
 /**
  * Tells Rust which tools a runtime-made extension provides (or that it is gone), so it can attribute the leases of those
- * tools to it (`ext_runtime_tools`). Best effort: a refusal leaves Rust without the row, as before it knew of them.
+ * tools to it (`ext_runtime_tools`). Best effort: when Rust refuses, the extension stays installed here, its leases are
+ * unattributed, and the refusal is logged.
  */
 function reportTools(args: { ext: string; tools?: string[]; released?: true }): void {
   toolReports = toolReports.then(() => hostCall("ext_runtime_tools", args)).then(
     () => {},
-    () => {},
+    e => console.warn(`ext_runtime_tools for ${args.ext}: ${e instanceof Error ? e.message : String(e)}`),
   );
 }
 

@@ -156,6 +156,33 @@ async fn claiming_another_extensions_tool_is_refused() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Rust refusing an extension's tools after its install ran takes it out of the runtime again.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_tools_uninstall_the_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[ext_with("greeter", "1.0.0", &["greet"])]);
+    let (agent, _server) = start(dir.path()).await;
+    within("deactivate", agent.deactivate("greeter"))
+        .await
+        .unwrap();
+    agent
+        .debug_ext_tools()
+        .set("other", "1.0.0", vec!["greet".into()])
+        .unwrap();
+    let res = within("activate", agent.activate("greeter", "1.0.0")).await;
+    assert!(res.is_err(), "{res:?}");
+    assert!(!agent
+        .debug_extensions()
+        .await
+        .unwrap()
+        .contains_key("greeter"));
+    assert_eq!(
+        agent.debug_ext_tools().owner("greet").as_deref(),
+        Some("other")
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn load_order_is_builtins_then_loading_order() {
     let dir = tempfile::tempdir().unwrap();

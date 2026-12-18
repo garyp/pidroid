@@ -4795,7 +4795,15 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
                 .unwrap_or_default();
             match settings.ext_tools.set(&v.name, &v.version, tools) {
                 Ok(()) => Loaded::Ok,
-                Err(reason) => Loaded::Failed(failed_to_load(&reason)),
+                Err(reason) => {
+                    // Its install ran, so the runtime still offers its tools: take them out
+                    // again, as a turn-off does.
+                    let args = Message::json(json!([v.name]).to_string());
+                    if let Err(e) = parts.rt.call(MODULE, "uninstallExtension", args).await {
+                        log::warn!(target: "pidroid::agent", "uninstalling {}: {e}", v.name);
+                    }
+                    Loaded::Failed(failed_to_load(&reason))
+                }
             }
         }
         // Code that ran before the error (timers it set) stays until the runtime restarts.
