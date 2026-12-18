@@ -7,10 +7,12 @@
 //   it already got returned at once, so it does nothing with side effects before its last question: it shows the plan
 //   and sends its message only once every step is in.
 // - `setSlot` and `updateSlot`: the widget is a surface in `aboveComposer`, the count a surface in `status`. Both are
-//   set for the one conversation (`conversationId`), and the count's text is bound to the data model, so ticking a
-//   step changes it with `updateSlot`.
-// - `onAction`: a tap on a step. The handler keeps no state of its own: every step button carries the plan in its
-//   action context, so a tap works after PiDroid restarts the runtime.
+//   set for the one conversation (`conversationId`). Their text is bound to the surfaces' data models, so ticking a
+//   step changes a few values with `updateSlot` and never rebuilds a component.
+// - `onAction`: a tap on a step. The handler keeps no state of its own: the plan lives in the widget's data model, and
+//   each button's action context binds to it (`{ "@path": ... }`), so the tap carries the step's index and the plan as
+//   the surface shows it, and works after PiDroid restarts the runtime. A second tap that lands before the app has
+//   shown the first one's change still sees the old values; the later tap then wins.
 //
 // The extension adds no tool, so `defineExtension` declares `tools: []`.
 import { defineExtension } from "@earendil-works/pi-durable";
@@ -26,7 +28,13 @@ const MAX_STEPS = 8;
 /** The segment's text: how many steps are done. */
 const count = (done: boolean[]): string => `Plan ${done.filter(Boolean).length}/${done.length}`;
 
-/** The widget: the plan's title, then one borderless button per step; a tap sends `toggle` with the plan. */
+/** A step's button text: a mark for its state, then the step. */
+const label = (step: string, done: boolean): string => `${done ? "✓" : "○"} ${step}`;
+
+/**
+ * The widget: the plan's title, then one borderless button per step. The button's text is bound to `/labels/<i>`, and a
+ * tap sends `toggle` with the step's index, the step and the plan's `done` flags as the surface holds them.
+ */
 function widget(title: string, steps: string[], done: boolean[]) {
   const ids = steps.map((_, i) => `step-${i}`);
   return {
@@ -34,17 +42,20 @@ function widget(title: string, steps: string[], done: boolean[]) {
       { id: "root", component: "Card", child: "body" },
       { id: "body", component: "Column", children: ["title", ...ids] },
       { id: "title", component: "Text", text: title },
-      ...steps.flatMap((step, i) => [
+      ...steps.flatMap((_, i) => [
         {
           id: ids[i],
           component: "Button",
           variant: "borderless",
           child: `${ids[i]}-label`,
-          action: { event: { name: "toggle", context: { index: i, title, steps, done } } },
+          action: {
+            event: { name: "toggle", context: { index: i, step: { "@path": `/steps/${i}` }, done: { "@path": "/done" } } },
+          },
         },
-        { id: `${ids[i]}-label`, component: "Text", text: `${done[i] ? "✓" : "○"} ${step}` },
+        { id: `${ids[i]}-label`, component: "Text", text: { "@path": `/labels/${i}` } },
       ]),
     ],
+    data: { steps, done, labels: steps.map((s, i) => label(s, done[i] === true)) },
   };
 }
 
@@ -88,19 +99,15 @@ registerCommand("plan", {
   },
 });
 
-/** `v` as a list of strings, or `undefined`. */
-const strings = (v: unknown): string[] | undefined =>
-  Array.isArray(v) && v.every(s => typeof s === "string") ? (v as string[]) : undefined;
-
 onAction(async (action, ctx) => {
   if (action.name !== "toggle" || action.slot !== "aboveComposer" || action.key !== KEY) return;
-  const { index, title, steps, done } = action.context;
-  const list = strings(steps);
-  if (typeof index !== "number" || typeof title !== "string" || list === undefined || !Array.isArray(done)) return;
+  const { index, step, done } = action.context;
+  if (typeof index !== "number" || !Number.isInteger(index) || typeof step !== "string") return;
+  if (!Array.isArray(done) || index < 0 || index >= done.length) return;
   const flags = done.map(d => d === true);
-  if (!Number.isInteger(index) || index < 0 || index >= list.length || flags.length !== list.length) return;
   flags[index] = !flags[index];
   const opts = { conversationId: ctx.conversationId };
-  await setSlot("aboveComposer", KEY, widget(title, list, flags), opts);
+  await updateSlot("aboveComposer", KEY, `/done/${index}`, flags[index], opts);
+  await updateSlot("aboveComposer", KEY, `/labels/${index}`, label(step, flags[index] === true), opts);
   await updateSlot("status", KEY, "/label", count(flags), opts);
 });

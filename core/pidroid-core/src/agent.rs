@@ -6150,11 +6150,12 @@ fn ui_slot_update_fn(
     })
 }
 
-/// A [`SurfaceError`] as JS sees it: `invalid: …`, `LimitExceeded: …` or `SqlError: …`.
+/// A [`SurfaceError`] as JS sees it: `invalid: …`, `LimitExceeded: …`, `NotFound: …` or `SqlError: …`.
 pub(crate) fn surface_error(e: SurfaceError) -> String {
     match e {
         SurfaceError::Invalid(why) => format!("invalid: {why}"),
         e @ SurfaceError::TooLarge(_) => e.to_string(),
+        SurfaceError::NotFound(what) => format!("NotFound: no surface {what}"),
         e => format!("SqlError: {e}"),
     }
 }

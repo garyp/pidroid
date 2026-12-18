@@ -2,7 +2,7 @@
 
 How an extension shapes what the user sees and does in the app: commands in the composer's `/` sheet, surfaces in the chat screen's UI slots, dialogs in place of the composer, taps on those surfaces, and the older ways (tool views, generated UI, pinned surfaces). Read [extensions.md](extensions.md) first: this page assumes you know `defineExtension`, `package.json` and the test sandbox. An extension that needs no UI does not need this page.
 
-An extension cannot ship Flutter code. It describes UI as A2UI components (JSON) and the app draws them. Everything an extension puts on screen is drawn inside the app's own frame for agent content, which marks it as the extension's; the app's own controls (approval cards, the header of a dialog that names the extension) are outside it and no extension can draw or answer them.
+An extension cannot ship Flutter code. It describes UI as A2UI components (JSON) and the app draws them. Everything an extension puts on screen is drawn inside the app's frame for agent content, a plain box that marks it as content an agent wrote, not part of the app; the app's own controls (approval cards, the header of a dialog that names the extension) are outside it and no extension can draw or answer them.
 
 All of it goes through one module, `pidroid:ui`:
 
@@ -48,7 +48,7 @@ registerCommand("plan", {
 });
 ```
 
-- **Name:** `^[a-z][a-z0-9-]{0,31}$`: a lowercase letter, then up to 31 lowercase letters, digits and `-`. Anything else throws `invalid: …` when the module loads. `description` is a string, shown in the sheet (cut to 200 characters). At most 256 commands are listed across all extensions.
+- **Name:** `^[a-z][a-z0-9-]{0,31}$`: a lowercase letter, then up to 31 lowercase letters, digits and `-`. Anything else throws `invalid: …` when the module loads. `description` is a string, shown in the sheet (cut to 200 characters). The app lists at most 256 commands across all extensions: a report of more is refused whole, the `/` sheet keeps the previous list, and the runtime logs a warning.
 - **Where it shows:** the `/` button next to the composer (or `/` typed first in an empty field) opens a sheet whose **Commands** section lists every extension's commands, each with its description and its extension's name, before the prompts and skills. Choosing one runs it at once, with the text in the composer as `args` (trimmed), and clears the composer.
 - **Clashes:** a name that only one extension registers is listed bare, `/plan`. When several extensions register the same name, every one of them is listed with a suffix counted from 1 in extension load order: `/review:1`, `/review:2`.
 - **Runs:** each choice starts one run of the handler, a Durable task of PiDroid's (`pidroid.ext-run`) that belongs to the conversation. Commands run whether or not the agent is busy. The Stop button and a conversation's abort end the conversation's runs, as does disabling, uninstalling or replacing the extension.
@@ -81,7 +81,7 @@ await setSlot("status", "count", undefined, { conversationId }); // remove it
 
 A surface is `{ components, data?, catalogId? }`. `components` is a flat A2UI v1.0 component list with one component whose `id` is `root` (the same form `pidroid.toolViews` components take; the a2ui skill, `/resources/skills/a2ui/SKILL.md`, lists every component and function). `data` is the data model the components bind to with `{ "@path": "/label" }`. `catalogId` defaults to `pidroid-app`, the app's catalog: everything the chat's catalog and the charts catalog have, plus the [app actions](#app-actions). It may also be the basic catalog's id, `https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json`.
 
-`updateSlot(slot, key, path, value)` sets `value` at a JSON Pointer in that surface's data, as A2UI's `updateDataModel` does (`null` removes an object key; `undefined` throws). It rejects with `NotFound` when the extension has no surface at that slot, key and scope. Both calls reject, and change nothing, with `invalid: …` (a bad slot, key, surface or path) or `LimitExceeded: …` (past a limit below).
+`updateSlot(slot, key, path, value)` sets `value` at a JSON Pointer in that surface's data, as A2UI's `updateDataModel` does (`null` removes an object key; `undefined` throws). It rejects with `NotFound: …` when the extension has no surface at that slot, key and scope. Both calls reject, and change nothing, with `invalid: …` (a bad slot, key, surface or path) or `LimitExceeded: …` (past a limit below).
 
 | Slot | Kind | Holds | Size |
 |---|---|---|---|
@@ -92,10 +92,10 @@ A surface is `{ components, data?, catalogId? }`. `components` is a flat A2UI v1
 
 - **Stacking** slots show every extension's every key, ordered by `opts.order` (a number, default 0), then by extension load order, then by key.
 - **Last-wins** (`statusLine`): the surface of the extension that set it last. Removing it (`undefined`) shows the previous holder's surface again if one is still held, else the status segments. While any `statusLine` is shown, the `status` segments are hidden, including PiDroid's own model segment: replace the line only when you mean to take over the whole row.
-- **The widget stacks** (`aboveComposer`, `belowComposer`) together take at most 40% of the screen's height, then scroll. A slot with nothing in it takes no height.
+- **The widget stacks:** each (`aboveComposer`, `belowComposer`) takes at most 40% of the screen's height on its own, then scrolls. A slot with nothing in it takes no height.
 - **The built-in status segment:** PiDroid's own `status-line` extension holds a `status` segment with key `model`: the provider, folder, model, thinking level and context use, which opens the model picker when tapped. Add your own segment beside it with `status`.
 - **Scope:** without `opts.conversationId` a surface shows in every conversation; with it, only in that conversation. A conversation-scoped surface hides a global one with the same slot, key and extension. `updateSlot` takes the same `opts.conversationId` and changes the entry of that scope. Slots show only for the conversation that is open: on Home, Inbox and Settings no slot shows.
-- **Ownership:** a surface belongs to the extension that set it, under its `(slot, key, scope)`. An extension changes and removes only its own. The user can see which extension owns what: the app draws every surface in a frame for agent content.
+- **Ownership:** a surface belongs to the extension that set it, under its `(slot, key, scope)`. An extension changes and removes only its own. Slot surfaces do not show the extension's name; only a dialog's header does.
 - **Limits:** at most 8 keys per extension per slot (across scopes); components plus data at most 32 KiB per surface; one `updateSlot` value at most 64 KiB; `key` and `conversationId` match `^[A-Za-z0-9_-]{1,64}$`. Rust accepts every update but pushes slot changes to the app at most 4 times a second (the newest wins), so an extension that updates fast costs the UI nothing extra.
 - **Lifecycle:** surfaces survive restarts of PiDroid's runtime and the app. They disappear when the extension is turned off or uninstalled, and at start for an extension that did not load. Nothing re-sends them, so set a surface once and update it; set it again only to change its components.
 - **Authorization:** `setSlot` and `updateSlot` need `write /ui/surfaces`, which is allowed by default.
@@ -143,7 +143,7 @@ A dialog ends the run's step: the run sleeps until the user answers, holding no 
 
 - Code before a dialog runs again on every wake. Keep it free of side effects, or put the side effects after the last dialog. A slot set before a dialog is set again (harmless if it is the same surface); a counter incremented before a dialog counts every wake.
 - `ctx.sendUserMessage` is deduplicated for you: each call gets an id from the run and its place among the run's `sendUserMessage` calls, and the conversation drops the repeat. Keep the calls in the same order on every pass.
-- `ctx.ui.notify` before a dialog shows again on each wake. Notify after the last dialog.
+- `ctx.ui.notify` before a dialog shows again on each wake. Notify after the last dialog. The three-message cap counts across wakes, so repeats can use it up and drop the run's own failure message.
 - Await one dialog at a time. Do not race a dialog against anything (`Promise.race`, `Promise.all` of two dialogs): the run parks at the first dialog that needs an answer, and only that one shows.
 - Make the handler decide the same way on every pass. The answers are the same, but `Date.now()`, `Math.random()` and anything read from outside can differ between passes.
 - A run is bound to the extension version it started on. If the extension is disabled, uninstalled or replaced, its runs are aborted and their dialogs cleared, so an answer never reaches code that changed.
@@ -174,10 +174,11 @@ onAction(async (action, ctx) => {
 ```
 
 - The handler runs once per tap, in its own run, on the extension that holds the tapped surface (Rust looks the owner up in its own store, not in the message). With no handler registered, a tap ends its run with an error snackbar.
-- `action.context` holds the values the component declared, with `{ "@path": … }` bindings resolved at the moment of the tap. A handler keeps no state of its own that a restart would lose: `plan-notes` puts the whole plan in each button's context and rebuilds the widget from a tap.
+- `action.context` holds the values the component declared, with `{ "@path": … }` bindings resolved at the moment of the tap. A handler should keep no state that a restart would lose: `plan-notes` keeps the plan in the widget's data model and binds each button's context to it (`step: { "@path": "/steps/0" }`), so a tap carries its step's index and the plan as the surface shows it. A second tap that lands before the app has shown the first one's change sees the old values.
 - An action that is a `functionCall` (such as `openModelPicker`) runs in the app and never reaches `onAction`.
 - Taps usually finish in one step. They may use dialogs and `sendUserMessage` like a command, and follow the same [rerun rule](#the-rerun-rule). A tap's run shows as a chat row ("Action &lt;name&gt; · &lt;extension&gt;") only if it asks the user for approval, so ordinary taps on a status segment or widget do not fill the chat.
 - A handler that throws ends its run, and the error shows as a snackbar naming the extension.
+- **CPU:** a handler's JavaScript gets 2 s of CPU between awaits on the host (`RuntimeLimits.cpu_slice`); time spent waiting for the host, a dialog or the user does not count. A longer synchronous stretch is stopped and the run fails with an error. This holds for commands too.
 
 ## Approvals in commands and taps
 

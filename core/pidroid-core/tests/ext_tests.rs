@@ -145,8 +145,10 @@ async fn plan_notes_example_suite_passes() {
             "plan-notes > registers /plan and a tap handler",
             "plan-notes > asks for steps until one is empty, then shows the plan and the count",
             "plan-notes > shows nothing when the first dialog is cancelled",
-            "plan-notes > ticks a step off on a tap, and updates the count",
+            "plan-notes > runs side effects only on the pass that has every answer",
+            "plan-notes > ticks a step off on a tap, changing only the step's data and the count",
             "plan-notes > ticks a done step off again",
+            "plan-notes > binds each step button to the plan's data, carrying only its index",
             "plan-notes > ignores a tap it does not understand",
         ]
     );

@@ -67,30 +67,66 @@ describe("plan-notes", () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  it("ticks a step off on a tap, and updates the count", async () => {
+  it("runs side effects only on the pass that has every answer", async () => {
+    setSlotMock.mockReset();
+    // Each wake runs the handler from the top with the answers given so far; the first unanswered dialog never settles,
+    // as a dialog that parks the run does.
+    const answers = ["Write tests", "Ship it", ""];
+    const sends: unknown[] = [];
+    for (let given = 0; given <= answers.length; given++) {
+      const stored = answers.slice(0, given);
+      let asked = 0;
+      const ctx = {
+        conversationId: "c1",
+        ui: {
+          notify: vi.fn(),
+          input: vi.fn(async () => (asked < stored.length ? stored[asked++] : new Promise<never>(() => {}))),
+        },
+        sendUserMessage: vi.fn(async (...a: unknown[]) => void sends.push(a[0])),
+      };
+      const pass = handler.handler("Release", ctx).then(() => "done");
+      const settled = await Promise.race([pass, new Promise<string>(resolve => setTimeout(() => resolve("parked"), 20))]);
+      expect(settled).toBe(given === answers.length ? "done" : "parked");
+      expect(setSlotMock).toHaveBeenCalledTimes(given === answers.length ? 2 : 0);
+    }
+    expect(sends).toHaveLength(1);
+  });
+
+  it("ticks a step off on a tap, changing only the step's data and the count", async () => {
     setSlotMock.mockReset();
     updateSlotMock.mockReset();
-    const context = { index: 1, title: "Release", steps: ["Write tests", "Ship it"], done: [false, false] };
+    const context = { index: 1, step: "Ship it", done: [false, false] };
     await tap({ name: "toggle", context, slot: "aboveComposer", key: "plan" }, { conversationId: "c1" });
-    const above = setsOf("aboveComposer");
-    expect(above).toHaveLength(1);
-    const text = JSON.stringify(above[0]?.[1]);
-    expect(text).toContain("○ Write tests");
-    expect(text).toContain("✓ Ship it");
-    expect(updateSlotMock).toHaveBeenCalledWith("status", "plan", "/label", "Plan 1/2", { conversationId: "c1" });
+    const opts = { conversationId: "c1" };
+    expect(setSlotMock).not.toHaveBeenCalled();
+    expect(updateSlotMock).toHaveBeenCalledWith("aboveComposer", "plan", "/done/1", true, opts);
+    expect(updateSlotMock).toHaveBeenCalledWith("aboveComposer", "plan", "/labels/1", "✓ Ship it", opts);
+    expect(updateSlotMock).toHaveBeenCalledWith("status", "plan", "/label", "Plan 1/2", opts);
   });
 
   it("ticks a done step off again", async () => {
     updateSlotMock.mockReset();
-    const context = { index: 0, title: "Release", steps: ["A", "B"], done: [true, true] };
+    const context = { index: 0, step: "A", done: [true, true] };
     await tap({ name: "toggle", context, slot: "aboveComposer", key: "plan" }, { conversationId: "c1" });
-    expect(updateSlotMock).toHaveBeenCalledWith("status", "plan", "/label", "Plan 1/2", { conversationId: "c1" });
+    const opts = { conversationId: "c1" };
+    expect(updateSlotMock).toHaveBeenCalledWith("aboveComposer", "plan", "/labels/0", "○ A", opts);
+    expect(updateSlotMock).toHaveBeenCalledWith("status", "plan", "/label", "Plan 1/2", opts);
+  });
+
+  it("binds each step button to the plan's data, carrying only its index", async () => {
+    setSlotMock.mockReset();
+    const { ctx } = runContext(["A", ""]);
+    await handler.handler("", ctx);
+    const text = JSON.stringify(setsOf("aboveComposer")[0]?.[1]);
+    expect(text).toContain('"index":0');
+    expect(text).toContain('"@path":"/steps/0"');
+    expect(text).toContain('"@path":"/done"');
   });
 
   it("ignores a tap it does not understand", async () => {
     setSlotMock.mockReset();
     updateSlotMock.mockReset();
-    await tap({ name: "toggle", context: { index: 5, title: "x", steps: ["A"], done: [false] }, slot: "aboveComposer", key: "plan" }, { conversationId: "c1" });
+    await tap({ name: "toggle", context: { index: 5, step: "A", done: [false] }, slot: "aboveComposer", key: "plan" }, { conversationId: "c1" });
     await tap({ name: "other", context: {}, slot: "aboveComposer", key: "plan" }, { conversationId: "c1" });
     expect(setSlotMock).not.toHaveBeenCalled();
     expect(updateSlotMock).not.toHaveBeenCalled();

@@ -493,6 +493,23 @@ async fn slot_set_host_fn_stores_entry() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// `updateSlot` on an entry the extension does not hold rejects with `NotFound`, not a database error.
+#[tokio::test(flavor = "multi_thread")]
+async fn slot_update_of_a_missing_entry_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[greeter("greeter")]);
+    let (agent, _server) = start(dir.path()).await;
+    let err = host(
+        &agent,
+        "ui_slot_update",
+        json!({"ext": "greeter", "slot": "status", "key": "gone", "path": "/n", "value": 2}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.starts_with("NotFound: no surface "), "{err}");
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn slot_set_claiming_other_ext_in_a_call_is_refused() {
     let dir = tempfile::tempdir().unwrap();
