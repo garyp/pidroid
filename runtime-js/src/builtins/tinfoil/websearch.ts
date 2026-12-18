@@ -27,7 +27,7 @@ import type { Enclave } from "./enclave.ts";
 /** The web-search enclave's origin: the only one these tools reach for `results` mode and `tinfoil_web_fetch`. */
 export const WEBSEARCH_ORIGIN = "https://websearch.tinfoil.sh";
 /** The model `answer` mode uses when the call names none. */
-export const DEFAULT_ANSWER_MODEL = "gpt-oss-120b";
+export const DEFAULT_ANSWER_MODEL = "deepseek-v4-1-flash";
 
 /** Most characters of one result's content, and of the whole text a tool returns. */
 const MAX_RESULT_CHARS = 1500;

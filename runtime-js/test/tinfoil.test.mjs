@@ -1023,7 +1023,7 @@ test("web_search_answer_mode_asks_a_chat_model_with_the_search_option", async ()
     assert.equal(mock.chats().length, 1);
     assert.equal(mock.chats()[0].body.includes("plaintext marker"), false);
     const sent = JSON.parse(mock.opened[0]);
-    assert.equal(sent.model, "gpt-oss-120b");
+    assert.equal(sent.model, "deepseek-v4-1-flash");
     assert.equal(sent.stream, false);
     assert.deepEqual(sent.messages, [{ role: "user", content: "capital of France (plaintext marker)" }]);
     assert.deepEqual(sent.web_search_options, { filters: { allowed_domains: ["a.example"] } });
@@ -1110,7 +1110,7 @@ test("web_tools_declare_a_net_request_and_untrusted_content", () => {
   const says = m.declarationOf("web_search").agentSays;
   assert.equal(says({ query: "tide times" }), "Search the web (results) for: tide times");
   assert.equal(says({ query: "tide times", mode: "answer", model: "llama3-3-70b" }), "Search the web (answer with llama3-3-70b) for: tide times");
-  assert.match(says({ query: "q", mode: "answer" }), /with gpt-oss-120b/);
+  assert.match(says({ query: "q", mode: "answer" }), /with deepseek-v4-1-flash/);
   const longUrl = "https://a.example/" + "x".repeat(900) + "?secret=1";
   assert.ok(m.declarationOf("tinfoil_web_fetch").agentSays({ urls: ["https://b.example/", longUrl] }).endsWith(longUrl), "every URL shown in full");
   assert.match(m.declarationOf("tinfoil_web_fetch").agentSays({ urls: ["https://a.example/", "https://b.example/"] }), /^Fetch 2 page\(s\): https:\/\/a\.example\/, https:\/\/b\.example\//);
