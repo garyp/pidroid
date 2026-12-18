@@ -42,7 +42,12 @@ const MAX_QUERY_CHARS = 400;
 const MAX_ANSWER_BYTES = 1_000_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 
-/** Search categories the server takes. */
+/**
+ * Search categories the server takes. Copied from the server's source, github.com/tinfoilsh/confidential-websearch: the
+ * `Category` constants in `internal/search/search.go` and the `category` field's description in
+ * `internal/server/handlers.go` (the server rejects any other value). Compare them when updating. The schema below
+ * offers exactly these, so a category the server adds later is refused here until the list is changed.
+ */
 const CATEGORIES = ["company", "people", "research paper", "news", "personal site", "financial report"] as const;
 
 /** What the tools need from their surroundings; tests replace the key check and the model list. */
