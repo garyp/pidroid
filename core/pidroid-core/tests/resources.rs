@@ -31,7 +31,7 @@ const DOCS_SECTION: &str = "PiDroid documentation (read only when the user asks 
 - Examples: /resources/examples (extensions)
 - Package sources: /resources/src (Pi Durable, pi-ai, pi-schema, chord, pi-codemode: README, .d.ts types and compiled .js)
 - When reading PiDroid docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory
-- When asked about: how PiDroid works (docs/how-pi-works.md), extensions (docs/extensions.md, examples/durable/, examples/extensions/), skills (docs/skills.md), codemode scripts (docs/codemode.md)
+- When asked about: how PiDroid works (docs/how-pi-works.md), extensions (docs/extensions.md, docs/extension-ui.md for commands and UI slots, examples/durable/, examples/extensions/), skills (docs/skills.md), codemode scripts (docs/codemode.md)
 - Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.";
 
 /// Request 0 gets `first` (if any), every later request the hello fixture.
@@ -95,6 +95,7 @@ async fn resources_installed_and_readable() {
     let agent = start(dir.path(), &server).await;
     for path in [
         "/resources/docs/extensions.md",
+        "/resources/docs/extension-ui.md",
         "/resources/src/@earendil-works/pi-durable/package.json",
     ] {
         let info = host(&agent, "vfs_info", json!({ "path": path }))
@@ -133,6 +134,33 @@ async fn example_draft_shipped() {
     .unwrap();
     let m = pidroid_core::ext::parse_manifest(&json).unwrap();
     assert_eq!(m.name, "ask-before-sharing");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// The `plan-notes` example ships as an installable draft: its `package.json` is a valid manifest, and it is the
+/// worked example `docs/extension-ui.md` points to.
+#[tokio::test]
+async fn plan_notes_example_shipped() {
+    let server = server(None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let base = "/resources/examples/extensions/plan-notes";
+    for f in ["package.json", "index.ts", "test.ts"] {
+        let info = host(&agent, "vfs_info", json!({ "path": format!("{base}/{f}") }))
+            .await
+            .unwrap_or_else(|e| panic!("{f}: {e:?}"));
+        assert_eq!(info["kind"], "file", "{f}");
+    }
+    let json = std::fs::read(
+        dir.path()
+            .join("vfs/resources/examples/extensions/plan-notes/package.json"),
+    )
+    .unwrap();
+    let m = pidroid_core::ext::parse_manifest(&json).unwrap();
+    assert_eq!(m.name, "plan-notes");
+    let doc =
+        std::fs::read_to_string(dir.path().join("vfs/resources/docs/extension-ui.md")).unwrap();
+    assert!(doc.contains("examples/extensions/plan-notes/"));
     within("close", agent.close()).await.unwrap();
 }
 

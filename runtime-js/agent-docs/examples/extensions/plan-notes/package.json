@@ -1,0 +1,10 @@
+{
+  "name": "plan-notes",
+  "version": "1.0.0",
+  "description": "A /plan command that asks for steps, shows them above the composer and counts them in the status row.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts"
+  }
+}

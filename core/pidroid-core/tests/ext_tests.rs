@@ -129,6 +129,29 @@ async fn skill_pack_example_suite_passes() {
     assert_eq!(report.passed, ["skill-pack > installs under its name"]);
 }
 
+/// The shipped `plan-notes` example passes its tests: the sandbox's `pidroid:ui` mock lets the test read the command
+/// and tap handlers the extension registers and call them.
+#[tokio::test]
+async fn plan_notes_example_suite_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = run(&ext_tests(dir.path()), &shipped_example("plan-notes"))
+        .await
+        .unwrap();
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(
+        report.passed,
+        [
+            "plan-notes > installs under its name, with no tools",
+            "plan-notes > registers /plan and a tap handler",
+            "plan-notes > asks for steps until one is empty, then shows the plan and the count",
+            "plan-notes > shows nothing when the first dialog is cancelled",
+            "plan-notes > ticks a step off on a tap, and updates the count",
+            "plan-notes > ticks a done step off again",
+            "plan-notes > ignores a tap it does not understand",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn reference_suite_passes_within_ten_seconds() {
     let dir = tempfile::tempdir().unwrap();
