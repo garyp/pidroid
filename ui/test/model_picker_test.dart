@@ -346,8 +346,34 @@ void main() {
     );
   });
 
-  // A long model name wraps inside the surface's frame: no overflow, and the row stays within
-  // the slot surface's height cap.
+  // The status row is one line high: a long model name is cut, not wrapped over more lines.
+  testWidgets('stats_line_long_name_is_cut_to_one_line', (tester) async {
+    await pumpStatusChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([]),
+      state: live(agent: chatAgent(modelName: 'N')),
+    );
+    final short = tester.getSize(statusRow()).height;
+    final name = 'N' * 300;
+    await pumpStatusChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([]),
+      state: live(agent: chatAgent(modelName: name)),
+    );
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(statusRow()).height, short);
+    // Cut, not dropped: the text is still there inside the frame.
+    expect(
+      find.descendant(
+        of: statusRow(),
+        matching: find.textContaining(name, findRichText: true),
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('stats_line_long_name_stays_bounded', (tester) async {
     final name = 'N' * 300;
     await pumpStatusChat(

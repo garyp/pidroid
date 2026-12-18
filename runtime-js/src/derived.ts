@@ -33,10 +33,10 @@ import { Schedule } from "./builtins/schedule/index.ts";
 import { Skills } from "./builtins/skills/index.ts";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
 import { Stamp } from "./builtins/stamp/index.ts";
+import { StatusLine } from "./builtins/status-line/index.ts";
 import { Tickets } from "./builtins/tickets/index.ts";
 import { Tinfoil } from "./builtins/tinfoil/index.ts";
 import { WorkingFolder } from "./builtins/working-folder/index.ts";
-import { StatusLine } from "./builtins/status-line/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
 
@@ -61,12 +61,12 @@ export const BUILTINS: Record<string, unknown> = {
   skills: Skills,
   "source-edit": SourceEdit,
   stamp: Stamp,
+  "status-line": StatusLine,
   tickets: Tickets,
   tinfoil: Tinfoil,
   "user-instructions": UserInstructions,
   "web-fetch": WebFetch,
   "working-folder": WorkingFolder,
-  "status-line": StatusLine,
 };
 
 export type DerivedDescription = {

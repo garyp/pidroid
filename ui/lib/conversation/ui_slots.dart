@@ -85,7 +85,8 @@ class _UiSlotsBuilderState extends State<UiSlotsBuilder> {
 }
 
 /// The status row: the `statusLine` surface when there is one, else the `status` segments
-/// side by side; nothing (no height) when both are empty.
+/// side by side, each sharing the width and cut to one line's height; nothing (no height)
+/// when both are empty.
 class UiSlotRow extends StatelessWidget {
   const UiSlotRow({
     super.key,
@@ -108,6 +109,11 @@ class UiSlotRow extends StatelessWidget {
     if (s == null || !hasContent(s)) return const SizedBox.shrink();
     final line = s.statusLine;
     final surfaces = line != null ? [line] : s.status;
+    // One line high (a touch target's height, scaled with the user's font size, plus the
+    // frame's padding): a taller segment is cut, and scrolls inside its frame. Flutter text
+    // in a surface does not take its line limit from the host, so the height is the limit.
+    final oneLine =
+        MediaQuery.textScalerOf(context).scale(kMinInteractiveDimension) + 16;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
       child: Row(
@@ -120,6 +126,7 @@ class UiSlotRow extends StatelessWidget {
                 surface: surface,
                 conversationId: conversationId,
                 live: live,
+                maxHeight: oneLine,
               ),
             ),
         ],
@@ -180,11 +187,15 @@ class UiSlotSurfaceView extends StatefulWidget {
     required this.surface,
     required this.conversationId,
     this.live,
+    this.maxHeight = slotSurfaceMaxHeight,
   });
 
   final UiSlotSurface surface;
   final String conversationId;
   final UiLive? live;
+
+  /// The surface's height cap; taller content scrolls inside its frame.
+  final double maxHeight;
 
   @override
   State<UiSlotSurfaceView> createState() => _UiSlotSurfaceViewState();
@@ -217,7 +228,7 @@ class _UiSlotSurfaceViewState extends State<UiSlotSurfaceView> {
 
   @override
   Widget build(BuildContext context) => ConstrainedBox(
-    constraints: const BoxConstraints(maxHeight: slotSurfaceMaxHeight),
+    constraints: BoxConstraints(maxHeight: widget.maxHeight),
     child: SurfaceView(
       surface: _stored,
       openModelPicker: _openModelPicker,
