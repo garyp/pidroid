@@ -153,8 +153,8 @@ built-in's helper if the builder finds that cheap to expose. The builder decides
 - **Ownership:** a slot entry is keyed by `(slot, extension, key, scope)`. An extension changes only its own entries
   (with the trust-model caveat in §5.7).
 - **Limits** (the builder may tune them): 8 keys per extension per slot; components plus data at most 32 KiB per entry,
-  checked by Rust with `validate_components`; at most 4 accepted updates per second per entry, later ones coalesced by
-  Rust (the newest wins) and delivered on the next tick.
+  checked by Rust with `validate_components`; Rust accepts every update but pushes slot changes to
+  the app at most 4 times a second (the newest state wins), so a fast-updating extension costs no extra UI work.
 - **Lifecycle:** Rust deletes an extension's entries when it is disabled or uninstalled, and at boot drops entries of
   extensions that are not loaded. Entries survive runtime restarts and suspension.
 
@@ -166,7 +166,7 @@ conversation data without JS:
 - `/app/conversation`: `provider`, `providerLabel`, `model`, `modelName`, `thinkingLevel`, `contextTokens`,
   `contextWindow`, `folder`, `busy`, plus display-ready text so surfaces need no formatting functions:
   `folderName` (the last path segment, empty for `/workspace`, as `ChatStatsLine` shows it today), `contextText`
-  (`formatTokens` output such as `12k/200k`, with `–` for unknown counts). Sourced from the feed's `FeedAgent` and `FeedLive` (runtime-js/src/ui-feed.ts), which
+  (`formatTokens` output such as `12k / 200k`, as the line shows it today, with `–` for unknown counts). Sourced from the feed's `FeedAgent` and `FeedLive` (runtime-js/src/ui-feed.ts), which
   Rust already holds for the open conversation.
 
 Flutter writes `/app` into each slot surface's processor when the values change; writes from an extension to `/app`
@@ -260,8 +260,8 @@ rest of the boot report, and the composer's `/` sheet (ui/lib/composer.dart) lis
 before prompts and skills. Choosing one with text after it runs it with that text as `args`. Name clashes get Pi's
 suffixes in load order (`review:1`, `review:2`). Composer slots and custom input belong to their conversation: they show above, below or in place of the
 composer only while that conversation is the open tab. On Home and Settings no slots show. A dialog opened for a
-conversation that isn't open waits; the conversation's row in the drawer shows the existing waiting-on-you badge until
-it is answered. (Builder check; my call.)
+conversation that isn't open waits; the conversation's row in the drawer shows a new waiting badge until it is answered
+(the drawer has no per-conversation badge today; `UiConversationMeta` gains a `waiting` flag). (Builder check; my call.)
 
 Commands run whether or not the agent is busy; `sendUserMessage`
 follows Durable's inbox (`whenBusy` "steer" or "followUp").
@@ -285,8 +285,15 @@ Rust records who owns what at the points where it is the one deciding:
   "Approvals in runs").
 - Outside both (a hook, a background task), the extension name comes from the module instance, as today. This is
   advisory and documented as such (§3).
-- The same lookup replaces the caller-claimed id in `ext_propose`, `open_pull_request` and `js_overlay_export`, and in
-  `surface_apply`'s `ext == "a2ui"` check where a lease exists, which closes pid-z0h7.
+- The same lookup replaces the caller-claimed id where a lease exists: `ext_propose` and `ext_edit`
+  (core/pidroid-core/src/ext/proposal.rs, `PROPOSER` check) and `surface_apply`'s `ext == "a2ui"` check
+  (core/pidroid-core/src/agent.rs). `source_propose` already checks its lease's tool (`tool_call_only`,
+  core/pidroid-core/src/jsbuild/proposal.rs) and is the model. The ticket also names `open_pull_request` and
+  `js_overlay_export`; no host functions by those names exist in the tree (checked 2026-12-18), so they need nothing.
+  This closes pid-z0h7.
+- Rust learns each extension's tools from the value the generated install module already returns (`{tools,
+  providers}` from `installExtension`), which `load_version` and `hot_load` (core/pidroid-core/src/agent.rs) discard
+  today, and from a new report when the runtime creates an extension itself (`installRuntimeExtension`).
 
 ### 5.8 Flutter
 
@@ -349,7 +356,7 @@ read it, and `extensions.md` stays the core guide (owner, 2026-12-18):
 | D16 | Tool-to-extension table | Keyed by extension and version; replaced on reinstall, released on uninstall or disable; runtime-created extensions report too. |
 | D17 | Status line look | A close match inside `AgentContentFrame`, fed display-ready text from `/app`; no golden test. |
 | D18 | App-action functions | A separate `pidroid-app` catalog, given to slot and custom-input surfaces only. |
-| D19 | Slots outside the conversation tab | Shown only on their conversation's tab; a dialog for another conversation waits with the drawer's waiting badge. |
+| D19 | Slots outside the conversation tab | Shown only on their conversation's tab; a dialog for another conversation waits, with a new waiting badge on its drawer row. |
 | D20 | `sendUserMessage` replays | Deduplicated automatically by a `requestId` from the run and call index. |
 | D21 | Agent docs layout | UI material in a new `extension-ui.md`; `extensions.md` links to it (owner). |
 

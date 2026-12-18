@@ -2,7 +2,7 @@
 id: pid-z0h7
 status: open
 deps: [pid-xefg]
-links: [pid-dk3l]
+links: [pid-dk3l, pid-1lcd]
 created: 2026-12-13T15:15:41Z
 type: bug
 priority: 2
