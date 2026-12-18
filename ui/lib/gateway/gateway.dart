@@ -85,6 +85,10 @@ abstract interface class Gateway {
   /// push per 250 ms). Works while the agent is closed. Throws [UiError] (`invalid`: not a
   /// conversation id).
   Stream<UiSlots> uiSlots(String conversationId);
+
+  /// The transient messages of extension runs (a run's `ctx.ui.notify` text, or why it
+  /// failed), for any conversation, as Rust sends them; none is stored or sent again.
+  Stream<UiRunNotice> runNotices();
   Future<bool> loadEarlier();
 
   /// Submits [text] with [attachments] (paths [importAttachment] returned for the conversation

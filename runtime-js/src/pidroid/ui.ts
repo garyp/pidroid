@@ -7,19 +7,19 @@
 // `onAction` registers the extension's handler for taps on its slot surfaces. Rust routes each tap to the extension
 // that holds the tapped surface and the `ext-run` built-in's `pidroid.ext-run` task calls the handler (spec
 // docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). The handlers live here, in
-// maps keyed by extension that the extensions' modules fill as they load (every boot), and `uninstallExtension`
-// clears.
+// maps keyed by extension that the extensions' modules fill as they load (every boot). Rust clears an extension's
+// handlers (`forgetExtensionUi`) before it loads a version of it, and `uninstallExtension` clears them too.
 import type { Context } from "@earendil-works/chord/context";
 import { callOf } from "../approvals.ts";
 import { hostCallUntil } from "../host.ts";
 
-/** How a run's `ctx.ui.notify` message reads: the Inbox notice's title follows it. */
+/** How a run's `ctx.ui.notify` message reads: the app's transient message shows it. */
 export type NotifyLevel = "info" | "warning" | "error";
 
 /**
  * What a run's handler gets besides its request: the conversation the run belongs to, a signal aborted when the run is
  * stopped (pass it to `fetch`, so Rust names the run's requests by its lease), and `ui.notify`, which shows a message
- * naming the extension in the Inbox (at most three a run).
+ * naming the extension as a transient message in the app (at most three a run).
  */
 export interface RunContext {
   conversationId: string;
@@ -41,7 +41,7 @@ export type CommandHandler = (args: string, ctx: RunContext) => Promise<void>;
 
 /** Each extension's `onAction` handler. */
 const actionHandlers = new Map<string, ActionHandler>();
-/** Each extension's command handlers, by command name. Nothing registers commands yet. */
+/** Each extension's command handlers, by command name; `commandHandlerOf` reads them for a command run. */
 const commandHandlers = new Map<string, Map<string, CommandHandler>>();
 
 /** Extension `ext`'s `onAction` handler, if it registered one. */
@@ -54,7 +54,7 @@ export function commandHandlerOf(ext: string, command: string): CommandHandler |
   return commandHandlers.get(ext)?.get(command);
 }
 
-/** Forgets every handler extension `ext` registered (it was uninstalled). */
+/** Forgets every handler extension `ext` registered: it was uninstalled, or a version of it is about to load. */
 export function forgetExtensionUi(ext: string): void {
   actionHandlers.delete(ext);
   commandHandlers.delete(ext);
@@ -98,7 +98,7 @@ export function bind(ext: string): {
   /**
    * Sets this extension's handler for taps on its slot surfaces, replacing any it set before. Each tap runs it once,
    * in its own run: `action` is the tapped component's A2UI action (`name`, `context`) and the surface's `slot` and
-   * `key`. A handler that throws ends its run, and its error shows in the Inbox naming the extension.
+   * `key`. A handler that throws ends its run, and its error shows briefly in the app naming the extension.
    */
   onAction(handler: ActionHandler): void;
 } {

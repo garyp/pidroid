@@ -109,6 +109,10 @@ final _tapRoute = RegExp(
 /// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
 /// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but
 /// Settings.
+/// The snackbar text of an extension run's message: the extension's name, then the run's text
+/// (Rust cleaned and cut it).
+String runNoticeText(UiRunNotice n) => '${n.ext}: ${n.message}';
+
 class PidroidShell extends StatefulWidget {
   const PidroidShell({super.key, required this.gateway, required this.host});
 
@@ -144,6 +148,7 @@ class _PidroidShellState extends State<PidroidShell> {
   int _approvals = 0;
   StreamSubscription<UiStatus>? _statusSub;
   StreamSubscription<UiInbox>? _inboxSub;
+  StreamSubscription<UiRunNotice>? _runNoticesSub;
   StreamSubscription<String>? _routeSub;
   StreamSubscription<UiConversation>? _conversationSub;
   StreamSubscription<List<UiConversationMeta>>? _conversationsSub;
@@ -194,6 +199,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _lifecycle.dispose();
     _statusSub?.cancel();
     _inboxSub?.cancel();
+    _runNoticesSub?.cancel();
     _routeSub?.cancel();
     _conversationSub?.cancel();
     _conversationsSub?.cancel();
@@ -210,6 +216,7 @@ class _PidroidShellState extends State<PidroidShell> {
   void _subscribe() {
     _statusSub?.cancel();
     _inboxSub?.cancel();
+    _runNoticesSub?.cancel();
     _conversationSub?.cancel();
     _conversationsSub?.cancel();
     try {
@@ -238,6 +245,12 @@ class _PidroidShellState extends State<PidroidShell> {
     );
     _inboxSub = _gateway.inbox().listen(
       (inbox) => setState(() => _approvals = inbox.approvals.length),
+      onError: (Object _) {},
+    );
+    // An extension run's message (a tap on its surface, or its command): shown briefly, naming
+    // the extension, whichever conversation the run ran in.
+    _runNoticesSub = _gateway.runNotices().listen(
+      (n) => _tell(runNoticeText(n)),
       onError: (Object _) {},
     );
     _conversationSub = _gateway.conversation().listen((c) {

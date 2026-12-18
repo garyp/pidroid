@@ -76,6 +76,19 @@ test("waiting_on_user_cases", () => {
   assert.equal(isWaitingOnUser(inspection(generation, codemode(sleeping())), none, NOW), true);
 });
 
+test("ext_run_tasks_hold_or_release_the_agent", () => {
+  // An extension run (`pidroid.ext-run`, src/builtins/ext-run) that runs its handler is work: the agent stays up, even
+  // beside a call parked on the user.
+  const run = (state) => task(50, "pidroid.ext-run", state);
+  assert.equal(isWaitingOnUser(inspection(run(running)), none, NOW), false);
+  assert.equal(isWaitingOnUser(inspection(generation, codemode(sleeping()), run(running)), none, NOW), false);
+  // A run parked on a signal alone (a dialog waiting for its answer: sleeping, no deadline) waits on the user.
+  assert.equal(isWaitingOnUser(inspection(run(sleeping())), none, NOW), true);
+  assert.equal(isWaitingOnUser(inspection(generation, codemode(sleeping()), run(sleeping())), none, NOW), true);
+  // It is not a tool call, so it never counts as one that a close would interrupt.
+  assert.equal(holdsUnsafeCall(inspection(run(running))), false);
+});
+
 test("holds_unsafe_call", () => {
   // Closing turns every running call `pending`; a replay-unsafe one then ends `interrupted` (pi-durable
   // `dist/harness/tool.js` L134–169), so PiDroid never suspends while one runs (owner answer 6).

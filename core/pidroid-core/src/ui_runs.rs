@@ -9,25 +9,30 @@
 //! ([`RunRoutes::bind`]) and mints the run's lease under the route's pseudo-tool
 //! (`run:<ext>/action` or `run:<ext>/<command>`), which [`crate::broker::Broker::lease_ext`]
 //! attributes to `<ext>`. A token binds one task only, and a route nobody binds within
-//! [`ROUTE_TTL_MS`] is gone. Both maps are in memory, like the broker's lease tokens: a new agent
-//! starts with none.
+//! [`ROUTE_TTL_MS`] is gone. Pending routes are in memory; a bound run is stored in `policy.db`
+//! (`ext_runs`, with its token's hash) until the run ends, so its rerun after the agent closed or
+//! the process died binds the same record again.
 //!
 //! The run reports its failures and its `ctx.ui.notify` messages with the `ui_run_notice` host
-//! function, which adds an Inbox notice naming the run's extension ([`NoticeKind::ExtensionMessage`]);
-//! the extension is the route's, found from the call's lease, never the runtime's claim.
+//! function, which sends a transient message naming the run's extension ([`RunNotices`]); the
+//! extension is the route's, found from the call's lease, never the runtime's claim.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::sync::broadcast;
 
 use crate::broker::Broker;
-use crate::policy::{NoticeKind, PolicyStore};
+use crate::policy::{PolicyError, PolicyStore};
 use crate::runtime::{json_host_fn, HostFn};
+pub use crate::ui::api::types::UiRunNotice;
 
 /// How long a route waits for its runner task to bind it, in milliseconds.
 pub const ROUTE_TTL_MS: u64 = 60_000;
-/// Most notices one run adds (its `notify` messages and its failure together).
+/// Most notices one run sends (its `notify` messages and its failure together).
 pub const MAX_RUN_NOTICES: u32 = 3;
 /// Longest notice message kept, in characters; longer ones are cut and end with `…`.
 pub const MAX_NOTICE_CHARS: usize = 300;
@@ -100,21 +105,22 @@ pub struct RunStarted {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecord {
     pub ext: String,
+    /// The extension's version the run records ([`crate::agent::Agent::run_extension`]).
+    pub version: String,
     /// `run:<ext>/action` or `run:<ext>/<command>`.
     pub tool: String,
     pub conversation: String,
+    /// The conversation's thread root, which "This conversation" grants key on.
+    pub thread: String,
 }
 
-/// The pending routes and the bound runs of one agent (module doc).
-#[derive(Default)]
-pub struct RunRoutes(Mutex<Routes>);
-
-#[derive(Default)]
-struct Routes {
+/// The pending routes and the bound runs of one data directory (module doc). Pending routes
+/// live in memory; a bound run is a `policy.db` row (`ext_runs`), so a run's rerun after the
+/// agent closed, the runtime restarted or the process died finds its record.
+pub struct RunRoutes {
     /// Route token → the route, until a task binds it or it expires.
-    pending: HashMap<String, Pending>,
-    /// Task id → its run, until the task ends.
-    runs: HashMap<String, Run>,
+    pending: Mutex<HashMap<String, Pending>>,
+    policy: Arc<PolicyStore>,
 }
 
 struct Pending {
@@ -122,39 +128,40 @@ struct Pending {
     expires_ms: u64,
 }
 
-struct Run {
-    record: RunRecord,
-    token: String,
-    notices: u32,
+/// The stored form of a route token: its SHA-256, hex, so `policy.db` holds nothing that binds a
+/// run.
+fn token_hash(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 impl RunRoutes {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Routes> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    /// The routes of the data directory whose policy database is `policy`.
+    pub fn new(policy: Arc<PolicyStore>) -> Self {
+        Self {
+            pending: Mutex::default(),
+            policy,
+        }
     }
 
-    /// Records a route for a run of `tool` by extension `ext` in `conversation` at `now_ms` and
-    /// returns its token (128 random bits, 32 hex digits). Routes past their time are dropped.
-    pub fn route(
-        &self,
-        ext: &str,
-        tool: &str,
-        conversation: &str,
-        now_ms: u64,
-    ) -> Result<String, String> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Pending>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records a route for run `record` at `now_ms` and returns its token (128 random bits, 32
+    /// hex digits). Routes past their time are dropped.
+    pub fn route(&self, record: RunRecord, now_ms: u64) -> Result<String, String> {
         let mut b = [0u8; 16];
         getrandom::fill(&mut b).map_err(|e| format!("no randomness for a route token: {e}"))?;
         let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        let mut routes = self.lock();
-        routes.pending.retain(|_, p| p.expires_ms >= now_ms);
-        routes.pending.insert(
+        let mut pending = self.lock();
+        pending.retain(|_, p| p.expires_ms >= now_ms);
+        pending.insert(
             token.clone(),
             Pending {
-                record: RunRecord {
-                    ext: ext.to_owned(),
-                    tool: tool.to_owned(),
-                    conversation: conversation.to_owned(),
-                },
+                record,
                 expires_ms: now_ms.saturating_add(ROUTE_TTL_MS),
             },
         );
@@ -163,58 +170,107 @@ impl RunRoutes {
 
     /// Drops route `token` (the runtime did not start its run).
     pub fn forget_route(&self, token: &str) {
-        self.lock().pending.remove(token);
+        self.lock().remove(token);
     }
 
     /// Binds route `token` to task `task_id` and returns the run's record: a pending route not
-    /// past its time, or the run this task already bound with this token (a rerun of its
-    /// phase). `None` for anything else: an unknown, expired or used token, or a token another
-    /// task bound.
-    pub fn bind(&self, token: &str, task_id: &str, now_ms: u64) -> Option<RunRecord> {
-        let mut routes = self.lock();
-        if let Some(run) = routes.runs.get(task_id) {
-            return (run.token == token).then(|| run.record.clone());
+    /// past its time (stored as the task's run), or the run this task already bound with this
+    /// token (a rerun of its phase, in this agent or a later one). `None` for anything else: an
+    /// unknown, expired or used token, or a token another task bound.
+    pub fn bind(
+        &self,
+        token: &str,
+        task_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<RunRecord>, PolicyError> {
+        if let Some((record, hash)) = self.stored(task_id)? {
+            return Ok((hash == token_hash(token)).then_some(record));
         }
-        let pending = routes.pending.remove(token)?;
+        let Some(pending) = self.lock().remove(token) else {
+            return Ok(None);
+        };
         if pending.expires_ms < now_ms {
-            return None;
+            return Ok(None);
         }
-        routes.runs.insert(
-            task_id.to_owned(),
-            Run {
-                record: pending.record.clone(),
-                token: token.to_owned(),
-                notices: 0,
-            },
-        );
-        Some(pending.record)
+        let r = &pending.record;
+        self.policy.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO ext_runs(task_id, ext, version, tool, conversation, thread, \
+                 token_hash, notices, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
+                params![
+                    task_id,
+                    r.ext,
+                    r.version,
+                    r.tool,
+                    r.conversation,
+                    r.thread,
+                    token_hash(token),
+                    i64::try_from(now_ms).unwrap_or(i64::MAX),
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(Some(pending.record))
+    }
+
+    /// Task `task_id`'s run and its token's hash, if it is live.
+    fn stored(&self, task_id: &str) -> Result<Option<(RunRecord, String)>, PolicyError> {
+        self.policy.with_tx(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT ext, version, tool, conversation, thread, token_hash FROM ext_runs \
+                     WHERE task_id = ?1",
+                    [task_id],
+                    |r| {
+                        Ok((
+                            RunRecord {
+                                ext: r.get(0)?,
+                                version: r.get(1)?,
+                                tool: r.get(2)?,
+                                conversation: r.get(3)?,
+                                thread: r.get(4)?,
+                            },
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .optional()?)
+        })
     }
 
     /// The run task `task_id` is bound to, if it is live.
-    pub fn run(&self, task_id: &str) -> Option<RunRecord> {
-        self.lock().runs.get(task_id).map(|r| r.record.clone())
+    pub fn run(&self, task_id: &str) -> Result<Option<RunRecord>, PolicyError> {
+        Ok(self.stored(task_id)?.map(|(record, _)| record))
     }
 
-    /// Forgets the run of task `task_id` (it ended).
-    pub fn end(&self, task_id: &str) {
-        self.lock().runs.remove(task_id);
+    /// Forgets the run of task `task_id` (it ended) in `tx`, the caller's transaction.
+    pub(crate) fn end_in(tx: &rusqlite::Transaction<'_>, task_id: &str) -> Result<(), PolicyError> {
+        tx.execute("DELETE FROM ext_runs WHERE task_id = ?1", [task_id])?;
+        Ok(())
     }
 
-    /// Counts one notice of task `task_id`'s run: its record while it has added fewer than
+    /// Counts one notice of task `task_id`'s run: its record while it has sent fewer than
     /// [`MAX_RUN_NOTICES`], else (or for no run) `Err` with the reason.
     fn take_notice(&self, task_id: &str) -> Result<RunRecord, String> {
-        let mut routes = self.lock();
-        let run = routes
-            .runs
-            .get_mut(task_id)
+        let counted = self
+            .policy
+            .with_tx(|tx| {
+                Ok(tx.execute(
+                    "UPDATE ext_runs SET notices = notices + 1 WHERE task_id = ?1 AND notices < ?2",
+                    params![task_id, MAX_RUN_NOTICES],
+                )?)
+            })
+            .map_err(|e| format!("SqlError: {e}"))?;
+        let run = self
+            .run(task_id)
+            .map_err(|e| format!("SqlError: {e}"))?
             .ok_or("BadHandle: the call is not an extension run")?;
-        if run.notices >= MAX_RUN_NOTICES {
+        if counted == 0 {
             return Err(format!(
-                "LimitExceeded: a run adds at most {MAX_RUN_NOTICES} notices"
+                "LimitExceeded: a run sends at most {MAX_RUN_NOTICES} notices"
             ));
         }
-        run.notices += 1;
-        Ok(run.record.clone())
+        Ok(run)
     }
 }
 
@@ -229,6 +285,33 @@ fn notice_message(message: &str) -> String {
     cut
 }
 
+/// The transient messages of extension runs ([`UiRunNotice`]): one hub per app, shared by every
+/// agent it starts ([`crate::agent::AgentConfig::run_notices`]), so a watcher keeps its stream
+/// across agent restarts. A message nobody watches when it is sent is lost.
+#[derive(Clone)]
+pub struct RunNotices(broadcast::Sender<UiRunNotice>);
+
+impl Default for RunNotices {
+    fn default() -> Self {
+        Self(broadcast::channel(RUN_NOTICE_BACKLOG).0)
+    }
+}
+
+impl RunNotices {
+    /// The messages sent from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<UiRunNotice> {
+        self.0.subscribe()
+    }
+
+    fn send(&self, notice: UiRunNotice) {
+        // No watcher: the message is dropped, as a snackbar nobody sees would be.
+        let _ = self.0.send(notice);
+    }
+}
+
+/// How many run messages a slow watcher may fall behind before it loses the oldest.
+const RUN_NOTICE_BACKLOG: usize = 16;
+
 #[derive(serde::Deserialize)]
 struct NoticeArgs {
     call: String,
@@ -240,36 +323,39 @@ struct NoticeArgs {
 }
 
 /// Host function `ui_run_notice` `{call, message, level?, failed?}` -> `{}`: run `call` (its
-/// lease token) reports a `ctx.ui.notify` message (`level` `info`, `warning` or `error`;
-/// default `info`), or, with `failed`, why it ended. Adds an [`NoticeKind::ExtensionMessage`]
-/// notice `{name, message, level, failed}` naming the run's extension, as Rust routed it. At
-/// most [`MAX_RUN_NOTICES`] per run (`LimitExceeded` after); a call that is not a live run's is
-/// `BadHandle`.
-pub(crate) fn notice_host_fn(broker: Arc<Broker>, policy: Arc<PolicyStore>) -> HostFn {
+/// lease token) shows a `ctx.ui.notify` message (`level` `info`, `warning` or `error`; default
+/// `info`), or, with `failed`, why it ended (shown as an `error`). Sends a [`UiRunNotice`] on
+/// `notices` naming the run's extension and conversation, as Rust routed them, for the app to
+/// show as a transient message. At most [`MAX_RUN_NOTICES`] per run (`LimitExceeded` after); a
+/// call that is not a live run's is `BadHandle`.
+pub(crate) fn notice_host_fn(broker: Arc<Broker>, notices: RunNotices) -> HostFn {
     json_host_fn(move |json: String| {
         let broker = broker.clone();
-        let policy = policy.clone();
+        let notices = notices.clone();
         async move {
             let args: NoticeArgs = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad ui_run_notice arguments: {e}"))?;
-            let level = match args.level.as_deref() {
-                None => "info",
-                Some(l @ ("info" | "warning" | "error")) => l,
-                Some(_) => return Err("invalid: level is info, warning or error".into()),
+            let level = match (args.failed, args.level.as_deref()) {
+                (true, _) => "error",
+                (false, None) => "info",
+                (false, Some(l @ ("info" | "warning" | "error"))) => l,
+                (false, Some(_)) => return Err("invalid: level is info, warning or error".into()),
             };
             let task = broker
                 .lease_task(&args.call)
                 .ok_or("BadHandle: the call is not an extension run")?;
             let run = broker.runs().take_notice(&task)?;
-            let detail = json!({
-                "name": run.ext,
-                "message": notice_message(&args.message),
-                "level": level,
-                "failed": args.failed,
+            let message = notice_message(&args.message);
+            notices.send(UiRunNotice {
+                conversation_id: run.conversation,
+                ext: run.ext,
+                level: level.to_owned(),
+                message: if args.failed {
+                    format!("Failed: {message}")
+                } else {
+                    message
+                },
             });
-            policy
-                .add_notice(NoticeKind::ExtensionMessage, detail)
-                .map_err(|e| format!("SqlError: {e}"))?;
             Ok("{}".to_string())
         }
     })
@@ -299,9 +385,18 @@ mod tests {
 
     #[test]
     fn notices_are_capped_per_run() {
-        let routes = RunRoutes::default();
-        let token = routes.route("acme", "run:acme/action", "2", 0).unwrap();
-        assert!(routes.bind(&token, "7", 1).is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        let routes = RunRoutes::new(policy.clone());
+        let record = RunRecord {
+            ext: "acme".into(),
+            version: "1.0.0".into(),
+            tool: "run:acme/action".into(),
+            conversation: "2".into(),
+            thread: "2".into(),
+        };
+        let token = routes.route(record, 0).unwrap();
+        assert!(routes.bind(&token, "7", 1).unwrap().is_some());
         for _ in 0..MAX_RUN_NOTICES {
             assert_eq!(routes.take_notice("7").unwrap().ext, "acme");
         }
@@ -309,7 +404,7 @@ mod tests {
             .take_notice("7")
             .unwrap_err()
             .starts_with("LimitExceeded"));
-        routes.end("7");
+        policy.with_tx(|tx| RunRoutes::end_in(tx, "7")).unwrap();
         assert!(routes.take_notice("7").is_err());
     }
 

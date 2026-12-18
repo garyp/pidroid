@@ -117,6 +117,22 @@ impl From<UiSurfaceInput> for SurfaceInput {
 
 /// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
 /// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
+/// A transient message from an extension run (a tap on its surface, or its command): its
+/// `ctx.ui.notify` text, or why it failed. The app shows it briefly (a snackbar) naming the
+/// extension; it is not stored ([`crate::app::App::watch_run_notices`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiRunNotice {
+    /// The conversation the run ran in.
+    pub conversation_id: String,
+    /// The extension Rust routed the run to.
+    pub ext: String,
+    /// `info`, `warning` or `error` (a failure is `error`).
+    pub level: String,
+    /// The run's text, cleaned of control and format characters and cut to 300 characters; a
+    /// failure's starts with `Failed: `.
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiRendererMessage {
     /// The surface it comes from: the A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`) of an inline
@@ -450,11 +466,10 @@ pub struct UiNotice {
     /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
     /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused`,
     /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off),
-    /// `ExtensionMessage` (an extension run's message or failure; no action), `TasksBlocked`
-    /// (which can stop the tasks blocked on a turned-off extension), `McpUnreachable`,
-    /// `McpChanged`, `AnytypeApprovalNeeded`, `McpSignInNeeded` (which can sign in to
-    /// [`UiNotice::mcp_server`]), `DevicePermissionOff` (a device source's Android permission
-    /// is off; no action).
+    /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension),
+    /// `McpUnreachable`, `McpChanged`, `AnytypeApprovalNeeded`, `McpSignInNeeded` (which can
+    /// sign in to [`UiNotice::mcp_server`]), `DevicePermissionOff` (a device source's Android
+    /// permission is off; no action).
     pub kind: String,
     pub title: String,
     pub body: String,

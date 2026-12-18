@@ -60,6 +60,28 @@ UiInbox twoApprovals() => UiInbox(
 );
 
 void main() {
+  testWidgets('run_notice_shows_snackbar_naming_extension', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    gateway.runNoticesController.add(
+      const UiRunNotice(
+        conversationId: '7',
+        ext: 'tapper',
+        level: 'error',
+        message: 'Failed: kaput',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text('tapper: Failed: kaput'), findsOneWidget);
+    // Transient: it goes away by itself.
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('tapper: Failed: kaput'), findsNothing);
+  });
+
   testWidgets('shows_status_and_error', (tester) async {
     final gateway = FakeGateway();
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));

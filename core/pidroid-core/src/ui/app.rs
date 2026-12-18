@@ -29,8 +29,9 @@ use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
     UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
     UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
-    UiOpenLink, UiProviderCard, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSlots,
-    UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiOpenLink, UiProviderCard, UiRendererMessage, UiRunNotice, UiSecret, UiSkill, UiSkillReview,
+    UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate,
+    UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -1630,6 +1631,14 @@ impl App {
     /// The Inbox: pending approvals and notices while the agent runs; empty otherwise.
     pub fn watch_inbox(&self) -> watch::Receiver<Arc<UiInbox>> {
         self.inbox.subscribe()
+    }
+
+    /// The transient messages extension runs send from now on, for any conversation and across
+    /// agent restarts (every agent this app starts shares one hub, [`AgentConfig::run_notices`]).
+    ///
+    /// [`AgentConfig::run_notices`]: crate::agent::AgentConfig::run_notices
+    pub fn watch_run_notices(&self) -> tokio::sync::broadcast::Receiver<UiRunNotice> {
+        self.cfg.agent.run_notices.subscribe()
     }
 
     /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.

@@ -100,7 +100,7 @@ use crate::ui::conversation::{
     parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
     FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
-use crate::ui_runs::{RunRequest, RunStarted};
+use crate::ui_runs::{RunRecord, RunRequest, RunStarted};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 // The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`). The bundle's code is
@@ -476,6 +476,9 @@ pub struct AgentConfig {
     /// Where the load of PiDroid's JavaScript is reported ([`crate::jsbuild::JsStatusHub`]); the
     /// app's UI watches the same one. Default: a hub of its own.
     pub js_status: crate::jsbuild::JsStatusHub,
+    /// Where extension runs send their transient messages ([`crate::ui_runs::RunNotices`]); an
+    /// [`crate::app::App`] shares its own with every agent it starts. Default: a hub of its own.
+    pub run_notices: crate::ui_runs::RunNotices,
     /// Test-only: the converter and compiler of the JS load, instead of `converter` and the
     /// runtime factory's child. Lets many agents in one test process share one build of the base.
     #[cfg(feature = "test-hooks")]
@@ -594,6 +597,7 @@ impl AgentConfig {
             #[cfg(feature = "test-hooks")]
             debug_watch_polling: false,
             js_status: Default::default(),
+            run_notices: Default::default(),
             #[cfg(feature = "test-hooks")]
             debug_js_pipeline: None,
             #[cfg(feature = "test-hooks")]
@@ -932,6 +936,8 @@ struct Settings {
     device: Option<Arc<dyn Device>>,
     /// The device sources' rate windows, kept across runtime and agent restarts (P26).
     rate_windows: Arc<RateWindows>,
+    /// Where extension runs' transient messages go (`ui_run_notice`).
+    run_notices: crate::ui_runs::RunNotices,
     /// Surface media staging ([`crate::media`]): its cache, cap and slots.
     media: crate::media::MediaCache,
     /// The installed extensions: the data directory's one store (its start-up sweep ran when
@@ -1848,6 +1854,7 @@ impl Agent {
             },
             device: cfg.device,
             rate_windows: cfg.rate_windows,
+            run_notices: cfg.run_notices.clone(),
             media: {
                 let cache = crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
                     #[cfg(feature = "test-hooks")]
@@ -3017,13 +3024,16 @@ impl Agent {
         check_conversation_id(Some(conversation))?;
         let version = self.run_version(request.ext())?;
         let runs = self.broker().runs();
+        let record = RunRecord {
+            ext: request.ext().to_owned(),
+            version: version.clone(),
+            tool: request.pseudo_tool(),
+            conversation: conversation.to_owned(),
+            // Every conversation is its own thread root (`threadOf`, runtime-js/src/approvals.ts).
+            thread: conversation.to_owned(),
+        };
         let token = runs
-            .route(
-                request.ext(),
-                &request.pseudo_tool(),
-                conversation,
-                self.settings.clock.now_ms(),
-            )
+            .route(record, self.settings.clock.now_ms())
             .map_err(AgentError::BadResult)?;
         let v = match self
             .call(
@@ -4390,7 +4400,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     host.insert(
         "ui_run_notice".into(),
-        crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.policy.clone()),
+        crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.run_notices.clone()),
     );
     host.insert(
         "ui_slot_update".into(),
@@ -4882,7 +4892,17 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         Err(e) => Err(e),
     };
     let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
+    let name = v.name.clone();
     let loaded = tokio::time::timeout(left, async move {
+        // The `pidroid:ui` handlers an earlier version of this extension set in this runtime are
+        // dropped first: the new version's modules set their own as they evaluate, and one that
+        // sets none must not keep the old version's.
+        rt.call(
+            MODULE,
+            "forgetExtensionUi",
+            Message::json(json!([name]).to_string()),
+        )
+        .await?;
         rt.load_module(
             &install,
             source.map_err(RuntimeError::Js)?,

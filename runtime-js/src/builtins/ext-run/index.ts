@@ -4,8 +4,8 @@
 // (harness-adapter.ts), which starts one task here with `startRun`. The task kind is a built-in's, so a run never
 // waits on a missing definition; the handler is looked up when the run runs, by extension and request, in the
 // `pidroid:ui` registry the extensions' modules fill as they load (src/pidroid/ui.ts). A missing handler (an extension
-// that failed to load) or one that throws ends the run `failed`, and Rust adds an Inbox notice naming the extension
-// (`ui_run_notice`).
+// that failed to load) or one that throws ends the run `failed`, and Rust sends a transient message naming the
+// extension (`ui_run_notice`), which the app shows as a snackbar.
 //
 // The run's first step is its gate: `broker_check` with the route token Rust handed `runExtension`. Rust binds the
 // route to this task and mints the run's lease under the pseudo-tool `run:<ext>/action` (or `run:<ext>/<command>`),
@@ -97,7 +97,7 @@ function missing(r: RunRequest): string {
   return r.kind === "action" ? "no handler for taps on its surfaces" : `no handler for its command /${r.command}`;
 }
 
-/** Tells Rust about run `lease`'s message (or, `failed`, why it ended): an Inbox notice naming the extension. */
+/** Tells Rust about run `lease`'s message (or, `failed`, why it ended): a transient message naming the extension. */
 async function notice(lease: string, message: string, level: NotifyLevel, failed = false): Promise<void> {
   try {
     await hostCall("ui_run_notice", { call: lease, message, level, ...(failed ? { failed } : {}) });

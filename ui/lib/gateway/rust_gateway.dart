@@ -86,6 +86,9 @@ class RustGateway implements Gateway {
       api.watchUiSlots(conversationId: conversationId);
 
   @override
+  Stream<UiRunNotice> runNotices() => api.watchRunNotices();
+
+  @override
   Future<bool> loadEarlier() => api.loadEarlier();
 
   @override

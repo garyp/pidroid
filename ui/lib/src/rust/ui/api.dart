@@ -53,6 +53,11 @@ Stream<List<UiSurface>> watchHome() =>
 Stream<UiSlots> watchUiSlots({required String conversationId}) =>
     RustLib.instance.api.crateUiApiWatchUiSlots(conversationId: conversationId);
 
+/// The transient messages of extension runs (a run's `ctx.ui.notify` text, or why it failed),
+/// as they are sent, for any conversation; none is stored or repeated.
+Stream<UiRunNotice> watchRunNotices() =>
+    RustLib.instance.api.crateUiApiWatchRunNotices();
+
 /// The conversation list (pinned first, then the most recently updated), then each change.
 /// Titles are untrusted plain text.
 Stream<List<UiConversationMeta>> watchConversations() =>

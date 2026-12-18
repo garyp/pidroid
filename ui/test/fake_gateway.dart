@@ -32,6 +32,9 @@ class FakeGateway implements Gateway {
   final conversationsController =
       StreamController<List<UiConversationMeta>>.broadcast(sync: true);
   final inboxController = StreamController<UiInbox>.broadcast(sync: true);
+  final runNoticesController = StreamController<UiRunNotice>.broadcast(
+    sync: true,
+  );
   final homeController = StreamController<List<UiSurface>>.broadcast(
     sync: true,
   );
@@ -197,6 +200,9 @@ class FakeGateway implements Gateway {
   @override
   Stream<UiSlots> uiSlots(String conversationId) =>
       _slotsController(conversationId).stream;
+
+  @override
+  Stream<UiRunNotice> runNotices() => runNoticesController.stream;
 
   @override
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);

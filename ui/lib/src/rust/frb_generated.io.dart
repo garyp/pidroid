@@ -71,6 +71,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<UiLive> dco_decode_StreamSink_ui_live_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<UiRunNotice> dco_decode_StreamSink_ui_run_notice_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<UiSignInState> dco_decode_StreamSink_ui_sign_in_state_Sse(
     dynamic raw,
   );
@@ -485,6 +490,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiRendererMessage dco_decode_ui_renderer_message(dynamic raw);
 
   @protected
+  UiRunNotice dco_decode_ui_run_notice(dynamic raw);
+
+  @protected
   UiScope dco_decode_ui_scope(dynamic raw);
 
   @protected
@@ -609,6 +617,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RustStreamSink<UiLive> sse_decode_StreamSink_ui_live_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<UiRunNotice> sse_decode_StreamSink_ui_run_notice_Sse(
     SseDeserializer deserializer,
   );
 
@@ -1115,6 +1128,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiRunNotice sse_decode_ui_run_notice(SseDeserializer deserializer);
+
+  @protected
   UiScope sse_decode_ui_scope(SseDeserializer deserializer);
 
   @protected
@@ -1252,6 +1268,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_ui_live_Sse(
     RustStreamSink<UiLive> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_ui_run_notice_Sse(
+    RustStreamSink<UiRunNotice> self,
     SseSerializer serializer,
   );
 
@@ -1899,6 +1921,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiRendererMessage self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_run_notice(UiRunNotice self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_scope(UiScope self, SseSerializer serializer);

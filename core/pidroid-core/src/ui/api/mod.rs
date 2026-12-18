@@ -35,8 +35,9 @@ use types::{
     UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo, UiDeviceSource,
     UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox,
     UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
-    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState,
-    UiSkill, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiRunNotice, UiScope, UiSecret, UiSignIn,
+    UiSignInState, UiSkill, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
+    UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -413,6 +414,27 @@ pub fn watch_ui_slots(conversation_id: String, sink: StreamSink<UiSlots>) -> Res
     a.app.watch_ui_slots(&conversation_id, &a.rt, move |s| {
         sink.add((*s).clone()).is_ok()
     })?;
+    Ok(())
+}
+
+/// The transient messages of extension runs (a run's `ctx.ui.notify` text, or why it failed),
+/// as they are sent, for any conversation; none is stored or repeated.
+pub fn watch_run_notices(sink: StreamSink<UiRunNotice>) -> Result<(), UiError> {
+    let a = attached()?;
+    let mut rx = a.app.watch_run_notices();
+    a.rt.spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(n) => {
+                    if sink.add(n).is_err() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
     Ok(())
 }
 

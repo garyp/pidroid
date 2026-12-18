@@ -24,8 +24,9 @@ use super::PolicyError;
 /// Task 2): a card's picker and its grant target (P6/P7). 10 (Phase 6a, permissions as paths): every request, grant,
 /// approval and notice in the `{verb, path, args}` shape; `grants` keyed by verb and path with
 /// `match_kind`, `args_pin`, `conversation` and `label`; `approvals.conversation`, `thread`,
-/// `choices` and `covered` in place of version 9's picker.
-pub(crate) const VERSION: i64 = 10;
+/// `choices` and `covered` in place of version 9's picker. 11: `ext_runs`, the extension runs
+/// bound to a Durable task (`crate::ui_runs`).
+pub(crate) const VERSION: i64 = 11;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"
@@ -149,6 +150,21 @@ const SCHEMA: &str = r#"
         digest TEXT NOT NULL,
         card_json TEXT NOT NULL,
         tests_stamp TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+    );
+
+    -- Extension runs bound to their Durable task (crate::ui_runs), until the run ends: the
+    -- extension and version Rust routed the run to, its pseudo-tool, the conversation and thread
+    -- root it runs in, the SHA-256 (hex) of its route token, and how many messages it has sent.
+    CREATE TABLE ext_runs (
+        task_id TEXT PRIMARY KEY,
+        ext TEXT NOT NULL,
+        version TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        conversation TEXT NOT NULL,
+        thread TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        notices INTEGER NOT NULL DEFAULT 0,
         created_ms INTEGER NOT NULL
     );
 "#;

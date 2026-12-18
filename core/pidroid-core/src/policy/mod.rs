@@ -85,11 +85,6 @@ pub enum NoticeKind {
     /// stopped; the notice can turn the extension off (spec §7.10 step 5).
     /// `{name, version, taskId}`.
     ExtensionFaulted,
-    /// An extension run (a tap on its surface, or its command) said something with
-    /// `ctx.ui.notify`, or ended with an error (`failed`); one per message, at most
-    /// [`crate::ui_runs::MAX_RUN_NOTICES`] a run. `{name, message, level, failed}`: the
-    /// extension Rust routed the run to, and the run's own text, cut and made card-safe.
-    ExtensionMessage,
     /// Tasks cannot run because the extension that defines them is off (Durable's
     /// `missing_task`, plan 2a P21); one notice for all of them, whose action aborts them
     /// ([`crate::agent::Agent::stop_blocked_tasks`]). `{count}`.
@@ -130,7 +125,7 @@ pub enum NoticeKind {
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 19] = [
+    pub const ALL: [NoticeKind; 18] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -140,7 +135,6 @@ impl NoticeKind {
         Self::AwakePaused,
         Self::ExtensionFailed,
         Self::ExtensionFaulted,
-        Self::ExtensionMessage,
         Self::TasksBlocked,
         Self::McpUnreachable,
         Self::McpChanged,
@@ -164,7 +158,6 @@ impl NoticeKind {
             Self::AwakePaused => "AwakePaused",
             Self::ExtensionFailed => "ExtensionFailed",
             Self::ExtensionFaulted => "ExtensionFaulted",
-            Self::ExtensionMessage => "ExtensionMessage",
             Self::TasksBlocked => "TasksBlocked",
             Self::McpUnreachable => "McpUnreachable",
             Self::McpChanged => "McpChanged",
@@ -618,7 +611,7 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 19);
+        assert_eq!(NoticeKind::ALL.len(), 18);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }

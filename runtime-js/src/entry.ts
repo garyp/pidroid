@@ -67,6 +67,8 @@ export {
   deliverNotificationTap,
 } from "./harness-adapter.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";
+// Rust drops an extension's `pidroid:ui` handlers before it loads a version of it (a hot reinstall included).
+export { forgetExtensionUi } from "./pidroid/ui.ts";
 import { INTERFACE_VERSION } from "./interface-version.ts";
 
 /** The interface this JavaScript speaks (see `interface-version.ts`); the core refuses a boot when it differs from its own. */

@@ -380,6 +380,7 @@ pub(crate) enum AskPass {
 impl Broker {
     pub fn new(policy: Arc<PolicyStore>, defaults: Defaults, clock: Arc<dyn Clock>) -> Arc<Self> {
         Arc::new(Self {
+            runs: crate::ui_runs::RunRoutes::new(policy.clone()),
             policy,
             defaults,
             clock,
@@ -390,7 +391,6 @@ impl Broker {
             aborts: Mutex::default(),
             closing: AtomicBool::new(false),
             choices: std::sync::RwLock::default(),
-            runs: crate::ui_runs::RunRoutes::default(),
         })
     }
 

@@ -1540,7 +1540,7 @@ impl Broker {
     }
 
     /// Ends task `task_id` (its tool call or extension run ended): its lease token, its leases
-    /// (ruling O9) and its run record ([`crate::ui_runs`]) end, and its pending approvals are
+    /// (ruling O9) and its stored run record ([`crate::ui_runs`]) end, and its pending approvals are
     /// cancelled, so they leave the
     /// pending list (and its cap) and are never delivered. A host call of it still waiting on a
     /// card ends `CapabilityRequired` ([`Broker::ask`]). Returns how many approvals it
@@ -1552,10 +1552,10 @@ impl Broker {
                 tokens.by_token.remove(&token);
             }
         }
-        self.runs.end(task_id);
         self.end_waiters(|w| w.task == task_id);
         let now = self.clock.now_ms();
         let cancelled = self.policy.with_tx(|tx| {
+            crate::ui_runs::RunRoutes::end_in(tx, task_id)?;
             tx.execute(
                 "UPDATE grants SET consumed = 1 WHERE scope = 'once' AND consumed = 0 \
                  AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
@@ -1580,19 +1580,24 @@ impl Broker {
     fn check_json(&self, json: &str) -> Result<Value, String> {
         let mut args: CheckArgs = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad broker_check arguments: {e}"))?;
-        // An extension run's gate: Rust's route record names its pseudo-tool and conversation
-        // (spec §5.7). A run pseudo-tool any other way is refused, so no call picks its own
-        // attribution.
+        // An extension run's gate: Rust's route record names its pseudo-tool, conversation and
+        // thread (spec §5.7). A run pseudo-tool any other way is refused, and so is any gate of
+        // a run's task without its token, so no call picks its own attribution or reaches a
+        // run's lease by naming its task.
         match args.route_token.as_deref() {
             Some(token) => {
-                let Some(run) = self.runs.bind(token, &args.task_id, self.clock.now_ms()) else {
+                let bound = self
+                    .runs
+                    .bind(token, &args.task_id, self.clock.now_ms())
+                    .map_err(|e| format!("CapabilityDenied: {e}"))?;
+                let Some(run) = bound else {
                     return Ok(json!({
                         "verdict": "invalid",
                         "detail": "the run's route is unknown, used or expired",
                     }));
                 };
                 args.tool = run.tool;
-                args.thread_id = Some(run.conversation.clone());
+                args.thread_id = Some(run.thread);
                 args.conversation_id = Some(run.conversation);
             }
             None if args.tool.starts_with(crate::ui_runs::RUN_TOOL_PREFIX) => {
@@ -1601,7 +1606,18 @@ impl Broker {
                     "detail": "an extension run's gate names its route",
                 }));
             }
-            None => {}
+            None => {
+                let run = self
+                    .runs
+                    .run(&args.task_id)
+                    .map_err(|e| format!("CapabilityDenied: {e}"))?;
+                if run.is_some() {
+                    return Ok(json!({
+                        "verdict": "invalid",
+                        "detail": "an extension run's gate names its route",
+                    }));
+                }
+            }
         }
         // The tool name and the agent's text are shown on the approval card. The name opens
         // its line, so only [`is_gated_tool_name`] names pass (fail closed); the agent's text
