@@ -23,10 +23,10 @@ use super::snapshot::{read_draft, Snapshot, EXTENSION_RULES};
 use super::store::{hex, ExtError, ExtensionStore};
 use super::tests::{ExtTests, TestError, TestReport};
 use crate::broker::capability::{card_unsafe, FsOp};
-use crate::broker::Broker;
-use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
 use crate::broker::card::template_line;
+use crate::broker::Broker;
 use crate::ext::manifest::Template;
+use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
@@ -576,7 +576,12 @@ pub(crate) struct Caller {
 
 impl Caller {
     /// `Ok` when the call is [`PROPOSER`]'s; `refusal` is the error for another extension.
-    fn proposer(&self, call: Option<&str>, claimed: Option<&str>, refusal: String) -> Result<(), String> {
+    fn proposer(
+        &self,
+        call: Option<&str>,
+        claimed: Option<&str>,
+        refusal: String,
+    ) -> Result<(), String> {
         let ext = attributed_ext(&self.broker, &self.tools, &self.known, call, claimed)?;
         if ext == PROPOSER {
             Ok(())
@@ -791,7 +796,12 @@ fn failures(report: &TestReport) -> String {
 /// Checks the arguments, resolves and snapshots the draft, checks its manifest, and that the
 /// store would stage it (not installed, room for another proposal), so a refusal does not
 /// wait for the tests.
-fn read(vfs: &Vfs, store: &ExtensionStore, caller: &Caller, json: &str) -> Result<Snapshot, String> {
+fn read(
+    vfs: &Vfs,
+    store: &ExtensionStore,
+    caller: &Caller,
+    json: &str,
+) -> Result<Snapshot, String> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| format!("BadHandle: bad ext_propose arguments: {e}"))?;
     let args: ProposeArgs = crate::host_args::parse(&v)

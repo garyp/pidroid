@@ -14,7 +14,9 @@ pub mod store;
 pub mod tests;
 pub mod transpile;
 
-pub use loader::{api_stamp, attributed_ext, prepare, ExtModules, ExtTools, KnownExtensions, Prepared};
+pub use loader::{
+    api_stamp, attributed_ext, prepare, ExtModules, ExtTools, KnownExtensions, Prepared,
+};
 pub use manifest::{parse_manifest, Manifest};
 pub use proposal::{propose, CapabilityChange, Change, ProposalCard};
 pub use providers::{parse_providers, ExtKey, ExtOrigin, ExtProviderDecl};
