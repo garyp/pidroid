@@ -31,3 +31,7 @@ Review finding, unconfirmed: web_search and tinfoil_web_fetch declare the same r
 **2026-12-18T10:02:39Z**
 
 Answered by a mock-enclave test (tinfoil_web_tools.rs an_allowed_search_reaches_the_enclave_through_egress): the attestation GET to websearch.tinfoil.sh raises its own card (its nonce is in the URL, so a one-time approval cannot be declared ahead), and the verifier retries each refusal with a new nonce, so a card per try. Check live how many cards a first search shows; consider whether the attestation read should ask at all.
+
+**2026-12-18T13:51:14Z**
+
+Spike (2026-12-18): answer mode through pi-ai works on the request side (onPayload adds web_search_options; the sealed request goes out as a normal streamed chat, with the model's thinking switch and a large max_completion_tokens) but pi-ai drops delta.annotations, so the url_citation sources are lost and only inline [n] markers stay; the provider also ignores a caller's options.fetch, so the response cannot be tee'd. Kept the raw fetch. Check live whether answers carry sources in the stream and whether streaming works with web_search_options.
