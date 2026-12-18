@@ -385,6 +385,14 @@ test("status_tool_reports", async () => {
   try {
     const good = tinfoilFor(mock, web);
     const tool = good.extension.tools.find(t => t.name === "tinfoil_status");
+    // Before any search the web-search enclave is not checked (checking it is a request to its host, which asks), and that is no error.
+    const first = await tool.execute({}, {}, {});
+    assert.equal(first.details.verified, false);
+    assert.deepEqual(first.details.websearch, { verified: false, reason: "not checked" });
+    assert.equal(first.isError, undefined);
+    assert.match(first.output[0].text, /web-search enclave has not been checked yet/);
+    web.mcp = () => asResult({ results: [] });
+    await good.webTools.find(t => t.name === "web_search").execute({ query: "q" }, {}, {});
     const result = await tool.execute({}, {}, {});
     assert.equal(result.details.verified, true);
     assert.deepEqual(Object.keys(result.details).sort(), ["checkedAt", "measurement", "release", "verified", "websearch"]);

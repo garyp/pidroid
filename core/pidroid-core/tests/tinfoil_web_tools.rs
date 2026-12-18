@@ -18,7 +18,7 @@ use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::SecretStore;
 use serde_json::{json, Value};
-use test_support::ScriptedServer;
+use test_support::{ScriptedServer, Step};
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 
@@ -148,4 +148,179 @@ async fn a_search_asks_first_and_shows_the_query() {
         assert!(result.contains("CapabilityDenied"), "{result}");
         within("close", agent.close()).await.unwrap();
     }
+}
+
+/// The web-search origin's mock: an attestation endpoint that refuses, so nothing is ever attested (a mock cannot produce
+/// the signed document the verifier demands; the sealed protocol against a mock enclave is in
+/// `runtime-js/test/tinfoil.test.mjs`).
+async fn refusing_enclave() -> ScriptedServer {
+    ScriptedServer::start(vec![(
+        "/.well-known/tinfoil-attestation",
+        (0..4)
+            .map(|_| {
+                vec![
+                    Step::Status(503),
+                    Step::Header("content-type", "text/plain".to_string()),
+                    Step::Chunk(b"no attestation here".to_vec()),
+                    Step::End,
+                ]
+            })
+            .collect(),
+    )])
+    .await
+}
+
+/// An agent with a stored key whose model loads the web tools, then makes `calls` in turn; the web-search origin is
+/// rewritten to `web`.
+async fn agent_calling_all(
+    dir: &std::path::Path,
+    calls: Vec<(&str, Value)>,
+    web: &ScriptedServer,
+) -> Agent {
+    let mut scripts = vec![script(&tool_calls_sse(&[(
+        "tool_search",
+        json!({"query": "web_search tinfoil_web_fetch"}),
+    )]))];
+    scripts.extend(
+        calls
+            .iter()
+            .map(|(t, i)| script(&tool_calls_sse(&[(t, i.clone())]))),
+    );
+    scripts.extend((0..4).map(|_| script(HELLO)));
+    let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+    let mut cfg = test_config(dir, &model.origin());
+    cfg.origin_rewrites
+        .push(("https://websearch.tinfoil.sh".into(), web.origin()));
+    let data = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+    SecretStore::open(data.secrets_file(), cfg.cipher.clone(), policy)
+        .set(binding(), TEST_KEY)
+        .unwrap();
+    drop(data);
+    std::mem::forget(model);
+    start(cfg).await
+}
+
+/// Answers every pending card Allow with `scope`; returns their paths.
+async fn allow_all(agent: &Agent, scope: GrantScope) -> Vec<String> {
+    let pending = agent.approvals().pending().unwrap();
+    for p in &pending {
+        agent
+            .approvals()
+            .answer(&p.id, ApprovalAnswer::Allow(scope))
+            .await
+            .unwrap();
+    }
+    pending
+        .iter()
+        .map(|p| p.request.path().as_str().to_string())
+        .collect()
+}
+
+/// An allowed search leaves the runtime through real egress. The search card covers `POST /mcp`; before that, the
+/// enclave's attestation document is fetched, a request of its own (its nonce is in the URL) that asks on its own card
+/// and names the call. Both carry the stored key and not the provider tag. The mock refuses to attest, so the call ends
+/// with an attestation error and the query is never sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allowed_search_reaches_the_enclave_through_egress() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = refusing_enclave().await;
+    let agent = agent_calling_all(
+        dir.path(),
+        vec![("web_search", json!({"query": "tide times"}))],
+        &web,
+    )
+    .await;
+    let outcome = within("submit", agent.submit("go", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    assert!(
+        web.requests().is_empty(),
+        "nothing is sent before the answer"
+    );
+    let asked = allow_all(&agent, GrantScope::Once).await;
+    assert_eq!(asked, ["/net/https/sh.tinfoil.websearch/mcp"]);
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(wake.waiting_on_user, "{wake:?}");
+    assert!(
+        web.requests().is_empty(),
+        "the attestation fetch asks first"
+    );
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].tool, "web_search", "the card names the call");
+    assert_eq!(
+        pending[0].request.path().as_str(),
+        "/net/https/sh.tinfoil.websearch/.well-known/tinfoil-attestation"
+    );
+    // The verifier tries again after a refusal, each try a fetch of its own with a new nonce, asking on its own card.
+    for _ in 0..3 {
+        if agent.approvals().pending().unwrap().is_empty() {
+            break;
+        }
+        allow_all(&agent, GrantScope::Once).await;
+        within("resume", agent.resume()).await.unwrap();
+    }
+    let reqs = web.requests();
+    assert!(!reqs.is_empty());
+    for r in &reqs {
+        assert_eq!(r.path, "/.well-known/tinfoil-attestation");
+        let auth = r.headers.iter().find(|(k, _)| k == "authorization");
+        assert_eq!(
+            auth.map(|(_, v)| v.as_str()),
+            Some(format!("Bearer {TEST_KEY}").as_str())
+        );
+        assert!(r.headers.iter().all(|(k, _)| k != "x-pidroid-provider"));
+    }
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    let result = tool_results(&agent).await.pop().unwrap();
+    assert!(
+        result.contains("503") || result.contains("attest"),
+        "{result}"
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A standing grant given on a search card also covers `tinfoil_web_fetch`: grants are keyed by the request (verb and
+/// path), not the tool, and both tools declare `POST /mcp` on the enclave. (A search "Always" lets fetches go out
+/// unasked.)
+#[tokio::test(flavor = "multi_thread")]
+async fn an_always_grant_for_a_search_covers_a_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = refusing_enclave().await;
+    let agent = agent_calling_all(
+        dir.path(),
+        vec![
+            ("web_search", json!({"query": "tide times"})),
+            (
+                "tinfoil_web_fetch",
+                json!({"urls": ["https://a.example/p"]}),
+            ),
+        ],
+        &web,
+    )
+    .await;
+    let outcome = within("submit", agent.submit("go", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    // The search's card, then the attestation fetch's: both given Always.
+    let mut cards = vec![];
+    for _ in 0..2 {
+        cards.extend(allow_all(&agent, GrantScope::Always).await);
+        within("resume", agent.resume()).await.unwrap();
+    }
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    // The fetch asked for nothing: it ran (and failed to attest) under the search's grants.
+    assert!(
+        agent.approvals().pending().unwrap().is_empty(),
+        "the fetch asked again"
+    );
+    let results = tool_results(&agent).await;
+    assert!(
+        results.len() >= 3 && results.iter().all(|r| !r.contains("CapabilityDenied")),
+        "{results:?}"
+    );
+    within("close", agent.close()).await.unwrap();
 }

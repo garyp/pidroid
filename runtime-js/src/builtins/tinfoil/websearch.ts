@@ -268,7 +268,10 @@ export function webSearchTools(env: WebSearchEnv) {
   const request = (args: Record<string, unknown>) => {
     if (!env.keyStored()) return [];
     const answerMode = args.mode === "answer" && typeof args.query === "string";
-    return [netRequest("POST", answerMode ? `${env.inferenceOrigin}/v1/chat/completions` : `${env.websearchOrigin}/mcp`)];
+    if (answerMode) return [netRequest("POST", `${env.inferenceOrigin}/v1/chat/completions`)];
+    // The attestation fetch that may come first is asked about when it is made (its nonce is in its URL, so no one-time
+    // approval could name it ahead).
+    return [netRequest("POST", `${env.websearchOrigin}/mcp`)];
   };
   declareCapabilities("web_search", request, says);
   declareCapabilities("tinfoil_web_fetch", request, says);

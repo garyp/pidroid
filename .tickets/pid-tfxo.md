@@ -27,3 +27,7 @@ web_search (both modes) and web_fetch work on a device with a real key, with one
 **2026-12-17T21:37:12Z**
 
 Review finding, unconfirmed: web_search and tinfoil_web_fetch declare the same request (POST websearch.tinfoil.sh/mcp), so an Always/1 hour grant given on a search card may also cover fetch calls. Check how PolicyStore keys the grant; if it holds, give fetch its own declared request or ask every time. Also check allowed_domains/category/max_results are not shown on the card (low risk).
+
+**2026-12-18T10:02:39Z**
+
+Answered by a mock-enclave test (tinfoil_web_tools.rs an_allowed_search_reaches_the_enclave_through_egress): the attestation GET to websearch.tinfoil.sh raises its own card (its nonce is in the URL, so a one-time approval cannot be declared ahead), and the verifier retries each refusal with a new nonce, so a card per try. Check live how many cards a first search shows; consider whether the attestation read should ask at all.
