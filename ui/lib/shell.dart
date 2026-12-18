@@ -8,9 +8,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'catalog.dart' show SurfaceServices;
 import 'composer.dart';
 import 'conversation/conversation_list_page.dart' show ConversationTitle;
 import 'conversation/conversation_page.dart';
+import 'conversation/ui_slots.dart';
 import 'conversation/model_picker.dart'
     show newConversationWithPick, withModelPick;
 import 'gateway/gateway.dart';
@@ -640,6 +642,34 @@ class _PidroidShellState extends State<PidroidShell> {
     );
   }
 
+  /// The extension widgets above or below the composer: only on Chat, for the conversation
+  /// shown.
+  Widget _slotStack({required bool above}) {
+    final current = _current;
+    if (_tab != ShellTab.chat || current == null) {
+      return const SizedBox.shrink();
+    }
+    return SurfaceServices(
+      gateway: _gateway,
+      host: widget.host,
+      openUrl: _openSurfaceLink,
+      child: UiSlotsBuilder(
+        gateway: _gateway,
+        conversationId: current,
+        builder: (context, slots, live) => UiSlotStack(
+          surfaces: (above ? slots?.aboveComposer : slots?.belowComposer) ?? [],
+          conversationId: current,
+          live: live,
+        ),
+      ),
+    );
+  }
+
+  /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
+  /// catalogs across rebuilds.
+  Future<void> _openSurfaceLink(Uri url) =>
+      openSurfaceLink(context, _gateway, widget.host, url);
+
   Widget _scaffold(BuildContext context) {
     return Scaffold(
       key: _scaffoldKey,
@@ -676,6 +706,7 @@ class _PidroidShellState extends State<PidroidShell> {
                 ),
               ),
             ),
+            _slotStack(above: true),
             // The composer sends to the conversation Rust shows: not from Settings.
             if (_tab != ShellTab.settings)
               Composer(
@@ -686,6 +717,7 @@ class _PidroidShellState extends State<PidroidShell> {
                 skills: _gateway.skills,
                 templates: _gateway.promptTemplates,
               ),
+            _slotStack(above: false),
           ],
         ),
       ),

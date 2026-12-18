@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../agent_frame.dart';
+import '../app_catalog.dart';
 import '../catalog.dart';
 import '../charts/charts_catalog.dart';
 import '../conversation/model_picker.dart' show withModelPick;
@@ -79,7 +80,17 @@ class SurfaceView extends StatefulWidget {
     this.conversationId,
     this.forwardErrors = false,
     this.renderId,
+    this.openModelPicker,
+    this.appData,
   }) : assert((surface == null) != (messages == null));
+
+  /// Set for a slot surface: it gets [pidroidAppCatalog] (its `openModelPicker` calls this)
+  /// besides the chat's catalogs. Chat surfaces leave it null and have no app functions.
+  final VoidCallback? openModelPicker;
+
+  /// The app's data for the surface, written at `/app` of its data model on load and each
+  /// time it changes ([appData]); null for a surface that has none.
+  final Map<String, Object?>? appData;
 
   /// The render that drew the surface (its `render_ui` result's entry id), sent with each
   /// renderer error: the runtime reports each render once, and only the newest render of the
@@ -176,6 +187,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       _load();
       return;
     }
+    if (!_sameData(oldWidget.appData, widget.appData)) _writeAppData();
     final before = oldWidget.messages;
     final after = widget.messages;
     if (before == null || after == null) return;
@@ -186,6 +198,26 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     } else if (tail.isNotEmpty && !_broken) {
       _process(tail);
     }
+  }
+
+  static bool _sameData(Map<String, Object?>? a, Map<String, Object?>? b) =>
+      jsonEncode(a) == jsonEncode(b);
+
+  /// Writes [SurfaceView.appData] at `/app` of the surface's data model.
+  void _writeAppData() {
+    final data = widget.appData;
+    final model = _model;
+    if (data == null || model == null || _broken) return;
+    _process([
+      {
+        'version': '1.0',
+        'updateDataModel': {
+          'surfaceId': model.id,
+          'path': '/app',
+          'value': data,
+        },
+      },
+    ]);
   }
 
   /// The messages [after] adds to [before] when [before] is a prefix of it (compared by
@@ -217,6 +249,13 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     final services = _services!;
     _processor = MessageProcessor<ComponentImplementation>(
       catalogs: [
+        if (widget.openModelPicker case final open?)
+          pidroidAppCatalog(
+            openUrl: services.openUrl,
+            gateway: services.gateway,
+            locale: _locale,
+            openModelPicker: open,
+          ),
         pidroidCatalog(
           openUrl: services.openUrl,
           gateway: services.gateway,
@@ -244,6 +283,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       _fail(e);
     }
     if (_model == null && !_deleted) _fail('no surface');
+    _writeAppData();
   }
 
   /// Upstream disposed the surface shown: from now on the view shows `Removed`. Called while

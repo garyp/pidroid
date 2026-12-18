@@ -20,6 +20,7 @@ import 'model_picker.dart';
 import 'overlay.dart';
 import 'thinking_row.dart';
 import 'tool_row.dart';
+import 'ui_slots.dart';
 
 /// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
 /// newest at the bottom. A pending approval whose call is on screen shows as its trusted card
@@ -356,15 +357,25 @@ class _ConversationPageState extends State<ConversationPage> {
     final agent = _live.agent;
     return Column(
       children: [
-        ChatStatsLine(
-          agent: agent,
-          onTap: () => showModelPicker(
-            context,
-            _gateway,
-            widget.host,
-            conv.conversationId,
-            agent,
-          ),
+        UiSlotsBuilder(
+          gateway: _gateway,
+          conversationId: conv.conversationId,
+          builder: (context, slots, live) => UiSlotRow.hasContent(slots)
+              ? UiSlotRow(
+                  slots: slots,
+                  conversationId: conv.conversationId,
+                  live: live,
+                )
+              : ChatStatsLine(
+                  agent: agent,
+                  onTap: () => showModelPicker(
+                    context,
+                    _gateway,
+                    widget.host,
+                    conv.conversationId,
+                    agent,
+                  ),
+                ),
         ),
         Expanded(child: _feed(entries)),
       ],

@@ -7,6 +7,7 @@ import 'package:a2ui_flutter/basic_catalog.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/app_catalog.dart';
 import 'package:pidroid/catalog.dart';
 import 'package:pidroid/home/surface_view.dart';
 import 'package:pidroid/media/pidroid_image.dart' show MediaPlaceholder;
@@ -20,6 +21,25 @@ CatalogImplementation testCatalog() =>
     pidroidCatalog(openUrl: (_) {}, gateway: FakeGateway(), locale: 'en-US');
 
 void main() {
+  test('chat_surface_has_no_openModelPicker', () {
+    expect(testCatalog().functions.keys, isNot(contains('openModelPicker')));
+    final app = pidroidAppCatalog(
+      openUrl: (_) {},
+      gateway: FakeGateway(),
+      locale: 'en-US',
+      openModelPicker: () {},
+    );
+    expect(app.id, pidroidAppCatalogId);
+    final fn = app.functions['openModelPicker']!;
+    expect(fn.requiresUserActivation, isTrue);
+    // A superset of the chat catalog: its components and functions, and the charts'.
+    for (final name in testCatalog().components.keys) {
+      expect(app.components, contains(name));
+    }
+    expect(app.components, contains('Chart'));
+    expect(app.functions.keys, containsAll(['openUrl', 'sample']));
+  });
+
   testWidgets('catalog_media_never_fetch', (tester) async {
     await withoutNetwork(() async {
       final gateway = FakeGateway();
