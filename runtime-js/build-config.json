@@ -44,7 +44,8 @@
       "ext",
       "setSlot",
       "updateSlot",
-      "onAction"
+      "onAction",
+      "registerCommand"
     ],
     "surface": [
       "ext",

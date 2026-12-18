@@ -59,6 +59,7 @@ Future<void> showStatus(
       ],
       aboveComposer: const [],
       belowComposer: const [],
+      liveRuns: const [],
     ),
   );
   await tester.pumpAndSettle();

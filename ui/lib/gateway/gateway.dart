@@ -94,6 +94,17 @@ abstract interface class Gateway {
   /// the tapped component's action, `null` a cancel. Throws `invalid` when that dialog is not
   /// showing any more.
   Future<void> answerCustomInput(String runId, int n, String? actionJson);
+
+  /// The commands extensions registered, for the composer's `/` sheet, in extension load
+  /// order: each one's [UiCommand.label] (`/review`, or `/review:2` for a second extension's
+  /// `review`) and its untrusted description (show it inside `AgentContentFrame`). The list
+  /// PiDroid last had, also while it is suspended.
+  Future<List<UiCommand>> commands();
+
+  /// Runs command [id] (a [UiCommand.id]) in conversation [conversationId] with [args], the
+  /// text typed after it, and returns once its run has started. Throws [UiError] (`invalid`:
+  /// the command is no longer listed, or the conversation is unknown; `not_running`).
+  Future<void> runCommand(String conversationId, String id, String args);
   Future<bool> loadEarlier();
 
   /// Submits [text] with [attachments] (paths [importAttachment] returned for the conversation

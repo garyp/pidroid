@@ -486,6 +486,25 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
+  /// A command chosen in the composer's `/` sheet: runs it in the conversation shown, with
+  /// [args] the composer's text, and shows Chat, where its row appears. With no conversation
+  /// shown there is nowhere to run it; a refusal is told.
+  Future<void> _runCommand(String id, String args) async {
+    final current = _current;
+    if (current == null) {
+      _tell('Open a conversation to run a command in.');
+      return;
+    }
+    setState(() => _tab = ShellTab.chat);
+    try {
+      await _gateway.runCommand(current, id, args);
+    } on UiError catch (e) {
+      _tell(e.message);
+    } catch (_) {
+      _tell("Couldn't run the command; try again.");
+    }
+  }
+
   /// **Stop** in the composer: asks Rust to end the running send's turn ([Gateway.stopTurn]:
   /// Rust stops the conversation it submitted to, so no id is guessed here); the send then
   /// completes. A refusal is reported, and the send is no longer treated as stopped: a real
@@ -659,7 +678,11 @@ class _PidroidShellState extends State<PidroidShell> {
     ShellTab.chat =>
       _status.status != 'running'
           ? _StatusPlaceholder(status: _status)
-          : ConversationPage(gateway: _gateway, host: widget.host),
+          : ConversationPage(
+              gateway: _gateway,
+              host: widget.host,
+              liveRuns: _slots?.liveRuns ?? const [],
+            ),
     ShellTab.settings => SettingsPage(
       gateway: _gateway,
       host: widget.host,
@@ -797,6 +820,8 @@ class _PidroidShellState extends State<PidroidShell> {
                   onAttach: _attach,
                   skills: _gateway.skills,
                   templates: _gateway.promptTemplates,
+                  commands: _gateway.commands,
+                  onCommand: _runCommand,
                 ),
               _slotStack(above: false),
             ],

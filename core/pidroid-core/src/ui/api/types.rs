@@ -72,6 +72,9 @@ pub struct UiSlots {
     /// The dialog an extension run shows in place of the composer, if any: the oldest waiting
     /// one; the others wait behind it.
     pub custom_input: Option<UiCustomInput>,
+    /// The task ids of the conversation's extension runs that have not ended, oldest first: a
+    /// run row ([`UiRunRow`]) whose task is among them is still running.
+    pub live_runs: Vec<String>,
 }
 
 /// A dialog of an extension run ([`crate::ui_runs`]): an A2UI surface shown in place of its
@@ -101,10 +104,12 @@ impl UiSlots {
         conversation_id: &str,
         entries: Vec<SlotEntry>,
         custom_input: Option<UiCustomInput>,
+        live_runs: Vec<String>,
     ) -> Self {
         let mut out = Self {
             conversation_id: conversation_id.into(),
             custom_input,
+            live_runs,
             ..Self::default()
         };
         for e in entries {
@@ -160,6 +165,21 @@ pub struct UiRunNotice {
     pub message: String,
 }
 
+/// A command an extension registered, as the composer's `/` sheet lists it
+/// ([`crate::app::App::commands`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCommand {
+    /// What [`crate::app::App::run_command`] takes: `<ext>/<name>`.
+    pub id: String,
+    /// `/<name>`, or `/<name>:<n>` for the nth command of that name in extension load order.
+    pub label: String,
+    /// The extension's text, cleaned of control and format characters and cut to 200
+    /// characters.
+    pub description: String,
+    /// The extension that registered it.
+    pub ext: String,
+}
+
 /// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
 /// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +208,24 @@ pub enum UiItemKind {
     /// An assistant entry's reasoning (its thinking blocks), before the entry's other items;
     /// the UI shows it collapsed.
     Thinking,
+    /// An extension run's row ([`UiItem::run`]).
+    Run,
+}
+
+/// What a [`UiItemKind::Run`] item ran: an extension's command, or its handler of taps on its
+/// surfaces. Runtime-reported, like the rest of [`UiItem`]; the app attaches the approval cards
+/// of task `task_id` to the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiRunRow {
+    /// The run's Durable task id.
+    pub task_id: String,
+    pub ext: String,
+    /// The command's name; `None` for a tap's run.
+    pub command: Option<String>,
+    /// The text typed after the command (empty for a tap's run).
+    pub args: String,
+    /// The tapped component's action name; `None` for a command.
+    pub action: Option<String>,
 }
 
 /// One tool call of a [`UiItemKind::Tool`] item, completed by its result once done. Every
@@ -255,6 +293,8 @@ pub struct UiItem {
     pub error: Option<String>,
     /// Set for [`UiItemKind::Tool`].
     pub tool: Option<UiToolCall>,
+    /// Set for [`UiItemKind::Run`].
+    pub run: Option<UiRunRow>,
     /// A user item made by a surface (plan 1d Task 16): `action` (its text is the surface's
     /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
     /// The UI marks such items in its own chrome. Runtime-reported, like the rest.

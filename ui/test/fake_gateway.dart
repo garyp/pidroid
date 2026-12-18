@@ -208,6 +208,16 @@ class FakeGateway implements Gateway {
   Future<void> answerCustomInput(String runId, int n, String? actionJson) =>
       _call('answerCustomInput($runId, $n, $actionJson)', null);
 
+  /// What [commands] answers. Not recorded in [calls]: every chat page and `/` sheet reads it.
+  List<UiCommand> nextCommands = const [];
+
+  @override
+  Future<List<UiCommand>> commands() async => nextCommands;
+
+  @override
+  Future<void> runCommand(String conversationId, String id, String args) =>
+      _call('runCommand($conversationId, $id, $args)', null);
+
   @override
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
 

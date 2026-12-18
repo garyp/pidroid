@@ -26,12 +26,12 @@ use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
-    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
-    UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
-    UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
-    UiOpenLink, UiProviderCard, UiRendererMessage, UiRunNotice, UiSecret, UiSkill, UiSkillReview,
-    UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate,
-    UiToolView,
+    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
+    UiConversationMeta, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
+    UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
+    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiRendererMessage, UiRunNotice,
+    UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal,
+    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -41,7 +41,7 @@ use crate::ui::conversation::{
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
-use crate::ui_runs::RunRequest;
+use crate::ui_runs::{RunRequest, MAX_COMMAND_ARGS, NO_COMMAND};
 use crate::ui_slots::SlotName;
 use crate::vfs::path::check_folder;
 
@@ -215,22 +215,68 @@ impl App {
         self.slots_tick.receiver_count()
     }
 
-    /// Reads what `conversation` shows in each slot. A failing read (another version, say)
-    /// logs and shows nothing. The load order comes from the running agent, else the last one
-    /// it reported.
-    fn read_ui_slots(&self, conversation: &str) -> Arc<UiSlots> {
-        let order = {
-            let mut order = self.slot_order.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(agent) = self
-                .agent
-                .try_read()
-                .ok()
-                .and_then(|g| g.as_ref().map(|a| a.ext_load_order()))
-            {
-                *order = agent;
-            }
-            order.clone()
+    /// The extensions in load order: the running agent's, else the order it last had.
+    fn ext_order(&self) -> Vec<String> {
+        let mut order = self.slot_order.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(agent) = self
+            .agent
+            .try_read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|a| a.ext_load_order()))
+        {
+            *order = agent;
+        }
+        order.clone()
+    }
+
+    /// The commands the extensions registered, as the composer's `/` sheet lists them
+    /// ([`crate::ui_runs::ExtCommands::list`]): those the runtime last reported, also while the
+    /// agent is suspended.
+    pub fn commands(&self) -> Vec<UiCommand> {
+        self.cfg.agent.ext_commands.list(&self.ext_order())
+    }
+
+    /// Runs listed command `id` (a [`UiCommand::id`]) in conversation `conversation`, with
+    /// `args` the text typed after it (spec §5.6): starts a command run of the extension the
+    /// list names ([`crate::agent::Agent::run_extension`]) and returns once it has started. A
+    /// suspended agent is reopened first ([`App::slot`]). A command the list does not hold is
+    /// [`AppError::Invalid`], and so are args over [`MAX_COMMAND_ARGS`] bytes.
+    pub async fn run_command(
+        &self,
+        conversation: &str,
+        id: &str,
+        args: &str,
+    ) -> Result<(), AppError> {
+        if args.len() > MAX_COMMAND_ARGS {
+            return Err(AppError::Invalid(format!(
+                "a command's text is at most {MAX_COMMAND_ARGS} bytes"
+            )));
+        }
+        let guard = self.slot().await;
+        let agent = self.running(&guard)?;
+        let (ext, command) = self
+            .cfg
+            .agent
+            .ext_commands
+            .find(id, &agent.ext_load_order())
+            .ok_or_else(|| AppError::Invalid(NO_COMMAND.into()))?;
+        let request = RunRequest::Command {
+            ext,
+            command,
+            args: args.to_owned(),
         };
+        agent
+            .run_extension(conversation, request)
+            .await
+            .map_err(not_found)?;
+        Ok(())
+    }
+
+    /// Reads what `conversation` shows in each slot, its custom input and its live runs. A failing
+    /// read (another version, say) logs and shows nothing. The load order comes from the running
+    /// agent, else the last one it reported.
+    fn read_ui_slots(&self, conversation: &str) -> Arc<UiSlots> {
+        let order = self.ext_order();
         let entries =
             crate::ui_slots::read_slots(&self.cfg.agent.data_dir.join("db"), conversation, &order)
                 .unwrap_or_else(|e| {
@@ -238,11 +284,16 @@ impl App {
                     vec![]
                 });
         let policy_db = self.cfg.agent.data_dir.join("policy").join("policy.db");
-        let custom = crate::ui_runs::read_custom_input(&policy_db, conversation).unwrap_or_else(|e| {
-            log::error!(target: LOG, "reading the custom input: {e}");
-            None
+        let custom =
+            crate::ui_runs::read_custom_input(&policy_db, conversation).unwrap_or_else(|e| {
+                log::error!(target: LOG, "reading the custom input: {e}");
+                None
+            });
+        let runs = crate::ui_runs::read_live_runs(&policy_db, conversation).unwrap_or_else(|e| {
+            log::error!(target: LOG, "reading the live runs: {e}");
+            vec![]
         });
-        Arc::new(UiSlots::from_entries(conversation, entries, custom))
+        Arc::new(UiSlots::from_entries(conversation, entries, custom, runs))
     }
 
     /// Test-only: sets (or, with `entry` `None`, clears) a slot entry through the running
@@ -1447,7 +1498,10 @@ fn parse_custom_key(key: &str) -> Option<(&str, u32)> {
     if !valid_run_id(run) {
         return None;
     }
-    let parsed = n.parse::<u32>().ok().filter(|p| *p > 0 && p.to_string() == n)?;
+    let parsed = n
+        .parse::<u32>()
+        .ok()
+        .filter(|p| *p > 0 && p.to_string() == n)?;
     Some((run, parsed))
 }
 

@@ -105,6 +105,27 @@ test("image_references_hidden", () => {
   assert.equal(t.text, "Read image[image]");
 });
 
+/** An extension run's row: the run's task id and what ran; the model does not see it (no `model`). */
+test("ext_run_entry_shapes_to_row", () => {
+  const row = (id, data) => ({ id, conversationId: "c", kind: "pidroid.ext-run", data });
+  assert.deepEqual(
+    shapeEntries([
+      row("r1", { taskId: "7", ext: "acme", command: "review", args: "the diff" }),
+      row("r2", { taskId: "8", ext: "acme", action: "go" }),
+      row("r3", { taskId: "9", ext: "acme" }),
+      row("r4", { ext: "acme", command: "review", args: "" }),
+      row("r5", null),
+    ]),
+    [
+      { id: "r1", role: "run", taskId: "7", ext: "acme", command: "review", args: "the diff" },
+      { id: "r2", role: "run", taskId: "8", ext: "acme", action: "go" },
+    ],
+  );
+  const [long] = shapeEntries([row("r6", { taskId: "7", ext: "acme", command: "review", args: "x".repeat(MAX_UI_TEXT + 5) })]);
+  assert.equal(long.args.length, MAX_UI_TEXT);
+  assert.equal(long.truncatedBytes, 5);
+});
+
 /** A surface's action and error turns (Task 16): the feed shows their entry data, never the framed message. */
 test("ui_action_entry_shaped", () => {
   const turn = (id, kind, data) => ({

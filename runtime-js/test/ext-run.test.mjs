@@ -19,7 +19,7 @@ await bundleNode({
   nodeExternal: true,
   unchecked: true,
   contents: [
-    'export { ExtRun, answerRun, startRun } from "./src/builtins/ext-run/index.ts";',
+    'export { ExtRun, answerRun, runsWaitingOnCards, startRun } from "./src/builtins/ext-run/index.ts";',
     'export { bind } from "./src/pidroid/ui.ts";',
     'export { forgetExtensionUi } from "./src/pidroid/ui.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
@@ -42,6 +42,7 @@ function host() {
     broker_check: async json => (calls.broker_check.push(JSON.parse(json)), [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []]),
     broker_task_ended: async json => (calls.broker_task_ended.push(JSON.parse(json)), ["0", []]),
     ui_run_notice: async json => (calls.ui_run_notice.push(JSON.parse(json)), ["{}", []]),
+    ui_commands: async () => ["{}", []],
   });
   return calls;
 }
@@ -62,10 +63,17 @@ async function run(request) {
     const taskId = await m.startRun(harness, conversation.id, request, "route-1");
     harness.resume();
     const settled = await harness.waitForTask(taskId, ctx);
-    return { settled, conversationId: String(conversation.id), taskId: String(taskId) };
+    return { settled, conversationId: String(conversation.id), taskId: String(taskId), entries: await entriesOf(harness, conversation.id) };
   } finally {
     await harness.close(ctx);
   }
+}
+
+/** Every entry of conversation `id`, oldest first. */
+async function entriesOf(harness, id) {
+  const conversation = await harness.conversation(id, ctx);
+  const page = await conversation.entries({ order: "ascending" }, 100, undefined, ctx);
+  return page.items;
 }
 
 const tap = (ext, name, context = {}) => ({
@@ -161,13 +169,131 @@ test("refused_gate_runs_nothing", async () => {
   }
 });
 
-test("command_request_dispatches_to_command_seam", async () => {
+test("command_without_handler_ends_run", async () => {
   const calls = host();
-  // No command registry yet: a command run finds no handler and ends with an error.
-  const { settled } = await run({ kind: "command", ext: "acme", version: "1.0.0", command: "review", args: "now" });
+  const { settled, entries } = await run({ kind: "command", ext: "acme", version: "1.0.0", command: "review", args: "now" });
   assert.equal(settled.state.outcome.status, "failed");
   assert.equal(calls.broker_check[0].tool, "run:acme/review");
-  assert.match(calls.ui_run_notice[0].message, /no handler/);
+  assert.match(calls.ui_run_notice[0].message, /no handler for its command \/review/);
+  // A run that never ran its handler leaves no row.
+  assert.deepEqual(entries.filter(e => e.kind === "pidroid.ext-run"), []);
+});
+
+// ---- Commands ----
+
+const command = (ext, name, args) => ({ kind: "command", ext, version: "1.0.0", command: name, args });
+
+/** Waits for queued microtasks and timers, so a pending `ui_commands` report goes out. */
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test("register_command_reports_list", async () => {
+  const reports = [];
+  useHost({ ui_commands: async json => (reports.push(JSON.parse(json)), ["{}", []]) });
+  const handler = async () => {};
+  try {
+    m.bind("acme").registerCommand("review", { description: "Review the diff", handler });
+    m.bind("acme").registerCommand("plan-mode", { description: "Plan first", handler });
+    m.bind("beta").registerCommand("review", { description: "Beta's review", handler });
+    await settle();
+    // One report for the job's registrations: the whole list, by extension then name.
+    assert.deepEqual(reports, [
+      {
+        commands: [
+          { ext: "acme", name: "review", description: "Review the diff" },
+          { ext: "acme", name: "plan-mode", description: "Plan first" },
+          { ext: "beta", name: "review", description: "Beta's review" },
+        ],
+      },
+    ]);
+    // Registering the same command again changes nothing, so nothing is reported.
+    m.bind("acme").registerCommand("review", { description: "Review the diff", handler });
+    await settle();
+    assert.equal(reports.length, 1);
+    for (const bad of ["", "Review", "9lives", "a_b", "x".repeat(33), "re view"]) {
+      assert.throws(() => m.bind("acme").registerCommand(bad, { description: "", handler }), /invalid: a command name/);
+    }
+    assert.throws(() => m.bind("acme").registerCommand("ok", { description: "d" }), /invalid/);
+    assert.throws(() => m.bind("acme").registerCommand("ok", { description: 3, handler }), /invalid/);
+    m.forgetExtensionUi("beta");
+    await settle();
+    assert.deepEqual(reports.at(-1).commands.map(c => `${c.ext}/${c.name}`), ["acme/review", "acme/plan-mode"]);
+  } finally {
+    m.forgetExtensionUi("acme");
+    m.forgetExtensionUi("beta");
+    await settle();
+  }
+  assert.deepEqual(reports.at(-1), { commands: [] });
+});
+
+test("command_run_writes_row_entry", async () => {
+  const calls = dialogHost();
+  const seen = [];
+  m.bind("acme").registerCommand("review", {
+    description: "Review",
+    handler: async (args, c) => {
+      seen.push(args);
+      await c.ui.confirm("Go?", "Review now?");
+    },
+  });
+  try {
+    const settled = await dialogRun(command("acme", "review", "the diff"), async (harness, taskId) => {
+      await calls.shown(1);
+      await m.answerRun(harness, taskId, 1, answer("confirm", { ok: true }));
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    // The handler ran twice (the dialog's answer reran it); the row was written once, before the handler.
+    assert.deepEqual(seen, ["the diff", "the diff"]);
+    const rows = settled.entries.filter(e => e.kind === "pidroid.ext-run");
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].data, { taskId: String(settled.id), ext: "acme", command: "review", args: "the diff" });
+    // The model does not see it.
+    assert.equal(rows[0].model, undefined);
+  } finally {
+    m.forgetExtensionUi("acme");
+    await settle();
+  }
+});
+
+test("action_run_writes_row_only_when_asking", async () => {
+  const calls = host();
+  // A tap whose run asks nothing leaves no row.
+  m.bind("acme").onAction(async () => {
+    // Another task's wait on a card writes nothing.
+    m.runsWaitingOnCards(new Set(["unrelated"]));
+  });
+  try {
+    const quiet = await run(tap("acme", "go"));
+    assert.equal(quiet.settled.state.outcome.status, "completed");
+    assert.deepEqual(quiet.entries.filter(e => e.kind === "pidroid.ext-run"), []);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+  // A tap whose run asks: Rust reports the run waiting on a card while its host call waits, and the row is written,
+  // once however often Rust reports it.
+  let release;
+  const fetched = new Promise(resolve => (release = resolve));
+  let started;
+  const running = new Promise(resolve => (started = resolve));
+  m.bind("acme").onAction(async () => {
+    started();
+    await fetched;
+  });
+  try {
+    const out = run(tap("acme", "fetch"));
+    await running;
+    const taskId = calls.broker_check.at(-1).taskId;
+    m.runsWaitingOnCards(new Set([taskId]));
+    m.runsWaitingOnCards(new Set([taskId]));
+    await settle();
+    release();
+    const { settled, entries } = await out;
+    assert.equal(settled.state.outcome.status, "completed");
+    const rows = entries.filter(e => e.kind === "pidroid.ext-run");
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].data, { taskId, ext: "acme", action: "fetch" });
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
 });
 
 // ---- Dialogs ----
@@ -181,6 +307,7 @@ function dialogHost() {
     broker_check: async json => (calls.broker_check.push(JSON.parse(json)), [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []]),
     broker_task_ended: async json => (calls.broker_task_ended.push(JSON.parse(json)), ["0", []]),
     ui_run_notice: async json => (calls.ui_run_notice.push(JSON.parse(json)), ["{}", []]),
+    ui_commands: async () => ["{}", []],
     ui_custom_show: async json => {
       calls.ui_custom_show.push(JSON.parse(json));
       for (const w of waiters.splice(0)) w();
@@ -221,7 +348,8 @@ async function dialogRun(request, drive) {
     const taskId = await m.startRun(harness, conversation.id, request, "route-1");
     harness.resume();
     harness = (await drive(harness, taskId, db)) ?? harness;
-    return await harness.waitForTask(taskId, ctx);
+    const settled = await harness.waitForTask(taskId, ctx);
+    return { ...settled, entries: await entriesOf(harness, conversation.id) };
   } finally {
     await harness.close(ctx);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -381,5 +509,37 @@ test("a_bad_dialog_fails_the_run", async () => {
     assert.deepEqual(calls.ui_custom_show, []);
   } finally {
     m.forgetExtensionUi("acme");
+  }
+});
+
+test("send_user_message_is_deduped_on_rerun", async () => {
+  const calls = dialogHost();
+  m.bind("acme").registerCommand("ask", {
+    description: "Ask",
+    handler: async (args, c) => {
+      await c.sendUserMessage(`first ${args}`);
+      await c.sendUserMessage("quiet", { triggerTurn: false });
+      if (await c.ui.confirm("More?", "Send another?")) await c.sendUserMessage("second", { deliverAs: "steer" });
+    },
+  });
+  try {
+    const settled = await dialogRun(command("acme", "ask", "x"), async (harness, taskId) => {
+      await calls.shown(1);
+      await m.answerRun(harness, taskId, 1, answer("confirm", { ok: true }));
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    const text = e => e.model?.[0]?.content;
+    // The rerun sent `first x` and `quiet` again; the conversation kept one of each.
+    const sent = settled.entries.filter(e => e.model?.[0]?.role === "user").map(text);
+    assert.deepEqual(sent.filter(t => t === "first x"), ["first x"]);
+    assert.deepEqual(sent.filter(t => t === "quiet"), ["quiet"]);
+    assert.deepEqual(sent.filter(t => t === "second"), ["second"]);
+    assert.ok(sent.indexOf("first x") < sent.indexOf("second"));
+    // `triggerTurn: false` writes a user message the model sees, shown like the user's own input.
+    const quiet = settled.entries.find(e => text(e) === "quiet");
+    assert.equal(quiet.kind, "pidroid.user-input");
+  } finally {
+    m.forgetExtensionUi("acme");
+    await settle();
   }
 });

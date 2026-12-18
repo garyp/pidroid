@@ -4,14 +4,16 @@
 // checks the surface against the slot's catalog and size caps, and applies it all or nothing. Surfaces vanish with the
 // extension (disable, uninstall) and are dropped at boot when their extension did not load.
 //
-// `onAction` registers the extension's handler for taps on its slot surfaces. Rust routes each tap to the extension
-// that holds the tapped surface and the `ext-run` built-in's `pidroid.ext-run` task calls the handler (spec
-// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). The handlers live here, in
-// maps keyed by extension that the extensions' modules fill as they load (every boot). Rust clears an extension's
-// handlers (`forgetExtensionUi`) before it loads a version of it, and `uninstallExtension` clears them too.
+// `onAction` registers the extension's handler for taps on its slot surfaces, and `registerCommand` a command the user
+// runs from the composer's `/` sheet. Rust routes each tap to the extension that holds the tapped surface, and each
+// command to the extension that registered it, and the `ext-run` built-in's `pidroid.ext-run` task calls the handler
+// (spec docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). The handlers live
+// here, in maps keyed by extension that the extensions' modules fill as they load (every boot). Rust clears an
+// extension's handlers (`forgetExtensionUi`) before it loads a version of it, and `uninstallExtension` clears them
+// too. Whenever the commands change, the whole list goes to Rust (`ui_commands`), which names them in the sheet.
 import type { Context } from "@earendil-works/chord/context";
 import { callOf } from "../approvals.ts";
-import { hostCallUntil } from "../host.ts";
+import { hostCall, hostCallUntil } from "../host.ts";
 
 /** How a run's `ctx.ui.notify` message reads: the app's transient message shows it. */
 export type NotifyLevel = "info" | "warning" | "error";
@@ -53,13 +55,28 @@ export interface RunUi {
 }
 
 /**
+ * How `sendUserMessage` delivers its message. `deliverAs` applies while the agent is answering: `followUp` (the
+ * default) waits for the answer to end and starts the next one, `steer` joins the current answer after its tool round.
+ * `triggerTurn: false` never starts an answer: the message is added to the conversation, and the model reads it with
+ * the next message the user sends.
+ */
+export interface SendUserMessageOptions {
+  deliverAs?: "steer" | "followUp";
+  triggerTurn?: boolean;
+}
+
+/**
  * What a run's handler gets besides its request: the conversation the run belongs to, a signal aborted when the run is
- * stopped (pass it to `fetch`, so Rust names the run's requests by its lease), and the run's UI.
+ * stopped (pass it to `fetch`, so Rust names the run's requests by its lease), the run's UI, and `sendUserMessage`,
+ * which sends `text` to the conversation as the user's own message. A run's messages are sent once each: a rerun of
+ * the handler (after a dialog's answer) sends the ones it already sent again, and the conversation drops those
+ * repeats, matching each by its place among the run's `sendUserMessage` calls.
  */
 export interface RunContext {
   conversationId: string;
   signal: AbortSignal;
   ui: RunUi;
+  sendUserMessage(text: string, opts?: SendUserMessageOptions): Promise<void>;
 }
 
 /** A tap on one of the extension's slot surfaces: the A2UI action's `name` and `context`, and the surface's slot and key. */
@@ -74,10 +91,49 @@ export type ActionHandler = (action: SlotAction, ctx: RunContext) => Promise<voi
 /** A command's handler: the text typed after the command, and the run's context. */
 export type CommandHandler = (args: string, ctx: RunContext) => Promise<void>;
 
+/** A command as an extension registers it: what the `/` sheet shows under its name, and its handler. */
+export interface CommandSpec {
+  description: string;
+  handler: CommandHandler;
+}
+
+/** A command's name: a lowercase letter, then up to 31 lowercase letters, digits and `-`. */
+export const COMMAND_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
 /** Each extension's `onAction` handler. */
 const actionHandlers = new Map<string, ActionHandler>();
-/** Each extension's command handlers, by command name; `commandHandlerOf` reads them for a command run. */
-const commandHandlers = new Map<string, Map<string, CommandHandler>>();
+/** Each extension's commands, by name; `commandHandlerOf` reads them for a command run. */
+const commandHandlers = new Map<string, Map<string, CommandSpec>>();
+
+/** The command list Rust last took (`ui_commands`), as JSON; a report goes only when the list changed. */
+let reportedCommands = "[]";
+/** A report is due at the end of the current job, so one module's registrations go in one report. */
+let reportDue = false;
+
+/** Every registered command, by extension then name, as `ui_commands` takes them. */
+function commandList(): { ext: string; name: string; description: string }[] {
+  return [...commandHandlers].flatMap(([ext, commands]) =>
+    [...commands].map(([name, spec]) => ({ ext, name, description: spec.description })),
+  );
+}
+
+/** Reports the command list to Rust once the current job ends, if it changed since the last report. */
+function reportCommands(): void {
+  if (reportDue) return;
+  reportDue = true;
+  queueMicrotask(() => {
+    reportDue = false;
+    const commands = commandList();
+    const json = JSON.stringify(commands);
+    if (json === reportedCommands) return;
+    reportedCommands = json;
+    hostCall("ui_commands", { commands }).catch(e => {
+      // The next change reports the whole list again.
+      reportedCommands = "";
+      console.warn(`pidroid: the command list was not reported: ${e instanceof Error ? e.message : String(e)}`);
+    });
+  });
+}
 
 /** Extension `ext`'s `onAction` handler, if it registered one. */
 export function actionHandlerOf(ext: string): ActionHandler | undefined {
@@ -86,13 +142,13 @@ export function actionHandlerOf(ext: string): ActionHandler | undefined {
 
 /** Extension `ext`'s handler of command `command`, if it registered one. */
 export function commandHandlerOf(ext: string, command: string): CommandHandler | undefined {
-  return commandHandlers.get(ext)?.get(command);
+  return commandHandlers.get(ext)?.get(command)?.handler;
 }
 
 /** Forgets every handler extension `ext` registered: it was uninstalled, or a version of it is about to load. */
 export function forgetExtensionUi(ext: string): void {
   actionHandlers.delete(ext);
-  commandHandlers.delete(ext);
+  if (commandHandlers.delete(ext)) reportCommands();
 }
 
 /** An A2UI surface for a slot. `catalogId` defaults to `pidroid-app`, the app's superset catalog. */
@@ -136,6 +192,15 @@ export function bind(ext: string): {
    * `key`. A handler that throws ends its run, and its error shows briefly in the app naming the extension.
    */
   onAction(handler: ActionHandler): void;
+  /**
+   * Registers command `name` (a lowercase letter, then up to 31 lowercase letters, digits and `-`), replacing one this
+   * extension registered under the same name. The composer's `/` sheet lists it with `description` under the
+   * Commands heading; when another extension has a command of the same name, the one loaded later shows as
+   * `/<name>:2` (`:3`, …). Choosing it runs `handler` once, in its own run, with the text typed in the composer as
+   * `args`. A handler that throws ends its run, and its error shows briefly in the app naming the extension. An
+   * extension that only registers commands still exports a `defineExtension`, with `tools: []`.
+   */
+  registerCommand(name: string, spec: CommandSpec): void;
 } {
   return {
     ext,
@@ -175,6 +240,22 @@ export function bind(ext: string): {
     onAction: handler => {
       if (typeof handler !== "function") throw new Error("invalid: onAction takes a function");
       actionHandlers.set(ext, handler);
+    },
+    registerCommand: (name, spec) => {
+      if (typeof name !== "string" || !COMMAND_NAME.test(name)) {
+        throw new Error("invalid: a command name is a lowercase letter, then up to 31 of a-z, 0-9 and -");
+      }
+      if (spec === null || typeof spec !== "object" || typeof spec.handler !== "function") {
+        throw new Error("invalid: registerCommand takes {description, handler}");
+      }
+      if (typeof spec.description !== "string") throw new Error("invalid: a command's description is a string");
+      let commands = commandHandlers.get(ext);
+      if (commands === undefined) {
+        commands = new Map();
+        commandHandlers.set(ext, commands);
+      }
+      commands.set(name, { description: spec.description, handler: spec.handler });
+      reportCommands();
     },
   };
 }

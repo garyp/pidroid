@@ -25,6 +25,12 @@
 //! with it its dialog, goes when the run ends, and Rust aborts the runs of an extension that
 //! is turned off or replaced, and a conversation's runs on Stop
 //! ([`crate::agent::Agent::stop_turn`]).
+//!
+//! Extensions register commands in the runtime (`pidroid:ui` `registerCommand`), which reports
+//! the whole list whenever it changes (`ui_commands`, [`ExtCommands`]). The composer's `/` sheet
+//! lists them in extension load order; a name that two extensions share gets a suffix in that
+//! order (`review`, `review:2`), and each listed command's id names its extension, so running
+//! it (`App::run_command`) starts a command run of the extension that registered it.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -38,7 +44,7 @@ use tokio::sync::{broadcast, watch};
 use crate::broker::Broker;
 use crate::policy::{PolicyError, PolicyStore};
 use crate::runtime::{json_host_fn, HostFn};
-pub use crate::ui::api::types::{UiCustomInput, UiRunNotice};
+pub use crate::ui::api::types::{UiCommand, UiCustomInput, UiRunNotice};
 use crate::ui_slots::SlotSurfaceIn;
 
 /// How long a route waits for its runner task to bind it, in milliseconds.
@@ -134,7 +140,8 @@ pub struct RunRoutes {
     /// Route token → the route, until a task binds it or it expires.
     pending: Mutex<HashMap<String, Pending>>,
     policy: Arc<PolicyStore>,
-    /// Bumped on every change of a stored dialog: shown, answered, or gone with its run.
+    /// Bumped on every change of a stored dialog (shown, answered, or gone with its run) and when
+    /// a run starts or ends, which the app's run rows show.
     inputs: watch::Sender<u64>,
 }
 
@@ -171,7 +178,8 @@ impl RunRoutes {
         }
     }
 
-    /// Ticks on every change of a stored dialog (any conversation's).
+    /// Ticks on every change of a stored dialog and when a run starts or ends (any
+    /// conversation's).
     pub fn subscribe_inputs(&self) -> watch::Receiver<u64> {
         self.inputs.subscribe()
     }
@@ -251,6 +259,7 @@ impl RunRoutes {
             )?;
             Ok(())
         })?;
+        self.inputs_changed();
         Ok(Some(pending.record))
     }
 
@@ -440,25 +449,9 @@ pub fn read_custom_input(
     policy_db: &Path,
     conversation: &str,
 ) -> Result<Option<UiCustomInput>, PolicyError> {
-    if !policy_db.exists() {
+    let Some(c) = open_read_only(policy_db)? else {
         return Ok(None);
-    }
-    let c = rusqlite::Connection::open_with_flags(
-        policy_db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    c.busy_timeout(std::time::Duration::from_secs(5))?;
-    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    match version {
-        0 => return Ok(None),
-        v if v == crate::policy::schema_version() => {}
-        v => {
-            return Err(PolicyError::Corrupt(format!(
-                "policy.db is version {v}, not {}",
-                crate::policy::schema_version()
-            )))
-        }
-    }
+    };
     let row: Option<(String, String, u32, String)> = c
         .query_row(
             "SELECT task_id, ext, input_n, input_json FROM ext_runs \
@@ -482,6 +475,28 @@ pub fn read_custom_input(
         data_json: text("data"),
         title: v["title"].as_str().map(str::to_owned),
     }))
+}
+
+/// A read-only connection to the policy database at `policy_db`; `None` when it is missing or
+/// not created yet, `Corrupt` when it is another schema version.
+fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, PolicyError> {
+    if !policy_db.exists() {
+        return Ok(None);
+    }
+    let c = rusqlite::Connection::open_with_flags(
+        policy_db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    c.busy_timeout(std::time::Duration::from_secs(5))?;
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    match version {
+        0 => Ok(None),
+        v if v == crate::policy::schema_version() => Ok(Some(c)),
+        v => Err(PolicyError::Corrupt(format!(
+            "policy.db is version {v}, not {}",
+            crate::policy::schema_version()
+        ))),
+    }
 }
 
 /// The transient messages of extension runs ([`UiRunNotice`]): one hub per app, shared by every
@@ -616,9 +631,199 @@ pub(crate) fn custom_show_host_fn(broker: Arc<Broker>) -> HostFn {
     })
 }
 
+/// Why [`crate::app::App::run_command`] refuses a command the list does not hold (its
+/// extension was turned off, or no longer registers it).
+pub const NO_COMMAND: &str = "That command is not available any more";
+
+/// Longest text [`crate::app::App::run_command`] passes to a command, in bytes.
+pub const MAX_COMMAND_ARGS: usize = 64 * 1024;
+
+/// Most commands the runtime may report.
+pub const MAX_COMMANDS: usize = 256;
+/// Longest command description kept, in characters; longer ones are cut and end with `…`.
+pub const MAX_COMMAND_DESCRIPTION_CHARS: usize = 200;
+
+/// A command as the runtime reported it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct ReportedCommand {
+    pub ext: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// The commands the current runtime's extensions registered, as it last reported them
+/// (`ui_commands`): one list per app, shared by every agent it starts
+/// ([`crate::agent::AgentConfig::ext_commands`]), so the `/` sheet lists them while the agent is
+/// suspended. A new runtime starts the list afresh ([`ExtCommands::clear`]). Which extension a
+/// command belongs to is the runtime's report, advisory as the tool table is
+/// ([`crate::ext::ExtTools`]); a command run's own extension is Rust's route record.
+#[derive(Clone, Default)]
+pub struct ExtCommands(Arc<Mutex<Vec<ReportedCommand>>>);
+
+impl ExtCommands {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<ReportedCommand>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Forgets every command: a new runtime reports its own.
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+
+    /// Replaces the list with `commands`, the runtime's whole report, checked: every name
+    /// matches `^[a-z][a-z0-9-]{0,31}$` and every extension name `^[a-z0-9-]{1,64}$`, at most
+    /// [`MAX_COMMANDS`], an extension's name once each; descriptions are made card-safe and cut
+    /// to [`MAX_COMMAND_DESCRIPTION_CHARS`]. A bad report changes nothing (`invalid: …`).
+    pub fn replace(&self, commands: Vec<ReportedCommand>) -> Result<(), String> {
+        if commands.len() > MAX_COMMANDS {
+            return Err(format!("invalid: at most {MAX_COMMANDS} commands"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut checked = Vec::with_capacity(commands.len());
+        for c in commands {
+            if !valid_command_name(&c.name) {
+                return Err(format!("invalid: bad command name {:?}", c.name));
+            }
+            if !valid_ext_name(&c.ext) {
+                return Err(format!("invalid: bad extension name {:?}", c.ext));
+            }
+            if !seen.insert((c.ext.clone(), c.name.clone())) {
+                return Err(format!("invalid: {}/{} is listed twice", c.ext, c.name));
+            }
+            let description = cut(
+                &crate::ext::proposal::clean(c.description.trim()),
+                MAX_COMMAND_DESCRIPTION_CHARS,
+            );
+            checked.push(ReportedCommand { description, ..c });
+        }
+        *self.lock() = checked;
+        Ok(())
+    }
+
+    /// The commands of the extensions in `load_order` (others are not loaded), in that order
+    /// and, within an extension, in the order it registered them. A name listed before keeps
+    /// it; the nth command with a name gets `<name>:<n>`. The id is `<ext>/<name>`.
+    pub fn list(&self, load_order: &[String]) -> Vec<UiCommand> {
+        let commands = self.lock().clone();
+        let mut out = Vec::new();
+        let mut uses: HashMap<String, usize> = HashMap::new();
+        for ext in load_order {
+            for c in commands.iter().filter(|c| &c.ext == ext) {
+                let n = uses.entry(c.name.clone()).or_default();
+                *n += 1;
+                let label = if *n == 1 {
+                    format!("/{}", c.name)
+                } else {
+                    format!("/{}:{n}", c.name)
+                };
+                out.push(UiCommand {
+                    id: format!("{}/{}", c.ext, c.name),
+                    label,
+                    description: c.description.clone(),
+                    ext: c.ext.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The extension and command name of listed command `id` (`<ext>/<name>`), if the list holds
+    /// it for an extension in `load_order`.
+    pub fn find(&self, id: &str, load_order: &[String]) -> Option<(String, String)> {
+        let (ext, name) = id.split_once('/')?;
+        let listed = load_order.iter().any(|e| e == ext)
+            && self.lock().iter().any(|c| c.ext == ext && c.name == name);
+        listed.then(|| (ext.to_owned(), name.to_owned()))
+    }
+}
+
+/// A command name: a lowercase letter, then up to 31 of `a-z`, `0-9` and `-`.
+fn valid_command_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// An extension name: 1-64 of `a-z`, `0-9` and `-`.
+fn valid_ext_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+#[derive(serde::Deserialize)]
+struct CommandsArgs {
+    commands: Vec<ReportedCommand>,
+}
+
+/// Host function `ui_commands` `{commands: [{ext, name, description}]}` -> `{}`: the runtime's
+/// whole list of registered commands, which replaces the one before ([`ExtCommands::replace`]).
+pub(crate) fn commands_host_fn(commands: ExtCommands) -> HostFn {
+    json_host_fn(move |json: String| {
+        let commands = commands.clone();
+        async move {
+            let args: CommandsArgs = serde_json::from_str(&json)
+                .map_err(|e| format!("invalid: bad ui_commands arguments: {e}"))?;
+            commands.replace(args.commands)?;
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// The task ids of `conversation`'s live extension runs, read from the policy database at
+/// `policy_db` with a fresh read-only connection, as [`read_custom_input`] reads; a missing file
+/// has none.
+pub fn read_live_runs(policy_db: &Path, conversation: &str) -> Result<Vec<String>, PolicyError> {
+    let Some(c) = open_read_only(policy_db)? else {
+        return Ok(vec![]);
+    };
+    let mut stmt =
+        c.prepare("SELECT task_id FROM ext_runs WHERE conversation = ?1 ORDER BY created_ms")?;
+    let rows = stmt.query_map([conversation], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reported(ext: &str, name: &str) -> ReportedCommand {
+        ReportedCommand {
+            ext: ext.into(),
+            name: name.into(),
+            description: format!("{ext}'s {name}"),
+        }
+    }
+
+    #[test]
+    fn command_reports_are_checked() {
+        let commands = ExtCommands::default();
+        for bad in ["", "Review", "9x", "a_b", &"x".repeat(33)] {
+            assert!(
+                commands.replace(vec![reported("acme", bad)]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(commands.replace(vec![reported("Acme", "x")]).is_err());
+        assert!(commands
+            .replace(vec![reported("acme", "x"), reported("acme", "x")])
+            .is_err());
+        let long = ReportedCommand {
+            description: format!(" {}\u{202E} ", "d".repeat(300)),
+            ..reported("acme", "x")
+        };
+        commands.replace(vec![long]).unwrap();
+        let listed = commands.list(&["acme".into()]);
+        assert_eq!(
+            listed[0].description.chars().count(),
+            MAX_COMMAND_DESCRIPTION_CHARS
+        );
+        // A bad report keeps the list it found.
+        assert!(commands.replace(vec![reported("acme", "Bad")]).is_err());
+        assert_eq!(commands.list(&["acme".into()]).len(), 1);
+    }
 
     #[test]
     fn pseudo_tools_name_the_extension() {
@@ -708,7 +913,9 @@ mod tests {
             bound(&routes, task, conv);
         }
         assert_eq!(read_custom_input(&db, "2").unwrap(), None);
-        routes.show_input("7", 1, &surface("a"), Some(" Pick\u{202E} ")).unwrap();
+        routes
+            .show_input("7", 1, &surface("a"), Some(" Pick\u{202E} "))
+            .unwrap();
         routes.show_input("8", 1, &surface("b"), None).unwrap();
         routes.show_input("9", 1, &surface("c"), None).unwrap();
         let shown = read_custom_input(&db, "2").unwrap().unwrap();

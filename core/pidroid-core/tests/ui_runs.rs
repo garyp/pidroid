@@ -2,7 +2,9 @@
 //! a model turn (spec §5.6 "Routing", "One runner task"); the run's lease is bound by Rust's
 //! own route record and attributed to the extension (spec §5.7). A run's dialogs show as its
 //! conversation's custom input, one at a time, and survive the agent closing and the process
-//! restarting; turning the extension off or replacing it, and Stop, abort its runs.
+//! restarting; turning the extension off or replacing it, and Stop, abort its runs. Commands
+//! extensions register list in the `/` sheet with clash suffixes and run in their own runs,
+//! each with a row in its conversation that holds its approval cards.
 
 mod common;
 
@@ -12,15 +14,17 @@ use std::time::Duration;
 
 use common::{inline, install, script, test_config, within};
 use pidroid_core::agent::SubmitOutcome;
-use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Defaults;
 use pidroid_core::broker::{Broker, ManualClock};
 use pidroid_core::ext::ExtTools;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
-use pidroid_core::ui::api::types::UiCustomInput;
 use pidroid_core::ui::api::types::UiRendererMessage;
-use pidroid_core::ui_runs::{read_custom_input, RunRecord, UiRunNotice, ROUTE_TTL_MS};
+use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
+use pidroid_core::ui_runs::{
+    read_custom_input, read_live_runs, RunRecord, UiRunNotice, ROUTE_TTL_MS,
+};
 use pidroid_core::ui_slots::{read_slots, SlotEntry, SlotName, SlotSurfaceIn};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -904,5 +908,240 @@ async fn open_sweeps_runs_whose_task_is_gone() {
     assert_eq!(runs(dir.path()), 1);
     let app = running(dir.path(), &server).await;
     assert_eq!(runs(dir.path()), 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- Commands ----
+
+/// Extension `name` registering `review` (and, for `alpha`, `plan` too): each run records the
+/// extension and its args in its own status entry `ran-<name>`.
+fn reviewer(name: &str) -> pidroid_core::ext::Snapshot {
+    let plan = if name == "alpha" {
+        r#"registerCommand("plan", { description: "Plan first", handler: async () => {} });"#
+    } else {
+        ""
+    };
+    inline(
+        name,
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ registerCommand, setSlot }} from "pidroid:ui";
+export const E = defineExtension({{ name: "{name}", tools: [] }});
+registerCommand("review", {{
+  description: "{name} reviews",
+  handler: async (args, ctx) => {{
+    const seen = {{ ext: "{name}", args, conversationId: ctx.conversationId }};
+    await setSlot("status", "ran-{name}", {{ components: [{{ id: "root", component: "Text", text: JSON.stringify(seen) }}] }});
+  }},
+}});
+{plan}
+"#
+        ),
+    )
+}
+
+/// What extension `ext`'s command recorded in its `ran-<ext>` entry, once it is there.
+async fn ran(dir: &Path, ext: &str) -> Value {
+    let key = format!("ran-{ext}");
+    within("the command's run", async {
+        loop {
+            let entries: Vec<SlotEntry> = read_slots(&dir.join("db"), FIRST, &[]).unwrap();
+            if let Some(e) = entries.iter().find(|e| e.key == key) {
+                return serde_json::from_str(e.components[0]["text"].as_str().unwrap()).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// The app's command list once it holds `n` commands.
+async fn commands(app: &App, n: usize) -> Vec<UiCommand> {
+    within("the command list", async {
+        loop {
+            let list = app.commands();
+            if list.len() == n {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// The shown conversation's run rows, once `pick` accepts them.
+async fn run_rows(app: &App, pick: impl Fn(&[UiRunRow]) -> bool) -> Vec<UiRunRow> {
+    let mut rx = app.watch_conversation();
+    within("the run rows", async {
+        loop {
+            let rows: Vec<UiRunRow> = rx
+                .borrow_and_update()
+                .items
+                .iter()
+                .filter(|i| i.kind == UiItemKind::Run)
+                .filter_map(|i| i.run.clone())
+                .collect();
+            if pick(&rows) {
+                return rows;
+            }
+            rx.changed().await.unwrap();
+        }
+    })
+    .await
+}
+
+/// Two extensions registering `review` both stay runnable: the one loaded first lists as
+/// `/review`, the other as `/review:2`, and each id runs its own extension's handler.
+#[tokio::test]
+async fn clashing_commands_get_suffixes_and_route_correctly() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[reviewer("alpha"), reviewer("beta")]);
+    let app = running(dir.path(), &server).await;
+    let list = commands(&app, 3).await;
+    let order = app.with_agent(async |a| a.ext_load_order()).await.unwrap();
+    let alpha_first =
+        order.iter().position(|e| e == "alpha") < order.iter().position(|e| e == "beta");
+    let (first, second) = if alpha_first {
+        ("alpha", "beta")
+    } else {
+        ("beta", "alpha")
+    };
+    let labels: Vec<(&str, &str, &str)> = list
+        .iter()
+        .map(|c| (c.id.as_str(), c.label.as_str(), c.ext.as_str()))
+        .collect();
+    let review = |ext: &str| format!("{ext}/review");
+    assert!(
+        labels.contains(&(review(first).as_str(), "/review", first)),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&(review(second).as_str(), "/review:2", second)),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&("alpha/plan", "/plan", "alpha")),
+        "{labels:?}"
+    );
+    let beta = list.iter().find(|c| c.id == "beta/review").unwrap();
+    assert_eq!(beta.description, "beta reviews");
+
+    within("run", app.run_command(FIRST, "beta/review", "the diff"))
+        .await
+        .unwrap();
+    assert_eq!(
+        ran(dir.path(), "beta").await,
+        json!({"ext": "beta", "args": "the diff", "conversationId": FIRST})
+    );
+    within("run", app.run_command(FIRST, "alpha/review", ""))
+        .await
+        .unwrap();
+    assert_eq!(ran(dir.path(), "alpha").await["ext"], "alpha");
+    // An id the list does not hold runs nothing.
+    let err = within("run", app.run_command(FIRST, "gamma/review", ""))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A command run gets its args and its conversation, shows as a run row there (the model sees
+/// nothing: no turn), and the list stays while the agent is suspended.
+#[tokio::test]
+async fn run_command_starts_run_with_args() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[reviewer("beta")]);
+    let app = running(dir.path(), &server).await;
+    commands(&app, 1).await;
+    within("run", app.run_command(FIRST, "beta/review", "  two words "))
+        .await
+        .unwrap();
+    assert_eq!(ran(dir.path(), "beta").await["args"], "  two words ");
+    let rows = run_rows(&app, |r| !r.is_empty()).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].ext, "beta");
+    assert_eq!(rows[0].command.as_deref(), Some("review"));
+    assert_eq!(rows[0].args, "  two words ");
+    assert_eq!(rows[0].action, None);
+    assert!(
+        server.requests().is_empty(),
+        "a command makes no model turn"
+    );
+    // The run ended: no live run is left.
+    within("the run's end", async {
+        while runs(dir.path()) > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    // Over-long args are refused.
+    let long = "x".repeat(pidroid_core::ui_runs::MAX_COMMAND_ARGS + 1);
+    assert!(matches!(
+        within("run", app.run_command(FIRST, "beta/review", &long)).await,
+        Err(AppError::Invalid(_))
+    ));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The page origin `checker`'s command fetches, rewritten to a loopback mock.
+const PAGE: &str = "http://page.test";
+
+/// Extension `checker`: its command `check` fetches `PAGE/a` with the run's signal.
+fn checker() -> pidroid_core::ext::Snapshot {
+    inline(
+        "checker",
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ registerCommand }} from "pidroid:ui";
+export const E = defineExtension({{ name: "checker", tools: [] }});
+registerCommand("check", {{
+  description: "Checks the page",
+  handler: async (_args, ctx) => {{ await fetch("{PAGE}/a", {{ signal: ctx.signal }}); }},
+}});
+"#
+        ),
+    )
+}
+
+/// A command's gated request asks on a card of the run's own task, which the run's row in the
+/// conversation names, under the run's pseudo-tool; the run stays live until it is answered.
+#[tokio::test]
+async fn gated_request_in_command_asks_on_its_row() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[checker()]);
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_wake_recheck_ms = Some(200);
+    cfg.origin_rewrites.push((PAGE.into(), server.origin()));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    commands(&app, 1).await;
+    within("run", app.run_command(FIRST, "checker/check", ""))
+        .await
+        .unwrap();
+    let card = within("the card", async {
+        loop {
+            let pending = app.with_agent(async |a| a.approvals().pending()).await;
+            if let Ok(Ok(p)) = pending {
+                if let Some(c) = p.into_iter().next() {
+                    return c;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(card.tool, "run:checker/check");
+    let rows = run_rows(&app, |r| !r.is_empty()).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].task_id, card.task_id);
+    assert_eq!(rows[0].command.as_deref(), Some("check"));
+    // The run is live while it waits on its card: the row shows it running.
+    assert_eq!(
+        read_live_runs(&policy_db(dir.path()), FIRST).unwrap(),
+        vec![card.task_id.clone()]
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }

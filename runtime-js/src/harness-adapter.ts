@@ -122,7 +122,14 @@ import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { StatusLine, setStatusSegment } from "./builtins/status-line/index.ts";
 import statusLinePkg from "./builtins/status-line/package.json";
-import { EXT_RUN_TASK, ExtRun, answerRun as answerRunTask, runRequest, startRun } from "./builtins/ext-run/index.ts";
+import {
+  EXT_RUN_TASK,
+  ExtRun,
+  answerRun as answerRunTask,
+  runRequest,
+  runsWaitingOnCards,
+  startRun,
+} from "./builtins/ext-run/index.ts";
 import extRunPkg from "./builtins/ext-run/package.json";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
@@ -227,6 +234,8 @@ const waitingListeners = new Set<() => void>();
 function setWaitingTasks(taskIds: unknown): void {
   waitingTasks = new Set(Array.isArray(taskIds) ? taskIds.filter((t): t is string => typeof t === "string") : []);
   for (const listener of [...waitingListeners]) listener();
+  // An extension run that asks gets its row in the chat, for its cards.
+  runsWaitingOnCards(waitingTasks);
 }
 
 /** Rust's push: `taskIds` now have a host call waiting on a card (all of them; the set is replaced). */

@@ -69,6 +69,16 @@ export type FeedEntry =
     }
   | {
       id: string;
+      role: "run";
+      taskId: string;
+      ext: string;
+      command?: string;
+      args?: string;
+      action?: string;
+      truncatedBytes?: number;
+    }
+  | {
+      id: string;
       role: "toolResult";
       callId: string;
       name: string;
@@ -166,6 +176,23 @@ export const SCHEDULED_INPUT_KIND = "pidroid.scheduled-input";
 export const SCHEDULED_NOTICE_KIND = "pidroid.scheduled-notice";
 const ASSISTANT = "pi.assistant";
 const TOOL_RESULT = "pi.tool-result";
+/**
+ * An extension run's row (the `ext-run` built-in's `EXT_RUN_ENTRY_KIND`): data `{taskId, ext, command, args}` for a
+ * command, `{taskId, ext, action}` for a tap's run. The model does not see it; the row holds the run's approval cards.
+ */
+export const EXT_RUN_KIND = "pidroid.ext-run";
+
+/** A run row's feed entry from its data; `undefined` for data of another shape. */
+function runEntry(e: EntryRecord, cut: Cut): FeedEntry | undefined {
+  const d = e.data as Record<string, unknown> | null | undefined;
+  if (d === null || typeof d !== "object" || typeof d.taskId !== "string" || typeof d.ext !== "string") return undefined;
+  const base = { id: String(e.id), role: "run" as const, taskId: cut.id(d.taskId), ext: cut.id(d.ext) };
+  if (typeof d.command === "string" && typeof d.args === "string") {
+    return { ...base, command: cut.id(d.command), args: cut.text(d.args), ...cut.field };
+  }
+  if (typeof d.action === "string") return { ...base, action: cut.id(d.action), ...cut.field };
+  return undefined;
+}
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 /** A JSON text holding a lone surrogate escape, which Rust's JSON parser refuses. */
@@ -409,6 +436,7 @@ function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[
 /** One entry shaped for the feed (or, with other `caps`, the Markdown export); undefined for kinds it does not show. */
 export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEntry | undefined {
   const cut = new Cut(caps);
+  if (e.kind === EXT_RUN_KIND) return runEntry(e, cut);
   if (e.kind === SCHEDULED_INPUT_KIND || e.kind === SCHEDULED_NOTICE_KIND) {
     const text = scheduledText(e);
     if (text === undefined) return undefined;
@@ -487,7 +515,7 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
   return undefined;
 }
 
-/** User, assistant and tool-result entries, shaped and capped; other kinds and roles are skipped. */
+/** User, assistant, tool-result and run-row entries, shaped and capped; other kinds and roles are skipped. */
 export function shapeEntries(entries: readonly EntryRecord[]): FeedEntry[] {
   const out: FeedEntry[] = [];
   for (const e of entries) {
@@ -692,6 +720,7 @@ const MESSAGE_KINDS = new Set([
   SCHEDULED_NOTICE_KIND,
   ASSISTANT,
   TOOL_RESULT,
+  EXT_RUN_KIND,
 ]);
 
 /** Whether `e` shapes to a feed entry. */

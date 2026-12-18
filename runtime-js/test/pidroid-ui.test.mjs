@@ -20,7 +20,7 @@ async function loadUi() {
 }
 
 test("ui_module_exports", () => {
-  assert.deepEqual(PIDROID_MODULES.ui, ["ext", "setSlot", "updateSlot", "onAction"]);
+  assert.deepEqual(PIDROID_MODULES.ui, ["ext", "setSlot", "updateSlot", "onAction", "registerCommand"]);
 });
 
 test("setSlot_sends_ui_slot_set", async () => {
@@ -53,7 +53,7 @@ test("ui_mock_has_the_real_keys", async () => {
   installFakeHost();
   const { pidroidMock } = await loadUi();
   const ui = pidroidMock("ui", "x");
-  assert.deepEqual(Object.keys(ui), ["ext", "setSlot", "updateSlot", "onAction"]);
+  assert.deepEqual(Object.keys(ui), ["ext", "setSlot", "updateSlot", "onAction", "registerCommand"]);
   await ui.setSlot("status", "k", undefined);
   assert.equal(ui.setSlot.mock.calls.length, 1);
 });

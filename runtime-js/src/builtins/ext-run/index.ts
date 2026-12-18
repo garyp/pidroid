@@ -23,15 +23,26 @@
 // in the task input. Each run records the extension's version in its input (Rust's: the active installed version, or
 // `builtin`); Rust aborts a run whose extension is turned off or replaced, so a rerun never replays answers into code
 // that changed.
+//
+// `ctx.sendUserMessage` admits the text to the run's conversation with request id `run-<taskId>-<index>`, `<index>`
+// counting the pass's calls from 0, so a rerun's repeats carry the ids of the first pass's calls and Durable drops
+// them (README "Busy Conversations": a duplicate `requestId` returns the existing submission).
+//
+// A run's row in the chat (spec §5.6 "Approvals in runs") is a transcript entry of kind `pidroid.ext-run` that the
+// model does not see, with the run's task id, so the app attaches the run's approval cards to it. A command run writes
+// it when its handler starts. An `onAction` run writes it only once it asks the user: its gated requests ask in Rust,
+// inside the host call, and Rust reports the tasks whose host call waits on a card (`waitingChanged`), which reaches
+// `runsWaitingOnCards` here. The write carries request id `run-<taskId>-row`, so a rerun's write is dropped too.
 import { defineExtension, defineSignal, defineTask } from "@earendil-works/pi-durable";
-import type { ConversationId, Harness, TaskId, TaskOutcome } from "@earendil-works/pi-durable";
+import type { ConversationId, Harness, SubmissionDraft, TaskId, TaskOutcome } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, opt, unknown } from "@earendil-works/pi-schema";
 import { bindCall, bindSignal, gateCall } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { actionHandlerOf, commandHandlerOf } from "../../pidroid/ui.ts";
-import type { CustomAnswer, CustomSurface, NotifyLevel, RunContext } from "../../pidroid/ui.ts";
+import type { CustomAnswer, CustomSurface, NotifyLevel, RunContext, SendUserMessageOptions } from "../../pidroid/ui.ts";
+import { USER_INPUT_KIND } from "../attachments/index.ts";
 
 /** The task kind of an extension run. */
 export const EXT_RUN_TASK = "pidroid.ext-run";
@@ -127,6 +138,73 @@ const failed = (message: string): TaskOutcome<null> => ({ status: "failed", erro
 type Pass = { kind: "done"; outcome: TaskOutcome<null> } | { kind: "park"; n: number };
 
 const done = (outcome: TaskOutcome<null>): Pass => ({ kind: "done", outcome });
+
+/**
+ * The live passes of runs that write their row only when they ask (`onAction` runs), by task id: each one's row writer.
+ * Rust's report of the tasks waiting on a card (`runsWaitingOnCards`) calls the writers of those among them.
+ */
+const rowOnAsk = new Map<string, () => void>();
+
+/** Rust's report: tasks `taskIds` have a host call waiting on an approval card. A run among them writes its row. */
+export function runsWaitingOnCards(taskIds: ReadonlySet<string>): void {
+  for (const [taskId, write] of rowOnAsk) if (taskIds.has(taskId)) write();
+}
+
+/** The data of a run's row entry: its task id and extension, and the command and its args, or the action's name. */
+function rowData(taskId: string, r: RunRequest): Record<string, string> {
+  return r.kind === "command"
+    ? { taskId, ext: r.ext, command: r.command, args: r.args }
+    : { taskId, ext: r.ext, action: r.action.name };
+}
+
+/** What one pass of a run uses of its conversation: Durable's handle, bound to the pass's invocation. */
+type Conversation = { submit(draft: SubmissionDraft, context: Context): Promise<unknown> };
+
+/**
+ * The conversation-facing calls of one pass of run `taskId`: `row()` writes the run's row (once per pass; Durable drops
+ * a rerun's), and `send` is `ctx.sendUserMessage`. Each opens the conversation's handle on first use.
+ */
+function conversationCalls(taskId: string, request: RunRequest, open: () => Promise<Conversation | undefined>, context: Context) {
+  let handle: Promise<Conversation> | undefined;
+  const conversation = () =>
+    (handle ??= open().then(c => {
+      if (c === undefined) throw new Error("NotFound: the run's conversation is gone");
+      return c;
+    }));
+  let rowWritten: Promise<void> | undefined;
+  const row = (): Promise<void> =>
+    (rowWritten ??= conversation()
+      .then(c =>
+        c.submit(
+          { type: "write", requestId: `run-${taskId}-row`, entry: { kind: EXT_RUN_ENTRY_KIND, data: rowData(taskId, request) } },
+          context,
+        ),
+      )
+      .then(
+        () => {},
+        e => console.warn(`pidroid: run ${taskId}'s row was not written: ${e instanceof Error ? e.message : String(e)}`),
+      ));
+  let sent = 0;
+  const send = async (text: string, opts?: SendUserMessageOptions): Promise<void> => {
+    if (typeof text !== "string") throw new Error("invalid: sendUserMessage takes a string");
+    const deliverAs = opts?.deliverAs ?? "followUp";
+    if (deliverAs !== "followUp" && deliverAs !== "steer") throw new Error("invalid: deliverAs is steer or followUp");
+    const requestId = `run-${taskId}-${sent}`;
+    sent += 1;
+    const c = await conversation();
+    if (opts?.triggerTurn === false) {
+      // A write the model sees and that starts nothing: placed at the next boundary, or at once while idle.
+      const message = { role: "user" as const, content: text, timestamp: Date.now() };
+      await c.submit(
+        { type: "write", requestId, entry: { kind: USER_INPUT_KIND, data: { attachments: [] }, model: [message] } },
+        context,
+      );
+      return;
+    }
+    await c.submit({ type: "input", content: text, requestId, whenBusy: deliverAs }, context);
+  };
+  return { row, send };
+}
 
 /** A text button answering `event`. */
 function button(id: string, label: string, event: { name: string; context: Record<string, unknown> }, primary = false) {
@@ -249,6 +327,7 @@ async function runHandler(
   input: RunInput,
   stop: AbortSignal,
   read: (n: number) => Promise<{ value?: unknown; cancelled: boolean } | undefined>,
+  open: () => Promise<Conversation | undefined>,
   context: Context,
 ): Promise<Pass> {
   const { request, conversationId } = input;
@@ -271,11 +350,15 @@ async function runHandler(
   bindCall(run.context, lease);
   bindSignal(signal, lease);
   const { ui, parked } = dialogs(lease, read);
+  const { row, send } = conversationCalls(taskId, request, open, run.context);
   const ctx: RunContext = {
     conversationId,
     signal,
     ui: { notify: (message, level) => void notice(lease, String(message), level ?? "info"), ...ui },
+    sendUserMessage: send,
   };
+  if (request.kind === "command") await row();
+  else rowOnAsk.set(taskId, () => void row());
   try {
     const ran = handler(ctx).then(() => done({ status: "completed", result: null }));
     return await Promise.race([ran, parked.then((n): Pass => ({ kind: "park", n }))]);
@@ -284,6 +367,7 @@ async function runHandler(
     await notice(lease, why, "error", true);
     return done(failed(why));
   } finally {
+    rowOnAsk.delete(taskId);
     stop.removeEventListener("abort", cancel);
     run.cancel();
   }
@@ -308,7 +392,8 @@ export const ExtRunTask = defineTask<RunInput, RunState, null>({
         const state = await runtime.readSignal(UiAnswerSignal, dialogKey(n), context);
         return state?.kind === "value" ? state.value : undefined;
       };
-      const pass = await runHandler(String(task.id), task.input, runtime.signal, read, context);
+      const open = () => runtime.conversation(runtime.conversationId, context);
+      const pass = await runHandler(String(task.id), task.input, runtime.signal, read, open, context);
       if (pass.kind === "park") {
         await runtime.commit(
           () => ({ status: "sleeping", signals: [UiAnswerSignal.key(dialogKey(pass.n))], checkpoint: { phase: "run", waiting: pass.n } }),

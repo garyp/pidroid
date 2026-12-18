@@ -40,6 +40,7 @@ UiSlots slotsOf({
   List<UiSlotSurface> above = const [],
   List<UiSlotSurface> below = const [],
   UiCustomInput? customInput,
+  List<String> liveRuns = const [],
 }) => UiSlots(
   conversationId: '1',
   status: status,
@@ -47,6 +48,7 @@ UiSlots slotsOf({
   aboveComposer: above,
   belowComposer: below,
   customInput: customInput,
+  liveRuns: liveRuns,
 );
 
 /// Run 7's first dialog: a title and one `Green` button whose action is `select`.

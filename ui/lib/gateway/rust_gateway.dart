@@ -93,6 +93,13 @@ class RustGateway implements Gateway {
       api.answerCustomInput(runId: runId, n: n, actionJson: actionJson);
 
   @override
+  Future<List<UiCommand>> commands() async => api.commands();
+
+  @override
+  Future<void> runCommand(String conversationId, String id, String args) =>
+      api.runCommand(conversationId: conversationId, id: id, args: args);
+
+  @override
   Future<bool> loadEarlier() => api.loadEarlier();
 
   @override

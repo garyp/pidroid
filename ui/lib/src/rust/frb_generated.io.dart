@@ -133,6 +133,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw);
 
   @protected
+  UiRunRow dco_decode_box_autoadd_ui_run_row(dynamic raw);
+
+  @protected
   UiSkillReview dco_decode_box_autoadd_ui_skill_review(dynamic raw);
 
   @protected
@@ -176,6 +179,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiChoice> dco_decode_list_ui_choice(dynamic raw);
+
+  @protected
+  List<UiCommand> dco_decode_list_ui_command(dynamic raw);
 
   @protected
   List<UiConversationMeta> dco_decode_list_ui_conversation_meta(dynamic raw);
@@ -310,6 +316,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiPackageReview? dco_decode_opt_box_autoadd_ui_package_review(dynamic raw);
 
   @protected
+  UiRunRow? dco_decode_opt_box_autoadd_ui_run_row(dynamic raw);
+
+  @protected
   UiSkillReview? dco_decode_opt_box_autoadd_ui_skill_review(dynamic raw);
 
   @protected
@@ -365,6 +374,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiChoice dco_decode_ui_choice(dynamic raw);
+
+  @protected
+  UiCommand dco_decode_ui_command(dynamic raw);
 
   @protected
   UiConversation dco_decode_ui_conversation(dynamic raw);
@@ -500,6 +512,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRunNotice dco_decode_ui_run_notice(dynamic raw);
+
+  @protected
+  UiRunRow dco_decode_ui_run_row(dynamic raw);
 
   @protected
   UiScope dco_decode_ui_scope(dynamic raw);
@@ -708,6 +723,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiRunRow sse_decode_box_autoadd_ui_run_row(SseDeserializer deserializer);
+
+  @protected
   UiSkillReview sse_decode_box_autoadd_ui_skill_review(
     SseDeserializer deserializer,
   );
@@ -763,6 +781,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiChoice> sse_decode_list_ui_choice(SseDeserializer deserializer);
+
+  @protected
+  List<UiCommand> sse_decode_list_ui_command(SseDeserializer deserializer);
 
   @protected
   List<UiConversationMeta> sse_decode_list_ui_conversation_meta(
@@ -937,6 +958,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiRunRow? sse_decode_opt_box_autoadd_ui_run_row(SseDeserializer deserializer);
+
+  @protected
   UiSkillReview? sse_decode_opt_box_autoadd_ui_skill_review(
     SseDeserializer deserializer,
   );
@@ -1006,6 +1030,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiChoice sse_decode_ui_choice(SseDeserializer deserializer);
+
+  @protected
+  UiCommand sse_decode_ui_command(SseDeserializer deserializer);
 
   @protected
   UiConversation sse_decode_ui_conversation(SseDeserializer deserializer);
@@ -1151,6 +1178,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRunNotice sse_decode_ui_run_notice(SseDeserializer deserializer);
+
+  @protected
+  UiRunRow sse_decode_ui_run_row(SseDeserializer deserializer);
 
   @protected
   UiScope sse_decode_ui_scope(SseDeserializer deserializer);
@@ -1387,6 +1417,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ui_run_row(
+    UiRunRow self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ui_skill_review(
     UiSkillReview self,
     SseSerializer serializer,
@@ -1457,6 +1493,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_ui_choice(List<UiChoice> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_ui_command(
+    List<UiCommand> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_ui_conversation_meta(
@@ -1687,6 +1729,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_run_row(
+    UiRunRow? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_skill_review(
     UiSkillReview? self,
     SseSerializer serializer,
@@ -1766,6 +1814,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_choice(UiChoice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_command(UiCommand self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_conversation(
@@ -1961,6 +2012,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_run_notice(UiRunNotice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_run_row(UiRunRow self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_scope(UiScope self, SseSerializer serializer);

@@ -32,12 +32,12 @@ use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
-    UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo, UiDeviceSource,
-    UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox,
-    UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
-    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiRunNotice, UiScope, UiSecret, UiSignIn,
-    UiSignInState, UiSkill, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
-    UiToolView,
+    UiCommand, UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo,
+    UiDeviceSource, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult,
+    UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia,
+    UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiRunNotice, UiScope,
+    UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -688,6 +688,22 @@ pub async fn answer_custom_input(
         app.answer_custom_input(&run_id, n, action).await
     })
     .await
+}
+
+/// The commands the extensions registered, for the composer's `/` sheet (its Commands section,
+/// before the prompts): each one's `id` for [`run_command`], its `label` (`/review`, or
+/// `/review:2` for the second extension's `review` in load order), its description (untrusted
+/// text: show it inside `AgentContentFrame`) and its extension. The list the runtime last
+/// reported, also while PiDroid is suspended; empty before PiDroid first starts.
+pub fn commands() -> Result<Vec<UiCommand>, UiError> {
+    Ok(attached()?.app.commands())
+}
+
+/// Runs command `id` (a [`UiCommand`]'s) in conversation `conversation_id`, with `args` the text
+/// typed after it, and returns once the run has started. Throws `invalid` for a command no longer
+/// listed, args over 64 KiB, or an unknown conversation; `not_running` while PiDroid starts.
+pub async fn run_command(conversation_id: String, id: String, args: String) -> Result<(), UiError> {
+    run(|app| async move { app.run_command(&conversation_id, &id, &args).await }).await
 }
 
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging

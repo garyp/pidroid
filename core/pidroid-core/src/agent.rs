@@ -479,6 +479,9 @@ pub struct AgentConfig {
     /// Where extension runs send their transient messages ([`crate::ui_runs::RunNotices`]); an
     /// [`crate::app::App`] shares its own with every agent it starts. Default: a hub of its own.
     pub run_notices: crate::ui_runs::RunNotices,
+    /// The commands the runtime's extensions registered ([`crate::ui_runs::ExtCommands`]); an
+    /// [`crate::app::App`] shares its own with every agent it starts. Default: a list of its own.
+    pub ext_commands: crate::ui_runs::ExtCommands,
     /// Test-only: the converter and compiler of the JS load, instead of `converter` and the
     /// runtime factory's child. Lets many agents in one test process share one build of the base.
     #[cfg(feature = "test-hooks")]
@@ -598,6 +601,7 @@ impl AgentConfig {
             debug_watch_polling: false,
             js_status: Default::default(),
             run_notices: Default::default(),
+            ext_commands: Default::default(),
             #[cfg(feature = "test-hooks")]
             debug_js_pipeline: None,
             #[cfg(feature = "test-hooks")]
@@ -938,6 +942,8 @@ struct Settings {
     rate_windows: Arc<RateWindows>,
     /// Where extension runs' transient messages go (`ui_run_notice`).
     run_notices: crate::ui_runs::RunNotices,
+    /// The extensions' commands, as the current runtime reports them (`ui_commands`).
+    ext_commands: crate::ui_runs::ExtCommands,
     /// Surface media staging ([`crate::media`]): its cache, cap and slots.
     media: crate::media::MediaCache,
     /// The installed extensions: the data directory's one store (its start-up sweep ran when
@@ -1855,6 +1861,7 @@ impl Agent {
             device: cfg.device,
             rate_windows: cfg.rate_windows,
             run_notices: cfg.run_notices.clone(),
+            ext_commands: cfg.ext_commands.clone(),
             media: {
                 let cache = crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
                     #[cfg(feature = "test-hooks")]
@@ -4271,8 +4278,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     settings
         .boots
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    // The new runtime reports its extensions' tools afresh, as it reports each MCP server's connection.
+    // The new runtime reports its extensions' tools and commands afresh, as it reports each MCP
+    // server's connection.
     settings.ext_tools.clear();
+    settings.ext_commands.clear();
     settings.mcp.runtime_started();
     // The Anytype link binds while a runtime runs; a restart (a discard, an idle death) keeps
     // it attached and Ready (preflight F5).
@@ -4456,6 +4465,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     host.insert(
         "ui_custom_show".into(),
         crate::ui_runs::custom_show_host_fn(settings.broker.clone()),
+    );
+    host.insert(
+        "ui_commands".into(),
+        crate::ui_runs::commands_host_fn(settings.ext_commands.clone()),
     );
     host.insert(
         "ui_slot_update".into(),

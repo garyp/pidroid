@@ -253,6 +253,26 @@ Future<void> answerCustomInput({
   actionJson: actionJson,
 );
 
+/// The commands the extensions registered, for the composer's `/` sheet (its Commands section,
+/// before the prompts): each one's `id` for [`run_command`], its `label` (`/review`, or
+/// `/review:2` for the second extension's `review` in load order), its description (untrusted
+/// text: show it inside `AgentContentFrame`) and its extension. The list the runtime last
+/// reported, also while PiDroid is suspended; empty before PiDroid first starts.
+Future<List<UiCommand>> commands() => RustLib.instance.api.crateUiApiCommands();
+
+/// Runs command `id` (a [`UiCommand`]'s) in conversation `conversation_id`, with `args` the text
+/// typed after it, and returns once the run has started. Throws `invalid` for a command no longer
+/// listed, args over 64 KiB, or an unknown conversation; `not_running` while PiDroid starts.
+Future<void> runCommand({
+  required String conversationId,
+  required String id,
+  required String args,
+}) => RustLib.instance.api.crateUiApiRunCommand(
+  conversationId: conversationId,
+  id: id,
+  args: args,
+);
+
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
 /// directory, F3) into `/inbox/<kind>/<conversation_id>/…` under `name` sanitized; `kind` is
 /// `attachments` (the only kind: share-in is deferred to after v1), `conversation_id` the
