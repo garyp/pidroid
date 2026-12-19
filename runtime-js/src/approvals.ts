@@ -9,7 +9,7 @@ import { lit, obj, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Request, Verb } from "./generated/capabilities";
 import { hostCall } from "./host.ts";
-import { fsPath as fsResourcePath, mcpPath, modelPath, netPath, SURFACES_PATH } from "./paths.ts";
+import { fsPath as fsResourcePath, mcpPath, modelPath, netPath, schedulePath, SURFACES_PATH } from "./paths.ts";
 import { resolveToolPath } from "./tool-paths.ts";
 
 export type { Request, Verb };
@@ -126,6 +126,25 @@ export function modelRequest(provider: string): Request {
 /** `write /ui/surfaces`. */
 export function surfaceRequest(): Request {
   return { verb: "write", path: SURFACES_PATH };
+}
+
+/** The arguments of a `schedules` request: what the approval card shows. */
+export type ScheduleRequestArgs = {
+  label: string;
+  when: string;
+  message?: string;
+  prompt?: string;
+  start?: "due" | "on_open";
+  report?: boolean;
+};
+
+/** `write /schedules/<conversationId>` with the schedule's arguments (keys sorted, as Rust stores them). */
+export function scheduleRequest(args: ScheduleRequestArgs, conversationId: string): Request {
+  const sorted: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (v !== undefined) sorted[k] = v;
+  }
+  return { verb: "write", path: schedulePath(conversationId), args: sorted as JsonObject };
 }
 
 /**

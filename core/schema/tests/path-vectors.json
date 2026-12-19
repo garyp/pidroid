@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared resource-path vectors (design 'Paths', 'Matching', B2, B3, B14, B39): Rust's builders (core/pidroid-core/tests/paths.rs) and the runtime's TS helpers (runtime-js/test/paths.test.mjs) must both give these. build: kind fs (a VFS path), net / netOrigin / netDomain / deviceOpen (a URL or URI), mcp ([server, tool]), model (a provider); `error: true` means refused (netDomain: no subdomain form; TS fsPath: undefined outside every mount). covers: `covers(grant, match, request)` on canonical paths; the verb is checked apart. A row with `grantRefused: true` has a grant no builder writes: `parse` refuses it, so no stored grant can have it.",
+  "$comment": "Shared resource-path vectors (design 'Paths', 'Matching', B2, B3, B14, B39): Rust's builders (core/pidroid-core/tests/paths.rs) and the runtime's TS helpers (runtime-js/test/paths.test.mjs) must both give these. build: kind fs (a VFS path), net / netOrigin / netDomain / deviceOpen (a URL or URI), mcp ([server, tool]), model (a provider), schedules (a conversation id); `error: true` means refused (netDomain: no subdomain form; TS fsPath: undefined outside every mount). covers: `covers(grant, match, request)` on canonical paths; the verb is checked apart. A row with `grantRefused: true` has a grant no builder writes: `parse` refuses it, so no stored grant can have it.",
   "build": [
     { "kind": "fs", "input": "/files/a/./b/../c.md", "path": "/fs/files/a/c.md" },
     { "kind": "fs", "input": "/files//x", "path": "/fs/files/x" },
@@ -65,6 +65,15 @@
     { "kind": "model", "input": "a/b", "error": true },
     { "kind": "model", "input": "p\u0007", "error": true },
     { "kind": "model", "input": ".", "error": true },
+
+    { "kind": "schedules", "input": "42", "path": "/schedules/42" },
+    { "kind": "schedules", "input": "1", "path": "/schedules/1" },
+    { "kind": "schedules", "input": "abc", "error": true },
+    { "kind": "schedules", "input": "042", "error": true },
+    { "kind": "schedules", "input": "0", "error": true },
+    { "kind": "schedules", "input": "", "error": true },
+    { "kind": "schedules", "input": "4/2", "error": true },
+    { "kind": "schedules", "input": "9007199254740992", "error": true },
 
     { "kind": "deviceOpen", "input": "https://www.example.com/p?q", "path": "/device/open/https/com.example.www/p" },
     { "kind": "deviceOpen", "input": "https://example.com:8443/a//b#f", "path": "/device/open/https:8443/com.example/a//b" },

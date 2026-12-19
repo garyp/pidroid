@@ -55,6 +55,12 @@ fn bad(msg: impl Into<String>) -> RequestError {
 /// The text of an object no request writes arguments into.
 const NO_ARGS: &str = "{}";
 
+/// Limits on a schedule request's text arguments, in characters.
+const SCHEDULE_LABEL_MAX: usize = 100;
+const SCHEDULE_WHEN_MAX: usize = 64;
+const SCHEDULE_MESSAGE_MAX: usize = 1_000;
+const SCHEDULE_PROMPT_MAX: usize = 4_000;
+
 /// Whether `m` is an HTTP method token (RFC 9110 `token`).
 fn is_method_token(m: &str) -> bool {
     !m.is_empty()
@@ -116,6 +122,7 @@ impl Request {
             Root::Model => Self::plain(verb, path, args, &[Verb::Call]),
             Root::Ui => Self::plain(verb, path, args, &[Verb::Write]),
             Root::Device => Self::device_checked(verb, path, args),
+            Root::Schedules => Self::schedule_checked(verb, path, args),
         }
     }
 
@@ -236,6 +243,64 @@ impl Request {
         })
     }
 
+    /// A `schedules` request: `write` with the schedule's arguments, each checked for the card.
+    fn schedule_checked(
+        verb: Verb,
+        path: ResourcePath,
+        args: Map<String, Value>,
+    ) -> Result<Self, RequestError> {
+        if verb != Verb::Write {
+            return Err(bad(format!("{verb} does not apply to {path}")));
+        }
+        for (k, v) in &args {
+            let shown = || k.chars().take(64).collect::<String>();
+            match (k.as_str(), v) {
+                ("report", Value::Bool(_)) => {}
+                ("report", _) => return Err(bad("a schedule's report must be a boolean")),
+                ("label" | "when" | "message" | "prompt" | "start", Value::String(s)) => {
+                    let (min, max) = match k.as_str() {
+                        "label" => (1, SCHEDULE_LABEL_MAX),
+                        "when" => (1, SCHEDULE_WHEN_MAX),
+                        "message" => (0, SCHEDULE_MESSAGE_MAX),
+                        "prompt" => (0, SCHEDULE_PROMPT_MAX),
+                        _ => (0, usize::MAX),
+                    };
+                    let n = s.chars().count();
+                    if n < min || n > max {
+                        return Err(bad(format!(
+                            "a schedule's {k} must be {min} to {max} characters"
+                        )));
+                    }
+                    if k == "start" && !matches!(s.as_str(), "due" | "on_open") {
+                        return Err(bad("a schedule's start is due or on_open"));
+                    }
+                }
+                ("label" | "when" | "message" | "prompt" | "start", _) => {
+                    return Err(bad(format!("a schedule's {k} must be a string")));
+                }
+                _ => {
+                    return Err(bad(format!(
+                        "a schedule request takes label, when, message, prompt, start and report, not {:?}",
+                        shown()
+                    )))
+                }
+            }
+        }
+        for required in ["label", "when"] {
+            if !args.contains_key(required) {
+                return Err(bad(format!("a schedule request needs a {required}")));
+            }
+        }
+        let args_text = serde_json::to_string(&args).expect("a map serializes");
+        Ok(Self {
+            verb,
+            target: path.clone(),
+            path,
+            args,
+            args_text,
+        })
+    }
+
     fn device_checked(
         verb: Verb,
         path: ResourcePath,
@@ -320,6 +385,13 @@ impl Request {
             path::model(provider).map_err(|e| bad(e.0))?,
             None,
         )
+    }
+
+    /// `write /schedules/<conversation_id>` with a schedule's arguments (`label`, `when`, and
+    /// optionally `message`, `prompt`, `start`, `report`).
+    pub fn schedule(conversation_id: &str, args: Value) -> Result<Self, RequestError> {
+        let path = path::schedules(conversation_id).map_err(|e| bad(e.0))?;
+        Self::new(Verb::Write, path, Some(args))
     }
 
     /// `write /ui/surfaces`.

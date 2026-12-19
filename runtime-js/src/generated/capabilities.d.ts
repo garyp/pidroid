@@ -11,11 +11,11 @@ export type Verb = "read" | "write" | "call";
 export interface Request {
   verb: Verb;
   /**
-   * A canonical resource path: /fs/<VFS path>, /net/<scheme>[:<port>]/<reversed host>/<url path>, /mcp/<server>/<tool>, /model/<provider>, /ui/surfaces or /device/<source>.
+   * A canonical resource path: /fs/<VFS path>, /net/<scheme>[:<port>]/<reversed host>/<url path>, /mcp/<server>/<tool>, /model/<provider>, /ui/surfaces, /schedules/<conversationId> or /device/<source>.
    */
   path: string;
   /**
-   * The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path); the tool call's arguments for mcp; the source's declared arguments, op included, for device.
+   * The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path); the tool call's arguments for mcp; the source's declared arguments, op included, for device; label, when, and optionally message, prompt, start and report for schedules.
    */
   args?: {
     [k: string]: unknown;

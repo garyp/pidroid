@@ -399,7 +399,7 @@ fn verb_fits(root: Root, verb: Verb) -> bool {
         Root::Fs => verb != Verb::Call,
         Root::Net => verb != Verb::Write,
         Root::Mcp | Root::Model => verb == Verb::Call,
-        Root::Ui => verb == Verb::Write,
+        Root::Ui | Root::Schedules => verb == Verb::Write,
         Root::Device => true,
     }
 }
@@ -480,6 +480,11 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
             }
         }
         Root::Device => check_device_allow(spec, &family, &what)?,
+        Root::Schedules => {
+            return Err(format!(
+                "{what} is allowed once at a time, never by a stored grant"
+            ))
+        }
         Root::Net | Root::Mcp | Root::Model | Root::Ui => {}
     }
     Ok(())

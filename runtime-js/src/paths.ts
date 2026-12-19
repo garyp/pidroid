@@ -89,6 +89,14 @@ export function mcpPath(server: string, tool: string): string {
   return `/mcp/${identifier("server", server)}/${identifier("tool", tool)}`;
 }
 
+/** `/schedules/<conversationId>`: a conversation id is a positive decimal safe integer, written as `String(n)` writes it. */
+export function schedulePath(conversationId: string): string {
+  if (!/^[1-9][0-9]*$/.test(conversationId) || !Number.isSafeInteger(Number(conversationId))) {
+    refuse(`conversation id ${JSON.stringify(conversationId)} must be a positive decimal safe integer`);
+  }
+  return `/schedules/${conversationId}`;
+}
+
 /** `/model/<provider>`. */
 export function modelPath(provider: string): string {
   return `/model/${identifier("provider", provider)}`;

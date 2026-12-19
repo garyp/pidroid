@@ -35,6 +35,7 @@ fn build(row: &Value) -> Option<ResourcePath> {
         )
         .ok(),
         "model" => path::model(text()).ok(),
+        "schedules" => path::schedules(text()).ok(),
         "deviceOpen" => path::device_open(text()).ok(),
         kind => panic!("unknown kind {kind}"),
     }
@@ -156,6 +157,11 @@ fn parse_refuses_non_canonical() {
         "/device/open/https/COM.example/",
         "/device/open/https/com.example.www",
         "/device/open/mailto/%ff",
+        "/schedules",
+        "/schedules/",
+        "/schedules/abc",
+        "/schedules/042",
+        "/schedules/42/x",
     ] {
         assert!(path::parse(s).is_err(), "{s:?} parsed");
     }

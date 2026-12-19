@@ -13,7 +13,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paths-"));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const out = path.join(dir, "paths.mjs");
 await bundleNode({ contents: 'export * from "./src/paths.ts";\n', out });
-const { fsPath, netPath, netOriginPath, mcpPath, modelPath, SURFACES_PATH } = await import(pathToFileURL(out).href);
+const { fsPath, netPath, netOriginPath, mcpPath, modelPath, schedulePath, SURFACES_PATH } = await import(pathToFileURL(out).href);
 
 const vectors = JSON.parse(fs.readFileSync("../core/schema/tests/path-vectors.json", "utf8"));
 
@@ -23,6 +23,7 @@ const builders = {
   netOrigin: input => netOriginPath(input),
   mcp: ([server, tool]) => mcpPath(server, tool),
   model: input => modelPath(input),
+  schedules: input => schedulePath(input),
 };
 
 test("build vectors match Rust", () => {

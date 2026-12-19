@@ -1821,6 +1821,70 @@ fn mcp(args: serde_json::Value) -> Request {
     Request::new(Verb::Call, p("/mcp/docs/search"), Some(args)).unwrap()
 }
 
+/// `write /schedules/<conversation>`: asks, offers once only, and shows its arguments in six rows.
+#[test]
+fn schedule_request_asks_once_with_its_rows() {
+    let f = fixture();
+    let b = &f.broker;
+    let args = |prompt: &str| {
+        json!({
+            "label": "Stretch", "when": "in 2h", "message": "Time to stretch",
+            "prompt": prompt, "start": "on_open", "report": true,
+        })
+    };
+    let r = Request::schedule("42", args("Check the weather")).unwrap();
+    assert_eq!(b.check(&r, None), Mode::Ask);
+    let GateVerdict::Ask { approval_id } = b
+        .gate(
+            "s1",
+            None,
+            None,
+            "schedule_create",
+            std::slice::from_ref(&r),
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("a schedule asks");
+    };
+    let card = b.pending().unwrap().pop().unwrap();
+    assert!(card.once_allowed);
+    assert!(!card.conversation_allowed);
+    assert_eq!(
+        card.what,
+        "schedule_create wants to schedule work for later in this conversation"
+    );
+    let rows: Vec<_> = pidroid_core::broker::card::card_details(&card.request, None);
+    let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Label",
+            "When",
+            "Message",
+            "Prompt",
+            "Starts",
+            "Reports back"
+        ]
+    );
+    assert_eq!(rows[4].1, "when you tap the reminder");
+    assert_eq!(rows[5].1, "yes");
+    for scope in [GrantScope::Always, GrantScope::OneHour] {
+        assert!(matches!(
+            b.answer(&approval_id, ApprovalAnswer::Allow(scope)),
+            Err(BrokerError::InvalidGrant(_))
+        ));
+    }
+    b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    // A prompt past 4,000 characters is no schedule request.
+    assert!(Request::schedule("42", args(&"p".repeat(5_000))).is_err());
+    assert!(Request::schedule("42", args(&"p".repeat(4_000))).is_ok());
+    assert!(Request::schedule("42", json!({"label": "x"})).is_err());
+    assert!(Request::schedule("42", json!({"label": "x", "when": "in 2h", "x": 1})).is_err());
+    assert!(Request::schedule("abc", json!({"label": "x", "when": "in 2h"})).is_err());
+}
+
 /// Plan 2e decision 2: "Once" covers exactly the card's arguments (as text; built from a `Value`, key order aside); "Always"
 /// covers the tool with any arguments.
 #[test]
@@ -2085,6 +2149,10 @@ fn validate_spec_paths() {
     refused(always(Verb::Write, "/fs/inbox", Prefix, Allow));
     refused(always(Verb::Call, "/fs/files", Prefix, Allow));
     refused(always(Verb::Read, "/mcp/s/t", Prefix, Allow));
+    // Scheduling is allowed once at a time; read and call do not fit; a deny is fine.
+    refused(always(Verb::Write, "/schedules/42", Prefix, Allow));
+    refused(always(Verb::Read, "/schedules/42", Prefix, Deny));
+    set(always(Verb::Write, "/schedules/42", Prefix, Deny)).unwrap();
     // A label is card-safe.
     let mut labelled = always(Verb::Read, "/device/test-items/3", Exact, Allow);
     labelled.label = Some("a\u{202E}b".into());
