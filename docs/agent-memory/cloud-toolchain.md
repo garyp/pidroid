@@ -17,7 +17,7 @@ last-checked: 2026-12-19
   Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing the script until the owner approves, so ask first. A build that hit the 429s can leave
   broken jars in `~/.gradle/caches` ("Could not find implementation class"): stop the Gradle daemon and delete the
   caches before retrying (confirmed again 2026-12-16). On 2026-12-19 the 429s came back on a fresh
-  `~/.gradle` and a retry two minutes later got them too. Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
+  `~/.gradle` and a retry two minutes later got them too; the plugin portal also redirects jars to Central, so the script puts the mirror first among plugin repositories (a portal-first order failed the same day). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
 
   ```groovy
   def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
@@ -30,8 +30,17 @@ last-checked: 2026-12-19
       }
   }
   beforeSettings { s ->
+      // Before the settings script runs, so the mirror is the first plugin repository: the plugin portal redirects
+      // jars it does not host to Maven Central, which answers 429.
+      s.pluginManagement.repositories.maven { url = mirror }
       redirect(s.pluginManagement.repositories)
       redirect(s.dependencyResolutionManagement.repositories)
+  }
+  // A build that names no plugin repositories would otherwise have only the mirror: add the portal Gradle defaults to.
+  settingsEvaluated { s ->
+      if (s.pluginManagement.repositories.size() == 1) {
+          s.pluginManagement.repositories.gradlePluginPortal()
+      }
   }
   allprojects {
       redirect(buildscript.repositories)
