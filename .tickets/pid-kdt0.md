@@ -1,0 +1,21 @@
+---
+id: pid-kdt0
+status: open
+deps: []
+links: []
+created: 2026-12-19T16:36:24Z
+type: bug
+priority: 2
+tags: [core, ui, ux, security, owner-observations]
+---
+# A tool writing many files asks for each file instead of once for the folder
+
+Owner report (2026-12-18): "when you were trying to do the fresh clone, I got prompted whether to allow the git tool to access all the files under the cloned repository and I got a separate prompt for every single file under the .git directory. It should instead show me just one prompt for the directory and then be able to create and update all the files underneath without re-prompting me every time."
+
+Context: cloning writes thousands of files under the target folder, most of them under `.git`, and each write currently produces its own approval card, so the user approves the same intent over and over.
+
+Wanted: one approval for the folder an operation writes into, covering the files created and updated beneath it, with no further prompts for that operation's writes under that folder. The card should say which folder (and what the operation is). Denying stops the operation cleanly. The grant must be limited to that folder, must not authorize unrelated paths, and should be scoped or revocable (how long it lasts is for the implementer to decide).
+
+Pointers: approvals and grants live in core/pidroid-core/src/broker (path.rs, grants.rs, approvals.rs); the git tool's filesystem declarations are in runtime-js/src/builtins/git/fs.ts.
+
+Acceptance: cloning a repository asks at most once to allow writing the target folder and never prompts per file; denying stops the clone without an approval per file; the grant does not authorize writes outside that folder.
