@@ -54,3 +54,16 @@ test("helpers throw on input Rust refuses", () => {
   assert.throws(() => netPath("not a url"));
   assert.equal(SURFACES_PATH, "/ui/surfaces");
 });
+
+test("scheduleRequest sorts the arguments and omits the ones not given", async () => {
+  const approvalsOut = path.join(dir, "approvals.mjs");
+  await bundleNode({ contents: 'export { scheduleRequest } from "./src/approvals.ts";\n', out: approvalsOut });
+  const { scheduleRequest } = await import(pathToFileURL(approvalsOut).href);
+  const full = scheduleRequest({ when: "in 2h", report: true, start: "on_open", prompt: "p", message: "m", label: "l" }, "42");
+  assert.equal(full.verb, "write");
+  assert.equal(full.path, "/schedules/42");
+  assert.deepEqual(Object.keys(full.args), ["label", "message", "prompt", "report", "start", "when"]);
+  const bare = scheduleRequest({ when: "in 2h", label: "l", message: undefined }, "42");
+  assert.deepEqual(Object.keys(bare.args), ["label", "when"]);
+  assert.throws(() => scheduleRequest({ label: "l", when: "now" }, "abc"));
+});

@@ -1821,6 +1821,47 @@ fn mcp(args: serde_json::Value) -> Request {
     Request::new(Verb::Call, p("/mcp/docs/search"), Some(args)).unwrap()
 }
 
+/// A threaded schedule card offers no "This conversation"; the whole prompt is on the card.
+#[test]
+fn schedule_card_in_a_thread_and_whole_text() {
+    let f = fixture();
+    let b = &f.broker;
+    let prompt = format!("{}END-OF-PROMPT", "p".repeat(3_987));
+    let args = json!({"label": "x", "when": "in 2h", "message": "m", "prompt": prompt});
+    let r = Request::schedule("42", args).unwrap();
+    let GateVerdict::Ask { approval_id } = b
+        .gate("s2", Some("42"), Some("42"), "schedule_create", &[r], None)
+        .unwrap()
+    else {
+        panic!("a schedule asks");
+    };
+    let card = b.pending().unwrap().pop().unwrap();
+    assert!(card.once_allowed && !card.conversation_allowed);
+    let rows = pidroid_core::broker::card::card_details(&card.request, None);
+    let shown = &rows.iter().find(|(k, _)| k == "Prompt").unwrap().1;
+    assert_eq!(shown.chars().count(), 4_000);
+    assert!(shown.ends_with("END-OF-PROMPT"));
+    assert!(matches!(
+        b.answer(
+            &approval_id,
+            ApprovalAnswer::Allow(GrantScope::Conversation)
+        ),
+        Err(BrokerError::InvalidGrant(_))
+    ));
+    // With no message or prompt the card has no such rows.
+    let bare = Request::schedule("42", json!({"label": "x", "when": "in 2h"})).unwrap();
+    let rows = pidroid_core::broker::card::card_details(&bare, None);
+    let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["Label", "When", "Starts", "Reports back"]);
+    assert_eq!(rows[2].1, "when due");
+    assert_eq!(rows[3].1, "no");
+    // An empty message or prompt is no schedule request.
+    for k in ["message", "prompt"] {
+        let args = json!({"label": "x", "when": "in 2h", k: ""});
+        assert!(Request::schedule("42", args).is_err(), "{k}");
+    }
+}
+
 /// `write /schedules/<conversation>`: asks, offers once only, and shows its arguments in six rows.
 #[test]
 fn schedule_request_asks_once_with_its_rows() {

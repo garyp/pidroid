@@ -333,17 +333,28 @@ pub fn card_title(s: &str) -> Option<String> {
     (!s.chars().any(card_unsafe)).then_some(s)
 }
 
+/// A character as the card shows it: line breaks and tabs as spaces, other card-unsafe
+/// characters as U+FFFD.
+fn card_shown(c: char) -> char {
+    match c {
+        '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+        c if card_unsafe(c) => '\u{FFFD}',
+        c => c,
+    }
+}
+
+/// A free text as the card shows it, whole: [`card_text`] without the cut, for a text whose
+/// every character the user must see to judge it (its length is limited where it is accepted).
+pub fn card_text_whole(s: &str) -> String {
+    s.chars().map(card_shown).collect()
+}
+
 /// A free text as the card shows it (F4): line breaks and tabs become spaces, any other
 /// card-unsafe character U+FFFD; past [`CARD_TEXT_CHARS`] it is cut, with
 /// `… (<n> characters)` after it.
 pub fn card_text(s: &str) -> String {
-    let shown = |c: char| match c {
-        '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
-        c if card_unsafe(c) => '\u{FFFD}',
-        c => c,
-    };
     let n = s.chars().count();
-    let mut out: String = s.chars().take(CARD_TEXT_CHARS).map(shown).collect();
+    let mut out: String = s.chars().take(CARD_TEXT_CHARS).map(card_shown).collect();
     if n > CARD_TEXT_CHARS {
         out.push_str(&format!("… ({n} characters)"));
     }

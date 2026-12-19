@@ -257,22 +257,23 @@ impl Request {
             match (k.as_str(), v) {
                 ("report", Value::Bool(_)) => {}
                 ("report", _) => return Err(bad("a schedule's report must be a boolean")),
-                ("label" | "when" | "message" | "prompt" | "start", Value::String(s)) => {
-                    let (min, max) = match k.as_str() {
-                        "label" => (1, SCHEDULE_LABEL_MAX),
-                        "when" => (1, SCHEDULE_WHEN_MAX),
-                        "message" => (0, SCHEDULE_MESSAGE_MAX),
-                        "prompt" => (0, SCHEDULE_PROMPT_MAX),
-                        _ => (0, usize::MAX),
+                ("start", Value::String(s)) => {
+                    if !matches!(s.as_str(), "due" | "on_open") {
+                        return Err(bad("a schedule's start is due or on_open"));
+                    }
+                }
+                ("label" | "when" | "message" | "prompt", Value::String(s)) => {
+                    let max = match k.as_str() {
+                        "label" => SCHEDULE_LABEL_MAX,
+                        "when" => SCHEDULE_WHEN_MAX,
+                        "message" => SCHEDULE_MESSAGE_MAX,
+                        _ => SCHEDULE_PROMPT_MAX,
                     };
                     let n = s.chars().count();
-                    if n < min || n > max {
+                    if !(1..=max).contains(&n) {
                         return Err(bad(format!(
-                            "a schedule's {k} must be {min} to {max} characters"
+                            "a schedule's {k} must be 1 to {max} characters"
                         )));
-                    }
-                    if k == "start" && !matches!(s.as_str(), "due" | "on_open") {
-                        return Err(bad("a schedule's start is due or on_open"));
                     }
                 }
                 ("label" | "when" | "message" | "prompt" | "start", _) => {

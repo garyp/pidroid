@@ -15,7 +15,7 @@ use super::grants::{Grant, GrantScope};
 use super::path::{Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use crate::device::decl;
-use crate::device::kinds::card_text;
+use crate::device::kinds::{card_text, card_text_whole};
 use crate::ext::manifest::{Template, TemplateTarget};
 
 /// The card's one line ([`card_what`]) and where its parts are.
@@ -255,7 +255,7 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
 /// The rows of a schedule request's card: what it is called, when, what the user and the agent
 /// are told, when the agent starts and whether it reports back.
 fn schedule_details(args: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
-    let text = |k: &str| args.get(k).and_then(Value::as_str).map(card_text);
+    let text = |k: &str| args.get(k).and_then(Value::as_str).map(card_text_whole);
     let mut out = Vec::new();
     for (key, name) in [
         ("label", "Label"),
