@@ -27,6 +27,8 @@ fn parse_args(json: &str, call: &str) -> Result<Value, String> {
     }
 }
 
+/// The IANA name of `tz`. A zone without one (an unresolved system zone, a fixed offset) acts
+/// as UTC, so it is reported as UTC.
 fn zone_name(tz: &TimeZone) -> &str {
     tz.iana_name().unwrap_or("UTC")
 }
@@ -56,7 +58,7 @@ fn now(clock: &dyn Clock) -> Result<String, String> {
     let tz = clock.zone();
     let ms = i64::try_from(clock.now_ms()).map_err(|_| bad("the clock is out of range"))?;
     let at = Timestamp::from_millisecond(ms)
-        .map_err(|e| bad(e))?
+        .map_err(bad)?
         .to_zoned_datetime(tz.clone());
     let mut out = instant_json(&at, &tz);
     out["date"] = at.strftime("%Y-%m-%d").to_string().into();
@@ -145,5 +147,24 @@ mod tests {
         assert!(resolve(&c, r#"{"local":"2027-1-4T9:00"}"#)
             .unwrap_err()
             .starts_with("BadHandle:"));
+    }
+
+    #[test]
+    fn unknown_zone_is_reported_as_utc() {
+        struct Unknown;
+        impl Clock for Unknown {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn local_offset_secs(&self, _at_ms: u64) -> i32 {
+                0
+            }
+            fn zone(&self) -> TimeZone {
+                TimeZone::unknown()
+            }
+        }
+        let r: Value = serde_json::from_str(&now(&Unknown).unwrap()).unwrap();
+        assert_eq!(r["zone"], "UTC");
+        assert_eq!(r["offset"], "+00:00");
     }
 }
