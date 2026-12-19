@@ -561,3 +561,62 @@ test("send_user_message_is_deduped_on_rerun", async () => {
     await settle();
   }
 });
+
+test("sync_handler_completes_and_sync_throw_fails", async () => {
+  const calls = host();
+  // A handler that is not async: its effects run, and the run completes without a failure notice.
+  m.bind("acme").onAction((action, c) => {
+    if (action.name === "boom") throw new Error("sync kaput");
+    c.ui.notify("hi", "info");
+  });
+  try {
+    const ok = await run(tap("acme", "go"));
+    assert.equal(ok.settled.state.outcome.status, "completed", JSON.stringify(ok.settled));
+    assert.deepEqual(calls.ui_run_notice, [{ call: "lease-1", message: "hi", level: "info" }]);
+    // A synchronous throw fails the run with its message.
+    const bad = await run(tap("acme", "boom"));
+    assert.equal(bad.settled.state.outcome.status, "failed", JSON.stringify(bad.settled));
+    assert.match(bad.settled.state.outcome.error.message, /sync kaput/);
+    assert.deepEqual(calls.ui_run_notice.at(-1), { call: "lease-1", message: "sync kaput", level: "error", failed: true });
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("refused_dialog_lets_handler_ask_again", async () => {
+  const calls = dialogHost();
+  const show = calls.ui_custom_show;
+  useHost({
+    broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []],
+    broker_task_ended: async json => (calls.broker_task_ended.push(JSON.parse(json)), ["0", []]),
+    ui_run_notice: async json => (calls.ui_run_notice.push(JSON.parse(json)), ["{}", []]),
+    ui_commands: async () => ["{}", []],
+    ui_custom_show: async json => {
+      const call = JSON.parse(json);
+      // Rust refuses the big surface every time, on each pass.
+      if (call.surface.components[0].text === "big") throw new Error("LimitExceeded: the surface is too big");
+      show.push(call);
+      return ["{}", []];
+    },
+  });
+  let seen;
+  m.bind("acme").onAction(async (_action, c) => {
+    try {
+      await c.ui.custom({ components: [{ id: "root", component: "Text", text: "big" }] });
+    } catch {
+      // Refused: ask a simpler question instead.
+    }
+    seen = await c.ui.confirm("Simpler?", "Go on?");
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async (harness, taskId) => {
+      while (show.length < 1) await settle();
+      assert.equal(show[0].n, 2);
+      await m.answerRun(harness, taskId, 2, answer("confirm", { ok: true }));
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.equal(seen, true);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});

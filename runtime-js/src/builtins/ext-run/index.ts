@@ -108,8 +108,11 @@ function pseudoTool(r: RunRequest): string {
   return `run:${r.ext}/${r.kind === "action" ? "action" : r.command}`;
 }
 
-/** The registered handler for `r`, bound to its request; `undefined` when the extension registered none. */
-function handlerFor(r: RunRequest): ((ctx: RunContext) => Promise<void>) | undefined {
+/**
+ * The registered handler for `r`, bound to its request; `undefined` when the extension registered none. A handler may
+ * be synchronous (its return value is ignored), so callers wrap the call in a promise.
+ */
+function handlerFor(r: RunRequest): ((ctx: RunContext) => unknown) | undefined {
   if (r.kind === "action") {
     const h = actionHandlerOf(r.ext);
     return h && (ctx => h({ name: r.action.name, context: r.action.context, slot: r.slot, key: r.key }, ctx));
@@ -300,12 +303,18 @@ function dialogs(lease: string, read: (n: number) => Promise<{ value?: unknown; 
       return { name: isString(name) ? name : "", context: isObject(context) ? context : {} };
     }
     parking = n;
-    await hostCall("ui_custom_show", {
-      call: lease,
-      n,
-      surface: { catalogId: surface.catalogId ?? APP_CATALOG, components: surface.components, data: surface.data ?? {} },
-      ...(opts?.title === undefined ? {} : { title: String(opts.title) }),
-    });
+    try {
+      await hostCall("ui_custom_show", {
+        call: lease,
+        n,
+        surface: { catalogId: surface.catalogId ?? APP_CATALOG, components: surface.components, data: surface.data ?? {} },
+        ...(opts?.title === undefined ? {} : { title: String(opts.title) }),
+      });
+    } catch (e) {
+      // Nothing shows: the handler may catch this and ask again.
+      parking = undefined;
+      throw e;
+    }
     park(n);
     return never();
   };
@@ -369,7 +378,9 @@ async function runHandler(
   if (request.kind === "command") await row();
   else rowOnAsk.set(taskId, () => void row());
   try {
-    const ran = handler(ctx).then(() => done({ status: "completed", result: null }));
+    const ran = Promise.resolve()
+      .then(() => handler(ctx))
+      .then(() => done({ status: "completed", result: null }));
     return await Promise.race([ran, parked.then((n): Pass => ({ kind: "park", n }))]);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
