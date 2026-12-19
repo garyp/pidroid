@@ -231,14 +231,19 @@ export const scheduleList = defineTool({
 /**
  * Cancels `item` in one commit: marks it cancelled and wakes its task. A task sleeps on a `Cancel` key of its own for
  * each wait (a key a wait's deadline passed cannot be used again), so the wake goes to every `Cancel` key its sleep
- * lists. A task that is running gets no signal: it reads the item in each commit that acts. `false` when the task
+ * lists. A task that is running, or whose sleep's deadline passed, gets no signal: it reads the item in each commit that
+ * acts. `false` when the task
  * already ended (its item is not reconciled yet): nothing is cancelled.
  */
 export async function cancelSchedule(tx: Tx, conversationId: ConversationId, item: ScheduleItem, now: number): Promise<boolean> {
   // Reads of the task and the signals come before the document's write.
   const task = await tx.task(item.taskId as TaskId);
   if (task === undefined || task.state.status === "terminal" || task.state.status === "completing") return false;
-  const keys = task.state.status === "sleeping" ? (task.state.signals ?? []).filter(k => k.signal === Cancel.name) : [];
+  // A sleep whose deadline passed has not woken yet: its keys are as good as expired, and the task's next phase reads
+  // the item anyway.
+  const waking = task.state.status === "sleeping" && task.state.until !== undefined && task.state.until <= now;
+  const keys =
+    task.state.status === "sleeping" && !waking ? (task.state.signals ?? []).filter(k => k.signal === Cancel.name) : [];
   for (const { key } of keys) {
     const result = await tx.signal(item.taskId as TaskId, Cancel, key, { reason: "cancelled by request" });
     if (result === "closed" || result === "not_found") return false;

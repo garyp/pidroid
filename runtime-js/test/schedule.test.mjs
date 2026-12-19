@@ -124,10 +124,27 @@ function probe(grabbed) {
       m.defineTool({
         name: "probe_deliver",
         description: "run a schedule's deliver phase twice, as a rerun after a crash would",
-        parameters: m.obj({ id: m.str() }),
+        parameters: m.obj({ id: m.str(), cancelFirst: m.opt(m.str()) }),
         replay: "safe",
         execute: async (a, api, c) => {
           const item = (await api.snapshot(m.Schedules, api.conversationId, c)).items.find(i => i.id === a.id);
+          if (a.cancelFirst) {
+            // What schedule_cancel commits, between the due phase and the deliver phase.
+            assert.equal(await api.commit(tx => m.cancelSchedule(tx, api.conversationId, item, api.now()), c), true);
+            await m.ScheduleTask.definition.phases.deliver(
+              { ...(await api.getTask(item.taskId, c)), state: { status: "running", checkpoint: { phase: "deliver" } } },
+              {
+                conversationId: api.conversationId,
+                conversation: (id, cc) => api.conversation(id, cc),
+                now: () => api.now(),
+                commit: async (change, cc) => {
+                  await api.commit(async tx => void (await change(tx)), cc);
+                },
+              },
+              c,
+            );
+            return json({});
+          }
           const record = await api.getTask(item.taskId, c);
           const task = { ...record, state: { status: "running", checkpoint: { phase: "deliver" } } };
           const runtime = {
@@ -629,8 +646,8 @@ test("on_open_waits_for_the_tap", () =>
     m.bindHarness(harness);
     try {
       // A wrong key delivers nothing.
-      await m.deliverNotificationTap(String(item.taskId), "0".repeat(32));
-      await new Promise(r => setTimeout(r, 50));
+      // The key is stored under a name the task does not wait on, so it wakes nothing.
+      assert.equal(await m.deliverNotificationTap(String(item.taskId), "0".repeat(32)), "delivered");
       assert.equal((await harness.getTask(item.taskId, ctx)).state.status, "sleeping");
       assert.equal((await entries("pidroid.scheduled-input")).length, 0);
       faux.setResponses([m.fauxAssistantMessage("Here is your plan.")]);
@@ -772,4 +789,68 @@ test("a run with no reply within a day ends without a report", () =>
     const failed = (await state()).items[0];
     assert.equal(failed.status, "failed");
     assert.equal(failed.note, "no reply within a day");
+  }));
+
+test("an on_open reminder that cannot be shown delivers the prompt at once", () =>
+  withSession(
+    async ({ create, advance, entries, faux, state }) => {
+      const item = await create({ label: "Plan day", after: "2h", message: "Ready to plan?", prompt: "Plan my day", start: "on_open" });
+      faux.setResponses([m.fauxAssistantMessage("Your reminder didn't show, so here is your plan.")]);
+      await advance(AFTER_DUE, item.taskId);
+      assert.equal(notified.length, 1);
+      const inputs = await entries("pidroid.scheduled-input");
+      assert.equal(inputs.length, 1);
+      assert.match(JSON.stringify(inputs[0].model), /reminder notification for this action couldn't be shown/);
+      const done = (await state()).items[0];
+      assert.equal(done.status, "done");
+      assert.match(done.note, /permission_off/);
+    },
+    {
+      notify: () => {
+        throw new Error(`DeviceError ${JSON.stringify({ code: "permission_off", source: "notify", permission: "POST_NOTIFICATIONS" })}`);
+      },
+    },
+  ));
+
+test("a cancel after the due time but before the task wakes still cancels", () =>
+  withSession(async ({ create, wake, harness, conversation, entries, state }) => {
+    const item = await create({ label: "Late", after: "2h", message: "Heads up", prompt: "Act" });
+    // The clock passes the due time while the task's timer has not fired yet. (A turn would let the scheduler wake it,
+    // so this commits what schedule_cancel commits, directly.)
+    clock.t = AFTER_DUE;
+    const cancelled = await harness.commit(async tx => {
+      const task = await tx.task(item.taskId);
+      assert.equal(task.state.status, "sleeping");
+      assert.ok(task.state.until <= clock.t);
+      return m.cancelSchedule(tx, conversation.id, item, clock.t);
+    }, ctx);
+    assert.equal(cancelled, true);
+    wake(AFTER_DUE);
+    const record = await settle(harness, item.taskId, terminal);
+    assert.equal(record.state.outcome.status, "aborted");
+    assert.deepEqual(notified, []);
+    assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    assert.equal((await state()).items[0].status, "cancelled");
+  }));
+
+test("a cancel between a prompt-only due and its delivery delivers nothing", () =>
+  withSession(async ({ create, say, harness, entries, state }) => {
+    const item = await create({ label: "Quiet", after: "2h", prompt: "Act" });
+    await say([["probe_deliver", { id: item.id, cancelFirst: "yes" }]]);
+    await harness.waitForIdle(ctx);
+    assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    assert.equal((await state()).items[0].status, "cancelled");
+  }));
+
+test("the report reads a multi-block reply's first paragraph", () =>
+  withSession(async ({ create, advance, faux }) => {
+    const item = await create({ label: "Blocks", after: "2h", prompt: "p", report: true });
+    faux.setResponses([
+      m.fauxAssistantMessage([
+        { type: "text", text: "First block." },
+        { type: "text", text: "Second block." },
+      ]),
+    ]);
+    await advance(AFTER_DUE, item.taskId);
+    assert.deepEqual(notified.map(n => n.text), ["First block."]);
   }));

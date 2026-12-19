@@ -22,7 +22,8 @@ declare const crypto: { getRandomValues<T extends Uint8Array>(a: T): T };
 type Phase =
   | { phase: "wait" }
   | { phase: "due"; nonce?: string }
-  | { phase: "deliver" }
+  /** `unshown`: the `on_open` reminder could not be posted, so the prompt goes now and says so. */
+  | { phase: "deliver"; unshown?: boolean }
   | { phase: "report" };
 
 export const SCHEDULE_TASK = "pidroid.schedule";
@@ -40,12 +41,18 @@ function nonce(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The text of the input delivered to the agent. */
-export function deliveryText(input: Pick<ScheduleTaskInput, "label" | "prompt" | "report">): string {
+/**
+ * The text of the input delivered to the agent. `unshown`: the reminder notification the prompt was to wait behind
+ * could not be posted, so the agent is told to let the user know in the conversation.
+ */
+export function deliveryText(input: Pick<ScheduleTaskInput, "label" | "prompt" | "report">, unshown = false): string {
+  const missed = unshown
+    ? "\n\nThe reminder notification for this action couldn't be shown, so the user hasn't seen it. Tell them about it in your reply."
+    : "";
   const report = input.report
     ? "\n\nYour reply's first sentence is shown to the user in a notification, so start with a one-sentence summary of the outcome."
     : "";
-  return `This is the scheduled action "${input.label}" that the user set up earlier. Carry it out now:\n\n${input.prompt ?? ""}${report}`;
+  return `This is the scheduled action "${input.label}" that the user set up earlier. Carry it out now:\n\n${input.prompt ?? ""}${missed}${report}`;
 }
 
 /** The first paragraph of `text`, at most 300 code points. */
@@ -160,17 +167,20 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
           doc.items = patched(doc.items, input.scheduleId, { status: "done", finishedAt: now, ...(note ? { note } : {}) });
           return { status: "terminal", outcome: { status: "completed", result: {} } };
         }
+        if (note) doc.items = patched(doc.items, input.scheduleId, { note });
         if (input.start === "on_open" && key !== undefined) {
-          doc.items = patched(doc.items, input.scheduleId, { status: "waiting", ...(note ? { note } : {}) });
+          // No notification carries the tap, so nobody could open it: the prompt goes now instead.
+          if (note) return { status: "running", checkpoint: { phase: "deliver", unshown: true } };
+          doc.items = patched(doc.items, input.scheduleId, { status: "waiting" });
           return {
             status: "sleeping",
             // The due sleep's deadline expired its "cancel" key, so this wait has a key of its own.
             signals: [Cancel.key("cancel-open"), NotificationTapped.key(key)],
-            until: input.dueAt + OPEN_WINDOW,
+            // From now, not from the due time: a phone that was off past the window still gets the full week.
+            until: Math.max(input.dueAt, now) + OPEN_WINDOW,
             checkpoint: { phase: "deliver" },
           };
         }
-        if (note) doc.items = patched(doc.items, input.scheduleId, { note });
         return { status: "running", checkpoint: { phase: "deliver" } };
       }, context);
     },
@@ -198,7 +208,7 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
         await handle.admit(tx, {
           type: "input",
           requestId: `sched:${task.id}:1`,
-          content: deliveryText(input),
+          content: deliveryText(input, task.state.checkpoint.unshown === true),
           whenBusy: "followUp",
           onAbort: "keep",
           entry: { kind: SCHEDULED_INPUT_KIND, data: entryData(input, false) },
@@ -209,7 +219,8 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
           return { status: "terminal", outcome: { status: "completed", result: {} } };
         }
         doc.items = patched(doc.items, input.scheduleId, { status: "running" });
-        // A failed run leaves the input queued without settling it (`afterFailedRun: "keep"`), so the wait has a deadline.
+        // A failed run settles its own inputs `unanswered`, but an input queued behind another run's failure stays queued
+        // (`afterFailedRun: "keep"`) until a later run places it, so the wait has a deadline.
         return {
           status: "sleeping",
           signals: [SubmissionSettled.key("settled")],
@@ -231,8 +242,8 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
         const answer = await runtime.entry(settled.value.answer, context);
         const reply = (answer?.model ?? [])
           .flatMap(message => (message.role === "assistant" ? message.content : []))
-          .map(block => (block.type === "text" ? block.text : ""))
-          .join("");
+          .flatMap(block => (block.type === "text" ? [block.text] : []))
+          .join("\n\n");
         text = reportText(reply) || `"${input.label}" finished.`;
       } else if (settled?.kind === "value") {
         status = "failed";
