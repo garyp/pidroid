@@ -54,7 +54,12 @@ fn parse_local(s: &str) -> Result<DateTime, String> {
     Ok(dt)
 }
 
-fn now(clock: &dyn Clock) -> Result<String, String> {
+/// `time_now` takes `{}`: any other argument is a malformed call.
+fn now(clock: &dyn Clock, json: &str) -> Result<String, String> {
+    let args = parse_args(json, "time_now")?;
+    if args.as_object().is_some_and(|o| !o.is_empty()) {
+        return Err(bad("time_now takes {}"));
+    }
     let tz = clock.zone();
     let ms = i64::try_from(clock.now_ms()).map_err(|_| bad("the clock is out of range"))?;
     let at = Timestamp::from_millisecond(ms)
@@ -100,8 +105,8 @@ pub fn host_fns(clock: Arc<dyn Clock>) -> HostTable {
     let c = clock.clone();
     t.insert(
         "time_now".to_string(),
-        json_host_fn(move |_| {
-            let r = now(c.as_ref());
+        json_host_fn(move |j| {
+            let r = now(c.as_ref(), &j);
             async move { r }.boxed()
         }),
     );
@@ -163,7 +168,7 @@ mod tests {
                 TimeZone::unknown()
             }
         }
-        let r: Value = serde_json::from_str(&now(&Unknown).unwrap()).unwrap();
+        let r: Value = serde_json::from_str(&now(&Unknown, "{}").unwrap()).unwrap();
         assert_eq!(r["zone"], "UTC");
         assert_eq!(r["offset"], "+00:00");
     }

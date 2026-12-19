@@ -102,3 +102,34 @@ async fn bad_local_is_refused() {
         .unwrap_err();
     assert!(e.starts_with("BadHandle:"), "{e}");
 }
+
+#[tokio::test]
+async fn hostile_arguments_are_refused() {
+    let host = table("UTC", 0);
+    for json in [
+        r#"{"a":1}"#,
+        "[]",
+        "\"x\"",
+        "null",
+        "not json",
+        "{\"a\":\"\\ud800\"}",
+    ] {
+        for name in ["time_now", "time_resolve", "time_local"] {
+            let e = host[name](Message::json(json.to_string()))
+                .await
+                .map(|m| m.json)
+                .unwrap_err();
+            assert!(e.starts_with("BadHandle:"), "{name} {json}: {e}");
+        }
+    }
+    let deep = format!("{}1{}", "{\"a\":".repeat(500), "}".repeat(500));
+    assert!(host["time_now"](Message::json(deep)).await.is_err());
+    for name in ["time_now", "time_resolve", "time_local"] {
+        let with_buf = Message {
+            json: "{}".into(),
+            bufs: vec![vec![1u8]],
+        };
+        let e = host[name](with_buf).await.map(|m| m.json).unwrap_err();
+        assert!(e.starts_with("BadHandle:"), "{name}: {e}");
+    }
+}

@@ -66,6 +66,11 @@ const PROBES: Record<string, { fn: string; args: unknown; reply: unknown; buf?: 
   source: { fn: "source_propose", args: { description: "smoke" }, reply: { digest: "smoke" } },
   sql: { fn: "sql_exec", args: { sql: "select 1" }, reply: { changes: 0 } },
   surface: { fn: "surface_update", args: { surfaceId: "smoke" }, reply: { updated: 0 } },
+  time: {
+    fn: "time_now",
+    args: {},
+    reply: { ms: 0, local: "1970-01-01T00:00", date: "1970-01-01", weekday: "Thursday", zone: "UTC", offset: "+00:00" },
+  },
   ui: { fn: "ui_conversations", args: {}, reply: { items: [] } },
   user: { fn: "user_instructions_get", args: {}, reply: { text: "" } },
   vfs: { fn: "vfs_reader_read", args: { id: "smoke", offset: 0, length: 3 }, reply: { data: { $buf: 0 } }, buf: true },
