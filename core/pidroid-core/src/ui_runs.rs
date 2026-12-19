@@ -49,7 +49,8 @@ use crate::ui_slots::SlotSurfaceIn;
 
 /// How long a route waits for its runner task to bind it, in milliseconds.
 pub const ROUTE_TTL_MS: u64 = 60_000;
-/// Most notices one run sends (its `notify` messages and its failure together).
+/// Most `notify` messages one run sends. Its failure notice is not counted: it always goes, once,
+/// and nothing follows it.
 pub const MAX_RUN_NOTICES: u32 = 3;
 /// Longest notice message kept, in characters; longer ones are cut and end with `…`.
 pub const MAX_NOTICE_CHARS: usize = 300;
@@ -396,15 +397,25 @@ impl RunRoutes {
     }
 
     /// Counts one notice of task `task_id`'s run: its record while it has sent fewer than
-    /// [`MAX_RUN_NOTICES`], else (or for no run) `Err` with the reason.
-    fn take_notice(&self, task_id: &str) -> Result<RunRecord, String> {
+    /// [`MAX_RUN_NOTICES`] messages, else (or for no run) `Err` with the reason. A `failed`
+    /// notice goes whatever the count, unless the run already sent one; it takes the count past
+    /// the cap, so nothing follows it.
+    fn take_notice(&self, task_id: &str, failed: bool) -> Result<RunRecord, String> {
+        let after_failure = MAX_RUN_NOTICES + 1;
         let counted = self
             .policy
             .with_tx(|tx| {
-                Ok(tx.execute(
-                    "UPDATE ext_runs SET notices = notices + 1 WHERE task_id = ?1 AND notices < ?2",
-                    params![task_id, MAX_RUN_NOTICES],
-                )?)
+                Ok(if failed {
+                    tx.execute(
+                        "UPDATE ext_runs SET notices = ?2 WHERE task_id = ?1 AND notices < ?2",
+                        params![task_id, after_failure],
+                    )?
+                } else {
+                    tx.execute(
+                        "UPDATE ext_runs SET notices = notices + 1 WHERE task_id = ?1 AND notices < ?2",
+                        params![task_id, MAX_RUN_NOTICES],
+                    )?
+                })
             })
             .map_err(|e| format!("SqlError: {e}"))?;
         let run = self
@@ -553,8 +564,9 @@ struct NoticeArgs {
 /// lease token) shows a `ctx.ui.notify` message (`level` `info`, `warning` or `error`; default
 /// `info`), or, with `failed`, why it ended (shown as an `error`). Sends a [`UiRunNotice`] on
 /// `notices` naming the run's extension and conversation, as Rust routed them, for the app to
-/// show as a transient message. At most [`MAX_RUN_NOTICES`] per run (`LimitExceeded` after); a
-/// call that is not a live run's is `BadHandle`.
+/// show as a transient message. At most [`MAX_RUN_NOTICES`] messages per run (`LimitExceeded`
+/// after), plus one failure, which the cap never drops; a call that is not a live run's is
+/// `BadHandle`.
 pub(crate) fn notice_host_fn(broker: Arc<Broker>, notices: RunNotices) -> HostFn {
     json_host_fn(move |json: String| {
         let broker = broker.clone();
@@ -571,7 +583,7 @@ pub(crate) fn notice_host_fn(broker: Arc<Broker>, notices: RunNotices) -> HostFn
             let task = broker
                 .lease_task(&args.call)
                 .ok_or("BadHandle: the call is not an extension run")?;
-            let run = broker.runs().take_notice(&task)?;
+            let run = broker.runs().take_notice(&task, args.failed)?;
             notices.send(UiRunNotice {
                 conversation_id: run.conversation,
                 ext: run.ext,
@@ -910,14 +922,26 @@ mod tests {
         let token = routes.route(record, 0).unwrap();
         assert!(routes.bind(&token, "7", 1).unwrap().is_some());
         for _ in 0..MAX_RUN_NOTICES {
-            assert_eq!(routes.take_notice("7").unwrap().ext, "acme");
+            assert_eq!(routes.take_notice("7", false).unwrap().ext, "acme");
         }
         assert!(routes
-            .take_notice("7")
+            .take_notice("7", false)
             .unwrap_err()
             .starts_with("LimitExceeded"));
+        // The run's failure is not counted against the cap: it always goes, once.
+        assert_eq!(routes.take_notice("7", true).unwrap().ext, "acme");
+        assert!(routes
+            .take_notice("7", true)
+            .unwrap_err()
+            .starts_with("LimitExceeded"));
+        assert!(routes.take_notice("7", false).is_err());
+        // A failure with no message before it goes too, and nothing follows it.
+        bound(&routes, "8", "2");
+        assert_eq!(routes.take_notice("8", true).unwrap().ext, "acme");
+        assert!(routes.take_notice("8", false).is_err());
+        assert!(routes.take_notice("8", true).is_err());
         policy.with_tx(|tx| RunRoutes::end_in(tx, "7")).unwrap();
-        assert!(routes.take_notice("7").is_err());
+        assert!(routes.take_notice("7", true).is_err());
     }
 
     #[test]

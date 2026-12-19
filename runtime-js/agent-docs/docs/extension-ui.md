@@ -59,7 +59,7 @@ registerCommand("plan", {
   |---|---|
   | `ctx.conversationId` | The conversation the run belongs to |
   | `ctx.signal` | An `AbortSignal`, aborted when the run is stopped. Pass it to `fetch` (see [Approvals in commands and taps](#approvals-in-commands-and-taps)) |
-  | `ctx.ui.notify(message, level?)` | A transient message in the app (a snackbar) naming the extension; `level` is `"info"` (default), `"warning"` or `"error"`. At most three messages per run, counting a failure; each cut to 300 characters |
+  | `ctx.ui.notify(message, level?)` | A transient message in the app (a snackbar) naming the extension; `level` is `"info"` (default), `"warning"` or `"error"`. At most three messages per run, plus the run's failure message, which always shows; each cut to 300 characters |
   | `ctx.ui.custom`, `select`, `confirm`, `input` | Dialogs in place of the composer (see [Custom input and dialogs](#custom-input-and-dialogs)) |
   | `ctx.sendUserMessage(text, opts?)` | Sends `text` to the conversation as the user's own message |
 
@@ -143,7 +143,7 @@ A dialog ends the run's step: the run sleeps until the user answers, holding no 
 
 - Code before a dialog runs again on every wake. Keep it free of side effects, or put the side effects after the last dialog. A slot set before a dialog is set again (harmless if it is the same surface); a counter incremented before a dialog counts every wake.
 - `ctx.sendUserMessage` is deduplicated for you: each call gets an id from the run and its place among the run's `sendUserMessage` calls, and the conversation drops the repeat. Keep the calls in the same order on every pass.
-- `ctx.ui.notify` before a dialog shows again on each wake. Notify after the last dialog. The three-message cap counts across wakes, so repeats can use it up and drop the run's own failure message.
+- `ctx.ui.notify` before a dialog shows again on each wake. Notify after the last dialog. The three-message cap counts across wakes, so repeats can use it up and drop your later messages (the run's failure message is exempt and always shows).
 - Await one dialog at a time. Do not race a dialog against anything (`Promise.race`, `Promise.all` of two dialogs): the run parks at the first dialog that needs an answer, and only that one shows.
 - Make the handler decide the same way on every pass. The answers are the same, but `Date.now()`, `Math.random()` and anything read from outside can differ between passes.
 - A run is bound to the extension version it started on. If the extension is disabled, uninstalled or replaced, its runs are aborted and their dialogs cleared, so an answer never reaches code that changed.
