@@ -1,0 +1,18 @@
+---
+id: pid-e74u
+status: open
+deps: []
+links: []
+created: 2026-12-19T12:44:31Z
+type: bug
+priority: 2
+tags: [tests, core]
+---
+# Fix tests/app.rs failed_js_build_retries_into_running: base-cache/ missing
+
+core/pidroid-core/tests/app.rs failed_js_build_retries_into_running fails with 'remove base-cache/: NotFound' from common::without_prefilled_cache (tests/common/mod.rs ~L310-312), which assumes install_base() created base-cache/. Seen in a cloud session on 2026-12-19 after 'cd runtime-js && npm run build', with cargo test --features test-hooks --test app; it fails identically on 5ef163d-based commit a5012d91, so it predates the scheduling work in PR #146. Find whether the base build only sometimes prefills base-cache (e.g. a build mode or missing dist resource) and make the helper or the build consistent.
+
+## Acceptance Criteria
+
+The test passes in a fresh cloud checkout after the documented setup, or the helper tolerates a base without a prefilled cache.
+
