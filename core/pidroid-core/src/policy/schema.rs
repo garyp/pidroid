@@ -25,8 +25,9 @@ use super::PolicyError;
 /// approval and notice in the `{verb, path, args}` shape; `grants` keyed by verb and path with
 /// `match_kind`, `args_pin`, `conversation` and `label`; `approvals.conversation`, `thread`,
 /// `choices` and `covered` in place of version 9's picker. 11: `ext_runs`, the extension runs
-/// bound to a Durable task (`crate::ui_runs`). 12: the dialog each run shows (`ext_runs.input_*`).
-pub(crate) const VERSION: i64 = 12;
+/// bound to a Durable task (`crate::ui_runs`). 12: the dialog each run shows (`ext_runs.input_*`). 13: the source
+/// update notice is stored under its own name, `SourceUpdate`.
+pub(crate) const VERSION: i64 = 13;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"

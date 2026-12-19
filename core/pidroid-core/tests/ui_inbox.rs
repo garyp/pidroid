@@ -802,7 +802,7 @@ async fn notice_kinds_all() {
     ] {
         assert!(NoticeKind::ALL.contains(&kind), "{kind:?}");
     }
-    assert_eq!(NoticeKind::SourceUpdate.as_str(), "SourceEditsParked");
+    assert_eq!(NoticeKind::SourceUpdate.as_str(), "SourceUpdate");
     assert!(NoticeKind::ALL.contains(&NoticeKind::McpSignInNeeded));
     assert!(NoticeKind::ALL.contains(&NoticeKind::DevicePermissionOff));
     assert_eq!(
