@@ -1,7 +1,7 @@
 ---
 id: pid-pdgl
 status: open
-deps: []
+deps: [pid-d2n7]
 links: []
 created: 2026-12-19T14:21:43Z
 type: chore

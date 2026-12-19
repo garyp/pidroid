@@ -610,8 +610,9 @@ reminder could not be shown.
 
 **Report.** The text is the first paragraph of the agent's final reply (text blocks joined with blank lines), at most
 300 code points, cut on a code-point boundary. The delivered input tells the agent that the first sentence of its reply
-is shown in a notification. An empty reply reports `"<label>" finished.`; no reply within 24 hours reports
-`"<label>" didn't finish.` and the item is failed (a failed run stays queued under `afterFailedRun: "keep"`, and Rust
+is shown in a notification. An empty reply reports `"<label>" finished.`. A run that settles without an answer, or does
+not settle within 24 hours, reports `"<label>" didn't finish.` and the item is failed (a 24-hour timeout has the note
+"no reply within a day") (a failed run stays queued under `afterFailedRun: "keep"`, and Rust
 files its Inbox notice). A cancel during the run sends no report.
 
 **Awake cap.** The wake report gains `alarmAt`, the earliest sleep of a `pidroid.schedule` task. Under the cap's pause
@@ -679,7 +680,7 @@ Each with the recommended ruling. "OQ" numbers are for the plans to cite.
 | OQ-10 | Where does a scheduled run execute? | **A new `scheduled` child per occurrence** by default for recurring schedules; **the creating conversation** by default for one-shot reminders. |
 | OQ-11 | Does creating a schedule need an approval? | **Yes:** capability `write /schedules/<conversationId>`, ask, Once only (no lasting grant); the card shows label, when, message, prompt, start and report in full (the recurring slice adds recurrence, target and role). |
 | OQ-12 | Should Rust keep its own registry of approved schedules and refuse unknown ones at fire time? | **No** for Phase 9: the runtime drives every wake anyway, so a registry would be advisory; revisit with Phase 11. |
-| OQ-13 | Recurrence format and time-zone math? | **The small `When` union in [F7](#f7-recurrence), computed in Rust with `jiff` 1.1.0.** No RRULE until Phase 6's calendar brings one. |
+| OQ-13 | Recurrence format and time-zone math? | **The small `When` union in [F7](#f7-recurrence), computed in Rust with `jiff` 1.1.1.** No RRULE until Phase 6's calendar brings one. |
 | OQ-14 | React to time-zone changes before the next fire? | **No**: recompute at each fire; at most one occurrence shifts. |
 | OQ-15 | Missed and overlapping occurrences? | **Coalesce missed into one late run; skip on overlap.** |
 | OQ-16 | Limits? | **≥ 30 min interval, ≤ 20 live schedules, ≤ 4 live subagents per parent, `maxTurns` 50 default.** |
