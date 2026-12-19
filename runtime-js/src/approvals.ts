@@ -494,8 +494,8 @@ export async function deliverApproval(taskId: string, approvalId: string, decisi
 
 /**
  * Delivers a tap on a notification to task `taskId` under `key`. The tap comes from an intent any app can send, so
- * nothing about it is trusted: a task that is finished, gone or sleeping on another key takes no signal, and none of
- * that is an error. Resolves with what Durable answered, or `"failed"` when the delivery itself threw.
+ * nothing about it is trusted: a task that is finished or gone takes no signal, and a wrong key on a live task is kept
+ * under a key the task never waits on, so it wakes nothing. None of that is an error. Resolves with what Durable answered, or `"failed"` when the delivery itself threw.
  */
 export async function deliverNotificationTap(taskId: string, key: string): Promise<SignalResult | "failed"> {
   if (!harness) throw new Error("not booted");

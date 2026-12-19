@@ -74,8 +74,10 @@ export async function resolveWhen(
   } else {
     return { error: "Give a time: `at` (a local date and time) or `after` (a delay such as \"2h\")." };
   }
-  if (dueAt <= now) return { error: "That time is in the past. Give a time in the future." };
-  if (dueAt - now < MIN_DELAY_MS) return { error: "A schedule must be due at least 1 minute from now." };
+  if (dueAt <= now) return { error: `That time is in the past (it is ${await localText(now)} now). Give a time in the future.` };
+  if (dueAt - now < MIN_DELAY_MS) {
+    return { error: `A schedule must be due at least 1 minute from now (it is ${await localText(now)} now).` };
+  }
   if (dueAt - now > MAX_DELAY_MS) return { error: "A schedule can be at most 366 days away." };
   return { dueAt };
 }

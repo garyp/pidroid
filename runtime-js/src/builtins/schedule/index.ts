@@ -7,7 +7,7 @@
 import { defineExtension, section } from "@earendil-works/pi-durable";
 import { declareCapabilities, scheduleRequest } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
-import { isFinished, Schedules } from "./doc.ts";
+import { Schedules } from "./doc.ts";
 import { ScheduleTask } from "./task.ts";
 import { localText } from "./time.ts";
 import { scheduleCancel, scheduleCreate, scheduleList, shapeProblem, whenText } from "./tools.ts";
@@ -41,7 +41,7 @@ export const Schedule = defineExtension({
     section("schedule", async (input, context) => {
       const today = await hostCall<{ date: string; weekday: string; zone: string }>("time_now", {});
       const items = ((await input.read.snapshot(Schedules, input.conversationId, context))?.items ?? [])
-        .filter(item => !isFinished(item))
+        .filter(item => item.status === "pending" || item.status === "waiting")
         .sort((a, b) => a.dueAt - b.dueAt);
       const lines = [`The phone's time zone is ${today.zone}. Today is ${today.weekday}, ${today.date}.`];
       if (items.length > 0) {

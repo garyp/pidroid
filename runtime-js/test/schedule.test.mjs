@@ -331,8 +331,15 @@ test("validation errors are sentences and create no task", () =>
       [{ label: "x", after: "2h" }, /`message`.*`prompt`/],
       [{ label: "x", after: "2h", prompt: "p", start: "on_open" }, /needs both/],
       [{ label: "x", after: "2h", message: "m", report: true }, /`report` needs a `prompt`/],
-      [{ label: "x", after: "30s", message: "m" }, /at least 1 minute/],
-      [{ label: "x", at: "2027-01-04T11:00:00Z", message: "m" }, /in the past/],
+      [{ label: "x", after: "30s", message: "m" }, /at least 1 minute from now \(it is 2027-01-04 \d\d:\d\d America\/Los_Angeles now\)/],
+      [{ label: "x", at: "2027-01-04T11:00:00Z", message: "m" }, /in the past \(it is 2027-01-04 \d\d:\d\d America\/Los_Angeles now\)/],
+      [{ label: "PiDroid backup", after: "2h", message: "m" }, /`label` is the notification title.*can't start with "PiDroid"/],
+      [{ label: " pidroid", after: "2h", message: "m" }, /can't start with "PiDroid"/],
+      [{ label: "two\nlines", after: "2h", message: "m" }, /`label` is the notification title/],
+      [{ label: "bell\u0007", after: "2h", message: "m" }, /`label` is the notification title/],
+      [{ label: "\u{1F468}\u200D\u{1F469}\u200D\u{1F467} Family dinner", after: "2h", message: "m" }, /joiner in combined emoji/],
+      [{ label: "bidi\u202Emark", after: "2h", message: "m" }, /`label` is the notification title/],
+      [{ label: "sep\u2028arator", after: "2h", message: "m" }, /`label` is the notification title/],
       [{ label: "x", after: "367d", message: "m" }, /at most 366 days/],
       [{ label: "x", after: "soon", message: "m" }, /Could not read `after`/],
       [{ label: "x", at: "tomorrow", message: "m" }, /Could not read `at`/],
@@ -404,12 +411,16 @@ test("create describes what will happen, with singular and plural units", () =>
       ["schedule_create", { label: "b", after: "2h", prompt: "p", report: true }],
       ["schedule_create", { label: "c", after: "1d", message: "m", prompt: "p", start: "on_open" }],
       ["schedule_create", { label: "d", after: "30m", message: "m", prompt: "p" }],
+      ["schedule_create", { label: "\u{1F4A7} e", after: "3h", message: "m", prompt: "p", start: "on_open", report: true }],
     ]);
     const texts = results.map(r => r.text);
     assert.match(texts.find(t => /in 1 hour\b/.test(t)), /you do not run/);
     assert.match(texts.find(t => /in 2 hours/.test(t)), /start of your reply is shown/);
     assert.match(texts.find(t => /in 1 day\b/.test(t)), /when they open it/);
     assert.match(texts.find(t => /in 30 minutes/.test(t)), /The user gets a notification, and the prompt is delivered/);
+    const onOpenReport = texts.find(t => /in 3 hours/.test(t));
+    assert.match(onOpenReport, /when they open it/);
+    assert.match(onOpenReport, /start of your reply is shown/);
   }));
 
 test("declares_a_schedule_capability", () => {
@@ -496,8 +507,9 @@ test("cancel_unknown_and_finished", () =>
     assert.deepEqual(unknown, { text: "No schedule s-999.", isError: true });
     const [ok] = await say([["schedule_cancel", { id }]]);
     assert.deepEqual(ok, { text: `Cancelled ${id}.`, isError: false });
+    // A rerun after the commit finds the item cancelled by this request and answers as the first call did.
     const [again] = await say([["schedule_cancel", { id }]]);
-    assert.deepEqual(again, { text: `${id} already finished.`, isError: true });
+    assert.deepEqual(again, { text: `Cancelled ${id}.`, isError: false });
     const item = (await state()).items[0];
     assert.equal(item.status, "cancelled");
     assert.equal(item.note, "cancelled by request");
@@ -782,7 +794,7 @@ test("a run that fails reports that it didn't finish", () =>
     assert.equal(failed.note, "model_error");
   }));
 
-test("a run with no reply within a day ends without a report", () =>
+test("a run with no reply within a day reports that it didn't finish", () =>
   withSession(async ({ create, wake, faux, harness, state }) => {
     const item = await create({ label: "Slow", after: "2h", prompt: "p", report: true });
     let release;
@@ -794,7 +806,7 @@ test("a run with no reply within a day ends without a report", () =>
     await settle(harness, item.taskId, terminal);
     release();
     await harness.waitForIdle(ctx);
-    assert.deepEqual(notified, []);
+    assert.deepEqual(notified.map(n => n.text), ['"Slow" didn\'t finish.']);
     const failed = (await state()).items[0];
     assert.equal(failed.status, "failed");
     assert.equal(failed.note, "no reply within a day");

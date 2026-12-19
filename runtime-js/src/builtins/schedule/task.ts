@@ -237,9 +237,9 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
       let status: "done" | "failed";
       let text: string | undefined;
       let note: string | undefined;
-      if (settled?.kind === "value" && settled.value.status === "done" && settled.value.answer !== undefined) {
+      if (settled?.kind === "value" && settled.value.status === "done") {
         status = "done";
-        const answer = await runtime.entry(settled.value.answer, context);
+        const answer = settled.value.answer === undefined ? undefined : await runtime.entry(settled.value.answer, context);
         const reply = (answer?.model ?? [])
           .flatMap(message => (message.role === "assistant" ? message.content : []))
           .flatMap(block => (block.type === "text" ? [block.text] : []))
@@ -251,6 +251,7 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
         note = settled.value.status === "unanswered" ? settled.value.reason : undefined;
       } else {
         status = "failed";
+        text = `"${input.label}" didn't finish.`;
         note = "no reply within a day";
       }
 

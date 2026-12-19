@@ -600,7 +600,7 @@ rerun delivers exactly one input. A schedule cancelled while its task is waking 
 **Notification tap.** A notification may carry `tap: {taskId, key}`. Tapping it opens the conversation and delivers
 the `pidroid.notification-tapped` signal to that task under that key. The key is a 32-character lowercase hex nonce
 made in the commit that enters the due phase and kept in the task checkpoint, so an app forging the launch intent
-cannot guess it; a forged or stale tap does nothing. On Android the tap travels in the route string
+cannot guess it; a forged or stale tap wakes nothing. On Android the tap travels in the route string
 `tap:<taskId>:<key>:<conversationId>` (key 16-64 characters of `[A-Za-z0-9_-]`, task id a decimal at most 2^53-1); the
 shell holds a pending tap until core is running.
 
