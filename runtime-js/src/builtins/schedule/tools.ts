@@ -2,7 +2,7 @@
 //
 // Creating a schedule needs the user's approval (`write /schedules/<conversationId>`, asked every time): the tool
 // declares the request in index.ts, and the card shows the label, when, message, prompt, start and report.
-import { defineTool, type TaskId, type Tx } from "@earendil-works/pi-durable";
+import { defineTool, type ConversationId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
@@ -228,6 +228,30 @@ export const scheduleList = defineTool({
   },
 });
 
+/**
+ * Cancels `item` in one commit: marks it cancelled and wakes its task. A task sleeps on a `Cancel` key of its own for
+ * each wait (a key a wait's deadline passed cannot be used again), so the wake goes to every `Cancel` key its sleep
+ * lists. A task that is running gets no signal: it reads the item in each commit that acts. `false` when the task
+ * already ended (its item is not reconciled yet): nothing is cancelled.
+ */
+export async function cancelSchedule(tx: Tx, conversationId: ConversationId, item: ScheduleItem, now: number): Promise<boolean> {
+  // Reads of the task and the signals come before the document's write.
+  const task = await tx.task(item.taskId as TaskId);
+  if (task === undefined || task.state.status === "terminal" || task.state.status === "completing") return false;
+  const keys = task.state.status === "sleeping" ? (task.state.signals ?? []).filter(k => k.signal === Cancel.name) : [];
+  for (const { key } of keys) {
+    const result = await tx.signal(item.taskId as TaskId, Cancel, key, { reason: "cancelled by request" });
+    if (result === "closed" || result === "not_found") return false;
+  }
+  const doc = await tx.doc(Schedules, conversationId);
+  doc.items = doc.items.map(entry =>
+    entry.id === item.id && !isFinished(entry)
+      ? { ...entry, status: "cancelled" as const, finishedAt: now, note: "cancelled by request" }
+      : entry,
+  );
+  return true;
+}
+
 export const scheduleCancel = defineTool({
   name: "schedule_cancel",
   description: "Cancel an unfinished schedule by its id (as shown by schedule_create or schedule_list).",
@@ -238,19 +262,7 @@ export const scheduleCancel = defineTool({
     if (!item) return text(`No schedule ${args.id}.`, true);
     if (isFinished(item)) return text(`${args.id} already finished.`, true);
 
-    // The item's status and the task's wake are one commit. The signal reads the task, so it comes before the
-    // document's write. `closed` means the task already ended (its item is not reconciled yet): nothing is cancelled.
-    const delivered = await api.commit(async tx => {
-      const result = await tx.signal(item.taskId as TaskId, Cancel, "cancel", { reason: "cancelled by request" });
-      if (result === "closed" || result === "not_found") return false;
-      const doc = await tx.doc(Schedules, api.conversationId);
-      doc.items = doc.items.map(entry =>
-        entry.id === args.id && !isFinished(entry)
-          ? { ...entry, status: "cancelled" as const, finishedAt: api.now(), note: "cancelled by request" }
-          : entry,
-      );
-      return true;
-    }, context);
+    const delivered = await api.commit(tx => cancelSchedule(tx, api.conversationId, item, api.now()), context);
     if (!delivered) return text(`${args.id} already finished.`, true);
     return { output: [{ type: "text", text: `Cancelled ${args.id}.` }], details: { id: args.id, status: "cancelled" } };
   },
