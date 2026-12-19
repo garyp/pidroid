@@ -21,6 +21,8 @@ pub const CARD_TEXT_CHARS: usize = 500;
 pub const MAX_URL_BYTES: usize = 8 * 1024;
 /// Most digits of a decimal id: every positive `Long` fits.
 const ID_DIGITS: usize = 19;
+/// The largest id JavaScript reads exactly (2^53 - 1).
+const MAX_SAFE_ID: u64 = 9_007_199_254_740_991;
 /// Largest UTC offset accepted, in hours: `java.time.ZoneOffset`'s range, so Kotlin can convert
 /// every time Rust accepts.
 const MAX_OFFSET_HOURS: u8 = 18;
@@ -338,7 +340,12 @@ pub fn check_tap(v: &Value) -> Result<(), String> {
             .and_then(Value::as_str)
             .ok_or_else(|| format!("{name} must be a string"))
     };
-    decimal_id(field("taskId")?)?;
+    let task = field("taskId")?;
+    decimal_id(task)?;
+    // The runtime reads the id as a JavaScript number.
+    if task.parse::<u64>().map_or(true, |n| n > MAX_SAFE_ID) {
+        return Err("taskId is too large".into());
+    }
     let key = field("key")?;
     let ok = (16..=64).contains(&key.len())
         && key

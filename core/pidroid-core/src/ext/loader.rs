@@ -658,7 +658,9 @@ mod tests {
             "{device}"
         );
         assert!(
-            device.contains("export const { ext, share, notify, NotificationTapped, open, calendar }"),
+            device.contains(
+                "export const { ext, share, notify, NotificationTapped, open, calendar }"
+            ),
             "{device}"
         );
         assert!(m.source("pidroid:device@other").is_err());

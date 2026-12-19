@@ -227,7 +227,8 @@ void main() {
     tester,
   ) async {
     final host = FakeHost()..pendingRoute = 'tap:42:0123456789abcdef:c1';
-    final gateway = FakeGateway();
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: false);
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
     await tester.pump();
     expect(host.pendingRoute, isNull);
@@ -253,6 +254,22 @@ void main() {
     host.routeController.add('tap:43:abcdefghijklmnop:c2');
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('openConversation(c2)'));
+  });
+
+  testWidgets('tap_waits_for_the_core_and_is_sent_once', (tester) async {
+    final host = FakeHost()..pendingRoute = 'tap:42:0123456789abcdef:c1';
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'starting', service: false);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await tester.pump();
+    expect(gateway.calls.where((c) => c.startsWith('notificationTapped')), []);
+    gateway.pushStatus(const UiStatus(status: 'running', service: false));
+    await tester.pump();
+    gateway.pushStatus(const UiStatus(status: 'running', service: false));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('notificationTapped')), [
+      'notificationTapped(42, 0123456789abcdef)',
+    ]);
   });
 
   testWidgets('chat_route_opens_conversation', (tester) async {

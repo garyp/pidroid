@@ -755,6 +755,14 @@ fn notify_tap_kind() {
     assert!(!notify(json!({"taskId": "x", "key": key}), true));
     assert!(!notify(json!({"taskId": "042", "key": key}), true));
     assert!(!notify(json!({"taskId": 42, "key": key}), true));
+    assert!(notify(
+        json!({"taskId": "9007199254740991", "key": key}),
+        true
+    ));
+    assert!(!notify(
+        json!({"taskId": "9007199254740992", "key": key}),
+        true
+    ));
     // Exactly those two fields.
     assert!(!notify(json!({"taskId": "42"}), true));
     assert!(!notify(

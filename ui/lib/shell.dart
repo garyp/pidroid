@@ -161,6 +161,23 @@ class _PidroidShellState extends State<PidroidShell> {
 
   Gateway get _gateway => widget.gateway;
 
+  /// A notification tap not yet handed to the agent: sent once the core is running
+  /// ([_sendPendingTap]), exactly once.
+  ({String taskId, String key})? _pendingTap;
+
+  /// Sends [_pendingTap] if the core is running. Best effort: a task that finished or never
+  /// existed is no error, and a failed send is not retried.
+  void _sendPendingTap() {
+    final tap = _pendingTap;
+    if (tap == null || _status.status != 'running') return;
+    _pendingTap = null;
+    unawaited(
+      _gateway
+          .notificationTapped(tap.taskId, tap.key)
+          .then((_) {}, onError: (Object _) {}),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -207,6 +224,7 @@ class _PidroidShellState extends State<PidroidShell> {
           _status = s;
           _attached = true;
         });
+        _sendPendingTap();
       },
       onError: (Object e) {
         if (kDebugMode) debugPrint('PidroidUi status error: $e');
@@ -297,13 +315,10 @@ class _PidroidShellState extends State<PidroidShell> {
     if (route == null || !mounted) return;
     final tap = _tapRoute.firstMatch(route);
     if (tap != null) {
-      // The tap is best effort: a task that finished or never existed is no error, and the
-      // conversation opens either way.
-      unawaited(
-        _gateway
-            .notificationTapped(tap.group(1)!, tap.group(2)!)
-            .then((_) {}, onError: (Object _) {}),
-      );
+      // The conversation opens at once; the tap waits for a running core (a cold start from the
+      // notification arrives while it is still starting).
+      _pendingTap = (taskId: tap.group(1)!, key: tap.group(2)!);
+      _sendPendingTap();
       _route('chat:${tap.group(3)}');
       return;
     }
