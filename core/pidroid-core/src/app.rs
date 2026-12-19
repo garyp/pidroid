@@ -1234,6 +1234,14 @@ impl App {
         self.panic_next_close.store(true, Ordering::SeqCst);
     }
 
+    /// Test-only: a user Stop on a running app. A real one only exists as a process start with
+    /// `paused` ([`App::start`]); this sets the same flag and applies the plan.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_user_stop(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+        self.reapply().await;
+    }
+
     /// Test-only: the next `n` fresh reports a close for waiting on the user asks for
     /// ([`Agent::wake_report`]) fail with [`AgentError::BadResult`], without calling the runtime.
     #[cfg(feature = "test-hooks")]

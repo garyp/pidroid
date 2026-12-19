@@ -344,7 +344,7 @@ function recheckWake(): Promise<ReportedWake | undefined> {
     const reported = reportedWake(wake, waiting);
     const report: ReportedWake = {
       ...plainReport(reported),
-      alarmAt: alarmAt(inspection, Date.now()),
+      alarmAt: alarmAt(inspection),
       waitingOnUser: waiting,
       suspendable: waiting && !holdsUnsafeCall(inspection),
     };

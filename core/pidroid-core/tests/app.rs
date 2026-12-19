@@ -1496,13 +1496,28 @@ async fn pause_clears_when_the_schedule_alarm_fires() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A user Stop applies the OFF plan, schedule alarm or not.
+/// A user Stop under the cap's pause cancels the schedule's alarm too, and the alarm firing
+/// neither clears the pause nor resumes work. (A real Stop exists only as a process start with
+/// `paused`, so the test sets the same flag on a running app.)
 #[tokio::test]
 async fn user_stop_still_cancels_the_schedule_alarm() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = test_config(dir.path(), NO_SERVER);
-    let (app, _platform) = app_with(cfg, Duration::from_millis(50));
-    assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
-    last_plan_becomes(&app, WakePlan::OFF).await;
+    let (app, platform, clock) = manual_app(dir.path()).await;
+    let alarm = T0 + 2 * AWAKE_CAP_MS;
+    app.with_agent(async |a| a.debug_set_wake(active_with_alarm(alarm)))
+        .await
+        .unwrap();
+    last_plan_becomes(&app, awake_at(T0)).await;
+    clock.set_ms(T0 + AWAKE_CAP_MS);
+    last_plan_becomes(&app, capped(Some(alarm))).await;
+    app.debug_user_stop().await;
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    clock.set_ms(alarm);
+    let calls = app.debug_resume_calls();
+    app.alarm();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(awake_paused(&platform), vec![true], "the pause was cleared");
+    assert_eq!(app.debug_resume_calls(), calls, "work resumed");
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
     within("shutdown", app.shutdown()).await.unwrap();
 }

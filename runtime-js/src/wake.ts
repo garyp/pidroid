@@ -85,7 +85,7 @@ export const MUST_FIRE_TASKS: ReadonlySet<string> = new Set(["pidroid.schedule"]
  * The earliest `until` of a sleeping task whose kind is in `MUST_FIRE_TASKS`, or null. Rust keeps an alarm for it
  * under the awake cap; a due time already past is reported as is, and the alarm fires at once.
  */
-export function alarmAt(inspection: HarnessInspection, _now: number): number | null {
+export function alarmAt(inspection: HarnessInspection): number | null {
   let earliest: number | null = null;
   for (const t of inspection.tasks) {
     if (!MUST_FIRE_TASKS.has(t.record.kind) || t.state.kind !== "sleeping" || t.state.until === undefined) continue;

@@ -111,10 +111,10 @@ test("park_settled", () => {
 test("alarm_at_is_the_earliest_schedule_sleep", () => {
   const schedule = (id, until) => task(id, "pidroid.schedule", sleeping(until));
   assert.equal(
-    alarmAt(inspection(schedule(1, 9_000), schedule(2, 5_000), task(3, "pi.tool", sleeping(1_000))), NOW),
+    alarmAt(inspection(schedule(1, 9_000), schedule(2, 5_000), task(3, "pi.tool", sleeping(1_000)))),
     5_000,
   );
-  assert.equal(alarmAt(inspection(task(3, "pi.tool", sleeping(1_000))), NOW), null);
-  assert.equal(alarmAt(inspection(task(4, "pidroid.schedule", running), schedule(5, undefined)), NOW), null);
-  assert.equal(alarmAt(inspection(), NOW), null);
+  assert.equal(alarmAt(inspection(task(3, "pi.tool", sleeping(1_000)))), null);
+  assert.equal(alarmAt(inspection(task(4, "pidroid.schedule", running), schedule(5, undefined))), null);
+  assert.equal(alarmAt(inspection()), null);
 });
