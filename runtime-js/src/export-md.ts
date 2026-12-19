@@ -240,7 +240,7 @@ function attachmentsOf(e: EntryRecord): string[] {
 class Writer {
   private parts: string[] = [];
   private bytes = 0;
-  private role: "You" | "PiDroid" | undefined;
+  private role: string | undefined;
   private afterHeading = false;
   /** The current assistant turn's tool call lines whose results have not come yet, in call order. */
   private calls: { id: string; line: string }[] = [];
@@ -262,9 +262,9 @@ class Writer {
     this.afterHeading = false;
   }
 
-  /** `## You` / `## PiDroid` when the role changes. */
-  private heading(role: "You" | "PiDroid"): void {
-    if (this.role === role) return;
+  /** `## You` / `## PiDroid` when the role changes (`always` for a heading that repeats). */
+  private heading(role: string, always = false): void {
+    if (this.role === role && !always) return;
     this.role = role;
     this.put(`\n## ${role}\n`);
     this.afterHeading = true;
@@ -289,7 +289,9 @@ class Writer {
     if (!f) return;
     if (f.role === "user") {
       this.flushCalls();
-      this.heading("You");
+      // Each scheduled entry is a separate event, so it gets its own heading.
+      if (f.origin === "scheduled") this.heading("You (scheduled)", true);
+      else this.heading("You");
       if (f.text !== "") this.block(safeMarkdown(f.text));
       const labels: string[] = [];
       if (f.template !== undefined) labels.push(`*Prompt: ${inline(f.template)}*`);

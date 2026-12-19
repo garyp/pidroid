@@ -85,8 +85,9 @@ pub enum FeedEntry {
     User {
         id: String,
         text: String,
-        /// `action` or `error` for a surface's action or error turn (plan 1d Task 16); any
-        /// other value is dropped by [`FeedEntry::cap`].
+        /// `action` or `error` for a surface's action or error turn (plan 1d Task 16),
+        /// `scheduled` for a scheduled reminder or action; any other value is dropped by
+        /// [`FeedEntry::cap`].
         #[serde(default)]
         origin: Option<String>,
         /// The skill a composer turn invoked (plan 2d Task 4); `text` is then the typed text
@@ -598,7 +599,10 @@ impl FeedEntry {
                 ..
             } => {
                 cap_text(text, cut);
-                if !matches!(origin.as_deref(), None | Some("action" | "error")) {
+                if !matches!(
+                    origin.as_deref(),
+                    None | Some("action" | "error" | "scheduled")
+                ) {
                     *origin = None;
                 }
                 if let Some(name) = skill {
@@ -1651,6 +1655,25 @@ mod tests {
         cap_text(&mut s, &mut cut);
         assert_eq!(s.len(), MAX_UI_TEXT - 3);
         assert_eq!(cut, (1 + 400 * KIB - (MAX_UI_TEXT - 3)) as u64);
+    }
+
+    #[test]
+    fn cap_keeps_scheduled_origin() {
+        let mut entry = |origin: &str| {
+            let mut e = user(1, "Scheduled: x");
+            if let FeedEntry::User { origin: o, .. } = &mut e {
+                *o = Some(origin.into());
+            }
+            e.cap();
+            e
+        };
+        let origin = |e: FeedEntry| match e {
+            FeedEntry::User { origin, .. } => origin,
+            _ => unreachable!(),
+        };
+        assert_eq!(origin(entry("scheduled")).as_deref(), Some("scheduled"));
+        assert_eq!(origin(entry("action")).as_deref(), Some("action"));
+        assert_eq!(origin(entry("other")), None);
     }
 
     #[test]

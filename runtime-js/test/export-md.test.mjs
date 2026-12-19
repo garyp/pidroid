@@ -203,3 +203,18 @@ test("tool_summary_matches_fallback_row", () => {
   const emoji = toolSummary({ t: `${"x".repeat(115)}😀😀` });
   assert.equal(emoji, `t: ${"x".repeat(115)}…`);
 });
+
+test("scheduled_entries_export_with_label", async () => {
+  const data = { scheduleId: "x", label: "Stretch", message: "Stand up", dueAt: 5 };
+  const notice = { id: 2, conversationId: 7, kind: "pidroid.scheduled-notice", data };
+  const input = {
+    id: 3,
+    conversationId: 7,
+    kind: "pidroid.scheduled-input",
+    data: { ...data, label: "Check", message: undefined },
+    model: [{ role: "user", content: "hidden prompt", timestamp: 1 }],
+  };
+  const md = await exportPages(META, pager([user(1, "hi"), notice, input]).page);
+  assert.ok(md.includes("## You\nhi\n\n## You (scheduled)\nScheduled: Stretch\n\nStand up\n\n## You (scheduled)\nScheduled: Check\n"), md);
+  assert.ok(!md.includes("hidden prompt"));
+});

@@ -52,7 +52,7 @@ export type FeedEntry =
       id: string;
       role: "user";
       text: string;
-      origin?: "action" | "error";
+      origin?: "action" | "error" | "scheduled";
       skill?: string;
       template?: string;
       truncatedBytes?: number;
@@ -157,6 +157,13 @@ function templateOf(e: EntryRecord): string | undefined {
 export const UI_ACTION_KIND = "pidroid.ui-action";
 /** A surface's renderer error turn (Task 16): a user item `Surface error: <code>`. */
 export const UI_ERROR_KIND = "pidroid.ui-error";
+/**
+ * A scheduled action delivered into the conversation (builtins/schedule): an admitted input whose model content is the
+ * agent's prompt. Shown from its entry data, never from that content.
+ */
+export const SCHEDULED_INPUT_KIND = "pidroid.scheduled-input";
+/** A scheduled reminder that fired: a passive entry with no model content, shown like the input. */
+export const SCHEDULED_NOTICE_KIND = "pidroid.scheduled-notice";
 const ASSISTANT = "pi.assistant";
 const TOOL_RESULT = "pi.tool-result";
 
@@ -320,6 +327,17 @@ function uiTurnText(e: EntryRecord): string | undefined {
   return typeof data?.code === "string" ? `Surface error: ${data.code}` : undefined;
 }
 
+/**
+ * The feed text of a scheduled entry, `Scheduled: <label>` and the message after a blank line, from its entry data;
+ * `undefined` for data of another shape.
+ */
+function scheduledText(e: EntryRecord): string | undefined {
+  const data = e.data as { label?: unknown; message?: unknown } | null | undefined;
+  if (typeof data?.label !== "string") return undefined;
+  const message = typeof data.message === "string" && data.message !== "" ? `\n\n${data.message}` : "";
+  return `Scheduled: ${data.label}${message}`;
+}
+
 /** `"1 tool call"` or `"<n> tool calls"`: codemode's view summary (plan 2c "Copy (exact)"). */
 function callSummary(n: number): string {
   return n === 1 ? "1 tool call" : `${n} tool calls`;
@@ -389,9 +407,14 @@ function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[
 
 /** One entry shaped for the feed (or, with other `caps`, the Markdown export); undefined for kinds it does not show. */
 export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEntry | undefined {
+  const cut = new Cut(caps);
+  if (e.kind === SCHEDULED_INPUT_KIND || e.kind === SCHEDULED_NOTICE_KIND) {
+    const text = scheduledText(e);
+    if (text === undefined) return undefined;
+    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...cut.field };
+  }
   const m = e.model?.[0];
   if (!m) return undefined;
-  const cut = new Cut(caps);
   if ((e.kind === UI_ACTION_KIND || e.kind === UI_ERROR_KIND) && m.role === "user") {
     const text = uiTurnText(e);
     if (text === undefined) return undefined;
@@ -659,7 +682,16 @@ export function isParked(
   return parked;
 }
 
-const MESSAGE_KINDS = new Set([USER, USER_INPUT, UI_ACTION_KIND, UI_ERROR_KIND, ASSISTANT, TOOL_RESULT]);
+const MESSAGE_KINDS = new Set([
+  USER,
+  USER_INPUT,
+  UI_ACTION_KIND,
+  UI_ERROR_KIND,
+  SCHEDULED_INPUT_KIND,
+  SCHEDULED_NOTICE_KIND,
+  ASSISTANT,
+  TOOL_RESULT,
+]);
 
 /** Whether `e` shapes to a feed entry. */
 function isMessage(e: EntryRecord): boolean {
