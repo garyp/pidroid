@@ -82,24 +82,26 @@ async function liveCount(tx: Tx): Promise<number> {
 export const scheduleCreate = defineTool({
   name: "schedule_create",
   description:
-    "Schedule a one-shot reminder, agent run, or both, for a later time. The user is asked to approve each one. " +
-    "Give exactly one of `at` (a local date and time in the phone's time zone, such as 2027-01-05T09:00; add Z or an " +
-    "offset for another zone) and `after` (a delay such as \"20m\", \"2h\" or \"1d\"). It must be due at least 1 " +
-    "minute and at most 366 days from now. Give a `message` (what the user sees in the notification), a `prompt` " +
-    "(what you are asked to do then, written so it still makes sense when it arrives), or both. " +
-    "With only a `message`, the user gets a notification and you do not run (a plain reminder). With a `prompt`, you " +
-    "run at the due time, silently unless `report` is true: then the user is notified with the start of your reply. " +
-    "With `message`, `prompt` and `start: \"on_open\"`, the user is notified at the due time and the prompt is " +
-    "delivered when they open the notification (for a reminder where you act only once they are ready). " +
+    "Schedule something for a later time, once: a reminder, an agent run, or both. The user approves each schedule on " +
+    "a card showing the label, time, message and prompt in full. Pick the use case:\n" +
+    "- Reminder: give only `message`. The user gets a notification and a note in this conversation; you do not run.\n" +
+    "- Remind, then act when they are ready: give `message` and `prompt` with `start: \"on_open\"`. The prompt is " +
+    "delivered to you when the user taps the notification.\n" +
+    "- Do something at the time and tell them: give `prompt` with `report: true`. You run then, and the first " +
+    "paragraph of your reply (up to 300 characters) is shown in a notification.\n" +
+    "- Silent follow-up: give only `prompt`. You run then, with no notification.\n" +
+    "`message` is shown to the user, so write it for them. `prompt` is for you later, so make it self-contained; it is " +
+    "never shown as notification text. Give exactly one of `at` and `after`. Prefer a local `at` without an offset " +
+    "(the phone's time zone applies). It must be due 1 minute to 366 days ahead. " +
     `At most ${MAX_LIVE} schedules can be waiting at once.`,
   parameters: obj({
-    label: str({ description: "A short title shown to the user, 1 to 100 characters." }),
-    at: opt(str({ description: "Due time as local YYYY-MM-DDTHH:MM in the phone's zone, or ISO 8601 with Z or an offset." })),
+    label: str({ description: "The notification's title, 1 to 100 characters." }),
+    at: opt(str({ description: "Due time: local YYYY-MM-DDTHH:MM in the phone's zone (preferred), or ISO 8601 with Z or an offset." })),
     after: opt(str({ description: 'Delay from now, such as "20m", "2h" or "1d".' })),
-    message: opt(str({ description: "Text for the user's notification, up to 1,000 characters." })),
-    prompt: opt(str({ description: "The instruction for you at the due time, up to 4,000 characters." })),
-    start: opt(oneOf(["due", "on_open"] as const, { description: 'When the prompt is delivered: "due" (default) or "on_open" (when the user opens the notification).' })),
-    report: opt(bool({ description: "Notify the user with the start of your reply when you finish (default false; needs a prompt)." })),
+    message: opt(str({ description: "Shown to the user as the notification text and in this conversation, up to 1,000 characters. Write it for them." })),
+    prompt: opt(str({ description: "Your instruction for later, up to 4,000 characters. Make it self-contained; the user does not see it as a notification." })),
+    start: opt(oneOf(["due", "on_open"] as const, { description: 'When the prompt is delivered: "due" (default) or "on_open" (when the user taps the notification; needs message and prompt).' })),
+    report: opt(bool({ description: "Notify the user with the first paragraph of your reply when you finish (default false; needs a prompt)." })),
   }),
   replay: "safe",
   execute: async (args, api, context) => {

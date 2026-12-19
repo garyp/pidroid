@@ -425,6 +425,15 @@ test("declares_a_schedule_capability", () => {
   assert.deepEqual(declare({ label: "x", after: "2h", at: "2027-01-05T09:00", prompt: "p" }, "/", "42"), []);
 });
 
+test("create_description_names_each_use_case", () => {
+  const { description } = m.Schedule.tools.find(t => t.name === "schedule_create");
+  assert.match(description, /start: "on_open"/);
+  assert.match(description, /report/);
+  assert.match(description, /shown to the user/);
+  assert.match(description, /self-contained/);
+  assert.match(description, /approves each schedule/);
+});
+
 test("the tool views", () => {
   assert.deepEqual(Object.keys(m.schedulePkg.pidroid.toolViews), ["schedule_create", "schedule_list", "schedule_cancel"]);
   for (const v of Object.values(m.schedulePkg.pidroid.toolViews)) assert.equal(v.icon, "event");
