@@ -23,8 +23,8 @@
 // its top: the dialogs it already passed return their stored answers (README "Signals": a key holds its value), so the
 // handler reaches the next unanswered one. Code before a dialog therefore runs again on every wake. The request stays
 // in the task input. Each run records the extension's version in its input (Rust's: the active installed version, or
-// `builtin`); Rust aborts a run whose extension is turned off or replaced, so a rerun never replays answers into code
-// that changed.
+// for a built-in `builtin:` and the key of the JavaScript build that runs); Rust aborts a run whose extension is turned
+// off or replaced, or whose built-in's code changed, so a rerun never replays answers into code that changed.
 //
 // `ctx.sendUserMessage` admits the text to the run's conversation with request id `run-<taskId>-<index>`, `<index>`
 // counting the pass's calls from 0, so a rerun's repeats carry the ids of the first pass's calls and Durable drops

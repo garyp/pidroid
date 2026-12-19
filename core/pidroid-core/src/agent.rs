@@ -901,6 +901,10 @@ struct Settings {
     /// again for each switch to another generation ([`AgentHost::restart_onto_active`]); every runtime
     /// loads what it holds when it boots.
     js_code: std::sync::RwLock<Arc<BundleCode>>,
+    /// The key of the JavaScript build [`Settings::js_code`] holds ([`load_js`]'s): it changes with
+    /// every change to PiDroid's own code, a new generation built on the device included, so a
+    /// built-in extension's runs record it as their version ([`current_run_version`]).
+    js_build: std::sync::RwLock<String>,
     /// What [`load_js`] needs, kept for the loads that follow an install or a rollback.
     js_inputs: JsInputs,
     /// Held across a whole install or rollback ([`crate::jsbuild::InstallEnv::lock`]).
@@ -1892,6 +1896,7 @@ impl Agent {
             #[cfg(not(feature = "test-hooks"))]
             watch_backend: WatchBackend::Native,
             js_code: std::sync::RwLock::new(js_code.clone()),
+            js_build: std::sync::RwLock::new(build_key.clone()),
             js_inputs: js_inputs.clone(),
             switch_lock: Arc::default(),
             closing: tokio::sync::watch::Sender::new(false),
@@ -1943,6 +1948,7 @@ impl Agent {
                     load_js(js_inputs.clone(), &settings.data_dir).await
                 {
                     *settings.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
+                    *settings.js_build.write().unwrap_or_else(|e| e.into_inner()) = key.clone();
                     settings.tests.set_bundle(code);
                     crate::jsbuild::DerivedRegistry::global().set(derived.clone());
                     install_build_skills(&settings.data_dir, &derived, &key, skip_sync).await;
@@ -2314,6 +2320,13 @@ impl Agent {
     #[cfg(feature = "test-hooks")]
     pub fn debug_ext_tools(&self) -> ExtTools {
         self.settings.ext_tools.clone()
+    }
+
+    /// Test-only: the version an extension run of `ext` would record now
+    /// ([`current_run_version`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_run_version(&self, ext: &str) -> Result<Option<String>, ExtError> {
+        current_run_version(&self.settings, ext)
     }
 
     /// Test-only: the store of pinned and slot surfaces.
@@ -3077,8 +3090,8 @@ impl Agent {
         }
     }
 
-    /// The version an extension run records for `ext`: `builtin` for a built-in, else its
-    /// active installed version.
+    /// The version an extension run records for `ext` ([`current_run_version`]): the build's key
+    /// for a built-in, else its active installed version.
     fn run_version(&self, ext: &str) -> Result<String, AgentError> {
         current_run_version(&self.settings, ext)?
             .ok_or_else(|| ExtError::NotFound(format!("extension {ext}")).into())
@@ -3999,6 +4012,7 @@ impl crate::jsbuild::InstallHost for AgentHost {
             },
         })?;
         *s.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
+        *s.js_build.write().unwrap_or_else(|e| e.into_inner()) = key.clone();
         s.tests.set_bundle(code);
         crate::jsbuild::DerivedRegistry::global().set(derived.clone());
         install_build_skills(&s.data_dir, &derived, &key, s.skip_resources_sync).await;
@@ -4830,14 +4844,17 @@ async fn abort_outdated_runs(settings: &Settings, parts: &Parts) {
     abort_runs(settings, parts, ids).await;
 }
 
-/// The version an extension run of `ext` records: `builtin` for a built-in, else its active
-/// installed version; `None` when it has none.
+/// The version an extension run of `ext` records: for a built-in, `builtin:` and the key of
+/// the JavaScript build that runs ([`Settings::js_build`]), so switching to another generation of
+/// PiDroid's own code outdates the built-ins' runs as a new version outdates an installed
+/// extension's; else its active installed version. `None` when it has none.
 fn current_run_version(settings: &Settings, ext: &str) -> Result<Option<String>, ExtError> {
     if crate::jsbuild::derived::current()
         .builtins
         .contains_key(ext)
     {
-        return Ok(Some("builtin".into()));
+        let build = settings.js_build.read().unwrap_or_else(|e| e.into_inner());
+        return Ok(Some(format!("builtin:{build}")));
     }
     Ok(settings
         .extensions
