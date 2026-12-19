@@ -68,8 +68,8 @@
 240 looping_edit_watchdog
 20 cold_start_timing
 
-# Phase 8 (unmeasured: a first estimate, refresh from `durations.txt`).
-10 status_line_extension
+# Phase 8 (measured 2026-12-19).
+3 status_line_extension
 # chain plan: `slot_tap_on_action` taps the plan widget `extension_command_dialog` leaves; the first stops the app and
 # runs on in the next start (`handOver` in app_test.dart).
-70 extension_command_dialog,slot_tap_on_action
+15 extension_command_dialog,slot_tap_on_action

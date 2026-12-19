@@ -22,3 +22,4 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Android refuses hard links](android-hard-links.md): link(2) is EACCES on device; fall back to rename_no_replace; KEEP_LOGCAT for core logs
 - [rustfmt and frb_hidden modules](rustfmt-hidden-modules.md): cargo fmt skips them; run rustfmt on the module files
 - [Prefilled base cache after a dist rebuild](prefilled-base-cache.md): npm run build makes base-cache stale; run pidroid-prefill before build-counting tests
+- [A refused frb watch is an unhandled Dart error](frb-stream-errors.md): a `watch_*` returning Err bypasses onError and fails tests as a bare `Instance of 'UiError'`
