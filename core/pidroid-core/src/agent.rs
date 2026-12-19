@@ -655,6 +655,9 @@ pub enum SubmitOutcome {
 pub struct WakeState {
     pub active: bool,
     pub at_ms: Option<u64>,
+    /// The earliest sleep of a must-fire task (a schedule), epoch ms: the one alarm the awake
+    /// cap's pause keeps ([`crate::waker::capped`]).
+    pub alarm_at_ms: Option<u64>,
     pub waiting_on_user: bool,
     pub suspendable: bool,
 }
@@ -664,17 +667,23 @@ impl WakeState {
     pub const IDLE: Self = Self {
         active: false,
         at_ms: None,
+        alarm_at_ms: None,
         waiting_on_user: false,
         suspendable: false,
     };
 
-    /// From the runtime's `{active, at, waitingOnUser?, suspendable?}` (`at`: epoch ms, or
-    /// `null` or absent; the flags default to `false`, and `suspendable` needs
+    /// From the runtime's `{active, at, alarmAt?, waitingOnUser?, suspendable?}` (`at` and
+    /// `alarmAt`: epoch ms, or `null` or absent for `alarmAt`; the flags default to `false`, and `suspendable` needs
     /// `waitingOnUser`).
     fn from_js(v: &Value) -> Option<Self> {
+        let ms = |at: &Value| Some(at.as_f64().filter(|at| at.is_finite())?.max(0.0) as u64);
         let at_ms = match &v["at"] {
             Value::Null => None,
-            at => Some(at.as_f64().filter(|at| at.is_finite())?.max(0.0) as u64),
+            at => Some(ms(at)?),
+        };
+        let alarm_at_ms = match &v["alarmAt"] {
+            Value::Null => None,
+            at => Some(ms(at)?),
         };
         let flag = |k: &str| match &v[k] {
             Value::Null => Some(false),
@@ -684,6 +693,7 @@ impl WakeState {
         Some(Self {
             active: v["active"].as_bool()?,
             at_ms,
+            alarm_at_ms,
             waiting_on_user,
             suspendable: waiting_on_user && flag("suspendable")?,
         })

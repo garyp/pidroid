@@ -17,8 +17,8 @@ use pidroid_core::broker::{Clock, ManualClock, SystemClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::waker::{
-    plan, RecordingPlatform, WakePlan, AWAKE_CAP_MS, GRACE_MS, HEARTBEAT_MS, MAX_FAILED_RESUMES,
-    WAKELOCK_CAP_MS,
+    capped, plan, RecordingPlatform, WakePlan, AWAKE_CAP_MS, GRACE_MS, HEARTBEAT_MS,
+    MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
 };
 use test_support::{ScriptedServer, Step};
 
@@ -1434,5 +1434,75 @@ async fn builtin_model_count_follows_the_agent() {
         usize::try_from(count(app.clone(), row.id.clone()).await).unwrap(),
         want
     );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A wake with active work and a schedule's must-fire alarm at `alarm_at` (epoch ms).
+fn active_with_alarm(alarm_at: u64) -> WakeState {
+    WakeState {
+        alarm_at_ms: Some(alarm_at),
+        ..ACTIVE
+    }
+}
+
+/// The awake cap's pause keeps only the schedule's alarm: no service, no wakelock.
+#[tokio::test]
+async fn awake_pause_keeps_the_schedule_alarm() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform, clock) = manual_app(dir.path()).await;
+    let alarm = T0 + 2 * AWAKE_CAP_MS;
+    app.with_agent(async |a| a.debug_set_wake(active_with_alarm(alarm)))
+        .await
+        .unwrap();
+    last_plan_becomes(&app, awake_at(T0)).await;
+    let kept = WakePlan {
+        service: false,
+        wakelock_ms: None,
+        alarm_at_ms: Some(alarm),
+    };
+    at(&app, &clock, AWAKE_CAP_MS, kept).await;
+    assert_eq!(awake_paused(&platform), vec![true]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The schedule's alarm firing clears the pause as Keep going does: the work resumes and a new
+/// window starts. An alarm that is not yet due leaves the pause alone.
+#[tokio::test]
+async fn pause_clears_when_the_schedule_alarm_fires() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform, clock) = manual_app(dir.path()).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let g = gate.clone();
+    app.with_agent(async |a| a.debug_hold_resume(Some(g)))
+        .await
+        .unwrap();
+    let alarm = T0 + 2 * AWAKE_CAP_MS;
+    app.with_agent(async |a| a.debug_set_wake(active_with_alarm(alarm)))
+        .await
+        .unwrap();
+    last_plan_becomes(&app, awake_at(T0)).await;
+    clock.set_ms(T0 + AWAKE_CAP_MS);
+    last_plan_becomes(&app, capped(Some(alarm))).await;
+    // Early (not due): nothing changes.
+    app.alarm();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(awake_paused(&platform), vec![true]);
+    clock.set_ms(alarm);
+    app.alarm();
+    last_plan_becomes(&app, awake_at(alarm)).await;
+    assert_eq!(awake_paused(&platform), vec![true, false]);
+    assert_eq!(awake_notices(&app).await, 0);
+    gate.notify_one();
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A user Stop applies the OFF plan, schedule alarm or not.
+#[tokio::test]
+async fn user_stop_still_cancels_the_schedule_alarm() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = test_config(dir.path(), NO_SERVER);
+    let (app, _platform) = app_with(cfg, Duration::from_millis(50));
+    assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
+    last_plan_becomes(&app, WakePlan::OFF).await;
     within("shutdown", app.shutdown()).await.unwrap();
 }

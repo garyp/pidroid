@@ -54,6 +54,17 @@ impl WakePlan {
     }
 }
 
+/// The plan under the awake cap's pause: no service and no wakelock, and only the must-fire
+/// alarm (`WakeState::alarm_at_ms`) armed, so a due schedule still wakes the phone and
+/// clears the pause ([`crate::app::App::alarm`]).
+pub const fn capped(alarm_at_ms: Option<u64>) -> WakePlan {
+    WakePlan {
+        service: false,
+        wakelock_ms: None,
+        alarm_at_ms,
+    }
+}
+
 /// The plan for `wake` at `now_ms`. A sleep due at or before `now + GRACE_MS` (one already
 /// past included) keeps the process awake; a later one only arms the alarm.
 pub fn plan(wake: WakeState, now_ms: u64, paused: bool) -> WakePlan {
@@ -162,6 +173,16 @@ mod tests {
         at_ms: None,
         ..WakeState::IDLE
     };
+
+    /// The cap's plan runs nothing and keeps only the must-fire alarm.
+    #[test]
+    fn capped_plan_keeps_only_the_alarm() {
+        assert_eq!(capped(None), WakePlan::OFF);
+        let plan = capped(Some(5_000));
+        assert!(!plan.service);
+        assert_eq!(plan.wakelock_ms, None);
+        assert_eq!(plan.alarm_at_ms, Some(5_000));
+    }
 
     /// The release heartbeat stays 60 s: only the debug APK sets a shorter one
     /// ([`crate::app::AppConfig::heartbeat_ms`], in its jni init).

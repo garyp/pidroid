@@ -121,7 +121,7 @@ import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
-import { GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
+import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { setKeyLookup } from "./pidroid/model.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
@@ -305,7 +305,14 @@ function onWake(wake: Wake): void {
  * (`reportedWake`), with `waitingOnUser` and whether a clean close is safe now (`suspendable`: no replay-unsafe call is
  * running, owner answer 6).
  */
-export type ReportedWake = { active: boolean; at: number | null; waitingOnUser: boolean; suspendable: boolean };
+export type ReportedWake = {
+  active: boolean;
+  at: number | null;
+  /** The earliest sleep of a must-fire task (`alarmAt`), which Rust keeps armed under the awake cap. */
+  alarmAt: number | null;
+  waitingOnUser: boolean;
+  suspendable: boolean;
+};
 /** How often the report is re-checked while the Harness is active (`BootConfig.wakeRecheckMs` in tests). */
 let wakeRecheckMs = WAKE_RECHECK_MS;
 /** The re-check timer, armed while the Harness's own wake is active. */
@@ -317,7 +324,7 @@ const reportListeners = new Set<(report: ReportedWake) => void>();
 
 /** `wake` as a report that waits on no one. */
 function plainReport(wake: Wake): ReportedWake {
-  return { active: wake.active, at: wake.at ?? null, waitingOnUser: false, suspendable: false };
+  return { active: wake.active, at: wake.at ?? null, alarmAt: null, waitingOnUser: false, suspendable: false };
 }
 
 /**
@@ -337,6 +344,7 @@ function recheckWake(): Promise<ReportedWake | undefined> {
     const reported = reportedWake(wake, waiting);
     const report: ReportedWake = {
       ...plainReport(reported),
+      alarmAt: alarmAt(inspection, Date.now()),
       waitingOnUser: waiting,
       suspendable: waiting && !holdsUnsafeCall(inspection),
     };
