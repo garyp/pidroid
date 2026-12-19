@@ -49,6 +49,7 @@
       "ext",
       "share",
       "notify",
+      "NotificationTapped",
       "open",
       "calendar"
     ],

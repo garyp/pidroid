@@ -223,6 +223,38 @@ void main() {
     expect(appBarText('Inbox'), findsOneWidget);
   });
 
+  testWidgets('tap_route_opens_conversation_and_signals_the_task', (
+    tester,
+  ) async {
+    final host = FakeHost()..pendingRoute = 'tap:42:0123456789abcdef:c1';
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await tester.pump();
+    expect(host.pendingRoute, isNull);
+    expect(
+      gateway.calls,
+      containsAllInOrder([
+        'notificationTapped(42, 0123456789abcdef)',
+        'openConversation(c1)',
+      ]),
+    );
+    // A refused tap (a malformed route) neither signals nor opens anything.
+    host.routeController.add('tap:x:0123456789abcdef:c1');
+    host.routeController.add('tap:42:short:c1');
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('notificationTapped')), [
+      'notificationTapped(42, 0123456789abcdef)',
+    ]);
+    // A signal that fails still opens the conversation.
+    gateway.failOn['notificationTapped'] = const UiError(
+      code: 'invalid',
+      message: 'bad tap',
+    );
+    host.routeController.add('tap:43:abcdefghijklmnop:c2');
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('openConversation(c2)'));
+  });
+
   testWidgets('chat_route_opens_conversation', (tester) async {
     final host = FakeHost()..pendingRoute = 'chat:c1';
     final gateway = FakeGateway();

@@ -997,6 +997,18 @@ impl App {
             .map_err(not_found)
     }
 
+    /// A tap on a notification that carried `tap: {taskId, key}`: delivers it to the task that
+    /// posted the notification ([`crate::agent::Agent::notification_tapped`]). Returns the runtime's
+    /// answer (`delivered`, or `closed` / `not_found` for a stale or forged tap, which is no error).
+    /// `Invalid`: a `task_id` or `key` of the wrong form.
+    pub async fn notification_tapped(&self, task_id: &str, key: &str) -> Result<String, AppError> {
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .notification_tapped(task_id, key)
+            .await
+            .map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
     /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a
     /// Durable `continue` under a fresh request id; the inputs queued behind the failed run join
     /// it. Waits until it is answered or parks. `Invalid`: a malformed or unlisted conversation, a

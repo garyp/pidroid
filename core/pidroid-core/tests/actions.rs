@@ -595,3 +595,32 @@ async fn render_ui_update_scoped() {
     assert_eq!(b_pin.data_json, r#"{"t":"1"}"#, "B's pin changed");
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// A notification's tap reaches the runtime's `deliverNotificationTap`: the runtime answers for a
+/// task that does not exist (a stale or forged tap) without an error, and a malformed task or key
+/// is refused before the runtime is called.
+#[tokio::test]
+async fn notification_tapped_reaches_the_runtime() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let key = "0123456789abcdef";
+    assert_eq!(
+        within("tap", app.notification_tapped("999999", key))
+            .await
+            .unwrap(),
+        "not_found"
+    );
+    for (task, key) in [
+        ("x", key),
+        ("042", key),
+        ("7", "short"),
+        ("7", "a/b0123456789abcd"),
+    ] {
+        let e = within("tap", app.notification_tapped(task, key))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, AppError::Invalid(_)), "{task} {key}: {e:?}");
+    }
+    assert!(server.requests().is_empty(), "no model request");
+}

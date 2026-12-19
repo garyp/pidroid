@@ -5,6 +5,9 @@
 // `op` naming the op (B18), keys sorted as Rust stores the request (`deviceRequest`, P3).
 // `share` hands a VFS file (under /files, /workspace or /inbox, at most 64 MiB) or a text (at most 100 KB) to
 // Android's share sheet; `notify` posts an agent notification ("From the agent"; tapping it opens `conversationId`);
+// A task that posts a notification with `tap: {taskId, key}` (key: a nonce it generates, 16-64 characters of
+// [A-Za-z0-9_-]) can sleep on `NotificationTapped.key(key)`: the user's tap opens the conversation and delivers that
+// signal (`{at}`, name `pidroid.notification-tapped`).
 // `open` opens a link of any scheme in another app (Android's ACTION_VIEW; `call /device/open` asks by default);
 // `calendar.list`, `.events`, `.search` and `.event` read the calendars the user picked, as JSCalendar data.
 // Rust validates the arguments, authorizes the request and checks the reply against the op's result schema. While the
@@ -13,7 +16,7 @@
 // 21st notification in an hour is `rate_limited`, and a link no app opens is `device_error` with `detail`
 // `No app on this device can open <scheme>: links.`. Inside a tool call, pass its `context` so the user's
 // `Allow once` on that call covers the op (ruling O9). Each built-in imports its own instance (build-plugin.mjs).
-import { callOf, deviceRequest } from "../approvals.ts";
+import { callOf, deviceRequest, NotificationTapped } from "../approvals.ts";
 import { bindSources, type DeviceInvoke } from "../generated/device-sources.ts";
 import { hostCallUntil } from "../host.ts";
 
@@ -67,7 +70,7 @@ function typed(e: unknown): unknown {
 }
 
 /** The wrappers of every declared source, bound to extension `ext` (P3: `share`, `notify`, `open`, `calendar`). */
-export function bind(ext: string): { readonly ext: string } & ReturnType<typeof bindSources> {
+export function bind(ext: string): { readonly ext: string; readonly NotificationTapped: typeof NotificationTapped } & ReturnType<typeof bindSources> {
   const invoke: DeviceInvoke = async (verb, path, op, args, context) => {
     const id = context === undefined ? undefined : callOf(context);
     const request = deviceRequest(verb, path, op, args);
@@ -82,5 +85,5 @@ export function bind(ext: string): { readonly ext: string } & ReturnType<typeof 
       throw typed(e);
     }
   };
-  return { ext, ...bindSources(invoke) };
+  return { ext, NotificationTapped, ...bindSources(invoke) };
 }

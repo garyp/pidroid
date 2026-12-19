@@ -217,6 +217,16 @@ UiDebugInfo debugInfo({
 Future<UiSubmitResult> submitUiMessage({required UiRendererMessage m}) =>
     RustLib.instance.api.crateUiApiSubmitUiMessage(m: m);
 
+/// A tap on a notification the agent's task posted with a `tap` (`/device/notify`): hands `key` to
+/// task `task_id` as a signal. A finished or unknown task, or a key it does not wait on, is no
+/// error. `invalid` for a `task_id` that is not a decimal id or a `key` outside 16-64 characters
+/// of `[A-Za-z0-9_-]`.
+Future<void> notificationTapped({
+  required String taskId,
+  required String key,
+}) =>
+    RustLib.instance.api.crateUiApiNotificationTapped(taskId: taskId, key: key);
+
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
 /// directory, F3) into `/inbox/<kind>/<conversation_id>/…` under `name` sanitized; `kind` is
 /// `attachments` (the only kind: share-in is deferred to after v1), `conversation_id` the

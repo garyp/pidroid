@@ -31,6 +31,27 @@ class RoutesTest {
     }
 
     @Test
+    fun tapRouteCarriesTaskKeyAndConversation() {
+        val key = "0123456789abcdef"
+        assertEquals("tap:42:$key:c1", Routes.tap("42", key, "c1"))
+        assertEquals("tap:42:$key:c1", Routes.fromIntent("tap:42:$key:c1"))
+        assertEquals("tap:7:${"A-_".repeat(21)}A:c_1", Routes.fromIntent("tap:7:${"A-_".repeat(21)}A:c_1"))
+        // A malformed task, key or conversation is no route, from the builder or from an intent.
+        assertNull(Routes.tap("x", key, "c1"))
+        assertNull(Routes.tap("42", "short", "c1"))
+        assertNull(Routes.tap("42", key, "c 1"))
+        assertNull(Routes.tap("42", key, ""))
+        assertNull(Routes.fromIntent("tap:x:$key:c1"))
+        assertNull(Routes.fromIntent("tap:42:short:c1"))
+        assertNull(Routes.fromIntent("tap:42:${"a".repeat(65)}:c1"))
+        assertNull(Routes.fromIntent("tap:42:$key:"))
+        assertNull(Routes.fromIntent("tap:42:$key:c1\n"))
+        assertNull(Routes.fromIntent("tap:42:$key:../x"))
+        assertNull(Routes.fromIntent("tap:42:$key"))
+        assertNull(Routes.fromIntent("Tap:42:$key:c1"))
+    }
+
+    @Test
     fun exportGoesOnlyToThePickedContentUri() {
         val picked = "content://com.android.providers.downloads.documents/document/42"
         assertTrue(Routes.isPickedTarget(picked, picked))

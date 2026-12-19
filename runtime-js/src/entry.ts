@@ -62,6 +62,7 @@ export {
   waitingChanged,
   wakeReport,
   deliverApproval,
+  deliverNotificationTap,
 } from "./harness-adapter.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";
 import { INTERFACE_VERSION } from "./interface-version.ts";

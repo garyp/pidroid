@@ -720,6 +720,52 @@ fn accepts(source: &str, op: &str, mut args: Value) -> bool {
     validate_args(sources().get(source).unwrap(), &args).is_ok()
 }
 
+/// A notification's `tap` names the task it signals and the nonce it signals under; it needs the
+/// conversation the tap opens.
+#[test]
+fn notify_tap_kind() {
+    let notify = |tap: Value, conversation: bool| {
+        let mut a = json!({"title": "t", "text": "x", "tap": tap});
+        if conversation {
+            a["conversationId"] = json!("12");
+        }
+        accepts("/device/notify", "post", a)
+    };
+    let key = "0123456789abcdef";
+    assert!(notify(json!({"taskId": "42", "key": key}), true));
+    assert!(notify(
+        json!({"taskId": "42", "key": "A-_".repeat(21) + "A"}),
+        true
+    ));
+    // The key: 16-64 characters of [A-Za-z0-9_-].
+    assert!(!notify(json!({"taskId": "42", "key": "01234567"}), true));
+    assert!(!notify(
+        json!({"taskId": "42", "key": "a".repeat(65)}),
+        true
+    ));
+    assert!(!notify(
+        json!({"taskId": "42", "key": "0123456789ab/def"}),
+        true
+    ));
+    assert!(!notify(
+        json!({"taskId": "42", "key": "0123456789abcde "}),
+        true
+    ));
+    // The task: a canonical decimal id.
+    assert!(!notify(json!({"taskId": "x", "key": key}), true));
+    assert!(!notify(json!({"taskId": "042", "key": key}), true));
+    assert!(!notify(json!({"taskId": 42, "key": key}), true));
+    // Exactly those two fields.
+    assert!(!notify(json!({"taskId": "42"}), true));
+    assert!(!notify(
+        json!({"taskId": "42", "key": key, "extra": 1}),
+        true
+    ));
+    assert!(!notify(json!("0123456789abcdef"), true));
+    // A tap opens a conversation.
+    assert!(!notify(json!({"taskId": "42", "key": key}), false));
+}
+
 #[test]
 fn share_notify_open_rules_unchanged() {
     // Every case of device.rs's `validate_rules` lib test, through the declarations.

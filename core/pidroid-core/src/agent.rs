@@ -2553,6 +2553,27 @@ impl Agent {
         }
     }
 
+    /// Delivers a tap on a notification to the task that posted it (`tap` of `/device/notify`): the
+    /// runtime's `deliverNotificationTap` commits the `pidroid.notification-tapped` signal under
+    /// `key`. Any app can send the launch intent a tap comes from, so `task_id` and `key` are checked
+    /// first ([`crate::device::kinds::check_tap`]), and the runtime treats a finished, unknown or
+    /// differently-waiting task as no error. Returns Durable's answer (`delivered`, `closed`,
+    /// `not_found`, ...).
+    pub async fn notification_tapped(
+        &self,
+        task_id: &str,
+        key: &str,
+    ) -> Result<String, AgentError> {
+        crate::device::kinds::check_tap(&json!({ "taskId": task_id, "key": key }))
+            .map_err(|e| AgentError::BadResult(format!("notification tap: {e}")))?;
+        let v = self
+            .call("deliverNotificationTap", json!([task_id, key]))
+            .await?;
+        v.as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| AgentError::BadResult(format!("deliverNotificationTap: {v}")))
+    }
+
     /// The prompt templates in `/files/prompts` for the composer (plan 2f Task 2): the
     /// `prompt-templates` built-in's cached list (`promptTemplates`), capped and cleaned by
     /// [`crate::templates::cap_templates`] (untrusted display text).

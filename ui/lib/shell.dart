@@ -98,6 +98,12 @@ String exportedAt([DateTime? at]) {
 /// A conversation id in a `chat:<id>` route (as Kotlin's `Routes` accepts it).
 final _conversationId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 
+/// A `tap:<task>:<key>:<id>` route: the task a notification signals (a decimal id), the nonce it
+/// signals under (16-64 characters of `[A-Za-z0-9_-]`) and the conversation it opens.
+final _tapRoute = RegExp(
+  r'^tap:(\d{1,19}):([A-Za-z0-9_-]{16,64}):([A-Za-z0-9_-]{1,64})$',
+);
+
 /// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
 /// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but
 /// Settings.
@@ -283,10 +289,24 @@ class _PidroidShellState extends State<PidroidShell> {
   /// drawer: a local-history entry of the first route, which `popUntil` leaves open);
   /// `chat:<id>` (an agent notification, F9: `<id>` matches [_conversationId]) opens Chat on
   /// conversation `<id>` (only a selection; an unknown one is ignored);
+  /// `tap:<task>:<key>:<id>` (an agent notification that signals a task, [_tapRoute]) opens Chat on
+  /// conversation `<id>` as `chat:<id>` does, and tells the agent the notification was tapped;
   /// `export:<uri>` (a save target picked before the process died, J3) opens Backup on the
   /// passphrase prompt for that target.
   void _route(String? route) {
     if (route == null || !mounted) return;
+    final tap = _tapRoute.firstMatch(route);
+    if (tap != null) {
+      // The tap is best effort: a task that finished or never existed is no error, and the
+      // conversation opens either way.
+      unawaited(
+        _gateway
+            .notificationTapped(tap.group(1)!, tap.group(2)!)
+            .then((_) {}, onError: (Object _) {}),
+      );
+      _route('chat:${tap.group(3)}');
+      return;
+    }
     if (route == 'inbox') {
       _closeAll();
       setState(() => _tab = ShellTab.inbox);

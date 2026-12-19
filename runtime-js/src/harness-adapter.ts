@@ -120,7 +120,7 @@ import { SourceEdit } from "./builtins/source-edit/index.ts";
 import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
-import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
+import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { setKeyLookup } from "./pidroid/model.ts";
@@ -241,6 +241,19 @@ export async function deliverApproval(taskId: string, approvalId: string, decisi
   if (waiting !== undefined) setWaitingTasks(waiting);
   try {
     return await deliverSignal(taskId, approvalId, decision);
+  } finally {
+    void recheckWake();
+  }
+}
+
+/**
+ * Rust's delivery of a tap on a notification (`Agent::notification_tapped`): the signal to the task that posted it. A
+ * stale or forged tap resolves with Durable's answer (`not_found`, `closed`, `invalid`) and is no error. The wake is
+ * re-checked once the signal is in, as for an approval.
+ */
+export async function deliverNotificationTap(taskId: string, key: string): Promise<string> {
+  try {
+    return await deliverTap(taskId, key);
   } finally {
     void recheckWake();
   }

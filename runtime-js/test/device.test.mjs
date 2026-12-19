@@ -104,6 +104,31 @@ test("signatures unchanged", async () => {
   useHost({});
 });
 
+test("notify_passes_tap_through", async () => {
+  const calls = deviceHost(() => ({ shown: "notification" }));
+  const device = m.bindDevice("ext1");
+  const tap = { taskId: "42", key: "0123456789abcdef" };
+  await device.notify({ title: "t", text: "x", conversationId: "2", tap });
+  assert.deepEqual(withoutAbortIds(calls), [
+    { fn: "device_call", ext: "ext1", path: "/device/notify", args: { conversationId: "2", op: "post", tap, text: "x", title: "t" } },
+  ]);
+  // The request (what a grant would match) carries it unchanged too.
+  assert.deepEqual(m.bindDevice("e").notify.request({ title: "t", text: "x", conversationId: "2", tap }).args.tap, tap);
+  useHost({});
+});
+
+test("notify_tap_requires_conversation", async () => {
+  // Rust refuses a tap without its conversation; the refusal reaches the caller as a typed error.
+  refusingHost({ code: "invalid_args", arg: "tap", rule: "together" });
+  const e = await m.bindDevice("ext1").notify({ title: "t", text: "x", tap: { taskId: "42", key: "0123456789abcdef" } }).then(
+    () => assert.fail("resolved"),
+    e => e,
+  );
+  assert.ok(e instanceof m.DeviceError);
+  assert.deepEqual(e.data, { code: "invalid_args", arg: "tap", rule: "together" });
+  useHost({});
+});
+
 test("ops route by verb", async () => {
   const events = { events: [], truncated: false, notes: [] };
   const calls = deviceHost(() => events);

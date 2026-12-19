@@ -401,4 +401,8 @@ class RustGateway implements Gateway {
 
   @override
   Future<UiOpenLink> openLink(String url) => api.openLink(url: url);
+
+  @override
+  Future<void> notificationTapped(String taskId, String key) =>
+      api.notificationTapped(taskId: taskId, key: key);
 }

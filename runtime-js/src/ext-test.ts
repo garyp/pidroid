@@ -123,7 +123,9 @@ export function pidroidMock(module: "surface" | "device" | "html" | "model", ext
           k,
           k === "ext"
             ? ext
-            : typeof v === "function"
+            : k === "NotificationTapped"
+              ? v
+              : typeof v === "function"
               ? mockDeviceOp(k, v)
               : Object.freeze(Object.fromEntries(Object.entries(v).map(([op, f]) => [op, mockDeviceOp(`${k}.${op}`, f)]))),
         ]),

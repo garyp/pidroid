@@ -320,6 +320,37 @@ pub fn check_conversation_id(s: &str) -> Result<(), String> {
     }
 }
 
+/// The `tap` kind: `{taskId, key}`, the task a notification's tap signals and the nonce it
+/// signals under. `taskId` is a decimal id ([`decimal_id`]); `key` is 16–64 characters of
+/// `[A-Za-z0-9_-]`, so a 64-bit nonce at least and nothing that reads as a path or markup.
+pub fn check_tap(v: &Value) -> Result<(), String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "must be an object {taskId, key}".to_owned())?;
+    if let Some(k) = obj.keys().find(|k| *k != "taskId" && *k != "key") {
+        return Err(format!(
+            "has unknown field {:?}",
+            k.chars().take(64).collect::<String>()
+        ));
+    }
+    let field = |name: &str| {
+        obj.get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{name} must be a string"))
+    };
+    decimal_id(field("taskId")?)?;
+    let key = field("key")?;
+    let ok = (16..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err("key must be 16-64 characters of A-Z, a-z, 0-9, _ and -".into())
+    }
+}
+
 /// A title as the card shows it: line breaks and tabs become spaces (as for the agent's own
 /// text on a card); `None` if another card-unsafe character remains (F4).
 pub fn card_title(s: &str) -> Option<String> {

@@ -626,6 +626,14 @@ pub async fn submit_ui_message(m: UiRendererMessage) -> Result<UiSubmitResult, U
     run(|app| async move { submit_result(app.submit_ui_message(m).await) }).await
 }
 
+/// A tap on a notification the agent's task posted with a `tap` (`/device/notify`): hands `key` to
+/// task `task_id` as a signal. A finished or unknown task, or a key it does not wait on, is no
+/// error. `invalid` for a `task_id` that is not a decimal id or a `key` outside 16-64 characters
+/// of `[A-Za-z0-9_-]`.
+pub async fn notification_tapped(task_id: String, key: String) -> Result<(), UiError> {
+    run(|app| async move { app.notification_tapped(&task_id, &key).await.map(|_| ()) }).await
+}
+
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
 /// directory, F3) into `/inbox/<kind>/<conversation_id>/…` under `name` sanitized; `kind` is
 /// `attachments` (the only kind: share-in is deferred to after v1), `conversation_id` the
