@@ -44,6 +44,7 @@
 - [Phase 7: subagents and agent roles](#phase-7-subagents-and-agent-roles)
 - [Phase 8: per-message actions](#phase-8-per-message-actions)
 - [Phase 9: scheduling](#phase-9-scheduling)
+  - [Phase 9 early slice (PR #146)](#phase-9-early-slice-pr-146)
 - [Phase split](#phase-split)
 - [Risks](#risks)
 - [Open questions](#open-questions)
@@ -252,7 +253,7 @@ conversation (they are ordinary conversations, `PDH` L120–L126).
   **Open**, not as a user bubble.
 - **Inbox:** approval cards from a child show "Asked by subagent <role> in <parent title>" (advisory, [F5](#f5-capabilities-and-approvals-for-child-runs-agent-roles));
   finished scheduled runs and failed child runs add notices with **Open**.
-- **Schedules screen** (Phase 9): live schedules with next time, recurrence, target and **Cancel**; each one's past
+- **Schedules screen** (Phase 9; not in the early slice, which has only the `schedule` section the model sees and a "scheduled" marker on feed entries): live schedules with next time, recurrence, target and **Cancel**; each one's past
   occurrences.
 - **Feed:** unchanged in kind. Opening a child is a normal `open_conversation`; the single-feed design holds
   (the side-by-side backlog item is separate).
@@ -274,7 +275,7 @@ Grammar (all ids are short ASCII, valid for Durable's request-id rules, `CHANGEL
 | `act_` | `act_<16 hex>` | Phase 8 actions, minted by Rust per tap | scan `branches[at]` of the writer for a node whose `pidroid.node.requestId` matches, in the fork commit | `act_<hex>:submit` in the new node |
 | `subagent:` | `subagent:<taskId>` | Phase 7 tool | `scanConversations({ownerTaskId})` (`EX/43` L67–L73) | `subagent:<taskId>` in the child (`EX/43` L80) |
 | `report:` | `report:<reporterTaskId>` | reporters | — | in the parent (`EX/22` L117) |
-| `sched:` | `sched:<scheduleTaskId>:<n>` | Phase 9, occurrence `n` | the occurrence number in the task checkpoint, committed with the child ([Phase 9](#phase-9-scheduling)) | in the target |
+| `sched:` | `sched:<scheduleTaskId>:<n>` | Phase 9, occurrence `n` (the early slice has one occurrence, `n` = 1) | the occurrence number in the task checkpoint, committed with the child ([Phase 9](#phase-9-scheduling)) | in the target |
 
 Two consequences:
 - **A double tap** on "Retry" mints two `act_` ids and makes two alternatives, exactly as two taps on Send send two
@@ -305,9 +306,11 @@ Three upstream patterns, one per shape of child:
    still sees an ordinary user message.
 3. **Nowhere to report** (a scheduled run whose target is its own child, with reporting off). The schedule task
    tells Rust `scheduled_run_done {conversationId, scheduleTaskId, status}` through a host call that is **not** a
-   capability (like `run_failed`, `RJ/harness-adapter.ts` L1060); Rust adds the Inbox notice and, in the background,
-   posts the notification itself. A notification through `device:notify.post` would fail, because a background task's
-   host call is `CapabilityRequired` (architecture L372).
+   capability (like `run_failed`, `RJ/harness-adapter.ts` L1060); Rust adds the Inbox notice. The notification is
+   posted from JavaScript: `pidroid:device` `notify` with a `conversationId` is default-allow, so a background task
+   may call it without a card. (An earlier version of this item said a background host call fails with
+   `CapabilityRequired`; that holds only for capabilities that need a card. The early slice posts every schedule
+   notification this way, see [Phase 9 early slice](#phase-9-early-slice-pr-146).)
 
 Failure shapes are the same everywhere: an `unanswered` settled record (`aborted`, `run_failed`, `turn_limit`, …)
 becomes an error result for a foreground tool (`EX/43` L56–L57) and a report with `status` for background work.
@@ -390,11 +393,11 @@ with no UI the agent closes cleanly in between (architecture L266) and the alarm
 
 1. **The awake cap must not cancel a schedule.** Today the cap's pause applies `WakePlan::OFF`, which cancels the
    alarm (`CORE/app.rs` L42–L71). A daily run would then never fire again until the app is opened. Fix: the runtime's
-   wake report gains `scheduledAt`, the earliest sleep of a `pidroid.schedule` task (read from `inspect()`, `PDH`
-   L942); under the pause the plan is alarm-only at `scheduledAt`; when that alarm fires, the pause clears and a new
-   cap window starts. Retry backoffs and polls stay paused, as today. `scheduledAt` is runtime-supplied; a lying
+   wake report gains `alarmAt`, the earliest sleep of a `pidroid.schedule` task (read from `inspect()`, `PDH`
+   L942); under the pause Rust keeps an alarm-only plan at `alarmAt`; when that alarm fires, the pause clears and a new
+   cap window starts. A user Stop still pauses everything (item 3). Retry backoffs and polls stay paused, as today. `alarmAt` is runtime-supplied; a lying
    runtime can only wake the phone at times it could already ask for without the cap.
-2. **Notifications come from Rust**, not from `device:notify.post` ([F4](#f4-the-return-path-from-a-child-to-its-parent) item 3).
+2. **Notifications come from JavaScript** through `pidroid:device` `notify` with a `conversationId`, which is default-allow and works from a background task ([F4](#f4-the-return-path-from-a-child-to-its-parent) item 3). Rust still adds the Inbox notice for a failed child run.
 3. **Task Manager Stop still wins.** After a user-requested stop Rust does not auto-resume (architecture L267), so
    schedules wait until the app is opened. Accepted; the Schedules screen shows "paused since you stopped the app".
 4. **Clock.** Durable stores deadlines on `now` (default `Date.now`, `PDH` L748–L751); Kotlin arms RTC alarms on
@@ -407,7 +410,8 @@ with no UI the agent closes cleanly in between (architecture L266) and the alarm
 
 Upstream has none (see the baseline), so PiDroid designs it.
 
-**Shape.** One durable task per schedule, `pidroid.schedule`, conversation-owned with `background: true` by the
+**Shape.** (The sketch below is the full design; the early slice builds only the one-shot path, see
+[Phase 9 early slice](#phase-9-early-slice-pr-146).) One durable task per schedule, `pidroid.schedule`, conversation-owned with `background: true` by the
 conversation that created it (`PDT` L391–L411), so Stop in that conversation does not cancel it and idle waits ignore
 it. Its input is the schedule; its checkpoint carries the occurrence number `n` and the next due time.
 
@@ -437,12 +441,12 @@ type Schedule = { label: string; prompt: string; when: When; until?: string; cou
 ```
 
 **Time zones.** QuickJS has no `Intl` time zones (`RJ/intl-polyfill.ts` L1–L3, en-US only), so the next occurrence is
-computed in **Rust** by a pure host call `schedule_next(when, after_ms) -> Option<ms>` with the phone's zone. Rust
-uses **`jiff` 1.1.0**: widely used (`CLAUDE.md` Rust rule), it reads Android's zone name from
+computed in **Rust** by a pure host call `schedule_next(when, after_ms) -> Option<ms>` with the phone's zone (the early slice ships the one-shot half, local time to instant and back; see [Phase 9 early slice](#phase-9-early-slice-pr-146)). Rust
+uses **`jiff` 1.1.1** (1.1.0 when this was written): widely used (`CLAUDE.md` Rust rule), it reads Android's zone name from
 `persist.sys.timezone` (`jiff-1.1.0/src/tz/system/android.rs` L14) and Android's concatenated tzdata by default
 (`Cargo.toml` L81–L89 default features include `tzdb-concatenated`; `src/tz/db/mod.rs` L109–L111, L298–L308). Local
 wall times follow DST correctly; a gap time (02:30 on a spring-forward day) runs at the next valid instant; a repeated
-time runs once.
+time runs once, at its first occurrence (jiff's compatible disambiguation).
 
 **Rules** (all PiDroid's; recorded as rulings):
 - **Missed occurrences coalesce:** a phone that was off runs **one** late occurrence on wake, marked late when more
@@ -450,9 +454,10 @@ time runs once.
 - **Overlap:** if the previous occurrence's run is still busy, the new one is skipped and recorded.
 - **Zone changes:** the next due time is recomputed at each fire, so a trip shifts at most one occurrence. No
   `TIMEZONE_CHANGED` receiver in Phase 9 ([OQ-14](#open-questions)).
-- **Limits:** interval at least 30 minutes; at most 20 live schedules; `count`/`until` end it; cancel is
-  `harness.abortTask(scheduleTaskId)` (`PDH` L951), which aborts a running occurrence too (bottom-up, `README`
-  L953–L955).
+- **Limits:** interval at least 30 minutes; at most 20 live schedules across the app; a one-shot is due at least 1 minute and at
+  most 366 days ahead; `count`/`until` end a recurring one; **cancel is a signal** (`schedule.cancel`) the schedule task
+  waits on, because a tool cannot call `abortTask` on another task (`ToolExecutionApi` has no such method; the task's
+  `abort` hook stays for host aborts). A cancel during a run stops the delivery and sends no report.
 
 ### F8. Deletion readiness
 
@@ -519,9 +524,10 @@ Adds on top of the foundation:
 1. **Built-in extension `schedule`** with tools `schedule_create`, `schedule_list`, `schedule_cancel` and the task
    definitions `pidroid.schedule` and `pidroid.reporter` in `Extension.tasks` (`PDH` L449), so sleeping schedules
    resume after a restart once the extension is installed (`EX/22` L210–L212).
-2. **`schedule_create` needs a card.** It declares the capability `schedule:create` (new; default **ask**; scope
-   **Once** only), with the label, prompt, recurrence, target and role as the card's concrete parameters, so the user
-   sees exactly what will run unattended. This is the main defence against a prompt-injected agent planting
+2. **`schedule_create` needs a card.** It declares the capability `write /schedules/<conversationId>` (the `/schedules`
+   capability root; default **ask**; scope **Once** only, a stored Allow is refused), with the label, time, message,
+   prompt, start and report as the card's concrete parameters, so the user sees exactly what will run unattended.
+   (The design first named this `schedule:create`, written before the path model.) This is the main defence against a prompt-injected agent planting
    persistent work ([Risks](#risks) R2).
 3. **The schedule task** ([F7](#f7-recurrence)): target `new` (default for recurring) creates one `scheduled` child per
    occurrence, owned by the schedule task and started from the role or the creating conversation's agent; target
@@ -530,13 +536,95 @@ Adds on top of the foundation:
 4. **Results** ([F4](#f4-the-return-path-from-a-child-to-its-parent)): with `report: true`, a reporter posts a
    `pidroid.report` input to the creating conversation; always, `scheduled_run_done` makes Rust add an Inbox notice
    and, in the background, a notification with **Open**.
-5. **Wake fixes** ([F6](#f6-scheduled-runs-and-the-waker)): `scheduledAt` in the wake report and the cap's
+5. **Wake fixes** ([F6](#f6-scheduled-runs-and-the-waker)): `alarmAt` in the wake report and the cap's
    alarm-only plan; `schedule_next` in Rust with `jiff`.
 6. **Background subagents** (example 22 shape) reuse the anchor and reporter: the `subagent` tool gains
    `background: true`, which creates the child under a conversation-owned background anchor and reports with
    `pidroid.report`.
 7. **UI:** the Schedules screen (from the drawer and Settings), schedule cards in the transcript where one was
    created, occurrences listed under each schedule, Inbox notices.
+
+### Phase 9 early slice (PR #146)
+
+A one-shot slice of Phase 9 ships first, as the `schedule` built-in (`runtime-js/src/builtins/schedule/`). It replaces
+the PR's earlier `scheduled-actions` built-in. Epic `pid-zjnl`. Where this differs from the text above, this
+subsection is what was built (owner, 2026-12-19, PR #146 review); the sections above keep the full design.
+
+**In the slice:** one-shot schedules delivered into the creating conversation (the design's `target: "this"`), the
+`/schedules` capability root and its card, jiff time-zone host calls, the awake-cap alarm (`alarmAt`), the notification
+tap as a durable signal, and a "scheduled" marker in the feed.
+**Left in `pid-zjnl`:** recurrence (`every`, `daily`, `monthly`, `schedule_next`, coalescing, overlap), `target: "new"`
+children with the reporter, background subagents, the Schedules screen and transcript schedule cards, a Start button
+for `on_open` items, the fake-clock emulator journey, and showing a user Stop's effect on schedules.
+
+**Names.** Extension `schedule`; tools `schedule_create`, `schedule_list`, `schedule_cancel`; task `pidroid.schedule`
+(conversation-owned, `background: true`); document `schedule.items`; cancel signal `schedule.cancel`; request id
+`sched:<taskId>:1`; entry kinds `pidroid.scheduled-input` (input the agent answers) and `pidroid.scheduled-notice`
+(passive reminder entry). An item's id is `s-<taskId of the schedule_create tool call>`, which exists before
+`createTask` returns, so a rerun of the tool call dedupes exactly. A forked conversation starts with no schedules.
+
+**Capability.** `write /schedules/<conversationId>`, default ask, Once only; a stored Allow is refused. It replaces the
+design's `schedule:create`. The card shows Label, When, Message, Prompt, Starts and Reports back, with Message and
+Prompt in full.
+
+**Tool arguments** (flat; recurrence will add flat fields): `label` (1-100 chars, required); exactly one of `at` (local
+`YYYY-MM-DDTHH:MM`, or ISO with `Z` or an offset) and `after` (`"20m"`, `"2h"`, `"1d"`); `message?` (at most 1,000
+chars, for the user); `prompt?` (at most 4,000, for the agent), at least one of the two; `start?: "due" | "on_open"`
+(default `"due"`; `"on_open"` needs both `message` and `prompt`); `report?: boolean` (default false; needs `prompt`).
+
+**Use cases.**
+
+| Arguments | Behaviour |
+|---|---|
+| `message` only | Notification and a notice entry at the due time; no agent run |
+| `message` + `prompt` + `start: "on_open"` | Notification at the due time; the prompt is delivered when the user taps it |
+| `prompt` + `report` | The agent runs at the due time, then a notification shows the start of its reply |
+| `prompt` alone | A silent run; nothing is posted |
+
+Notifications are opt-in per schedule (a `message`, or `report: true`). The agent's prompt is never notification text.
+
+**Time.** Rust host calls resolve local times in the phone's zone with jiff 1.1.1, compatible disambiguation (a gap
+time runs at the next valid instant, a repeated time at its first occurrence). The `schedule` section names the zone
+and today's local date (text that changes once a day, so the prompt cache survives), and every time shown to the model
+is local with the zone. Limits: at most 20 live schedules across the app; due at least 1 minute and at most 366 days
+ahead.
+
+**Cancel** is the signal `schedule.cancel` ([F7](#f7-recurrence)). The `on_open` wait listens on its own key,
+`cancel-open`, because a Pi Durable sleep deadline expires the signal keys it lists, so the due sleep's `cancel` key
+cannot be reused. A wait that is past its `until` but not yet woken is marked cancelled without a signal.
+
+**Delivery.** The input uses `whenBusy: "followUp"` and `onAbort: "keep"`, and is admitted with `handle.admit(tx, ...)`
+in the same commit as the status change (admission before any table write, Durable README L648-L660), so a crash or
+rerun delivers exactly one input. A schedule cancelled while its task is waking delivers nothing.
+
+**Notification tap.** A notification may carry `tap: {taskId, key}`. Tapping it opens the conversation and delivers
+the `pidroid.notification-tapped` signal to that task under that key. The key is a 32-character lowercase hex nonce
+made in the commit that enters the due phase and kept in the task checkpoint, so an app forging the launch intent
+cannot guess it; a forged or stale tap does nothing. On Android the tap travels in the route string
+`tap:<taskId>:<key>:<conversationId>` (key 16-64 characters of `[A-Za-z0-9_-]`, task id a decimal at most 2^53-1); the
+shell holds a pending tap until core is running.
+
+**`on_open` timing.** The reminder wait lasts until `max(dueAt, now) + 7 days`; on expiry the item is done with the
+note "not opened". If the reminder cannot be posted, the prompt is delivered at once and the delivery text says the
+reminder could not be shown.
+
+**Report.** The text is the first paragraph of the agent's final reply (text blocks joined with blank lines), at most
+300 code points, cut on a code-point boundary. The delivered input tells the agent that the first sentence of its reply
+is shown in a notification. An empty reply reports `"<label>" finished.`; no reply within 24 hours reports
+`"<label>" didn't finish.` and the item is failed (a failed run stays queued under `afterFailedRun: "keep"`, and Rust
+files its Inbox notice). A cancel during the run sends no report.
+
+**Awake cap.** The wake report gains `alarmAt`, the earliest sleep of a `pidroid.schedule` task. Under the cap's pause
+Rust keeps an alarm-only plan at `alarmAt`, and that alarm clears the pause. A user Stop turns everything off
+([F6](#f6-scheduled-runs-and-the-waker) item 3).
+
+**Feed.** User entries gain the origin `scheduled`; the text is `Scheduled: <label>`, plus the message when there is
+one.
+
+**Rulings against the design above.** F4 item 3 and OQ-21 said a background `notify` fails with `CapabilityRequired`;
+it does not, and the notification is posted from JavaScript. F6 item 2 follows. F7's cancel by `abortTask` becomes a
+signal. OQ-11's capability name changes. The wake report's `scheduledAt` is named `alarmAt`. Relative `after` times
+are added to the one-shot `at`. The calendar built-in's time-zone work (`pid-q3sb`) reuses the same host calls.
 
 ## Phase split
 
@@ -547,7 +635,7 @@ Adds on top of the foundation:
 | **7-0 Conversation tree** (new, before 7) | `pidroid.tree` and `pidroid.node` replace `pidroid.conversations` (old data refused); `conversationCreated` writes both; branch index; `conversationFor` opens any node; breadcrumb and read-only child page; `act_` request ids and the fork-then-submit helper with dedupe; `pidroid.report` entry kind in the feed; `entryText` for Copy; debug hooks for fork, alt and task-owned children | Emulator journey: debug-fork and debug-child nodes open, show breadcrumbs, survive a process kill mid fork-then-submit with one node and one submission |
 | **7 Subagents and roles** | Roles, `subagent` tool (foreground, parked), ceiling filter in the broker, cards naming the child, tool row and child page | Journey: a `reviewer` subagent's write call is denied without a card; parent Stop aborts the child; a kill while the child waits on a card resumes with one child |
 | **8 Per-message actions** | Copy, Retry, Edit, Fork from here, switcher, Hide | Journey: retry twice gives `‹ 3/3 ›`; edit of the first message; copy of a reply over 256 KiB is complete |
-| **9 Scheduling** | `schedule` extension, card, schedule task, `schedule_next` (`jiff`), wake fixes, reporter, background subagents, Schedules screen | Journey with a fake clock: one-shot and daily fire across a process kill; awake-cap pause still fires the next occurrence; cancel stops a running occurrence |
+| **9 Scheduling** (the one-shot slice shipped early in PR #146, [below](#phase-9-early-slice-pr-146)) | `schedule` extension, card, schedule task, `schedule_next` (`jiff`), wake fixes, reporter, background subagents, Schedules screen | Journey with a fake clock: one-shot and daily fire across a process kill; awake-cap pause still fires the next occurrence; cancel stops a running occurrence |
 
 Why a separate 7-0 rather than folding it into 7: Phase 7 is the owner's "own brainstorm" phase and should spend its
 review on roles and the ceiling, not on list formats; and 7-0 changes a stored format, which `CLAUDE.md` says to do
@@ -559,10 +647,10 @@ its reporter is new there.
 
 | # | Risk | Weight | Mitigation |
 |---|---|---|---|
-| R1 | **No deletion.** Recurring runs make a conversation per occurrence; storage grows without bound | High for Phase 9 | 30-minute minimum interval, 20 live schedules, `target: "this"` for light schedules, Hide; adopt PR #12562 when released ([F8](#f8-deletion-readiness)) |
-| R2 | **Persistent prompt injection:** an injected agent schedules work that runs daily, unattended | High | `schedule:create` card with the full prompt, Once only; Schedules screen with Cancel; scheduled runs still meet every card |
+| R1 | **No deletion.** Recurring runs make a conversation per occurrence; storage grows without bound | High for Phase 9 | 30-minute minimum interval, 20 live schedules, 1-minute minimum lead, `target: "this"` for light schedules, Hide; adopt PR #12562 when released ([F8](#f8-deletion-readiness)) |
+| R2 | **Persistent prompt injection:** an injected agent schedules work that runs daily, unattended | High | `write /schedules/<conversationId>` card with the full message and prompt, Once only; Schedules screen with Cancel; scheduled runs still meet every card |
 | R3 | **Ceilings are advisory against malicious extension code**; grants from a child's card are runtime-wide | Medium (accepted in §7.3 already) | Narrow-only design, Once as the child card's default, real enforcement with Phase 11's two actors |
-| R4 | **The awake cap or a Task Manager Stop silences schedules** | Medium | `scheduledAt` alarm under the cap ([F6](#f6-scheduled-runs-and-the-waker)); Stop shown on the Schedules screen |
+| R4 | **The awake cap or a Task Manager Stop silences schedules** | Medium | `alarmAt` alarm under the cap ([F6](#f6-scheduled-runs-and-the-waker)); Stop shown on the Schedules screen |
 | R5 | **PR #12562's API changes** before release | Low | Nothing in 7-0..9 calls it; only [F8](#f8-deletion-readiness) waits on it |
 | R6 | **Retry repeats side effects** of tools in the retried turn | Medium | Cards for `ask` capabilities appear again; documented on the action |
 | R7 | **Unattended spend:** subagents and recurring runs call paid models with nobody watching | Medium | `maxTurns` per role (default 50), at most 4 live subagents, schedule limits; consider the §12 background budget if use shows a need |
@@ -589,24 +677,24 @@ Each with the recommended ruling. "OQ" numbers are for the plans to cite.
 | OQ-8 | Can a subagent hold fewer permissions than its parent, and how? | **Yes, by narrowing only:** Durable `tools` for the tool surface, a Rust-applied capability ceiling (`grants ∩ ceiling`, deny without a card) for capabilities; never wider than the parent. |
 | OQ-9 | May the user message a running foreground subagent? | **No** in Phase 7 (Stop only); allowed once its owner task has ended. Background subagents (Phase 9) are messaged through the `subagent` tool by the agent. |
 | OQ-10 | Where does a scheduled run execute? | **A new `scheduled` child per occurrence** by default for recurring schedules; **the creating conversation** by default for one-shot reminders. |
-| OQ-11 | Does creating a schedule need an approval? | **Yes:** capability `schedule:create`, ask, Once only, card shows prompt, recurrence, target and role. |
+| OQ-11 | Does creating a schedule need an approval? | **Yes:** capability `write /schedules/<conversationId>`, ask, Once only (no lasting grant); the card shows label, when, message, prompt, start and report in full (the recurring slice adds recurrence, target and role). |
 | OQ-12 | Should Rust keep its own registry of approved schedules and refuse unknown ones at fire time? | **No** for Phase 9: the runtime drives every wake anyway, so a registry would be advisory; revisit with Phase 11. |
 | OQ-13 | Recurrence format and time-zone math? | **The small `When` union in [F7](#f7-recurrence), computed in Rust with `jiff` 1.1.0.** No RRULE until Phase 6's calendar brings one. |
 | OQ-14 | React to time-zone changes before the next fire? | **No**: recompute at each fire; at most one occurrence shifts. |
 | OQ-15 | Missed and overlapping occurrences? | **Coalesce missed into one late run; skip on overlap.** |
 | OQ-16 | Limits? | **≥ 30 min interval, ≤ 20 live schedules, ≤ 4 live subagents per parent, `maxTurns` 50 default.** |
-| OQ-17 | Should the awake cap's pause keep schedule alarms? | **Yes**, through `scheduledAt` ([F6](#f6-scheduled-runs-and-the-waker)). |
+| OQ-17 | Should the awake cap's pause keep schedule alarms? | **Yes**, through `alarmAt` ([F6](#f6-scheduled-runs-and-the-waker)). |
 | OQ-18 | Include "Edit message" in Phase 8 (not on the owner's list)? | **Yes**: same mechanism as retry, and Pi's `/tree` does it. |
 | OQ-19 | Replace `pidroid.conversations` or extend it? | **Replace** with `pidroid.tree` + `pidroid.node` (new kinds) and refuse old data dirs (`CLAUDE.md`). |
 | OQ-20 | Are child runs in the conversation list? | **No**: reached from the parent, the Inbox and the Schedules screen. |
-| OQ-21 | How does a finished scheduled run tell the user? | **Rust** adds the Inbox notice and the notification from `scheduled_run_done`; not `device:notify.post`. |
+| OQ-21 | How does a finished scheduled run tell the user? | **JavaScript** posts the notification through `pidroid:device` `notify` with `conversationId` (default-allow, so a background task may); Rust adds the Inbox notice for a failed run. Notifications are opt-in per schedule. |
 | OQ-22 | How is a report from a child marked? | **`entry: {kind: "pidroid.report", data}`** on the input (`PDH` L23–L28), not a text prefix. |
 
 ## Architecture spec updates
 
 At the end of Phase 7-0 and each later phase, edit the architecture spec:
-- §7.1: the cap's alarm-only plan for `scheduledAt` (Phase 9).
-- §7.3: the capability ceiling (Phase 7); `schedule:create` in the capability table (Phase 9); child cards naming
+- §7.1: the cap's alarm-only plan for `alarmAt` (Phase 9).
+- §7.3: the capability ceiling (Phase 7); `write /schedules/<conversationId>` in the capability table (Phase 9); child cards naming
   their asker and defaulting to Once (Phase 7).
 - §7.4: `pidroid.tree` and `pidroid.node` replace the conversation list document (7-0).
 - §12: remove "Subagents" from "Subagents and plan mode" (Phase 7).

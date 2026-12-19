@@ -1,6 +1,6 @@
 ---
 id: pid-pxk0
-status: open
+status: closed
 deps: [pid-ph42]
 links: []
 created: 2026-12-19T11:47:57Z

@@ -27,4 +27,6 @@ Where to look:
 
 Open question: whether the card was never published, was published and then lost before the Inbox read it, or the Inbox did not refresh. A test should distinguish these.
 
-Acceptance: after propose_source_change succeeds, a source card appears in the Inbox without reopening the app, shows the proposed commit and build/smoke result, and remains until answered. A regression test covers the full propose -> Inbox card -> answer path.
+## Acceptance Criteria
+
+After propose_source_change succeeds, a source card appears in the Inbox without reopening the app, shows the proposed commit and build/smoke result, and remains until answered. A regression test covers the full propose -> Inbox card -> answer path.

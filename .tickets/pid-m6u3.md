@@ -24,4 +24,6 @@ What to persist:
 - An approved proposal waiting for the agent to become idle.
 - Equivalent state for extension and skill proposals, or a shared proposal-store abstraction if they differ.
 
-Acceptance: after a process death, a pending source proposal is still in the Inbox and can be answered; an approved proposal still installs when the agent next becomes idle; no duplicate proposal is required. Tests cover recovery at each state (staged/evaluating, card pending, approved waiting to install).
+## Acceptance Criteria
+
+After a process death, a pending source proposal is still in the Inbox and can be answered; an approved proposal still installs when the agent next becomes idle; no duplicate proposal is required. Tests cover recovery at each state (staged/evaluating, card pending, approved waiting to install).

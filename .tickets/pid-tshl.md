@@ -6,7 +6,7 @@ links: []
 created: 2026-12-19T01:41:52Z
 type: feature
 priority: 1
-tags: [ui,  ux,  owner-observations]
+tags: [ui, ux, owner-observations]
 ---
 # Make URLs in conversation text tappable
 
@@ -26,9 +26,7 @@ Details:
 - A bare URL that the Markdown parser autolinks should get the same treatment as an explicit Markdown link.
 - Do not open anything without a tap, and let the existing Rust link policy decide schemes and approval. Non-http(s) links should follow that policy rather than a new UI-side allowlist.
 
-Acceptance: tapping an http(s) link in an assistant or user message opens it externally, or shows the existing link-approval card, and the page keeps working when the link is denied. A widget test covers the tap callback and that plainLinks surfaces still have no tap target.
-
 ## Acceptance Criteria
 
-Tapping an http(s) link in conversation Markdown opens it through the existing trusted link path (Gateway.openLink / device:intents.open), showing its approval card when needed. Selection and copy still work, nothing opens without a tap, and A2UI surfaces with plainLinks stay inert.
+Tapping an http(s) link in an assistant or user message opens it through the existing trusted link path (Gateway.openLink / device:intents.open), showing its approval card when needed, and the page keeps working when the link is denied. Selection and copy still work, nothing opens without a tap, and A2UI surfaces with plainLinks stay inert. A widget test covers the tap callback and that plainLinks surfaces still have no tap target.
 

@@ -1,0 +1,25 @@
+---
+id: pid-pdgl
+status: open
+deps: []
+links: []
+created: 2026-12-19T14:21:43Z
+type: chore
+priority: 3
+external-ref: gh-146
+parent: pid-zjnl
+tags: [phase-15, review]
+---
+# Schedule early slice: deferred review minors
+
+Small review findings deferred from the early schedule slice (PR #146). Tick each when fixed; drop any the final branch review fixes.
+
+- [ ] SystemClock::local_offset_secs uses libc while Clock::zone uses jiff (two sources of zone truth); verify time_now's zone on a device.
+- [ ] Check whether serde_json preserve_order is on, since args_text pinning relies on it.
+- [ ] A schedule sleeping past due could re-fire the alarm once per cap window (bounded); a pause test uses a fixed 200 ms sleep; doc wrapping in agent.rs from_js and the app.rs module doc.
+- [ ] A forging app can store unbounded tap signals on a live task; a second pending tap overwrites the first during a cold start.
+- [ ] USER_SIDE in harness-adapter.ts omits the scheduled kinds; an empty label renders "Scheduled: ".
+- [ ] Schedule dedupe relies on the item not being pruned (a createTask key would be sturdier); long lines in tools.ts; the section shows "due" for waiting and running items.
+- [ ] A cancel between the due snapshot and the post can still show the reminder; the notice entry is written even when the post failed; cancelSchedule doc wrap.
+- [ ] Loose regex assertions in the schedule copy test.
+
