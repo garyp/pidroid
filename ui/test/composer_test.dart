@@ -842,7 +842,7 @@ void main() {
     expect(find.byIcon(Icons.stop), findsOneWidget);
     await tester.tap(find.byTooltip('Stop'));
     await tester.pump();
-    expect(gateway.calls, contains('stopTurn'));
+    expect(gateway.calls, contains('stopTurn(7)'));
     turn.complete(const UiSubmitResult(status: UiSubmitStatus.stopped));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Stop'), findsNothing);
@@ -889,7 +889,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('Stop'));
     await tester.pump();
-    expect(gateway.calls, contains('stopTurn'));
+    expect(gateway.calls, contains('stopTurn(7)'));
     expect(find.text("Couldn't stop the reply; try again."), findsOneWidget);
     // Let that message go before the next one shows.
     tester

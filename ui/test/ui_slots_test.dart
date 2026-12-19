@@ -408,6 +408,37 @@ void main() {
     expect(gateway.calls, ['answerCustomInput(7, 1, null)']);
   });
 
+  // Spec §5.6: Stop cancels the conversation's runs, so it is there while one is live, beside
+  // Send with no send running.
+  testWidgets('stop_shows_while_a_run_is_live', (tester) async {
+    final gateway = await onChat(tester);
+    expect(find.byTooltip('Stop'), findsNothing);
+    gateway.emitSlots(slotsOf(liveRuns: ['7']));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Stop'), findsOneWidget);
+    expect(find.byTooltip('Send'), findsOneWidget);
+    await tester.tap(find.byTooltip('Stop'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('stopTurn(1)'));
+    gateway.emitSlots(slotsOf());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Stop'), findsNothing);
+  });
+
+  // The dialog hides the composer, and its Stop with it: the dialog's header offers Stop.
+  testWidgets('dialog_offers_stop', (tester) async {
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: greenDialog(), liveRuns: ['7']));
+    await tester.pumpAndSettle();
+    expect(find.byType(Composer), findsNothing);
+    expect(find.byTooltip('Stop'), findsOneWidget);
+    await tester.tap(find.byTooltip('Stop'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('stopTurn(1)'));
+    // Stop is not a cancel: the dialog's answer is left to Rust's stop.
+    expect(gateway.calls, isNot(contains('answerCustomInput(7, 1, null)')));
+  });
+
   testWidgets('long_dialog_scrolls_within_its_cap', (tester) async {
     tester.view
       ..physicalSize = const Size(800, 600)

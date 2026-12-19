@@ -902,13 +902,15 @@ pub async fn stop_blocked_tasks(id: i64) -> Result<(), UiError> {
     run(|app| async move { app.stop_blocked_tasks(id).await }).await
 }
 
-/// **Stop** in the composer while a turn runs: aborts the work of the conversation each running
-/// [`submit`] went to (the one Rust resolved, whatever the UI shows meanwhile), and discards the
-/// runtime (as after a crash) if its turn has not ended within about 10 s. The stopped turn's
-/// submit then returns [`UiSubmitStatus::Stopped`] (or, after a discard, throws). Nothing
-/// running: nothing is stopped. `not_running` while PiDroid starts.
-pub async fn stop_turn() -> Result<(), UiError> {
-    run(|app| async move { app.stop_composer_turn().await }).await
+/// **Stop** in the composer while a turn or an extension run is live: aborts the work of the
+/// conversation each running [`submit`] went to (the one Rust resolved, whatever the UI shows
+/// meanwhile) and of `conversation_id`, the conversation the UI shows, when it has live runs (its
+/// runs end and their dialogs go), and discards the runtime (as after a crash) if a turn has not
+/// ended within about 10 s. The stopped turn's submit then returns [`UiSubmitStatus::Stopped`]
+/// (or, after a discard, throws). Nothing running: nothing is stopped. `not_running` while
+/// PiDroid starts.
+pub async fn stop_turn(conversation_id: Option<String>) -> Result<(), UiError> {
+    run(|app| async move { app.stop_composer_turn(conversation_id.as_deref()).await }).await
 }
 
 /// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it

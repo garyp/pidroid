@@ -342,8 +342,9 @@ function dialogs(lease: string, read: (n: number) => Promise<{ value?: unknown; 
 
 /**
  * One pass of run `taskId`: its gate (binding the lease to the route), then its handler with a context whose signal
- * is bound to the lease and stopped with `stop`. Resolves with the run's outcome, parked on a dialog, or `stopped` when
- * the handler failed after `stop` fired; never throws for the handler's sake.
+ * is bound to the lease and stopped with `stop`. Resolves with the run's outcome, parked on a dialog, or `stopped` as
+ * soon as `stop` fires (the handler may still be running then; its context is cancelled); never throws for the
+ * handler's sake.
  */
 async function runHandler(
   taskId: string,
@@ -367,8 +368,16 @@ async function runHandler(
     return done(failed(missing(request)));
   }
   const run = withCancel(context);
-  const cancel = () => run.cancel();
+  // Stop or a close ends the pass at once, whether or not the handler heeds its signal: a handler that hangs must not
+  // hold the task (Durable joins the run invocation before it runs the abort, and a close waits for it).
+  let stopped: (pass: Pass) => void = () => {};
+  const halted = new Promise<Pass>(resolve => (stopped = resolve));
+  const cancel = () => {
+    run.cancel();
+    stopped({ kind: "stopped" });
+  };
   stop.addEventListener("abort", cancel);
+  if (stop.aborted) cancel();
   const signal = run.context.abortSignal as AbortSignal;
   bindCall(run.context, lease);
   bindSignal(signal, lease);
@@ -386,7 +395,8 @@ async function runHandler(
     const ran = Promise.resolve()
       .then(() => handler(ctx))
       .then(() => done({ status: "completed", result: null }));
-    return await Promise.race([ran, parked.then((n): Pass => ({ kind: "park", n }))]);
+    const pass = await Promise.race([ran, halted, parked.then((n): Pass => ({ kind: "park", n }))]);
+    return stop.aborted && pass.kind !== "park" ? { kind: "stopped" } : pass;
   } catch (e) {
     if (stop.aborted) return { kind: "stopped" };
     const why = e instanceof Error ? e.message : String(e);

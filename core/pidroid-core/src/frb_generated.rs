@@ -3084,11 +3084,12 @@ fn wire__crate__ui__api__stop_turn_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_conversation_id = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
-                        let output_ok = crate::ui::api::stop_turn().await?;
+                        let output_ok = crate::ui::api::stop_turn(api_conversation_id).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

@@ -349,7 +349,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateUiApiStopBlockedTasks({required PlatformInt64 id});
 
-  Future<void> crateUiApiStopTurn();
+  Future<void> crateUiApiStopTurn({String? conversationId});
 
   Future<UiSubmitResult> crateUiApiSubmit({
     required String text,
@@ -2936,11 +2936,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "stop_blocked_tasks", argNames: ["id"]);
 
   @override
-  Future<void> crateUiApiStopTurn() {
+  Future<void> crateUiApiStopTurn({String? conversationId}) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_String(conversationId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2953,14 +2954,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiStopTurnConstMeta,
-        argValues: [],
+        argValues: [conversationId],
         apiImpl: this,
       ),
     );
   }
 
   TaskConstMeta get kCrateUiApiStopTurnConstMeta =>
-      const TaskConstMeta(debugName: "stop_turn", argNames: []);
+      const TaskConstMeta(debugName: "stop_turn", argNames: ["conversationId"]);
 
   @override
   Future<UiSubmitResult> crateUiApiSubmit({

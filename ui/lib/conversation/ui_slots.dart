@@ -244,10 +244,12 @@ class _UiSlotSurfaceViewState extends State<UiSlotSurfaceView> {
 }
 
 /// An extension run's dialog ([UiCustomInput]) in place of the composer: a trusted header
-/// naming the extension Rust routed the run to, with a Cancel button, over the run's title and
-/// surface in an [AgentContentFrame]. Taps inside it go to the agent under the surface key
-/// `custom:<run>:<n>`, and Rust takes the first as the dialog's answer; [onCancel] answers it
-/// with nothing (the close button; the shell sends Android Back there too).
+/// naming the extension Rust routed the run to, with Stop and Cancel buttons, over the run's
+/// title and surface in an [AgentContentFrame]. Taps inside it go to the agent under the surface
+/// key `custom:<run>:<n>`, and Rust takes the first as the dialog's answer; [onCancel] answers it
+/// with nothing (the close button; the shell sends Android Back there too). [onStop] is the
+/// composer's Stop, which the dialog hides: it cancels the conversation's runs (spec
+/// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6).
 class UiCustomInputView extends StatelessWidget {
   const UiCustomInputView({
     super.key,
@@ -255,12 +257,14 @@ class UiCustomInputView extends StatelessWidget {
     required this.conversationId,
     required this.onCancel,
     required this.room,
+    this.onStop,
     this.live,
   });
 
   final UiCustomInput input;
   final String conversationId;
   final VoidCallback onCancel;
+  final VoidCallback? onStop;
   final UiLive? live;
 
   /// The height the screen has for the chat, the composer and their slots (the Scaffold's
@@ -293,6 +297,12 @@ class UiCustomInputView extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
         ),
+        if (onStop case final stop?)
+          IconButton(
+            icon: const Icon(Icons.stop),
+            tooltip: 'Stop',
+            onPressed: stop,
+          ),
         IconButton(
           icon: const Icon(Icons.close),
           tooltip: 'Cancel',

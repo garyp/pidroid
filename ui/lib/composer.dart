@@ -84,6 +84,7 @@ class Composer extends StatefulWidget {
     this.commands,
     this.onCommand,
     this.onStop,
+    this.runsLive = false,
   });
 
   final ComposerState state;
@@ -104,6 +105,11 @@ class Composer extends StatefulWidget {
   /// running turn to end (its `onSend` future then completes). Null: no Stop (the button
   /// shows disabled).
   final Future<void> Function()? onStop;
+
+  /// An extension run is live in the conversation shown: **Stop** shows beside Send even with
+  /// no send running, since Stop cancels the conversation's runs (spec
+  /// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6).
+  final bool runsLive;
 
   /// The skills as Settings lists them; the picker offers those whose state is `on`.
   final Future<List<UiSkill>> Function() skills;
@@ -419,22 +425,30 @@ class _ComposerWidgetState extends State<Composer> {
                   ),
                 ),
               ),
-              // While a turn runs, Send becomes Stop; it returns when the turn ends.
+              // While a turn runs, Send becomes Stop; it returns when the turn ends. While only
+              // a run is live, Stop shows beside Send.
               ValueListenableBuilder(
                 valueListenable: _state.running,
-                builder: (context, running, _) => running
-                    ? IconButton(
-                        tooltip: 'Stop',
-                        icon: const Icon(Icons.stop),
-                        onPressed: widget.onStop == null || _stopping
-                            ? null
-                            : _stop,
-                      )
-                    : IconButton(
-                        tooltip: 'Send',
-                        icon: const Icon(Icons.send),
-                        onPressed: _send,
-                      ),
+                builder: (context, running, _) {
+                  final stop = IconButton(
+                    tooltip: 'Stop',
+                    icon: const Icon(Icons.stop),
+                    onPressed: widget.onStop == null || _stopping
+                        ? null
+                        : _stop,
+                  );
+                  if (running) return stop;
+                  final send = IconButton(
+                    tooltip: 'Send',
+                    icon: const Icon(Icons.send),
+                    onPressed: _send,
+                  );
+                  if (!widget.runsLive) return send;
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [stop, send],
+                  );
+                },
               ),
             ],
           ),

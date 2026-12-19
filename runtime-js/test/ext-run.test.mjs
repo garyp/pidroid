@@ -653,3 +653,39 @@ test("close_while_handler_runs_sends_no_failure_and_reruns", async () => {
     m.forgetExtensionUi("acme");
   }
 });
+
+test("abort_ends_a_hung_handler", async () => {
+  const calls = host();
+  let started;
+  const running = new Promise(resolve => (started = resolve));
+  // A handler that never settles and ignores its signal.
+  m.bind("acme").onAction(async () => {
+    started();
+    await new Promise(() => {});
+  });
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const registry = m.createRegistry();
+  registry.install(m.ExtRun);
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    const taskId = await m.startRun(harness, conversation.id, tap("acme", "go"), "route-1");
+    harness.resume();
+    await running;
+    await harness.abortTask(taskId, ctx);
+    const settled = await harness.waitForTask(taskId, ctx);
+    assert.equal(settled.state.outcome.status, "aborted", JSON.stringify(settled));
+    // Stopped, not failed: no failure notice; the abort handler ends the lease once it has committed.
+    while (calls.broker_task_ended.length === 0) await settle();
+    assert.deepEqual(calls.ui_run_notice, []);
+    assert.deepEqual(calls.broker_task_ended, [{ taskId: String(taskId) }]);
+  } finally {
+    await harness.close(ctx);
+    m.forgetExtensionUi("acme");
+  }
+});

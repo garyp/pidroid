@@ -505,14 +505,15 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// **Stop** in the composer: asks Rust to end the running send's turn ([Gateway.stopTurn]:
-  /// Rust stops the conversation it submitted to, so no id is guessed here); the send then
-  /// completes. A refusal is reported, and the send is no longer treated as stopped: a real
-  /// failure later shows its error and puts the text back.
+  /// **Stop** in the composer or a run's dialog: asks Rust to end the running send's turn
+  /// ([Gateway.stopTurn]: Rust stops the conversation it submitted to, so no id is guessed for
+  /// it) and the extension runs of the conversation shown; the send then completes. A refusal
+  /// is reported, and the send is no longer treated as stopped: a real failure later shows its
+  /// error and puts the text back.
   Future<void> _stop() async {
     _stopAsked = true;
     try {
-      await _gateway.stopTurn();
+      await _gateway.stopTurn(conversationId: _current);
     } catch (e) {
       _stopAsked = false;
       _tell(switch (e) {
@@ -808,6 +809,7 @@ class _PidroidShellState extends State<PidroidShell> {
                     conversationId: current,
                     live: _live,
                     onCancel: () => unawaited(_cancelCustomInput(custom)),
+                    onStop: () => unawaited(_stop()),
                     room: box.maxHeight,
                   ),
                 )
@@ -817,6 +819,9 @@ class _PidroidShellState extends State<PidroidShell> {
                   state: _composer,
                   onSend: _send,
                   onStop: _stop,
+                  runsLive:
+                      _tab == ShellTab.chat &&
+                      (_slots?.liveRuns.isNotEmpty ?? false),
                   onAttach: _attach,
                   skills: _gateway.skills,
                   templates: _gateway.promptTemplates,

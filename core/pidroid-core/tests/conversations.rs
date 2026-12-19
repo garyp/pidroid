@@ -278,7 +278,9 @@ async fn stop_goes_to_submitted_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     // Nothing running: nothing to stop.
-    within("idle stop", app.stop_composer_turn()).await.unwrap();
+    within("idle stop", app.stop_composer_turn(None))
+        .await
+        .unwrap();
     let mut live = app.watch_live();
     let app2 = app.clone();
     let turn_a = tokio::spawn(async move { app2.submit_text("in A", vec![]).await });
@@ -287,7 +289,7 @@ async fn stop_goes_to_submitted_conversation() {
     // What the screen shows is B as soon as `new_conversation` returns.
     assert_eq!(app.watch_conversation().borrow().conversation_id, b);
     shown(&app, &b).await;
-    within("stop", app.stop_composer_turn()).await.unwrap();
+    within("stop", app.stop_composer_turn(None)).await.unwrap();
     let out = within("A's turn", turn_a).await.unwrap();
     assert!(
         matches!(&out, Err(e) if format!("{e:?}").contains("Unanswered: aborted")),
@@ -315,7 +317,7 @@ async fn stop_composer_tries_every_turn() {
     until("A busy", &mut live, |l| l.busy).await;
     // Sorts before A's decimal id, so it is tried (and fails) first.
     app.debug_add_composer_turn("!not-a-conversation");
-    let res = within("stop", app.stop_composer_turn()).await;
+    let res = within("stop", app.stop_composer_turn(None)).await;
     assert!(
         matches!(&res, Err(e) if format!("{e:?}").contains("not a decimal conversation id")),
         "{res:?}"

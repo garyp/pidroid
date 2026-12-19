@@ -1363,3 +1363,79 @@ async fn run_waiting_on_card_releases_agent_and_resumes_on_answer() {
     .await;
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// Extension `hanger`: its command `hang` awaits a promise that never settles and ignores its
+/// signal.
+fn hanger() -> pidroid_core::ext::Snapshot {
+    inline(
+        "hanger",
+        r#"import { defineExtension } from "@earendil-works/pi-durable";
+import { registerCommand } from "pidroid:ui";
+export const E = defineExtension({ name: "hanger", tools: [] });
+registerCommand("hang", { description: "Hangs", handler: async () => { await new Promise(() => {}); } });
+"#,
+    )
+}
+
+/// The composer's Stop with no send running stops the runs of the conversation the UI shows
+/// (spec §5.6): a run parked on a dialog, and a run whose handler hangs and ignores its signal
+/// (its task ends `aborted`, so it no longer holds the runtime). Runs of another conversation
+/// are left alone.
+#[tokio::test]
+async fn stop_with_no_turn_cancels_shown_conversations_runs() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker(), hanger()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    // Another conversation's Stop leaves this one's run.
+    within("stop elsewhere", app.stop_composer_turn(Some("99")))
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(dir.path()).map(|c| c.run_id),
+        Some(first.run_id.clone())
+    );
+    within("stop", app.stop_composer_turn(Some(FIRST)))
+        .await
+        .unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    within("aborted", async {
+        while task_status(&app, &first.run_id).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    commands(&app, 1).await;
+    within("run", app.run_command(FIRST, "hanger/hang", ""))
+        .await
+        .unwrap();
+    let hung = within("the hung run", async {
+        loop {
+            if let Some(id) = read_live_runs(&policy_db(dir.path()), FIRST)
+                .unwrap()
+                .into_iter()
+                .next()
+            {
+                return id;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("stop", app.stop_composer_turn(Some(FIRST)))
+        .await
+        .unwrap();
+    within("aborted", async {
+        while task_status(&app, &hung).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(runs(dir.path()), 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
