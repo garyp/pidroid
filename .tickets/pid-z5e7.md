@@ -1,6 +1,6 @@
 ---
 id: pid-z5e7
-status: open
+status: closed
 deps: [pid-pxk0, pid-yape]
 links: []
 created: 2026-12-19T11:47:57Z

@@ -16,3 +16,9 @@ core/pidroid-core/tests/app.rs failed_js_build_retries_into_running fails with '
 
 The test passes in a fresh cloud checkout after the documented setup, or the helper tolerates a base without a prefilled cache.
 
+
+## Notes
+
+**2026-12-19T18:23:50Z**
+
+2026-12-19: passes inside scripts/test.sh (which builds runtime-js/dist/base-cache first); it fails only in a bare cargo test run where base-cache/ is absent. Fix still wanted: the helper should tolerate a missing base-cache/.
