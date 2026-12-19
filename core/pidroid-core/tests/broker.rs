@@ -1926,6 +1926,25 @@ fn schedule_request_asks_once_with_its_rows() {
     assert!(Request::schedule("abc", json!({"label": "x", "when": "in 2h"})).is_err());
 }
 
+/// A schedule's label is the notification title, so the request refuses what `notify` would refuse.
+#[test]
+fn schedule_label_follows_the_notification_title_rules() {
+    let with = |label: &str| Request::schedule("42", json!({"label": label, "when": "in 2h"}));
+    for refused in [
+        "PiDroid backup check",
+        "  pidroid backup",
+        "line\nbreak",
+        "bell\u{7}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} Family dinner",
+        "bidi\u{202e}mark",
+        "sep\u{2028}arator",
+    ] {
+        assert!(with(refused).is_err(), "{refused:?}");
+    }
+    assert!(with("\u{1f4a7} Water the plants").is_ok());
+    assert!(with("Pi droid").is_ok());
+}
+
 /// Plan 2e decision 2: "Once" covers exactly the card's arguments (as text; built from a `Value`, key order aside); "Always"
 /// covers the tool with any arguments.
 #[test]

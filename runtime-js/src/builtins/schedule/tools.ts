@@ -30,12 +30,19 @@ export function whenText(args: JsonObject): string | undefined {
   return undefined;
 }
 
+const LABEL_NOTICE =
+  '`label` is the notification title: no line breaks, control or invisible formatting characters (such as the joiner in combined emoji), and it can\'t start with "PiDroid".';
+
+/** Whether `label` would be refused as a notification title: it starts with "PiDroid", or has a control, format or line/paragraph separator character. */
+const labelProblem = (label: string) => /^pidroid/i.test(label.trim()) || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label);
+
 /** What is wrong with the shape of `args` (lengths and which fields go together), as a sentence; `undefined` when nothing. */
 export function shapeProblem(args: JsonObject): string | undefined {
   const { label, message, prompt, start, report } = args;
   if (typeof label !== "string" || chars(label.trim()) < 1 || chars(label) > MAX_LABEL) {
     return `\`label\` must be 1 to ${MAX_LABEL} characters.`;
   }
+  if (labelProblem(label)) return LABEL_NOTICE;
   const when = whenText(args);
   if (when === undefined) return "Give exactly one of `at` and `after`.";
   if (chars(when) > MAX_WHEN) return `\`at\` or \`after\` is too long (at most ${MAX_WHEN} characters).`;
@@ -59,15 +66,17 @@ export function shapeProblem(args: JsonObject): string | undefined {
 
 const text = (t: string, isError = false) => ({ output: [{ type: "text" as const, text: t }], ...(isError ? { isError } : {}) });
 
+const reportClause = (item: Pick<ScheduleItem, "report">) =>
+  item.report ? " When you finish, the start of your reply is shown to the user in a notification." : "";
+
 /** What happens at the due time, in a sentence for the model. */
 function whatHappens(item: Pick<ScheduleItem, "message" | "prompt" | "start" | "report">): string {
   if (item.prompt === undefined) return "At that time the user gets a notification and a note in this conversation; you do not run.";
   if (item.start === "on_open") {
-    return "At that time the user gets a notification; when they open it, the prompt is delivered to you.";
+    return `At that time the user gets a notification; when they open it, the prompt is delivered to you.${reportClause(item)}`;
   }
   const notified = item.message === undefined ? "" : "The user gets a notification, and ";
-  const report = item.report ? " When you finish, the start of your reply is shown to the user in a notification." : "";
-  return `${notified}${notified ? "t" : "T"}he prompt is delivered to you at that time.${report}`;
+  return `${notified}${notified ? "t" : "T"}he prompt is delivered to you at that time.${reportClause(item)}`;
 }
 
 /** The unfinished schedule tasks across the app. */
@@ -267,10 +276,16 @@ export const scheduleCancel = defineTool({
   execute: async (args, api, context) => {
     const item = (await api.snapshot(Schedules, api.conversationId, context))?.items.find(entry => entry.id === args.id);
     if (!item) return text(`No schedule ${args.id}.`, true);
+    if (item.status === "cancelled" && item.note === "cancelled by request") return cancelled(args.id);
     if (isFinished(item)) return text(`${args.id} already finished.`, true);
 
     const delivered = await api.commit(tx => cancelSchedule(tx, api.conversationId, item, api.now()), context);
     if (!delivered) return text(`${args.id} already finished.`, true);
-    return { output: [{ type: "text", text: `Cancelled ${args.id}.` }], details: { id: args.id, status: "cancelled" } };
+    return cancelled(args.id);
   },
+});
+
+const cancelled = (id: string) => ({
+  output: [{ type: "text" as const, text: `Cancelled ${id}.` }],
+  details: { id, status: "cancelled" },
 });

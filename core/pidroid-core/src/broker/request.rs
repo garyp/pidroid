@@ -31,6 +31,7 @@ use super::capability::{compact_json, is_identifier, parse_http_url};
 use super::path::{self, ResourcePath, Root, Verb};
 use super::wire;
 use crate::device::decl;
+use crate::device::kinds::{self, TextRule};
 
 /// A validated request. Built only by [`Request::new`] and the builders that call it.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +61,22 @@ const SCHEDULE_LABEL_MAX: usize = 100;
 const SCHEDULE_WHEN_MAX: usize = 64;
 const SCHEDULE_MESSAGE_MAX: usize = 1_000;
 const SCHEDULE_PROMPT_MAX: usize = 4_000;
+
+/// A schedule's label is the notification title, so it must pass the `notify` title rules (`card_title`,
+/// no title posing as PiDroid) and hold no line break, which a title would turn into a space.
+fn schedule_label_checked(label: &str) -> Result<(), RequestError> {
+    let rule = TextRule {
+        card_title: true,
+        ..TextRule::default()
+    };
+    let plain = kinds::card_title(label).is_some_and(|shown| shown == label);
+    if plain && kinds::check_text(label, rule).is_ok() {
+        return Ok(());
+    }
+    Err(bad(
+        "a schedule's label is the notification title: no line breaks, control or invisible formatting characters, and it cannot start with \"PiDroid\"",
+    ))
+}
 
 /// Whether `m` is an HTTP method token (RFC 9110 `token`).
 fn is_method_token(m: &str) -> bool {
@@ -274,6 +291,9 @@ impl Request {
                         return Err(bad(format!(
                             "a schedule's {k} must be 1 to {max} characters"
                         )));
+                    }
+                    if k == "label" {
+                        schedule_label_checked(s)?;
                     }
                 }
                 ("label" | "when" | "message" | "prompt" | "start", _) => {
