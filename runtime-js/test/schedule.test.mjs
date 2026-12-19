@@ -247,6 +247,17 @@ test("an offset without seconds is read", () =>
     ]);
   }));
 
+test("an impossible date or offset is refused", () =>
+  withSession(async ({ say, state }) => {
+    const bad = ["2027-02-30T09:00Z", "2027-13-05T09:00Z", "2027-01-00T09:00Z", "2027-01-32T09:00Z", "2027-01-05T24:00Z", "2027-01-05T09:60Z", "2027-01-05T09:00+24:00", "2027-01-05T09:00+99:99", "2027-01-05T09:00-01:60"];
+    const results = await say(bad.map(at => ["schedule_create", { label: "x", at, message: "m" }]));
+    results.forEach((r, i) => {
+      assert.equal(r.isError, true, bad[i]);
+      assert.equal(r.text, "Could not read `at`: that is not a valid date and time.", bad[i]);
+    });
+    assert.deepEqual(await state(), { items: [], tasks: 0 });
+  }));
+
 test("create describes what will happen, with singular and plural units", () =>
   withSession(async ({ say }) => {
     const results = await say([

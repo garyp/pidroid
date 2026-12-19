@@ -20,7 +20,11 @@ function parseWithOffset(value: string): number {
   if (!m) return NaN;
   const [, y, mo, d, h, mi, sec, sign, oh, om] = m;
   if (Number(h) > 23 || Number(mi) > 59 || Number(sec ?? 0) > 59) return NaN;
+  if (Number(oh ?? 0) > 23 || Number(om ?? 0) > 59) return NaN;
   const utc = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(sec ?? 0));
+  // Date.UTC rolls an impossible date over (February 30 becomes March 2): the date must read back as given.
+  const back = new Date(utc);
+  if (back.getUTCFullYear() !== Number(y) || back.getUTCMonth() !== Number(mo) - 1 || back.getUTCDate() !== Number(d)) return NaN;
   const offset = sign === undefined ? 0 : (sign === "-" ? -1 : 1) * (Number(oh) * 60 + Number(om)) * MINUTE;
   return utc - offset;
 }
