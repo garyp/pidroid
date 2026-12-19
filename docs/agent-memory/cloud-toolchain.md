@@ -16,7 +16,8 @@ last-checked: 2026-12-19
   (2026-12-15), so Android builds failed on uncached dependencies. A session-local init script fixed it: every
   Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing the script until the owner approves, so ask first. A build that hit the 429s can leave
   broken jars in `~/.gradle/caches` ("Could not find implementation class"): stop the Gradle daemon and delete the
-  caches before retrying (confirmed again 2026-12-16). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
+  caches before retrying (confirmed again 2026-12-16). On 2026-12-19 the 429s came back on a fresh
+  `~/.gradle` and a retry two minutes later got them too. Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
 
   ```groovy
   def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
