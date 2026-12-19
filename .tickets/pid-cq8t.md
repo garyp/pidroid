@@ -1,0 +1,20 @@
+---
+id: pid-cq8t
+status: open
+deps: []
+links: [pid-78vj]
+created: 2026-12-18T14:54:02Z
+type: feature
+priority: 3
+tags: [ui, ux, core, owner-observations]
+---
+# Show a pending extension proposal inline in its conversation, as well as the Inbox
+
+Owner observation (2026-12-18): "When the agent proposes installing an extension inside of a conversation, currently it only goes to the inbox. It would be nice if it also showed up in the conversation itself so I could approve it right away without having to navigate to the inbox first, but still have it in the inbox if I don't want to deal with it right away so I can come back to it later."
+
+Pending approvals already behave this way: the card shows under its tool-call row in the conversation (ui/lib/conversation/conversation_page.dart) and stays in the Inbox. An extension proposal only appears in the Inbox (ui/lib/trusted/extension_card.dart). Pointers: propose_extension in runtime-js/src/builtins/extension-install/index.ts, the staged proposal in core/pidroid-core/src/ext/proposal.rs, and UiExtensionProposal (core/pidroid-core/src/ui/api/types.rs), which carries no conversation or call anchor.
+
+Wanted: a pending proposal card appears in the conversation where it was proposed, can be answered there, and stays in the Inbox until answered. Answering in either place clears both without a reload; an unanswered proposal is still in the Inbox after a restart. Open question: whether skill and source proposals get the same treatment (they have the same gap with approvals).
+
+Acceptance: the install card appears under the proposing turn in its conversation and in the Inbox; installing or dismissing it in either place clears it in both; an unanswered one survives a restart.
+

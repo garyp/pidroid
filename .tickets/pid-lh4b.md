@@ -2,7 +2,7 @@
 id: pid-lh4b
 status: open
 deps: []
-links: []
+links: [pid-7zpp]
 created: 2026-12-03T23:10:01Z
 type: feature
 priority: 4

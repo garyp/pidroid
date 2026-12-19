@@ -61,8 +61,8 @@ resolves.
   named in the epic's description and carried by the epic and its children. Areas: `core`, `runtime-js`, `ui`, `android`, `a2ui`, `tests`,
   `tooling`, `docs`, `security`, `ux`. `review` is a deferred review finding; `flaky` is a flaky test; `upstream`
   waits on or reports to an upstream project. `owner` needs the owner's decision or action: don't close an `owner`
-  ticket without the owner's answer. `design` marks design work. Use these tags; add a new one to this list in the
-  same commit when none fits.
+  ticket without the owner's answer. `design` marks design work. `owner-observations` groups the UX observations the
+  owner files from using the app. Use these tags; add a new one to this list in the same commit when none fits.
 - **Links:** `--external-ref gh-<n>` for a garyp/pidroid PR or issue. `scripts/tk link` connects related tickets,
   e.g. follow-ups a design should consider.
 - **Writing one:** the title says what to do; the description says why, where (file paths) and the source (doc,
