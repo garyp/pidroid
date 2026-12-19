@@ -197,9 +197,19 @@ class FakeGateway implements Gateway {
   void emitSlots(UiSlots slots) =>
       _slotsController(slots.conversationId).add(slots);
 
+  /// Like the bridge: Rust refuses an empty conversation id, and the refusal reaches Dart as an
+  /// unhandled error (which fails the test), not through the stream's `onError`.
   @override
-  Stream<UiSlots> uiSlots(String conversationId) =>
-      _slotsController(conversationId).stream;
+  Stream<UiSlots> uiSlots(String conversationId) {
+    if (conversationId.isEmpty) {
+      unawaited(
+        Future<void>.error(
+          const UiError(code: 'invalid', message: 'not a conversation id'),
+        ),
+      );
+    }
+    return _slotsController(conversationId).stream;
+  }
 
   @override
   Stream<UiRunNotice> runNotices() => runNoticesController.stream;

@@ -226,6 +226,22 @@ void main() {
     expect(find.text('Down widget'), findsNothing);
   });
 
+  testWidgets('no_conversation_watches_no_slots', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      host(
+        gateway: gateway,
+        UiSlotsBuilder(
+          gateway: gateway,
+          conversationId: '',
+          builder: (context, slots, live) => Text('slots: $slots'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('slots: null'), findsOneWidget);
+  });
+
   testWidgets('app_data_binding_updates_without_a_slot_push', (tester) async {
     final gateway = FakeGateway();
     await tester.pumpWidget(

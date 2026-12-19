@@ -63,6 +63,7 @@ import 'package:pidroid/settings/skills_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/startup.dart';
+import 'package:pidroid/src/rust/ui/api.dart' show UiError;
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
@@ -700,6 +701,12 @@ void pidroidTest(
       await body(tester);
       final caught = tester.takeException();
       if (caught != null) throw StateError('framework exception: $caught');
+    } on UiError catch (e, stack) {
+      // The generated UiError has no toString: name its code and message in the failure.
+      Error.throwWithStackTrace(
+        StateError('UiError ${e.code}: ${e.message}'),
+        stack,
+      );
     } finally {
       _ms[name] = watch.elapsedMilliseconds;
     }

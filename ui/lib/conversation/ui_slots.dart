@@ -66,9 +66,13 @@ class _UiSlotsBuilderState extends State<UiSlotsBuilder> {
   }
 
   void _subscribe() {
-    _slotsSub = widget.gateway
-        .uiSlots(widget.conversationId)
-        .listen((s) => setState(() => _slots = s), onError: (Object _) {});
+    // No conversation shown yet (an empty id): nothing to watch. Rust refuses an id that is not
+    // a conversation's, and a refused watch reaches Dart as an unhandled error, not `onError`.
+    if (widget.conversationId.isNotEmpty) {
+      _slotsSub = widget.gateway
+          .uiSlots(widget.conversationId)
+          .listen((s) => setState(() => _slots = s), onError: (Object _) {});
+    }
     _liveSub = widget.gateway.live().listen(
       (l) => setState(() => _live = l),
       onError: (Object _) {},
