@@ -17,7 +17,7 @@ last-checked: 2026-12-19
   Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing the script until the owner approves, so ask first. A build that hit the 429s can leave
   broken jars in `~/.gradle/caches` ("Could not find implementation class"): stop the Gradle daemon and delete the
   caches before retrying (confirmed again 2026-12-16). On 2026-12-19 the 429s came back on a fresh
-  `~/.gradle` and a retry two minutes later got them too; the plugin portal also redirects jars to Central, so the script puts the mirror first among plugin repositories (a portal-first order failed the same day). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
+  `~/.gradle` and a retry two minutes later got them too; the plugin portal also redirects jars to Central, so the script puts the mirror first among plugin repositories and re-adds the portal only for a build that names none (Flutter's own `flutter_tools/gradle`; confirmed 2026-12-17 and 2026-12-19). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
 
   ```groovy
   def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
@@ -45,15 +45,6 @@ last-checked: 2026-12-19
   allprojects {
       redirect(buildscript.repositories)
       redirect(repositories)
-  }
-  ```
-  Flutter's own Gradle build (`flutter_tools/gradle`) declares no plugin repository and gets the plugin portal, which forwards
-  Kotlin artifacts to Maven Central (429). Also put the mirror first in `pluginManagement` and re-add the portal only when
-  that list then holds just the mirror, after the settings are evaluated (confirmed 2026-12-17, journey passed):
-  ```groovy
-  beforeSettings { s -> s.pluginManagement.repositories.maven { url = mirror } }  // after the redirect calls
-  gradle.settingsEvaluated { s ->
-      if (s.pluginManagement.repositories.size() == 1) s.pluginManagement.repositories.gradlePluginPortal()
   }
   ```
 - Robolectric's `gcp.mirrors.maven.org` (in `settings.gradle.kts` and the run-time jar URL in `app/build.gradle.kts`)
