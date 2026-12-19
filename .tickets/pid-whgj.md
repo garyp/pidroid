@@ -1,6 +1,6 @@
 ---
 id: pid-whgj
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-19T11:47:57Z
