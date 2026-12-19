@@ -1,6 +1,6 @@
 ---
 id: pid-zaj0
-status: open
+status: closed
 deps: [pid-ybsr, pid-ekxq, pid-whgj]
 links: []
 created: 2026-12-19T11:47:57Z
