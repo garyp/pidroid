@@ -1,0 +1,22 @@
+---
+id: pid-hhpk
+status: open
+deps: []
+links: []
+created: 2026-12-18T14:59:49Z
+type: feature
+priority: 3
+tags: [ui, ux, owner-observations]
+---
+# Syntax-highlight and colour the diff on the extension install card
+
+Owner request (2026-12-18): "when the install extension approval card shows, I want the diff to be syntax highlighted and colorized."
+
+Today the install card shows its diff as one monospace Text (ui/lib/trusted/extension_card.dart, key extension-diff), first 40 lines until Show all, with no token colours and no added/removed line tint. The source-change card already tints lines by kind (ui/lib/trusted/source_card.dart); the skill card's diff is plain like the extension card's.
+
+Wanted: a syntax-highlighted, colourised diff on the extension install card, and preferably on the skill and source cards too so the proposal cards look alike. It must stay readable in light and dark, selectable and left-to-right, must not render Markdown or links from the agent's text, and must not block the card's first frame on a large diff.
+
+Pointer: ui/pubspec.yaml has no highlighting package; check the latest upstream option per AGENTS.md and note the APK-size cost. If Rust can supply per-file paths and line kinds (as it does for source changes) that may help, but it is not required.
+
+Acceptance: a TypeScript diff on the install card shows coloured keywords, strings and comments plus added/removed tints, in both themes, with Show all and the cut-lines Install flow unchanged, and no link or Markdown rendering in the diff.
+
