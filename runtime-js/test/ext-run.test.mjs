@@ -620,3 +620,36 @@ test("refused_dialog_lets_handler_ask_again", async () => {
     m.forgetExtensionUi("acme");
   }
 });
+
+test("close_while_handler_runs_sends_no_failure_and_reruns", async () => {
+  const calls = dialogHost();
+  let passes = 0;
+  let started;
+  const running = new Promise(resolve => (started = resolve));
+  m.bind("acme").onAction(async (_action, c) => {
+    passes += 1;
+    if (passes === 1) {
+      started();
+      // Waits as a host call waiting on a card does, until the run's signal aborts (the Harness closes).
+      await new Promise((_, reject) => c.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+    }
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async (harness, _taskId, db) => {
+      await running;
+      await harness.close(ctx);
+      // The close is no failure: no notice, the lease is not ended, and the run is not terminal.
+      assert.deepEqual(calls.ui_run_notice, []);
+      assert.deepEqual(calls.broker_task_ended, []);
+      const reopened = await open(await m.openNodeSqliteStorage(db));
+      reopened.resume();
+      return reopened;
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.equal(passes, 2);
+    assert.deepEqual(calls.ui_run_notice, []);
+    assert.equal(calls.broker_task_ended.length, 1);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});

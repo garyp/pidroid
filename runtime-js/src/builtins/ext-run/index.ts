@@ -5,7 +5,9 @@
 // waits on a missing definition; the handler is looked up when the run runs, by extension and request, in the
 // `pidroid:ui` registry the extensions' modules fill as they load (src/pidroid/ui.ts). A missing handler (an extension
 // that failed to load) or one that throws ends the run `failed`, and Rust sends a transient message naming the
-// extension (`ui_run_notice`), which the app shows as a snackbar.
+// extension (`ui_run_notice`), which the app shows as a snackbar. A handler that fails because its task's abort signal
+// fired (Stop, or the Harness closing while it waits on an approval card) sends no notice and commits nothing: Stop's
+// abort ends the run `aborted`, and after a close the run reruns from the top when the agent reopens.
 //
 // The run's first step is its gate: `broker_check` with the route token Rust handed `runExtension`. Rust binds the
 // route to this task and mints the run's lease under the pseudo-tool `run:<ext>/action` (or `run:<ext>/<command>`),
@@ -137,8 +139,11 @@ async function notice(lease: string, message: string, level: NotifyLevel, failed
 
 const failed = (message: string): TaskOutcome<null> => ({ status: "failed", error: { message } });
 
-/** How one pass of a run ended: its outcome, or parked on dialog `n`. */
-type Pass = { kind: "done"; outcome: TaskOutcome<null> } | { kind: "park"; n: number };
+/**
+ * How one pass of a run ended: its outcome, parked on dialog `n`, or `stopped` by its task's abort signal (Stop, or the
+ * Harness closing, which leaves the task to rerun from the top). A stopped pass commits nothing and sends no notice.
+ */
+type Pass = { kind: "done"; outcome: TaskOutcome<null> } | { kind: "park"; n: number } | { kind: "stopped" };
 
 const done = (outcome: TaskOutcome<null>): Pass => ({ kind: "done", outcome });
 
@@ -337,8 +342,8 @@ function dialogs(lease: string, read: (n: number) => Promise<{ value?: unknown; 
 
 /**
  * One pass of run `taskId`: its gate (binding the lease to the route), then its handler with a context whose signal
- * is bound to the lease and stopped with `stop`. Resolves with the run's outcome, or parked on a dialog; never throws
- * for the handler's sake.
+ * is bound to the lease and stopped with `stop`. Resolves with the run's outcome, parked on a dialog, or `stopped` when
+ * the handler failed after `stop` fired; never throws for the handler's sake.
  */
 async function runHandler(
   taskId: string,
@@ -383,6 +388,7 @@ async function runHandler(
       .then(() => done({ status: "completed", result: null }));
     return await Promise.race([ran, parked.then((n): Pass => ({ kind: "park", n }))]);
   } catch (e) {
+    if (stop.aborted) return { kind: "stopped" };
     const why = e instanceof Error ? e.message : String(e);
     await notice(lease, why, "error", true);
     return done(failed(why));
@@ -416,6 +422,7 @@ export const ExtRunTask = defineTask<RunInput, RunState, null>({
       };
       const open = () => runtime.conversation(runtime.conversationId, context);
       const pass = await runHandler(String(task.id), task.input, runtime.signal, read, open, context);
+      if (pass.kind === "stopped") return;
       if (pass.kind === "park") {
         await runtime.commit(
           () => ({ status: "sleeping", signals: [UiAnswerSignal.key(dialogKey(pass.n))], checkpoint: { phase: "run", waiting: pass.n } }),

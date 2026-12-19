@@ -23,17 +23,23 @@ export const WAKE_RECHECK_MS = 15_000;
 export const PARK_SETTLE_MS: readonly number[] = [10, 40, 200, 750, 2000];
 /** Durable's tool task kind (`dist/harness/tool.js` `ToolTask`, `name: "pi.tool"`), model-issued and nested. */
 const TOOL_TASK = "pi.tool";
+/** PiDroid's extension run task kind (`EXT_RUN_TASK`, src/builtins/ext-run). */
+const EXT_RUN_TASK = "pidroid.ext-run";
 
 /**
  * Whether every live task of the Harness waits only on the user, so nothing can go on until the user answers a card
  * (or a sleep past the grace window comes due). True exactly when:
  * - at least one live task exists, and none is `pending`;
  * - every `sleeping` task has no `until`, or one more than `GRACE_MS` past `now`;
- * - every `running` task is a `pi.tool` task that waits only on the user (`waitsOnUser`): it is in `blocked` (a host
- *   call of it waits on a card, Rust's `waitingChanged` set), or it has at least one live descendant (by
- *   `record.owner`) and all of them wait, recursively.
+ * - every `running` task is a `pi.tool` or `pidroid.ext-run` task that waits only on the user (`waitsOnUser`): it is
+ *   in `blocked` (a host call of it waits on a card, Rust's `waitingChanged` set), or it has at least one live
+ *   descendant (by `record.owner`) and all of them wait, recursively.
  *
- * Any other running task (a generation, a compaction, a hook task, a tool whose request is in flight) makes it false.
+ * An extension run released this way turns `pending` at the clean close and its one phase reruns from the top when the
+ * agent reopens (the answer to its card reopens it), as after any wake (spec
+ * docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6, "the rerun rule"); the card
+ * stays pending for the rerun's identical request. Any other running task (a generation, a compaction, a hook task, a
+ * tool or run whose request is in flight) makes it false.
  * `waiting`, `completing` and `blocked` tasks wait on other live tasks or on nothing that runs, so they count only
  * through those (`Wake`: "waits on live tasks do not count; the work they wait for does").
  */
@@ -46,7 +52,8 @@ export function isWaitingOnUser(inspection: HarnessInspection, blocked: Readonly
     if (state.kind === "pending") return false;
     if (state.kind === "sleeping" && state.until !== undefined && state.until - now <= GRACE_MS) return false;
     if (state.kind === "running") {
-      if (t.record.kind !== TOOL_TASK || !waitsOnUser(liveTask(t), children, blocked)) return false;
+      const kind = t.record.kind;
+      if ((kind !== TOOL_TASK && kind !== EXT_RUN_TASK) || !waitsOnUser(liveTask(t), children, blocked)) return false;
     }
   }
   return true;

@@ -190,7 +190,7 @@ const res = await fetch(url, { signal: ctx.signal });
 
 A request made without the signal belongs to no run: it gets no card, fails with `CapabilityRequired: <capability>` and leaves a notice in the Inbox, as for a tool call. Capabilities declared in `pidroid.capabilities` belong to tools; a command or tap has none to declare, so its requests ask when they happen. The user can allow a request once, for an hour or always, as for a tool.
 
-A run that waits on a card, like one that waits on a dialog, holds no process.
+A run that waits on a card, like one that waits on a dialog, holds no process: PiDroid may close while the card is open, and the answer reopens it. The run's handler then runs again from the top, as after a dialog (see [the rerun rule](#the-rerun-rule)), and its request finds the answered card.
 
 ## App actions
 

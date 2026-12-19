@@ -70,7 +70,7 @@ test("waiting_on_user_cases", () => {
   assert.equal(isWaitingOnUser(inspection(), none, NOW), false);
   // A running tool with no nested call and no card (a script spinning, a fetch in flight): working, never vacuous.
   assert.equal(isWaitingOnUser(inspection(generation, codemode()), none, NOW), false);
-  // A running task that is not a tool (a compaction, a hook task): working, even blocked.
+  // A running task that is not a tool or an extension run (a compaction, a hook task): working, even blocked.
   assert.equal(isWaitingOnUser(inspection(task(40, "pi.compaction", running)), new Set(["40"]), NOW), false);
   // A top-level call parked at its gate (sleeping, the generation waiting on it): waits.
   assert.equal(isWaitingOnUser(inspection(generation, codemode(sleeping())), none, NOW), true);
@@ -85,6 +85,14 @@ test("ext_run_tasks_hold_or_release_the_agent", () => {
   // A run parked on a signal alone (a dialog waiting for its answer: sleeping, no deadline) waits on the user.
   assert.equal(isWaitingOnUser(inspection(run(sleeping())), none, NOW), true);
   assert.equal(isWaitingOnUser(inspection(generation, codemode(sleeping()), run(sleeping())), none, NOW), true);
+  // A running run whose host call waits on an approval card (Rust's `blocked` set) waits on the user too: a close
+  // turns it `pending`, and its phase reruns from the top once the agent reopens for the answer.
+  const blocked = new Set(["50"]);
+  assert.equal(isWaitingOnUser(inspection(run(running)), blocked, NOW), true);
+  assert.equal(isWaitingOnUser(inspection(generation, codemode(sleeping()), run(running)), blocked, NOW), true);
+  // ... but not beside work, nor when another task's call is the one waiting.
+  assert.equal(isWaitingOnUser(inspection(task(20, "pi.generation", running), run(running)), blocked, NOW), false);
+  assert.equal(isWaitingOnUser(inspection(run(running)), new Set(["10"]), NOW), false);
   // It is not a tool call, so it never counts as one that a close would interrupt.
   assert.equal(holdsUnsafeCall(inspection(run(running))), false);
 });

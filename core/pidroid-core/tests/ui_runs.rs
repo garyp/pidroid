@@ -1142,6 +1142,22 @@ async fn run_command_starts_run_with_args() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The first pending approval card, once there is one. Read through the App, which reopens an
+/// agent closed while the run waits only on that card.
+async fn first_card(app: &App) -> pidroid_core::broker::PendingApproval {
+    within("the card", async {
+        loop {
+            if let Ok(pending) = app.pending_approvals().await {
+                if let Some(c) = pending.into_iter().next() {
+                    return c;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
 /// The page origin `checker`'s command fetches, rewritten to a loopback mock.
 const PAGE: &str = "http://page.test";
 
@@ -1178,18 +1194,7 @@ async fn gated_request_in_command_asks_on_its_row() {
     within("run", app.run_command(FIRST, "checker/check", ""))
         .await
         .unwrap();
-    let card = within("the card", async {
-        loop {
-            let pending = app.with_agent(async |a| a.approvals().pending()).await;
-            if let Ok(Ok(p)) = pending {
-                if let Some(c) = p.into_iter().next() {
-                    return c;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    let card = first_card(&app).await;
     assert_eq!(card.tool, "run:checker/check");
     let rows = run_rows(&app, |r| !r.is_empty()).await;
     assert_eq!(rows.len(), 1);
@@ -1241,18 +1246,7 @@ async fn asking_tap_gets_one_row_with_its_card() {
     .await
     .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
-    let card = within("the card", async {
-        loop {
-            let pending = app.with_agent(async |a| a.approvals().pending()).await;
-            if let Ok(Ok(p)) = pending {
-                if let Some(c) = p.into_iter().next() {
-                    return c;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    let card = first_card(&app).await;
     assert_eq!(card.tool, "run:prober/action");
     let rows = run_rows(&app, |r| !r.is_empty()).await;
     assert_eq!(rows.len(), 1);
@@ -1278,5 +1272,94 @@ async fn asking_tap_gets_one_row_with_its_card() {
     let rows = run_rows(&app, |_| true).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].task_id, card.task_id);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Extension `waiter`: its command `get` fetches `PAGE/a` with the run's signal, then records
+/// the page's text in its status entry `got`; each pass counts itself.
+fn waiter() -> pidroid_core::ext::Snapshot {
+    inline(
+        "waiter",
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ registerCommand, setSlot }} from "pidroid:ui";
+export const E = defineExtension({{ name: "waiter", tools: [] }});
+registerCommand("get", {{
+  description: "Gets the page",
+  handler: async (_args, ctx) => {{
+    const res = await fetch("{PAGE}/a", {{ signal: ctx.signal }});
+    const text = await res.text();
+    await setSlot("status", "got", {{ components: [{{ id: "root", component: "Text", text }}] }});
+  }},
+}});
+"#
+        ),
+    )
+}
+
+/// A run whose request waits on its approval card waits only on the user: the agent closes
+/// (no UI is attached), and the answer reopens it; the run reruns, its request finds the
+/// answered card, and the run finishes.
+#[tokio::test]
+async fn run_waiting_on_card_releases_agent_and_resumes_on_answer() {
+    let server = ScriptedServer::start(vec![
+        ("/v1/messages", vec![script(HELLO)]),
+        (
+            "/a",
+            vec![vec![
+                test_support::Step::Header("content-type", "text/plain".into()),
+                test_support::Step::Chunk(b"the page".to_vec()),
+                test_support::Step::End,
+            ]],
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[waiter()]);
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_wake_recheck_ms = Some(200);
+    cfg.origin_rewrites.push((PAGE.into(), server.origin()));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    commands(&app, 1).await;
+    within("run", app.run_command(FIRST, "waiter/get", ""))
+        .await
+        .unwrap();
+    let card = first_card(&app).await;
+    assert_eq!(card.tool, "run:waiter/get");
+    within("suspended", async {
+        while !app.debug_suspended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // The run is still live while the agent is closed, and its card still pending.
+    assert_eq!(
+        read_live_runs(&policy_db(dir.path()), FIRST).unwrap(),
+        vec![card.task_id.clone()]
+    );
+    within(
+        "answer",
+        app.answer_approval(&card.id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    let got = within("the run's end", async {
+        loop {
+            let entries: Vec<SlotEntry> = read_slots(&dir.path().join("db"), FIRST, &[]).unwrap();
+            if let Some(e) = entries.iter().find(|e| e.key == "got") {
+                return e.components[0]["text"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(got, "the page");
+    within("the run's record ends", async {
+        while runs(dir.path()) > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     within("shutdown", app.shutdown()).await.unwrap();
 }
