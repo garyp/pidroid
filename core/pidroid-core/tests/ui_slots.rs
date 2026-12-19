@@ -583,6 +583,69 @@ async fn boot_drops_slots_of_unloaded_extensions() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Extension `name` that sets a global `status` segment `seg` at the top level of its module,
+/// and then, with `fail`, throws.
+fn segment_setter(name: &str, fail: bool) -> pidroid_core::ext::Snapshot {
+    let tail = if fail {
+        r#"throw new Error("boom at load");"#
+    } else {
+        ""
+    };
+    inline(
+        name,
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ setSlot }} from "pidroid:ui";
+export const E = defineExtension({{ name: "{name}", tools: [] }});
+await setSlot("status", "seg", {{ components: [{{ id: "root", component: "Text", text: "{name} at load" }}] }});
+{tail}
+"#
+        ),
+    )
+}
+
+/// An installed extension sets its surfaces while its module loads (spec §5.4: a third-party
+/// segment beside the built-in one): the call is attributed to the extension loading. A load
+/// that fails afterwards turns the version off, which removes what it set, and leaves its name
+/// unknown, so nothing can set a surface in its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn load_time_set_slot_of_installed_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    install(
+        dir.path(),
+        &[
+            segment_setter("battery", false),
+            segment_setter("broken", true),
+        ],
+    );
+    let (agent, _server) = start(dir.path()).await;
+    let order: Vec<String> = vec![];
+    let entries = agent.debug_surfaces().slots_for("1", &order).unwrap();
+    let battery = entries
+        .iter()
+        .find(|e| e.ext == "battery")
+        .expect("battery's segment");
+    assert_eq!(battery.key, "seg");
+    assert_eq!(battery.components[0]["text"], "battery at load");
+    assert!(!entries.iter().any(|e| e.ext == "broken"), "{entries:?}");
+    let versions = agent.extensions().versions().unwrap();
+    let state = |name: &str| {
+        let v = versions.iter().find(|v| v.name == name).unwrap();
+        (v.active, v.load_error.is_some())
+    };
+    assert_eq!(state("battery"), (true, false));
+    assert_eq!(state("broken"), (false, true));
+    let err = host(&agent, "ui_slot_set", slot_args("broken", "x"))
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("BadHandle: unknown extension"), "{err}");
+    // The built-in status segment is still there beside it.
+    assert!(entries
+        .iter()
+        .any(|e| e.ext == "status-line" && e.key == "model"));
+    within("close", agent.close()).await.unwrap();
+}
+
 #[test]
 fn render_ui_with_pidroid_app_catalog_is_refused() {
     // Chat surfaces (`render_ui`, pins) are basic-catalog only; `pidroid-app` is for slots.

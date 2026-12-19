@@ -546,3 +546,56 @@ async fn deactivate_during_retest_wins() {
     let agent = Arc::try_unwrap(agent).ok().unwrap();
     within("close", agent.close()).await.unwrap();
 }
+
+/// A version waiting for its re-test at start keeps its slot surfaces: only an extension that is
+/// off or gone loses them at boot. They are still there once the re-test has loaded it.
+#[tokio::test]
+async fn stale_version_keeps_its_slots_until_retested() {
+    use pidroid_core::ui_slots::{SlotName, SlotSurfaceIn};
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[(fixture("greeter"), false)]);
+    let model = model(0).await;
+    let segment = SlotSurfaceIn {
+        catalog_id: pidroid_core::surfaces::BASIC_CATALOG_V1.into(),
+        components: json!([{"id": "root", "component": "Text", "text": "greeter's"}]),
+        data: json!({}),
+    };
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    agent
+        .debug_surfaces()
+        .slot_set(
+            SlotName::Status,
+            "greeter",
+            "seg",
+            None,
+            Some(segment),
+            0,
+            1,
+        )
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+    {
+        let data = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+        let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+        ExtensionStore::new(data, policy)
+            .unwrap()
+            .set_tests_stamp("greeter", "1.0.0", "old")
+            .unwrap();
+    }
+    let greeter_slots = |agent: &Agent| {
+        agent
+            .debug_surfaces()
+            .slots_for("1", &[])
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.ext == "greeter")
+            .map(|e| e.key)
+            .collect::<Vec<_>>()
+    };
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert_eq!(greeter_slots(&agent), ["seg"]);
+    within("re-tests", agent.debug_retests_done()).await;
+    assert!(loaded(&agent, "greeter").await);
+    assert_eq!(greeter_slots(&agent), ["seg"]);
+    within("close", agent.close()).await.unwrap();
+}

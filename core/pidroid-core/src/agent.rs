@@ -4973,7 +4973,6 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         }
         match load_version(settings, parts, &v).await {
             Loaded::Ok => {
-                settings.known.insert(&v.name);
                 if v.load_error.is_some() {
                     if let Err(e) = settings
                         .extensions
@@ -5000,11 +4999,19 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
             }
         }
     }
-    // An extension that did not load this time has no surfaces in the app's slots.
-    let mut keep = settings.known.names();
+    // Only an extension that is off or gone loses its surfaces: one turned off here lost them in
+    // `turn_off`, and one that is still on but did not load this time (waiting for its re-test, or
+    // unavailable) keeps them for its next load. Its taps fail with a snackbar until then.
+    let mut keep: std::collections::BTreeSet<String> = match settings.extensions.active() {
+        Ok(active) => active.into_iter().map(|v| v.name).collect(),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "extensions unreadable: {e}");
+            return true;
+        }
+    };
     keep.extend(crate::jsbuild::derived::current().builtins.keys().cloned());
     if let Err(e) = settings.surfaces.slots_keep_only(&keep) {
-        log::error!(target: "pidroid::agent", "dropping slots of unloaded extensions: {e}");
+        log::error!(target: "pidroid::agent", "dropping slots of extensions that are off: {e}");
     }
     true
 }
@@ -5097,6 +5104,13 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     };
     let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
     let name = v.name.clone();
+    // Known from the moment its modules evaluate, so `pidroid:ui` calls made at load (a top-level
+    // `setSlot`) are attributed to it ([`KnownExtensions::check`]); forgotten again unless the
+    // load succeeds. A name already known (another version of it is loaded) stays known.
+    let newly_known = !settings.known.contains(&v.name);
+    if newly_known {
+        settings.known.insert(&v.name);
+    }
     let loaded = tokio::time::timeout(left, async move {
         // The `pidroid:ui` handlers an earlier version of this extension set in this runtime are
         // dropped first: the new version's modules set their own as they evaluate, and one that
@@ -5121,7 +5135,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         .await
     })
     .await;
-    match loaded {
+    let outcome = match loaded {
         Ok(Ok(result)) => {
             // `installExtension`'s `{tools, providers}`.
             let tools = serde_json::from_str::<Value>(&result.json)
@@ -5145,7 +5159,11 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(failed_to_load(&e)),
         Ok(Err(e)) => Loaded::Stopped(e),
         Err(_) => Loaded::TimedOut,
+    };
+    if newly_known && !matches!(outcome, Loaded::Ok) {
+        settings.known.remove(&v.name);
     }
+    outcome
 }
 
 /// Whether `v`'s tests last passed against other bundled packages than these
@@ -5248,7 +5266,6 @@ async fn hot_load(
     let _activating = Activating::set(&settings.activating, format!("{name}@{version}"));
     match load_version(settings, &parts, v).await {
         Loaded::Ok => {
-            settings.known.insert(name);
             let stored = if make_active {
                 settings.extensions.set_active(name, Some(version))
             } else {
