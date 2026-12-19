@@ -510,6 +510,10 @@ test("select_confirm_input_return_values", async () => {
     assert.deepEqual(input.surface.data, { value: "" });
     assert.deepEqual(custom.surface.data, { a: 1 });
     assert.equal(custom.title, "Mine");
+    // A2UI component ids are UAX #31 identifiers (the renderer refuses `a-b`); these are the ASCII ones.
+    for (const shown of [select, confirm, input]) {
+      for (const { id } of shown.surface.components) assert.match(id, /^[A-Za-z_][A-Za-z0-9_]*$/);
+    }
   } finally {
     m.forgetExtensionUi("acme");
   }

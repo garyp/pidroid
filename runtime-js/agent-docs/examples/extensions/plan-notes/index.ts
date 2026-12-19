@@ -37,7 +37,7 @@ const label = (step: string, done: boolean): string => `${done ? "✓" : "○"} 
  * tap sends `toggle` with the step's index, the step and the plan's `done` flags as the surface holds them.
  */
 function widget(title: string, steps: string[], done: boolean[]) {
-  const ids = steps.map((_, i) => `step-${i}`);
+  const ids = steps.map((_, i) => `step_${i}`);
   return {
     components: [
       { id: "root", component: "Card", child: "body" },
@@ -48,12 +48,12 @@ function widget(title: string, steps: string[], done: boolean[]) {
           id: ids[i],
           component: "Button",
           variant: "borderless",
-          child: `${ids[i]}-label`,
+          child: `${ids[i]}_label`,
           action: {
             event: { name: "toggle", context: { index: i, step: { "@path": `/steps/${i}` }, done: { "@path": "/done" } } },
           },
         },
-        { id: `${ids[i]}-label`, component: "Text", text: { "@path": `/labels/${i}` } },
+        { id: `${ids[i]}_label`, component: "Text", text: { "@path": `/labels/${i}` } },
       ]),
     ],
     data: { steps, done, labels: steps.map((s, i) => label(s, done[i] === true)) },

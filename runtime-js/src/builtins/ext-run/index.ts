@@ -226,8 +226,8 @@ function conversationCalls(
 /** A text button answering `event`. */
 function button(id: string, label: string, event: { name: string; context: Record<string, unknown> }, primary = false) {
   return [
-    { id, component: "Button", child: `${id}-label`, action: { event }, ...(primary ? { variant: "primary" } : {}) },
-    { id: `${id}-label`, component: "Text", text: label },
+    { id, component: "Button", child: `${id}_label`, action: { event }, ...(primary ? { variant: "primary" } : {}) },
+    { id: `${id}_label`, component: "Text", text: label },
   ];
 }
 
@@ -236,7 +236,7 @@ function selectSurface(options: string[]): CustomSurface {
   if (!Array.isArray(options) || options.length === 0 || !options.every(isString)) {
     throw new Error("invalid: select takes at least one option, each a string");
   }
-  const ids = options.map((_, i) => `option-${i}`);
+  const ids = options.map((_, i) => `option_${i}`);
   return {
     catalogId: BASIC_CATALOG,
     components: [
