@@ -4155,6 +4155,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         settings.converter.clone(),
         settings.convert_timeout,
     ));
+    host.extend(crate::zone::host_fns(settings.clock.clone()));
     host.extend(crate::images::host_fns(
         settings.converter.clone(),
         settings.prepare_timeout,

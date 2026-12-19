@@ -73,6 +73,7 @@ rusqlite = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 libc = { workspace = true }
+jiff = { workspace = true }
 ignore = { workspace = true }
 # fs-search globs (vfs_list_files `glob`, vfs_glob_match): linear time, on `regex`.
 globset = { workspace = true }
@@ -559,4 +560,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "interface_pin"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "time_fns"
 required-features = ["test-hooks"]

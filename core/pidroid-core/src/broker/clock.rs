@@ -16,6 +16,10 @@ pub trait Clock: Send + Sync {
     fn monotonic_ms(&self) -> u64 {
         self.now_ms()
     }
+    /// The device's time zone. The default is the system zone, or UTC when it cannot be read.
+    fn zone(&self) -> jiff::tz::TimeZone {
+        jiff::tz::TimeZone::system()
+    }
 }
 
 extern "C" {
@@ -63,6 +67,7 @@ impl Clock for SystemClock {
 pub struct ManualClock {
     ms: std::sync::atomic::AtomicU64,
     offset: std::sync::atomic::AtomicI32,
+    zone: std::sync::Mutex<Option<jiff::tz::TimeZone>>,
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -85,6 +90,13 @@ impl ManualClock {
     pub fn set_offset_secs(&self, secs: i32) {
         self.offset.store(secs, std::sync::atomic::Ordering::SeqCst);
     }
+
+    /// Sets the zone [`Clock::zone`] reports to the IANA zone `iana`; panics when it is unknown.
+    /// It does not change [`Clock::local_offset_secs`].
+    pub fn set_zone(&self, iana: &str) {
+        let tz = jiff::tz::TimeZone::get(iana).expect("a known IANA zone");
+        *self.zone.lock().unwrap() = Some(tz);
+    }
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -95,6 +107,15 @@ impl Clock for ManualClock {
 
     fn local_offset_secs(&self, _at_ms: u64) -> i32 {
         self.offset.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// UTC until [`ManualClock::set_zone`].
+    fn zone(&self) -> jiff::tz::TimeZone {
+        self.zone
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(jiff::tz::TimeZone::UTC)
     }
 }
 
