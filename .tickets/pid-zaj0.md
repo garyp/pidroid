@@ -1,0 +1,16 @@
+---
+id: pid-zaj0
+status: open
+deps: [pid-ybsr, pid-ekxq, pid-whgj]
+links: []
+created: 2026-12-19T11:47:57Z
+type: task
+priority: 1
+external-ref: gh-146
+parent: pid-zjnl
+tags: [phase-15, runtime-js]
+---
+# Implement the pidroid.schedule task phases
+
+Plan docs/superpowers/plans/2026-12-19-schedule-early-slice.md, Task 7. Early one-shot scheduling slice in PR #146 (owner, 2026-12-19).
+

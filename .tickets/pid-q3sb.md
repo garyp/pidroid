@@ -1,7 +1,7 @@
 ---
 id: pid-q3sb
 status: open
-deps: []
+deps: [pid-6j0f]
 links: []
 created: 2026-12-19T11:08:55Z
 type: feature
