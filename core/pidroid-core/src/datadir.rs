@@ -8,7 +8,8 @@
 //!                                 `*.db`), written atomically, not exported
 //! <root>/db/restored-export       left by a restore beside the archive's stamp: harness.db
 //!                                 came from an export (crate::backup); removed at the next start
-//! <root>/db/surfaces.db           Home's pinned surfaces; Rust only (the facade refuses it)
+//! <root>/db/surfaces.db           Home's pinned surfaces and the UI slot surfaces; Rust only
+//!                                 (the facade refuses it)
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/
 //!                                 attachments in inbox/attachments/<conversation id>/<stamp>/
@@ -61,7 +62,7 @@
 //! | Skills record | `config/skills.json` (`version`) | [`crate::skills::RECORD_VERSION`] |
 //! | Custom providers | `config/providers.json` (`version`) | [`crate::providers::custom::CONFIG_VERSION`] |
 //! | MCP servers | `config/mcp.json` (`version`) | [`crate::mcp::config::CONFIG_VERSION`] |
-//! | Pinned surfaces | `db/surfaces.db` (`PRAGMA user_version`) | [`crate::surfaces::SURFACES_VERSION`] |
+//! | Pinned and slot surfaces | `db/surfaces.db` (`PRAGMA user_version`) | [`crate::surfaces::SURFACES_VERSION`] |
 //! | Durable stamp | `db/opened-by.json` (its shape, [`crate::backup::OpenedBy`]) | none: one field |
 //! | PiDroid's JavaScript data | `js/version` (the number) | [`crate::jsbuild::JS_DATA_VERSION`] |
 //! | JavaScript overlay generations | `js/overlay/version` (the number) | [`crate::jsbuild::OVERLAY_VERSION`] |

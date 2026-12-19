@@ -182,7 +182,7 @@ pub struct UiCommand {
 }
 
 /// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
-/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
+/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiRendererMessage {
     /// The surface it comes from: the A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`) of an inline
@@ -269,7 +269,7 @@ pub struct UiToolView {
     /// A JSON array of A2UI v1.0 components with one `root`, if the view has any.
     pub components_json: Option<String>,
     /// A built-in's view (embedded at build time); `false` for an installed extension
-    /// version's (plan 2a Task 9). Only a built-in's view may stand in for a row whose own
+    /// version's. Only a built-in's view may stand in for a row whose own
     /// version declares none.
     pub builtin: bool,
 }
@@ -296,17 +296,17 @@ pub struct UiItem {
     pub tool: Option<UiToolCall>,
     /// Set for [`UiItemKind::Run`].
     pub run: Option<UiRunRow>,
-    /// A user item made by a surface (plan 1d Task 16): `action` (its text is the surface's
+    /// A user item made by a surface: `action` (its text is the surface's
     /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
     /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
     pub origin: Option<String>,
-    /// A user item whose turn invoked a skill from the composer (plan 2d Task 4): its name (at
+    /// A user item whose turn invoked a skill from the composer: its name (at
     /// most 64 characters, card-unsafe characters replaced); the item's `text` is then only what
     /// was typed, never the skill's body. The UI shows a `Skill: <name>` chip. Runtime-reported,
     /// like the rest.
     pub skill: Option<String>,
-    /// A user item whose turn was made from a prompt template picked in the composer (plan 2f
-    /// Task 2): its name (at most 64 characters, card-unsafe characters replaced). The item's
+    /// A user item whose turn was made from a prompt template picked in the composer: its
+    /// name (at most 64 characters, card-unsafe characters replaced). The item's
     /// `text` is the template's expansion, the user's own message. The UI shows a
     /// `Prompt: <name>` label. Runtime-reported, like the rest.
     pub template: Option<String>,
@@ -568,7 +568,7 @@ pub struct UiNotice {
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but
 /// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
-/// skill proposals (oldest first; plan 2d Task 6).
+/// skill proposals (oldest first).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiInbox {
     pub approvals: Vec<UiApproval>,
@@ -657,7 +657,7 @@ pub struct UiSmokeStep {
     pub detail: String,
 }
 
-/// A skill the agent proposed (`propose_skill`, plan 2d Task 6), built in Rust from the
+/// A skill the agent proposed (`propose_skill`), built in Rust from the
 /// snapshot of its draft. Every string but `id` comes from the skill's files (the agent wrote
 /// them): Rust parsed the name and description itself and replaced card-unsafe characters, and
 /// the UI shows them as untrusted plain text.
@@ -685,7 +685,7 @@ pub struct UiSkillProposal {
     pub replaces: bool,
 }
 
-/// An extension's install card (plan 2a Task 8), built in Rust from the staged snapshot. Every
+/// An extension's install card, built in Rust from the staged snapshot. Every
 /// string the extension supplied (description, file paths, the diff, capability values) has
 /// card-unsafe characters replaced; show it as untrusted plain text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -712,7 +712,7 @@ pub struct UiExtensionProposal {
     pub diff_truncated: i64,
     /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
     pub tests: String,
-    /// The skills the extension ships, by path (plan 2d Task 7): Install adds them, reviewed
+    /// The skills the extension ships, by path: Install adds them, reviewed
     /// when shown in full.
     pub skills: Vec<UiExtensionSkill>,
     /// Skills the extension holds but that are left out (a name clash inside it, no
@@ -923,8 +923,8 @@ pub struct UiAgentChoice {
     pub available: bool,
 }
 
-/// A provider's state for Settings → Providers (spec C20; plan 2g Decision 9). 2g never
-/// reports `SignedIn` or `Expired`.
+/// A provider's state for Settings → Providers (spec C20). Nothing reports
+/// `SignedIn` or `Expired` yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiProviderStatus {
     NoKey,
@@ -961,7 +961,7 @@ pub enum UiAuthKind {
     OAuth,
 }
 
-/// One way to authenticate to a provider (C20); 2g lists one, `{api_key, ApiKey, "API key"}`.
+/// One way to authenticate to a provider (spec C20), such as `{api_key, ApiKey, "API key"}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiAuthMethod {
     pub id: String,
@@ -985,7 +985,7 @@ pub struct UiProvider {
     pub methods: Vec<UiAuthMethod>,
     /// The method of the stored credential; `None` without one.
     pub active_method: Option<String>,
-    /// Who signed in (a later phase); `None` in 2g.
+    /// Who signed in. Nothing reports it yet, so it is always `None`.
     pub account_label: Option<String>,
     /// Where to get a key (built-ins with one, `scripts/builtin-overrides.json`, C23; an
     /// extension provider's declared hint).
@@ -1064,7 +1064,7 @@ pub struct UiFetchedModels {
     pub truncated: bool,
 }
 
-/// What a surface's media component shows (plan 1d Task 15).
+/// What a surface's media component shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiMediaKind {
     Image,
@@ -1099,7 +1099,7 @@ pub struct UiOpenLink {
     pub approval_id: Option<String>,
 }
 
-/// A prompt template for the composer's Prompts section (plan 2f Task 2): a
+/// A prompt template for the composer's Prompts section: a
 /// `/files/prompts/<name>.md` file as the `prompt-templates` built-in lists it, capped and
 /// cleaned by Rust ([`crate::templates::cap_templates`]). Every field is untrusted plain text
 /// from the file, shown inside `AgentContentFrame`.
@@ -1114,8 +1114,8 @@ pub struct UiTemplate {
     pub argument_hint: Option<String>,
 }
 
-/// A conversation's Markdown export, staged for Save or Share (plan 2f Task 5,
-/// [`crate::app::App::export_markdown`]): [`path`](Self::path) is the file directly inside the
+/// A conversation's Markdown export, staged for Save or Share
+/// ([`crate::app::App::export_markdown`]): [`path`](Self::path) is the file directly inside the
 /// cache's `export/` directory (Kotlin's `ExportFiles.staged` accepts nothing else),
 /// [`name`](Self::name) its file name (`<title> <yyyy-mm-dd>.md`, cleaned: the save picker's
 /// suggestion), [`bytes`](Self::bytes) its size.
@@ -1177,7 +1177,7 @@ pub struct UiDebugInfo {
     pub build_fingerprint: Option<String>,
 }
 
-/// A skill, for Settings → Skills (plan 2d): the `skills` built-in's index as it last pushed it
+/// A skill, for Settings → Skills: the `skills` built-in's index as it last pushed it
 /// (`ui_skills`), cleaned and capped by Rust, merged with Rust's review record. `name`,
 /// `description` and `diagnostics` are untrusted plain text (card-unsafe characters replaced);
 /// `state_text` and `source_text` are Rust's own copy.
@@ -1209,7 +1209,7 @@ pub struct UiSkill {
     pub scripts: i64,
 }
 
-/// A skill staged for review in Settings → Skills (plan 2d Task 5): a skill of yours as its
+/// A skill staged for review in Settings → Skills: a skill of yours as its
 /// files are now ([`crate::ui::api::review_skill`]) or an imported archive, held in memory
 /// ([`crate::ui::api::import_skill`]). `name` and `description` are Rust's own parse of the
 /// `SKILL.md` frontmatter ([`crate::skills::frontmatter`]); they, `skill_md` and the paths are
@@ -1237,18 +1237,18 @@ pub struct UiSkillReview {
     pub hash: String,
 }
 
-/// What an imported file is ([`crate::ui::api::import_skill`]; plan 2f Task 7): exactly one of
-/// a single skill (2d's review, unchanged) or a Pi package's review.
+/// What an imported file is ([`crate::ui::api::import_skill`]): exactly one of a
+/// single skill's review or a Pi package's review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiImport {
     pub skill: Option<UiSkillReview>,
     pub package: Option<UiPackageReview>,
 }
 
-/// A Pi package staged for review (plan 2f; spec "Pi package import"), held in memory: the
-/// skills and prompts Import writes, every one new (controller call C0) and shown in full, and
+/// A Pi package staged for review (spec "Pi package import"), held in memory: the
+/// skills and prompts Import writes, every one new and shown in full, and
 /// the items left out with Rust's reason. Every string but `id` is untrusted plain text from
-/// the package, cleaned as the 2d review cleans it (card-unsafe characters replaced; names,
+/// the package, cleaned as a skill's review cleans it (card-unsafe characters replaced; names,
 /// items and reasons cut to 300 characters). Import ([`crate::ui::api::approve_package`])
 /// writes exactly these items.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1314,7 +1314,7 @@ pub struct UiSkillFile {
     pub bytes: i64,
 }
 
-/// One MCP server for Settings → MCP servers (plan 2e). The token is never here: only whether
+/// One MCP server for Settings → MCP servers. The token is never here: only whether
 /// one is stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiMcpServer {
@@ -1459,7 +1459,7 @@ impl std::fmt::Debug for UiMcpServerInput {
     }
 }
 
-/// A started sign-in (plan Decision 6): Kotlin opens `url`. The URL holds `state` and the PKCE
+/// A started sign-in: Kotlin opens `url`. The URL holds `state` and the PKCE
 /// challenge, never the verifier; it is never logged.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UiSignIn {

@@ -335,7 +335,7 @@ class UiAudit {
 /// How a credential is obtained (C20).
 enum UiAuthKind { apiKey, oAuth }
 
-/// One way to authenticate to a provider (C20); 2g lists one, `{api_key, ApiKey, "API key"}`.
+/// One way to authenticate to a provider (spec C20), such as `{api_key, ApiKey, "API key"}`.
 class UiAuthMethod {
   final String id;
   final UiAuthKind kind;
@@ -1027,8 +1027,8 @@ class UiDiffLine {
           text == other.text;
 }
 
-/// A conversation's Markdown export, staged for Save or Share (plan 2f Task 5,
-/// [`crate::app::App::export_markdown`]): [`path`](Self::path) is the file directly inside the
+/// A conversation's Markdown export, staged for Save or Share
+/// ([`crate::app::App::export_markdown`]): [`path`](Self::path) is the file directly inside the
 /// cache's `export/` directory (Kotlin's `ExportFiles.staged` accepts nothing else),
 /// [`name`](Self::name) its file name (`<title> <yyyy-mm-dd>.md`, cleaned: the save picker's
 /// suggestion), [`bytes`](Self::bytes) its size.
@@ -1100,7 +1100,7 @@ class UiExtensionFile {
           bytes == other.bytes;
 }
 
-/// An extension's install card (plan 2a Task 8), built in Rust from the staged snapshot. Every
+/// An extension's install card, built in Rust from the staged snapshot. Every
 /// string the extension supplied (description, file paths, the diff, capability values) has
 /// card-unsafe characters replaced; show it as untrusted plain text.
 class UiExtensionProposal {
@@ -1136,7 +1136,7 @@ class UiExtensionProposal {
   /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
   final String tests;
 
-  /// The skills the extension ships, by path (plan 2d Task 7): Install adds them, reviewed
+  /// The skills the extension ships, by path: Install adds them, reviewed
   /// when shown in full.
   final List<UiExtensionSkill> skills;
 
@@ -1406,8 +1406,8 @@ class UiGrant {
           keysNote == other.keysNote;
 }
 
-/// What an imported file is ([`crate::ui::api::import_skill`]; plan 2f Task 7): exactly one of
-/// a single skill (2d's review, unchanged) or a Pi package's review.
+/// What an imported file is ([`crate::ui::api::import_skill`]): exactly one of a
+/// single skill's review or a Pi package's review.
 class UiImport {
   final UiSkillReview? skill;
   final UiPackageReview? package;
@@ -1453,7 +1453,7 @@ class UiImportResult {
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but
 /// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
-/// skill proposals (oldest first; plan 2d Task 6).
+/// skill proposals (oldest first).
 class UiInbox {
   final List<UiApproval> approvals;
   final List<UiNotice> notices;
@@ -1521,19 +1521,19 @@ class UiItem {
   /// Set for [`UiItemKind::Run`].
   final UiRunRow? run;
 
-  /// A user item made by a surface (plan 1d Task 16): `action` (its text is the surface's
+  /// A user item made by a surface: `action` (its text is the surface's
   /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
   /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
   final String? origin;
 
-  /// A user item whose turn invoked a skill from the composer (plan 2d Task 4): its name (at
+  /// A user item whose turn invoked a skill from the composer: its name (at
   /// most 64 characters, card-unsafe characters replaced); the item's `text` is then only what
   /// was typed, never the skill's body. The UI shows a `Skill: <name>` chip. Runtime-reported,
   /// like the rest.
   final String? skill;
 
-  /// A user item whose turn was made from a prompt template picked in the composer (plan 2f
-  /// Task 2): its name (at most 64 characters, card-unsafe characters replaced). The item's
+  /// A user item whose turn was made from a prompt template picked in the composer: its
+  /// name (at most 64 characters, card-unsafe characters replaced). The item's
   /// `text` is the template's expansion, the user's own message. The UI shows a
   /// `Prompt: <name>` label. Runtime-reported, like the rest.
   final String? template;
@@ -1762,7 +1762,7 @@ class UiLive {
           agent == other.agent;
 }
 
-/// One MCP server for Settings → MCP servers (plan 2e). The token is never here: only whether
+/// One MCP server for Settings → MCP servers. The token is never here: only whether
 /// one is stored.
 class UiMcpServer {
   final String name;
@@ -2074,7 +2074,7 @@ class UiMedia {
           mime == other.mime;
 }
 
-/// What a surface's media component shows (plan 1d Task 15).
+/// What a surface's media component shows.
 enum UiMediaKind { image, video, audio }
 
 /// A model the picker lists (pi-ai's, capped and cleaned in Rust): the name is runtime-reported
@@ -2267,10 +2267,10 @@ class UiPackagePrompt {
           text == other.text;
 }
 
-/// A Pi package staged for review (plan 2f; spec "Pi package import"), held in memory: the
-/// skills and prompts Import writes, every one new (controller call C0) and shown in full, and
+/// A Pi package staged for review (spec "Pi package import"), held in memory: the
+/// skills and prompts Import writes, every one new and shown in full, and
 /// the items left out with Rust's reason. Every string but `id` is untrusted plain text from
-/// the package, cleaned as the 2d review cleans it (card-unsafe characters replaced; names,
+/// the package, cleaned as a skill's review cleans it (card-unsafe characters replaced; names,
 /// items and reasons cut to 300 characters). Import ([`crate::ui::api::approve_package`])
 /// writes exactly these items.
 class UiPackageReview {
@@ -2377,7 +2377,7 @@ class UiProvider {
   /// The method of the stored credential; `None` without one.
   final String? activeMethod;
 
-  /// Who signed in (a later phase); `None` in 2g.
+  /// Who signed in. Nothing reports it yet, so it is always `None`.
   final String? accountLabel;
 
   /// Where to get a key (built-ins with one, `scripts/builtin-overrides.json`, C23; an
@@ -2510,8 +2510,8 @@ class UiProviderCard {
           lines == other.lines;
 }
 
-/// A provider's state for Settings → Providers (spec C20; plan 2g Decision 9). 2g never
-/// reports `SignedIn` or `Expired`.
+/// A provider's state for Settings → Providers (spec C20). Nothing reports
+/// `SignedIn` or `Expired` yet.
 enum UiProviderStatus {
   noKey,
   keyStored,
@@ -2538,7 +2538,7 @@ enum UiReach {
 }
 
 /// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
-/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
+/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context.
 class UiRendererMessage {
   /// The surface it comes from: the A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`) of an inline
   /// or pinned surface, a tool item's key (`tool:<entry id>:<call id>`, at most 278
@@ -2723,7 +2723,7 @@ class UiSecret {
           provider == other.provider;
 }
 
-/// A started sign-in (plan Decision 6): Kotlin opens `url`. The URL holds `state` and the PKCE
+/// A started sign-in: Kotlin opens `url`. The URL holds `state` and the PKCE
 /// challenge, never the verifier; it is never logged.
 class UiSignIn {
   final String id;
@@ -2798,7 +2798,7 @@ class UiSignInState {
           message == other.message;
 }
 
-/// A skill, for Settings → Skills (plan 2d): the `skills` built-in's index as it last pushed it
+/// A skill, for Settings → Skills: the `skills` built-in's index as it last pushed it
 /// (`ui_skills`), cleaned and capped by Rust, merged with Rust's review record. `name`,
 /// `description` and `diagnostics` are untrusted plain text (card-unsafe characters replaced);
 /// `state_text` and `source_text` are Rust's own copy.
@@ -2893,7 +2893,7 @@ class UiSkillFile {
           bytes == other.bytes;
 }
 
-/// A skill the agent proposed (`propose_skill`, plan 2d Task 6), built in Rust from the
+/// A skill the agent proposed (`propose_skill`), built in Rust from the
 /// snapshot of its draft. Every string but `id` comes from the skill's files (the agent wrote
 /// them): Rust parsed the name and description itself and replaced card-unsafe characters, and
 /// the UI shows them as untrusted plain text.
@@ -2970,7 +2970,7 @@ class UiSkillProposal {
           replaces == other.replaces;
 }
 
-/// A skill staged for review in Settings → Skills (plan 2d Task 5): a skill of yours as its
+/// A skill staged for review in Settings → Skills: a skill of yours as its
 /// files are now ([`crate::ui::api::review_skill`]) or an imported archive, held in memory
 /// ([`crate::ui::api::import_skill`]). `name` and `description` are Rust's own parse of the
 /// `SKILL.md` frontmatter ([`crate::skills::frontmatter`]); they, `skill_md` and the paths are
@@ -3483,7 +3483,7 @@ class UiSurfaceInput {
           conversationId == other.conversationId;
 }
 
-/// A prompt template for the composer's Prompts section (plan 2f Task 2): a
+/// A prompt template for the composer's Prompts section: a
 /// `/files/prompts/<name>.md` file as the `prompt-templates` built-in lists it, capped and
 /// cleaned by Rust ([`crate::templates::cap_templates`]). Every field is untrusted plain text
 /// from the file, shown inside `AgentContentFrame`.
@@ -3603,7 +3603,7 @@ class UiToolView {
   final String? componentsJson;
 
   /// A built-in's view (embedded at build time); `false` for an installed extension
-  /// version's (plan 2a Task 9). Only a built-in's view may stand in for a row whose own
+  /// version's. Only a built-in's view may stand in for a row whose own
   /// version declares none.
   final bool builtin;
 

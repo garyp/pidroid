@@ -68,8 +68,7 @@ class PidroidApp extends StatelessWidget {
 const maxAttachments = 8;
 
 /// A refused submission's snackbar: Rust's message for the refusals it words for the user
-/// (`invalid`, `not_running`, `limit`, `model_unavailable`), fixed text for anything else
-/// (Task 12's rule).
+/// (`invalid`, `not_running`, `limit`, `model_unavailable`), fixed text for anything else.
 String sendFailure(Object e) => switch (e) {
   UiError(code: 'invalid' || 'not_running' || 'limit' || 'model_unavailable') =>
     e.message,
@@ -427,7 +426,7 @@ class _PidroidShellState extends State<PidroidShell> {
   /// rethrown, so the composer puts the text and files back. A run that failed after its
   /// input was admitted returns normally (nothing to send again: no duplicate) and is
   /// reported with fixed text: its reason is runtime text, shown in the feed inside an
-  /// `AgentContentFrame` (Task 12's rule, as for Retry). A model pi-ai no longer lists asks
+  /// `AgentContentFrame` (as for Retry). A model pi-ai no longer lists asks
   /// for another for the conversation shown first, then sends again ([withModelPick]). With no
   /// conversation shown at all (first run, spec C5), the send starts one first, through the
   /// required picker when no default is stored ([newConversationWithPick]), and goes to it.
@@ -523,7 +522,7 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// Shows a picker (Task 11's `Host.pickAttachments`), then imports each picked file into
+  /// Shows a picker (`Host.pickAttachments`), then imports each picked file into
   /// `/inbox/attachments/<conversation shown>/` and stages it in the composer. A file Rust
   /// refuses is reported and left out; the rest are staged.
   Future<void> _attach({required bool media}) async {
@@ -567,7 +566,7 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// The conversation menu's Save as Markdown… (plan 2f): Rust exports the conversation shown
+  /// The conversation menu's Save as Markdown…: Rust exports the conversation shown
   /// and stages the file; the system save picker (suggesting its name) picks where it goes,
   /// then the host copies it there. Cancelling the picker does nothing.
   Future<void> _saveMarkdown(String conversation) async {
@@ -582,7 +581,7 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// The conversation menu's Share as Markdown (plan 2f): Rust exports the conversation shown
+  /// The conversation menu's Share as Markdown: Rust exports the conversation shown
   /// and stages the file; the host shows the share chooser for it.
   Future<void> _shareMarkdown(String conversation) async {
     try {
@@ -878,7 +877,7 @@ class _StatusPlaceholder extends StatelessWidget {
   }
 }
 
-/// A surface's `openUrl` (Task 15, G2): asks Rust to open [url] exactly as a2ui_core passed it
+/// A surface's `openUrl`: asks Rust to open [url] exactly as a2ui_core passed it
 /// (`Gateway.openLink`, `device:intents.open`). On `ask` it shows the pending approval's
 /// trusted [ApprovalCard] at once in a dialog on the root navigator, the card's every text
 /// from Rust's pending approvals (the Inbox and the notification show it too); `denied` and

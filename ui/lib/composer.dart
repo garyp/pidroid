@@ -28,10 +28,10 @@ class ComposerState {
     const [],
   );
 
-  /// The skill chosen in the picker (plan 2d Task 4), sent with the text; null when none.
+  /// The skill chosen in the picker, sent with the text; null when none.
   final ValueNotifier<String?> skill = ValueNotifier(null);
 
-  /// The prompt template chosen in the `/` sheet (plan 2f Task 3), sent with the text (its
+  /// The prompt template chosen in the `/` sheet, sent with the text (its
   /// arguments); null when none.
   final ValueNotifier<String?> template = ValueNotifier(null);
 
@@ -469,7 +469,7 @@ typedef _Pick = (_PickKind, String, String?);
 /// command: its label, its description, its extension), the `Prompts` section (one row per
 /// template: name, description, argument hint), then the `Skills` section (one row per skill
 /// that is on: name, description). Every name, description and hint comes from a file or an
-/// extension, so each section's rows sit inside one [AgentContentFrame] (2e ruling 10); the
+/// extension, so each section's rows sit inside one [AgentContentFrame]; the
 /// titles and the empty texts are PiDroid's own. [templates] is null while PiDroid starts.
 class _SlashSheet extends StatelessWidget {
   const _SlashSheet({
