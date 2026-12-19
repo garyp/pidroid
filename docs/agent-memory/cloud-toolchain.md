@@ -1,7 +1,7 @@
 ---
 name: Cloud session toolchain gaps
 description: Android SDK missing: run `mise run setup-android`; nextest and deny may be missing; Maven Central throttles Gradle (429): mirror init script
-last-checked: 2026-12-16
+last-checked: 2026-12-19
 ---
 
 - A fresh cloud container may have no Android SDK. Then `scripts/test.sh` stops at "the Android SDK and NDK ... is not
@@ -46,6 +46,10 @@ last-checked: 2026-12-16
       if (s.pluginManagement.repositories.size() == 1) s.pluginManagement.repositories.gradlePluginPortal()
   }
   ```
+- Robolectric's `gcp.mirrors.maven.org` (in `settings.gradle.kts` and the run-time jar URL in `app/build.gradle.kts`)
+  also answered 429 on 2026-12-19. Fix in the same session-local Gradle home: add that URL to the init script's
+  redirect list, and put `pidroid.robolectricRepo=https://maven-central.storage-download.googleapis.com/maven2` in
+  `$GRADLE_USER_HOME/gradle.properties` (the build reads that property for Robolectric's run-time jars).
 - The codemode and sandbox tests need the `pidroid-codemode` and `pidroid-runtime` (test-hooks) binaries built first
   when run outside `test.sh`.
 - `mise exec` tries to install any missing tool first; nextest comes from GitHub's API, which can answer 403 here, and
