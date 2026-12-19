@@ -1,0 +1,13 @@
+{
+  "name": "schedule",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Schedule a reminder, an agent run, or both for a future time. Creating a schedule needs the user's approval.",
+  "pidroid": {
+    "toolViews": {
+      "schedule_create": { "displayName": "Schedule", "icon": "event", "summary": "{args.label}" },
+      "schedule_list": { "displayName": "Schedules", "icon": "event", "summary": "Scheduled actions" },
+      "schedule_cancel": { "displayName": "Cancel schedule", "icon": "event", "summary": "{args.id}" }
+    }
+  }
+}

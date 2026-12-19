@@ -1,0 +1,243 @@
+// The `schedule` built-in's tools: create, list and cancel one-shot schedules.
+//
+// Creating a schedule needs the user's approval (`write /schedules/<conversationId>`, asked every time): the tool
+// declares the request in index.ts, and the card shows the label, when, message, prompt, start and report.
+import { defineTool, type TaskId, type Tx } from "@earendil-works/pi-durable";
+import type { JsonObject } from "@earendil-works/pi-ai";
+import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { Cancel, isFinished, prune, Schedules, type ScheduleItem } from "./doc.ts";
+import { localText, relative, resolveWhen } from "./time.ts";
+import { SCHEDULE_TASK, ScheduleTask } from "./task.ts";
+
+/** At most this many unfinished schedules across the app. */
+export const MAX_LIVE = 20;
+/** The statuses of a task that is not terminal. */
+const LIVE_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
+
+const MAX_WHEN = 64;
+const MAX_LABEL = 100;
+const MAX_MESSAGE = 1_000;
+const MAX_PROMPT = 4_000;
+
+const chars = (s: string) => Array.from(s).length;
+
+/** The card's `when`: the agent's own words, `at` as given or `in <after>`; `undefined` unless exactly one is given. */
+export function whenText(args: JsonObject): string | undefined {
+  const { at, after } = args;
+  if (typeof at === "string" && after === undefined) return at;
+  if (typeof after === "string" && at === undefined) return `in ${after.trim()}`;
+  return undefined;
+}
+
+/** What is wrong with the shape of `args` (lengths and which fields go together), as a sentence; `undefined` when nothing. */
+export function shapeProblem(args: JsonObject): string | undefined {
+  const { label, message, prompt, start, report } = args;
+  if (typeof label !== "string" || chars(label.trim()) < 1 || chars(label) > MAX_LABEL) {
+    return `\`label\` must be 1 to ${MAX_LABEL} characters.`;
+  }
+  const when = whenText(args);
+  if (when === undefined) return "Give exactly one of `at` and `after`.";
+  if (chars(when) > MAX_WHEN) return `\`at\` or \`after\` is too long (at most ${MAX_WHEN} characters).`;
+  if (message !== undefined && (typeof message !== "string" || chars(message) < 1 || chars(message) > MAX_MESSAGE)) {
+    return `\`message\` must be 1 to ${MAX_MESSAGE} characters.`;
+  }
+  if (prompt !== undefined && (typeof prompt !== "string" || chars(prompt) < 1 || chars(prompt) > MAX_PROMPT)) {
+    return `\`prompt\` must be 1 to ${MAX_PROMPT} characters.`;
+  }
+  if (message === undefined && prompt === undefined) {
+    return "Give a `message` (shown to the user), a `prompt` (for you to carry out), or both.";
+  }
+  if (start !== undefined && start !== "due" && start !== "on_open") return '`start` must be "due" or "on_open".';
+  if (start === "on_open" && (message === undefined || prompt === undefined)) {
+    return '`start: "on_open"` needs both a `message` (the notification the user taps) and a `prompt` (delivered then).';
+  }
+  if (report !== undefined && typeof report !== "boolean") return "`report` must be true or false.";
+  if (report === true && prompt === undefined) return "`report` needs a `prompt`: there is no reply to report otherwise.";
+  return undefined;
+}
+
+const text = (t: string, isError = false) => ({ output: [{ type: "text" as const, text: t }], ...(isError ? { isError } : {}) });
+
+/** What happens at the due time, in a sentence for the model. */
+function whatHappens(item: Pick<ScheduleItem, "message" | "prompt" | "start" | "report">): string {
+  if (item.prompt === undefined) return "At that time the user gets a notification and a note in this conversation; you do not run.";
+  if (item.start === "on_open") {
+    return "At that time the user gets a notification; when they open it, the prompt is delivered to you.";
+  }
+  const notified = item.message === undefined ? "" : "The user gets a notification, and ";
+  const report = item.report ? " When you finish, the start of your reply is shown to the user in a notification." : "";
+  return `${notified}${notified ? "t" : "T"}he prompt is delivered to you at that time.${report}`;
+}
+
+/** The unfinished schedule tasks across the app. */
+async function liveCount(tx: Tx): Promise<number> {
+  let count = 0;
+  for (const status of LIVE_STATUSES) {
+    count += (await tx.scanTasks({ kind: SCHEDULE_TASK, status }, MAX_LIVE + 1)).items.length;
+  }
+  return count;
+}
+
+export const scheduleCreate = defineTool({
+  name: "schedule_create",
+  description:
+    "Schedule a one-shot reminder, agent run, or both, for a later time. The user is asked to approve each one. " +
+    "Give exactly one of `at` (a local date and time in the phone's time zone, such as 2027-01-05T09:00; add Z or an " +
+    "offset for another zone) and `after` (a delay such as \"20m\", \"2h\" or \"1d\"). It must be due at least 1 " +
+    "minute and at most 366 days from now. Give a `message` (what the user sees in the notification), a `prompt` " +
+    "(what you are asked to do then, written so it still makes sense when it arrives), or both. " +
+    "With only a `message`, the user gets a notification and you do not run (a plain reminder). With a `prompt`, you " +
+    "run at the due time, silently unless `report` is true: then the user is notified with the start of your reply. " +
+    "With `message`, `prompt` and `start: \"on_open\"`, the user is notified at the due time and the prompt is " +
+    "delivered when they open the notification (for a reminder where you act only once they are ready). " +
+    `At most ${MAX_LIVE} schedules can be waiting at once.`,
+  parameters: obj({
+    label: str({ description: "A short title shown to the user, 1 to 100 characters." }),
+    at: opt(str({ description: "Due time as local YYYY-MM-DDTHH:MM in the phone's zone, or ISO 8601 with Z or an offset." })),
+    after: opt(str({ description: 'Delay from now, such as "20m", "2h" or "1d".' })),
+    message: opt(str({ description: "Text for the user's notification, up to 1,000 characters." })),
+    prompt: opt(str({ description: "The instruction for you at the due time, up to 4,000 characters." })),
+    start: opt(oneOf(["due", "on_open"] as const, { description: 'When the prompt is delivered: "due" (default) or "on_open" (when the user opens the notification).' })),
+    report: opt(bool({ description: "Notify the user with the start of your reply when you finish (default false; needs a prompt)." })),
+  }),
+  replay: "safe",
+  execute: async (args, api, context) => {
+    const problem = shapeProblem(args as JsonObject);
+    if (problem !== undefined) return text(problem, true);
+    const now = api.now();
+    const when = await resolveWhen({ at: args.at, after: args.after }, now);
+    if ("error" in when) return text(when.error, true);
+    const { dueAt } = when;
+    const start = args.start ?? "due";
+    const report = args.report === true;
+
+    const made = await api.commit(async (tx): Promise<{ refused: true } | { item: ScheduleItem }> => {
+      // Reads of other tasks come before the first write of the commit.
+      const live = await liveCount(tx);
+      const doc = await tx.doc(Schedules, api.conversationId);
+      const scheduleId = `s-${api.taskId}`;
+      const existing = doc.items.find(entry => entry.id === scheduleId);
+      if (existing) return { item: { ...existing } };
+      if (live >= MAX_LIVE) return { refused: true };
+      const taskId = await tx.createTask(
+        ScheduleTask,
+        {
+          scheduleId,
+          label: args.label,
+          ...(args.message === undefined ? {} : { message: args.message }),
+          ...(args.prompt === undefined ? {} : { prompt: args.prompt }),
+          start,
+          report,
+          dueAt,
+        },
+        { ownership: { kind: "conversation" }, background: true },
+      );
+      const item: ScheduleItem = {
+        id: scheduleId,
+        taskId: Number(taskId),
+        label: args.label,
+        ...(args.message === undefined ? {} : { message: args.message }),
+        ...(args.prompt === undefined ? {} : { prompt: args.prompt }),
+        start,
+        report,
+        dueAt,
+        createdAt: now,
+        status: "pending",
+      };
+      doc.items = prune([...doc.items, item]);
+      return { item };
+    }, context);
+    if ("refused" in made) return text(`You already have ${MAX_LIVE} scheduled actions. Cancel one first.`, true);
+
+    const { item } = made;
+    const result =
+      `Scheduled ${item.id} for ${await localText(item.dueAt)} (in ${relative(now, item.dueAt)}). ` +
+      whatHappens(item);
+    const details = { id: item.id, taskId: item.taskId, dueAt: item.dueAt, status: item.status };
+    await api.details(details, context);
+    return { output: [{ type: "text", text: result }], details };
+  },
+});
+
+/** The status a finished task gives its item, when the task itself did not record one. */
+function statusOfOutcome(outcome: { status: string } | undefined): ScheduleItem["status"] {
+  return outcome?.status === "completed" ? "done" : outcome?.status === "aborted" ? "cancelled" : "failed";
+}
+
+export const scheduleList = defineTool({
+  name: "schedule_list",
+  description:
+    "List this conversation's schedules with their ids, local due times and statuses. Unfinished ones are listed " +
+    "unless `include_finished` is true, which also lists finished and cancelled ones.",
+  parameters: obj({
+    include_finished: opt(bool({ description: "Also list done, cancelled and failed schedules." })),
+  }),
+  replay: "safe",
+  execute: async (args, api, context) => {
+    let items = (await api.snapshot(Schedules, api.conversationId, context))?.items ?? [];
+
+    // An item still unfinished whose task ended without recording it (a fault after the task became terminal) takes
+    // the task's outcome. The snapshot is the live cached document: the patches are new objects, applied in a commit.
+    const patches = new Map<string, Partial<ScheduleItem>>();
+    for (const item of items) {
+      if (isFinished(item)) continue;
+      const task = await api.getTask(item.taskId as TaskId, context);
+      if (task?.state.status !== "terminal") continue;
+      const outcome = task.state.outcome;
+      patches.set(item.id, {
+        status: statusOfOutcome(outcome),
+        finishedAt: api.now(),
+        ...(outcome?.status === "failed" ? { note: outcome.error.message } : {}),
+      });
+    }
+    if (patches.size > 0) {
+      await api.commit(async tx => {
+        const doc = await tx.doc(Schedules, api.conversationId);
+        doc.items = doc.items.map(entry => {
+          const patch = patches.get(entry.id);
+          return patch && !isFinished(entry) ? { ...entry, ...patch } : entry;
+        });
+      }, context);
+      items = (await api.snapshot(Schedules, api.conversationId, context))?.items ?? [];
+    }
+
+    const shown = items.filter(item => args.include_finished === true || !isFinished(item)).sort((a, b) => a.dueAt - b.dueAt);
+    if (shown.length === 0) return { output: [{ type: "text", text: "There are no scheduled actions." }], details: { count: 0 } };
+    const now = api.now();
+    const lines: string[] = [];
+    for (const item of shown) {
+      const due = await localText(item.dueAt);
+      const state = isFinished(item) ? `${item.status}${item.note ? `: ${item.note}` : ""}` : `${item.status}, in ${relative(now, item.dueAt)}`;
+      const flags = [item.prompt === undefined ? "reminder" : item.start === "on_open" ? "runs when opened" : "runs when due", ...(item.report ? ["reports"] : [])];
+      lines.push(`- ${item.id} "${item.label}" due ${due} (${state}; ${flags.join(", ")})`);
+      if (item.message !== undefined) lines.push(`  message: ${item.message}`);
+      if (item.prompt !== undefined) lines.push(`  prompt: ${item.prompt}`);
+    }
+    return { output: [{ type: "text", text: lines.join("\n") }], details: { count: shown.length } };
+  },
+});
+
+export const scheduleCancel = defineTool({
+  name: "schedule_cancel",
+  description: "Cancel an unfinished schedule by its id (as shown by schedule_create or schedule_list).",
+  parameters: obj({ id: str({ description: "The schedule's id, such as s-42." }) }),
+  replay: "safe",
+  execute: async (args, api, context) => {
+    const item = (await api.snapshot(Schedules, api.conversationId, context))?.items.find(entry => entry.id === args.id);
+    if (!item) return text(`No schedule ${args.id}.`, true);
+    if (isFinished(item)) return text(`${args.id} already finished.`, true);
+
+    // The item's status and the task's wake are one commit. The signal reads the task, so it comes before the
+    // document's write; a task that is waking when the commit lands sees the signal or the cancelled status.
+    await api.commit(async tx => {
+      await tx.signal(item.taskId as TaskId, Cancel, "cancel", { reason: "cancelled by request" });
+      const doc = await tx.doc(Schedules, api.conversationId);
+      doc.items = doc.items.map(entry =>
+        entry.id === args.id && !isFinished(entry)
+          ? { ...entry, status: "cancelled" as const, finishedAt: api.now(), note: "cancelled by request" }
+          : entry,
+      );
+    }, context);
+    return { output: [{ type: "text", text: `Cancelled ${args.id}.` }], details: { id: args.id, status: "cancelled" } };
+  },
+});
