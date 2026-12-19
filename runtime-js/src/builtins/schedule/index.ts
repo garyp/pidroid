@@ -49,7 +49,6 @@ export const Schedule = defineExtension({
         for (const item of items) lines.push(`- ${item.id} "${item.label}" due ${await localText(item.dueAt)}`);
         lines.push("Use schedule_list to review them or schedule_cancel to cancel one.");
       }
-      lines.push("Use schedule_create for reminders and for work the user wants done later; give times in the user's local time.");
       return lines.join("\n");
     }),
   ],
