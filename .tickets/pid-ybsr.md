@@ -1,6 +1,6 @@
 ---
 id: pid-ybsr
-status: open
+status: closed
 deps: [pid-6j0f, pid-nkqc]
 links: []
 created: 2026-12-19T11:47:57Z
