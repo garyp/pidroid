@@ -108,15 +108,17 @@ function probe(grabbed) {
       m.defineTool({
         name: "probe_rerun",
         description: "run schedule_create twice with this call's api",
-        parameters: m.obj({ label: m.str() }),
+        parameters: m.obj({ label: m.str(), later: m.opt(m.str()) }),
         replay: "safe",
         execute: async (a, api, c) => {
           const args = { label: a.label, after: "2h", message: "hi" };
           const first = await create.execute(args, api, c);
           // The rerun's own `details` would wait on the first's identical value, which a real rerun has not stored.
+          if (a.later) clock.t += 3 * HOUR;
           const rerun = Object.create(api, { details: { value: async () => undefined } });
           const second = await create.execute(args, rerun, c);
-          return json({ same: first.output[0].text === second.output[0].text });
+          const id = r => /s-\d+/.exec(r.output[0].text)?.[0];
+          return json({ same: id(first) !== undefined && id(first) === id(second) && second.isError !== true });
         },
       }),
     ],
@@ -229,6 +231,22 @@ test("an offset or Z is not resolved by the host", () =>
     assert.equal((await state()).items[0].dueAt, Date.parse("2027-01-05T08:00:00Z"));
   }));
 
+test("an offset without seconds is read", () =>
+  withSession(async ({ say, state }) => {
+    const results = await say([
+      ["schedule_create", { label: "a", at: "2027-01-05T09:00+01:00", message: "m" }],
+      ["schedule_create", { label: "b", at: "2027-01-05T09:00-08:00", message: "m" }],
+      ["schedule_create", { label: "c", at: "2027-01-05T09:00Z", message: "m" }],
+    ]);
+    for (const r of results) assert.equal(r.isError, false, r.text);
+    const due = (await state()).items.map(i => [i.label, i.dueAt]).sort();
+    assert.deepEqual(due, [
+      ["a", Date.parse("2027-01-05T08:00:00Z")],
+      ["b", Date.parse("2027-01-05T17:00:00Z")],
+      ["c", Date.parse("2027-01-05T09:00:00Z")],
+    ]);
+  }));
+
 test("create describes what will happen, with singular and plural units", () =>
   withSession(async ({ say }) => {
     const results = await say([
@@ -281,6 +299,15 @@ test("replay_creates_one_schedule", () =>
     assert.equal(s.tasks, 1);
   }));
 
+test("a rerun after the due time still returns the schedule it made", () =>
+  withSession(async ({ say, state }) => {
+    const [r] = await say([["probe_rerun", { label: "x", later: "yes" }]]);
+    assert.deepEqual(JSON.parse(r.text), { same: true });
+    const s = await state();
+    assert.equal(s.items.length, 1);
+    assert.equal(s.tasks, 1);
+  }));
+
 test("list_reconcile_persists", () =>
   withSession(async ({ say, state, grabbed, harness }) => {
     const [made] = await say([["schedule_create", { label: "x", after: "2h", prompt: "p" }]]);
@@ -316,6 +343,22 @@ test("cancel_unknown_and_finished", () =>
     const item = (await state()).items[0];
     assert.equal(item.status, "cancelled");
     assert.equal(item.note, "cancelled by request");
+  }));
+
+test("cancelling a schedule whose task already ended says it finished", () =>
+  withSession(async ({ say, state, harness }) => {
+    const [made] = await say([["schedule_create", { label: "x", after: "2h", message: "m" }]]);
+    const id = /s-\d+/.exec(made.text)[0];
+    clock.t = T0 + 3 * HOUR;
+    harness.resume();
+    await new Promise(r => setTimeout(r, 200));
+    // The stub task ended without touching its item, so the item is not reconciled yet.
+    assert.equal((await state()).items[0].status, "pending");
+    const [r] = await say([["schedule_cancel", { id }]]);
+    assert.deepEqual(r, { text: `${id} already finished.`, isError: true });
+    assert.equal((await state()).items[0].status, "pending", "an ended task's item is not marked cancelled");
+    const [list] = await say([["schedule_list", { include_finished: true }]]);
+    assert.match(list.text, /done/);
   }));
 
 test("a cancelled schedule's task ends aborted and stays out of the live count", () =>

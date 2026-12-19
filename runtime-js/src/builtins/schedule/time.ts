@@ -12,7 +12,18 @@ type Resolved = { ms: number; local: string; zone: string; offset: string };
 
 const DELAY = /^\s*(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\s*$/i;
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
-const WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const WITH_OFFSET = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+/** An ISO 8601 date-time with `Z` or an offset (seconds optional) in epoch ms; `NaN` when it is not one. Parsed by hand: engines differ on a missing seconds field. */
+function parseWithOffset(value: string): number {
+  const m = WITH_OFFSET.exec(value);
+  if (!m) return NaN;
+  const [, y, mo, d, h, mi, sec, sign, oh, om] = m;
+  if (Number(h) > 23 || Number(mi) > 59 || Number(sec ?? 0) > 59) return NaN;
+  const utc = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(sec ?? 0));
+  const offset = sign === undefined ? 0 : (sign === "-" ? -1 : 1) * (Number(oh) * 60 + Number(om)) * MINUTE;
+  return utc - offset;
+}
 
 /** A delay such as `"20m"`, `"2h"` or `"1d"` in milliseconds; `undefined` when it is not one. */
 export function parseAfter(value: string): number | undefined {
@@ -43,7 +54,7 @@ export async function resolveWhen(
     dueAt = now + delay;
   } else if (args.at !== undefined) {
     if (WITH_OFFSET.test(args.at)) {
-      dueAt = Date.parse(args.at);
+      dueAt = parseWithOffset(args.at);
     } else if (LOCAL.test(args.at)) {
       try {
         dueAt = (await hostCall<Resolved>("time_resolve", { local: args.at })).ms;

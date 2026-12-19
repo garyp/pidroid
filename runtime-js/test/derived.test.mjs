@@ -63,7 +63,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
   }
   assert.deepEqual(importMap.pidroid, {
     surface: ["ext", "update", "apply"],
-    device: ["ext", "share", "notify", "open", "calendar"],
+    device: ["ext", "share", "notify", "NotificationTapped", "open", "calendar"],
     html: ["ext", "toText"],
     model: ["ext", "providerFetch", "providerKey"],
   });

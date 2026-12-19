@@ -3,7 +3,8 @@
 // Creating a schedule needs the user's approval (`write /schedules/<conversationId>`, asked every time): the tool
 // declares the request in index.ts, and the card shows the label, when, message, prompt, start and report.
 import { defineTool, type TaskId, type Tx } from "@earendil-works/pi-durable";
-import type { JsonObject } from "@earendil-works/pi-ai";
+import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
+import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { Cancel, isFinished, prune, Schedules, type ScheduleItem } from "./doc.ts";
 import { localText, relative, resolveWhen } from "./time.ts";
@@ -102,20 +103,23 @@ export const scheduleCreate = defineTool({
   }),
   replay: "safe",
   execute: async (args, api, context) => {
+    const now = api.now();
+    // A rerun of this call finds the schedule it already made, whatever the clock says now.
+    const scheduleId = `s-${api.taskId}`;
+    const made = (await api.snapshot(Schedules, api.conversationId, context))?.items.find(entry => entry.id === scheduleId);
+    if (made) return created(made, now, api, context);
     const problem = shapeProblem(args as JsonObject);
     if (problem !== undefined) return text(problem, true);
-    const now = api.now();
     const when = await resolveWhen({ at: args.at, after: args.after }, now);
     if ("error" in when) return text(when.error, true);
     const { dueAt } = when;
     const start = args.start ?? "due";
     const report = args.report === true;
 
-    const made = await api.commit(async (tx): Promise<{ refused: true } | { item: ScheduleItem }> => {
+    const result = await api.commit(async (tx): Promise<{ refused: true } | { item: ScheduleItem }> => {
       // Reads of other tasks come before the first write of the commit.
       const live = await liveCount(tx);
       const doc = await tx.doc(Schedules, api.conversationId);
-      const scheduleId = `s-${api.taskId}`;
       const existing = doc.items.find(entry => entry.id === scheduleId);
       if (existing) return { item: { ...existing } };
       if (live >= MAX_LIVE) return { refused: true };
@@ -147,17 +151,24 @@ export const scheduleCreate = defineTool({
       doc.items = prune([...doc.items, item]);
       return { item };
     }, context);
-    if ("refused" in made) return text(`You already have ${MAX_LIVE} scheduled actions. Cancel one first.`, true);
-
-    const { item } = made;
-    const result =
-      `Scheduled ${item.id} for ${await localText(item.dueAt)} (in ${relative(now, item.dueAt)}). ` +
-      whatHappens(item);
-    const details = { id: item.id, taskId: item.taskId, dueAt: item.dueAt, status: item.status };
-    await api.details(details, context);
-    return { output: [{ type: "text", text: result }], details };
+    if ("refused" in result) return text(`You already have ${MAX_LIVE} scheduled actions. Cancel one first.`, true);
+    return created(result.item, now, api, context);
   },
 });
+
+/** The result of `schedule_create` for `item`. */
+async function created(
+  item: ScheduleItem,
+  now: number,
+  api: { details(value: JsonValue, context: Context): Promise<void> },
+  context: Context,
+) {
+  const result =
+    `Scheduled ${item.id} for ${await localText(item.dueAt)} (in ${relative(now, item.dueAt)}). ` + whatHappens(item);
+  const details = { id: item.id, taskId: item.taskId, dueAt: item.dueAt, status: item.status };
+  await api.details(details, context);
+  return { output: [{ type: "text" as const, text: result }], details };
+}
 
 /** The status a finished task gives its item, when the task itself did not record one. */
 function statusOfOutcome(outcome: { status: string } | undefined): ScheduleItem["status"] {
@@ -228,16 +239,19 @@ export const scheduleCancel = defineTool({
     if (isFinished(item)) return text(`${args.id} already finished.`, true);
 
     // The item's status and the task's wake are one commit. The signal reads the task, so it comes before the
-    // document's write; a task that is waking when the commit lands sees the signal or the cancelled status.
-    await api.commit(async tx => {
-      await tx.signal(item.taskId as TaskId, Cancel, "cancel", { reason: "cancelled by request" });
+    // document's write. `closed` means the task already ended (its item is not reconciled yet): nothing is cancelled.
+    const delivered = await api.commit(async tx => {
+      const result = await tx.signal(item.taskId as TaskId, Cancel, "cancel", { reason: "cancelled by request" });
+      if (result === "closed" || result === "not_found") return false;
       const doc = await tx.doc(Schedules, api.conversationId);
       doc.items = doc.items.map(entry =>
         entry.id === args.id && !isFinished(entry)
           ? { ...entry, status: "cancelled" as const, finishedAt: api.now(), note: "cancelled by request" }
           : entry,
       );
+      return true;
     }, context);
+    if (!delivered) return text(`${args.id} already finished.`, true);
     return { output: [{ type: "text", text: `Cancelled ${args.id}.` }], details: { id: args.id, status: "cancelled" } };
   },
 });
