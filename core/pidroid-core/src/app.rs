@@ -844,7 +844,12 @@ impl App {
             return false;
         }
         let now = self.cfg.agent.clock.now_ms();
-        let alarm = self.wake.lock().unwrap().as_ref().and_then(|rx| rx.borrow().alarm_at_ms);
+        let alarm = self
+            .wake
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|rx| rx.borrow().alarm_at_ms);
         alarm.is_some_and(|at| at <= now)
     }
 
