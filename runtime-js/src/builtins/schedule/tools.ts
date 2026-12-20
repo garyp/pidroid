@@ -7,7 +7,7 @@ import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { Cancel, isFinished, prune, Schedules, type ScheduleItem } from "./doc.ts";
-import { AT_NOTICE, LOCAL, localText, relative, resolveWhen } from "./time.ts";
+import { AT_NOTICE, LOCAL, localText, MAX_ZONE, relative, resolveWhen, ZONE } from "./time.ts";
 import { SCHEDULE_TASK, ScheduleTask } from "./task.ts";
 
 /** At most this many unfinished schedules across the app. */
@@ -22,15 +22,21 @@ const MAX_PROMPT = 4_000;
 
 const chars = (s: string) => Array.from(s).length;
 
-/** The card's `when`: a local `at` marked as local time, or `in <after>`; `undefined` unless exactly one is given. */
+/**
+ * The card's `when`: a local `at` followed by its `zone`, or by "(your local time)" without one; or `in <after>`.
+ * `undefined` unless exactly one of `at` and `after` is given.
+ */
 export function whenText(args: JsonObject): string | undefined {
-  const { at, after } = args;
+  const { at, after, zone } = args;
   if (typeof at === "string" && after === undefined) {
-    return LOCAL.test(at) ? `${at.replace("T", " ")} (your local time)` : at;
+    if (!LOCAL.test(at)) return at;
+    return `${at.replace("T", " ")} ${typeof zone === "string" ? zone : "(your local time)"}`;
   }
   if (typeof after === "string" && at === undefined) return `in ${after.trim()}`;
   return undefined;
 }
+
+const ZONE_NOTICE = "`zone` is an IANA time zone name such as America/New_York.";
 
 const LABEL_NOTICE =
   '`label` is the notification title: no line breaks, control or invisible formatting characters (such as the joiner in combined emoji), and it can\'t start with "PiDroid".';
@@ -52,6 +58,10 @@ export function shapeProblem(args: JsonObject): string | undefined {
     return `\`at\` or \`after\` is too long (at most ${MAX_WHEN} characters).`;
   }
   if (typeof args.at === "string" && !LOCAL.test(args.at)) return AT_NOTICE;
+  if (args.zone !== undefined) {
+    if (args.at === undefined) return "`zone` goes with `at`, not `after`.";
+    if (typeof args.zone !== "string" || chars(args.zone) > MAX_ZONE || !ZONE.test(args.zone)) return ZONE_NOTICE;
+  }
   if (message !== undefined && (typeof message !== "string" || chars(message) < 1 || chars(message) > MAX_MESSAGE)) {
     return `\`message\` must be 1 to ${MAX_MESSAGE} characters.`;
   }
@@ -107,11 +117,13 @@ export const scheduleCreate = defineTool({
     "- Silent follow-up: give only `prompt`. You run then, with no notification.\n" +
     "`message` is shown to the user, so write it for them. `prompt` is for you later, so make it self-contained; it is " +
     "never shown as notification text. Give exactly one of `at` and `after`. `at` is a local " +
-    "date and time in the phone's time zone, with no Z or offset. It must be due 1 minute to 366 days ahead. " +
+    "date and time in the phone's time zone, with no Z or offset; a time the user gives in another time zone goes in " +
+    "`at` with that IANA `zone`. It must be due 1 minute to 366 days ahead. " +
     `At most ${MAX_LIVE} schedules can be waiting at once.`,
   parameters: obj({
     label: str({ description: "The notification's title, 1 to 100 characters." }),
-    at: opt(str({ description: "Due time: local YYYY-MM-DDTHH:MM in the phone's time zone, with no Z or offset." })),
+    at: opt(str({ description: "Due time: local YYYY-MM-DDTHH:MM in the phone's time zone (or in `zone`), with no Z or offset." })),
+    zone: opt(str({ description: "IANA time zone of `at`, such as America/New_York, when the user names a time in another zone. Leave it out for the phone's own time zone." })),
     after: opt(str({ description: 'Delay from now, such as "20m", "2h" or "1d".' })),
     message: opt(str({ description: "Shown to the user as the notification text and in this conversation, up to 1,000 characters. Write it for them." })),
     prompt: opt(str({ description: "Your instruction for later, up to 4,000 characters. Make it self-contained; the user does not see it as a notification." })),
@@ -124,10 +136,10 @@ export const scheduleCreate = defineTool({
     // A rerun of this call finds the schedule it already made, whatever the clock says now.
     const scheduleId = `s-${api.taskId}`;
     const made = (await api.snapshot(Schedules, api.conversationId, context))?.items.find(entry => entry.id === scheduleId);
-    if (made) return created(made, now, api, context);
+    if (made) return created(made, now, api, context, args);
     const problem = shapeProblem(args as JsonObject);
     if (problem !== undefined) return text(problem, true);
-    const when = await resolveWhen({ at: args.at, after: args.after }, now);
+    const when = await resolveWhen({ at: args.at, after: args.after, zone: args.zone }, now);
     if ("error" in when) return text(when.error, true);
     const { dueAt } = when;
     const start = args.start ?? "due";
@@ -169,19 +181,24 @@ export const scheduleCreate = defineTool({
       return { item };
     }, context);
     if ("refused" in result) return text(`You already have ${MAX_LIVE} scheduled actions. Cancel one first.`, true);
-    return created(result.item, now, api, context);
+    return created(result.item, now, api, context, args);
   },
 });
 
-/** The result of `schedule_create` for `item`. */
+/**
+ * The result of `schedule_create` for `item`: the due time in the phone's zone, and also in `args.zone` when the model
+ * gave one.
+ */
 async function created(
   item: ScheduleItem,
   now: number,
   api: { details(value: JsonValue, context: Context): Promise<void> },
   context: Context,
+  args: { at?: string; zone?: string },
 ) {
+  const given = args.zone !== undefined && args.at !== undefined ? ` (${args.at.replace("T", " ")} ${args.zone})` : "";
   const result =
-    `Scheduled ${item.id} for ${await localText(item.dueAt)} (in ${relative(now, item.dueAt)}). ` + whatHappens(item);
+    `Scheduled ${item.id} for ${await localText(item.dueAt)}${given} (in ${relative(now, item.dueAt)}). ` + whatHappens(item);
   const details = { id: item.id, taskId: item.taskId, dueAt: item.dueAt, status: item.status };
   await api.details(details, context);
   return { output: [{ type: "text" as const, text: result }], details };

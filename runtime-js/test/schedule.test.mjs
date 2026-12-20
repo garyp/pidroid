@@ -69,11 +69,11 @@ function host({ resolve = () => assert.fail("unexpected time_resolve"), notify =
       return [JSON.stringify({ ms: clock.t, local, date: local.slice(0, 10), weekday: "Monday", zone: ZONE, offset: "-08:00" }), []];
     },
     time_resolve: async json => {
-      const { local } = JSON.parse(json);
+      const { local, zone } = JSON.parse(json);
       // `resolve` answers an instant, or `{ ms, local }` when the host moves the time (a gap).
-      const answer = resolve(local);
+      const answer = resolve(local, zone);
       const { ms, local: resolved = local } = typeof answer === "number" ? { ms: answer } : answer;
-      return [JSON.stringify({ ms, local: resolved, zone: ZONE, offset: "-08:00" }), []];
+      return [JSON.stringify({ ms, local: resolved, zone: zone ?? ZONE, offset: "-08:00" }), []];
     },
     time_local: async json => {
       const { ms } = JSON.parse(json);
@@ -373,6 +373,73 @@ test("at_without_offset_uses_the_phone_zone", () =>
     { resolve: local => (assert.equal(local, "2027-01-05T09:00"), Date.parse("2027-01-05T17:00:00Z")) },
   ));
 
+test("a zone resolves the time in that zone through the host", () =>
+  withSession(
+    async ({ say, state }) => {
+      const [r] = await say([["schedule_create", { label: "Call", at: "2027-01-05T15:00", zone: "America/New_York", message: "Call" }]]);
+      assert.equal(r.isError, false, r.text);
+      // The due time is in the phone's zone; the zone the model gave is named too.
+      assert.match(r.text, /^Scheduled s-\d+ for 2027-01-05 12:00 America\/Los_Angeles \(2027-01-05 15:00 America\/New_York\) \(in /);
+      const { items } = await state();
+      assert.equal(items[0].dueAt, Date.parse("2027-01-05T20:00:00Z"));
+    },
+    { resolve: (local, zone) => (assert.deepEqual([local, zone], ["2027-01-05T15:00", "America/New_York"]), Date.parse("2027-01-05T20:00:00Z")) },
+  ));
+
+test("without a zone the success text names only the phone's time", () =>
+  withSession(
+    async ({ say }) => {
+      const [r] = await say([["schedule_create", { label: "x", at: "2027-01-05T09:00", message: "m" }]]);
+      assert.equal(r.isError, false, r.text);
+      assert.doesNotMatch(r.text, /\(2027/);
+    },
+    { resolve: (_local, zone) => (assert.equal(zone, undefined), Date.parse("2027-01-05T17:00:00Z")) },
+  ));
+
+test("a zone refused by shape or given with after shows no card", () =>
+  withSession(async ({ say, state }) => {
+    const bad = [
+      [{ at: "2027-01-05T09:00", zone: "New York" }, "`zone` is an IANA time zone name such as America/New_York."],
+      [{ at: "2027-01-05T09:00", zone: "" }, "`zone` is an IANA time zone name such as America/New_York."],
+      [{ at: "2027-01-05T09:00", zone: "A".repeat(65) }, "`zone` is an IANA time zone name such as America/New_York."],
+      [{ at: "2027-01-05T09:00", zone: "../etc/passwd" }, "`zone` is an IANA time zone name such as America/New_York."],
+      [{ after: "2h", zone: "America/New_York" }, "`zone` goes with `at`, not `after`."],
+    ];
+    const results = await say(bad.map(([when]) => ["schedule_create", { label: "x", message: "m", ...when }]));
+    bad.forEach(([when, sentence], i) => {
+      assert.equal(results[i].isError, true, JSON.stringify(when));
+      assert.equal(results[i].text, sentence, JSON.stringify(when));
+    });
+    const declare = m.declarationOf("schedule_create").declare;
+    for (const [when] of bad) assert.deepEqual(declare({ label: "x", message: "m", ...when }, "/", "42"), [], JSON.stringify(when));
+    assert.deepEqual(await state(), { items: [], tasks: 0 });
+  }));
+
+test("a zone the host does not know is refused with an IANA hint", () =>
+  withSession(
+    async ({ say, state }) => {
+      const [r] = await say([["schedule_create", { label: "x", at: "2027-01-05T09:00", zone: "Mars/Olympus", message: "m" }]]);
+      assert.equal(r.isError, true);
+      assert.equal(r.text, "Unknown time zone `Mars/Olympus`. Use an IANA name such as America/New_York.");
+      assert.deepEqual(await state(), { items: [], tasks: 0 });
+    },
+    {
+      resolve: () => {
+        throw new Error('BadHandle: unknown time zone "Mars/Olympus"');
+      },
+    },
+  ));
+
+test("a time in a gap of the given zone names that zone", () =>
+  withSession(
+    async ({ say }) => {
+      const [r] = await say([["schedule_create", { label: "x", at: "2027-03-14T02:30", zone: "America/New_York", message: "m" }]]);
+      assert.equal(r.isError, true, r.text);
+      assert.match(r.text, /^2027-03-14 02:30 doesn't exist in America\/New_York: /);
+    },
+    { resolve: () => ({ ms: Date.parse("2027-03-14T07:30:00Z"), local: "2027-03-14T03:30" }) },
+  ));
+
 const AT_SENTENCE =
   "`at` is a local date and time in the phone's time zone, such as 2027-01-05T09:00, with no Z or offset. For a delay, use `after`.";
 
@@ -445,6 +512,9 @@ test("declares_a_schedule_capability", () => {
   assert.deepEqual(declare({ label: "x", at: "2027-01-05T09:00", message: "m", start: "due", report: false }, "/", "42"), [
     { verb: "write", path: "/schedules/42", args: { label: "x", message: "m", report: false, start: "due", when: "2027-01-05 09:00 (your local time)" } },
   ]);
+  assert.deepEqual(declare({ label: "x", at: "2027-01-05T15:00", zone: "America/New_York", message: "m" }, "/", "42"), [
+    { verb: "write", path: "/schedules/42", args: { label: "x", message: "m", when: "2027-01-05 15:00 America/New_York", zone: "America/New_York" } },
+  ]);
   // An argument the tool refuses is not declared: the tool answers with its sentence.
   assert.deepEqual(declare({ label: "x", prompt: "p" }, "/", "42"), []);
   assert.deepEqual(declare({ label: "x", after: "2h", at: "2027-01-05T09:00", prompt: "p" }, "/", "42"), []);
@@ -457,6 +527,7 @@ test("create_description_names_each_use_case", () => {
   assert.match(description, /shown to the user/);
   assert.match(description, /self-contained/);
   assert.match(description, /approves each schedule/);
+  assert.match(description, /another time zone goes in `at` with that IANA `zone`/);
 });
 
 test("the tool views", () => {

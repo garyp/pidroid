@@ -55,6 +55,59 @@ async fn resolve_repeated_time_takes_the_first() {
 }
 
 #[tokio::test]
+async fn resolve_in_a_named_zone() {
+    // The phone is in Berlin; the time is New York's.
+    let host = table("Europe/Berlin", 0);
+    let r = call(
+        &host,
+        "time_resolve",
+        json!({"local": "2027-01-05T15:00", "zone": "America/New_York"}),
+    )
+    .await
+    .unwrap();
+    // 2027-01-05T20:00:00Z
+    assert_eq!(r["ms"], 1_799_179_200_000_i64);
+    assert_eq!(r["zone"], "America/New_York");
+    assert_eq!(r["offset"], "-05:00");
+    assert_eq!(r["local"], "2027-01-05T15:00");
+}
+
+#[tokio::test]
+async fn resolve_gap_in_a_named_zone_moves_forward() {
+    let host = table("Asia/Tokyo", 0);
+    let r = call(
+        &host,
+        "time_resolve",
+        json!({"local": "2027-03-14T02:30", "zone": "America/New_York"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r["local"], "2027-03-14T03:30");
+    assert_eq!(r["zone"], "America/New_York");
+    assert_eq!(r["offset"], "-04:00");
+}
+
+#[tokio::test]
+async fn resolve_refuses_an_unknown_zone() {
+    let host = table("Europe/Berlin", 0);
+    for zone in [
+        json!("Mars/Olympus"),
+        json!("../etc/passwd"),
+        json!(""),
+        json!(7),
+    ] {
+        let e = call(
+            &host,
+            "time_resolve",
+            json!({"local": "2027-01-05T15:00", "zone": zone}),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.starts_with("BadHandle:"), "{zone}: {e}");
+    }
+}
+
+#[tokio::test]
 async fn now_reports_date_weekday_and_zone() {
     let host = table("Europe/Berlin", LATE_DEC_19);
     let r = call(&host, "time_now", json!({})).await.unwrap();

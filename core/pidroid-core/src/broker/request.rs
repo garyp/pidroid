@@ -58,7 +58,9 @@ const NO_ARGS: &str = "{}";
 
 /// Limits on a schedule request's text arguments, in characters.
 const SCHEDULE_LABEL_MAX: usize = 100;
-const SCHEDULE_WHEN_MAX: usize = 64;
+const SCHEDULE_WHEN_MAX: usize = 96;
+/// The longest `zone` a schedule request may carry.
+const SCHEDULE_ZONE_MAX: usize = 64;
 const SCHEDULE_MESSAGE_MAX: usize = 1_000;
 const SCHEDULE_PROMPT_MAX: usize = 4_000;
 
@@ -296,12 +298,20 @@ impl Request {
                         schedule_label_checked(s)?;
                     }
                 }
-                ("label" | "when" | "message" | "prompt" | "start", _) => {
+                ("zone", Value::String(s)) => {
+                    // The card shows the zone, so a name the tz database does not know is no request.
+                    if s.chars().count() > SCHEDULE_ZONE_MAX || jiff::tz::db().get(s).is_err() {
+                        return Err(bad(
+                            "a schedule's zone must be an IANA time zone name such as America/New_York",
+                        ));
+                    }
+                }
+                ("label" | "when" | "message" | "prompt" | "start" | "zone", _) => {
                     return Err(bad(format!("a schedule's {k} must be a string")));
                 }
                 _ => {
                     return Err(bad(format!(
-                        "a schedule request takes label, when, message, prompt, start and report, not {:?}",
+                        "a schedule request takes label, when, message, prompt, start, report and zone, not {:?}",
                         shown()
                     )))
                 }
@@ -409,7 +419,7 @@ impl Request {
     }
 
     /// `write /schedules/<conversation_id>` with a schedule's arguments (`label`, `when`, and
-    /// optionally `message`, `prompt`, `start`, `report`).
+    /// optionally `message`, `prompt`, `start`, `report`, `zone`).
     pub fn schedule(conversation_id: &str, args: Value) -> Result<Self, RequestError> {
         let path = path::schedules(conversation_id).map_err(|e| bad(e.0))?;
         Self::new(Verb::Write, path, Some(args))

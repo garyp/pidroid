@@ -15,7 +15,7 @@ import { scheduleCancel, scheduleCreate, scheduleList, shapeProblem, whenText } 
 declareCapabilities("schedule_create", (args, _cwd, conversationId) => {
   const when = whenText(args);
   if (when === undefined || shapeProblem(args) !== undefined) return [];
-  const { label, message, prompt, start, report } = args;
+  const { label, message, prompt, start, report, zone } = args;
   return [
     scheduleRequest(
       {
@@ -25,6 +25,7 @@ declareCapabilities("schedule_create", (args, _cwd, conversationId) => {
         ...(typeof prompt === "string" ? { prompt } : {}),
         ...(start === "due" || start === "on_open" ? { start } : {}),
         ...(typeof report === "boolean" ? { report } : {}),
+        ...(typeof zone === "string" ? { zone } : {}),
       },
       conversationId,
     ),

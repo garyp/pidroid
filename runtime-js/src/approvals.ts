@@ -147,6 +147,8 @@ export type ScheduleRequestArgs = {
   prompt?: string;
   start?: "due" | "on_open";
   report?: boolean;
+  /** The IANA zone of an `at` the model gave in another zone; `when` already names it. */
+  zone?: string;
 };
 
 /** `write /schedules/<conversationId>` with the schedule's arguments (keys sorted, as Rust stores them). */

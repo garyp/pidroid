@@ -14,7 +14,7 @@ use pidroid_core::broker::{
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use proptest::prelude::*;
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// 2026-11-25T12:00:00Z.
 const NOON: u64 = 1_795_608_000_000;
@@ -1860,6 +1860,45 @@ fn schedule_card_in_a_thread_and_whole_text() {
         let args = json!({"label": "x", "when": "in 2h", k: ""});
         assert!(Request::schedule("42", args).is_err(), "{k}");
     }
+}
+
+/// A schedule's optional `zone` must be a known IANA zone of at most 64 characters; the card's rows are unchanged.
+#[test]
+fn schedule_zone_is_checked_before_any_card() {
+    let with = |zone: Value| {
+        Request::schedule(
+            "42",
+            json!({"label": "x", "when": "2027-01-05 15:00 America/New_York", "zone": zone}),
+        )
+    };
+    assert!(with(json!("America/New_York")).is_ok());
+    assert!(with(json!("UTC")).is_ok());
+    for bad in [
+        json!("Mars/Olympus"),
+        json!(""),
+        json!("../etc/passwd"),
+        json!("A".repeat(65)),
+        json!(7),
+    ] {
+        assert!(with(bad.clone()).is_err(), "{bad}");
+    }
+    let f = fixture();
+    let r = with(json!("America/New_York")).unwrap();
+    f.broker
+        .gate(
+            "s1",
+            None,
+            None,
+            "schedule_create",
+            std::slice::from_ref(&r),
+            None,
+        )
+        .unwrap();
+    let card = f.broker.pending().unwrap().pop().unwrap();
+    let rows = pidroid_core::broker::card::card_details(&card.request, None);
+    let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["Label", "When", "Starts", "Reports back"]);
+    assert_eq!(rows[1].1, "2027-01-05 15:00 America/New_York");
 }
 
 /// `write /schedules/<conversation>`: asks, offers once only, and shows its arguments in six rows.

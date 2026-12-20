@@ -71,15 +71,22 @@ fn now(clock: &dyn Clock, json: &str) -> Result<String, String> {
     Ok(out.to_string())
 }
 
-/// A local wall time to an instant. A time in a gap runs at the next valid instant, and a
+/// A local wall time to an instant, in the zone `clock` reports or in the IANA zone `zone` when
+/// given (an unknown name is an error). A time in a gap runs at the next valid instant, and a
 /// repeated time takes its first occurrence (jiff's compatible disambiguation).
 fn resolve(clock: &dyn Clock, json: &str) -> Result<String, String> {
     let args = parse_args(json, "time_resolve")?;
     let local = args["local"]
         .as_str()
-        .ok_or_else(|| bad("time_resolve takes {local: \"YYYY-MM-DDTHH:MM\"}"))?;
+        .ok_or_else(|| bad("time_resolve takes {local: \"YYYY-MM-DDTHH:MM\", zone?: IANA name}"))?;
     let dt = parse_local(local)?;
-    let tz = clock.zone();
+    let tz = match args.get("zone") {
+        None | Some(Value::Null) => clock.zone(),
+        Some(Value::String(name)) => jiff::tz::db()
+            .get(name)
+            .map_err(|_| bad(format!("unknown time zone {name:?}")))?,
+        Some(_) => return Err(bad("zone must be an IANA time zone name")),
+    };
     let at = tz
         .to_ambiguous_zoned_datetime(dt)
         .compatible()

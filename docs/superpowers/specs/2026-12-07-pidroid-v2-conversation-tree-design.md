@@ -567,10 +567,13 @@ for `on_open` items, the fake-clock emulator journey, and showing a user Stop's 
 design's `schedule:create`. The card shows Label, When, Message, Prompt, Starts and Reports back, with Message and
 Prompt in full. The When row marks an `at` as local (`2027-01-05 09:00 (your local time)`); an `at` with `Z`, an
 offset or seconds is refused before any card is shown, and so is a local time the clocks skip (a daylight-saving
-gap), with the nearest valid time named in the refusal.
+gap), with the nearest valid time named in the refusal. With a `zone` the row shows it instead
+(`2027-01-05 15:00 America/New_York`); the broker refuses a `zone` that is not a known IANA name, or is over 64
+characters, before any card.
 
 **Tool arguments** (flat; recurrence will add flat fields): `label` (1-100 chars, required); exactly one of `at` (local
-`YYYY-MM-DDTHH:MM` in the phone's zone, with no `Z` or offset) and `after` (`"20m"`, `"2h"`, `"1d"`); `message?` (at most 1,000
+`YYYY-MM-DDTHH:MM` in the phone's zone, with no `Z` or offset) and `after` (`"20m"`, `"2h"`, `"1d"`); `zone?` (an IANA name such as `America/New_York`, only with
+`at`: the zone `at` is in, for a time the user gives in another zone; absent means the phone's zone); `message?` (at most 1,000
 chars, for the user); `prompt?` (at most 4,000, for the agent), at least one of the two; `start?: "due" | "on_open"`
 (default `"due"`; `"on_open"` needs both `message` and `prompt`); `report?: boolean` (default false; needs `prompt`).
 
@@ -585,10 +588,12 @@ chars, for the user); `prompt?` (at most 4,000, for the agent), at least one of 
 
 Notifications are opt-in per schedule (a `message`, or `report: true`). The agent's prompt is never notification text.
 
-**Time.** Rust host calls resolve local times in the phone's zone with jiff 1.1.1, compatible disambiguation (a gap
+**Time.** Rust host calls resolve local times in the phone's zone, or in the `zone` the model names (an unknown name is
+refused, not read as UTC), with jiff 1.1.1, compatible disambiguation (a gap
 time runs at the next valid instant, a repeated time at its first occurrence). The `schedule` section names the zone
 and today's local date (text that changes once a day, so the prompt cache survives), and every time shown to the model
-is local with the zone. Limits: at most 20 live schedules across the app; due at least 1 minute and at most 366 days
+is local with the zone; a schedule made with a `zone` also has its time in that zone in the tool's result, and nothing
+is converted on the card. Limits: at most 20 live schedules across the app; due at least 1 minute and at most 366 days
 ahead.
 
 **Cancel** is the signal `schedule.cancel` ([F7](#f7-recurrence)). The `on_open` wait listens on its own key,
