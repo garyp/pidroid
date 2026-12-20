@@ -48,9 +48,9 @@ impl Clock for SystemClock {
         u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// jiff's system zone. jiff caches it for five minutes, then reads the system setting
-    /// (`TZ`, `/etc/localtime`) again, so a zone change while the app runs shows up within that
-    /// time.
+    /// jiff's system zone: `TZ`, then Android's `persist.sys.timezone` property or
+    /// `/etc/localtime` elsewhere. jiff caches it for five minutes, then reads the setting again,
+    /// so a zone change while the app runs shows up within that time.
     fn zone(&self) -> jiff::tz::TimeZone {
         jiff::tz::TimeZone::system()
     }
@@ -171,6 +171,9 @@ mod tests {
         let c = ManualClock::new(0);
         c.set_offset_secs(32_400);
         assert_eq!(c.local_offset_secs(0), 32_400);
-        assert_eq!(c.zone().to_offset(jiff::Timestamp::UNIX_EPOCH).seconds(), 32_400);
+        assert_eq!(
+            c.zone().to_offset(jiff::Timestamp::UNIX_EPOCH).seconds(),
+            32_400
+        );
     }
 }
