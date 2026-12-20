@@ -161,9 +161,6 @@ mod tests {
             fn now_ms(&self) -> u64 {
                 0
             }
-            fn local_offset_secs(&self, _at_ms: u64) -> i32 {
-                0
-            }
             fn zone(&self) -> TimeZone {
                 TimeZone::unknown()
             }

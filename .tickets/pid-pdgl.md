@@ -14,7 +14,7 @@ tags: [phase-15, review]
 
 Small review findings deferred from the early schedule slice (PR #146). Tick each when fixed; drop any the final branch review fixes.
 
-- [ ] SystemClock::local_offset_secs uses libc while Clock::zone uses jiff (two sources of zone truth); verify time_now's zone on a device.
+- [x] SystemClock::local_offset_secs uses libc while Clock::zone uses jiff (two sources of zone truth): fixed, `local_offset_secs` now derives from `Clock::zone`. Verifying time_now's zone on a device remains.
 - [x] Closed: no `preserve_order` feature is enabled in `core/`, and the JS `scheduleRequest` sorts keys too, so both orders match.
 - [ ] A schedule sleeping past due could re-fire the alarm once per cap window (bounded); a pause test uses a fixed 200 ms sleep; doc wrapping in agent.rs from_js and the app.rs module doc.
 - [ ] A forging app can store unbounded tap signals on a live task; a second pending tap overwrites the first during a cold start.
