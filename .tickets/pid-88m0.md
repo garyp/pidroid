@@ -1,6 +1,6 @@
 ---
 id: pid-88m0
-status: open
+status: closed
 deps: [pid-d2n7]
 links: []
 created: 2026-12-19T14:36:24Z
@@ -17,3 +17,9 @@ The schedule card's When row is the agent's literal `at` (index.ts, tools.ts whe
 
 The card shows the local time and zone the schedule will run at.
 
+
+## Notes
+
+**2026-12-20T16:23:57Z**
+
+Took the ticket's second option: at accepts only a local wall time (YYYY-MM-DDTHH:MM, no Z or offset), the card's When row says '(your local time)', and a local time in a DST gap is refused naming the next valid time. Z and offsets are refused before any card is shown.

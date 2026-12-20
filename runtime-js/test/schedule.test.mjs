@@ -70,7 +70,10 @@ function host({ resolve = () => assert.fail("unexpected time_resolve"), notify =
     },
     time_resolve: async json => {
       const { local } = JSON.parse(json);
-      return [JSON.stringify({ ms: resolve(local), local, zone: ZONE, offset: "-08:00" }), []];
+      // `resolve` answers an instant, or `{ ms, local }` when the host moves the time (a gap).
+      const answer = resolve(local);
+      const { ms, local: resolved = local } = typeof answer === "number" ? { ms: answer } : answer;
+      return [JSON.stringify({ ms, local: resolved, zone: ZONE, offset: "-08:00" }), []];
     },
     time_local: async json => {
       const { ms } = JSON.parse(json);
@@ -332,7 +335,7 @@ test("validation errors are sentences and create no task", () =>
       [{ label: "x", after: "2h", prompt: "p", start: "on_open" }, /needs both/],
       [{ label: "x", after: "2h", message: "m", report: true }, /`report` needs a `prompt`/],
       [{ label: "x", after: "30s", message: "m" }, /at least 1 minute from now \(it is 2027-01-04 \d\d:\d\d America\/Los_Angeles now\)/],
-      [{ label: "x", at: "2027-01-04T11:00:00Z", message: "m" }, /in the past \(it is 2027-01-04 \d\d:\d\d America\/Los_Angeles now\)/],
+      [{ label: "x", at: "2027-01-04T11:00", message: "m" }, /in the past \(it is 2027-01-04 \d\d:\d\d America\/Los_Angeles now\)/],
       [{ label: "PiDroid backup", after: "2h", message: "m" }, /`label` is the notification title.*can't start with "PiDroid"/],
       [{ label: " pidroid", after: "2h", message: "m" }, /can't start with "PiDroid"/],
       [{ label: "two\nlines", after: "2h", message: "m" }, /`label` is the notification title/],
@@ -342,7 +345,7 @@ test("validation errors are sentences and create no task", () =>
       [{ label: "sep\u2028arator", after: "2h", message: "m" }, /`label` is the notification title/],
       [{ label: "x", after: "367d", message: "m" }, /at most 366 days/],
       [{ label: "x", after: "soon", message: "m" }, /Could not read `after`/],
-      [{ label: "x", at: "tomorrow", message: "m" }, /Could not read `at`/],
+      [{ label: "x", at: "tomorrow", message: "m" }, /`at` is a local date and time/],
       [{ label: "", after: "2h", message: "m" }, /`label` must be 1 to 100/],
       [{ label: "x".repeat(101), after: "2h", message: "m" }, /`label` must be 1 to 100/],
       [{ label: "x", after: "2h", message: "m".repeat(1001) }, /`message` must be 1 to 1000/],
@@ -354,7 +357,7 @@ test("validation errors are sentences and create no task", () =>
       assert.match(results[i].text, pattern, JSON.stringify(args));
     });
     assert.deepEqual(await state(), { items: [], tasks: 0 });
-  }));
+  }, { resolve: () => Date.parse("2027-01-04T19:00:00Z") }));
 
 test("at_without_offset_uses_the_phone_zone", () =>
   withSession(
@@ -370,39 +373,50 @@ test("at_without_offset_uses_the_phone_zone", () =>
     { resolve: local => (assert.equal(local, "2027-01-05T09:00"), Date.parse("2027-01-05T17:00:00Z")) },
   ));
 
-test("an offset or Z is not resolved by the host", () =>
-  withSession(async ({ say, state }) => {
-    const [r] = await say([["schedule_create", { label: "x", at: "2027-01-05T09:00:00+01:00", message: "m" }]]);
-    assert.equal(r.isError, false, r.text);
-    assert.equal((await state()).items[0].dueAt, Date.parse("2027-01-05T08:00:00Z"));
-  }));
+const AT_SENTENCE =
+  "`at` is a local date and time in the phone's time zone, such as 2027-01-05T09:00, with no Z or offset. For a delay, use `after`.";
 
-test("an offset without seconds is read", () =>
+test("an at with Z, an offset, seconds or a date alone is refused and shows no card", () =>
   withSession(async ({ say, state }) => {
-    const results = await say([
-      ["schedule_create", { label: "a", at: "2027-01-05T09:00+01:00", message: "m" }],
-      ["schedule_create", { label: "b", at: "2027-01-05T09:00-08:00", message: "m" }],
-      ["schedule_create", { label: "c", at: "2027-01-05T09:00Z", message: "m" }],
-    ]);
-    for (const r of results) assert.equal(r.isError, false, r.text);
-    const due = (await state()).items.map(i => [i.label, i.dueAt]).sort();
-    assert.deepEqual(due, [
-      ["a", Date.parse("2027-01-05T08:00:00Z")],
-      ["b", Date.parse("2027-01-05T17:00:00Z")],
-      ["c", Date.parse("2027-01-05T09:00:00Z")],
-    ]);
-  }));
-
-test("an impossible date or offset is refused", () =>
-  withSession(async ({ say, state }) => {
-    const bad = ["2027-02-30T09:00Z", "2027-13-05T09:00Z", "2027-01-00T09:00Z", "2027-01-32T09:00Z", "2027-01-05T24:00Z", "2027-01-05T09:60Z", "2027-01-05T09:00+24:00", "2027-01-05T09:00+99:99", "2027-01-05T09:00-01:60"];
+    const bad = ["2027-01-05T09:00Z", "2027-01-05T09:00:00+01:00", "2027-01-05T09:00-08:00", "2027-01-05T09:00:00", "2027-01-05"];
     const results = await say(bad.map(at => ["schedule_create", { label: "x", at, message: "m" }]));
     results.forEach((r, i) => {
       assert.equal(r.isError, true, bad[i]);
-      assert.equal(r.text, "Could not read `at`: that is not a valid date and time.", bad[i]);
+      assert.equal(r.text, AT_SENTENCE, bad[i]);
     });
+    const declare = m.declarationOf("schedule_create").declare;
+    for (const at of bad) assert.deepEqual(declare({ label: "x", at, message: "m" }, "/", "42"), [], at);
     assert.deepEqual(await state(), { items: [], tasks: 0 });
   }));
+
+test("a local time the clocks skip is refused with the time it would run at", () =>
+  withSession(
+    async ({ say, state }) => {
+      const [r] = await say([["schedule_create", { label: "x", at: "2027-03-14T02:30", message: "m" }]]);
+      assert.equal(r.isError, true, r.text);
+      assert.equal(
+        r.text,
+        "2027-03-14 02:30 doesn't exist in America/Los_Angeles: the clocks change that day. Use 2027-03-14 03:30 or another time.",
+      );
+      assert.deepEqual(await state(), { items: [], tasks: 0 });
+    },
+    { resolve: () => ({ ms: Date.parse("2027-03-14T10:30:00Z"), local: "2027-03-14T03:30" }) },
+  ));
+
+test("an impossible local date is refused when the host cannot read it", () =>
+  withSession(
+    async ({ say, state }) => {
+      const [r] = await say([["schedule_create", { label: "x", at: "2027-02-30T09:00", message: "m" }]]);
+      assert.equal(r.isError, true);
+      assert.equal(r.text, "Could not read `at`: that is not a valid date and time.");
+      assert.deepEqual(await state(), { items: [], tasks: 0 });
+    },
+    {
+      resolve: () => {
+        throw new Error("out of range");
+      },
+    },
+  ));
 
 test("create describes what will happen, with singular and plural units", () =>
   withSession(async ({ say }) => {
@@ -429,7 +443,7 @@ test("declares_a_schedule_capability", () => {
     { verb: "write", path: "/schedules/42", args: { label: "x", prompt: "p", when: "in 2h" } },
   ]);
   assert.deepEqual(declare({ label: "x", at: "2027-01-05T09:00", message: "m", start: "due", report: false }, "/", "42"), [
-    { verb: "write", path: "/schedules/42", args: { label: "x", message: "m", report: false, start: "due", when: "2027-01-05T09:00" } },
+    { verb: "write", path: "/schedules/42", args: { label: "x", message: "m", report: false, start: "due", when: "2027-01-05 09:00 (your local time)" } },
   ]);
   // An argument the tool refuses is not declared: the tool answers with its sentence.
   assert.deepEqual(declare({ label: "x", prompt: "p" }, "/", "42"), []);
@@ -567,7 +581,7 @@ test("prune keeps unfinished items and the 20 most recent finished ones", () => 
 
 test("section_is_stable_text", () =>
   withSession(async ({ say, prompts }) => {
-    await say([["schedule_create", { label: "Call Sam", at: "2027-01-05T09:00:00-08:00", message: "m" }]]);
+    await say([["schedule_create", { label: "Call Sam", at: "2027-01-05T09:00", message: "m" }]]);
     await say([["probe_state", {}]]);
     clock.t = T0 + HOUR;
     await say([["probe_state", {}]]);
@@ -577,7 +591,7 @@ test("section_is_stable_text", () =>
     assert.equal(versions.length, 2, JSON.stringify(versions));
     assert.match(versions[0], /The phone's time zone is America\/Los_Angeles\. Today is Monday, 2027-01-04\./);
     assert.match(versions[1], /- s-\d+ "Call Sam" due 2027-01-05 09:00 America\/Los_Angeles/);
-  }));
+  }, { resolve: () => Date.parse("2027-01-05T17:00:00Z") }));
 
 const DUE = T0 + 2 * HOUR;
 const AFTER_DUE = DUE + 60_000;

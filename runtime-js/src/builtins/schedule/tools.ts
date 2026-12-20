@@ -7,7 +7,7 @@ import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { Cancel, isFinished, prune, Schedules, type ScheduleItem } from "./doc.ts";
-import { localText, relative, resolveWhen } from "./time.ts";
+import { AT_NOTICE, LOCAL, localText, relative, resolveWhen } from "./time.ts";
 import { SCHEDULE_TASK, ScheduleTask } from "./task.ts";
 
 /** At most this many unfinished schedules across the app. */
@@ -22,10 +22,12 @@ const MAX_PROMPT = 4_000;
 
 const chars = (s: string) => Array.from(s).length;
 
-/** The card's `when`: the agent's own words, `at` as given or `in <after>`; `undefined` unless exactly one is given. */
+/** The card's `when`: a local `at` marked as local time, or `in <after>`; `undefined` unless exactly one is given. */
 export function whenText(args: JsonObject): string | undefined {
   const { at, after } = args;
-  if (typeof at === "string" && after === undefined) return at;
+  if (typeof at === "string" && after === undefined) {
+    return LOCAL.test(at) ? `${at.replace("T", " ")} (your local time)` : at;
+  }
   if (typeof after === "string" && at === undefined) return `in ${after.trim()}`;
   return undefined;
 }
@@ -45,7 +47,11 @@ export function shapeProblem(args: JsonObject): string | undefined {
   if (labelProblem(label)) return LABEL_NOTICE;
   const when = whenText(args);
   if (when === undefined) return "Give exactly one of `at` and `after`.";
-  if (chars(when) > MAX_WHEN) return `\`at\` or \`after\` is too long (at most ${MAX_WHEN} characters).`;
+  // The limit is on what the agent wrote, not on the card's wording around an `at`.
+  if (chars(typeof args.at === "string" ? args.at : when) > MAX_WHEN) {
+    return `\`at\` or \`after\` is too long (at most ${MAX_WHEN} characters).`;
+  }
+  if (typeof args.at === "string" && !LOCAL.test(args.at)) return AT_NOTICE;
   if (message !== undefined && (typeof message !== "string" || chars(message) < 1 || chars(message) > MAX_MESSAGE)) {
     return `\`message\` must be 1 to ${MAX_MESSAGE} characters.`;
   }
@@ -100,12 +106,12 @@ export const scheduleCreate = defineTool({
     "paragraph of your reply (up to 300 characters) is shown in a notification.\n" +
     "- Silent follow-up: give only `prompt`. You run then, with no notification.\n" +
     "`message` is shown to the user, so write it for them. `prompt` is for you later, so make it self-contained; it is " +
-    "never shown as notification text. Give exactly one of `at` and `after`. Prefer a local `at` without an offset " +
-    "(the phone's time zone applies). It must be due 1 minute to 366 days ahead. " +
+    "never shown as notification text. Give exactly one of `at` and `after`. `at` is a local " +
+    "date and time in the phone's time zone, with no Z or offset. It must be due 1 minute to 366 days ahead. " +
     `At most ${MAX_LIVE} schedules can be waiting at once.`,
   parameters: obj({
     label: str({ description: "The notification's title, 1 to 100 characters." }),
-    at: opt(str({ description: "Due time: local YYYY-MM-DDTHH:MM in the phone's zone (preferred), or ISO 8601 with Z or an offset." })),
+    at: opt(str({ description: "Due time: local YYYY-MM-DDTHH:MM in the phone's time zone, with no Z or offset." })),
     after: opt(str({ description: 'Delay from now, such as "20m", "2h" or "1d".' })),
     message: opt(str({ description: "Shown to the user as the notification text and in this conversation, up to 1,000 characters. Write it for them." })),
     prompt: opt(str({ description: "Your instruction for later, up to 4,000 characters. Make it self-contained; the user does not see it as a notification." })),

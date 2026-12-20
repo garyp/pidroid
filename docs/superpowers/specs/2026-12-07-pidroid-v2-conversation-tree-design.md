@@ -565,10 +565,12 @@ for `on_open` items, the fake-clock emulator journey, and showing a user Stop's 
 
 **Capability.** `write /schedules/<conversationId>`, default ask, Once only; a stored Allow is refused. It replaces the
 design's `schedule:create`. The card shows Label, When, Message, Prompt, Starts and Reports back, with Message and
-Prompt in full.
+Prompt in full. The When row marks an `at` as local (`2027-01-05 09:00 (your local time)`); an `at` with `Z`, an
+offset or seconds is refused before any card is shown, and so is a local time the clocks skip (a daylight-saving
+gap), with the nearest valid time named in the refusal.
 
 **Tool arguments** (flat; recurrence will add flat fields): `label` (1-100 chars, required); exactly one of `at` (local
-`YYYY-MM-DDTHH:MM`, or ISO with `Z` or an offset) and `after` (`"20m"`, `"2h"`, `"1d"`); `message?` (at most 1,000
+`YYYY-MM-DDTHH:MM` in the phone's zone, with no `Z` or offset) and `after` (`"20m"`, `"2h"`, `"1d"`); `message?` (at most 1,000
 chars, for the user); `prompt?` (at most 4,000, for the agent), at least one of the two; `start?: "due" | "on_open"`
 (default `"due"`; `"on_open"` needs both `message` and `prompt`); `report?: boolean` (default false; needs `prompt`).
 
