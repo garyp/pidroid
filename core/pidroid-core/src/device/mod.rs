@@ -418,6 +418,34 @@ impl DeviceHost {
         if let Err(e) = self.rates.admit(p.src, self.clock.now_ms()) {
             return Ok(Err(e));
         }
+        // A wall-clock time with no offset is the phone's, resolved here in the zone the clock reports
+        // (the one the model is told), so Kotlin reads instants.
+        let zone = self.clock.zone();
+        for (arg, kind) in &p.op.args {
+            if !matches!(kind, decl::ArgKind::When { .. }) {
+                continue;
+            }
+            let at = platform
+                .get(arg)
+                .and_then(Value::as_str)
+                .and_then(|text| kinds::local_in_zone(text, &zone));
+            if let Some(at) = at {
+                platform.insert(arg.clone(), Value::String(at));
+            }
+        }
+        // The range rule measured wall times as written; across a DST change the instants can differ
+        // (a `to` in the skipped hour resolves before its `from`), so measure the resolved values too.
+        for rule in &p.op.rules {
+            let decl::Rule::Range { from, to, max_days } = rule else {
+                continue;
+            };
+            let text = |k: &String| platform.get(k).and_then(Value::as_str);
+            if let (Some(f), Some(t)) = (text(from), text(to)) {
+                if kinds::check_range(f, t, *max_days).is_err() {
+                    return Ok(Err(invalid(from, rule.name())));
+                }
+            }
+        }
         let platform = Value::Object(platform);
         let covered = |id: &str| {
             p.covered

@@ -110,6 +110,29 @@ function calendarHost(answer) {
   return reads;
 }
 
+/**
+ * `calendarHost` plus `time_now`, for a phone in America/New_York on Sunday 2027-03-14, the day the clocks jump from
+ * 02:00 EST to 03:00 EDT (07:00Z).
+ */
+function zoneHost(answer) {
+  const SPRING = Date.parse("2027-03-14T07:00:00Z");
+  const reads = calendarHost(answer);
+  useHost({
+    broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []],
+    broker_task_ended: async () => ["{}", []],
+    device_read: async json => {
+      const args = JSON.parse(json);
+      reads.push(args);
+      return [JSON.stringify(await answer(args)), []];
+    },
+    time_now: async () => [
+      JSON.stringify({ ms: SPRING - 3_600_000, local: "2027-03-14T01:00", date: "2027-03-14", weekday: "Sunday", zone: "America/New_York", offset: "-05:00" }),
+      [],
+    ],
+  });
+  return reads;
+}
+
 /** A host answering each op with its sample value. */
 const sampleHost = () => calendarHost(({ args }) => Object.values(SAMPLES).find(s => s.op === args.op).value);
 
@@ -124,14 +147,18 @@ const keepImages = { prepare: async (bytes, mimeType) => ({ data: Buffer.from(by
  * model-facing content from the transcript and every result the hooks settled (a spy after `stamp`).
  */
 async function turn(calls, { codemode = false } = {}) {
+  const sections = [];
   const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
   const models = m.createModels();
   models.setProvider(faux.provider);
   faux.setResponses([
-    m.fauxAssistantMessage(
-      calls.map(([name, args], i) => m.fauxToolCall(name, args, { id: `call_${i}` })),
-      { stopReason: "toolUse" },
-    ),
+    context => {
+      sections.push(...context.messages.filter(msg => msg.role === "system").map(msg => msg.sections?.calendar).filter(Boolean));
+      return m.fauxAssistantMessage(
+        calls.map(([name, args], i) => m.fauxToolCall(name, args, { id: `call_${i}` })),
+        { stopReason: "toolUse" },
+      );
+    },
     m.fauxAssistantMessage("done"),
   ]);
   const registry = m.createRegistry();
@@ -169,7 +196,7 @@ async function turn(calls, { codemode = false } = {}) {
       }
       cursor = page.next;
     } while (cursor);
-    return { results, settled };
+    return { results, settled, sections };
   } finally {
     await harness.close(ctx);
   }
@@ -435,5 +462,26 @@ test("uncut multi-line output parses back to the value", async () => {
   calendarHost(() => ({ events: [], truncated: false, notes: [] }));
   const empty = settledOf((await turn([["calendar_events", SAMPLES.calendar_events.args]])).settled, "calendar_events");
   assert.equal(empty.output[1].text, '{"truncated":false,"notes":[],"events":[]}');
+  useHost({});
+});
+
+
+test("the section names the zone and the date; a local date-time is a documented form", async () => {
+  zoneHost(() => ({ events: [], truncated: false, notes: [] }));
+  const { sections } = await turn([["calendar_list", {}]]);
+  assert.equal(sections.length, 1, JSON.stringify(sections));
+  assert.match(sections[0], /The phone's time zone is America\/New_York\. Today is Sunday, 2027-03-14\./);
+  for (const name of ["calendar_events", "calendar_search"]) {
+    const { from } = tool(name).parameters.properties;
+    assert.match(from.description ?? from.anyOf?.[0]?.description ?? JSON.stringify(from), /date-time in the phone's time zone \(2027-01-04T09:00\)/, name);
+  }
+  useHost({});
+});
+
+test("the section still renders when the host cannot answer time_now", async () => {
+  // `calendarHost` has no `time_now`: the host call fails.
+  calendarHost(() => ({ events: [], truncated: false, notes: [] }));
+  const { sections } = await turn([["calendar_list", {}]]);
+  assert.deepEqual(sections, ["<calendar>\nCalendar times without an offset are in the phone's time zone.\n</calendar>"]);
   useHost({});
 });

@@ -18,14 +18,22 @@
 // cut reported, while `structuredOutput` stays whole. All four only read, so they are `replay: "safe"` (pi-durable
 // README "Tools"). The `namespace` (`Extension.namespace`, types L431–L442) groups them for code mode.
 //
+// Times are the phone's. A date-time with no offset is a wall time in the phone's zone: Rust resolves it, DST
+// included, with jiff before Kotlin queries (`device::kinds::local_in_zone`), so the approval card, which shows the
+// text as given, and the query agree; a date is that local day (a date `to` includes the day), and an offset
+// date-time is an instant. Results keep JSCalendar's own times: a timed event's `start` is a local time in its
+// `timeZone`, and `utcStart` is the same instant in UTC. A `section` names the phone's zone and today's date to the
+// model: that text changes once a day at most, so the prompt cache holds.
+//
 // Imports: pi-durable, pi-schema, `pidroid:device`, `declareCapabilities` and `declareToolTraits`, and the internal
 // `deviceToolResult` (P5, a design defect: an installed extension copies the helper; P29: it cannot frame).
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { calendar } from "pidroid:device";
 import { declareCapabilities, declareToolTraits } from "../../approvals.ts";
 import { deviceToolResult } from "../../device-tool.ts";
+import { hostCall } from "../../host.ts";
 
 /** The model's output cap of each tool (P30, B29). */
 const MAX_OUTPUT_BYTES = 65_536;
@@ -33,15 +41,17 @@ const MAX_OUTPUT_BYTES = 65_536;
 /** What every calendar tool's description ends with (Copy): the result format, how errors come and the card's No. */
 const CALENDAR_NOTES =
   "Results are JSCalendar (RFC 8984) Event objects with JMAP's id, baseEventId, calendarIds and utcStart, and " +
-  "pidroid.app: vendor properties for Android fields with no standard name. Times are ISO 8601; utcStart is UTC. " +
-  "truncated: true means narrow the range or lower limit. A refusal by the device comes as {error: {code, …}}: " +
+  "pidroid.app: vendor properties for Android fields with no standard name. Times are ISO 8601: start is local to the event's " +
+  "timeZone, and utcStart is UTC. truncated: true means narrow the range or lower limit. A refusal by the device comes as {error: {code, …}}: " +
   "permission_off means ask the user to turn on Calendar in PiDroid's Settings → Device access; none_allowed means " +
   "the user allowed none of the calendars named; rate_limited means wait retryAfterMs. If the user says No on the " +
   'approval card, the call does not run and the result is the text "CapabilityDenied: Denied by the user: …" (in ' +
   "code mode, the call throws).";
 
 /** The `from`/`to` parameter descriptions. */
-const WHEN = "A date (2027-01-04) or a date-time (2027-01-04T09:00:00+01:00).";
+const WHEN =
+  "A date (2027-01-04), a date-time in the phone's time zone (2027-01-04T09:00), or a date-time with an offset " +
+  "(2027-01-04T09:00:00+01:00); from and to use the same form.";
 const calendarsParam = () =>
   opt(arr(str(), { maxItems: 50, description: "Calendar ids from calendar_list; omitted means every allowed calendar." }));
 const limitParam = () =>
@@ -142,4 +152,18 @@ export const Calendar = defineExtension({
   name: "calendar",
   namespace: { name: "calendar", description: "Read the phone's calendars the user allowed" },
   tools: [calendarList, calendarEvents, calendarSearch, calendarEvent],
+  sections: [
+    section("calendar", async () => {
+      // A section that throws is reported and keeps its last text; with none, say what holds without the zone's name.
+      try {
+        const today = await hostCall<{ date: string; weekday: string; zone: string }>("time_now", {});
+        return (
+          `The phone's time zone is ${today.zone}. Today is ${today.weekday}, ${today.date}. Calendar times without an ` +
+          "offset are in that zone."
+        );
+      } catch {
+        return "Calendar times without an offset are in the phone's time zone.";
+      }
+    }),
+  ],
 });
