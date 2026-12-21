@@ -1,4 +1,4 @@
-// The `ext-run` built-in's `pidroid.ext-run` task: one run of an extension's `onAction` handler per tap (spec §5.6
+// The runtime's `pidroid.ext-run` task (src/runs): one run of an extension's `onAction` handler per tap (spec §5.6
 // "One runner task"), and its dialogs, which park the run on a signal and replay their answers when it reruns. A
 // pi-durable Harness on `MemoryStorage` runs the task; the fake host stands in for Rust's broker (the route-bound gate),
 // its notices and the custom input it shows.
@@ -19,7 +19,7 @@ await bundleNode({
   nodeExternal: true,
   unchecked: true,
   contents: [
-    'export { ExtRun, answerRun, runsWaitingOnCards, startRun } from "./src/builtins/ext-run/index.ts";',
+    'export { RunExtension, answerRun, runsWaitingOnCards, startRun } from "./src/runs/index.ts";',
     'export { bind } from "./src/pidroid/ui.ts";',
     'export { forgetExtensionUi } from "./src/pidroid/ui.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
@@ -53,7 +53,7 @@ async function run(request) {
   const models = m.createModels();
   models.setProvider(faux.provider);
   const registry = m.createRegistry();
-  registry.install(m.ExtRun);
+  registry.install(m.RunExtension);
   const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
   try {
     const conversation = await harness.createConversation(
@@ -345,7 +345,7 @@ async function open(storage) {
   const models = m.createModels();
   models.setProvider(faux.provider);
   const registry = m.createRegistry();
-  registry.install(m.ExtRun);
+  registry.install(m.RunExtension);
   return m.Harness.open(storage, { models, registry }, ctx);
 }
 
@@ -671,7 +671,7 @@ test("abort_ends_a_hung_handler", async () => {
   const models = m.createModels();
   models.setProvider(faux.provider);
   const registry = m.createRegistry();
-  registry.install(m.ExtRun);
+  registry.install(m.RunExtension);
   const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
   try {
     const conversation = await harness.createConversation(

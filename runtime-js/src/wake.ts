@@ -8,6 +8,7 @@
 // PiDroid's, over upstream's `Harness.inspect()` (`TaskInspection`, `dist/harness/types.d.ts`), with the one waiting
 // predicate shared with `isParked` (`waitsOnUser`, preflight F6).
 import type { HarnessInspection, TaskInspection, Wake } from "@earendil-works/pi-durable";
+import { EXT_RUN_TASK } from "./runs/index.ts";
 import { waitsOnUser } from "./ui-feed.ts";
 import type { LiveTask } from "./ui-feed.ts";
 
@@ -23,8 +24,6 @@ export const WAKE_RECHECK_MS = 15_000;
 export const PARK_SETTLE_MS: readonly number[] = [10, 40, 200, 750, 2000];
 /** Durable's tool task kind (`dist/harness/tool.js` `ToolTask`, `name: "pi.tool"`), model-issued and nested. */
 const TOOL_TASK = "pi.tool";
-/** PiDroid's extension run task kind (`EXT_RUN_TASK`, src/builtins/ext-run). */
-const EXT_RUN_TASK = "pidroid.ext-run";
 
 /**
  * Whether every live task of the Harness waits only on the user, so nothing can go on until the user answers a card

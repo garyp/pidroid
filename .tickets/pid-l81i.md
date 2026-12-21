@@ -1,6 +1,6 @@
 ---
 id: pid-l81i
-status: open
+status: closed
 deps: [pid-3q46]
 links: [pid-nfmh, pid-a2ta]
 created: 2026-12-21T15:20:00Z

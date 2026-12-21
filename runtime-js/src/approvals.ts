@@ -438,7 +438,7 @@ export async function threadOf(
  *   unsupported source, bad arguments) is refused with that text alone: nobody said no, and the code stays readable.
  * Anything else (an unknown verdict or deny reason) refuses it: the gate fails closed.
  *
- * An extension run (the `ext-run` built-in) passes the `routeToken` Rust handed it: Rust then binds the run's lease to
+ * An extension run (src/runs) passes the `routeToken` Rust handed it: Rust then binds the run's lease to
  * the extension, pseudo-tool and conversation it recorded for the route, whatever `tool` and the ids say.
  */
 export async function gateCall(

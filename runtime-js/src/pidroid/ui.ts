@@ -6,7 +6,7 @@
 //
 // `onAction` registers the extension's handler for taps on its slot surfaces, and `registerCommand` a command the user
 // runs from the composer's `/` sheet. Rust routes each tap to the extension that holds the tapped surface, and each
-// command to the extension that registered it, and the `ext-run` built-in's `pidroid.ext-run` task calls the handler
+// command to the extension that registered it, and the runtime's `pidroid.ext-run` task (src/runs) calls the handler
 // (spec docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). The handlers live
 // here, in maps keyed by extension that the extensions' modules fill as they load (every boot). Rust clears an
 // extension's handlers (`forgetExtensionUi`) before it loads a version of it, and `uninstallExtension` clears them

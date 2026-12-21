@@ -77,7 +77,7 @@ test("waiting_on_user_cases", () => {
 });
 
 test("ext_run_tasks_hold_or_release_the_agent", () => {
-  // An extension run (`pidroid.ext-run`, src/builtins/ext-run) that runs its handler is work: the agent stays up, even
+  // An extension run (`pidroid.ext-run`, src/runs) that runs its handler is work: the agent stays up, even
   // beside a call parked on the user.
   const run = (state) => task(50, "pidroid.ext-run", state);
   assert.equal(isWaitingOnUser(inspection(run(running)), none, NOW), false);

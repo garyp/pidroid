@@ -22,7 +22,6 @@ import { Codemode } from "./builtins/codemode/index.ts";
 import { ConversationMetaExtension } from "./builtins/conversation-meta/index.ts";
 import { Device } from "./builtins/device/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { ExtRun } from "./builtins/ext-run/index.ts";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
@@ -51,7 +50,6 @@ export const BUILTINS: Record<string, unknown> = {
   "conversation-meta": ConversationMetaExtension,
   device: Device,
   docs: Docs,
-  "ext-run": ExtRun,
   "extension-install": ExtensionInstall,
   "fs-search": FsSearch,
   "fs-tools": FsTools,

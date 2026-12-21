@@ -20,6 +20,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
+import { EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
 
 /** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
 export const MAX_UI_TEXT = 256 * 1024;
@@ -176,13 +177,12 @@ export const SCHEDULED_INPUT_KIND = "pidroid.scheduled-input";
 export const SCHEDULED_NOTICE_KIND = "pidroid.scheduled-notice";
 const ASSISTANT = "pi.assistant";
 const TOOL_RESULT = "pi.tool-result";
-/**
- * An extension run's row (the `ext-run` built-in's `EXT_RUN_ENTRY_KIND`): data `{taskId, ext, command, args}` for a
- * command, `{taskId, ext, action}` for a tap's run. The model does not see it; the row holds the run's approval cards.
- */
-export const EXT_RUN_KIND = "pidroid.ext-run";
 
-/** A run row's feed entry from its data; `undefined` for data of another shape. */
+/**
+ * An extension run's row (kind `EXT_RUN_ENTRY_KIND`, src/runs) as a feed entry: data `{taskId, ext, command, args}` for a
+ * command, `{taskId, ext, action}` for a tap's run. The model does not see it; the row holds the run's approval cards.
+ * `undefined` for data of another shape.
+ */
 function runEntry(e: EntryRecord, cut: Cut): FeedEntry | undefined {
   const d = e.data as Record<string, unknown> | null | undefined;
   if (d === null || typeof d !== "object" || typeof d.taskId !== "string" || typeof d.ext !== "string") return undefined;
@@ -436,7 +436,7 @@ function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[
 /** One entry shaped for the feed (or, with other `caps`, the Markdown export); undefined for kinds it does not show. */
 export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEntry | undefined {
   const cut = new Cut(caps);
-  if (e.kind === EXT_RUN_KIND) return runEntry(e, cut);
+  if (e.kind === EXT_RUN_ENTRY_KIND) return runEntry(e, cut);
   if (e.kind === SCHEDULED_INPUT_KIND || e.kind === SCHEDULED_NOTICE_KIND) {
     const text = scheduledText(e);
     if (text === undefined) return undefined;
@@ -720,7 +720,7 @@ const MESSAGE_KINDS = new Set([
   SCHEDULED_NOTICE_KIND,
   ASSISTANT,
   TOOL_RESULT,
-  EXT_RUN_KIND,
+  EXT_RUN_ENTRY_KIND,
 ]);
 
 /** Whether `e` shapes to a feed entry. */
