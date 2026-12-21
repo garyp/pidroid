@@ -39,3 +39,7 @@ Spike (2026-12-18): answer mode through pi-ai works on the request side (onPaylo
 **2026-12-18T13:56:48Z**
 
 Check the server's real query length limit (we allow 2000 characters; a longer query than the server takes should come back as its error, readable in the tool result).
+
+**2026-12-21T23:13:02Z**
+
+2026-12-21: docs.tinfoil.sh/guides/mcp-websearch.md now gives a query limit of about 400 characters for search; websearch.ts allows 2000 (MAX_QUERY_CHARS). Check live whether longer queries are refused. Tinfoil also added deepseek-v4-1-flash-1214; consider it as DEFAULT_ANSWER_MODEL. Keyless live check: both enclaves verify with PiDroid's pins and attest a post-quantum key.

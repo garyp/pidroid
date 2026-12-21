@@ -14,7 +14,7 @@ import type { Provider } from "@earendil-works/pi-ai/models";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIDecisionsApi } from "@earendil-works/pi-ai/api/openai-decisions.lazy";
 import { providerFetch, providerKey } from "pidroid:model";
-import { FAILURE_PREFIX, createEnclave } from "./enclave.ts";
+import { FAILURE_PREFIX, UNCHECKED_PREFIX, createEnclave } from "./enclave.ts";
 import type { Enclave, EnclaveEnv } from "./enclave.ts";
 
 /** The provider's id, as `package.json` `pidroid.providers` declares it. */
@@ -215,6 +215,7 @@ function decisionModelOf(origin: string, m: TinfoilDecision): ClassifierModel<"o
 
 /** `m` as a pi-ai model. `/v1/models` names no output limit: the context window is the ceiling. */
 function modelOf(origin: string, m: TinfoilModel): Model<"openai-completions"> {
+  const { compat, ...thinking }: Partial<ReturnType<typeof thinkingSettings>> = m.thinking !== undefined ? thinkingSettings(m.thinking) : {};
   return {
     id: m.id,
     name: m.name,
@@ -227,23 +228,29 @@ function modelOf(origin: string, m: TinfoilModel): Model<"openai-completions"> {
     contextWindow: m.contextWindow,
     // pi-ai caps each request at the room the conversation leaves in the window (`clampMaxTokensToContext`).
     maxTokens: m.contextWindow,
-    ...(m.thinking !== undefined ? thinkingSettings(m.thinking) : {}),
+    ...thinking,
+    // pi-ai sends the conversation's session id as `prompt_cache_key`, which Tinfoil's router uses to send a conversation's
+    // requests to the enclave that holds its cached prefix (docs.tinfoil.sh/sdk/prompt-caching.md, "Routing").
+    compat: { ...compat, promptCacheKeyMode: "enabled" },
   };
 }
 
 /**
- * `source`'s events, with a failed request's message cut to start at {@link FAILURE_PREFIX}: the OpenAI SDK prefixes a
- * failed fetch with "Connection error.", which says nothing the user needs.
+ * `message` cut to start at the enclave client's own prefix, if it has one: the OpenAI SDK prefixes a failed fetch with
+ * "Connection error.", which says nothing the user needs.
  */
+function fromPrefix(message: string): string {
+  const at = [FAILURE_PREFIX, UNCHECKED_PREFIX].map(p => message.indexOf(p)).filter(i => i >= 0);
+  return at.length === 0 ? message : message.slice(Math.min(...at));
+}
+
+/** `source`'s events, with a failed request's message cut by {@link fromPrefix}. */
 function trimmed(source: AssistantMessageEventStream): AssistantMessageEventStream {
   const out = createAssistantMessageEventStream();
   void (async () => {
     try {
       for await (const event of source) {
-        if (event.type === "error") {
-          const at = event.error.errorMessage?.indexOf(FAILURE_PREFIX) ?? -1;
-          if (at > 0) event.error.errorMessage = event.error.errorMessage!.slice(at);
-        }
+        if (event.type === "error" && event.error.errorMessage !== undefined) event.error.errorMessage = fromPrefix(event.error.errorMessage);
         out.push(event);
       }
     } finally {
@@ -253,18 +260,29 @@ function trimmed(source: AssistantMessageEventStream): AssistantMessageEventStre
   return out;
 }
 
-/** `result` of a classify call with a failure's message cut to start at {@link FAILURE_PREFIX}, as {@link trimmed} does for chat. */
+/** `result` of a classify call with a failure's message cut by {@link fromPrefix}, as {@link trimmed} does for chat. */
 function withoutNoise<T extends { errorMessage?: string }>(result: T): T {
-  const at = result.errorMessage?.indexOf(FAILURE_PREFIX) ?? -1;
-  if (at > 0) result.errorMessage = result.errorMessage!.slice(at);
+  if (result.errorMessage !== undefined) result.errorMessage = fromPrefix(result.errorMessage);
   return result;
 }
 
 /**
- * `streams` with `fetch` set on every call, and the tools left out of a request to a model in `toolless`: Tinfoil says
- * those models cannot call tools, and pi-ai's `Model` has no field for it, so the conversation continues without them.
+ * A source of the runtime's `user_cache_secret`: one random value, made on first use and kept in memory. Tinfoil's router
+ * shares cached prompt prefixes only between requests of the same key and secret, so cache-hit timing tells other users
+ * of the key nothing about this runtime's prompts. Upstream's router client adds one the same way, but an enclave client
+ * leaves it to its caller (docs.tinfoil.sh/sdk/prompt-caching.md, "Configuring the secret"). It must not be logged.
  */
-function through(streams: ProviderStreams, fetchImpl: typeof fetch, toolless: ReadonlySet<string>): ProviderStreams {
+function cacheSecretSource(): () => string {
+  let secret: string | undefined;
+  return () => (secret ??= Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join(""));
+}
+
+/**
+ * `streams` with `fetch` set on every call, the cache secret in every request body, and the tools left out of a request to
+ * a model in `toolless`: Tinfoil says those models cannot call tools, and pi-ai's `Model` has no field for it, so the
+ * conversation continues without them.
+ */
+function through(streams: ProviderStreams, fetchImpl: typeof fetch, cacheSecret: () => string, toolless: ReadonlySet<string>): ProviderStreams {
   // The transcript declares tools on its system messages.
   const without = (model: { id: string }, context: TranscriptContext): TranscriptContext => {
     if (!toolless.has(model.id)) return context;
@@ -275,9 +293,15 @@ function through(streams: ProviderStreams, fetchImpl: typeof fetch, toolless: Re
     });
     return { ...context, messages };
   };
+  // The secret goes in after the caller's own payload hook, which so never sees it.
+  type OnPayload = NonNullable<Parameters<ProviderStreams["stream"]>[2]>["onPayload"];
+  const withSecret = (inner: OnPayload): NonNullable<OnPayload> => async (payload, model) => ({
+    ...((await inner?.(payload, model)) ?? payload) as Record<string, unknown>,
+    user_cache_secret: cacheSecret(),
+  });
   return {
-    stream: (model, context, options) => trimmed(streams.stream(model, without(model, context), { ...options, fetch: fetchImpl })),
-    streamSimple: (model, context, options) => trimmed(streams.streamSimple(model, without(model, context), { ...options, fetch: fetchImpl })),
+    stream: (model, context, options) => trimmed(streams.stream(model, without(model, context), { ...options, onPayload: withSecret(options?.onPayload), fetch: fetchImpl })),
+    streamSimple: (model, context, options) => trimmed(streams.streamSimple(model, without(model, context), { ...options, onPayload: withSecret(options?.onPayload), fetch: fetchImpl })),
   };
 }
 
@@ -308,10 +332,13 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
   enclave: Enclave;
   fetch: typeof fetch;
   chatModels: () => string[];
+  /** The `user_cache_secret` of every chat request. */
+  cacheSecret: () => string;
 } {
   const origin = env.origin ?? TINFOIL_ORIGIN;
   const plainFetch = env.fetch ?? tinfoilFetch();
   const enclave = createEnclave(origin, plainFetch);
+  const cacheSecret = cacheSecretSource();
   // The list is public: a plain GET, never the enclave fetch (which refuses bodyless requests). Tinfoil needs no key for
   // it, but egress needs the key's placeholder on it once a key is stored (`tinfoilFetch`). `refreshModelsAuth:
   // "configured"` runs the refresh once the provider has a key, so the list appears with the key, as every provider's
@@ -338,10 +365,10 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
     auth: { apiKey: envApiKeyAuth("Tinfoil", ["TINFOIL_API_KEY"]) },
     models: [],
     fetchModels,
-    api: through(openAICompletionsApi(), enclave.fetch, toolless),
+    api: through(openAICompletionsApi(), enclave.fetch, cacheSecret, toolless),
     classifiers: { "openai-decisions": { classify: async (model, context, options) => withoutNoise(await decisions.classify(model, context, { ...options, fetch: enclave.fetch })) } },
   });
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
   const provider: Provider = { ...created, refreshModelsAuth: "configured" };
-  return { provider, enclave, fetch: plainFetch, chatModels: () => [...chatIds] };
+  return { provider, enclave, fetch: plainFetch, chatModels: () => [...chatIds], cacheSecret };
 }

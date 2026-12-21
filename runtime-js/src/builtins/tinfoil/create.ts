@@ -20,9 +20,9 @@ type Env = Parameters<typeof createTinfoilProvider>[0] & { websearchOrigin?: str
 /** The provider and the extension (status and web tools), sharing one enclave client. */
 export function createTinfoil(env: Env = {}) {
   const { websearchOrigin = WEBSEARCH_ORIGIN, keyStored = () => providerKey(TINFOIL_ID) !== undefined, ...providerEnv } = env;
-  const { provider, enclave, fetch, chatModels } = createTinfoilProvider(providerEnv);
+  const { provider, enclave, fetch, chatModels, cacheSecret } = createTinfoilProvider(providerEnv);
   const websearch = createEnclave(websearchOrigin, fetch, WEBSEARCH_TRUST);
-  const webTools = webSearchTools({ websearch, inference: enclave, inferenceOrigin: providerEnv.origin ?? TINFOIL_ORIGIN, websearchOrigin, keyStored, chatModels });
+  const webTools = webSearchTools({ websearch, inference: enclave, inferenceOrigin: providerEnv.origin ?? TINFOIL_ORIGIN, websearchOrigin, keyStored, chatModels, cacheSecret });
   return {
     provider,
     enclave,

@@ -68,6 +68,8 @@ export type WebSearchEnv = {
   keyStored: () => boolean;
   /** The ids of the chat models the last list named (empty before a refresh). */
   chatModels: () => string[];
+  /** The `user_cache_secret` chat requests carry (provider.ts `cacheSecretSource`). */
+  cacheSecret: () => string;
 };
 
 const text = (value: string, isError = false) => ({
@@ -242,6 +244,7 @@ async function answer(
     model,
     stream: false,
     messages: [{ role: "user", content: args.query }],
+    user_cache_secret: env.cacheSecret(),
     web_search_options: Object.keys(filters).length > 0 ? { filters } : {},
   });
   const response = await env.inference.fetch(`${env.inferenceOrigin}/v1/chat/completions`, {

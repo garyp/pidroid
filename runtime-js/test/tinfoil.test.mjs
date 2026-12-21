@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { CipherSuite, KDF_HKDF_SHA256, AEAD_AES_256_GCM } from "hpke";
-import { KEM_DHKEM_X25519_HKDF_SHA256 } from "@panva/hpke-noble";
+import { KEM_DHKEM_X25519_HKDF_SHA256, KEM_MLKEM768_X25519 } from "@panva/hpke-noble";
 import { EXPORT_LABEL, EXPORT_LENGTH, HPKE_REQUEST_INFO, Identity, PROTOCOL, bytesToHex, deriveResponseKeys, encryptChunk, hexToBytes } from "ehbp";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
@@ -35,8 +35,8 @@ const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-tinfoil-"))
 await bundleNode({
   contents:
     'export { createTinfoil, tinfoil, Tinfoil } from "./src/builtins/tinfoil/index.ts";\n' +
-    'export { TRUST } from "./src/builtins/tinfoil/enclave.ts";\n' +
-    'export { Verifier, KEY_X25519_HPKE_V1_FORMAT, CRYPTO_MATERIAL_ID_HPKE, CRYPTO_MATERIAL_ID_HPKE_PQ } from "@tinfoilsh/verifier";\n' +
+    'export { TRUST, WEBSEARCH_TRUST } from "./src/builtins/tinfoil/enclave.ts";\n' +
+    'export { Verifier, KEY_X25519_HPKE_V1_FORMAT, KEY_MLKEM768_X25519_HPKE_V1_FORMAT, CRYPTO_MATERIAL_ID_HPKE, CRYPTO_MATERIAL_ID_HPKE_PQ } from "@tinfoilsh/verifier";\n' +
     'export { ProviderSet } from "./src/providers.ts";\n' +
     'export { installBuiltin } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
@@ -55,6 +55,11 @@ const m = await import(pathToFileURL(out).href);
 let seamKey;
 /** The same for the web-search enclave's document. */
 let seamKeyWeb;
+/** The mock's post-quantum key (hex), attested beside the X25519 one when set. */
+let seamPQKey;
+/** Facts that replace the recorded ones, by name, and how long the verification stays fresh (ms; the recorded time when unset). */
+let seamOverrides = {};
+let seamFreshMs;
 
 // The client sends to `https://127.0.0.1:<port>`; the mocks listen on plain HTTP there.
 const realFetch = globalThis.fetch;
@@ -67,18 +72,20 @@ globalThis.fetch = async (input, init) => {
 };
 
 /**
- * `facts` with the mock's X25519 key as the only HPKE key, and a freshness deadline as far from now as the real one
+ * `facts` with the mock's X25519 key as the HPKE key (and {@link seamPQKey} when set), and a freshness deadline as far from now as the real one
  * is from the recorded time (the client checks freshness against the real clock).
  */
 async function seamFacts(facts, verifyAt, key) {
   const material = facts.cryptoMaterial
     .filter(i => i.id !== m.CRYPTO_MATERIAL_ID_HPKE_PQ)
     .map(i => (i.id === m.CRYPTO_MATERIAL_ID_HPKE ? { ...i, format: m.KEY_X25519_HPKE_V1_FORMAT, data: key } : i));
-  const window = facts.freshnessExpiresAt.getTime() - Date.parse(verifyAt);
+  if (seamPQKey !== undefined) material.push({ id: m.CRYPTO_MATERIAL_ID_HPKE_PQ, format: m.KEY_MLKEM768_X25519_HPKE_V1_FORMAT, data: seamPQKey });
+  const window = seamFreshMs ?? facts.freshnessExpiresAt.getTime() - Date.parse(verifyAt);
   return Object.create(Object.getPrototypeOf(facts), {
     ...Object.getOwnPropertyDescriptors(facts),
     cryptoMaterial: { value: Object.freeze(material), enumerable: true },
     freshnessExpiresAt: { value: new Date(Date.now() + window), enumerable: true },
+    ...Object.fromEntries(Object.entries(seamOverrides).map(([name, value]) => [name, { value, enumerable: true }])),
   });
 }
 
@@ -122,6 +129,7 @@ m.Verifier.create = async (...args) => {
 };
 
 const suite = new CipherSuite(KEM_DHKEM_X25519_HKDF_SHA256, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
+const pqSuite = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
 
 /** An SSE answer to a chat request, one event per frame. */
 const sse = text => [
@@ -134,7 +142,11 @@ const sse = text => [
 async function enclave() {
   const state = {
     identity: await Identity.generate(),
+    /** The suite `identity`'s key is for. */
+    suite,
     doc: document,
+    /** The status the attestation endpoint answers with. */
+    attestationStatus: 200,
     /** Every request: method, path, headers, and for a chat request what the body was. */
     seen: [],
     /** The plaintext of each sealed chat request the enclave opened. */
@@ -168,7 +180,7 @@ async function enclave() {
     }
     state.seen.push(record);
     if (url.pathname === "/.well-known/tinfoil-attestation") {
-      res.writeHead(200, { "content-type": "application/json" }).end(state.doc);
+      res.writeHead(state.attestationStatus, { "content-type": "application/json" }).end(state.doc);
       return;
     }
     const encapsulated = req.headers[PROTOCOL.ENCAPSULATED_KEY_HEADER.toLowerCase()];
@@ -181,7 +193,7 @@ async function enclave() {
     let context;
     try {
       const requestEnc = hexToBytes(encapsulated);
-      context = await suite.SetupRecipient(state.identity.getPrivateKey(), requestEnc, { info: enc.encode(HPKE_REQUEST_INFO) });
+      context = await state.suite.SetupRecipient(state.identity.getPrivateKey(), requestEnc, { info: enc.encode(HPKE_REQUEST_INFO) });
       const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
       const parts = [];
       for (let at = 0, seq = 0; at < body.length; seq++) {
@@ -395,13 +407,16 @@ test("status_tool_reports", async () => {
     await good.webTools.find(t => t.name === "web_search").execute({ query: "q" }, {}, {});
     const result = await tool.execute({}, {}, {});
     assert.equal(result.details.verified, true);
-    assert.deepEqual(Object.keys(result.details).sort(), ["checkedAt", "measurement", "release", "verified", "websearch"]);
+    assert.deepEqual(Object.keys(result.details).sort(), ["checkedAt", "encryption", "freshUntil", "measurement", "release", "steps", "verified", "websearch"]);
     assert.equal(result.details.release, meta.release);
     assert.equal(result.details.checkedAt, meta.verifyAt);
+    assert.equal(result.details.steps, "envelope passed, provenance passed, quote passed, policy passed");
+    assert.equal(result.details.encryption, "X25519");
+    assert.ok(Date.parse(result.details.freshUntil) > Date.now());
     assert.match(result.details.measurement, /^sev-snp:[0-9a-f]{96}$/);
     assert.match(result.output[0].text, /verified: tinfoilsh\/confidential-model-router release v0\.0\.187/);
     // The web-search enclave is the second: its own recording, its own repository.
-    assert.deepEqual(Object.keys(result.details.websearch).sort(), ["checkedAt", "measurement", "release", "verified"]);
+    assert.deepEqual(Object.keys(result.details.websearch).sort(), ["checkedAt", "encryption", "freshUntil", "measurement", "release", "steps", "verified"]);
     assert.equal(result.details.websearch.verified, true);
     assert.equal(result.details.websearch.checkedAt, webMeta.verifyAt);
     assert.match(result.output[0].text, /web-search enclave is verified: tinfoilsh\/confidential-websearch release /);
@@ -420,6 +435,112 @@ test("status_tool_reports", async () => {
   } finally {
     mock.close();
     web.close();
+  }
+});
+
+/** `run`'s result with the verifier's facts changed as `seam` says, for its duration. */
+async function withSeam(seam, run) {
+  ({ overrides: seamOverrides = {}, freshMs: seamFreshMs, pqKey: seamPQKey } = seam);
+  try {
+    return await run();
+  } finally {
+    seamOverrides = {};
+    seamFreshMs = undefined;
+    seamPQKey = undefined;
+  }
+}
+
+const statusOf = async built => built.extension.tools.find(t => t.name === "tinfoil_status").execute({}, {}, {});
+
+test("status_names_the_config_release_of_an_enclave_run_from_the_registry", async () => {
+  const mock = await enclave();
+  try {
+    // For a config release the facts' own repository and tag are the CVM image's: the workload is the config.
+    const overrides = { configRepo: "tinfoilsh/cvmimage", codeTag: "v0.15.2", config: { source: "endorsement", name: "tinfoilsh/confidential-model-router@v1.2.3", digest: "ab".repeat(32) } };
+    const result = await withSeam({ overrides }, () => statusOf(tinfoilFor(mock)));
+    assert.equal(result.details.release, "v1.2.3");
+    assert.match(result.output[0].text, /model enclave is verified: tinfoilsh\/confidential-model-router release v1\.2\.3,/);
+  } finally {
+    mock.close();
+  }
+});
+
+test("an_expired_web_search_verification_is_not_reported_as_verified", async () => {
+  await withSearch(async ({ web, built, call }) => {
+    web.mcp = () => asResult({ results: [] });
+    await withSeam({ freshMs: 3000 }, async () => {
+      const r = await call("web_search", { query: "q" });
+      assert.notEqual(r.isError, true, r.output[0].text);
+    });
+    assert.equal(built.websearch.lastStatus().verified, true);
+    await new Promise(resolve => setTimeout(resolve, 3100));
+    assert.deepEqual(built.websearch.lastStatus(), { verified: false, reason: "the last check has expired" });
+    // It is checked again by the next search, so it is no error.
+    const result = await statusOf(built);
+    assert.equal(result.isError, undefined);
+    assert.match(result.output[0].text, /web-search enclave's last check has expired: the next use checks it again/);
+  });
+});
+
+test("requests_are_sealed_to_the_post_quantum_key_when_attested", async () => {
+  const mock = await enclave();
+  try {
+    const built = tinfoilFor(mock);
+    // The mock holds only the post-quantum private key, so opening the request proves which key sealed it.
+    const x25519 = mock.identity;
+    seamKey = () => x25519.getPublicKeyHex();
+    mock.identity = await Identity.generate(0x647a);
+    mock.suite = pqSuite;
+    await withSeam({ pqKey: await mock.identity.getPublicKeyHex() }, async () => {
+      const reply = await ask(modelsWith(built.provider));
+      assert.equal(reply.stopReason, "stop", reply.errorMessage);
+      assert.equal(textOf(reply), "Hello from the enclave");
+      assert.equal((await statusOf(built)).details.encryption, "MLKEM768-X25519 (post-quantum)");
+    });
+  } finally {
+    mock.close();
+  }
+});
+
+test("chat_requests_carry_one_cache_secret_and_the_conversations_key", async () => {
+  await withSearch(async ({ mock, built, call }) => {
+    const models = modelsWith(built.provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    const send = (text, options) => models.complete(models.getModel("ext-tinfoil", "llama3-3-70b"), { messages: [{ role: "user", content: text, timestamp: 1 }] }, options);
+    let seen;
+    await send("one", { sessionId: "conversation-1", onPayload: payload => { seen = payload; return { ...payload, seed: 7 }; } });
+    await send("two", { sessionId: "conversation-2" });
+    await call("web_search", { query: "q", mode: "answer" });
+    const [one, two, answer] = mock.opened.map(x => JSON.parse(x));
+    // One random secret for every request of the runtime, answer mode's included.
+    assert.match(one.user_cache_secret, /^[0-9a-f]{64}$/);
+    assert.equal(two.user_cache_secret, one.user_cache_secret);
+    assert.equal(answer.user_cache_secret, one.user_cache_secret);
+    // The caller's own payload hook still applies, and is not shown the secret.
+    assert.equal(one.seed, 7);
+    assert.equal("user_cache_secret" in seen, false);
+    // Each conversation has its own routing key; a one-off request has none.
+    assert.equal(one.prompt_cache_key, "conversation-1");
+    assert.equal(two.prompt_cache_key, "conversation-2");
+    assert.equal("prompt_cache_key" in answer, false);
+    // Another runtime has another secret.
+    await ask(modelsWith(tinfoilFor(mock).provider));
+    assert.notEqual(JSON.parse(mock.opened.at(-1)).user_cache_secret, one.user_cache_secret);
+  });
+});
+
+test("an_unreachable_attestation_endpoint_is_not_a_failed_verification", async () => {
+  const mock = await enclave();
+  try {
+    mock.attestationStatus = 503;
+    const built = tinfoilFor(mock);
+    const reply = await ask(modelsWith(built.provider));
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /^Could not check the Tinfoil enclave: .*the attestation endpoint answered 503/);
+    assert.doesNotMatch(reply.errorMessage, /verification failed/);
+    assert.equal(mock.chats().length, 0);
+  } finally {
+    mock.close();
   }
 });
 
@@ -538,6 +659,8 @@ test("plaintext_error_body_is_labelled", async () => {
 
 test("trust_pins_the_model_router", async () => {
   assert.deepEqual(m.TRUST, { kind: "eitherPin", repo: "tinfoilsh/confidential-model-router", project: "tinfoilsh/confidential-model-router" });
+  // The web-search enclave too is accepted from its repository or its config registry project.
+  assert.deepEqual(m.WEBSEARCH_TRUST, { kind: "eitherPin", repo: "tinfoilsh/confidential-websearch", project: "tinfoilsh/confidential-websearch" });
   // The pin decides: the same document under another one does not verify.
   const verifier = await m.Verifier.create();
   const pin = { repo: "someone/else", project: "someone/else" };
