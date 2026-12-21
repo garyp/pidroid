@@ -20,3 +20,9 @@ Checked and not a gap: Rust refusing a write under `/app` is tested (`ui_slots.r
 ## Acceptance Criteria
 
 The three tests above exist and fail when the behaviour they cover is removed.
+
+## Notes
+
+**2026-12-21T16:01:31Z**
+
+The ctx.memo abort test in runtime-js/test/ext-run.test.mjs accepts a run that records no outcome, so it can't tell a rejected memo from a handler that never reached the memo call. Tighten it: wait, with a bound, for the one outcome and assert it is rejected (release() runs after abortTask resolves, so an outcome always comes).
