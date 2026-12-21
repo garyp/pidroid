@@ -63,7 +63,9 @@ export async function resolveWhen(
       }
       return { error: "Could not read `at`: that is not a valid date and time." };
     }
-    // The host moves a time in a gap forward: the schedule would run at a time other than the one asked for.
+    // The host moves a time in a gap forward: the schedule would run at a time other than the one asked for. The broker
+    // refuses such an `at` before the card; this stays for a time that falls into a gap between the card and the run
+    // (the zone data can change in between).
     if (resolved.local !== args.at) {
       return {
         error: `${args.at.replace("T", " ")} doesn't exist in ${resolved.zone}: the clocks change that day. Use ${resolved.local.replace("T", " ")} or another time.`,

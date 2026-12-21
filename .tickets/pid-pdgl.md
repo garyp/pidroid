@@ -24,5 +24,5 @@ Small review findings deferred from the early schedule slice (PR #146). Tick eac
 - [ ] A cancel between the due snapshot and the post can still show the reminder; the notice entry is written even when the post failed; cancelSchedule doc wrap.
 - [ ] Loose regex assertions in the schedule copy test.
 - [x] A cancelled schedule in its report phase still counted toward the live limit for up to 24 hours: fixed, the report sleep lists a `cancel-report` `Cancel` key, so the cancel ends the task at once.
-- [ ] `App::notification_tapped` (core/pidroid-core/src/ui/app.rs) maps every `AgentError` to `AppError::Invalid`, mislabelling runtime failures and closed channels; map only the `check_tap` refusal to `Invalid`.
-
+- [x] `App::notification_tapped` mapped every `AgentError` to `AppError::Invalid`: fixed, it checks the tap itself (`Invalid`) and maps other errors through the usual agent-error conversion. Only the malformed-tap path has a test (`notification_tapped_reaches_the_runtime`); a runtime failure needs fault injection.
+- [x] A time the clocks skip is refused before the approval card (the `/schedules` request carries the raw `at`; the broker checks it in `zone` or the clock's zone), not after approval in the tool; the tool keeps its own check as defence in depth.

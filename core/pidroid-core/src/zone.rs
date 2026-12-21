@@ -29,7 +29,7 @@ fn parse_args(json: &str, call: &str) -> Result<Value, String> {
 
 /// The IANA name of `tz`. A zone without one (an unresolved system zone, a fixed offset) acts
 /// as UTC, so it is reported as UTC.
-fn zone_name(tz: &TimeZone) -> &str {
+pub(crate) fn zone_name(tz: &TimeZone) -> &str {
     tz.iana_name().unwrap_or("UTC")
 }
 
@@ -44,7 +44,7 @@ fn instant_json(at: &ZonedDateTime, tz: &TimeZone) -> Value {
 }
 
 /// Parses exactly `YYYY-MM-DDTHH:MM`.
-fn parse_local(s: &str) -> Result<DateTime, String> {
+pub(crate) fn parse_local(s: &str) -> Result<DateTime, String> {
     let dt = DateTime::strptime(LOCAL_FORMAT, s)
         .map_err(|e| bad(format!("local must be YYYY-MM-DDTHH:MM: {e}")))?;
     // strptime accepts unpadded numbers; the format here is fixed-width.
@@ -87,11 +87,38 @@ fn resolve(clock: &dyn Clock, json: &str) -> Result<String, String> {
             .map_err(|_| bad(format!("unknown time zone {name:?}")))?,
         Some(_) => return Err(bad("zone must be an IANA time zone name")),
     };
-    let at = tz
-        .to_ambiguous_zoned_datetime(dt)
-        .compatible()
-        .map_err(|e| bad(format!("{local} is out of range: {e}")))?;
+    let (at, _) =
+        resolve_local(&tz, dt).map_err(|e| bad(format!("{local} is out of range: {e}")))?;
     Ok(instant_json(&at, &tz).to_string())
+}
+
+/// The instant of wall time `local` in `tz` by jiff's compatible disambiguation: a time in a gap
+/// is the next valid instant, a repeated time its first occurrence. The flag is true when the
+/// clocks skip `local`, so the instant's own wall time differs from it.
+pub(crate) fn resolve_local(
+    tz: &TimeZone,
+    local: DateTime,
+) -> Result<(ZonedDateTime, bool), jiff::Error> {
+    let at = tz.to_ambiguous_zoned_datetime(local).compatible()?;
+    let moved = at.datetime() != local;
+    Ok((at, moved))
+}
+
+/// The refusal text for `local` (`YYYY-MM-DDTHH:MM`) when the clocks skip it in `tz`, naming the time
+/// it would run at instead; `None` when it exists, or is not a readable local time (the caller
+/// reports that itself).
+pub(crate) fn gap_refusal(tz: &TimeZone, local: &str) -> Option<String> {
+    let dt = parse_local(local).ok()?;
+    let (at, moved) = resolve_local(tz, dt).ok()?;
+    moved.then(|| {
+        let resolved = at.strftime(LOCAL_FORMAT).to_string();
+        format!(
+            "{} doesn't exist in {}: the clocks change that day. Use {} or another time.",
+            local.replace('T', " "),
+            zone_name(tz),
+            resolved.replace('T', " ")
+        )
+    })
 }
 
 fn local(clock: &dyn Clock, json: &str) -> Result<String, String> {
@@ -151,6 +178,20 @@ mod tests {
         let back: Value =
             serde_json::from_str(&local(&c, &format!(r#"{{"ms":{ms}}}"#)).unwrap()).unwrap();
         assert_eq!(back["local"], "2027-06-01T08:05");
+    }
+
+    #[test]
+    fn a_skipped_time_is_refused_with_the_time_it_would_move_to() {
+        let tz = jiff::tz::db().get("America/New_York").unwrap();
+        assert_eq!(
+            gap_refusal(&tz, "2027-03-14T02:30").unwrap(),
+            "2027-03-14 02:30 doesn't exist in America/New_York: the clocks change that day. \
+             Use 2027-03-14 03:30 or another time."
+        );
+        assert_eq!(gap_refusal(&tz, "2027-03-14T03:30"), None);
+        // A repeated time exists (its first occurrence), and an unreadable one is not this check's.
+        assert_eq!(gap_refusal(&tz, "2027-11-07T01:30"), None);
+        assert_eq!(gap_refusal(&tz, "2027-3-14T2:30"), None);
     }
 
     #[test]

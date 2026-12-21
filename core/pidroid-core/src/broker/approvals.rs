@@ -1586,6 +1586,10 @@ impl Broker {
                 }
             }
         }
+        // A schedule at a time the clocks skip is refused before any card: the user would approve a time that never comes.
+        if let Some(detail) = reqs.iter().find_map(|r| self.skipped_schedule_time(r)) {
+            return Ok(json!({ "verdict": "invalid", "detail": detail }));
+        }
         // `request_grant` asks for lasting access, which a source allowed one use at a time
         // (share) never takes: refused here rather than filing a card no answer could allow
         // (final review M5).
@@ -1633,6 +1637,21 @@ impl Broker {
                 json!({ "verdict": "required", "capability": capability })
             }
         })
+    }
+
+    /// The refusal text for a `schedules` request whose raw local `at` falls in a gap of its `zone` (the broker clock's
+    /// zone without one); `None` for any other request. `schedule_create` makes the same check when it runs, in case
+    /// the zone data changes between the card and the run.
+    fn skipped_schedule_time(&self, req: &Request) -> Option<String> {
+        if req.path().root() != Root::Schedules {
+            return None;
+        }
+        let at = req.args().get("at")?.as_str()?;
+        let tz = match req.args().get("zone").and_then(Value::as_str) {
+            Some(zone) => jiff::tz::db().get(zone).ok()?,
+            None => self.clock.zone(),
+        };
+        crate::zone::gap_refusal(&tz, at)
     }
 
     /// The card pickers of a gate's requests (P9; design "When it appears"): for each request on

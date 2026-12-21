@@ -59,6 +59,8 @@ const NO_ARGS: &str = "{}";
 /// Limits on a schedule request's text arguments, in characters.
 const SCHEDULE_LABEL_MAX: usize = 100;
 const SCHEDULE_WHEN_MAX: usize = 96;
+/// The longest `at` a schedule request may carry: `YYYY-MM-DDTHH:MM`.
+const SCHEDULE_AT_MAX: usize = 16;
 /// The longest `zone` a schedule request may carry.
 const SCHEDULE_ZONE_MAX: usize = 64;
 const SCHEDULE_MESSAGE_MAX: usize = 1_000;
@@ -306,12 +308,17 @@ impl Request {
                         ));
                     }
                 }
-                ("label" | "when" | "message" | "prompt" | "start" | "zone", _) => {
+                ("at", Value::String(s)) => {
+                    if s.chars().count() > SCHEDULE_AT_MAX || crate::zone::parse_local(s).is_err() {
+                        return Err(bad("a schedule's at must be a local time, YYYY-MM-DDTHH:MM"));
+                    }
+                }
+                ("label" | "when" | "message" | "prompt" | "start" | "zone" | "at", _) => {
                     return Err(bad(format!("a schedule's {k} must be a string")));
                 }
                 _ => {
                     return Err(bad(format!(
-                        "a schedule request takes label, when, message, prompt, start, report and zone, not {:?}",
+                        "a schedule request takes label, when, at, message, prompt, start, report and zone, not {:?}",
                         shown()
                     )))
                 }
@@ -419,7 +426,7 @@ impl Request {
     }
 
     /// `write /schedules/<conversation_id>` with a schedule's arguments (`label`, `when`, and
-    /// optionally `message`, `prompt`, `start`, `report`, `zone`).
+    /// optionally `at`, `message`, `prompt`, `start`, `report`, `zone`).
     pub fn schedule(conversation_id: &str, args: Value) -> Result<Self, RequestError> {
         let path = path::schedules(conversation_id).map_err(|e| bad(e.0))?;
         Self::new(Verb::Write, path, Some(args))

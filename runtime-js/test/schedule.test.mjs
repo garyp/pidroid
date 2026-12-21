@@ -510,10 +510,10 @@ test("declares_a_schedule_capability", () => {
     { verb: "write", path: "/schedules/42", args: { label: "x", prompt: "p", when: "in 2h" } },
   ]);
   assert.deepEqual(declare({ label: "x", at: "2027-01-05T09:00", message: "m", start: "due", report: false }, "/", "42"), [
-    { verb: "write", path: "/schedules/42", args: { label: "x", message: "m", report: false, start: "due", when: "2027-01-05 09:00 (your local time)" } },
+    { verb: "write", path: "/schedules/42", args: { at: "2027-01-05T09:00", label: "x", message: "m", report: false, start: "due", when: "2027-01-05 09:00 (your local time)" } },
   ]);
   assert.deepEqual(declare({ label: "x", at: "2027-01-05T15:00", zone: "America/New_York", message: "m" }, "/", "42"), [
-    { verb: "write", path: "/schedules/42", args: { label: "x", message: "m", when: "2027-01-05 15:00 America/New_York", zone: "America/New_York" } },
+    { verb: "write", path: "/schedules/42", args: { at: "2027-01-05T15:00", label: "x", message: "m", when: "2027-01-05 15:00 America/New_York", zone: "America/New_York" } },
   ]);
   // An argument the tool refuses is not declared: the tool answers with its sentence.
   assert.deepEqual(declare({ label: "x", prompt: "p" }, "/", "42"), []);

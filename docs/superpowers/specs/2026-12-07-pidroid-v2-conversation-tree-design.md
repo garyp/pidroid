@@ -567,7 +567,10 @@ for `on_open` items, the fake-clock emulator journey, and showing a user Stop's 
 design's `schedule:create`. The card shows Label, When, Message, Prompt, Starts and Reports back, with Message and
 Prompt in full. The When row marks an `at` as local (`2027-01-05 09:00 (your local time)`); an `at` with `Z`, an
 offset or seconds is refused before any card is shown, and so is a local time the clocks skip (a daylight-saving
-gap), with the nearest valid time named in the refusal. With a `zone` the row shows it instead
+gap), with the nearest valid time named in the refusal. The request carries the raw local `at`
+(`YYYY-MM-DDTHH:MM`, at most 16 characters) beside `when` and `zone`, so the broker makes that refusal before the card,
+in `zone` or, without one, the broker clock's zone, with the same jiff resolution as `time_resolve`. The tool
+repeats the check when it runs, in case the zone data changes between the card and the run. With a `zone` the row shows it instead
 (`2027-01-05 15:00 America/New_York`); the broker refuses a `zone` that is not a known IANA name, or is over 64
 characters, before any card.
 
