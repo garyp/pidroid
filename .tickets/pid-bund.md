@@ -19,3 +19,9 @@ tags: [phase-8, tests, core, flaky]
 ## Acceptance Criteria
 
 The test passes 20 times in a row under a loaded workspace run (or the cause is explained in a note).
+
+## Notes
+
+**2026-12-21T17:35:50Z**
+
+Failed again in the full workspace pass on 2026-12-21 (38 s, timeout), with the ext-run move on PR #148; it passed when rerun alone.
