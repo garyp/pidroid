@@ -3289,6 +3289,106 @@ describe("$name", () => {
     await waitAnswer(tester, answers, 'Hello there.');
   });
 
+  pidroidTest('schedule_fires_under_awake_pause', (tester) async {
+    // The awake cap's pause stops background work but keeps the alarm of a sleeping schedule, so
+    // a reminder due while the app is paused still fires: the core reports a future alarm under
+    // the pause, and with the app in the background the reminder's notification posts and opens
+    // its conversation. Takes about 80 s.
+    await startApp(tester);
+    await openNewConversation(tester);
+    final id = _conv!.conversationId;
+    final before = await callTool(tester, 'schedule_create', {
+      'label': 'Journey awake cap',
+      'after': '1m',
+      'message': 'Fires under the pause',
+    });
+    final card = await cardWith(tester, 'Fires under the pause');
+    await answerCard(tester, card, 'Allow');
+    await waitAnswer(tester, before, 'Scheduled s-');
+    await debugOp('awakePause');
+    // The paused plan is the schedule's alarm alone (the debug heartbeat is 10 s, so an alarm
+    // further off than that is the schedule's): the pause must not cancel it.
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    while (true) {
+      final plan = (await debugOp('status'))['plan'];
+      final alarmAt = plan is Map<String, Object?>
+          ? plan['alarmAtMs'] as int?
+          : null;
+      final ahead = alarmAt == null
+          ? null
+          : alarmAt - DateTime.now().millisecondsSinceEpoch;
+      if (ahead != null && ahead > 20000 && ahead <= 90000) {
+        _log(
+          'INFO schedule_fires_under_awake_pause: alarm armed $ahead ms ahead',
+        );
+        break;
+      }
+      if (DateTime.now().isAfter(end)) {
+        throw StateError(
+          'no schedule alarm armed under the awake cap pause: $plan',
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+    final away = _lifecycle.away;
+    drive('home ; sleep 75 ; shade ; tap Journey awake cap');
+    await awayAndBack(tester, away, timeout: const Duration(seconds: 180));
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId == id,
+      'the reminder\'s conversation shown (now ${_conv?.conversationId}, want $id)',
+    );
+    await waitFor(tester, anyText('Scheduled: Journey awake cap'));
+  });
+
+  pidroidTest('schedule_cancel_stays_silent', (tester) async {
+    // A cancelled reminder never fires: schedule_list shows it cancelled, and after its due time
+    // has passed with the app in the background the conversation has no scheduled entry. Takes
+    // about 85 s.
+    await startApp(tester);
+    await openNewConversation(tester);
+    final id = _conv!.conversationId;
+    final before = await callTool(tester, 'schedule_create', {
+      'label': 'Journey dropped',
+      'after': '1m',
+      'message': 'Never delivered',
+    });
+    final card = await cardWith(tester, 'Never delivered');
+    await answerCard(tester, card, 'Allow');
+    final created = await waitAnswer(tester, before, 'Scheduled s-');
+    final scheduleId = RegExp(r's-\d+').firstMatch(created)!.group(0)!;
+    final cancelling = await callTool(tester, 'schedule_cancel', {
+      'id': scheduleId,
+    });
+    await waitAnswer(tester, cancelling, 'Cancelled $scheduleId');
+    final listing = await callTool(tester, 'schedule_list', {
+      'include_finished': true,
+    });
+    await waitAnswer(tester, listing, '(cancelled');
+    final away = _lifecycle.away;
+    drive('home ; sleep 75 ; launch');
+    await awayAndBack(tester, away, timeout: const Duration(seconds: 180));
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId == id,
+      'the conversation shown (now ${_conv?.conversationId}, want $id)',
+    );
+    // Give a late entry the time to arrive before asserting it did not.
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final fired = [
+      for (final i in _conv?.items ?? const <UiItem>[])
+        if (i.text.contains('Scheduled: Journey dropped')) i.text,
+    ];
+    if (fired.isNotEmpty) {
+      throw StateError('the cancelled schedule fired: $fired');
+    }
+    if (anyText('Scheduled: Journey dropped').evaluate().isNotEmpty) {
+      throw StateError('the cancelled schedule shows on screen');
+    }
+  });
+
   pidroidTest('share_text', (tester) async {
     // share asks; Allow opens the system share sheet over the app (Back closes it).
     await startApp(tester);

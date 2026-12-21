@@ -1005,6 +1005,53 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `scripts/release-check.sh` fails a release core that holds either name or the code's marker
   `pidroid-journey-loop-at-load` (the debug core is the positive control).
 
+### J58. A reminder fires in the background
+
+- **Steps:** a turn whose model calls `schedule_create` for a message-only reminder a minute ahead; the card shows
+  the time (`in 1m`); **Allow**; Home; wait past the due time; tap the notification in the shade.
+- **Expected:** the notification (the label) posts at the due time with the app in the background; tapping it opens
+  the conversation, whose feed shows `Scheduled: <label>`.
+- **Crosses:** JS (`schedule` built-in task sleeping to the due time) → core waker (the must-fire alarm) → Android
+  `Waker` → `notify` (`device:notify.post`) → `MainActivity` route → UI.
+
+### J59. A remind-then-act schedule delivers its prompt when the notification is tapped
+
+- **Steps:** a `schedule_create` for a time the clocks skip (refused, no card); then a reminder with a `prompt` and
+  `start: on_open` a minute ahead; **Allow**; Home; wait; tap the notification.
+- **Expected:** the skipped time is refused before any card, naming the zone and a time to use; the notification posts
+  at the due time; the tap opens the conversation, shows `Scheduled: <label>` and delivers the prompt as a turn, which
+  the mock answers.
+- **Crosses:** as J58, plus the notification's tap signal → the task's `deliver` phase → an admitted input.
+
+### J60. A reminder survives the app being killed before it is due
+
+- **Steps:** a turn whose model calls `schedule_create` for a message-only reminder a minute ahead; **Allow**; Home;
+  the process is killed before the due time.
+- **Expected:** with the turn over, only the schedule's alarm is armed, about a minute ahead. The alarm restarts the
+  process (start reason `ALARM`) at the due time, the core fires the reminder with no UI (its notification is posted
+  within 40 s of the due time), and `schedule_list` shows the schedule `done`.
+- **Crosses:** core waker → Android `Waker` (alarm) → `PlatformReceiver` → core boot and Durable recovery → JS
+  schedule task → `notify`.
+
+### J61. A reminder still fires while the awake cap has paused the app's background work
+
+- **Steps:** a reminder a minute ahead; **Allow**; the debug op `awakePause` (as if the awake cap's hour had run out);
+  Home; wait past the due time; tap the notification.
+- **Expected:** under the pause the core still reports the schedule's alarm (a minute ahead, no service); the alarm
+  clears the pause and the reminder posts and opens its conversation as in J58.
+- **Crosses:** core awake cap (`capped(alarm_at_ms)`, `App::alarm`) → Android `Waker` → JS schedule task.
+- **Hook:** `awakePause` is an op of the debug core (`jni/debug.rs`, `test-hooks` only).
+
+### J62. A cancelled reminder never fires
+
+- **Steps:** a reminder a minute ahead; **Allow**; `schedule_cancel` with its id; `schedule_list` with
+  `include_finished`; Home; wait past the due time; open the app.
+- **Expected:** `schedule_cancel` answers `Cancelled <id>.`; the list shows the schedule `cancelled`; after the due
+  time the conversation has no `Scheduled: <label>` entry.
+- **Crosses:** JS (`schedule_cancel` waking the task's cancel key) → core waker. Not covered here: cancelling a
+  schedule whose reporting run is in progress (no report is made), which needs a run that is still going when the
+  cancel arrives; `runtime-js/test/schedule.test.mjs` covers it.
+
 ### The cold-start timing line
 
 Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_pipeline <b> ms, load <c2> ms),
@@ -1223,6 +1270,11 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J55 The assistant changes a line of PiDroid's own code | not (new in Phase 7; desktop `source_edit.rs`, `source_card.rs`, `source_install.rs`, widget test `source_card_test.dart`) | `ui:edit_builtin` |
 | J56 An edit that does not build never gets a card | not (new in Phase 7; desktop `candidate.rs` `syntax_error_never_reaches_smoke`, `source_edit.rs`) | `ui:broken_edit` |
 | J57 A change that loops at load falls back to the original code | not (new in Phase 7; desktop `source_install.rs` `looping_module_overlay_ends_on_the_base_with_an_inbox_item`) | `ui:looping_edit_watchdog` (hook: debug ops `sourceLoopInstall`, `sourceRestartAgent`); timing: `ui:cold_start_timing` |
+| J58 A reminder fires in the background | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`, widget test `actions_test.dart`) | `ui:schedule_reminder_fires` |
+| J59 A remind-then-act schedule delivers its prompt on the tap | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`) | `ui:schedule_on_open_tap_delivers` |
+| J60 A reminder survives the app being killed before it is due | not (new with the `schedule` built-in) | `all/lifecycle` `schedule_survives_kill` |
+| J61 A reminder fires under the awake cap's pause | not (new with the `schedule` built-in; desktop `app.rs` awake cap tests, `schedule.test.mjs`) | `ui:schedule_fires_under_awake_pause` |
+| J62 A cancelled reminder never fires | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`) | `ui:schedule_cancel_stays_silent` |
 
 ### Run notes
 

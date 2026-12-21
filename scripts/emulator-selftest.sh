@@ -49,7 +49,7 @@
 #
 # Fail-fast (journey audit Part 2): the run stops at once, prints the rest of the log and the app's
 # last lines, deletes the emulator and exits 1 on the first DRIVE-FAIL, the first `FAIL` line, a
-# crash of the app, or QUIET_S seconds (default 60; 300 for perf, htmlperf, mmrprobe and splitprobe) with no
+# crash of the app, or QUIET_S seconds (default 60; 100 for lifecycle and all; 300 for perf, htmlperf, mmrprobe and splitprobe) with no
 # new test line. KEEP_GOING=1 skips the stop on a `FAIL` line, running to DONE to count every
 # failure (a DRIVE-FAIL, a crash or the silence still stop the run).
 #
@@ -778,6 +778,8 @@ STREAM_ENDED=
 # were not measured and keep 300 s, as does splitprobe (one sample a minute). Keep it under run.cloud's 10-minute idle end.
 case "$SUITE" in
   perf | htmlperf | mmrprobe | splitprobe) QUIET_S="${QUIET_S:-300}" ;;
+  # `schedule_survives_kill` is silent from the kill until its reminder's alarm restarts the process: about 55 s.
+  lifecycle | all) QUIET_S="${QUIET_S:-100}" ;;
   *) QUIET_S="${QUIET_S:-60}" ;;
 esac
 LAST_LINE=$SECONDS

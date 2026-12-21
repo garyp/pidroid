@@ -86,6 +86,9 @@ object SelfTest {
      */
     private const val RECOVERY_MS = 40_000L
 
+    /** The label (the notification's title) of `schedule_survives_kill`'s reminder. */
+    private const val SCHEDULE_LABEL = "Kill reminder"
+
     /** The results so far of the run in progress. */
     private class Counts(var passed: Int = 0, var failed: Int = 0)
 
@@ -182,6 +185,8 @@ object SelfTest {
             "codemode_kill_replay" to ::codemodeKillReplay,
             // It ends the process; the next start finishes it (resumePending).
             "kill_resume_via_alarm" to ::killResumeViaAlarm,
+            // It ends the process before a reminder is due; the next start (the alarm) finishes it.
+            "schedule_survives_kill" to ::scheduleSurvivesKill,
             // Last: it needs the run's driver (scripts/emulator-selftest.sh) to stop the app.
             "user_stop_pauses" to ::userStopPauses,
         ),
@@ -299,6 +304,7 @@ object SelfTest {
     /** The second half of each test that kills its process, by test name. */
     private val continuations: Map<String, (Ctx, JSONObject) -> Unit> = mapOf(
         "kill_resume_via_alarm" to ::killResumeContinued,
+        "schedule_survives_kill" to ::scheduleSurvivesKillContinued,
         "export_inspect_restore" to ::exportInspectRestoreContinued,
         "user_stop_pauses" to ::userStopContinued,
         "codemode_kill_replay" to ::codemodeKillReplayContinued,
@@ -922,6 +928,111 @@ object SelfTest {
             "restart to answered ${answeredAt - startedAt} ms; kill to answered ${answeredAt - killedAt} ms",
         )
         check(answeredAt - killedAt < RECOVERY_MS) { "recovered ${answeredAt - killedAt} ms after the kill, not within $RECOVERY_MS" }
+    }
+
+    /** The titles of the notifications this app has showing. */
+    private fun notificationTitles(ctx: Ctx): List<String> =
+        ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
+            .mapNotNull { it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() }
+
+    /** The text of the transcript's last assistant line (empty when there is none). */
+    private fun lastAnswer(): String = transcript().lastOrNull { it.firstOrNull() == "assistant" }?.getOrNull(1).orEmpty()
+
+    /**
+     * A reminder scheduled a minute ahead survives the process being killed before it is due.
+     * Creates a message-only schedule through a mock turn, answers its card, goes to the home
+     * screen, checks the core armed an alarm for the due time, writes `pending.json` and kills
+     * the process; [scheduleSurvivesKillContinued] runs at the next start, which the alarm brings.
+     */
+    private fun scheduleSurvivesKill(ctx: Ctx) {
+        storeTestKey()
+        val args = JSONObject().put("label", SCHEDULE_LABEL).put("after", "1m").put("message", "Kill test reminder")
+        val out = call("turn", JSONObject().put("text", "${MockProvider.CALL_MARKER}schedule_create $args"))
+        check(out.getString("outcome") == "parked") { "turn: $out" }
+        val approval = call("pending").getJSONArray("approvals").getJSONObject(0)
+        ApprovalReceiver().onReceive(ctx.context, ApprovalNotifier.answerIntent(ctx.context, approval.getString("id"), allow = true))
+        waitFor(10_000, "no pending approval after Allow once") { pendingIds().isEmpty() }
+        waitFor(15_000, "the answer to schedule_create") { lastAnswer().contains("Scheduled s-") }
+        val scheduleId = Regex("s-\\d+").find(lastAnswer())!!.value
+        // With the turn over nothing runs but the sleeping schedule: no service, and the one alarm
+        // is the schedule's, about a minute after it was made.
+        waitFor(
+            15_000,
+            "the schedule's alarm armed alone",
+            { "service ${AgentService.running}, alarm ahead ${Waker.armedAtMs(ctx.context)?.minus(System.currentTimeMillis())} ms" },
+        ) {
+            val ahead = (Waker.armedAtMs(ctx.context) ?: 0) - System.currentTimeMillis()
+            !AgentService.running && ahead in 20_000..75_000
+        }
+        val pending = pendingFile(ctx.context)
+        pending.parentFile!!.mkdirs()
+        try {
+            // Home first, as in kill_resume_via_alarm: a killed process under a visible activity
+            // is restarted at once, not by the alarm.
+            ctx.context.startActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            Thread.sleep(2_000)
+            check(Waker.isArmed(ctx.context)) { "the alarm went away after Home" }
+            val dueAt = Waker.armedAtMs(ctx.context)!!
+            val killedAt = System.currentTimeMillis()
+            writePending(ctx, "schedule_survives_kill") {
+                put("killedAtMs", killedAt)
+                put("dueAtMs", dueAt)
+                put("scheduleId", scheduleId)
+            }
+            info("schedule_survives_kill", "killing the process before due; $scheduleId due in ${dueAt - killedAt} ms")
+            Process.killProcess(Process.myPid())
+            Thread.sleep(10_000)
+            error("the process survived killProcess")
+        } catch (e: Throwable) {
+            pending.delete()
+            throw e
+        }
+    }
+
+    /**
+     * After the kill: the alarm for the due time started this process, and the core, with no UI,
+     * fired the reminder: its notification is posted, and the schedule reads `done` in
+     * `schedule_list`.
+     */
+    private fun scheduleSurvivesKillContinued(ctx: Ctx, state: JSONObject) {
+        val killedAt = state.getLong("killedAtMs")
+        val dueAt = state.getLong("dueAtMs")
+        val scheduleId = state.getString("scheduleId")
+        val startedAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
+        val am = ctx.context.getSystemService(ActivityManager::class.java)
+        val start = UserStop.readOrNull { am.getHistoricalProcessStartReasons(1).firstOrNull() }
+            .also { if (it == null) Log.w(TAG, "schedule_survives_kill: the start records could not be read") }
+        info("schedule_survives_kill", "process started ${startedAt - killedAt} ms after the kill, ${startedAt - dueAt} ms after due; start reason ${start?.reason}")
+        start?.let {
+            check(it.reason == ApplicationStartInfo.START_REASON_ALARM) { "process start reason ${it.reason}, not the alarm" }
+        }
+        waitFor(60_000, "status running") { JSONObject(Native.status()).optString("status") == "running" }
+        waitFor(
+            30_000,
+            "the reminder's notification",
+            { "showing ${notificationTitles(ctx)}" },
+        ) { SCHEDULE_LABEL in notificationTitles(ctx) }
+        val postedAt = System.currentTimeMillis()
+        info("schedule_survives_kill", "notification posted ${postedAt - dueAt} ms after due")
+        check(postedAt - dueAt < RECOVERY_MS) { "the reminder came ${postedAt - dueAt} ms after due, not within $RECOVERY_MS" }
+        // The schedule's record: the core marked it done in the commit that wrote the notice.
+        var listing = ""
+        val listUntil = SystemClock.elapsedRealtime() + 20_000
+        while (true) {
+            val args = JSONObject().put("include_finished", true)
+            val out = call("turn", JSONObject().put("text", "${MockProvider.CALL_MARKER}schedule_list $args"))
+            check(out.getString("outcome") == "answered") { "schedule_list turn: $out" }
+            listing = lastAnswer()
+            if (listing.contains("$scheduleId \"$SCHEDULE_LABEL\"") && listing.contains("(done")) break
+            check(SystemClock.elapsedRealtime() < listUntil) { "no done schedule in schedule_list within 20 s: $listing" }
+            Thread.sleep(2_000)
+        }
+        val nm = ctx.context.getSystemService(NotificationManager::class.java)
+        nm.activeNotifications
+            .filter { it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == SCHEDULE_LABEL }
+            .forEach { nm.cancel(it.tag, it.id) }
     }
 
     /**
