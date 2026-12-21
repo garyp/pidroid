@@ -510,3 +510,11 @@ test("the section names the zone and the date; a local date-time is a documented
   }
   useHost({});
 });
+
+test("the section still renders when the host cannot answer time_now", async () => {
+  // `calendarHost` has no `time_now`: the host call fails.
+  calendarHost(() => ({ events: [], truncated: false, notes: [] }));
+  const { sections } = await turn([["calendar_list", {}]]);
+  assert.deepEqual(sections, ["<calendar>\nCalendar times without an offset are in the phone's time zone.\n</calendar>"]);
+  useHost({});
+});

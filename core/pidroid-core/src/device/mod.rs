@@ -433,6 +433,19 @@ impl DeviceHost {
                 platform.insert(arg.clone(), Value::String(at));
             }
         }
+        // The range rule measured wall times as written; across a DST change the instants can differ
+        // (a `to` in the skipped hour resolves before its `from`), so measure the resolved values too.
+        for rule in &p.op.rules {
+            let decl::Rule::Range { from, to, max_days } = rule else {
+                continue;
+            };
+            let text = |k: &String| platform.get(k).and_then(Value::as_str);
+            if let (Some(f), Some(t)) = (text(from), text(to)) {
+                if kinds::check_range(f, t, *max_days).is_err() {
+                    return Ok(Err(invalid(from, rule.name())));
+                }
+            }
+        }
         let platform = Value::Object(platform);
         let covered = |id: &str| {
             p.covered

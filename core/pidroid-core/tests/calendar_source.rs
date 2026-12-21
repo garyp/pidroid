@@ -467,6 +467,38 @@ async fn local_bounds_reach_kotlin_in_the_phones_zone() {
     close(agent).await;
 }
 
+/// A local range whose resolved instants are not in order is refused before Kotlin is called:
+/// across the spring-forward gap (02:30 runs at 03:30, after 03:00), and a range of 366 wall-clock
+/// days that is an hour longer in instants because it crosses the fall-back change.
+#[tokio::test]
+async fn local_range_is_checked_on_resolved_instants() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, device, clock) = agent_with(dir.path(), &model, &["2"], kotlin).await;
+    clock.set_zone("America/New_York");
+    for (from, to) in [
+        ("2027-03-14T02:30", "2027-03-14T03:00"),
+        ("2027-11-06T12:00", "2028-11-06T12:00"),
+    ] {
+        let args = json!({"op": "events", "from": from, "to": to, "calendars": ["2"]});
+        let err = read(&agent, None, args).await.unwrap_err();
+        assert!(
+            matches!(&err, DeviceError::InvalidArgs { arg, rule } if arg == "from" && rule == "range"),
+            "{from}..{to}: {err:?}"
+        );
+    }
+    // Inside the repeated hour a range reads forward: 01:15 and 01:45 both take their first occurrence.
+    read(
+        &agent,
+        None,
+        json!({"op": "events", "from": "2027-11-07T01:15", "to": "2027-11-07T01:45", "calendars": ["2"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls(&device).len(), 1);
+    close(agent).await;
+}
+
 /// No grant: `events` on 2 and 5 files the picker `Calendars it may read`, each option
 /// `<name> · <account>`; picking 2 lets the call run with Kotlin given only 2, and the grant is
 /// labelled `Work`.

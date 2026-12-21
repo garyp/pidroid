@@ -43,7 +43,7 @@ const MAX_OUTPUT_BYTES = 65_536;
 const CALENDAR_NOTES =
   "Results are JSCalendar (RFC 8984) Event objects with JMAP's id, baseEventId, calendarIds and utcStart, and " +
   "pidroid.app: vendor properties for Android fields with no standard name. Times are ISO 8601; utcStart is UTC, and " +
-  "pidroid.app:localStart is a timed event's start in the phone's time zone (pidroid.app:phoneTimeZone). " +
+  "pidroid.app:localStart is a timed event's start to the minute in the phone's time zone (pidroid.app:phoneTimeZone). " +
   "truncated: true means narrow the range or lower limit. A refusal by the device comes as {error: {code, …}}: " +
   "permission_off means ask the user to turn on Calendar in PiDroid's Settings → Device access; none_allowed means " +
   "the user allowed none of the calendars named; rate_limited means wait retryAfterMs. If the user says No on the " +
@@ -84,7 +84,8 @@ type Local = { local: string; zone: string; offset: string };
 
 /**
  * `value` with `pidroid.app:localStart` on each timed event (its `utcStart` in the phone's zone, with the offset then)
- * and `pidroid.app:phoneTimeZone`. All-day events have no time of day. If the host cannot convert, `value` is as it came.
+ * and `pidroid.app:phoneTimeZone`. All-day events have no time of day. If the host cannot convert any event, `value` is
+ * returned as it came: no event has `pidroid.app:localStart`, so the model falls back on `utcStart` and the section.
  */
 async function withLocalTimes<T extends { events: unknown[] }>(value: T): Promise<T> {
   try {
@@ -140,7 +141,11 @@ const calendarEvents = defineTool({
   }),
   ...READ,
   execute: async (args, _api, context: Context) =>
-    deviceToolResult(async () => withLocalTimes(await calendar.events(args, context)), eventsDetails, calendar.events.listPointer),
+    deviceToolResult(
+      async () => withLocalTimes(await calendar.events(args, context)),
+      eventsDetails,
+      calendar.events.listPointer,
+    ),
 });
 
 const calendarSearch = defineTool({
@@ -158,7 +163,11 @@ const calendarSearch = defineTool({
   }),
   ...READ,
   execute: async (args, _api, context: Context) =>
-    deviceToolResult(async () => withLocalTimes(await calendar.search(args, context)), eventsDetails, calendar.search.listPointer),
+    deviceToolResult(
+      async () => withLocalTimes(await calendar.search(args, context)),
+      eventsDetails,
+      calendar.search.listPointer,
+    ),
 });
 
 const calendarEvent = defineTool({
@@ -183,11 +192,16 @@ export const Calendar = defineExtension({
   tools: [calendarList, calendarEvents, calendarSearch, calendarEvent],
   sections: [
     section("calendar", async () => {
-      const today = await hostCall<{ date: string; weekday: string; zone: string }>("time_now", {});
-      return (
-        `The phone's time zone is ${today.zone}. Today is ${today.weekday}, ${today.date}. Calendar times without an ` +
-        "offset are in that zone."
-      );
+      // A section that throws is reported and keeps its last text; with none, say what holds without the zone's name.
+      try {
+        const today = await hostCall<{ date: string; weekday: string; zone: string }>("time_now", {});
+        return (
+          `The phone's time zone is ${today.zone}. Today is ${today.weekday}, ${today.date}. Calendar times without an ` +
+          "offset are in that zone."
+        );
+      } catch {
+        return "Calendar times without an offset are in the phone's time zone.";
+      }
     }),
   ],
 });
