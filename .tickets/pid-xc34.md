@@ -2,7 +2,7 @@
 id: pid-xc34
 status: open
 deps: []
-links: [pid-0ec5]
+links: [pid-0ec5, pid-n7fh]
 created: 2026-12-18T15:03:36Z
 type: feature
 priority: 3
