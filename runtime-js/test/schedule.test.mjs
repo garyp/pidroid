@@ -687,6 +687,67 @@ test("message_only_notifies_and_writes_a_notice", () =>
     assert.ok(done.finishedAt !== undefined);
   }));
 
+test("a reminder delivered more than 5 minutes late says so and the entry carries lateMs", () =>
+  withSession(async ({ create, advance, entries, state }) => {
+    const item = await create({ label: "Stretch", after: "2h", message: "Time to stretch" });
+    await advance(DUE + 10 * 60_000, item.taskId);
+    assert.equal(notified.length, 1);
+    assert.equal(notified[0].text, "Time to stretch\nDue 14:00, shown late because PiDroid wasn't running.");
+    const [notice] = await entries("pidroid.scheduled-notice");
+    assert.deepEqual(notice.data, { scheduleId: item.id, label: "Stretch", message: "Time to stretch", dueAt: item.dueAt, lateMs: 10 * 60_000 });
+    assert.equal((await state()).items[0].note, "ran late");
+  }));
+
+test("a reminder due on an earlier day names the date in its late line", () =>
+  withSession(async ({ create, advance }) => {
+    const item = await create({ label: "Stretch", after: "2h", message: "Time to stretch" });
+    await advance(DUE + 24 * HOUR, item.taskId);
+    assert.equal(notified[0].text, "Time to stretch\nDue 2027-01-04 14:00, shown late because PiDroid wasn't running.");
+  }));
+
+test("the late line fits the notification limit by cutting the message", () =>
+  withSession(async ({ create, advance }) => {
+    const item = await create({ label: "Long", after: "2h", message: "\u{1F600}".repeat(1000) });
+    await advance(DUE + 10 * 60_000, item.taskId);
+    const [text] = notified.map(n => n.text);
+    assert.ok(Array.from(text).length <= 1000, String(Array.from(text).length));
+    assert.match(text, /\u2026\nDue 14:00, shown late because PiDroid wasn't running\.$/);
+  }));
+
+test("a reminder delivered 2 minutes after due is not late", () =>
+  withSession(async ({ create, advance, entries, state }) => {
+    const item = await create({ label: "Stretch", after: "2h", message: "Time to stretch" });
+    await advance(DUE + 2 * 60_000, item.taskId);
+    assert.equal(notified[0].text, "Time to stretch");
+    const [notice] = await entries("pidroid.scheduled-notice");
+    assert.equal("lateMs" in notice.data, false);
+    assert.equal((await state()).items[0].note, undefined);
+  }));
+
+test("a prompt delivered late tells the agent when it was due", () =>
+  withSession(async ({ create, advance, entries, faux, state }) => {
+    const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });
+    faux.setResponses([m.fauxAssistantMessage("All green.")]);
+    await advance(DUE + 10 * 60_000, item.taskId);
+    const [input] = await entries("pidroid.scheduled-input");
+    assert.equal(input.data.lateMs, 10 * 60_000);
+    assert.match(
+      JSON.stringify(input.model),
+      /This was due at 2027-01-04 14:00 America\/Los_Angeles and is running late because PiDroid wasn't running then\./,
+    );
+    assert.equal((await state()).items[0].note, "ran late");
+  }));
+
+test("an on-time prompt does not mention lateness", () =>
+  withSession(async ({ create, advance, entries, faux }) => {
+    const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });
+    faux.setResponses([m.fauxAssistantMessage("All green.")]);
+    await advance(AFTER_DUE, item.taskId);
+    const [input] = await entries("pidroid.scheduled-input");
+    assert.doesNotMatch(JSON.stringify(input.model), /running late/);
+    assert.equal("lateMs" in input.data, false);
+  }));
+
 test("prompt_runs_once_in_the_conversation", () =>
   withSession(async ({ create, advance, entries, faux, storage, conversation, state }) => {
     const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });
@@ -863,6 +924,26 @@ test("a schedule cancelled while its run is going gets no report", () =>
     const record = await settle(harness, item.taskId, terminal);
     await harness.waitForIdle(ctx);
     assert.equal(record.state.outcome.status, "aborted");
+    assert.deepEqual(notified, []);
+    assert.equal((await entries("pidroid.scheduled-input")).length, 1);
+    assert.equal((await state()).items[0].status, "cancelled");
+  }));
+
+test("cancelling a schedule in its report phase ends it at once and posts no report", () =>
+  withSession(async ({ create, wake, entries, faux, harness, conversation, state }) => {
+    const item = await create({ label: "Build", after: "2h", prompt: "Run the build", report: true });
+    let release;
+    const gate = new Promise(r => (release = r));
+    faux.setResponses([async () => (await gate, m.fauxAssistantMessage("Build passed."))]);
+    wake(AFTER_DUE);
+    await settle(harness, item.taskId, inPhase("report"));
+    // What schedule_cancel commits.
+    assert.equal(await harness.commit(tx => m.cancelSchedule(tx, conversation.id, item, clock.t), ctx), true);
+    // Before the run ends: the task did not wait for its reply.
+    const record = await settle(harness, item.taskId, terminal);
+    assert.equal(record.state.outcome.status, "aborted");
+    release();
+    await harness.waitForIdle(ctx);
     assert.deepEqual(notified, []);
     assert.equal((await entries("pidroid.scheduled-input")).length, 1);
     assert.equal((await state()).items[0].status, "cancelled");

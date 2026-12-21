@@ -328,14 +328,15 @@ function uiTurnText(e: EntryRecord): string | undefined {
 }
 
 /**
- * The feed text of a scheduled entry, `Scheduled: <label>` and the message after a blank line, from its entry data;
- * `undefined` for data of another shape.
+ * The feed text of a scheduled entry, `Scheduled: <label>` (then ` (late)` when it was delivered late) and the message
+ * after a blank line, from its entry data; `undefined` for data of another shape.
  */
 function scheduledText(e: EntryRecord): string | undefined {
-  const data = e.data as { label?: unknown; message?: unknown } | null | undefined;
+  const data = e.data as { label?: unknown; message?: unknown; lateMs?: unknown } | null | undefined;
   if (typeof data?.label !== "string") return undefined;
   const message = typeof data.message === "string" && data.message !== "" ? `\n\n${data.message}` : "";
-  return `Scheduled: ${data.label}${message}`;
+  const late = typeof data.lateMs === "number" ? " (late)" : "";
+  return `Scheduled: ${data.label}${late}${message}`;
 }
 
 /** `"1 tool call"` or `"<n> tool calls"`: codemode's view summary (plan 2c "Copy (exact)"). */

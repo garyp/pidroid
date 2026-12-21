@@ -18,11 +18,11 @@ Small review findings deferred from the early schedule slice (PR #146). Tick eac
 - [x] Closed: no `preserve_order` feature is enabled in `core/`, and the JS `scheduleRequest` sorts keys too, so both orders match.
 - [ ] A schedule sleeping past due could re-fire the alarm once per cap window (bounded); a pause test uses a fixed 200 ms sleep; doc wrapping in agent.rs from_js and the app.rs module doc.
 - [ ] A forging app can store unbounded tap signals on a live task; a second pending tap overwrites the first during a cold start.
-- [ ] USER_SIDE in harness-adapter.ts omits the scheduled kinds.
+- [x] USER_SIDE in harness-adapter.ts omits the scheduled kinds: fixed; both scheduled kinds are user-side, and `transcript` skips an entry with no model content (a reminder's notice).
 - [x] Closed: an empty label renders "Scheduled: ", but the tool refuses an empty or blank label, so the case is unreachable.
 - [ ] Schedule dedupe relies on the item not being pruned (a createTask key would be sturdier); long lines in tools.ts; the section shows "due" for waiting and running items.
 - [ ] A cancel between the due snapshot and the post can still show the reminder; the notice entry is written even when the post failed; cancelSchedule doc wrap.
 - [ ] Loose regex assertions in the schedule copy test.
-- [ ] A cancelled schedule in its report phase still counts toward the live limit for up to 24 hours: the task keeps sleeping on `SubmissionSettled` because cancel sends it no signal (`tools.ts` liveCount). Accept it, or list a `Cancel` key in the report sleep.
+- [x] A cancelled schedule in its report phase still counted toward the live limit for up to 24 hours: fixed, the report sleep lists a `cancel-report` `Cancel` key, so the cancel ends the task at once.
 - [ ] `App::notification_tapped` (core/pidroid-core/src/ui/app.rs) maps every `AgentError` to `AppError::Invalid`, mislabelling runtime failures and closed channels; map only the `check_tap` refusal to `Invalid`.
 
