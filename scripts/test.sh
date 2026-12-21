@@ -15,9 +15,10 @@ export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-symbols}"
 SECTIONS="runtime-js format deny npm-audit no-hooks workspace remote cleanup ui android"
 usage() {
   cat <<EOF
-usage: scripts/test.sh [--from SECTION] [--skip-flutter] [--skip-android]
+usage: scripts/test.sh [--from SECTION | --only SECTION,...] [--skip-flutter] [--skip-android]
   --from SECTION   skip the sections before SECTION (a rerun after a fix); one of:
                    $SECTIONS
+  --only LIST      run only these comma-separated sections (CI runs one cheap section)
   --skip-flutter   do not run the ui and android sections (also PIDROID_SKIP_FLUTTER=1)
   --skip-android   do not run the android section (also PIDROID_SKIP_ANDROID=1)
 Without a skip flag, a missing Flutter or Android toolchain fails the run.
@@ -25,12 +26,15 @@ PIDROID_MIN_FREE_GB (default 25) is the disk space a run needs, counting what co
 EOF
 }
 FROM="${PIDROID_TEST_FROM:-}"
+ONLY=""
 SKIP_FLUTTER="${PIDROID_SKIP_FLUTTER:-0}"
 SKIP_ANDROID="${PIDROID_SKIP_ANDROID:-0}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM="${2:?--from needs a section name}"; shift 2 ;;
     --from=*) FROM="${1#--from=}"; shift ;;
+    --only) ONLY="${2:?--only needs section names}"; shift 2 ;;
+    --only=*) ONLY="${1#--only=}"; shift ;;
     --skip-flutter) SKIP_FLUTTER=1; shift ;;
     --skip-android) SKIP_ANDROID=1; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -39,17 +43,34 @@ while [ $# -gt 0 ]; do
 done
 # The Android build goes through Flutter, so skipping Flutter skips it too.
 if [ "$SKIP_FLUTTER" = "1" ]; then SKIP_ANDROID=1; fi
-if [ -n "$FROM" ] && ! grep -qw -- "$FROM" <<<"$SECTIONS"; then
+if [ -n "$FROM" ] && [[ " $SECTIONS " != *" $FROM "* ]]; then
   echo "FAIL: unknown section '$FROM'" >&2
   usage >&2
   exit 2
 fi
+if [ -n "$FROM" ] && [ -n "$ONLY" ]; then
+  echo "FAIL: --from and --only do not go together" >&2
+  exit 2
+fi
+for s in ${ONLY//,/ }; do
+  if [[ " $SECTIONS " != *" $s "* ]]; then
+    echo "FAIL: unknown section '$s'" >&2
+    usage >&2
+    exit 2
+  fi
+done
 started=0
 if [ -z "$FROM" ]; then started=1; fi
+# Whether section $1 is in the --only list (every section when there is none).
+selected() {
+  [ -z "$ONLY" ] || [[ " ${ONLY//,/ } " == *" $1 "* ]]
+}
 # Succeeds, announcing the section, when section $1 should run; otherwise says it is skipped.
 section() {
   if [ "$started" = 0 ] && [ "$1" = "$FROM" ]; then started=1; fi
-  if [ "$started" = 1 ]; then
+  if ! selected "$1"; then
+    return 1
+  elif [ "$started" = 1 ]; then
     echo "== $1 =="
   else
     echo "== $1: skipped (--from $FROM) =="
@@ -128,11 +149,13 @@ if section format; then
 fi
 
 cd "$ROOT/core"
-if ! cargo nextest --version >/dev/null 2>&1; then
-  echo "FAIL: cargo-nextest is missing: run `mise install`" >&2
-  exit 1
+if selected no-hooks || selected workspace || selected remote || selected cleanup; then
+  if ! cargo nextest --version >/dev/null 2>&1; then
+    echo "FAIL: cargo-nextest is missing: run `mise install`" >&2
+    exit 1
+  fi
 fi
-if ! cargo deny --version >/dev/null 2>&1; then
+if selected deny && ! cargo deny --version >/dev/null 2>&1; then
   echo "FAIL: cargo-deny is missing: run `mise install`" >&2
   exit 1
 fi
@@ -377,15 +400,13 @@ elif section android; then
       echo "FAIL: flutter build apk --config-only changed tracked files in ui/android: commit what it wants or pin the setting" >&2
       exit 1
     fi
-    # The Anytype bridge client is built locally once (not on Maven); tests run via a plain anytype-client.sh.
-    "$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests
-    # The About page's bundled files are current: the third-party notices (Rust, npm and the api-bridge-client license
-    # the line above keeps) and the copy of docs/release/known-limits.md (Phase 4b Task 2, G3, G21).
-    echo "== android: the About page's notices and known limits are current =="
-    node "$ROOT/scripts/gen-notices.mjs" --check
     cd "$ROOT/ui/android"
     ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
       :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+    # The About page's bundled files are current: the third-party notices (Rust, npm, and the Android library license
+    # files that Gradle's cache holds, so after the build) and the copy of docs/release/known-limits.md (G3, G21).
+    echo "== android: the About page's notices and known limits are current =="
+    node "$ROOT/scripts/gen-notices.mjs" --check
     # The second kind of unit test (ui/android/TESTING.md): src/testRobolectric, run on its own so the plain tests
     # above never have Robolectric on their classpath. It builds no APK.
     echo "== android: Robolectric unit tests =="

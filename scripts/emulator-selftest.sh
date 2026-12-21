@@ -297,7 +297,6 @@ if [ "$SUITE" = ui ]; then
     GRADLE_ARGS+=("-Pdart-defines=$(printf 'PIDROID_ONLY=%s' "$UI_ONLY" | base64 -w0)")
   fi
 fi
-"$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests >&2 9>&-
 (cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug) 9>&-
 APK="$ROOT/ui/android/app/build/outputs/apk/debug/app-debug.apk"
 

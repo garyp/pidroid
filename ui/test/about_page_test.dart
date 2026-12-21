@@ -71,10 +71,6 @@ void main() {
     final data = File('assets/notices/third_party.txt').readAsStringSync();
     final entries = parseNotices(data);
     expect(entries.length, greaterThan(100));
-    expect(
-      entries.any((e) => e.packages.first.contains('api-bridge-client')),
-      isTrue,
-    );
   });
 
   // G3: no Settings page opens a web link.

@@ -190,3 +190,19 @@ test("untracked_files_under_runtime_js_src_are_in_the_dirty_commit", () => {
   assert.throws(() => git(dest, "cat-file", "-e", `${commit}:elsewhere.txt`));
   assert.equal(packRepo(repo, path.join(tmp(), "again")).commit, commit);
 });
+
+test("packs_head_of_a_shallow_clone", () => {
+  const repo = fixture();
+  const clone = path.join(tmp(), "clone");
+  execFileSync("git", ["clone", "-q", "--depth", "1", `file://${repo}`, clone], { env: ENV });
+  const out = path.join(tmp(), "repo");
+  const { commit, dirty } = packRepo(clone, out);
+  assert.equal(dirty, false);
+  assert.equal(commit, git(clone, "rev-parse", "HEAD"));
+  const { dest } = unpack(out);
+  assert.equal(git(dest, "show", "HEAD:runtime-js/b.txt"), "two");
+  fs.writeFileSync(path.join(clone, "a.txt"), "changed\n");
+  const dirtyPack = packRepo(clone, out);
+  assert.equal(dirtyPack.dirty, true);
+  assert.equal(git(unpack(out, git(clone, "rev-parse", "HEAD")).dest, "show", "HEAD:a.txt"), "changed");
+});

@@ -2,7 +2,7 @@
 id: pid-ey4s
 status: open
 deps: []
-links: []
+links: [pid-ao7l]
 created: 2026-12-16T11:22:39Z
 type: task
 priority: 2
@@ -16,3 +16,9 @@ The dev build (app.pidroid.dev) is signed with the building machine's ~/.android
 
 Dev APKs built in different cloud sessions install over each other.
 
+
+## Notes
+
+**2026-12-21T14:22:43Z**
+
+Related to pid-ao7l (release builds from GitHub Actions, 2026-12-21): once the release workflow exists, a workflow_dispatch dev build in Actions signed with a dev key secret is another way to get a stable dev key.

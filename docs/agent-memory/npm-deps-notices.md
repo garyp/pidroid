@@ -1,15 +1,14 @@
 ---
 name: Adding an npm dependency to runtime-js
-description: Regenerate the third-party notices; gen-notices without the Anytype client; test.sh keeps the npm audit ignore list
-last-checked: 2026-12-15
+description: Regenerate the third-party notices; it needs fetched crates and node_modules; test.sh keeps the npm audit ignore list
+last-checked: 2026-12-21
 ---
 
 - A new `runtime-js` production dependency changes `ui/assets/notices/third_party.txt`; `scripts/test.sh` runs
   `node scripts/gen-notices.mjs --check`. Run `node scripts/gen-notices.mjs` and commit the result.
-- In a cloud session `~/.cache/pidroid-anytype/api-bridge-client-LICENSE.md` is missing (the Anytype fork is not
-  here). The script needs it. Write that file from the committed `third_party.txt` (the text of the
-  `io.anytype.apibridge:api-bridge-client` package) outside the repo, then the check passes and only the npm
-  packages change. Nothing from Anytype is committed.
+- `gen-notices.mjs` runs `cargo metadata --offline` and `npm ls`: run `cargo fetch --locked` in `core` and `npm ci` in
+  `runtime-js` first in a fresh session. It reads Android libraries' license files from Gradle's cache, so its output
+  can depend on whether the Gradle build has run; their AARs hold none today.
 - Also run `npm run build` in `runtime-js` before the Rust tests: `core/pidroid-core/build.rs` embeds `dist/base`, and
   `providers::extension` reads the built-in providers from it.
 - A bare `npm audit --omit=dev` lists advisories that `scripts/test.sh` already ignores: its npm-audit section keeps

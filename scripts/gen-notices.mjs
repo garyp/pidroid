@@ -5,17 +5,16 @@
 //   - the resolved non-dev (normal and build) packages of pidroid-core, pidroid-runtime, pidroid-convert and
 //     pidroid-codemode for the release target (`cargo metadata --filter-platform aarch64-linux-android`);
 //   - runtime-js's bundled production packages (`npm ls --omit=dev --all --json --long`);
-//   - the Android library api-bridge-client (`io.anytype.apibridge:api-bridge-client`, the Android client of the owner's
-//     Anytype fork) under the Any Source Available License 1.0, from the copy scripts/anytype-client.sh keeps in
-//     ~/.cache/pidroid-anytype (Anytype design A1a, accepted by the owner 2026-12-08).
+//   - the Android libraries in ANDROID_LIBRARIES (at the version ui/android/app/build.gradle.kts names): the license
+//     files at the root of the AAR in Gradle's cache. A library whose AAR is not cached, or holds no license file,
+//     gets no entry.
 //   `ui/lib/main.dart` adds one `LicenseRegistry` entry per package. The AndroidX, kotlinx and other Gradle libraries'
 //   notices are a release-blocking checklist line (docs/release/checklist.md, G21), not generated here.
 // - ui/assets/about/known-limits.md: a copy of docs/release/known-limits.md, shown in the app (G3).
 //
 // Usage: node scripts/gen-notices.mjs [--check]
 //   --check  writes nothing; fails if either file is not what this script would write (scripts/test.sh, in its Android
-//            section after anytype-client.sh). Run `scripts/anytype-client.sh --if-missing --skip-tests` first when
-//            the api-bridge-client license copy is missing.
+//            section, after the Gradle build has filled Gradle's cache).
 //
 // Format of third_party.txt (parsed by `parseNotices` in ui/lib/settings/about_page.dart): after the header, each
 // license text once, opened by a line `%%PIDROID-TEXT%% <n>`; then one line per package,
@@ -31,7 +30,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NOTICES = path.join(ROOT, "ui/assets/notices/third_party.txt");
 const LIMITS_SRC = path.join(ROOT, "docs/release/known-limits.md");
 const LIMITS = path.join(ROOT, "ui/assets/about/known-limits.md");
-const ANYTYPE_LICENSE = path.join(os.homedir(), ".cache/pidroid-anytype/api-bridge-client-LICENSE.md");
+const APP_GRADLE = path.join(ROOT, "ui/android/app/build.gradle.kts");
+// Gradle-built libraries whose license the app must carry. The AndroidX, kotlinx and other Gradle libraries' notices are
+// a checklist line instead (see above).
+const ANDROID_LIBRARIES = ["io.anytype.apibridge:api-bridge-client"];
 const RUST_ROOTS = ["pidroid-core", "pidroid-runtime", "pidroid-convert", "pidroid-codemode"];
 const TARGET = "aarch64-linux-android";
 // A package's license files: LICENSE, LICENCE, COPYING, NOTICE, UNLICENSE and their variants
@@ -124,17 +126,27 @@ function npmPackages() {
   }));
 }
 
-/** The api-bridge-client entry. */
+/** `{label, texts}` for each library of ANDROID_LIBRARIES whose cached AAR holds license files. */
 function androidPackages() {
-  if (!fs.existsSync(ANYTYPE_LICENSE)) {
-    fail(`${ANYTYPE_LICENSE} is missing: run scripts/anytype-client.sh --if-missing --skip-tests`);
-  }
-  return [
-    {
-      label: "io.anytype.apibridge:api-bridge-client (Android library, Any Source Available License 1.0)",
-      texts: [{ name: "LICENSE.md", text: fs.readFileSync(ANYTYPE_LICENSE, "utf8").replace(/\r\n/g, "\n").trimEnd() }],
-    },
-  ];
+  const gradle = fs.readFileSync(APP_GRADLE, "utf8");
+  const cache = path.join(process.env.GRADLE_USER_HOME || path.join(os.homedir(), ".gradle"), "caches/modules-2/files-2.1");
+  return ANDROID_LIBRARIES.flatMap((coords) => {
+    const [group, name] = coords.split(":");
+    const version = gradle.match(new RegExp(`"${coords.replace(/\./g, "\\.")}:([^"]+)"`))?.[1];
+    if (!version) fail(`${APP_GRADLE} does not depend on ${coords}`);
+    // files-2.1/<group>/<name>/<version>/<sha1>/<name>-<version>.aar
+    const dir = path.join(cache, group, name, version);
+    const aar = (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
+      .map((hash) => path.join(dir, hash, `${name}-${version}.aar`))
+      .find((f) => fs.existsSync(f));
+    if (!aar) return [];
+    const texts = run("unzip", ["-Z1", aar], ROOT)
+      .split("\n")
+      .filter((entry) => !entry.includes("/") && LICENSE_FILE.test(entry))
+      .sort()
+      .map((entry) => ({ name: entry, text: run("unzip", ["-p", aar, entry], ROOT).replace(/\r\n/g, "\n").trimEnd() }));
+    return texts.length ? [{ label: `${coords} ${version} (Android library)`, texts }] : [];
+  });
 }
 
 function notices() {
