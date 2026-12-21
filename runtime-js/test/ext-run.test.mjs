@@ -754,3 +754,94 @@ test("memo_rejects_an_empty_name_and_a_non_json_candidate", async () => {
     m.forgetExtensionUi("acme");
   }
 });
+
+test("memo_returns_copies_the_handler_may_change", async () => {
+  dialogHost();
+  const seen = [];
+  m.bind("acme").onAction(async (_action, c) => {
+    const candidate = { n: 1, list: [1] };
+    const stored = await c.memo("k", candidate);
+    stored.n = 2;
+    stored.list.push(2);
+    candidate.n = 3;
+    const read = await c.memo("k");
+    read.n = 4;
+    seen.push(stored, read, await c.memo("k"));
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async () => {});
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.deepEqual(seen, [{ n: 2, list: [1, 2] }, { n: 4, list: [1] }, { n: 1, list: [1] }]);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("memo_value_survives_a_restart", async () => {
+  const calls = dialogHost();
+  const ids = [];
+  m.bind("acme").onAction(async (_action, c) => {
+    ids.push(await c.memo("order", crypto.randomUUID()));
+    await c.ui.confirm("Sure?", "Really do it?");
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async (harness, taskId, db) => {
+      await calls.shown(1);
+      await harness.close(ctx);
+      const reopened = await open(await m.openNodeSqliteStorage(db));
+      reopened.resume();
+      assert.equal(await m.answerRun(reopened, taskId, 1, answer("confirm", { ok: true })), "delivered");
+      return reopened;
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.equal(ids.length, 2);
+    assert.equal(ids[0], ids[1]);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("memo_in_an_aborted_run_rejects_without_a_notice", async () => {
+  const calls = host();
+  let started;
+  const running = new Promise(resolve => (started = resolve));
+  let release;
+  const gate = new Promise(resolve => (release = resolve));
+  const outcomes = [];
+  m.bind("acme").onAction(async (_action, c) => {
+    started();
+    await gate;
+    await c.memo("k", 1).then(
+      v => outcomes.push(["ok", v]),
+      e => outcomes.push(["rejected", String(e.message)]),
+    );
+  });
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const registry = m.createRegistry();
+  registry.install(m.RunExtension);
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    const taskId = await m.startRun(harness, conversation.id, tap("acme", "go"), "route-1");
+    harness.resume();
+    await running;
+    await harness.abortTask(taskId, ctx);
+    release();
+    const settled = await harness.waitForTask(taskId, ctx);
+    assert.equal(settled.state.outcome.status, "aborted", JSON.stringify(settled));
+    while (calls.broker_task_ended.length === 0) await settle();
+    await settle();
+    // The memo write is refused once the run is aborted, and the stopped pass sends no failure notice.
+    assert.equal(outcomes.length <= 1, true, JSON.stringify(outcomes));
+    if (outcomes.length === 1) assert.equal(outcomes[0][0], "rejected", JSON.stringify(outcomes));
+    assert.deepEqual(calls.ui_run_notice, []);
+  } finally {
+    await harness.close(ctx);
+    m.forgetExtensionUi("acme");
+  }
+});

@@ -51,7 +51,6 @@ export const UiAnswerSignal = defineSignal({
   schema: obj({ value: opt(unknown()), cancelled: bool() }),
 });
 
-
 type RunInput = { conversationId: string; routeToken: string; request: RunRequest };
 /** `waiting`: the dialog the run sleeps on, once one parked it. */
 type RunState = { phase: "run"; waiting?: number };

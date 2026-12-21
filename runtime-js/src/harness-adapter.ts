@@ -495,7 +495,9 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "mcp-http", mcpHttpPkg, McpHttp);
   // The model segment of the status row; its surface is set at the end of `boot` (`setStatusSegment`).
   installBuiltin(registry, "status-line", statusLinePkg, StatusLine);
-  // The `pidroid.ext-run` task kind (src/runs): taps on extensions' slot surfaces run their handlers in it (`runExtension`). It is the runtime's, not an extension's, so it is installed with the registry directly.
+  // The `pidroid.ext-run` task kind (src/runs): taps on extensions' slot surfaces and their commands run their
+  // handlers in it (`runExtension`). It is the runtime's, not an extension's, so it is installed with the registry
+  // directly.
   registry.install(RunExtension);
   // Deferred tools cost no context until `tool_search` loads them: it is there whenever a built-in is deferred, whether
   // or not an MCP server is listed (Durable's `tool-search`, `dist/tool-search/tool-search.js`).

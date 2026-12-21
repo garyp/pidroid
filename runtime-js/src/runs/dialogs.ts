@@ -6,7 +6,7 @@
 // reaches the next unanswered one. Code before a dialog therefore runs again on every wake.
 import type { CustomAnswer, CustomSurface } from "../pidroid/ui.ts";
 import { hostCall } from "../host.ts";
-import { isObject, isString } from "./request.ts";
+import { isObject, isString } from "./guards.ts";
 
 /** The basic A2UI catalog the built-in dialogs draw with. */
 const BASIC_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";

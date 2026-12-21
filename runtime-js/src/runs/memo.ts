@@ -29,13 +29,16 @@ function isJson(v: unknown, depth = 0): boolean {
   return Object.values(v).every(x => isJson(x, depth + 1));
 }
 
+const clone = <T>(v: T): T => (v === undefined ? v : structuredClone(v));
+
 /** `ctx.memo` over `store`, on `context`; throws `invalid: …` for an empty name or a candidate that is not JSON. */
 export function memoCalls(store: MemoStore, context: Context): RunContext["memo"] {
   return (async (name: string, ...rest: unknown[]) => {
     if (typeof name !== "string" || name === "") throw new Error("invalid: a memo name is a non-empty string");
-    if (rest.length === 0) return store.memo(MEMO_PREFIX + name, context);
+    // Durable keeps the stored value in the task record, which it freezes: the handler gets a copy it may change.
+    if (rest.length === 0) return clone(await store.memo(MEMO_PREFIX + name, context));
     const candidate = rest[0];
     if (!isJson(candidate)) throw new Error("invalid: a memo value is JSON");
-    return store.memo(MEMO_PREFIX + name, candidate as JsonValue, context);
+    return clone(await store.memo(MEMO_PREFIX + name, structuredClone(candidate) as JsonValue, context));
   }) as RunContext["memo"];
 }

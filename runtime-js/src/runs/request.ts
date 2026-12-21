@@ -4,6 +4,7 @@
 // extensions' modules fill as they load (src/pidroid/ui.ts).
 import { actionHandlerOf, commandHandlerOf } from "../pidroid/ui.ts";
 import type { RunContext } from "../pidroid/ui.ts";
+import { isObject, isString } from "./guards.ts";
 
 /** A tap on an extension's slot surface: the surface's slot and key, and the A2UI action. */
 export type ActionRequest = {
@@ -17,9 +18,6 @@ export type ActionRequest = {
 /** An extension's command, with the text typed after it. */
 export type CommandRequest = { kind: "command"; ext: string; version: string; command: string; args: string };
 export type RunRequest = ActionRequest | CommandRequest;
-
-export const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-export const isString = (v: unknown): v is string => typeof v === "string";
 
 /** `v` as a run request (Rust's `RunRequest::to_wire`); throws `invalid: …` for anything else. */
 export function runRequest(v: unknown): RunRequest {
