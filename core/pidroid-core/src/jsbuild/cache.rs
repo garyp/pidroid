@@ -19,8 +19,10 @@
 //! parent, as [`crate::resources`] installs the base; one that is interrupted leaves a `*.tmp`
 //! directory, which the next [`BytecodeCache::open`] sweeps.
 //!
-//! `AGENTS.md`, "Data compatibility": `version` is [`CACHE_VERSION`]; [`BytecodeCache::open`]
-//! refuses another one with [`crate::jsbuild::JsDirError::Incompatible`]'s text.
+//! `version` is [`CACHE_VERSION`]. The cache is derived data, so [`BytecodeCache::open`] discards a
+//! cache of another version (or a directory without one) and starts an empty one: a release that
+//! changes the layout needs no migration (`AGENTS.md`, "Data compatibility"), and its first start
+//! builds and compiles again.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -30,9 +32,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::derived::Derived;
-use super::source::JsDirError;
 
-/// The layout version of the cache directory. Bump it when the layout changes; `open` then refuses
+/// The layout version of the cache directory. Bump it when the layout changes; `open` then discards
 /// the older cache. 2: an entry holds `derived.json`. 3: its `providers`.
 pub const CACHE_VERSION: u32 = 3;
 
@@ -164,41 +165,36 @@ impl std::fmt::Debug for BytecodeCache {
 impl BytecodeCache {
     /// Opens (creating, with its `version` file) the cache at `root`, and sweeps the `*.tmp`
     /// directories an interrupted `put` left. A cache of another version, or a directory with
-    /// content and no version, is refused with the data-policy text.
+    /// content and no version, is discarded: `root` is emptied and opened as a new cache.
     pub fn open(root: &Path) -> io::Result<Self> {
-        let incompatible = || {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                JsDirError::Incompatible.to_string(),
-            )
-        };
         std::fs::create_dir_all(root)?;
         let version = root.join(VERSION_FILE);
-        match std::fs::read_to_string(&version) {
-            Ok(text) => {
-                if text.trim().parse::<u32>().ok() != Some(CACHE_VERSION) {
-                    return Err(incompatible());
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // A new directory holds nothing (our own leftovers aside); one with other
-                // content is not ours.
-                for entry in std::fs::read_dir(root)? {
-                    let name = entry?.file_name();
-                    let name = name.to_string_lossy();
-                    if !(name.ends_with(".tmp") || name == "version.tmp") {
-                        return Err(incompatible());
-                    }
-                }
-                Self::sweep(root);
-                let tmp = root.join("version.tmp");
-                let mut f = std::fs::File::create(&tmp)?;
-                io::Write::write_all(&mut f, CACHE_VERSION.to_string().as_bytes())?;
-                f.sync_all()?;
-                std::fs::rename(&tmp, &version)?;
-                crate::datadir::sync_dir(root)?;
-            }
+        let found = match std::fs::read_to_string(&version) {
+            Ok(text) => Some(text.trim().to_owned()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
+        };
+        if found.as_deref().and_then(|t| t.parse::<u32>().ok()) != Some(CACHE_VERSION) {
+            // A new directory holds nothing but an interrupted open's leftovers; anything else is
+            // a cache of another layout (or one whose discard was interrupted), so it goes.
+            let foreign = std::fs::read_dir(root)?
+                .flatten()
+                .any(|e| !e.file_name().to_string_lossy().ends_with(".tmp"));
+            if foreign {
+                log::warn!(
+                    target: "pidroid::jsbuild",
+                    "discarding the bytecode cache of layout {found:?}, not {CACHE_VERSION}"
+                );
+                std::fs::remove_dir_all(root)?;
+                std::fs::create_dir_all(root)?;
+            }
+            Self::sweep(root);
+            let tmp = root.join("version.tmp");
+            let mut f = std::fs::File::create(&tmp)?;
+            io::Write::write_all(&mut f, CACHE_VERSION.to_string().as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &version)?;
+            crate::datadir::sync_dir(root)?;
         }
         Self::sweep(root);
         Ok(Self {
@@ -683,27 +679,37 @@ mod tests {
     }
 
     #[test]
-    fn older_cache_layout_is_refused() {
+    fn older_cache_layout_is_discarded() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("cache");
-        BytecodeCache::open(&path).unwrap();
+        let cache = BytecodeCache::open(&path).unwrap();
         assert_eq!(
             std::fs::read_to_string(path.join("version")).unwrap(),
             CACHE_VERSION.to_string()
         );
+        cache.put(&key(1), &build(1)).unwrap();
+        drop(cache);
+        // A cache of another layout opens as a new, empty one of this layout.
         std::fs::write(path.join("version"), "0").unwrap();
-        let err = BytecodeCache::open(&path).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let cache = BytecodeCache::open(&path).unwrap();
         assert_eq!(
-            err.to_string(),
-            "PiDroid's JavaScript data is from an incompatible build. Delete the app's data directory and start again."
+            std::fs::read_to_string(path.join("version")).unwrap(),
+            CACHE_VERSION.to_string()
         );
-        // Nothing was written or deleted.
-        assert_eq!(std::fs::read_to_string(path.join("version")).unwrap(), "0");
-        // A directory with other content and no version is not ours either.
+        assert_eq!(cache.get(&key(1)), None);
+        assert_eq!(
+            std::fs::read_dir(&path).unwrap().count(),
+            1,
+            "only the version file"
+        );
+        // So does a directory with content and no version (a discard that was interrupted).
         let odd = root.path().join("odd");
         std::fs::create_dir_all(odd.join("something")).unwrap();
-        assert!(BytecodeCache::open(&odd).is_err());
-        assert!(odd.join("something").exists());
+        BytecodeCache::open(&odd).unwrap();
+        assert!(!odd.join("something").exists());
+        assert_eq!(
+            std::fs::read_to_string(odd.join("version")).unwrap(),
+            CACHE_VERSION.to_string()
+        );
     }
 }

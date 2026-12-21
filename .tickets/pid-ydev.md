@@ -1,6 +1,6 @@
 ---
 id: pid-ydev
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-21T20:50:04Z
@@ -17,3 +17,9 @@ core/pidroid-core/src/jsbuild/cache.rs: BytecodeCache::open refuses a <data>/js/
 
 A cache of another version is discarded and rebuilt; a test covers it.
 
+
+## Notes
+
+**2026-12-21T22:34:54Z**
+
+Done in PR 152: BytecodeCache::open discards a cache of another version (or an unversioned directory with content) and starts an empty one; test older_cache_layout_is_discarded.
