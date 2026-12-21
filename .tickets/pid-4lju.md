@@ -11,20 +11,18 @@ tags: [release-ci, android, tooling]
 ---
 # Release APK workflow
 
-A workflow (.github/workflows/release.yml) that builds the signed arm64 release APK and publishes it. Inspired by v1's build-apk.yml (5e46ce7a), updated.
+A workflow (.github/workflows/release.yml) that builds the signed arm64 release APK and publishes it (docs/release/checklist.md section 2).
 
-- Triggers: push of a tag v*.*.*, and workflow_dispatch (builds and uploads an artifact, no GitHub Release; useful for a test build).
-- One ubuntu-latest job, environment 'release' (the secrets from the keystore ticket). Toolchains from the repo's own pins: jdx/mise-action for Flutter, cargo-ndk and the Android SDK tools (mise.toml, mise.lock), rust-toolchain.toml for Rust, actions/setup-java (Temurin; match the JDK AGP needs), gradle/actions/setup-gradle for Gradle caching, Swatinem/rust-cache. Check the current major versions of each action when writing it. Free disk space first if the build needs it (v1 did: the runner has ~14 GB free).
-- Anytype bridge client: build it with scripts/anytype-client.sh (public source, cache ~/.cache/pidroid-anytype keyed on its pinned SHA), or read it from GitHub Packages (-Ppidroid.anytypeGithubPackages=true, ui/android/settings.gradle.kts; needs the package to grant this repo read access). Pick the simpler one that works.
-- Build as docs/release/checklist.md section 2 does: flutter build apk --release --config-only, then ./gradlew :app:assembleRelease :app:assembleDebug with -Ppidroid.versionCode. Fail if the tag doesn't match versionName (build.gradle.kts). versionCode is 20000 + n (Decision 32; 20001 is the emulator update test's): choose how the workflow derives n (e.g. from versionName or a workflow input) and record it.
-- Run scripts/release-check.sh --control <debug apk> <release apk> with PIDROID_RELEASE_CERT_SHA256 set from RELEASE_CERT_SHA256 once committed.
-- On a tag: create the GitHub Release (gh release create, or softprops/action-gh-release), attach pidroid-<version>.apk, put the APK's SHA-256 and the certificate fingerprint in the notes, plus generated notes. Upload the unstripped .so files as a 90-day workflow artifact (checklist 'Symbols').
-- Minimal permissions (contents: write on the release job only); a concurrency group per ref; no fast-suite gate in front (tests are separate and run on demand).
-- Leave out of CI: SIWC (unset, so compiled out), PIDROID_MCP_CIMD_URL (unset).
+- Triggers (owner, 2026-12-21: releases from a phone, no tag push): a push to main that changes versionName in ui/android/app/build.gradle.kts to one with no v<versionName> tag builds, tags v<versionName> on the pushed commit and publishes the GitHub Release. workflow_dispatch builds and uploads a 7-day artifact; with publish=true on main it releases the current versionName if it has no release yet (the first release, 2.0.0, and retries).
+- Toolchain: the composite action .github/actions/android-toolchain (JDK 21, Node 22, rust-toolchain.toml, mise tools, SDK/NDK, Flutter, caches; third-party actions pinned by SHA). The Anytype client comes from GitHub Packages with the workflow token.
+- Signing: the `release` environment's secrets (PIDROID_KEYSTORE_BASE64, PIDROID_KEYSTORE_PASSWORD, PIDROID_KEY_PASSWORD) and its variable PIDROID_KEY_ALIAS. versionCode is derived from versionName (major*10000 + minor*100 + patch).
+- Checks: scripts/release-check.sh with the arm64 debug APK as control, against the committed RELEASE_CERT_SHA256.
+- The release: pidroid-<version>.apk, pidroid-<version>-symbols.zip and notes with the APK and certificate SHA-256, plus generated notes.
+- Minimal permissions (contents: write and packages: read on the build job only); one concurrency group; no test gate in front (tests run separately, on demand).
 
 ## Acceptance Criteria
 
-workflow_dispatch on main produces a signed app-release.apk that passes release-check; a v* tag creates a GitHub Release with the APK.
+A manual run produces a signed APK that passes release-check (done); the first publish (2.0.0, a manual run with publish on main) creates the GitHub Release with the APK.
 
 
 ## Notes
