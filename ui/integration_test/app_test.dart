@@ -3265,7 +3265,8 @@ describe("$name", () => {
       '2027-03-14 02:30 America/New_York',
     );
     await answerCard(tester, zonedCard, 'Allow');
-    await waitAnswer(tester, zoned, "doesn't exist in America/New_York");
+    // The mock's echo drops Markdown marks such as `_`, so match the suggested time.
+    await waitAnswer(tester, zoned, 'Use 2027-03-14 03:30 or another time');
     final before = await callTool(tester, 'schedule_create', {
       'label': 'Journey review',
       'after': '1m',
