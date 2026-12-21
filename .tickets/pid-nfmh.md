@@ -1,6 +1,6 @@
 ---
 id: pid-nfmh
-status: open
+status: closed
 deps: [pid-3q46]
 links: [pid-l81i]
 created: 2026-12-21T15:20:00Z

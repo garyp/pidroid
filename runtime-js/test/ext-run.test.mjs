@@ -693,3 +693,64 @@ test("abort_ends_a_hung_handler", async () => {
     m.forgetExtensionUi("acme");
   }
 });
+
+test("memo_keeps_its_first_value_across_a_dialog_rerun", async () => {
+  const calls = dialogHost();
+  const seen = [];
+  m.bind("acme").onAction(async (_action, c) => {
+    const id = await c.memo("order", crypto.randomUUID());
+    const read = await c.memo("order");
+    seen.push({ id, read, none: await c.memo("absent") });
+    await c.ui.confirm("Sure?", "Really do it?");
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async (harness, taskId) => {
+      await calls.shown(1);
+      await m.answerRun(harness, taskId, 1, answer("confirm", { ok: true }));
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    // The rerun after the answer sees the first pass's value, not a new random one.
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].id, seen[1].id);
+    assert.deepEqual(
+      seen.map(s => [s.read, s.none]),
+      [[seen[0].id, undefined], [seen[0].id, undefined]],
+    );
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("memo_stores_the_first_candidate_and_names_do_not_collide_with_dialogs", async () => {
+  dialogHost();
+  const seen = [];
+  m.bind("acme").onAction(async (_action, c) => {
+    seen.push(await c.memo("n", { a: [1, "x", null] }), await c.memo("n", "second"), await c.memo("ui-1", 7));
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async () => {});
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.deepEqual(seen, [{ a: [1, "x", null] }, { a: [1, "x", null] }, 7]);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+test("memo_rejects_an_empty_name_and_a_non_json_candidate", async () => {
+  const calls = dialogHost();
+  const errors = [];
+  m.bind("acme").onAction(async (_action, c) => {
+    for (const bad of [() => c.memo(""), () => c.memo(5), () => c.memo("x", undefined), () => c.memo("x", () => 1), () => c.memo("x", { f: 1n }), () => c.memo("x", NaN)]) {
+      await bad().catch(e => errors.push(e.message));
+    }
+  });
+  try {
+    const settled = await dialogRun(tap("acme", "go"), async () => {});
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.equal(errors.length, 6, JSON.stringify(errors));
+    for (const e of errors) assert.match(e, /^invalid: /);
+    assert.deepEqual(calls.ui_run_notice, []);
+  } finally {
+    m.forgetExtensionUi("acme");
+  }
+});

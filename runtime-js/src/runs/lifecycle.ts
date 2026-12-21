@@ -36,6 +36,8 @@ import type { NotifyLevel, RunContext } from "../pidroid/ui.ts";
 import { conversationCalls } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
 import { dialogs } from "./dialogs.ts";
+import { memoCalls } from "./memo.ts";
+import type { MemoStore } from "./memo.ts";
 import { handlerFor, missing, pseudoTool } from "./request.ts";
 import type { RunRequest } from "./request.ts";
 
@@ -99,6 +101,7 @@ async function runHandler(
   stop: AbortSignal,
   read: (n: number) => Promise<{ value?: unknown; cancelled: boolean } | undefined>,
   open: () => Promise<Conversation | undefined>,
+  memos: MemoStore,
   context: Context,
 ): Promise<Pass> {
   const { request, conversationId } = input;
@@ -135,6 +138,7 @@ async function runHandler(
     signal,
     ui: { notify: (message, level) => void notice(lease, String(message), level ?? "info"), ...ui },
     sendUserMessage: send,
+    memo: memoCalls(memos, run.context),
   };
   if (request.kind === "command") await row();
   else rowOnAsk.set(taskId, () => void row());
@@ -178,7 +182,7 @@ export const RunTask = defineTask<RunInput, RunState, null>({
         return state?.kind === "value" ? state.value : undefined;
       };
       const open = () => runtime.conversation(runtime.conversationId, context);
-      const pass = await runHandler(String(task.id), task.input, runtime.signal, read, open, context);
+      const pass = await runHandler(String(task.id), task.input, runtime.signal, read, open, runtime, context);
       if (pass.kind === "stopped") return;
       if (pass.kind === "park") {
         await runtime.commit(

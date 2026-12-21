@@ -12,6 +12,7 @@
 // extension's handlers (`forgetExtensionUi`) before it loads a version of it, and `uninstallExtension` clears them
 // too. Whenever the commands change, the whole list goes to Rust (`ui_commands`), which names them in the sheet.
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { callOf } from "../approvals.ts";
 import { hostCall, hostCallUntil } from "../host.ts";
 
@@ -70,13 +71,22 @@ export interface SendUserMessageOptions {
  * stopped (pass it to `fetch`, so Rust names the run's requests by its lease), the run's UI, and `sendUserMessage`,
  * which sends `text` to the conversation as the user's own message. A run's messages are sent once each: a rerun of
  * the handler (after a dialog's answer) sends the ones it already sent again, and the conversation drops those
- * repeats, matching each by its place among the run's `sendUserMessage` calls.
+ * repeats, matching each by its place among the run's `sendUserMessage` calls. `memo` keeps a value the same across
+ * those reruns.
  */
 export interface RunContext {
   conversationId: string;
   signal: AbortSignal;
   ui: RunUi;
   sendUserMessage(text: string, opts?: SendUserMessageOptions): Promise<void>;
+  /**
+   * The run's durable memo `name`: the value stored under it, or `undefined` when none is. With a `candidate` (any JSON
+   * value), stores it unless the memo exists, and returns the stored value: the first write wins, across reruns after
+   * a dialog and across restarts. Code before a dialog reruns, so `await ctx.memo("order", crypto.randomUUID())` gives
+   * an external call the same idempotency key on every pass.
+   */
+  memo<T extends JsonValue>(name: string): Promise<T | undefined>;
+  memo<T extends JsonValue>(name: string, candidate: T): Promise<T>;
 }
 
 /** A tap on one of the extension's slot surfaces: the A2UI action's `name` and `context`, and the surface's slot and key. */
