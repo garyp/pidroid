@@ -418,6 +418,21 @@ impl DeviceHost {
         if let Err(e) = self.rates.admit(p.src, self.clock.now_ms()) {
             return Ok(Err(e));
         }
+        // A wall-clock time with no offset is the phone's, resolved here in the zone the clock reports
+        // (the one the model is told), so Kotlin reads instants.
+        let zone = self.clock.zone();
+        for (arg, kind) in &p.op.args {
+            if !matches!(kind, decl::ArgKind::When { .. }) {
+                continue;
+            }
+            let at = platform
+                .get(arg)
+                .and_then(Value::as_str)
+                .and_then(|text| kinds::local_in_zone(text, &zone));
+            if let Some(at) = at {
+                platform.insert(arg.clone(), Value::String(at));
+            }
+        }
         let platform = Value::Object(platform);
         let covered = |id: &str| {
             p.covered

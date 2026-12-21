@@ -139,6 +139,33 @@ pub fn parse_when(s: &str) -> Result<When, String> {
     ))
 }
 
+/// A `when` value in [`When::Local`] form as an instant in `zone`: the same date-time with the
+/// zone's offset then (`2027-03-14T03:30:00-04:00`). Any other form, and a zone whose offset is
+/// not a whole number of minutes there, give `None` (the value stays as written). A time the
+/// clocks skip runs at the next valid instant and a repeated time takes its first occurrence
+/// (jiff's compatible disambiguation, like `java.time`'s `atZone`).
+pub fn local_in_zone(s: &str, zone: &jiff::tz::TimeZone) -> Option<String> {
+    let When::Local(l) = parse_when(s).ok()? else {
+        return None;
+    };
+    let civil = jiff::civil::DateTime::new(
+        l.year().try_into().ok()?,
+        u8::from(l.month()).try_into().ok()?,
+        l.day().try_into().ok()?,
+        l.hour().try_into().ok()?,
+        l.minute().try_into().ok()?,
+        l.second().try_into().ok()?,
+        0,
+    )
+    .ok()?;
+    let at = zone.to_ambiguous_zoned_datetime(civil).compatible().ok()?;
+    if at.offset().seconds() % 60 != 0 {
+        return None;
+    }
+    // jiff writes a whole-minute offset as `±HH:MM`.
+    Some(at.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())
+}
+
 /// The `id` kind: a canonical decimal id, 1–19 digits, no leading zero, at most `i64::MAX`. Ids
 /// are compared as strings, so each has one spelling.
 pub fn decimal_id(s: &str) -> Result<(), String> {
@@ -423,6 +450,31 @@ pub fn cut(s: &str, chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_times_resolve_in_the_zone_across_dst() {
+        let ny = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let at = |s| local_in_zone(s, &ny);
+        // Before and after the 2027-03-14 spring-forward.
+        assert_eq!(at("2027-03-14T01:30").unwrap(), "2027-03-14T01:30:00-05:00");
+        assert_eq!(at("2027-03-14T03:30").unwrap(), "2027-03-14T03:30:00-04:00");
+        // 02:30 does not exist: it runs at 03:30.
+        assert_eq!(at("2027-03-14T02:30").unwrap(), "2027-03-14T03:30:00-04:00");
+        // 01:30 happens twice on 2027-11-07: the first one.
+        assert_eq!(
+            at("2027-11-07T01:30:15").unwrap(),
+            "2027-11-07T01:30:15-04:00"
+        );
+        // A date, an instant, and text that is neither stay as written.
+        assert_eq!(at("2027-03-14"), None);
+        assert_eq!(at("2027-03-14T03:30:00+01:00"), None);
+        assert_eq!(at("soon"), None);
+        let kolkata = jiff::tz::TimeZone::get("Asia/Kolkata").unwrap();
+        assert_eq!(
+            local_in_zone("2027-01-04T09:00", &kolkata).unwrap(),
+            "2027-01-04T09:00:00+05:30"
+        );
+    }
+
     use super::*;
 
     #[test]

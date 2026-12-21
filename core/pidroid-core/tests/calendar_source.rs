@@ -421,6 +421,52 @@ async fn list_only_allowed_with_count() {
     close(agent).await;
 }
 
+/// A date-time with no offset reaches Kotlin as an instant in the clock's zone, across a DST
+/// change; dates, offsets and the zone's own fall-back hour are left or resolved as documented.
+#[tokio::test]
+async fn local_bounds_reach_kotlin_in_the_phones_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, device, clock) = agent_with(dir.path(), &model, &["2"], kotlin).await;
+    clock.set_zone("America/New_York");
+    let events =
+        |from: &str, to: &str| json!({"op": "events", "from": from, "to": to, "calendars": ["2"]});
+    // Across the 2027-03-14 spring-forward: 01:30 is EST, 03:30 is EDT (only 1 hour apart).
+    read(&agent, None, events("2027-03-14T01:30", "2027-03-14T03:30"))
+        .await
+        .unwrap();
+    // Offsets and dates are not touched.
+    read(
+        &agent,
+        None,
+        events("2027-03-14T01:30:00Z", "2027-03-14T03:30:00+01:00"),
+    )
+    .await
+    .unwrap();
+    read(&agent, None, events("2027-03-14", "2027-03-15"))
+        .await
+        .unwrap();
+    let sent: Vec<(Value, Value)> = calls(&device)
+        .into_iter()
+        .map(|(_, a)| (a["from"].clone(), a["to"].clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            (
+                json!("2027-03-14T01:30:00-05:00"),
+                json!("2027-03-14T03:30:00-04:00")
+            ),
+            (
+                json!("2027-03-14T01:30:00Z"),
+                json!("2027-03-14T03:30:00+01:00")
+            ),
+            (json!("2027-03-14"), json!("2027-03-15")),
+        ]
+    );
+    close(agent).await;
+}
+
 /// No grant: `events` on 2 and 5 files the picker `Calendars it may read`, each option
 /// `<name> · <account>`; picking 2 lets the call run with Kotlin given only 2, and the grant is
 /// labelled `Work`.

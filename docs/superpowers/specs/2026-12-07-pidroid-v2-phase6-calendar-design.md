@@ -130,8 +130,12 @@ A new built-in `Calendar` extension, defined with `defineTool` and `defineExtens
 (`runtime-js/src/builtins/device/index.ts:67-139`). All four tools are read-only and idempotent, so they may replay safely (the device tools are `replay: "unsafe"` only because they act outside the conversation, `index.ts:9-10`; pi-durable README, "Tools"). **Verify** the exact `replay` value name against
 pi-durable's current README before writing.
 
-Common rules: times are ISO-8601 **local date-times with an offset** or plain dates (`2026-12-08`), never epoch
-numbers; the tool converts. Every result is a text block of JSON plus a one-line header (below). `api.details`
+Common rules: times are plain dates (`2026-12-08`, the phone's local day), **date-times in the phone's time zone**
+with no offset (`2026-12-08T09:00`), or date-times with an offset, never epoch numbers; `from` and `to` use the same
+form. Rust resolves a local date-time in the phone's zone with jiff (DST-correct: a time in a gap runs at the next valid
+instant, a repeated one takes its first occurrence) before Kotlin queries. A `section` tells the model the zone and
+today's date, and a timed event in `events` and `search` results also has `pidroid.app:localStart`, its start in the
+phone's zone with the offset then; the tool converts. Every result is a text block of JSON plus a one-line header (below). `api.details`
 records `{op, count, truncated}` only, never event text.
 
 | Tool | Parameters | Returns |

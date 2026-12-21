@@ -1,6 +1,6 @@
 ---
 id: pid-q3sb
-status: open
+status: closed
 deps: [pid-6j0f]
 links: []
 created: 2026-12-19T11:08:55Z
@@ -19,3 +19,9 @@ Once the schedule built-in in PR #146 (depends on pid-6j0f) adds the Rust time-z
 
 calendar_events/calendar_search accept a local date-time with no offset and resolve it in the phone's zone (DST-correct, via the Rust host calls); results show local times; the model is told the phone's zone; focused tests cover a DST boundary.
 
+
+## Notes
+
+**2026-12-21T15:56:58Z**
+
+Done: Rust resolves local date-times (jiff, Clock zone) before Kotlin; calendar section names zone and date; events/search results gain pidroid.app:localStart. Date-only bounds already resolved to local midnight in Kotlin (a date to includes the day).
