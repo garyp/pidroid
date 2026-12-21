@@ -1388,7 +1388,7 @@ async fn load_js(
         });
         AgentError::JsBuild { message, retryable }
     };
-    // An unusable data directory is the one failure a retry cannot fix (AGENTS.md: no migration;
+    // An unusable data directory is the one failure a retry cannot fix (AGENTS.md, "Data compatibility";
     // the error says to delete it); the others (a full disk) might.
     let io_failure = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::InvalidData => fail(e.to_string(), false),

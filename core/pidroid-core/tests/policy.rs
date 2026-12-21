@@ -90,7 +90,7 @@ fn schema_reopens() {
     assert_eq!(secrets, 0);
 }
 
-/// Any schema version but this build's (O11: no migrations) is refused, older or newer, with
+/// Any schema version but this build's is refused, older or newer, with
 /// an error that says to clear PiDroid's storage. Nothing is changed.
 #[test]
 fn other_schema_versions_refused() {
@@ -117,7 +117,7 @@ fn other_schema_versions_refused() {
 }
 
 /// Plan 2g's `policy.db` 7 (the default model row carries its provider): a version 6 database
-/// is refused with the existing text and left untouched (no migration).
+/// is refused with the existing text and left untouched.
 #[test]
 fn version_6_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -134,7 +134,7 @@ fn version_6_refused() {
     assert_eq!(
         err.to_string(),
         "policy data corrupt: policy.db has schema version 6, but this build reads only version 10; \
-         there is no migration before release, so clear PiDroid's storage (Android Settings → \
+         clear PiDroid's storage (Android Settings → \
          Apps → PiDroid → Storage & cache → Clear storage) and start again"
     );
     // Its version and rows are as they were (opening it may switch the journal to WAL first).
@@ -154,7 +154,7 @@ fn version_6_refused() {
 }
 
 /// Phase 6's `policy.db` 9 (`approvals.calendars` and the `calendars` grant target, R1): a
-/// version 8 database is refused with the existing text and left untouched (no migration).
+/// version 8 database is refused with the existing text and left untouched.
 #[test]
 fn version_8_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,7 +166,7 @@ fn version_8_refused() {
     assert_eq!(
         err.to_string(),
         "policy data corrupt: policy.db has schema version 8, but this build reads only version 10; \
-         there is no migration before release, so clear PiDroid's storage (Android Settings → \
+         clear PiDroid's storage (Android Settings → \
          Apps → PiDroid → Storage & cache → Clear storage) and start again"
     );
     let c = rusqlite::Connection::open(&path).unwrap();
@@ -177,7 +177,7 @@ fn version_8_refused() {
 }
 
 /// Phase 6a's `policy.db` 10 (grants and approvals in verbs and paths): a version 9 database
-/// is refused with the existing text and left untouched (no migration).
+/// is refused with the existing text and left untouched.
 #[test]
 fn version_9_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -194,7 +194,7 @@ fn version_9_refused() {
     assert_eq!(
         err.to_string(),
         "policy data corrupt: policy.db has schema version 9, but this build reads only version 10; \
-         there is no migration before release, so clear PiDroid's storage (Android Settings → \
+         clear PiDroid's storage (Android Settings → \
          Apps → PiDroid → Storage & cache → Clear storage) and start again"
     );
     let c = rusqlite::Connection::open(&path).unwrap();

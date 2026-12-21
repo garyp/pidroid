@@ -200,8 +200,7 @@ A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped dat
    fresh data key) and returns while the agent boots in the background.
 
 If the Keystore key is gone but the data stays (credentials cleared), init reports `failed` with
-an error naming the key file, and changes nothing. There is no migration before release: delete
-the app's data and start again.
+an error naming the key file, and changes nothing. Delete the app's data and start again.
 
 ## Lifecycle (spec §7.1)
 

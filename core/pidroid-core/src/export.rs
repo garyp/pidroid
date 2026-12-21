@@ -43,7 +43,7 @@
 //! Attachments are part of backups (owner 2026-11-28): format 2 added
 //! `vfs/inbox`; format 3 added the overlay generations and the git store (an archive without the store restores
 //! with an empty one). An older archive is
-//! refused (no migration before release).
+//! refused (`AGENTS.md`, "Data compatibility").
 //!
 //! A restore replaces `js/overlay` and `js/git` as directories, in the same swap as the others, so the
 //! generations, `active` and the store they replay from arrive together or not at all; the restored `active` is kept as

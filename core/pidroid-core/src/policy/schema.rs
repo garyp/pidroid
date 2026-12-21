@@ -1,8 +1,9 @@
 //! The one current `policy.db` schema, tagged by `PRAGMA user_version`.
 //!
-//! Pre-release, there are no migrations (ruling O11): a change to the schema edits [`SCHEMA`]
-//! and bumps [`VERSION`] when it breaks what is stored, and a database of any other version is
-//! refused with an error that says to clear PiDroid's storage.
+//! A change to the schema edits [`SCHEMA`] and bumps [`VERSION`] when it breaks what is stored,
+//! and a database of any other version is refused with an error that says to clear PiDroid's
+//! storage. Once a release has shipped a version, a change needs a migration from it instead
+//! (`AGENTS.md`, "Data compatibility").
 
 use rusqlite::Connection;
 
@@ -167,7 +168,7 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
         }
         other => Err(PolicyError::Corrupt(format!(
             "policy.db has schema version {other}, but this build reads only version {VERSION}; \
-             there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again"
+             clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again"
         ))),
     }
 }

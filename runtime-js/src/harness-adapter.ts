@@ -524,7 +524,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // conversation included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
   try {
-    // No migration (AGENTS.md): storage of a build that used root (created it, or listed it) is refused. This assumes
+    // Storage of a development build that used root (created it, or listed it) is refused. This assumes
     // pi-durable never creates root by itself (true for 1.6.1 through 1.8.0: only `Harness.root()` does, 1.8.0
     // `dist/harness/harness.js` L252–253, L288–289, the one caller of `createRootConversation`); re-check it on
     // every Pi Durable upgrade, or this refuses every data dir.
@@ -534,7 +534,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
       before?.items.some(it => it.id === ROOT_ID)
     ) {
       throw new Error(
-        "the agent's storage uses the root conversation (an older layout); there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again",
+        "the agent's storage uses the root conversation (an older layout); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again",
       );
     }
     // The stored default, when pi-ai lists its model. Without one (none stored, or one Rust or pi-ai refuses), no

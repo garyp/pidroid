@@ -202,7 +202,7 @@ fn record_roundtrip_and_version_refused() {
         assert!(bad.parse::<SkillKey>().is_err(), "{bad}");
     }
 
-    // Another version is refused with the delete-the-data-directory text (no migration).
+    // Another version is refused with the "Clear storage" text.
     std::fs::write(&file, r#"{"version":2,"skills":{}}"#).unwrap();
     let err = SkillRecord::open(&data.config()).unwrap_err();
     assert_eq!(

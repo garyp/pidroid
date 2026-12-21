@@ -1,6 +1,6 @@
 ---
 id: pid-skiq
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-21T20:15:15Z
@@ -17,3 +17,9 @@ Code still cites the old pre-release data policy: comments say 'Pre-release data
 
 No comment or message cites the pre-release policy or 'no migration before release'; tests pass.
 
+
+## Notes
+
+**2026-12-21T20:50:14Z**
+
+Done in PR 152: dropped 'there is no migration before release' from the refusals in policy/schema.rs, secrets (file, mod, cipher) and harness-adapter.ts (they keep the 'Clear storage … and start again' instruction), and pointed the comments at AGENTS.md 'Data compatibility' (also agent.rs, export.rs, surfaces.rs, jsbuild source/generations/cache, mcp/config.rs, tests, ui/android/README). Filed pid-ydev for the bytecode cache, which should be discarded rather than refused.

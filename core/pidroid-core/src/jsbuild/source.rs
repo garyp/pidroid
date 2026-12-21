@@ -11,8 +11,8 @@
 //! It also holds `repo/`, the shipped git repository (a one-commit pack, see `runtime-js/scripts/pack-repo.mjs`),
 //! likewise outside `files`; the manifest's `repo_commit` names its commit.
 //!
-//! `<data>/js/version` holds [`JS_DATA_VERSION`]. Pre-release there is no migration (`AGENTS.md`):
-//! [`open_js_dir`] refuses another version.
+//! `<data>/js/version` holds [`JS_DATA_VERSION`]. [`open_js_dir`] refuses another version
+//! (`AGENTS.md`, "Data compatibility").
 
 use std::collections::BTreeMap;
 use std::io;

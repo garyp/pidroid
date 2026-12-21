@@ -16,8 +16,8 @@
 //! ([`SurfaceStore::apply_messages`], scoped to the conversation). Both are capped, all or
 //! nothing. Every write ticks [`SurfaceStore::changes`], which Home follows.
 //!
-//! One schema, tagged `PRAGMA user_version = 2` ([`SURFACES_VERSION`]); there is no migration
-//! before release, so any other stored version is refused with [`SurfaceError::Version`].
+//! One schema, tagged `PRAGMA user_version = 2` ([`SURFACES_VERSION`]); any other stored
+//! version is refused with [`SurfaceError::Version`] (`AGENTS.md`, "Data compatibility").
 
 use std::collections::BTreeMap;
 use std::path::Path;

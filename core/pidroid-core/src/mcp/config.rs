@@ -30,7 +30,7 @@
 //! `Token needed`. An `oauth` `auth` says only that the server signs in: its tokens and what the
 //! sign-in found are the sealed `mcp_oauth` credential ([`super::oauth`]).
 //!
-//! Another `version` is refused with a "Clear storage" instruction (AGENTS.md: no migration).
+//! Another `version` is refused with a "Clear storage" instruction (AGENTS.md, "Data compatibility").
 //! Every change is written atomically (a synced temporary file renamed over the old one, then
 //! the directory synced) before it takes effect in memory: a failed write changes nothing.
 
@@ -97,7 +97,7 @@ pub enum McpError {
     /// A save the rules refuse; the text is the user's (plan 2e Copy, "Save errors").
     #[error("{0}")]
     Invalid(String),
-    /// Another `mcp.json` format (no migration: AGENTS.md).
+    /// Another `mcp.json` format (AGENTS.md, "Data compatibility").
     #[error("mcp.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)")]
     Version(u32),
     /// The file could not be read or written, or is not one this build wrote.
