@@ -2,7 +2,7 @@
 id: pid-cuid
 status: open
 deps: []
-links: [pid-ujws]
+links: [pid-ujws, pid-bund]
 created: 2026-12-19T16:19:35Z
 type: bug
 priority: 3
@@ -16,3 +16,9 @@ In a full scripts/test.sh run on 2026-12-19 (76 min, loaded cloud box), two test
 
 Both pass in three consecutive full scripts/test.sh runs, or their time budgets scale with load as test-timing.md describes.
 
+
+## Notes
+
+**2026-12-21T23:24:33Z**
+
+pid-bund (closed as a duplicate of this ticket) tracked the same bundle_op timeout: it timed out several times during the extension-surfaces work (PR #148) in loaded workspace passes, most recently 2026-12-21 (38 s), and passed each time when rerun alone. Fix idea from it: find what the test waits on (a clock or a fixed timeout) and wait for the event instead, or give the test a CPU-budget test group (docs/agent-memory/test-timing.md).

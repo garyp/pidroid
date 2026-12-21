@@ -1,8 +1,8 @@
 ---
 id: pid-bund
-status: open
+status: closed
 deps: [pid-3q46]
-links: [pid-ujws]
+links: [pid-ujws, pid-cuid]
 created: 2026-12-19T00:00:00Z
 type: chore
 priority: 2
@@ -25,3 +25,7 @@ The test passes 20 times in a row under a loaded workspace run (or the cause is 
 **2026-12-21T17:35:50Z**
 
 Failed again in the full workspace pass on 2026-12-21 (38 s, timeout), with the ext-run move on PR #148; it passed when rerun alone.
+
+**2026-12-21T23:24:33Z**
+
+Duplicate of pid-cuid, filed on main for the same timeout (and a second test); its history is copied there. Closed in favor of pid-cuid.
