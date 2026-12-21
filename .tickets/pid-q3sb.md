@@ -25,3 +25,7 @@ calendar_events/calendar_search accept a local date-time with no offset and reso
 **2026-12-21T15:56:58Z**
 
 Done: Rust resolves local date-times (jiff, Clock zone) before Kotlin; calendar section names zone and date; events/search results gain pidroid.app:localStart. Date-only bounds already resolved to local midnight in Kotlin (a date to includes the day).
+
+**2026-12-21T22:55:32Z**
+
+2026-12-21: results no longer gain pidroid.app:localStart or pidroid.app:phoneTimeZone. Each event's JSCalendar start/timeZone/utcStart already gives its full time, and the section tells the model the phone's zone (owner review on PR #150).

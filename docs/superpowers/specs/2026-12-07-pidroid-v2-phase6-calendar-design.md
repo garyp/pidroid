@@ -134,8 +134,8 @@ Common rules: times are plain dates (`2026-12-08`, the phone's local day), **dat
 with no offset (`2026-12-08T09:00`), or date-times with an offset, never epoch numbers; `from` and `to` use the same
 form. Rust resolves a local date-time in the phone's zone with jiff (DST-correct: a time in a gap runs at the next valid
 instant, a repeated one takes its first occurrence) before Kotlin queries. A `section` tells the model the zone and
-today's date, and a timed event in `events` and `search` results also has `pidroid.app:localStart`, its start in the
-phone's zone with the offset then; the tool converts. Every result is a text block of JSON plus a one-line header (below). `api.details`
+today's date. Results keep JSCalendar's own times (a timed event's `start` in its `timeZone`, and `utcStart`); the
+tool converts. Every result is a text block of JSON plus a one-line header (below). `api.details`
 records `{op, count, truncated}` only, never event text.
 
 | Tool | Parameters | Returns |

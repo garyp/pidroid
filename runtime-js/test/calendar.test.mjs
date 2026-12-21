@@ -111,8 +111,8 @@ function calendarHost(answer) {
 }
 
 /**
- * `calendarHost` plus the zone host calls, for a phone in America/New_York: `time_local` follows the US DST rules of
- * 2027 (the clocks jump from 02:00 EST to 03:00 EDT on 2027-03-14 at 07:00Z); `time_now` is that Sunday.
+ * `calendarHost` plus `time_now`, for a phone in America/New_York on Sunday 2027-03-14, the day the clocks jump from
+ * 02:00 EST to 03:00 EDT (07:00Z).
  */
 function zoneHost(answer) {
   const SPRING = Date.parse("2027-03-14T07:00:00Z");
@@ -129,12 +129,6 @@ function zoneHost(answer) {
       JSON.stringify({ ms: SPRING - 3_600_000, local: "2027-03-14T01:00", date: "2027-03-14", weekday: "Sunday", zone: "America/New_York", offset: "-05:00" }),
       [],
     ],
-    time_local: async json => {
-      const { ms } = JSON.parse(json);
-      const offset = ms < SPRING ? -5 : -4;
-      const local = new Date(ms + offset * 3_600_000).toISOString().slice(0, 16);
-      return [JSON.stringify({ ms, local, zone: "America/New_York", offset: offset === -5 ? "-05:00" : "-04:00" }), []];
-    },
   });
   return reads;
 }
@@ -471,33 +465,6 @@ test("uncut multi-line output parses back to the value", async () => {
   useHost({});
 });
 
-test("timed events carry their start in the phone's zone, across a DST change", async () => {
-  const at = (id, utcStart, extra = {}) => ({ "@type": "Event", id, uid: `u${id}`, start: "2027-03-14T00:00:00", duration: "PT1H", utcStart, ...extra });
-  const value = {
-    events: [
-      at("1", "2027-03-14T06:30:00Z"),
-      at("2", "2027-03-14T07:30:00Z"),
-      at("3", "2027-03-14T00:00:00Z", { showWithoutTime: true }),
-    ],
-    truncated: false,
-    notes: [],
-  };
-  zoneHost(() => value);
-  for (const name of ["calendar_events", "calendar_search"]) {
-    const args = name === "calendar_events" ? { from: "2027-03-14T01:30", to: "2027-03-14T03:30" } : { query: "x" };
-    const { settled } = await turn([[name, args]]);
-    const got = settledOf(settled, name).structuredOutput;
-    // 06:30Z is 01:30 EST; an hour later the clocks have jumped, and 07:30Z is 03:30 EDT.
-    assert.deepEqual(
-      got.events.map(e => e["pidroid.app:localStart"]),
-      ["2027-03-14T01:30-05:00", "2027-03-14T03:30-04:00", undefined],
-      name,
-    );
-    assert.equal(got["pidroid.app:phoneTimeZone"], "America/New_York");
-    assert.ok(compile(tool(name).structuredOutputSchema, { formats, unresolvedRefs: "reject" }).check(got), name);
-  }
-  useHost({});
-});
 
 test("the section names the zone and the date; a local date-time is a documented form", async () => {
   zoneHost(() => ({ events: [], truncated: false, notes: [] }));
