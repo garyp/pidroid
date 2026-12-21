@@ -829,6 +829,27 @@ test("on_open_waits_for_the_tap", () =>
     assert.equal(notified.length, 1);
   }));
 
+test("a late on_open reminder says so, but the prompt delivered after the tap is not marked late", () =>
+  withSession(async ({ create, advance, entries, faux, harness }) => {
+    const item = await create({ label: "Plan day", after: "2h", message: "Ready to plan?", prompt: "Plan my day", start: "on_open" });
+    await advance(DUE + 10 * 60_000, item.taskId, inPhase("deliver"));
+    assert.equal(notified[0].text, "Ready to plan?\nDue 14:00, shown late because PiDroid wasn't running.");
+    const [notice] = await entries("pidroid.scheduled-notice");
+    assert.equal(notice.data.lateMs, 10 * 60_000);
+    m.bindHarness(harness);
+    try {
+      faux.setResponses([m.fauxAssistantMessage("Here is your plan.")]);
+      assert.equal(await m.deliverNotificationTap(String(item.taskId), notified[0].tap.key), "delivered");
+      await settle(harness, item.taskId, terminal);
+      await harness.waitForIdle(ctx);
+    } finally {
+      m.bindHarness(undefined);
+    }
+    const [input] = await entries("pidroid.scheduled-input");
+    assert.equal("lateMs" in input.data, false);
+    assert.doesNotMatch(JSON.stringify(input.model), /running late/);
+  }));
+
 test("an on_open schedule nobody opens ends after a week without delivering", () =>
   withSession(async ({ create, advance, entries, state }) => {
     const item = await create({ label: "Plan day", after: "2h", message: "Ready to plan?", prompt: "Plan my day", start: "on_open" });
@@ -991,6 +1012,23 @@ test("an on_open reminder that cannot be shown delivers the prompt at once", () 
       const done = (await state()).items[0];
       assert.equal(done.status, "done");
       assert.match(done.note, /permission_off/);
+    },
+    {
+      notify: () => {
+        throw new Error(`DeviceError ${JSON.stringify({ code: "permission_off", source: "notify", permission: "POST_NOTIFICATIONS" })}`);
+      },
+    },
+  ));
+
+test("a late on_open reminder that cannot be shown delivers the prompt at once, marked late", () =>
+  withSession(
+    async ({ create, advance, entries, faux }) => {
+      const item = await create({ label: "Plan day", after: "2h", message: "Ready to plan?", prompt: "Plan my day", start: "on_open" });
+      faux.setResponses([m.fauxAssistantMessage("Here is your plan.")]);
+      await advance(DUE + 10 * 60_000, item.taskId);
+      const [input] = await entries("pidroid.scheduled-input");
+      assert.equal(input.data.lateMs, 10 * 60_000);
+      assert.match(JSON.stringify(input.model), /This was due at 2027-01-04 14:00 America\/Los_Angeles and is running late/);
     },
     {
       notify: () => {

@@ -310,7 +310,9 @@ impl Request {
                 }
                 ("at", Value::String(s)) => {
                     if s.chars().count() > SCHEDULE_AT_MAX || crate::zone::parse_local(s).is_err() {
-                        return Err(bad("a schedule's at must be a local time, YYYY-MM-DDTHH:MM"));
+                        return Err(bad(
+                            "a schedule's at must be a local time YYYY-MM-DDTHH:MM on a date that exists",
+                        ));
                     }
                 }
                 ("label" | "when" | "message" | "prompt" | "start" | "zone" | "at", _) => {

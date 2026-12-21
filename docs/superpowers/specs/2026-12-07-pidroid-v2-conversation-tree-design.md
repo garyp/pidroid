@@ -636,8 +636,10 @@ last line `Due <local HH:MM>, shown late because PiDroid wasn't running.` (with 
 phone's zone; the message is cut, never the late line, to stay within 1,000 code points); the feed entry's data gains
 `lateMs` (delivery minus `dueAt`) and the feed text reads `Scheduled: <label> (late)`; a prompt delivered right after
 a late due phase tells the agent `This was due at <local time and zone> and is running late because PiDroid wasn't
-running then.`; and the item's note gains `ran late`. A prompt that waits behind an `on_open` tap is delivered when the
-user opens it, so the lateness belongs to the reminder and the input carries none.
+running then.`; and the item's note gains `ran late`. An `on_open` prompt delivered after the user's tap is not marked
+late, because the reminder was: its notice entry and notification say late, but the input entry carries no `lateMs` and
+the delivered text no late sentence. An `on_open` whose reminder could not be shown delivers its prompt at once, and
+that input is marked late like any prompt delivered at the due time.
 
 **Awake cap.** The wake report gains `alarmAt`, the earliest sleep of a `pidroid.schedule` task. Under the cap's pause
 Rust keeps an alarm-only plan at `alarmAt`, and that alarm clears the pause. A user Stop turns everything off
