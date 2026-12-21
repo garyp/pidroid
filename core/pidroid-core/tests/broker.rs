@@ -2682,7 +2682,8 @@ fn schedule_at_in_a_gap_is_refused_before_any_card() {
         }
         args
     };
-    let refused = "2027-03-14 02:30 doesn't exist in America/New_York: the clocks change that day. \
+    let refused =
+        "2027-03-14 02:30 doesn't exist in America/New_York: the clocks change that day. \
                    Use 2027-03-14 03:30 or another time.";
     let v = check_schedule(&f, card("2027-03-14T02:30", Some("America/New_York")));
     assert_eq!(v["verdict"], "invalid", "{v}");
@@ -2697,18 +2698,28 @@ fn schedule_at_in_a_gap_is_refused_before_any_card() {
     assert!(f.broker.pending().unwrap().is_empty(), "no card");
 
     // A time that exists, in the clock's zone or the named one, asks.
-    for (at, zone) in [("2027-03-14T03:30", None), ("2027-03-14T02:30", Some("UTC"))] {
+    for (at, zone) in [
+        ("2027-03-14T03:30", None),
+        ("2027-03-14T02:30", Some("UTC")),
+    ] {
         let v = check_schedule(&f, card(at, zone));
         assert_eq!(v["verdict"], "ask", "{at}: {v}");
     }
-    assert_eq!(f.broker.pending().unwrap().len(), 2, "each time that exists filed its card");
+    assert_eq!(
+        f.broker.pending().unwrap().len(),
+        2,
+        "each time that exists filed its card"
+    );
 }
 
 /// A schedule's `at` is a local time of at most 16 characters, in the fixed format.
 #[test]
 fn schedule_at_must_be_a_local_time() {
     let with = |at: Value| {
-        Request::schedule("42", json!({"label": "x", "when": "2027-01-05 09:00 (your local time)", "at": at}))
+        Request::schedule(
+            "42",
+            json!({"label": "x", "when": "2027-01-05 09:00 (your local time)", "at": at}),
+        )
     };
     assert!(with(json!("2027-01-05T09:00")).is_ok());
     for bad in [
