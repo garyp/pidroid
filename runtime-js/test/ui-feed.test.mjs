@@ -160,6 +160,20 @@ test("scheduled_notice_without_model_is_shaped", () => {
   ]);
 });
 
+test("a late scheduled entry says so in its feed text", () => {
+  const notice = {
+    id: "n1",
+    conversationId: "c",
+    kind: "pidroid.scheduled-notice",
+    data: { scheduleId: "x", label: "Stretch", message: "Stand up", dueAt: 5, lateMs: 600_000 },
+  };
+  const input = { ...notice, id: "i1", kind: "pidroid.scheduled-input", data: { scheduleId: "x", label: "Backup", dueAt: 5, lateMs: 1 } };
+  assert.deepEqual(shapeEntries([notice, input]), [
+    { id: "n1", role: "user", text: "Scheduled: Stretch (late)\n\nStand up", origin: "scheduled" },
+    { id: "i1", role: "user", text: "Scheduled: Backup (late)", origin: "scheduled" },
+  ]);
+});
+
 test("aborted_and_error_assistant", () => {
   const [aborted, failed] = shapeEntries([
     assistant("a", [{ type: "text", text: "partial" }], { stopReason: "aborted" }),

@@ -1000,13 +1000,16 @@ impl App {
     /// A tap on a notification that carried `tap: {taskId, key}`: delivers it to the task that
     /// posted the notification ([`crate::agent::Agent::notification_tapped`]). Returns the runtime's
     /// answer (`delivered`, or `closed` / `not_found` for a stale or forged tap, which is no error).
-    /// `Invalid`: a `task_id` or `key` of the wrong form.
+    /// `Invalid`: a `task_id` or `key` of the wrong form (any other failure is the usual agent error:
+    /// a stopped agent, a runtime failure).
     pub async fn notification_tapped(&self, task_id: &str, key: &str) -> Result<String, AppError> {
+        crate::device::kinds::check_tap(&serde_json::json!({ "taskId": task_id, "key": key }))
+            .map_err(|e| AppError::Invalid(format!("notification tap: {e}")))?;
         let slot = self.slot().await;
         self.running(&slot)?
             .notification_tapped(task_id, key)
             .await
-            .map_err(|e| AppError::Invalid(e.to_string()))
+            .map_err(AppError::from)
     }
 
     /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a

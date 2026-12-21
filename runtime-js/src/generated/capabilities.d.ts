@@ -15,7 +15,7 @@ export interface Request {
    */
   path: string;
   /**
-   * The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path); the tool call's arguments for mcp; the source's declared arguments, op included, for device; label, when, and optionally message, prompt, start, report and zone for schedules.
+   * The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path); the tool call's arguments for mcp; the source's declared arguments, op included, for device; label, when, and optionally at (the raw local time, YYYY-MM-DDTHH:MM), zone, message, prompt, start and report for schedules.
    */
   args?: {
     [k: string]: unknown;

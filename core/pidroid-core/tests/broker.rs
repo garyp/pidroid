@@ -2659,3 +2659,77 @@ fn notice_rules() {
     );
     assert_eq!(capability_notices(&f.store), 4);
 }
+
+/// One `broker_check` of a `schedule_create` call (conversation 42) declaring a schedule with `args`.
+#[cfg(feature = "test-hooks")]
+fn check_schedule(f: &Fixture, args: Value) -> Value {
+    let request = json!({"verb": "write", "path": "/schedules/42", "args": args});
+    let json = json!({"taskId": "s1", "tool": "schedule_create", "conversationId": "42", "threadId": "42",
+                      "requests": [request]});
+    f.broker.broker_check_for_test(&json.to_string()).unwrap()
+}
+
+/// A schedule at a local time the clocks skip is refused before any card, in its own zone or, without one, the
+/// broker clock's; a time that exists asks as usual.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn schedule_at_in_a_gap_is_refused_before_any_card() {
+    let f = fixture();
+    let card = |at: &str, zone: Option<&str>| {
+        let mut args = json!({"label": "x", "when": format!("{at} New_York"), "at": at});
+        if let Some(zone) = zone {
+            args["zone"] = json!(zone);
+        }
+        args
+    };
+    let refused =
+        "2027-03-14 02:30 doesn't exist in America/New_York: the clocks change that day. \
+                   Use 2027-03-14 03:30 or another time.";
+    let v = check_schedule(&f, card("2027-03-14T02:30", Some("America/New_York")));
+    assert_eq!(v["verdict"], "invalid", "{v}");
+    assert_eq!(v["detail"], refused);
+    assert!(f.broker.pending().unwrap().is_empty(), "no card");
+
+    // Without a zone the broker clock's zone decides.
+    f.clock.set_zone("America/New_York");
+    let v = check_schedule(&f, card("2027-03-14T02:30", None));
+    assert_eq!(v["verdict"], "invalid", "{v}");
+    assert_eq!(v["detail"], refused);
+    assert!(f.broker.pending().unwrap().is_empty(), "no card");
+
+    // A time that exists, in the clock's zone or the named one, asks.
+    for (at, zone) in [
+        ("2027-03-14T03:30", None),
+        ("2027-03-14T02:30", Some("UTC")),
+    ] {
+        let v = check_schedule(&f, card(at, zone));
+        assert_eq!(v["verdict"], "ask", "{at}: {v}");
+    }
+    assert_eq!(
+        f.broker.pending().unwrap().len(),
+        2,
+        "each time that exists filed its card"
+    );
+}
+
+/// A schedule's `at` is a local time of at most 16 characters, in the fixed format.
+#[test]
+fn schedule_at_must_be_a_local_time() {
+    let with = |at: Value| {
+        Request::schedule(
+            "42",
+            json!({"label": "x", "when": "2027-01-05 09:00 (your local time)", "at": at}),
+        )
+    };
+    assert!(with(json!("2027-01-05T09:00")).is_ok());
+    for bad in [
+        json!("2027-01-05T09:00Z"),
+        json!("2027-01-05T09:00:00"),
+        json!("2027-1-5T9:00"),
+        json!("tomorrow"),
+        json!(""),
+        json!(7),
+    ] {
+        assert!(with(bad.clone()).is_err(), "{bad}");
+    }
+}

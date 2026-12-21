@@ -124,7 +124,7 @@ import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap a
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { setKeyLookup } from "./pidroid/model.ts";
-import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
+import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND, UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { exportPages } from "./export-md.ts";
 import { installOAuthStubs } from "./oauth-stubs.ts";
@@ -1007,8 +1007,18 @@ async function readRenderHistory(conversationId: string, context: Context): Prom
   );
 }
 
-/** The entry kinds of user-side inputs: the user's own, and a surface's action and error turns. */
-const USER_SIDE = new Set<string>([UserEntry.kind, USER_INPUT_KIND, UI_ACTION_KIND, UI_ERROR_KIND]);
+/**
+ * The entry kinds of user-side inputs: the user's own, a surface's action and error turns, and the scheduled entries
+ * (a delivered prompt, a reminder's notice).
+ */
+export const USER_SIDE = new Set<string>([
+  UserEntry.kind,
+  USER_INPUT_KIND,
+  UI_ACTION_KIND,
+  UI_ERROR_KIND,
+  SCHEDULED_INPUT_KIND,
+  SCHEDULED_NOTICE_KIND,
+]);
 /** How many of a conversation's newest entries the error-turn check reads. */
 const ERROR_CHECK_ENTRIES = 100;
 
@@ -1315,7 +1325,8 @@ export async function transcript(conversationId?: string): Promise<TranscriptLin
   do {
     const page = await conversation.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
     for (const e of page.items) {
-      if (USER_SIDE.has(e.kind)) {
+      // A reminder's notice has no model content: the model never saw it, so it is not a line of the transcript.
+      if (USER_SIDE.has(e.kind) && e.model !== undefined) {
         out.push({ role: "user", text: textOf(e) });
       } else if (AssistantEntry.is(e)) {
         const m = e.model?.[0];

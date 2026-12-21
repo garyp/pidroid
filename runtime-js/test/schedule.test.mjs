@@ -510,10 +510,10 @@ test("declares_a_schedule_capability", () => {
     { verb: "write", path: "/schedules/42", args: { label: "x", prompt: "p", when: "in 2h" } },
   ]);
   assert.deepEqual(declare({ label: "x", at: "2027-01-05T09:00", message: "m", start: "due", report: false }, "/", "42"), [
-    { verb: "write", path: "/schedules/42", args: { label: "x", message: "m", report: false, start: "due", when: "2027-01-05 09:00 (your local time)" } },
+    { verb: "write", path: "/schedules/42", args: { at: "2027-01-05T09:00", label: "x", message: "m", report: false, start: "due", when: "2027-01-05 09:00 (your local time)" } },
   ]);
   assert.deepEqual(declare({ label: "x", at: "2027-01-05T15:00", zone: "America/New_York", message: "m" }, "/", "42"), [
-    { verb: "write", path: "/schedules/42", args: { label: "x", message: "m", when: "2027-01-05 15:00 America/New_York", zone: "America/New_York" } },
+    { verb: "write", path: "/schedules/42", args: { at: "2027-01-05T15:00", label: "x", message: "m", when: "2027-01-05 15:00 America/New_York", zone: "America/New_York" } },
   ]);
   // An argument the tool refuses is not declared: the tool answers with its sentence.
   assert.deepEqual(declare({ label: "x", prompt: "p" }, "/", "42"), []);
@@ -687,6 +687,67 @@ test("message_only_notifies_and_writes_a_notice", () =>
     assert.ok(done.finishedAt !== undefined);
   }));
 
+test("a reminder delivered more than 5 minutes late says so and the entry carries lateMs", () =>
+  withSession(async ({ create, advance, entries, state }) => {
+    const item = await create({ label: "Stretch", after: "2h", message: "Time to stretch" });
+    await advance(DUE + 10 * 60_000, item.taskId);
+    assert.equal(notified.length, 1);
+    assert.equal(notified[0].text, "Time to stretch\nDue 14:00, shown late because PiDroid wasn't running.");
+    const [notice] = await entries("pidroid.scheduled-notice");
+    assert.deepEqual(notice.data, { scheduleId: item.id, label: "Stretch", message: "Time to stretch", dueAt: item.dueAt, lateMs: 10 * 60_000 });
+    assert.equal((await state()).items[0].note, "ran late");
+  }));
+
+test("a reminder due on an earlier day names the date in its late line", () =>
+  withSession(async ({ create, advance }) => {
+    const item = await create({ label: "Stretch", after: "2h", message: "Time to stretch" });
+    await advance(DUE + 24 * HOUR, item.taskId);
+    assert.equal(notified[0].text, "Time to stretch\nDue 2027-01-04 14:00, shown late because PiDroid wasn't running.");
+  }));
+
+test("the late line fits the notification limit by cutting the message", () =>
+  withSession(async ({ create, advance }) => {
+    const item = await create({ label: "Long", after: "2h", message: "\u{1F600}".repeat(1000) });
+    await advance(DUE + 10 * 60_000, item.taskId);
+    const [text] = notified.map(n => n.text);
+    assert.ok(Array.from(text).length <= 1000, String(Array.from(text).length));
+    assert.match(text, /\u2026\nDue 14:00, shown late because PiDroid wasn't running\.$/);
+  }));
+
+test("a reminder delivered 2 minutes after due is not late", () =>
+  withSession(async ({ create, advance, entries, state }) => {
+    const item = await create({ label: "Stretch", after: "2h", message: "Time to stretch" });
+    await advance(DUE + 2 * 60_000, item.taskId);
+    assert.equal(notified[0].text, "Time to stretch");
+    const [notice] = await entries("pidroid.scheduled-notice");
+    assert.equal("lateMs" in notice.data, false);
+    assert.equal((await state()).items[0].note, undefined);
+  }));
+
+test("a prompt delivered late tells the agent when it was due", () =>
+  withSession(async ({ create, advance, entries, faux, state }) => {
+    const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });
+    faux.setResponses([m.fauxAssistantMessage("All green.")]);
+    await advance(DUE + 10 * 60_000, item.taskId);
+    const [input] = await entries("pidroid.scheduled-input");
+    assert.equal(input.data.lateMs, 10 * 60_000);
+    assert.match(
+      JSON.stringify(input.model),
+      /This was due at 2027-01-04 14:00 America\/Los_Angeles and is running late because PiDroid wasn't running then\./,
+    );
+    assert.equal((await state()).items[0].note, "ran late");
+  }));
+
+test("an on-time prompt does not mention lateness", () =>
+  withSession(async ({ create, advance, entries, faux }) => {
+    const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });
+    faux.setResponses([m.fauxAssistantMessage("All green.")]);
+    await advance(AFTER_DUE, item.taskId);
+    const [input] = await entries("pidroid.scheduled-input");
+    assert.doesNotMatch(JSON.stringify(input.model), /running late/);
+    assert.equal("lateMs" in input.data, false);
+  }));
+
 test("prompt_runs_once_in_the_conversation", () =>
   withSession(async ({ create, advance, entries, faux, storage, conversation, state }) => {
     const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });
@@ -766,6 +827,27 @@ test("on_open_waits_for_the_tap", () =>
     assert.equal((await entries("pidroid.scheduled-input")).length, 1);
     assert.equal((await state()).items[0].status, "done");
     assert.equal(notified.length, 1);
+  }));
+
+test("a late on_open reminder says so, but the prompt delivered after the tap is not marked late", () =>
+  withSession(async ({ create, advance, entries, faux, harness }) => {
+    const item = await create({ label: "Plan day", after: "2h", message: "Ready to plan?", prompt: "Plan my day", start: "on_open" });
+    await advance(DUE + 10 * 60_000, item.taskId, inPhase("deliver"));
+    assert.equal(notified[0].text, "Ready to plan?\nDue 14:00, shown late because PiDroid wasn't running.");
+    const [notice] = await entries("pidroid.scheduled-notice");
+    assert.equal(notice.data.lateMs, 10 * 60_000);
+    m.bindHarness(harness);
+    try {
+      faux.setResponses([m.fauxAssistantMessage("Here is your plan.")]);
+      assert.equal(await m.deliverNotificationTap(String(item.taskId), notified[0].tap.key), "delivered");
+      await settle(harness, item.taskId, terminal);
+      await harness.waitForIdle(ctx);
+    } finally {
+      m.bindHarness(undefined);
+    }
+    const [input] = await entries("pidroid.scheduled-input");
+    assert.equal("lateMs" in input.data, false);
+    assert.doesNotMatch(JSON.stringify(input.model), /running late/);
   }));
 
 test("an on_open schedule nobody opens ends after a week without delivering", () =>
@@ -868,6 +950,26 @@ test("a schedule cancelled while its run is going gets no report", () =>
     assert.equal((await state()).items[0].status, "cancelled");
   }));
 
+test("cancelling a schedule in its report phase ends it at once and posts no report", () =>
+  withSession(async ({ create, wake, entries, faux, harness, conversation, state }) => {
+    const item = await create({ label: "Build", after: "2h", prompt: "Run the build", report: true });
+    let release;
+    const gate = new Promise(r => (release = r));
+    faux.setResponses([async () => (await gate, m.fauxAssistantMessage("Build passed."))]);
+    wake(AFTER_DUE);
+    await settle(harness, item.taskId, inPhase("report"));
+    // What schedule_cancel commits.
+    assert.equal(await harness.commit(tx => m.cancelSchedule(tx, conversation.id, item, clock.t), ctx), true);
+    // Before the run ends: the task did not wait for its reply.
+    const record = await settle(harness, item.taskId, terminal);
+    assert.equal(record.state.outcome.status, "aborted");
+    release();
+    await harness.waitForIdle(ctx);
+    assert.deepEqual(notified, []);
+    assert.equal((await entries("pidroid.scheduled-input")).length, 1);
+    assert.equal((await state()).items[0].status, "cancelled");
+  }));
+
 test("a run that fails reports that it didn't finish", () =>
   withSession(async ({ create, advance, faux, state }) => {
     const item = await create({ label: "Fail", after: "2h", prompt: "p", report: true });
@@ -910,6 +1012,23 @@ test("an on_open reminder that cannot be shown delivers the prompt at once", () 
       const done = (await state()).items[0];
       assert.equal(done.status, "done");
       assert.match(done.note, /permission_off/);
+    },
+    {
+      notify: () => {
+        throw new Error(`DeviceError ${JSON.stringify({ code: "permission_off", source: "notify", permission: "POST_NOTIFICATIONS" })}`);
+      },
+    },
+  ));
+
+test("a late on_open reminder that cannot be shown delivers the prompt at once, marked late", () =>
+  withSession(
+    async ({ create, advance, entries, faux }) => {
+      const item = await create({ label: "Plan day", after: "2h", message: "Ready to plan?", prompt: "Plan my day", start: "on_open" });
+      faux.setResponses([m.fauxAssistantMessage("Here is your plan.")]);
+      await advance(DUE + 10 * 60_000, item.taskId);
+      const [input] = await entries("pidroid.scheduled-input");
+      assert.equal(input.data.lateMs, 10 * 60_000);
+      assert.match(JSON.stringify(input.model), /This was due at 2027-01-04 14:00 America\/Los_Angeles and is running late/);
     },
     {
       notify: () => {

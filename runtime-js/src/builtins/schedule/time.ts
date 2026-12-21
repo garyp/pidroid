@@ -7,6 +7,8 @@ export const DAY = 24 * HOUR;
 /** The earliest and latest a schedule may be due, from now. */
 export const MIN_DELAY_MS = MINUTE;
 export const MAX_DELAY_MS = 366 * DAY;
+/** A schedule whose due work starts more than this long after its due time was delivered late. */
+export const LATE_AFTER_MS = 5 * MINUTE;
 
 type Resolved = { ms: number; local: string; zone: string; offset: string };
 
@@ -61,7 +63,9 @@ export async function resolveWhen(
       }
       return { error: "Could not read `at`: that is not a valid date and time." };
     }
-    // The host moves a time in a gap forward: the schedule would run at a time other than the one asked for.
+    // The host moves a time in a gap forward: the schedule would run at a time other than the one asked for. The broker
+    // refuses such an `at` before the card; this stays for a time that falls into a gap between the card and the run
+    // (the zone data can change in between).
     if (resolved.local !== args.at) {
       return {
         error: `${args.at.replace("T", " ")} doesn't exist in ${resolved.zone}: the clocks change that day. Use ${resolved.local.replace("T", " ")} or another time.`,
@@ -84,6 +88,13 @@ export async function resolveWhen(
 export async function localText(ms: number): Promise<string> {
   const { local, zone } = await hostCall<Resolved>("time_local", { ms });
   return `${local.replace("T", " ")} ${zone}`;
+}
+
+/** `dueAt` in the phone's zone as `09:00` when it is on the same local date as `now`, else `2027-01-04 09:00`. */
+export async function dueShort(dueAt: number, now: number): Promise<string> {
+  const due = (await hostCall<Resolved>("time_local", { ms: dueAt })).local;
+  const today = (await hostCall<Resolved>("time_local", { ms: now })).local;
+  return due.slice(0, 10) === today.slice(0, 10) ? due.slice(11) : due.replace("T", " ");
 }
 
 function plural(n: number, unit: string): string {

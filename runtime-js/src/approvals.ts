@@ -149,6 +149,8 @@ export type ScheduleRequestArgs = {
   report?: boolean;
   /** The IANA zone of an `at` the model gave in another zone; `when` already names it. */
   zone?: string;
+  /** The raw local `at` (`YYYY-MM-DDTHH:MM`) when the call used one: the broker refuses a time the clocks skip. */
+  at?: string;
 };
 
 /** `write /schedules/<conversationId>` with the schedule's arguments (keys sorted, as Rust stores them). */
