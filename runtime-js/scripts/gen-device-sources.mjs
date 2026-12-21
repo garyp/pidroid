@@ -28,6 +28,7 @@ const KIND_TYPES = {
   vfsFile: () => "string",
   id: () => "string",
   conversationId: () => "string",
+  tap: () => "{ taskId: string; key: string }",
   items: () => "string[]",
   int: () => "number",
   bool: () => "boolean",

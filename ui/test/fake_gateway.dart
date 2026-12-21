@@ -846,6 +846,10 @@ class FakeGateway implements Gateway {
   @override
   Future<UiOpenLink> openLink(String url) =>
       _call('openLink($url)', nextOpenLink);
+
+  @override
+  Future<void> notificationTapped(String taskId, String key) =>
+      _call('notificationTapped($taskId, $key)', null);
 }
 
 /// A provider row with the Rust statuses and texts (Copy, "Provider statuses").

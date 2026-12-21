@@ -37,8 +37,12 @@
           "args": {
             "title": { "kind": "text", "max": 100, "min": 1, "cardTitle": true, "required": true },
             "text": { "kind": "text", "max": 1000, "required": true },
-            "conversationId": { "kind": "conversationId" }
+            "conversationId": { "kind": "conversationId" },
+            "tap": { "kind": "tap" }
           },
+          "rules": [
+            { "kind": "together", "a": "tap", "b": "conversationId" }
+          ],
           "resource": "root",
           "card": { "line": "post a notification", "fields": ["title", "text"] },
           "result": { "kind": "json", "schema": "shown.json" },

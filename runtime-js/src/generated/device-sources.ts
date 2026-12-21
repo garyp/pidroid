@@ -237,7 +237,7 @@ export type ShareArgs = {
   title?: string;
 };
 
-/** The arguments of `notify` (`call /device/notify`, op `post`). */
+/** The arguments of `notify` (`call /device/notify`, op `post`); rules {"kind":"together","a":"tap","b":"conversationId"}. */
 export type NotifyArgs = {
   /** Declared as `{"kind":"text","max":100,"min":1,"cardTitle":true,"required":true}`. */
   title: string;
@@ -245,6 +245,8 @@ export type NotifyArgs = {
   text: string;
   /** Declared as `{"kind":"conversationId"}`. */
   conversationId?: string;
+  /** Declared as `{"kind":"tap"}`. */
+  tap?: { taskId: string; key: string };
 };
 
 /** The arguments of `open` (`call /device/open`, op `open`). */

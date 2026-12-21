@@ -254,7 +254,7 @@ pub(crate) fn fs_default(mount: Mount, verb: Verb) -> Mode {
 /// The default mode of `req` when no grant applies (the design's namespace table, by family
 /// root and verb): `fs` per mount and verb ([`fs_default`]); `net` ask; `mcp` ask, or allow for
 /// a tool its server annotates read-only while that opt-in holds; `model` allow for a provider
-/// with a route, else deny; `ui` allow; `device` the source's declared default.
+/// with a route, else deny; `ui` allow; `schedules` ask; `device` the source's declared default.
 pub fn default_mode(req: &Request, d: &Defaults) -> Mode {
     let path = req.path();
     let segs: Vec<&str> = path.as_str()[1..].split('/').collect();
@@ -287,6 +287,7 @@ pub fn default_mode(req: &Request, d: &Defaults) -> Mode {
             }
         }
         Root::Ui => Mode::Allow,
+        Root::Schedules => Mode::Ask,
         Root::Device => crate::device::decl::sources()
             .get(path.family_root().as_str())
             .map_or(Mode::Deny, |s| s.default_mode),

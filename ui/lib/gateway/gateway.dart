@@ -443,6 +443,11 @@ abstract interface class Gateway {
   /// message, such as no app opening it).
   Future<UiOpenLink> openLink(String url);
 
+  /// Tells the agent that the user tapped a notification posted with a `tap`: hands [key] to
+  /// task [taskId] (a decimal id) as a signal. A finished or unknown task is no error. Throws
+  /// [UiError] (`invalid`: a malformed [taskId] or [key]).
+  Future<void> notificationTapped(String taskId, String key);
+
   /// Replaces the user's standing instructions. Throws [UiError] (`invalid`: over 32 KiB of
   /// UTF-8).
   Future<void> setInstructions(String text);

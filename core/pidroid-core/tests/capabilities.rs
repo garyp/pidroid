@@ -227,6 +227,11 @@ fn default_modes_by_family_root() {
     assert_eq!(mode(Verb::Call, "/mcp/github/search_issues", None), Allow);
     // ui: allow.
     assert_eq!(mode(Verb::Write, "/ui/surfaces", None), Allow);
+    // schedules: ask, for write only.
+    let args = Some(json!({"label": "Stretch", "when": "in 2h"}));
+    assert_eq!(mode(Verb::Write, "/schedules/42", args), Ask);
+    assert!(req(Verb::Read, "/schedules/42", None).is_err());
+    assert!(req(Verb::Call, "/schedules/42", None).is_err());
     // device: the source's declared default.
     let device =
         |path: &str, args: Value| default_mode(&req(Verb::Call, path, Some(args)).unwrap(), &d);

@@ -11,7 +11,7 @@ import path from "node:path";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wake-"));
 const out = path.join(dir, "wake.mjs");
 await bundleNode({ entry: "src/wake.ts", out });
-const { isWaitingOnUser, holdsUnsafeCall, reportedWake, parkSettled, GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS } =
+const { alarmAt, isWaitingOnUser, holdsUnsafeCall, reportedWake, parkSettled, GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS } =
   await import(pathToFileURL(out).href);
 
 const NOW = 1_000_000;
@@ -106,4 +106,15 @@ test("park_settled", () => {
   assert.equal(parkSettled(inspection(generation, codemode()), "11"), true);
   // The look-ups are short and end well inside the 15 s backstop.
   assert.ok(PARK_SETTLE_MS.length > 0 && PARK_SETTLE_MS.reduce((a, b) => a + b, 0) < WAKE_RECHECK_MS);
+});
+
+test("alarm_at_is_the_earliest_schedule_sleep", () => {
+  const schedule = (id, until) => task(id, "pidroid.schedule", sleeping(until));
+  assert.equal(
+    alarmAt(inspection(schedule(1, 9_000), schedule(2, 5_000), task(3, "pi.tool", sleeping(1_000)))),
+    5_000,
+  );
+  assert.equal(alarmAt(inspection(task(3, "pi.tool", sleeping(1_000)))), null);
+  assert.equal(alarmAt(inspection(task(4, "pidroid.schedule", running), schedule(5, undefined))), null);
+  assert.equal(alarmAt(inspection()), null);
 });

@@ -389,7 +389,7 @@ mod tests {
 
     fn decl(id: &str, keyed: bool, origins: &[&str]) -> ExtProviderDecl {
         ExtProviderDecl {
- tool_origins: vec![],
+            tool_origins: vec![],
             id: id.into(),
             name: "Example".into(),
             key_hint: None,

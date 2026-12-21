@@ -296,6 +296,9 @@ pub enum ArgKind {
     ConversationId {
         required: bool,
     },
+    Tap {
+        required: bool,
+    },
 }
 
 impl ArgKind {
@@ -312,6 +315,7 @@ impl ArgKind {
             Self::Uri { .. } => "uri",
             Self::VfsFile { .. } => "vfsFile",
             Self::ConversationId { .. } => "conversationId",
+            Self::Tap { .. } => "tap",
         }
     }
 
@@ -324,7 +328,8 @@ impl ArgKind {
             | Self::Enum { required, .. }
             | Self::Uri { required, .. }
             | Self::VfsFile { required, .. }
-            | Self::ConversationId { required } => *required,
+            | Self::ConversationId { required }
+            | Self::Tap { required } => *required,
             Self::Int { .. } | Self::Bool { .. } | Self::Items { .. } => false,
         }
     }
@@ -353,6 +358,7 @@ impl ArgKind {
             Self::Uri { max_bytes, .. } => kinds::check_uri(text()?, *max_bytes),
             Self::VfsFile { mounts, .. } => kinds::check_vfs_file(text()?, mounts),
             Self::ConversationId { .. } => kinds::check_conversation_id(text()?),
+            Self::Tap { .. } => kinds::check_tap(v),
         }
     }
 }
@@ -790,6 +796,9 @@ fn arg_kind(w: wire::ArgKind) -> ArgKind {
             required: req(required),
         },
         wire::ArgKind::ConversationId { required } => ArgKind::ConversationId {
+            required: req(required),
+        },
+        wire::ArgKind::Tap { required } => ArgKind::Tap {
             required: req(required),
         },
     }

@@ -141,7 +141,7 @@ impl ExtProviderDecl {
         self.origins
             .iter()
             .map(|o| ModelRoute {
- tool: false,
+                tool: false,
                 provider: self.id.clone(),
                 origin: o.origin.clone(),
                 path_prefix: o.path_prefix.clone(),
@@ -225,11 +225,7 @@ fn parse_one(id: &str, decl: &Value) -> Result<ExtProviderDecl, String> {
 }
 
 /// `toolOrigins`: https origins (no path, no plain http) that are not also model origins.
-fn tool_origins(
-    at: &str,
-    v: Option<&Value>,
-    origins: &[ExtOrigin],
-) -> Result<Vec<String>, String> {
+fn tool_origins(at: &str, v: Option<&Value>, origins: &[ExtOrigin]) -> Result<Vec<String>, String> {
     let field = format!("{at}.toolOrigins");
     let list = match v {
         None => return Ok(Vec::new()),
@@ -444,7 +440,9 @@ fn key(
         };
         let o = canonical_origin(&at, o)?;
         if !declared.contains(o.as_str()) {
-            return Err(format!("{at}: {o} is not one of the provider's origins or toolOrigins"));
+            return Err(format!(
+                "{at}: {o} is not one of the provider's origins or toolOrigins"
+            ));
         }
         if o.starts_with("http://") && !origins.iter().any(|d| d.origin == o && d.local_network) {
             return Err(format!(
@@ -653,7 +651,10 @@ mod tests {
     fn tool_origins_hold_a_key_but_no_model_route() {
         let ok = accepted(|p| {
             p["toolOrigins"] = json!(["https://websearch.tinfoil.sh"]);
-            p["key"]["origins"] = json!(["https://inference.tinfoil.sh", "https://websearch.tinfoil.sh"]);
+            p["key"]["origins"] = json!([
+                "https://inference.tinfoil.sh",
+                "https://websearch.tinfoil.sh"
+            ]);
         });
         let d = &ok[0];
         assert_eq!(d.tool_origins, ["https://websearch.tinfoil.sh"]);
@@ -675,7 +676,10 @@ mod tests {
             (json!(["https://a.example", "https://a.example"]), "twice"),
         ] {
             let e = refused(|p| p["toolOrigins"] = value.clone());
-            assert!(e.starts_with("pidroid.providers.ext-tinfoil.toolOrigins"), "{e}");
+            assert!(
+                e.starts_with("pidroid.providers.ext-tinfoil.toolOrigins"),
+                "{e}"
+            );
             assert!(e.contains(why), "{why}: {e}");
         }
     }

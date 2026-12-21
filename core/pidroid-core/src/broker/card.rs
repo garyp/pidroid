@@ -15,7 +15,7 @@ use super::grants::{Grant, GrantScope};
 use super::path::{Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use crate::device::decl;
-use crate::device::kinds::card_text;
+use crate::device::kinds::{card_text, card_text_whole};
 use crate::ext::manifest::{Template, TemplateTarget};
 
 /// The card's one line ([`card_what`]) and where its parts are.
@@ -169,6 +169,7 @@ fn line(
             )
         }
         Root::Ui => ("update its surface".into(), None),
+        Root::Schedules => ("schedule work for later in this conversation".into(), None),
         Root::Device => {
             let line = source_of(path).and_then(|src| device_line(src, op));
             (
@@ -231,6 +232,7 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
             out
         }
         Root::Mcp => vec![("arguments".into(), card_arguments(req.args_text()))],
+        Root::Schedules => schedule_details(req.args()),
         Root::Device => {
             let args = req.args();
             let op = args.get("op").and_then(Value::as_str);
@@ -248,6 +250,39 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
         }
         _ => vec![],
     }
+}
+
+/// The rows of a schedule request's card: what it is called, when, what the user and the agent
+/// are told, when the agent starts and whether it reports back.
+fn schedule_details(args: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
+    let text = |k: &str| args.get(k).and_then(Value::as_str).map(card_text_whole);
+    let mut out = Vec::new();
+    for (key, name) in [
+        ("label", "Label"),
+        ("when", "When"),
+        ("message", "Message"),
+        ("prompt", "Prompt"),
+    ] {
+        if let Some(v) = text(key) {
+            out.push((name.to_owned(), v));
+        }
+    }
+    let on_open = args.get("start").and_then(Value::as_str) == Some("on_open");
+    out.push((
+        "Starts".into(),
+        if on_open {
+            "when you tap the reminder"
+        } else {
+            "when due"
+        }
+        .into(),
+    ));
+    let report = args.get("report").and_then(Value::as_bool).unwrap_or(false);
+    out.push((
+        "Reports back".into(),
+        if report { "yes" } else { "no" }.into(),
+    ));
+    out
 }
 
 /// Whether an `fs` VFS path is a mount root (`/files`) or a `/shared` tree root.
@@ -306,6 +341,7 @@ pub fn grant_sentence(g: &Grant) -> String {
             path.as_str().trim_start_matches("/model/")
         ),
         Root::Ui => "Update its surface".into(),
+        Root::Schedules => "Schedule work for later".into(),
         Root::Device => {
             let family = path.family_root();
             match family.as_str() {

@@ -21,6 +21,8 @@ pub const CARD_TEXT_CHARS: usize = 500;
 pub const MAX_URL_BYTES: usize = 8 * 1024;
 /// Most digits of a decimal id: every positive `Long` fits.
 const ID_DIGITS: usize = 19;
+/// The largest id JavaScript reads exactly (2^53 - 1).
+const MAX_SAFE_ID: u64 = 9_007_199_254_740_991;
 /// Largest UTC offset accepted, in hours: `java.time.ZoneOffset`'s range, so Kotlin can convert
 /// every time Rust accepts.
 const MAX_OFFSET_HOURS: u8 = 18;
@@ -320,6 +322,42 @@ pub fn check_conversation_id(s: &str) -> Result<(), String> {
     }
 }
 
+/// The `tap` kind: `{taskId, key}`, the task a notification's tap signals and the nonce it
+/// signals under. `taskId` is a decimal id ([`decimal_id`]); `key` is 16–64 characters of
+/// `[A-Za-z0-9_-]`, so a 64-bit nonce at least and nothing that reads as a path or markup.
+pub fn check_tap(v: &Value) -> Result<(), String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "must be an object {taskId, key}".to_owned())?;
+    if let Some(k) = obj.keys().find(|k| *k != "taskId" && *k != "key") {
+        return Err(format!(
+            "has unknown field {:?}",
+            k.chars().take(64).collect::<String>()
+        ));
+    }
+    let field = |name: &str| {
+        obj.get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{name} must be a string"))
+    };
+    let task = field("taskId")?;
+    decimal_id(task)?;
+    // The runtime reads the id as a JavaScript number.
+    if task.parse::<u64>().map_or(true, |n| n > MAX_SAFE_ID) {
+        return Err("taskId is too large".into());
+    }
+    let key = field("key")?;
+    let ok = (16..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err("key must be 16-64 characters of A-Z, a-z, 0-9, _ and -".into())
+    }
+}
+
 /// A title as the card shows it: line breaks and tabs become spaces (as for the agent's own
 /// text on a card); `None` if another card-unsafe character remains (F4).
 pub fn card_title(s: &str) -> Option<String> {
@@ -333,17 +371,28 @@ pub fn card_title(s: &str) -> Option<String> {
     (!s.chars().any(card_unsafe)).then_some(s)
 }
 
+/// A character as the card shows it: line breaks and tabs as spaces, other card-unsafe
+/// characters as U+FFFD.
+fn card_shown(c: char) -> char {
+    match c {
+        '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+        c if card_unsafe(c) => '\u{FFFD}',
+        c => c,
+    }
+}
+
+/// A free text as the card shows it, whole: [`card_text`] without the cut, for a text whose
+/// every character the user must see to judge it (its length is limited where it is accepted).
+pub fn card_text_whole(s: &str) -> String {
+    s.chars().map(card_shown).collect()
+}
+
 /// A free text as the card shows it (F4): line breaks and tabs become spaces, any other
 /// card-unsafe character U+FFFD; past [`CARD_TEXT_CHARS`] it is cut, with
 /// `… (<n> characters)` after it.
 pub fn card_text(s: &str) -> String {
-    let shown = |c: char| match c {
-        '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
-        c if card_unsafe(c) => '\u{FFFD}',
-        c => c,
-    };
     let n = s.chars().count();
-    let mut out: String = s.chars().take(CARD_TEXT_CHARS).map(shown).collect();
+    let mut out: String = s.chars().take(CARD_TEXT_CHARS).map(card_shown).collect();
     if n > CARD_TEXT_CHARS {
         out.push_str(&format!("… ({n} characters)"));
     }

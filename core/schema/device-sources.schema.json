@@ -461,6 +461,23 @@
             "kind"
           ],
           "additionalProperties": false
+        },
+        {
+          "title": "Tap",
+          "description": "A notification tap: an object {taskId, key}, taskId a decimal task id and key 16-64 characters of [A-Za-z0-9_-]. A tap hands the key to its task as a signal, so it is never shown on a card.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "tap"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
         }
       ]
     },

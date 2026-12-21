@@ -201,7 +201,7 @@ mod tests {
 
     fn decl(id: &str) -> ExtProviderDecl {
         ExtProviderDecl {
- tool_origins: vec![],
+            tool_origins: vec![],
             id: id.into(),
             name: id.into(),
             key_hint: None,
@@ -252,7 +252,10 @@ mod tests {
         let key = tinfoil[0].key.as_ref().unwrap();
         assert_eq!(
             key.origins,
-            ["https://inference.tinfoil.sh", "https://websearch.tinfoil.sh"]
+            [
+                "https://inference.tinfoil.sh",
+                "https://websearch.tinfoil.sh"
+            ]
         );
         assert_eq!(
             (key.header.as_str(), key.prefix.as_str()),

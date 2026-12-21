@@ -13,7 +13,8 @@ export 'src/host_api.g.dart' show AppVersion, StagedFile;
 /// main thread.
 abstract interface class Host {
   /// The route the app was opened with (`inbox` from a notification, `chat:<id>` from an agent
-  /// notification, `export:<uri>` when a save picker's answer outlived the call that asked
+  /// notification, `tap:<task>:<key>:<id>` from an agent notification that also signals a task,
+  /// `export:<uri>` when a save picker's answer outlived the call that asked
   /// for it), once; `null` otherwise.
   Future<String?> takeRoute();
 

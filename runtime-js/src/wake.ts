@@ -78,6 +78,22 @@ export function reportedWake(wake: Wake, waiting: boolean): Wake {
   return waiting ? { active: false, at: wake.at } : wake;
 }
 
+/** Task kinds whose sleeps must wake the phone even while the awake cap pauses everything else. */
+export const MUST_FIRE_TASKS: ReadonlySet<string> = new Set(["pidroid.schedule"]);
+
+/**
+ * The earliest `until` of a sleeping task whose kind is in `MUST_FIRE_TASKS`, or null. Rust keeps an alarm for it
+ * under the awake cap; a due time already past is reported as is, and the alarm fires at once.
+ */
+export function alarmAt(inspection: HarnessInspection): number | null {
+  let earliest: number | null = null;
+  for (const t of inspection.tasks) {
+    if (!MUST_FIRE_TASKS.has(t.record.kind) || t.state.kind !== "sleeping" || t.state.until === undefined) continue;
+    if (earliest === null || t.state.until < earliest) earliest = t.state.until;
+  }
+  return earliest;
+}
+
 /** A task as `waitsOnUser` reads it: `String(id)` (as the broker names it) and its inspection state. */
 function liveTask(t: TaskInspection): LiveTask {
   return { taskId: String(t.record.id), status: t.state.kind };

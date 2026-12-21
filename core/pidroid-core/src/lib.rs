@@ -36,6 +36,7 @@ frb_hidden! {
     mod host_args;
     pub mod html_text;
     pub mod images;
+    pub mod zone;
     pub mod jsbuild;
     pub mod mcp;
     pub mod media;

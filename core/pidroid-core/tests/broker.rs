@@ -14,7 +14,7 @@ use pidroid_core::broker::{
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use proptest::prelude::*;
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// 2026-11-25T12:00:00Z.
 const NOON: u64 = 1_795_608_000_000;
@@ -1821,6 +1821,169 @@ fn mcp(args: serde_json::Value) -> Request {
     Request::new(Verb::Call, p("/mcp/docs/search"), Some(args)).unwrap()
 }
 
+/// A threaded schedule card offers no "This conversation"; the whole prompt is on the card.
+#[test]
+fn schedule_card_in_a_thread_and_whole_text() {
+    let f = fixture();
+    let b = &f.broker;
+    let prompt = format!("{}END-OF-PROMPT", "p".repeat(3_987));
+    let args = json!({"label": "x", "when": "in 2h", "message": "m", "prompt": prompt});
+    let r = Request::schedule("42", args).unwrap();
+    let GateVerdict::Ask { approval_id } = b
+        .gate("s2", Some("42"), Some("42"), "schedule_create", &[r], None)
+        .unwrap()
+    else {
+        panic!("a schedule asks");
+    };
+    let card = b.pending().unwrap().pop().unwrap();
+    assert!(card.once_allowed && !card.conversation_allowed);
+    let rows = pidroid_core::broker::card::card_details(&card.request, None);
+    let shown = &rows.iter().find(|(k, _)| k == "Prompt").unwrap().1;
+    assert_eq!(shown.chars().count(), 4_000);
+    assert!(shown.ends_with("END-OF-PROMPT"));
+    assert!(matches!(
+        b.answer(
+            &approval_id,
+            ApprovalAnswer::Allow(GrantScope::Conversation)
+        ),
+        Err(BrokerError::InvalidGrant(_))
+    ));
+    // With no message or prompt the card has no such rows.
+    let bare = Request::schedule("42", json!({"label": "x", "when": "in 2h"})).unwrap();
+    let rows = pidroid_core::broker::card::card_details(&bare, None);
+    let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["Label", "When", "Starts", "Reports back"]);
+    assert_eq!(rows[2].1, "when due");
+    assert_eq!(rows[3].1, "no");
+    // An empty message or prompt is no schedule request.
+    for k in ["message", "prompt"] {
+        let args = json!({"label": "x", "when": "in 2h", k: ""});
+        assert!(Request::schedule("42", args).is_err(), "{k}");
+    }
+}
+
+/// A schedule's optional `zone` must be a known IANA zone of at most 64 characters; the card's rows are unchanged.
+#[test]
+fn schedule_zone_is_checked_before_any_card() {
+    let with = |zone: Value| {
+        Request::schedule(
+            "42",
+            json!({"label": "x", "when": "2027-01-05 15:00 America/New_York", "zone": zone}),
+        )
+    };
+    assert!(with(json!("America/New_York")).is_ok());
+    assert!(with(json!("UTC")).is_ok());
+    for bad in [
+        json!("Mars/Olympus"),
+        json!(""),
+        json!("../etc/passwd"),
+        json!("A".repeat(65)),
+        json!(7),
+    ] {
+        assert!(with(bad.clone()).is_err(), "{bad}");
+    }
+    let f = fixture();
+    let r = with(json!("America/New_York")).unwrap();
+    f.broker
+        .gate(
+            "s1",
+            None,
+            None,
+            "schedule_create",
+            std::slice::from_ref(&r),
+            None,
+        )
+        .unwrap();
+    let card = f.broker.pending().unwrap().pop().unwrap();
+    let rows = pidroid_core::broker::card::card_details(&card.request, None);
+    let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["Label", "When", "Starts", "Reports back"]);
+    assert_eq!(rows[1].1, "2027-01-05 15:00 America/New_York");
+}
+
+/// `write /schedules/<conversation>`: asks, offers once only, and shows its arguments in six rows.
+#[test]
+fn schedule_request_asks_once_with_its_rows() {
+    let f = fixture();
+    let b = &f.broker;
+    let args = |prompt: &str| {
+        json!({
+            "label": "Stretch", "when": "in 2h", "message": "Time to stretch",
+            "prompt": prompt, "start": "on_open", "report": true,
+        })
+    };
+    let r = Request::schedule("42", args("Check the weather")).unwrap();
+    assert_eq!(b.check(&r, None), Mode::Ask);
+    let GateVerdict::Ask { approval_id } = b
+        .gate(
+            "s1",
+            None,
+            None,
+            "schedule_create",
+            std::slice::from_ref(&r),
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("a schedule asks");
+    };
+    let card = b.pending().unwrap().pop().unwrap();
+    assert!(card.once_allowed);
+    assert!(!card.conversation_allowed);
+    assert_eq!(
+        card.what,
+        "schedule_create wants to schedule work for later in this conversation"
+    );
+    let rows: Vec<_> = pidroid_core::broker::card::card_details(&card.request, None);
+    let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Label",
+            "When",
+            "Message",
+            "Prompt",
+            "Starts",
+            "Reports back"
+        ]
+    );
+    assert_eq!(rows[4].1, "when you tap the reminder");
+    assert_eq!(rows[5].1, "yes");
+    for scope in [GrantScope::Always, GrantScope::OneHour] {
+        assert!(matches!(
+            b.answer(&approval_id, ApprovalAnswer::Allow(scope)),
+            Err(BrokerError::InvalidGrant(_))
+        ));
+    }
+    b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    // A prompt past 4,000 characters is no schedule request.
+    assert!(Request::schedule("42", args(&"p".repeat(5_000))).is_err());
+    assert!(Request::schedule("42", args(&"p".repeat(4_000))).is_ok());
+    assert!(Request::schedule("42", json!({"label": "x"})).is_err());
+    assert!(Request::schedule("42", json!({"label": "x", "when": "in 2h", "x": 1})).is_err());
+    assert!(Request::schedule("abc", json!({"label": "x", "when": "in 2h"})).is_err());
+}
+
+/// A schedule's label is the notification title, so the request refuses what `notify` would refuse.
+#[test]
+fn schedule_label_follows_the_notification_title_rules() {
+    let with = |label: &str| Request::schedule("42", json!({"label": label, "when": "in 2h"}));
+    for refused in [
+        "PiDroid backup check",
+        "  pidroid backup",
+        "line\nbreak",
+        "bell\u{7}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} Family dinner",
+        "bidi\u{202e}mark",
+        "sep\u{2028}arator",
+    ] {
+        assert!(with(refused).is_err(), "{refused:?}");
+    }
+    assert!(with("\u{1f4a7} Water the plants").is_ok());
+    assert!(with("Pi droid").is_ok());
+}
+
 /// Plan 2e decision 2: "Once" covers exactly the card's arguments (as text; built from a `Value`, key order aside); "Always"
 /// covers the tool with any arguments.
 #[test]
@@ -2085,6 +2248,10 @@ fn validate_spec_paths() {
     refused(always(Verb::Write, "/fs/inbox", Prefix, Allow));
     refused(always(Verb::Call, "/fs/files", Prefix, Allow));
     refused(always(Verb::Read, "/mcp/s/t", Prefix, Allow));
+    // Scheduling is allowed once at a time; read and call do not fit; a deny is fine.
+    refused(always(Verb::Write, "/schedules/42", Prefix, Allow));
+    refused(always(Verb::Read, "/schedules/42", Prefix, Deny));
+    set(always(Verb::Write, "/schedules/42", Prefix, Deny)).unwrap();
     // A label is card-safe.
     let mut labelled = always(Verb::Read, "/device/test-items/3", Exact, Allow);
     labelled.label = Some("a\u{202E}b".into());

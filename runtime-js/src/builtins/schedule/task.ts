@@ -1,0 +1,279 @@
+// The durable task behind one schedule. It sleeps until the due time without holding a process, survives a restart
+// (the extension registers its definition), and then, by the schedule's fields:
+//
+// - `message`: posts a notification (title the label, text the message) and writes a `pidroid.scheduled-notice` entry.
+// - `prompt`: delivers it into the conversation as a `pidroid.scheduled-input` (`start: "on_open"`: only once the user
+//   taps the notification, within 7 days).
+// - `report`: waits for the agent's reply (at most a day) and posts the start of it as a notification.
+//
+// The agent's prompt is never notification text. `schedule_cancel` wakes the task with `Cancel` and marks the item
+// cancelled; every phase that acts reads the item first and does nothing once it is no longer the status it expects.
+// Notifications go through `pidroid:device` from outside commits; a crash after one is posted and before the commit
+// that records it reruns the phase, so the user can see that notification twice. A failed post never stops delivery:
+// its error code goes into the item's note.
+import { defineTask, SubmissionSettled, type ConversationId, type Tx } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import { NotificationTapped, notify } from "pidroid:device";
+import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND } from "../../ui-feed.ts";
+import { Cancel, Schedules, type ScheduleItem, type ScheduleTaskInput } from "./doc.ts";
+
+declare const crypto: { getRandomValues<T extends Uint8Array>(a: T): T };
+
+type Phase =
+  | { phase: "wait" }
+  | { phase: "due"; nonce?: string }
+  /** `unshown`: the `on_open` reminder could not be posted, so the prompt goes now and says so. */
+  | { phase: "deliver"; unshown?: boolean }
+  | { phase: "report" };
+
+export const SCHEDULE_TASK = "pidroid.schedule";
+
+const DAY = 86_400_000;
+/** How long an `on_open` schedule waits for the user's tap. */
+const OPEN_WINDOW = 7 * DAY;
+/** How long a reporting schedule waits for the agent's reply. */
+const REPORT_WINDOW = DAY;
+/** The most code points of the reply a report notification shows. */
+const MAX_REPORT = 300;
+
+/** A random key of 32 lowercase hex characters: only this task and its notification know it. */
+function nonce(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The text of the input delivered to the agent. `unshown`: the reminder notification the prompt was to wait behind
+ * could not be posted, so the agent is told to let the user know in the conversation.
+ */
+export function deliveryText(input: Pick<ScheduleTaskInput, "label" | "prompt" | "report">, unshown = false): string {
+  const missed = unshown
+    ? "\n\nThe reminder notification for this action couldn't be shown, so the user hasn't seen it. Tell them about it in your reply."
+    : "";
+  const report = input.report
+    ? "\n\nYour reply's first sentence is shown to the user in a notification, so start with a one-sentence summary of the outcome."
+    : "";
+  return `This is the scheduled action "${input.label}" that the user set up earlier. Carry it out now:\n\n${input.prompt ?? ""}${missed}${report}`;
+}
+
+/** The first paragraph of `text`, at most 300 code points. */
+export function reportText(text: string): string {
+  const first = text.trim().split(/\n\s*\n/)[0]?.trim() ?? "";
+  const points = Array.from(first);
+  return points.length <= MAX_REPORT ? first : points.slice(0, MAX_REPORT).join("");
+}
+
+/** The entry data of a scheduled entry: the feed shows `label` (never empty) and `message`. */
+function entryData(input: ScheduleTaskInput, withMessage: boolean) {
+  return {
+    scheduleId: input.scheduleId,
+    label: input.label,
+    ...(withMessage && input.message !== undefined ? { message: input.message } : {}),
+    dueAt: input.dueAt,
+  };
+}
+
+/** Posts a notification into the conversation; the failure's code as a note, or `undefined` once it is posted. */
+async function post(
+  args: { title: string; text: string; conversationId: string; tap?: { taskId: string; key: string } },
+  context: Context,
+): Promise<string | undefined> {
+  try {
+    await notify(args, context);
+    return undefined;
+  } catch (e) {
+    const code = (e as { code?: unknown } | null)?.code;
+    return `notification not shown: ${typeof code === "string" ? code : e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+/** The schedule's item in the conversation document read through `tx`. */
+async function itemOf(tx: Tx, conversationId: ConversationId, scheduleId: string) {
+  const doc = await tx.doc(Schedules, conversationId);
+  return { doc, item: doc.items.find(entry => entry.id === scheduleId) };
+}
+
+/** `items` with the schedule's item changed by `patch`, its note joined to any note it has. */
+function patched(items: readonly ScheduleItem[], scheduleId: string, patch: Partial<ScheduleItem>): ScheduleItem[] {
+  return items.map(entry => {
+    if (entry.id !== scheduleId) return entry;
+    const note = [entry.note, patch.note].filter(n => n !== undefined).join("; ");
+    return { ...entry, ...patch, ...(note === "" ? {} : { note }) };
+  });
+}
+
+/** The task's outcome once its item left the status it acted on: aborted when the item was cancelled. */
+function ended(item: ScheduleItem | undefined) {
+  return {
+    status: "terminal" as const,
+    outcome:
+      item?.status === "cancelled"
+        ? { status: "aborted" as const, reason: "cancelled" }
+        : { status: "completed" as const, result: {} },
+  };
+}
+
+export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
+  name: SCHEDULE_TASK,
+  version: 1,
+  initial: () => ({ phase: "wait" }),
+  phases: {
+    // The tap key is made here, in the commit that enters `due`, so every rerun of `due` posts the same key.
+    wait: (task, runtime, context) =>
+      runtime.commit(async tx => {
+        const { item } = await itemOf(tx, runtime.conversationId, task.input.scheduleId);
+        if (item !== undefined && item.status !== "pending") return ended(item);
+        return {
+          status: "sleeping",
+          signals: [Cancel.key("cancel")],
+          until: task.input.dueAt,
+          checkpoint: { phase: "due", ...(task.input.start === "on_open" ? { nonce: nonce() } : {}) },
+        };
+      }, context),
+
+    due: async (task, runtime, context) => {
+      const { input } = task;
+      const conversationId = String(runtime.conversationId);
+      const key = task.state.checkpoint.nonce;
+      if (task.state.wake?.reason === "signal") {
+        return runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted", reason: "cancelled" } }), context);
+      }
+      // A cheap look before posting; the commit below checks again.
+      const before = (await runtime.snapshot(Schedules, runtime.conversationId, context))?.items.find(
+        entry => entry.id === input.scheduleId,
+      );
+      if (before?.status !== "pending") return runtime.commit(() => ended(before), context);
+
+      const note =
+        input.message === undefined
+          ? undefined
+          : await post(
+              {
+                title: input.label,
+                text: input.message,
+                conversationId,
+                ...(input.start === "on_open" && key !== undefined ? { tap: { taskId: String(task.id), key } } : {}),
+              },
+              context,
+            );
+      const handle = input.message === undefined ? undefined : await runtime.conversation(runtime.conversationId, context);
+      await runtime.commit(async tx => {
+        const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
+        if (item?.status !== "pending") return ended(item);
+        if (handle !== undefined) {
+          await handle.admit(tx, { type: "write", entry: { kind: SCHEDULED_NOTICE_KIND, data: entryData(input, true) } });
+        }
+        const now = runtime.now();
+        if (input.prompt === undefined) {
+          doc.items = patched(doc.items, input.scheduleId, { status: "done", finishedAt: now, ...(note ? { note } : {}) });
+          return { status: "terminal", outcome: { status: "completed", result: {} } };
+        }
+        if (note) doc.items = patched(doc.items, input.scheduleId, { note });
+        if (input.start === "on_open" && key !== undefined) {
+          // No notification carries the tap, so nobody could open it: the prompt goes now instead.
+          if (note) return { status: "running", checkpoint: { phase: "deliver", unshown: true } };
+          doc.items = patched(doc.items, input.scheduleId, { status: "waiting" });
+          return {
+            status: "sleeping",
+            // The due sleep's deadline expired its "cancel" key, so this wait has a key of its own.
+            signals: [Cancel.key("cancel-open"), NotificationTapped.key(key)],
+            // From now, not from the due time: a phone that was off past the window still gets the full week.
+            until: Math.max(input.dueAt, now) + OPEN_WINDOW,
+            checkpoint: { phase: "deliver" },
+          };
+        }
+        return { status: "running", checkpoint: { phase: "deliver" } };
+      }, context);
+    },
+
+    deliver: async (task, runtime, context) => {
+      const { input } = task;
+      const wake = task.state.wake;
+      const handle = await runtime.conversation(runtime.conversationId, context);
+      await runtime.commit(async tx => {
+        const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
+        if (item?.status !== "pending" && item?.status !== "waiting") return ended(item);
+        if (wake?.reason === "signal" && wake.signal === Cancel.name) {
+          return { status: "terminal", outcome: { status: "aborted", reason: "cancelled" } };
+        }
+        const now = runtime.now();
+        if (wake?.reason === "expired") {
+          doc.items = patched(doc.items, input.scheduleId, { status: "done", finishedAt: now, note: "not opened" });
+          return { status: "terminal", outcome: { status: "completed", result: {} } };
+        }
+        if (handle === undefined) {
+          doc.items = patched(doc.items, input.scheduleId, { status: "failed", finishedAt: now, note: "conversation not found" });
+          return { status: "terminal", outcome: { status: "completed", result: {} } };
+        }
+        // The request id makes a rerun of this commit find the input it admitted instead of admitting a second.
+        await handle.admit(tx, {
+          type: "input",
+          requestId: `sched:${task.id}:1`,
+          content: deliveryText(input, task.state.checkpoint.unshown === true),
+          whenBusy: "followUp",
+          onAbort: "keep",
+          entry: { kind: SCHEDULED_INPUT_KIND, data: entryData(input, false) },
+          ...(input.report ? { notify: { taskId: task.id, key: "settled" } } : {}),
+        });
+        if (!input.report) {
+          doc.items = patched(doc.items, input.scheduleId, { status: "done", finishedAt: now });
+          return { status: "terminal", outcome: { status: "completed", result: {} } };
+        }
+        doc.items = patched(doc.items, input.scheduleId, { status: "running" });
+        // A failed run settles its own inputs `unanswered`, but an input queued behind another run's failure stays queued
+        // (`afterFailedRun: "keep"`) until a later run places it, so the wait has a deadline.
+        return {
+          status: "sleeping",
+          signals: [SubmissionSettled.key("settled")],
+          until: now + REPORT_WINDOW,
+          checkpoint: { phase: "report" },
+        };
+      }, context);
+    },
+
+    report: async (task, runtime, context) => {
+      const { input } = task;
+      const conversationId = String(runtime.conversationId);
+      const settled = await runtime.readSignal(SubmissionSettled, "settled", context);
+      let status: "done" | "failed";
+      let text: string | undefined;
+      let note: string | undefined;
+      if (settled?.kind === "value" && settled.value.status === "done") {
+        status = "done";
+        const answer = settled.value.answer === undefined ? undefined : await runtime.entry(settled.value.answer, context);
+        const reply = (answer?.model ?? [])
+          .flatMap(message => (message.role === "assistant" ? message.content : []))
+          .flatMap(block => (block.type === "text" ? [block.text] : []))
+          .join("\n\n");
+        text = reportText(reply) || `"${input.label}" finished.`;
+      } else if (settled?.kind === "value") {
+        status = "failed";
+        text = `"${input.label}" didn't finish.`;
+        note = settled.value.status === "unanswered" ? settled.value.reason : undefined;
+      } else {
+        status = "failed";
+        text = `"${input.label}" didn't finish.`;
+        note = "no reply within a day";
+      }
+
+      // A schedule cancelled while its run was going gets no report.
+      const before = (await runtime.snapshot(Schedules, runtime.conversationId, context))?.items.find(
+        entry => entry.id === input.scheduleId,
+      );
+      if (before?.status !== "running") return runtime.commit(() => ended(before), context);
+      const failure = text === undefined ? undefined : await post({ title: input.label, text, conversationId }, context);
+      await runtime.commit(async tx => {
+        const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
+        if (item?.status !== "running") return ended(item);
+        const joined = [note, failure].filter(n => n !== undefined).join("; ");
+        doc.items = patched(doc.items, input.scheduleId, {
+          status,
+          finishedAt: runtime.now(),
+          ...(joined === "" ? {} : { note: joined }),
+        });
+        return { status: "terminal", outcome: { status: "completed", result: {} } };
+      }, context);
+    },
+  },
+  abort: (_task, runtime, context) =>
+    runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted", reason: "cancelled" } }), context),
+});

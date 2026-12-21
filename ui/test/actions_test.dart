@@ -404,4 +404,36 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('scheduled_origin_shows_marker', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ConversationPage(gateway: gateway, host: FakeHost()),
+        ),
+      ),
+    );
+    gateway.conversationController.add(
+      conversation([
+        const UiItem(
+          key: 'u1',
+          kind: UiItemKind.user,
+          text: 'Scheduled: Water plants',
+          origin: 'scheduled',
+          redacted: false,
+          truncatedBytes: 0,
+        ),
+      ]),
+    );
+    gateway.liveController.add(live());
+    await tester.pumpAndSettle();
+    final marker = find.text('Scheduled');
+    expect(marker, findsOneWidget);
+    expect(find.byIcon(Icons.schedule), findsOneWidget);
+    expect(
+      find.ancestor(of: marker, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+  });
 }

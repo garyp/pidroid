@@ -35,8 +35,11 @@ import java.security.SecureRandom
  *   `vfs/workspace` and `vfs/inbox`). In the background no app may start an activity
  *   ("Restrictions on starting activities from the background"), so the chooser waits behind a
  *   notification on [CHANNEL]: a tap on a system-sent `PendingIntent` may start it.
- * - `notify` `{title, text, conversationId?}`: an agent notification on [CHANNEL] with the
- *   sub-text [SUB_TEXT] (F10); tapping it opens `chat:<conversationId>` (or the Inbox).
+ * - `notify` `{title, text, conversationId?, tap?}`: an agent notification on [CHANNEL] with the
+ *   sub-text [SUB_TEXT] (F10); tapping it opens `chat:<conversationId>` (or the Inbox). With
+ *   `tap` `{taskId, key}` (Rust allows it only with `conversationId`) the tap's route is
+ *   `tap:<taskId>:<key>:<conversationId>` ([Routes.tap]): the app opens the conversation and
+ *   hands `key` to the task as a signal.
  * - `open` `{url}` (Task 15, G2: any scheme, already approved with the exact URI on
  *   the card): `Intent(ACTION_VIEW, Uri.parse(url))` and only that ([viewIntent]), as the
  *   "Common intents" and "Sending the user to another app" guides build a link: no
@@ -165,7 +168,13 @@ object DeviceProvider {
         require(DeviceLimits.notifyTextFits(text)) { "text is too long" }
         checkCanPost(ctx)
         val conversation = args.optString("conversationId")
-        val route = (if (conversation.isEmpty()) null else Routes.chat(conversation)) ?: Routes.INBOX
+        val tap = args.optJSONObject("tap")
+        val chat = when {
+            conversation.isEmpty() -> null
+            tap != null -> Routes.tap(tap.optString("taskId"), tap.optString("key"), conversation)
+            else -> Routes.chat(conversation)
+        }
+        val route = chat ?: Routes.INBOX
         val open = PendingIntent.getActivity(ctx, REQUEST, openIntent(ctx, route), PendingIntent.FLAG_IMMUTABLE)
         val n = base(ctx, title, text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -182,6 +191,8 @@ object DeviceProvider {
      */
     fun openIntent(ctx: Context, route: String): Intent =
         Intent(ctx, MainActivity::class.java)
+            // The identifier tells PendingIntents apart (extras do not): a tap route carries its key, so
+            // two notifications for one conversation never share an intent.
             .setIdentifier(if (route == Routes.INBOX) "agent-inbox" else route)
             .putExtra(MainActivity.EXTRA_ROUTE, route)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)

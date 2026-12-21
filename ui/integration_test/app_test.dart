@@ -3215,6 +3215,82 @@ describe("$name", () => {
     await waitFor(tester, anyText('"shown": "notification"'));
   });
 
+  pidroidTest('schedule_reminder_fires', (tester) async {
+    // A reminder scheduled a minute ahead: the card shows when it runs, in the phone's zone;
+    // with the app in the background the alarm fires, the notification posts, and tapping it
+    // opens the conversation, whose feed shows the scheduled entry. Takes about 80 s.
+    await startApp(tester);
+    await openNewConversation(tester);
+    final id = _conv!.conversationId;
+    final before = await callTool(tester, 'schedule_create', {
+      'label': 'Journey water',
+      'after': '1m',
+      'message': 'Water the tomatoes',
+    });
+    final card = await cardWith(tester, 'Water the tomatoes');
+    await waitFor(
+      tester,
+      find.descendant(of: card, matching: anyText('in 1m')),
+    );
+    await answerCard(tester, card, 'Allow');
+    await waitAnswer(tester, before, 'Scheduled s-');
+    final away = _lifecycle.away;
+    drive('home ; sleep 75 ; shade ; tap Journey water');
+    await awayAndBack(tester, away, timeout: const Duration(seconds: 180));
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId == id,
+      'the reminder\'s conversation shown (now ${_conv?.conversationId}, want $id)',
+    );
+    await waitFor(tester, anyText('Scheduled: Journey water'));
+  });
+
+  pidroidTest('schedule_on_open_tap_delivers', (tester) async {
+    // A time in another zone: the card names the zone, and a time the clocks skip is refused.
+    // Then a remind-then-act schedule: the reminder fires in the background, and tapping it
+    // delivers the prompt to the agent (the mock answers it).
+    await startApp(tester);
+    await openNewConversation(tester);
+    final id = _conv!.conversationId;
+    final zoned = await callTool(tester, 'schedule_create', {
+      'label': 'Journey zoned',
+      'at': '2027-03-14T02:30',
+      'zone': 'America/New_York',
+      'message': 'Spring forward',
+    });
+    // 02:30 on that day does not exist in New York. The card names the zone; the tool resolves
+    // the time once allowed and refuses it.
+    final zonedCard = await cardWith(
+      tester,
+      '2027-03-14 02:30 America/New_York',
+    );
+    await answerCard(tester, zonedCard, 'Allow');
+    // The mock's echo drops Markdown marks such as `_`, so match the suggested time.
+    await waitAnswer(tester, zoned, 'Use 2027-03-14 03:30 or another time');
+    final before = await callTool(tester, 'schedule_create', {
+      'label': 'Journey review',
+      'after': '1m',
+      'message': 'Review the garden plan',
+      'prompt': 'Summarize the garden plan for the user.',
+      'start': 'on_open',
+    });
+    final card = await cardWith(tester, 'Review the garden plan');
+    await answerCard(tester, card, 'Allow');
+    await waitAnswer(tester, before, 'Scheduled s-');
+    final answers = _answers().length;
+    final away = _lifecycle.away;
+    drive('home ; sleep 75 ; shade ; tap Journey review');
+    await awayAndBack(tester, away, timeout: const Duration(seconds: 180));
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId == id,
+      'the reminder\'s conversation shown (now ${_conv?.conversationId}, want $id)',
+    );
+    await waitFor(tester, anyText('Scheduled: Journey review'));
+    // The delivered prompt is a turn: the mock answers it.
+    await waitAnswer(tester, answers, 'Hello there.');
+  });
+
   pidroidTest('share_text', (tester) async {
     // share asks; Allow opens the system share sheet over the app (Back closes it).
     await startApp(tester);

@@ -105,7 +105,7 @@ mod tests {
 
     fn route(provider: &str, origin: &str, prefix: &str, methods: Option<&[&str]>) -> ModelRoute {
         ModelRoute {
- tool: false,
+            tool: false,
             provider: provider.into(),
             origin: origin.into(),
             path_prefix: Some(prefix.into()),

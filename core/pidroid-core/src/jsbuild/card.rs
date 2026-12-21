@@ -403,7 +403,7 @@ mod tests {
         candidate.providers.insert(
             "zz-card-test".into(),
             vec![ExtProviderDecl {
- tool_origins: vec![],
+                tool_origins: vec![],
                 id: "ext-zz-card-test".into(),
                 name: "Zed".into(),
                 key_hint: None,

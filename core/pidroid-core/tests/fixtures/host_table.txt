@@ -36,6 +36,9 @@ sql_run
 sql_run_counted
 surface_apply
 surface_update
+time_local
+time_now
+time_resolve
 ui_conversation
 ui_conversations
 ui_skills

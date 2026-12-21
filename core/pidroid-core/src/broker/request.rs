@@ -31,6 +31,7 @@ use super::capability::{compact_json, is_identifier, parse_http_url};
 use super::path::{self, ResourcePath, Root, Verb};
 use super::wire;
 use crate::device::decl;
+use crate::device::kinds::{self, TextRule};
 
 /// A validated request. Built only by [`Request::new`] and the builders that call it.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +55,30 @@ fn bad(msg: impl Into<String>) -> RequestError {
 
 /// The text of an object no request writes arguments into.
 const NO_ARGS: &str = "{}";
+
+/// Limits on a schedule request's text arguments, in characters.
+const SCHEDULE_LABEL_MAX: usize = 100;
+const SCHEDULE_WHEN_MAX: usize = 96;
+/// The longest `zone` a schedule request may carry.
+const SCHEDULE_ZONE_MAX: usize = 64;
+const SCHEDULE_MESSAGE_MAX: usize = 1_000;
+const SCHEDULE_PROMPT_MAX: usize = 4_000;
+
+/// A schedule's label is the notification title, so it must pass the `notify` title rules (`card_title`,
+/// no title posing as PiDroid) and hold no line break, which a title would turn into a space.
+fn schedule_label_checked(label: &str) -> Result<(), RequestError> {
+    let rule = TextRule {
+        card_title: true,
+        ..TextRule::default()
+    };
+    let plain = kinds::card_title(label).is_some_and(|shown| shown == label);
+    if plain && kinds::check_text(label, rule).is_ok() {
+        return Ok(());
+    }
+    Err(bad(
+        "a schedule's label is the notification title: no line breaks, control or invisible formatting characters, and it cannot start with \"PiDroid\"",
+    ))
+}
 
 /// Whether `m` is an HTTP method token (RFC 9110 `token`).
 fn is_method_token(m: &str) -> bool {
@@ -116,6 +141,7 @@ impl Request {
             Root::Model => Self::plain(verb, path, args, &[Verb::Call]),
             Root::Ui => Self::plain(verb, path, args, &[Verb::Write]),
             Root::Device => Self::device_checked(verb, path, args),
+            Root::Schedules => Self::schedule_checked(verb, path, args),
         }
     }
 
@@ -236,6 +262,76 @@ impl Request {
         })
     }
 
+    /// A `schedules` request: `write` with the schedule's arguments, each checked for the card.
+    fn schedule_checked(
+        verb: Verb,
+        path: ResourcePath,
+        args: Map<String, Value>,
+    ) -> Result<Self, RequestError> {
+        if verb != Verb::Write {
+            return Err(bad(format!("{verb} does not apply to {path}")));
+        }
+        for (k, v) in &args {
+            let shown = || k.chars().take(64).collect::<String>();
+            match (k.as_str(), v) {
+                ("report", Value::Bool(_)) => {}
+                ("report", _) => return Err(bad("a schedule's report must be a boolean")),
+                ("start", Value::String(s)) => {
+                    if !matches!(s.as_str(), "due" | "on_open") {
+                        return Err(bad("a schedule's start is due or on_open"));
+                    }
+                }
+                ("label" | "when" | "message" | "prompt", Value::String(s)) => {
+                    let max = match k.as_str() {
+                        "label" => SCHEDULE_LABEL_MAX,
+                        "when" => SCHEDULE_WHEN_MAX,
+                        "message" => SCHEDULE_MESSAGE_MAX,
+                        _ => SCHEDULE_PROMPT_MAX,
+                    };
+                    let n = s.chars().count();
+                    if !(1..=max).contains(&n) {
+                        return Err(bad(format!(
+                            "a schedule's {k} must be 1 to {max} characters"
+                        )));
+                    }
+                    if k == "label" {
+                        schedule_label_checked(s)?;
+                    }
+                }
+                ("zone", Value::String(s)) => {
+                    // The card shows the zone, so a name the tz database does not know is no request.
+                    if s.chars().count() > SCHEDULE_ZONE_MAX || jiff::tz::db().get(s).is_err() {
+                        return Err(bad(
+                            "a schedule's zone must be an IANA time zone name such as America/New_York",
+                        ));
+                    }
+                }
+                ("label" | "when" | "message" | "prompt" | "start" | "zone", _) => {
+                    return Err(bad(format!("a schedule's {k} must be a string")));
+                }
+                _ => {
+                    return Err(bad(format!(
+                        "a schedule request takes label, when, message, prompt, start, report and zone, not {:?}",
+                        shown()
+                    )))
+                }
+            }
+        }
+        for required in ["label", "when"] {
+            if !args.contains_key(required) {
+                return Err(bad(format!("a schedule request needs a {required}")));
+            }
+        }
+        let args_text = serde_json::to_string(&args).expect("a map serializes");
+        Ok(Self {
+            verb,
+            target: path.clone(),
+            path,
+            args,
+            args_text,
+        })
+    }
+
     fn device_checked(
         verb: Verb,
         path: ResourcePath,
@@ -320,6 +416,13 @@ impl Request {
             path::model(provider).map_err(|e| bad(e.0))?,
             None,
         )
+    }
+
+    /// `write /schedules/<conversation_id>` with a schedule's arguments (`label`, `when`, and
+    /// optionally `message`, `prompt`, `start`, `report`, `zone`).
+    pub fn schedule(conversation_id: &str, args: Value) -> Result<Self, RequestError> {
+        let path = path::schedules(conversation_id).map_err(|e| bad(e.0))?;
+        Self::new(Verb::Write, path, Some(args))
     }
 
     /// `write /ui/surfaces`.

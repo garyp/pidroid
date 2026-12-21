@@ -4787,6 +4787,7 @@ dependencies = [
  "ignore",
  "image",
  "ipnet",
+ "jiff",
  "jni",
  "jsonschema 0.65.0",
  "libc",

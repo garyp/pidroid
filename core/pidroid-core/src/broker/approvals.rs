@@ -1317,13 +1317,16 @@ fn picked_specs(
 }
 
 /// Whether a card for `req` may offer a lasting scope at all: not on a device source that is
-/// granted once at a time only (`lasting: false`, share; preflight H17).
+/// granted once at a time only (`lasting: false`, share; preflight H17), and not for scheduling work.
 fn lasting_offered(req: &Request) -> bool {
     let family = req.target().family_root();
-    family.root() != Root::Device
-        || crate::device::decl::sources()
+    match family.root() {
+        Root::Schedules => false,
+        Root::Device => crate::device::decl::sources()
             .get(family.as_str())
-            .is_none_or(|src| src.lasting)
+            .is_none_or(|src| src.lasting),
+        _ => true,
+    }
 }
 
 /// The path and match a lasting `Allow` of `req` grants (not a site answer): see
@@ -1359,6 +1362,9 @@ fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), St
             }
         }
         Root::Mcp | Root::Model | Root::Ui => (req.path().clone(), Match::Prefix),
+        Root::Schedules => {
+            return Err("scheduling work is allowed once at a time: allow it once".into())
+        }
     })
 }
 
@@ -1763,6 +1769,23 @@ mod tests {
             );
         }
         assert!(b.pending().unwrap().is_empty());
+    }
+
+    /// A schedule request offers no lasting scope: `request_grant` for it is refused at the
+    /// gate, with no card.
+    #[test]
+    fn request_grant_schedule_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let schedule = json!({"verb": "write", "path": "/schedules/42",
+                              "args": {"label": "x", "when": "in 2h"}});
+        let v = check(&b, "t", REQUEST_GRANT, schedule.clone());
+        assert_eq!(v["verdict"], "invalid", "{v}");
+        assert!(b.pending().unwrap().is_empty());
+        assert_eq!(
+            check(&b, "t2", "schedule_create", schedule)["verdict"],
+            "ask"
+        );
     }
 
     /// Final review M5: `request_grant` for a source allowed one use at a time (share) is

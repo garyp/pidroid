@@ -485,7 +485,14 @@ mod tests {
                 ]),
                 pidroid: BTreeMap::from([(
                     "device".to_owned(),
-                    names(&["ext", "share", "notify", "open", "calendar"]),
+                    names(&[
+                        "ext",
+                        "share",
+                        "notify",
+                        "NotificationTapped",
+                        "open",
+                        "calendar",
+                    ]),
                 )]),
                 test: BTreeMap::from([
                     (
@@ -651,7 +658,9 @@ mod tests {
             "{device}"
         );
         assert!(
-            device.contains("export const { ext, share, notify, open, calendar }"),
+            device.contains(
+                "export const { ext, share, notify, NotificationTapped, open, calendar }"
+            ),
             "{device}"
         );
         assert!(m.source("pidroid:device@other").is_err());

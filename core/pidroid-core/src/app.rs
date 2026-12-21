@@ -43,8 +43,8 @@
 //! long it keeps the process awake. While the wake is active and no UI is attached
 //! ([`App::set_ui_visible`]: the app process is in the foreground), a window runs; after
 //! [`AWAKE_CAP_MS`] of it the work is paused as after a user Stop (the plan is
-//! [`WakePlan::OFF`] and nothing resumes), with an `AwakePaused` notice and
-//! [`Platform::awake_paused`] (Android's notification with **Keep going**). The window runs
+//! [`WakePlan::OFF`] and nothing resumes, but for the must-fire alarm below), with an
+//! `AwakePaused` notice and [`Platform::awake_paused`] (Android's notification with **Keep going**). The window runs
 //! while the plan before the cap would hold the wakelock (active work, or a sleep due within
 //! the grace window, so a short poll loop counts as awake throughout), on the clock's
 //! monotonic time ([`crate::broker::Clock::monotonic_ms`]: a wall-clock change does not move
@@ -61,7 +61,11 @@
 //! restart that fails it), so it delays plans only briefly. A boot pushes the current flag
 //! once booted and [`App::app_opened`] always unpauses the runtime, so a clearing call lost
 //! to a racing restart cannot leave the runtime paused. Opening the app ([`App::app_opened`]) or [`App::keep_going`]
-//! clears the pause, and the next window starts then. The pause is in memory only (preflight
+//! clears the pause, and the next window starts then. The one exception to the OFF plan is the
+//! must-fire alarm: the runtime reports the earliest sleep of a schedule task as
+//! [`WakeState::alarm_at_ms`], the paused plan keeps just that alarm ([`capped`], no service,
+//! no wakelock), and when it fires [`App::alarm`] clears the pause as Keep going does. A user
+//! Stop cancels it too. The pause is in memory only (preflight
 //! P16): after a process death the window starts over, and a boot dismisses any `AwakePaused`
 //! notice left. That is accepted: it is a battery guard, not a boundary, and the OFF plan
 //! cancels the alarm, so nothing restarts the process by itself.
@@ -136,7 +140,7 @@ use crate::ui::api::types::{
 };
 use crate::ui::ConvFeed;
 use crate::waker::{
-    plan_with, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
+    capped, plan_with, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
     MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
 };
 use zeroize::Zeroizing;
@@ -808,14 +812,45 @@ impl App {
     /// platform started the service for the alarm; the plan stops it if nothing is due, also
     /// while paused or `Failed`). Before [`App::start`] it does nothing: `start` wakes the
     /// agent and applies a plan itself.
+    ///
+    /// Under the awake cap's pause (and no user Stop) an alarm at or past the must-fire time
+    /// ([`WakeState::alarm_at_ms`]) is the schedule's: it clears the pause as
+    /// [`App::keep_going`] does, then wakes the agent.
     pub fn alarm(self: &Arc<Self>) {
-        self.wake();
-        if let Some(rt) = self.rt.get() {
-            let app = self.clone();
+        let Some(rt) = self.rt.get() else {
+            self.wake();
+            return;
+        };
+        let app = self.clone();
+        if self.schedule_alarm_due() {
             rt.spawn(async move {
+                if app.clear_awake_pause().await {
+                    app.wake();
+                }
                 app.reapply().await;
             });
+            return;
         }
+        self.wake();
+        rt.spawn(async move {
+            app.reapply().await;
+        });
+    }
+
+    /// Whether the awake cap's pause holds (without a user Stop) and the runtime's must-fire
+    /// alarm is due.
+    fn schedule_alarm_due(&self) -> bool {
+        if self.paused.load(Ordering::SeqCst) || !self.awake.lock().unwrap().paused {
+            return false;
+        }
+        let now = self.cfg.agent.clock.now_ms();
+        let alarm = self
+            .wake
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|rx| rx.borrow().alarm_at_ms);
+        alarm.is_some_and(|at| at <= now)
     }
 
     /// The user opened the app: unpauses (a user Stop and the awake cap's pause), boots the
@@ -1202,6 +1237,14 @@ impl App {
     #[cfg(feature = "test-hooks")]
     pub fn debug_panic_next_close(&self) {
         self.panic_next_close.store(true, Ordering::SeqCst);
+    }
+
+    /// Test-only: a user Stop on a running app. A real one only exists as a process start with
+    /// `paused` ([`App::start`]); this sets the same flag and applies the plan.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_user_stop(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+        self.reapply().await;
     }
 
     /// Test-only: the next `n` fresh reports a close for waiting on the user asks for
@@ -1734,6 +1777,7 @@ impl App {
                     Some(retry_at) => WakeState {
                         active: false,
                         at_ms: Some(retry_at),
+                        alarm_at_ms: wake.alarm_at_ms,
                         ..WakeState::IDLE
                     },
                     None => wake,
@@ -1741,7 +1785,12 @@ impl App {
                 let paused = self.paused.load(Ordering::SeqCst);
                 let next = plan_with(wake, now, paused, self.cfg.heartbeat_ms);
                 if self.awake_cap(next.wakelock_ms.is_some()).await {
-                    WakePlan::OFF
+                    // Only the cap's pause keeps the must-fire alarm; a user Stop cancels it.
+                    if paused {
+                        WakePlan::OFF
+                    } else {
+                        capped(wake.alarm_at_ms)
+                    }
                 } else {
                     next
                 }

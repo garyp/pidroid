@@ -5,11 +5,11 @@
 import type { ConversationId, DocumentReader, Harness, SignalResult, TaskId } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { defineSignal } from "@earendil-works/pi-durable";
-import { lit, obj, union } from "@earendil-works/pi-schema";
+import { lit, num, obj, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Request, Verb } from "./generated/capabilities";
 import { hostCall } from "./host.ts";
-import { fsPath as fsResourcePath, mcpPath, modelPath, netPath, SURFACES_PATH } from "./paths.ts";
+import { fsPath as fsResourcePath, mcpPath, modelPath, netPath, schedulePath, SURFACES_PATH } from "./paths.ts";
 import { resolveToolPath } from "./tool-paths.ts";
 
 export type { Request, Verb };
@@ -19,6 +19,17 @@ export const ApprovalSignal = defineSignal({
   name: "pidroid.approval",
   version: 1,
   schema: obj({ decision: union([lit("allow"), lit("deny")]) }),
+});
+
+/**
+ * A tap on a notification the task posted with `tap: {taskId, key}` (`pidroid:device` `notify`). The task sleeps on
+ * `NotificationTapped.key(<key>)`; the key is a nonce only the task and the notification know, so another app that
+ * forges the launch intent cannot wake it. `at` is when the tap reached the runtime.
+ */
+export const NotificationTapped = defineSignal({
+  name: "pidroid.notification-tapped",
+  version: 1,
+  schema: obj({ at: num() }),
 });
 
 /** What a call of a tool uses, from its arguments, its conversation's cwd and the conversation's id. */
@@ -126,6 +137,27 @@ export function modelRequest(provider: string): Request {
 /** `write /ui/surfaces`. */
 export function surfaceRequest(): Request {
   return { verb: "write", path: SURFACES_PATH };
+}
+
+/** The arguments of a `schedules` request: what the approval card shows. */
+export type ScheduleRequestArgs = {
+  label: string;
+  when: string;
+  message?: string;
+  prompt?: string;
+  start?: "due" | "on_open";
+  report?: boolean;
+  /** The IANA zone of an `at` the model gave in another zone; `when` already names it. */
+  zone?: string;
+};
+
+/** `write /schedules/<conversationId>` with the schedule's arguments (keys sorted, as Rust stores them). */
+export function scheduleRequest(args: ScheduleRequestArgs, conversationId: string): Request {
+  const sorted: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (v !== undefined) sorted[k] = v;
+  }
+  return { verb: "write", path: schedulePath(conversationId), args: sorted as JsonObject };
 }
 
 /**
@@ -460,4 +492,21 @@ export function bindHarness(h: Harness | undefined): void {
 export async function deliverApproval(taskId: string, approvalId: string, decision: "allow" | "deny"): Promise<SignalResult> {
   if (!harness) throw new Error("not booted");
   return harness.signal(Number(taskId) as TaskId, ApprovalSignal, approvalId, { decision }, BACKGROUND_CONTEXT);
+}
+
+/**
+ * Delivers a tap on a notification to task `taskId` under `key`. The tap comes from an intent any app can send, so
+ * nothing about it is trusted: a task that is finished or gone takes no signal, and a wrong key on a live task is kept
+ * under a key the task never waits on, so it wakes nothing. None of that is an error. Resolves with what Durable answered, or `"failed"` when the delivery itself threw.
+ */
+export async function deliverNotificationTap(taskId: string, key: string): Promise<SignalResult | "failed"> {
+  if (!harness) throw new Error("not booted");
+  const id = Number(taskId);
+  if (!Number.isSafeInteger(id) || id < 1) return "not_found";
+  try {
+    return await harness.signal(id as TaskId, NotificationTapped, key, { at: Date.now() }, BACKGROUND_CONTEXT);
+  } catch (e) {
+    console.debug(`notification tap for task ${taskId} not delivered: ${e instanceof Error ? e.message : String(e)}`);
+    return "failed";
+  }
 }

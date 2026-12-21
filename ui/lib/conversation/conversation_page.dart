@@ -457,8 +457,8 @@ class _UserBubble extends StatelessWidget {
 
   final String text;
 
-  /// `action` or `error` for a turn a surface made (its text is agent-written); null for
-  /// what the user typed.
+  /// `action` or `error` for a turn a surface made (its text is agent-written), `scheduled`
+  /// for a reminder or action a schedule delivered; null for what the user typed.
   final String? origin;
 
   /// The skill the turn invoked from the composer (plan 2d Task 4): a `Skill: <name>` chip
@@ -478,6 +478,7 @@ class _UserBubble extends StatelessWidget {
     final marker = switch (origin) {
       'action' => (Icons.touch_app_outlined, 'Action'),
       'error' => (Icons.error_outline, 'Surface error'),
+      'scheduled' => (Icons.schedule, 'Scheduled'),
       _ => null,
     };
     return Align(

@@ -22,6 +22,7 @@ declare module "pidroid:device" {
   export const ext: Device["ext"];
   export const share: Device["share"];
   export const notify: Device["notify"];
+  export const NotificationTapped: Device["NotificationTapped"];
   export const open: Device["open"];
   export const calendar: Device["calendar"];
 }

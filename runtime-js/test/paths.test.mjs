@@ -13,7 +13,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paths-"));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const out = path.join(dir, "paths.mjs");
 await bundleNode({ contents: 'export * from "./src/paths.ts";\n', out });
-const { fsPath, netPath, netOriginPath, mcpPath, modelPath, SURFACES_PATH } = await import(pathToFileURL(out).href);
+const { fsPath, netPath, netOriginPath, mcpPath, modelPath, schedulePath, SURFACES_PATH } = await import(pathToFileURL(out).href);
 
 const vectors = JSON.parse(fs.readFileSync("../core/schema/tests/path-vectors.json", "utf8"));
 
@@ -23,6 +23,7 @@ const builders = {
   netOrigin: input => netOriginPath(input),
   mcp: ([server, tool]) => mcpPath(server, tool),
   model: input => modelPath(input),
+  schedules: input => schedulePath(input),
 };
 
 test("build vectors match Rust", () => {
@@ -52,4 +53,17 @@ test("helpers throw on input Rust refuses", () => {
   assert.throws(() => netPath("https://example.com/​"));
   assert.throws(() => netPath("not a url"));
   assert.equal(SURFACES_PATH, "/ui/surfaces");
+});
+
+test("scheduleRequest sorts the arguments and omits the ones not given", async () => {
+  const approvalsOut = path.join(dir, "approvals.mjs");
+  await bundleNode({ contents: 'export { scheduleRequest } from "./src/approvals.ts";\n', out: approvalsOut });
+  const { scheduleRequest } = await import(pathToFileURL(approvalsOut).href);
+  const full = scheduleRequest({ when: "in 2h", report: true, start: "on_open", prompt: "p", message: "m", label: "l" }, "42");
+  assert.equal(full.verb, "write");
+  assert.equal(full.path, "/schedules/42");
+  assert.deepEqual(Object.keys(full.args), ["label", "message", "prompt", "report", "start", "when"]);
+  const bare = scheduleRequest({ when: "in 2h", label: "l", message: undefined }, "42");
+  assert.deepEqual(Object.keys(bare.args), ["label", "when"]);
+  assert.throws(() => scheduleRequest({ label: "l", when: "now" }, "abc"));
 });

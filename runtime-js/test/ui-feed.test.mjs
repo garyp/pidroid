@@ -131,6 +131,35 @@ test("ui_action_entry_shaped", () => {
   );
 });
 
+/** A schedule's entries: the feed shows `Scheduled: <label>` and the message from the entry data. */
+test("scheduled_input_is_shaped_from_its_data", () => {
+  const input = {
+    id: "s1",
+    conversationId: "c",
+    kind: "pidroid.scheduled-input",
+    data: { scheduleId: "x", label: "Water plants", message: "Time to water", dueAt: 5 },
+    model: [{ role: "user", timestamp: 1, content: "SECRET agent prompt: do the thing" }],
+  };
+  const bare = { ...input, id: "s2", data: { scheduleId: "x", label: "Backup", dueAt: 5 } };
+  assert.deepEqual(shapeEntries([input, bare]), [
+    { id: "s1", role: "user", text: "Scheduled: Water plants\n\nTime to water", origin: "scheduled" },
+    { id: "s2", role: "user", text: "Scheduled: Backup", origin: "scheduled" },
+  ]);
+});
+
+test("scheduled_notice_without_model_is_shaped", () => {
+  const notice = {
+    id: "n1",
+    conversationId: "c",
+    kind: "pidroid.scheduled-notice",
+    data: { scheduleId: "x", label: "Stretch", message: "Stand up", dueAt: 5 },
+  };
+  const malformed = { ...notice, id: "n2", data: { scheduleId: "x" } };
+  assert.deepEqual(shapeEntries([notice, malformed]), [
+    { id: "n1", role: "user", text: "Scheduled: Stretch\n\nStand up", origin: "scheduled" },
+  ]);
+});
+
 test("aborted_and_error_assistant", () => {
   const [aborted, failed] = shapeEntries([
     assistant("a", [{ type: "text", text: "partial" }], { stopReason: "aborted" }),

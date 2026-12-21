@@ -697,7 +697,14 @@ fn import_map_parses() {
     }
     assert_eq!(
         map["pidroid"]["device"],
-        json!(["ext", "share", "notify", "open", "calendar"])
+        json!([
+            "ext",
+            "share",
+            "notify",
+            "NotificationTapped",
+            "open",
+            "calendar"
+        ])
     );
 }
 

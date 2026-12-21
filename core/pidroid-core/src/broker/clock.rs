@@ -1,6 +1,5 @@
 //! Wall-clock time and the local calendar day, behind a trait so tests can move time.
 
-use std::sync::Once;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use time::{Date, OffsetDateTime};
@@ -8,19 +7,26 @@ use time::{Date, OffsetDateTime};
 pub trait Clock: Send + Sync {
     /// Milliseconds since the Unix epoch.
     fn now_ms(&self) -> u64;
-    /// The device's UTC offset at instant `at_ms`, in seconds east of UTC.
-    fn local_offset_secs(&self, at_ms: u64) -> i32;
     /// Milliseconds on a clock that never jumps (wall-clock changes do not move it), for
     /// measuring durations such as the awake cap's window. The default is [`Clock::now_ms`]
     /// (a test clock moves both together).
     fn monotonic_ms(&self) -> u64 {
         self.now_ms()
     }
-}
-
-extern "C" {
-    // POSIX; glibc and bionic both have it, but the `libc` crate does not bind it.
-    fn tzset();
+    /// The device's time zone. The default is the system zone, or UTC when it cannot be read.
+    fn zone(&self) -> jiff::tz::TimeZone {
+        jiff::tz::TimeZone::system()
+    }
+    /// The device's UTC offset at instant `at_ms`, in seconds east of UTC: the offset of
+    /// [`Clock::zone`] at that instant. An instant beyond what jiff can represent (past the
+    /// year 9999) gets the offset at the last representable instant.
+    fn local_offset_secs(&self, at_ms: u64) -> i32 {
+        let ts = i64::try_from(at_ms)
+            .ok()
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+            .unwrap_or(jiff::Timestamp::MAX);
+        self.zone().to_offset(ts).seconds()
+    }
 }
 
 /// The system clock and the system time zone.
@@ -42,18 +48,11 @@ impl Clock for SystemClock {
         u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    fn local_offset_secs(&self, at_ms: u64) -> i32 {
-        static TZSET: Once = Once::new();
-        // SAFETY: `tzset` takes no arguments; `Once` keeps it from racing itself.
-        TZSET.call_once(|| unsafe { tzset() });
-        let t = libc::time_t::try_from(at_ms / 1000).unwrap_or(libc::time_t::MAX);
-        // SAFETY: `tm` is plain data, so all-zero is valid; `localtime_r` writes only into it.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        // SAFETY: both pointers are valid for the call; `localtime_r` is the reentrant form.
-        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-            return 0;
-        }
-        i32::try_from(tm.tm_gmtoff).unwrap_or(0)
+    /// jiff's system zone: `TZ`, then Android's `persist.sys.timezone` property or
+    /// `/etc/localtime` elsewhere. jiff caches it for five minutes, then reads the setting again,
+    /// so a zone change while the app runs shows up within that time.
+    fn zone(&self) -> jiff::tz::TimeZone {
+        jiff::tz::TimeZone::system()
     }
 }
 
@@ -62,12 +61,12 @@ impl Clock for SystemClock {
 #[derive(Debug, Default)]
 pub struct ManualClock {
     ms: std::sync::atomic::AtomicU64,
-    offset: std::sync::atomic::AtomicI32,
+    zone: std::sync::Mutex<Option<jiff::tz::TimeZone>>,
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
 impl ManualClock {
-    /// A clock at `ms`, with offset 0 (UTC).
+    /// A clock at `ms`, in UTC.
     pub fn new(ms: u64) -> Self {
         let c = Self::default();
         c.set_ms(ms);
@@ -82,8 +81,19 @@ impl ManualClock {
         self.ms.fetch_add(by, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Sets the zone to a fixed offset of `secs` seconds east of UTC; panics when jiff cannot
+    /// represent it (beyond about 26 hours). Drives both [`Clock::zone`] and
+    /// [`Clock::local_offset_secs`].
     pub fn set_offset_secs(&self, secs: i32) {
-        self.offset.store(secs, std::sync::atomic::Ordering::SeqCst);
+        let offset = jiff::tz::Offset::from_seconds(secs).expect("a representable UTC offset");
+        *self.zone.lock().unwrap() = Some(jiff::tz::TimeZone::fixed(offset));
+    }
+
+    /// Sets the zone to the IANA zone `iana`; panics when it is unknown. Drives both
+    /// [`Clock::zone`] and [`Clock::local_offset_secs`].
+    pub fn set_zone(&self, iana: &str) {
+        let tz = jiff::tz::TimeZone::get(iana).expect("a known IANA zone");
+        *self.zone.lock().unwrap() = Some(tz);
     }
 }
 
@@ -93,8 +103,13 @@ impl Clock for ManualClock {
         self.ms.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn local_offset_secs(&self, _at_ms: u64) -> i32 {
-        self.offset.load(std::sync::atomic::Ordering::SeqCst)
+    /// UTC until [`ManualClock::set_zone`] or [`ManualClock::set_offset_secs`].
+    fn zone(&self) -> jiff::tz::TimeZone {
+        self.zone
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(jiff::tz::TimeZone::UTC)
     }
 }
 
@@ -120,8 +135,8 @@ mod tests {
             self.0
         }
 
-        fn local_offset_secs(&self, _at_ms: u64) -> i32 {
-            self.1
+        fn zone(&self) -> jiff::tz::TimeZone {
+            jiff::tz::TimeZone::fixed(jiff::tz::Offset::from_seconds(self.1).unwrap())
         }
     }
 
@@ -134,5 +149,31 @@ mod tests {
         assert_eq!(local_day(&At(4_107_542_399_999, 0)), "2100-02-28");
         assert_eq!(local_day(&At(4_107_542_400_000, 0)), "2100-03-01");
         assert_eq!(local_day(&At(u64::MAX, 50_400)), "9999-12-31");
+    }
+
+    #[test]
+    fn offset_follows_the_zone() {
+        let c = ManualClock::new(1_768_478_400_000); // 2026-01-15T12:00:00Z
+        c.set_zone("America/Los_Angeles");
+        assert_eq!(c.local_offset_secs(1_768_478_400_000), -8 * 3600);
+        assert_eq!(c.local_offset_secs(1_784_116_800_000), -7 * 3600); // 2026-07-15T12:00:00Z
+        assert_eq!(local_day(&c), "2026-01-15");
+        c.set_ms(1_768_478_400_000 + 9 * 3_600_000); // 21:00Z is 13:00 PST
+        assert_eq!(local_day(&c), "2026-01-15");
+        c.set_ms(1_768_521_600_000 + 3_600_000); // 2026-01-16T01:00Z is 17:00 PST the 15th
+        assert_eq!(local_day(&c), "2026-01-15");
+        c.set_ms(1_768_521_600_000 + 9 * 3_600_000); // 2026-01-16T09:00Z is 01:00 PST the 16th
+        assert_eq!(local_day(&c), "2026-01-16");
+    }
+
+    #[test]
+    fn fixed_offset_drives_zone_and_offset() {
+        let c = ManualClock::new(0);
+        c.set_offset_secs(32_400);
+        assert_eq!(c.local_offset_secs(0), 32_400);
+        assert_eq!(
+            c.zone().to_offset(jiff::Timestamp::UNIX_EPOCH).seconds(),
+            32_400
+        );
     }
 }

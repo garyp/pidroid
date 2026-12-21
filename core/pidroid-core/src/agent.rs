@@ -655,6 +655,9 @@ pub enum SubmitOutcome {
 pub struct WakeState {
     pub active: bool,
     pub at_ms: Option<u64>,
+    /// The earliest sleep of a must-fire task (a schedule), epoch ms: the one alarm the awake
+    /// cap's pause keeps ([`crate::waker::capped`]).
+    pub alarm_at_ms: Option<u64>,
     pub waiting_on_user: bool,
     pub suspendable: bool,
 }
@@ -664,17 +667,23 @@ impl WakeState {
     pub const IDLE: Self = Self {
         active: false,
         at_ms: None,
+        alarm_at_ms: None,
         waiting_on_user: false,
         suspendable: false,
     };
 
-    /// From the runtime's `{active, at, waitingOnUser?, suspendable?}` (`at`: epoch ms, or
-    /// `null` or absent; the flags default to `false`, and `suspendable` needs
+    /// From the runtime's `{active, at, alarmAt?, waitingOnUser?, suspendable?}` (`at` and
+    /// `alarmAt`: epoch ms, or `null` or absent for `alarmAt`; the flags default to `false`, and `suspendable` needs
     /// `waitingOnUser`).
     fn from_js(v: &Value) -> Option<Self> {
+        let ms = |at: &Value| Some(at.as_f64().filter(|at| at.is_finite())?.max(0.0) as u64);
         let at_ms = match &v["at"] {
             Value::Null => None,
-            at => Some(at.as_f64().filter(|at| at.is_finite())?.max(0.0) as u64),
+            at => Some(ms(at)?),
+        };
+        let alarm_at_ms = match &v["alarmAt"] {
+            Value::Null => None,
+            at => Some(ms(at)?),
         };
         let flag = |k: &str| match &v[k] {
             Value::Null => Some(false),
@@ -684,6 +693,7 @@ impl WakeState {
         Some(Self {
             active: v["active"].as_bool()?,
             at_ms,
+            alarm_at_ms,
             waiting_on_user,
             suspendable: waiting_on_user && flag("suspendable")?,
         })
@@ -2543,6 +2553,27 @@ impl Agent {
         }
     }
 
+    /// Delivers a tap on a notification to the task that posted it (`tap` of `/device/notify`): the
+    /// runtime's `deliverNotificationTap` commits the `pidroid.notification-tapped` signal under
+    /// `key`. Any app can send the launch intent a tap comes from, so `task_id` and `key` are checked
+    /// first ([`crate::device::kinds::check_tap`]), and the runtime treats a finished, unknown or
+    /// differently-waiting task as no error. Returns Durable's answer (`delivered`, `closed`,
+    /// `not_found`, ...).
+    pub async fn notification_tapped(
+        &self,
+        task_id: &str,
+        key: &str,
+    ) -> Result<String, AgentError> {
+        crate::device::kinds::check_tap(&json!({ "taskId": task_id, "key": key }))
+            .map_err(|e| AgentError::BadResult(format!("notification tap: {e}")))?;
+        let v = self
+            .call("deliverNotificationTap", json!([task_id, key]))
+            .await?;
+        v.as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| AgentError::BadResult(format!("deliverNotificationTap: {v}")))
+    }
+
     /// The prompt templates in `/files/prompts` for the composer (plan 2f Task 2): the
     /// `prompt-templates` built-in's cached list (`promptTemplates`), capped and cleaned by
     /// [`crate::templates::cap_templates`] (untrusted display text).
@@ -4155,6 +4186,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         settings.converter.clone(),
         settings.convert_timeout,
     ));
+    host.extend(crate::zone::host_fns(settings.clock.clone()));
     host.extend(crate::images::host_fns(
         settings.converter.clone(),
         settings.prepare_timeout,

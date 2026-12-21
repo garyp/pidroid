@@ -78,6 +78,7 @@ import { Codemode, closeCodemode } from "./builtins/codemode/index.ts";
 import codemodePkg from "./builtins/codemode/package.json";
 import { Device } from "./builtins/device/index.ts";
 import { Calendar } from "./builtins/calendar/index.ts";
+import { Schedule } from "./builtins/schedule/index.ts";
 import {
   ConversationMetaExtension,
   ConversationsDoc,
@@ -103,6 +104,7 @@ import fsSearchPkg from "./builtins/fs-search/package.json";
 import webFetchPkg from "./builtins/web-fetch/package.json";
 import devicePkg from "./builtins/device/package.json";
 import calendarPkg from "./builtins/calendar/package.json";
+import schedulePkg from "./builtins/schedule/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
@@ -118,8 +120,8 @@ import { SourceEdit } from "./builtins/source-edit/index.ts";
 import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
-import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
-import { GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
+import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
+import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { setKeyLookup } from "./pidroid/model.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
@@ -245,6 +247,19 @@ export async function deliverApproval(taskId: string, approvalId: string, decisi
 }
 
 /**
+ * Rust's delivery of a tap on a notification (`Agent::notification_tapped`): the signal to the task that posted it. A
+ * stale or forged tap resolves with Durable's answer (`not_found`, `closed`, `invalid`) and is no error. The wake is
+ * re-checked once the signal is in, as for an approval.
+ */
+export async function deliverNotificationTap(taskId: string, key: string): Promise<string> {
+  try {
+    return await deliverTap(taskId, key);
+  } finally {
+    void recheckWake();
+  }
+}
+
+/**
  * The wake as it stands now (Rust `Agent::wake_report`, plan 2c Task 11 fix round 1): evaluated after every evaluation
  * already queued, so after the re-check an answer's delivery started (`deliverApproval`). Rust closes an agent waiting
  * on the user only if this still says so, read with no call in flight.
@@ -303,7 +318,14 @@ function onWake(wake: Wake): void {
  * (`reportedWake`), with `waitingOnUser` and whether a clean close is safe now (`suspendable`: no replay-unsafe call is
  * running, owner answer 6).
  */
-export type ReportedWake = { active: boolean; at: number | null; waitingOnUser: boolean; suspendable: boolean };
+export type ReportedWake = {
+  active: boolean;
+  at: number | null;
+  /** The earliest sleep of a must-fire task (`alarmAt`), which Rust keeps armed under the awake cap. */
+  alarmAt: number | null;
+  waitingOnUser: boolean;
+  suspendable: boolean;
+};
 /** How often the report is re-checked while the Harness is active (`BootConfig.wakeRecheckMs` in tests). */
 let wakeRecheckMs = WAKE_RECHECK_MS;
 /** The re-check timer, armed while the Harness's own wake is active. */
@@ -315,7 +337,7 @@ const reportListeners = new Set<(report: ReportedWake) => void>();
 
 /** `wake` as a report that waits on no one. */
 function plainReport(wake: Wake): ReportedWake {
-  return { active: wake.active, at: wake.at ?? null, waitingOnUser: false, suspendable: false };
+  return { active: wake.active, at: wake.at ?? null, alarmAt: null, waitingOnUser: false, suspendable: false };
 }
 
 /**
@@ -335,6 +357,7 @@ function recheckWake(): Promise<ReportedWake | undefined> {
     const reported = reportedWake(wake, waiting);
     const report: ReportedWake = {
       ...plainReport(reported),
+      alarmAt: alarmAt(inspection),
       waitingOnUser: waiting,
       suspendable: waiting && !holdsUnsafeCall(inspection),
     };
@@ -441,6 +464,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "codemode", codemodePkg, Codemode);
   installBuiltin(registry, "device", devicePkg, Device);
   installBuiltin(registry, "calendar", calendarPkg, Calendar);
+  installBuiltin(registry, "schedule", schedulePkg, Schedule);
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
