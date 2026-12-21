@@ -10,9 +10,10 @@ tags: [phase-8, review, core, ui, ux]
 ---
 # Show failed runs as failed in the run row, not Done
 
-ui/lib/conversation/run_row.dart:30 maps RunRowStatus.done to 'Done'; a run that failed (handler threw, gate refused, notice) is shown as Done because the run's outcome is not stored (core/pidroid-core/src/ui_runs.rs record ends at terminal). The failure snackbar now always shows (I4 fixed) but the row still reads Done afterwards. Store the outcome (done/failed/aborted) in the run record and show it. Spec §5.6. Source: Phase 8 final review, 2026-12-19 (docs/superpowers specs: extension UI surfaces, epic pid-3q46). (deferred Task 9 minor)
+**Problem:** the conversation's run row maps every run that is not live and not waiting to `RunRowStatus.done`, which reads "Done" (`ui/lib/conversation/run_row.dart:20-31`). A run that failed (the handler threw, its gate refused it, or it ended with a failure notice) reads Done too, because the run's outcome is not stored: the run record ends at its terminal state (`core/pidroid-core/src/ui_runs.rs`). The failure snackbar does show (the run's failure message always shows, see `runtime-js/agent-docs/docs/extension-ui.md`), but the row still reads Done afterwards. Spec: `docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md` section 5.6.
+
+**Fix:** store the outcome (done, failed, aborted) with the run's record and show it in the row.
 
 ## Acceptance Criteria
 
-A failed run's row reads Failed; a stored-format change follows the CLAUDE.md pre-release policy (bump version, no migration).
-
+A run whose handler throws shows "Failed" in its row, and an aborted run shows "Stopped" (a widget test for each status). A change to the stored format follows the CLAUDE.md pre-release policy: bump the version, no migration.

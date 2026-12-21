@@ -1,7 +1,7 @@
 # PiDroid v2 Phase 8: extension surfaces, UI slots and commands
 
-Status: implemented on branch `claude/happy-fermi-ksbejv`, 2026-12-19 (designed 2026-12-17, approved by the owner). Epic pid-3q46, design ticket pid-dk3l. Phase 8b (renderers for custom entries, messages and
-tools) is a separate epic and design.
+Status: implemented in PR #148, 2026-12-19 (designed 2026-12-17, approved by the owner). Epic pid-3q46, design ticket
+pid-dk3l. Phase 8b (renderers for custom entries, messages and tools) is a separate epic and design.
 
 ## 1. Intent
 

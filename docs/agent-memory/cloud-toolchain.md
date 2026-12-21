@@ -14,10 +14,14 @@ last-checked: 2026-12-19
 - `cargo-nextest` and `cargo-deny` may be missing too: `test.sh` names the exact `cargo install` lines.
 - Maven Central answered Gradle's user agent with HTTP 429 from the sandbox's egress while curl got 200
   (2026-12-15), so Android builds failed on uncached dependencies. A session-local init script fixed it: every
-  Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing the script until the owner approves, so ask first. A build that hit the 429s can leave
-  broken jars in `~/.gradle/caches` ("Could not find implementation class"): stop the Gradle daemon and delete the
-  caches before retrying (confirmed again 2026-12-16). On 2026-12-19 the 429s came back on a fresh
-  `~/.gradle` and a retry two minutes later got them too; the plugin portal also redirects jars to Central, so the script puts the mirror first among plugin repositories and re-adds the portal only for a build that names none (Flutter's own `flutter_tools/gradle`; confirmed 2026-12-17 and 2026-12-19). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
+  Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing the script until the
+  owner approves, so ask first.
+- A build that hit the 429s can leave broken jars in `~/.gradle/caches` ("Could not find implementation class"): stop
+  the Gradle daemon and delete the caches before retrying (confirmed 2026-12-16). A fresh `~/.gradle` got the 429s
+  again, and so did a retry two minutes later (2026-12-19).
+- The plugin portal also redirects jars to Central. So the script puts the mirror first among the plugin
+  repositories, and re-adds the portal only for a build that names no plugin repository (Flutter's own
+  `flutter_tools/gradle`; confirmed 2026-12-19). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
 
   ```groovy
   def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"

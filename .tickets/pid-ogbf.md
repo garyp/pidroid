@@ -10,5 +10,12 @@ tags: [phase-8, review, ui, ux]
 ---
 # Keep the typed text when a slash command is refused
 
-ui/lib/composer.dart (around line 196-199): picking a command from the / sheet clears the composer field (_state.text.clear()) before widget.onCommand runs. If the run is refused the user's typed arguments are lost. Clear only after onCommand succeeds, or restore on failure. Source: Phase 8 final review, 2026-12-19 (docs/superpowers specs: extension UI surfaces, epic pid-3q46). (deferred Task 9 minor)
+**Problem:** picking a command from the `/` sheet clears the composer field before the command runs: `ui/lib/composer.dart:196-199` calls `_state.text.clear()` and then `await widget.onCommand?.call(id, args.trim())`. If the run is refused, the arguments the user typed are lost.
 
+**To see it:** type `/review some text`, pick the command while its extension is turned off or its route has expired; the field is empty afterwards.
+
+**Fix:** clear only after `onCommand` succeeds, or restore the text on failure.
+
+## Acceptance Criteria
+
+A widget test: when `onCommand` fails, the typed text is still in the field; when it succeeds, the field is cleared.
