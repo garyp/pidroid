@@ -3246,8 +3246,9 @@ describe("$name", () => {
   });
 
   pidroidTest('schedule_on_open_tap_delivers', (tester) async {
-    // A remind-then-act schedule in another zone: the card names the zone; the reminder fires in
-    // the background, and tapping it delivers the prompt to the agent (the mock answers it).
+    // A time in another zone: the card names the zone, and a time the clocks skip is refused.
+    // Then a remind-then-act schedule: the reminder fires in the background, and tapping it
+    // delivers the prompt to the agent (the mock answers it).
     await startApp(tester);
     await openNewConversation(tester);
     final id = _conv!.conversationId;
@@ -3257,8 +3258,14 @@ describe("$name", () => {
       'zone': 'America/New_York',
       'message': 'Spring forward',
     });
-    // 02:30 on that day does not exist in New York: refused before any card.
-    await answerWithoutCard(tester, zoned, "doesn't exist in America/New_York");
+    // 02:30 on that day does not exist in New York. The card names the zone; the tool resolves
+    // the time once allowed and refuses it.
+    final zonedCard = await cardWith(
+      tester,
+      '2027-03-14 02:30 America/New_York',
+    );
+    await answerCard(tester, zonedCard, 'Allow');
+    await waitAnswer(tester, zoned, "doesn't exist in America/New_York");
     final before = await callTool(tester, 'schedule_create', {
       'label': 'Journey review',
       'after': '1m',
