@@ -91,10 +91,11 @@ async fn busy_loop_cannot_catch_interrupt() {
     assert_eq!(err, RuntimeError::CpuBudgetExceeded);
 }
 
-/// A thrown string that reads like QuickJS's interrupt is an ordinary JS error: limits are
-/// classified by the runtime's state, not by text JS controls.
+/// A thrown value that reads like QuickJS's interrupt is no CPU limit: limits are classified by
+/// the runtime's state, not by text JS controls. An `InternalError` JS constructs is uncatchable,
+/// as the engine's own are, so throwing one discards the runtime.
 #[tokio::test]
-async fn forged_interrupt_text_is_a_js_error() {
+async fn forged_interrupt_text_is_not_a_limit() {
     let rt = RuntimeHandle::spawn(limits(256 * MIB, 2000), HashMap::new()).unwrap();
     rt.load_module(
         "m",
@@ -105,12 +106,16 @@ async fn forged_interrupt_text_is_a_js_error() {
     )
     .await
     .unwrap();
-    for f in ["forge", "forge2"] {
-        let err = within(rt.call("m", f, "[]".into())).await.unwrap_err();
-        assert!(matches!(err, RuntimeError::Js(_)), "{f}: {err:?}");
-    }
+    let err = within(rt.call("m", "forge", "[]".into()))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RuntimeError::Js(_)), "{err:?}");
     let ok = within(rt.call("m", "ok", "[]".into())).await.unwrap();
     assert_eq!(ok.json, "1");
+    let err = within(rt.call("m", "forge2", "[]".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(err, RuntimeError::Poisoned);
 }
 
 /// Many small objects fill the heap until even QuickJS's "out of memory" error cannot be
