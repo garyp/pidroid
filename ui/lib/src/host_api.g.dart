@@ -217,6 +217,64 @@ class AppVersion {
   }
 }
 
+/// What the restore screen shows, as Kotlin's `RestoreViewModel` holds it: [message] is the text
+/// in the trusted frame (Rust's description of the backup, or why it cannot be restored), [busy]
+/// is true while a check or a restore runs, and [canReplace] once the backup is checked.
+class RestoreView {
+  RestoreView({
+    required this.message,
+    required this.busy,
+    required this.canReplace,
+  });
+
+  String message;
+
+  bool busy;
+
+  bool canReplace;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      message,
+      busy,
+      canReplace,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static RestoreView decode(Object result) {
+    result as List<Object?>;
+    return RestoreView(
+      message: result[0]! as String,
+      busy: result[1]! as bool,
+      canReplace: result[2]! as bool,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! RestoreView || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(message, other.message) && _deepEquals(busy, other.busy) && _deepEquals(canReplace, other.canReplace);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'RestoreView(message: $message, busy: $busy, canReplace: $canReplace)';
+  }
+}
+
 
 class _PigeonCodec extends StandardMessageCodec {
   const _PigeonCodec();
@@ -231,6 +289,9 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is AppVersion) {
       buffer.putUint8(130);
       writeValue(buffer, value.encode());
+    }    else if (value is RestoreView) {
+      buffer.putUint8(131);
+      writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
     }
@@ -243,6 +304,8 @@ class _PigeonCodec extends StandardMessageCodec {
         return StagedFile.decode(readValue(buffer)!);
       case 130:
         return AppVersion.decode(readValue(buffer)!);
+      case 131:
+        return RestoreView.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }
@@ -749,6 +812,134 @@ abstract class PidroidHostEvents {
           final String arg_route = args[0]! as String;
           try {
             await api.route(arg_route);
+            return wrapResponse(empty: true);
+          } on PlatformException catch (e) {
+            return wrapResponse(error: e);
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
+          }
+        });
+      }
+    }
+  }
+}
+
+/// The restore screen (`RestoreActivity`, the `:restore` process), which draws what Kotlin says
+/// and asks it to act. A call while a check or a restore runs is ignored.
+class RestoreHostApi {
+  /// Constructor for [RestoreHostApi]. The [binaryMessenger] named argument is
+  /// available for dependency injection. If it is left null, the default
+  /// BinaryMessenger will be used which routes to the host platform.
+  RestoreHostApi({
+      BinaryMessenger? binaryMessenger, 
+      String messageChannelSuffix = '', 
+      })
+      : pigeonVar_binaryMessenger = binaryMessenger,
+        pigeonVar_messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
+
+  final BinaryMessenger? pigeonVar_binaryMessenger;
+  static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
+
+  final String pigeonVar_messageChannelSuffix;
+
+
+  /// What to show now; later changes arrive on [RestoreFlutterApi.show].
+  Future<RestoreView> current() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.current$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as RestoreView;
+  }
+
+  /// Checks the backup with [passphrase].
+  Future<void> check(String passphrase) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.check$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[passphrase]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Replaces all data with the checked backup's, then relaunches the app.
+  Future<void> replace() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.replace$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Deletes the archive copy and relaunches the app.
+  Future<void> cancel() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.cancel$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+}
+
+abstract class RestoreFlutterApi {
+  static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
+
+  void show(RestoreView view);
+
+  static void setUp(RestoreFlutterApi? api, {
+    BinaryMessenger? binaryMessenger,
+    String messageChannelSuffix = '',
+  }) 
+{
+    messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
+    {
+      final pigeonVar_channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.pidroid.RestoreFlutterApi.show$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
+      if (api == null) {
+        pigeonVar_channel.setMessageHandler(null);
+      } else {
+        pigeonVar_channel.setMessageHandler((Object? message) async {
+          final List<Object?> args = message! as List<Object?>;
+          final RestoreView arg_view = args[0]! as RestoreView;
+          try {
+            api.show(arg_view);
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);

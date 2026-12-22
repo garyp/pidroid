@@ -11,6 +11,12 @@ import io.flutter.plugin.common.MessageCodec
 import io.flutter.plugin.common.StandardMessageCodec
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 private object HostApiPigeonUtils {
 
   fun createConnectionError(channelName: String): FlutterError {
@@ -289,6 +295,57 @@ data class AppVersion (
     return "AppVersion(name=$name, code=$code)"
   }
 }
+
+/**
+ * What the restore screen shows, as Kotlin's `RestoreViewModel` holds it: [message] is the text
+ * in the trusted frame (Rust's description of the backup, or why it cannot be restored), [busy]
+ * is true while a check or a restore runs, and [canReplace] once the backup is checked.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class RestoreView (
+  val message: String,
+  val busy: Boolean,
+  val canReplace: Boolean
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): RestoreView {
+      val message = pigeonVar_list[0] as String
+      val busy = pigeonVar_list[1] as Boolean
+      val canReplace = pigeonVar_list[2] as Boolean
+      return RestoreView(message, busy, canReplace)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      message,
+      busy,
+      canReplace,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as RestoreView
+    return HostApiPigeonUtils.deepEquals(this.message, other.message) && HostApiPigeonUtils.deepEquals(this.busy, other.busy) && HostApiPigeonUtils.deepEquals(this.canReplace, other.canReplace)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.message)
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.busy)
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.canReplace)
+    return result
+  }
+  override fun toString(): String {
+    return "RestoreView(message=$message, busy=$busy, canReplace=$canReplace)"
+  }
+}
 private open class HostApiPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
@@ -302,6 +359,11 @@ private open class HostApiPigeonCodec : StandardMessageCodec() {
           AppVersion.fromList(it)
         }
       }
+      131.toByte() -> {
+        (readValue(buffer) as? List<Any?>)?.let {
+          RestoreView.fromList(it)
+        }
+      }
       else -> super.readValueOfType(type, buffer)
     }
   }
@@ -313,6 +375,10 @@ private open class HostApiPigeonCodec : StandardMessageCodec() {
       }
       is AppVersion -> {
         stream.write(130)
+        writeValue(stream, value.toList())
+      }
+      is RestoreView -> {
+        stream.write(131)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -877,6 +943,127 @@ class PidroidHostEvents(private val binaryMessenger: BinaryMessenger, private va
       } else {
         callback(Result.failure(HostApiPigeonUtils.createConnectionError(channelName)))
       } 
+    }
+  }
+}
+/**
+ * The restore screen (`RestoreActivity`, the `:restore` process), which draws what Kotlin says
+ * and asks it to act. A call while a check or a restore runs is ignored.
+ *
+ * Generated interface from Pigeon that represents a handler of messages from Flutter.
+ */
+interface RestoreHostApi {
+  /** What to show now; later changes arrive on [RestoreFlutterApi.show]. */
+  fun current(): RestoreView
+  /** Checks the backup with [passphrase]. */
+  fun check(passphrase: String)
+  /** Replaces all data with the checked backup's, then relaunches the app. */
+  fun replace()
+  /** Deletes the archive copy and relaunches the app. */
+  fun cancel()
+
+  companion object {
+    /** The codec used by RestoreHostApi. */
+    val codec: MessageCodec<Any?> by lazy {
+      HostApiPigeonCodec()
+    }
+    /** Sets up an instance of `RestoreHostApi` to handle messages through the `binaryMessenger`. */
+    @JvmOverloads
+    fun setUp(binaryMessenger: BinaryMessenger, api: RestoreHostApi?, messageChannelSuffix: String = "") {
+      val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.RestoreHostApi.current$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.current())
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.RestoreHostApi.check$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val passphraseArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              api.check(passphraseArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.RestoreHostApi.replace$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              api.replace()
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.RestoreHostApi.cancel$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              api.cancel()
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+    }
+  }
+}
+/** Generated class from Pigeon that represents Flutter messages that can be called from Kotlin. */
+class RestoreFlutterApi(private val binaryMessenger: BinaryMessenger, private val messageChannelSuffix: String = "") {
+  companion object {
+    /** The codec used by RestoreFlutterApi. */
+    val codec: MessageCodec<Any?> by lazy {
+      HostApiPigeonCodec()
+    }
+  }
+  suspend fun show(viewArg: RestoreView)
+{
+    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+    return suspendCancellableCoroutine { continuation ->
+      val channelName = "dev.flutter.pigeon.pidroid.RestoreFlutterApi.show$separatedMessageChannelSuffix"
+      val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
+      channel.send(listOf(viewArg)) {
+        if (it is List<*>) {
+          if (it.size > 1) {
+            continuation.resumeWithException(FlutterError(it[0] as String, it[1] as String, it[2] as String?))
+          } else {
+            continuation.resume(Unit)
+          }
+        } else {
+          continuation.resumeWithException(HostApiPigeonUtils.createConnectionError(channelName))
+        } 
+      }
     }
   }
 }

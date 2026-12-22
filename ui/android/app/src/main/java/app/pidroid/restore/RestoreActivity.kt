@@ -2,39 +2,24 @@ package app.pidroid.restore
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Process
-import android.text.InputType
 import android.util.Log
-import android.view.View
-import android.widget.Button
-import android.widget.EditText
-import android.widget.ImageView
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import androidx.activity.OnBackPressedCallback
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
 import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
+import app.pidroid.RestoreFlutterApi
+import app.pidroid.RestoreHostApi
+import app.pidroid.RestoreView
 import app.pidroid.core.Core
 import app.pidroid.core.Native
-import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.card.MaterialCardView
-import com.google.android.material.color.MaterialColors
-import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
+import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.engine.FlutterEngine
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
@@ -182,65 +167,27 @@ internal fun extensionLines(extensions: List<RestoredExtension>): List<String> =
     }
 
 /**
- * Asks for the archive's passphrase, shows what a restore would bring back
+ * Hosts the restore screen (`RestoreScreen` in `ui/lib/restore/restore_screen.dart`, entry point
+ * `restoreMain`), which asks for the archive's passphrase, shows what a restore would bring back
  * (`Native.inspectArchive`: the databases, the file count, the `always` grants and the installed
- * extension versions) in a trusted frame ("PiDroid asks", lock badge, accent border) around the
- * summary and "Replace all data",
- * which runs `Native.restore` with the inspected passphrase and digest (a changed archive is
- * refused), deletes the archive copy, relaunches [MainActivity] and exits. "Cancel" (and Back)
- * deletes the copy and goes back too. While a check or a restore runs, every button is
- * disabled and Back does nothing. The state lives in [RestoreViewModel]: a recreate re-renders
- * it and starts nothing.
+ * extension versions) and confirms it. [replace] runs `Native.restore` with the inspected
+ * passphrase and digest (a changed archive is refused), then deletes the archive copy, relaunches
+ * [MainActivity] and exits; [cancel] deletes the copy and goes back too. The state lives in
+ * [RestoreViewModel]: a recreate shows it again and starts nothing.
  */
-class RestoreActivity : AppCompatActivity() {
+class RestoreActivity : FlutterFragmentActivity(), RestoreHostApi {
     private val vm: RestoreViewModel by viewModels()
-    private lateinit var archive: File
-    private lateinit var pass: EditText
-    private lateinit var summary: TextView
-    private lateinit var check: Button
-    private lateinit var replace: Button
-    private lateinit var cancel: Button
+    private val archive by lazy { File(intent.getStringExtra(Restore.EXTRA_ARCHIVE).orEmpty()) }
+    private var screen: RestoreFlutterApi? = null
+
+    override fun getDartEntrypointFunctionName() = "restoreMain"
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        archive = File(intent.getStringExtra(Restore.EXTRA_ARCHIVE) ?: run { finish(); return })
-        val field = TextInputLayout(this, null, com.google.android.material.R.attr.textInputOutlinedStyle).apply {
-            hint = "Backup passphrase"
+        if (!intent.hasExtra(Restore.EXTRA_ARCHIVE)) {
+            finish()
+            return
         }
-        pass = TextInputEditText(field.context).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            isSaveEnabled = false
-            // A password input type switches to monospace, which the hint would take over.
-            typeface = Typeface.DEFAULT
-        }
-        field.addView(pass)
-        // Set after the field is in: the toggle reads the input type.
-        field.endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
-        summary = TextView(this).apply {
-            setTextIsSelectable(true)
-            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
-        }
-        check = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonTonalStyle).apply {
-            text = "Check backup"
-            setOnClickListener { vm.inspect(archive, pass.text.toString()) }
-        }
-        replace = MaterialButton(this).apply {
-            text = "Replace all data"
-            setOnClickListener { vm.restore(dataDir(), archive) }
-        }
-        cancel = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Cancel"
-            setOnClickListener { leave() }
-        }
-        setContentView(screen(field))
-        // Back is Cancel while idle; while a check or a restore runs (Cancel disabled) it is
-        // swallowed, so the activity is never finished under a running restore.
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (cancel.isEnabled) leave()
-            }
-        })
         // Nothing runs in this VM yet: an earlier process may have left inspect staging behind.
         if (vm.state.value == RestoreState.Idle) clearInspectLeftovers()
         vm.state.observe(this, ::render)
@@ -253,22 +200,47 @@ class RestoreActivity : AppCompatActivity() {
         }
     }
 
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        RestoreHostApi.setUp(messenger, this)
+        screen = RestoreFlutterApi(messenger)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        screen = null
+        RestoreHostApi.setUp(flutterEngine.dartExecutor.binaryMessenger, null)
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun current() = view(vm.state.value ?: RestoreState.Idle)
+
+    override fun check(passphrase: String) = vm.inspect(archive, passphrase)
+
+    override fun replace() = vm.restore(dataDir(), archive)
+
+    override fun cancel() {
+        if (!current().busy) leave()
+    }
+
     private fun render(s: RestoreState) {
-        val busy = s is RestoreState.Checking || s is RestoreState.Restoring || s is RestoreState.Done
-        check.isEnabled = !busy
-        cancel.isEnabled = !busy
-        pass.isEnabled = !busy
-        replace.isEnabled = s is RestoreState.Checked
-        summary.text = when (s) {
+        // Dropped if the engine is gone: the next screen asks with [current].
+        screen?.let { to -> lifecycleScope.launch { runCatching { to.show(view(s)) } } }
+        if (vm.auto) auto(s)
+        if (s == RestoreState.Done) leave()
+    }
+
+    private fun view(s: RestoreState) = RestoreView(
+        message = when (s) {
             RestoreState.Idle -> "Check the backup to see what it restores."
             RestoreState.Checking -> "Checking…"
             is RestoreState.Checked -> s.summary
             RestoreState.Restoring, RestoreState.Done -> "Restoring…"
             is RestoreState.Failed -> "Cannot restore: ${s.message}"
-        }
-        if (vm.auto) auto(s)
-        if (s == RestoreState.Done) leave()
-    }
+        },
+        busy = s is RestoreState.Checking || s is RestoreState.Restoring || s is RestoreState.Done,
+        canReplace = s is RestoreState.Checked,
+    )
 
     /** Debug build only: the self-test confirms the inspected archive at once and logs the end. */
     private fun auto(s: RestoreState) {
@@ -280,89 +252,6 @@ class RestoreActivity : AppCompatActivity() {
             }
             RestoreState.Done -> DebugHooks.restoreFinished("restored")
             else -> {}
-        }
-    }
-
-    /**
-     * The screen, laid out like the app's own pages: a title bar over a scrolling column. It draws edge to edge, so
-     * it pads itself clear of the system bars and the keyboard; the column then scrolls the focused field into view
-     * (developer.android.com, "Set up window insets").
-     */
-    private fun screen(field: View): View {
-        val gap = dp(16)
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(gap, gap, gap, gap)
-            addView(TextView(context).apply {
-                text = "Restore replaces all of PiDroid's data with the backup's. The provider key and other " +
-                    "secrets stay as they are."
-                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
-            })
-            addView(field, below(gap))
-            addView(check, below(dp(8), LinearLayout.LayoutParams.WRAP_CONTENT))
-            addView(trustedFrame(summary, replace), below(gap))
-            addView(cancel, below(gap, LinearLayout.LayoutParams.WRAP_CONTENT))
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(MaterialToolbar(context).apply { title = "Restore a backup" })
-            addView(ScrollView(context).apply { addView(column) }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
-            ))
-        }
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val clear = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
-                    WindowInsetsCompat.Type.ime(),
-            )
-            view.setPadding(clear.left, clear.top, clear.right, clear.bottom)
-            WindowInsetsCompat.CONSUMED
-        }
-        return root
-    }
-
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-
-    private fun below(margin: Int, width: Int = LinearLayout.LayoutParams.MATCH_PARENT) =
-        LinearLayout.LayoutParams(width, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = margin }
-
-    /**
-     * The trusted frame around [content], as the app draws it (spec §7.3; `TrustedFrame` in
-     * `ui/lib/trusted/trusted_frame.dart`): a 2 dp border in the theme's tertiary color, a lock badge over the
-     * border's top-left edge and the title "PiDroid asks".
-     */
-    private fun trustedFrame(vararg content: View): View {
-        val tertiary = MaterialColors.getColor(this, com.google.android.material.R.attr.colorTertiary, TAG_COLORS)
-        val onTertiary = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnTertiary, TAG_COLORS)
-        val badge = dp(24)
-        val card = MaterialCardView(this, null, com.google.android.material.R.attr.materialCardViewOutlinedStyle)
-        card.strokeColor = tertiary
-        card.strokeWidth = dp(2)
-        card.radius = dp(12).toFloat()
-        card.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(16))
-            addView(TextView(context).apply {
-                text = "PiDroid asks"
-                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium)
-            })
-            content.forEach { addView(it, below(dp(8))) }
-        })
-        return FrameLayout(this).apply {
-            addView(card, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = badge / 2 })
-            addView(ImageView(context).apply {
-                setImageResource(android.R.drawable.ic_lock_lock)
-                setColorFilter(onTertiary)
-                setPadding(dp(5), dp(5), dp(5), dp(5))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(tertiary)
-                }
-                contentDescription = "PiDroid"
-                elevation = dp(2).toFloat()
-            }, FrameLayout.LayoutParams(badge, badge).apply { marginStart = dp(12) })
         }
     }
 
@@ -387,9 +276,4 @@ class RestoreActivity : AppCompatActivity() {
 
     /** The data dir (this process never inits the core; `Core.dataDir` only names the path). */
     private fun dataDir() = Core.dataDir(application)
-
-    private companion object {
-        /** Names this screen in the error if the theme lacks a color. */
-        const val TAG_COLORS = "RestoreActivity"
-    }
 }
