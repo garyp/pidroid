@@ -62,9 +62,9 @@ const FIXTURE_SURFACE_TEXT: &str = "Pinned in the 2.0.0 fixture";
 /// The saved budget limits: 250 requests and 50 MiB a day.
 const FIXTURE_LIMITS: (i64, i64) = (250, 50 << 20);
 /// What every failure about the fixture says.
-const RECAPTURE: &str = "re-capture the fixture with scripts/capture-datadir-fixture.sh at every \
-                         format bump before the tag (a later release adds a fixture beside this \
-                         one and never overwrites it)";
+const RECAPTURE: &str = "the fixture is what 2.0.0 wrote and is never re-captured: a format \
+                         change after 2.0.0 migrates 2.0.0's data (AGENTS.md, \"Data \
+                         compatibility\"), and a later release adds its own fixture beside this one";
 
 /// Plenty of free space.
 fn plenty(_: &Path) -> io::Result<u64> {
@@ -805,6 +805,21 @@ async fn release_fixture_opens() {
         AppStatus::Running,
         "{RECAPTURE}"
     );
+    // The stores 2.0.0 wrote at older versions are migrated.
+    let user_version = |p: &Path| -> i64 {
+        rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        user_version(&root.join("policy/policy.db")),
+        pidroid_core::policy::SCHEMA_VERSION
+    );
+    assert_eq!(
+        user_version(&root.join("db/surfaces.db")),
+        pidroid_core::surfaces::SURFACES_VERSION
+    );
     let fixture_stamp: OpenedBy =
         serde_json::from_slice(&std::fs::read(fixture_data().join("db").join(STAMP)).unwrap())
             .unwrap();
@@ -926,8 +941,9 @@ async fn export_archive_2_0_0_restores() {
 }
 
 /// The format inventory (`datadir.rs`, "Stored formats") pinned to the 2.0.0 fixture: each
-/// stored format's version in the fixture is this build's constant. A bump after the tag fails
-/// here instead of refusing a user's data.
+/// stored format's version in the fixture is this build's constant, or, for a format this build
+/// migrates, its constant for 2.0.0's version. A bump without a migration fails here instead of
+/// refusing a user's data.
 #[test]
 fn format_versions_pinned() {
     let data = fixture_data();
@@ -946,7 +962,7 @@ fn format_versions_pinned() {
         (
             "policy/policy.db",
             json!(user_version(&data.join("policy/policy.db"))),
-            json!(pidroid_core::policy::SCHEMA_VERSION),
+            json!(pidroid_core::policy::RELEASE_2_0_0),
         ),
         (
             "keys/secrets.sealed",
@@ -976,7 +992,7 @@ fn format_versions_pinned() {
         (
             "db/surfaces.db",
             json!(user_version(&data.join("db/surfaces.db"))),
-            json!(pidroid_core::surfaces::SURFACES_VERSION),
+            json!(pidroid_core::surfaces::RELEASE_2_0_0),
         ),
         (
             "export.age",

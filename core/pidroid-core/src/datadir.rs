@@ -48,11 +48,13 @@
 //!
 //! ## Stored formats
 //!
-//! Every format PiDroid stores, and the constant that versions it. Pre-release, a change that
-//! breaks one bumps its constant and refuses older data (`AGENTS.md`); the test
+//! Every format PiDroid stores, and the constant that versions it. A change that breaks one
+//! bumps its constant and migrates data written by the last release (`AGENTS.md`, "Data
+//! compatibility"): `policy.db` and `surfaces.db` migrate 2.0.0's versions
+//! ([`crate::policy::RELEASE_2_0_0`], [`crate::surfaces::RELEASE_2_0_0`]). The test
 //! `format_versions_pinned` (`tests/backup.rs`) pins each to the 2.0.0 release fixture
-//! (`tests/fixtures/datadir-2.0.0/`), so after the tag a bump fails a test instead of refusing a
-//! user's data. A new file or a new audit kind is not a bump.
+//! (`tests/fixtures/datadir-2.0.0/`), so a bump without a migration fails a test instead of
+//! refusing a user's data. A new file or a new audit kind is not a bump.
 //!
 //! | Format | Where | Version constant |
 //! |---|---|---|

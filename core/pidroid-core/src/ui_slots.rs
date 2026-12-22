@@ -23,6 +23,7 @@ use serde_json::Value;
 use crate::a2ui::{apply_pointer, validate_components};
 use crate::surfaces::{
     check_key, open_read_only, SurfaceError, SurfaceStore, BASIC_CATALOG_V1, MAX_UPDATE_VALUE_BYTES,
+    SURFACES_VERSION,
 };
 
 /// The app-defined catalog id slot entries may use besides [`BASIC_CATALOG_V1`].
@@ -351,8 +352,9 @@ pub fn read_slots(
     order: &[String],
 ) -> Result<Vec<SlotEntry>, SurfaceError> {
     match open_read_only(db_dir)? {
-        Some(c) => resolve(&c, conversation, order),
-        None => {
+        Some((c, SURFACES_VERSION)) => resolve(&c, conversation, order),
+        // No file yet, or 2.0.0's, which has no slots until the store migrates it.
+        _ => {
             check_key("conversation id", conversation)?;
             Ok(vec![])
         }

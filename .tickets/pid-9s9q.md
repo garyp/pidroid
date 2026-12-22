@@ -2,7 +2,7 @@
 id: pid-9s9q
 status: closed
 deps: []
-links: []
+links: [pid-t28a]
 created: 2026-12-16T16:34:27Z
 type: chore
 priority: 4

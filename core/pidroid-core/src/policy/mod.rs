@@ -29,7 +29,10 @@ use crate::datadir::DataDir;
 pub use audit::RecordingSink;
 pub use audit::{AuditEvent, AuditKind, AuditSink};
 pub(crate) use schema::check_schema;
-/// The one `policy.db` schema version this build reads (`PRAGMA user_version`).
+/// The `policy.db` schema version PiDroid 2.0.0 writes, which this build migrates.
+pub use schema::RELEASE_2_0_0;
+/// The `policy.db` schema version this build writes (`PRAGMA user_version`); it also migrates
+/// 2.0.0's.
 pub const SCHEMA_VERSION: i64 = schema::VERSION;
 
 /// How long a statement waits for another connection's lock (an export snapshot, say).

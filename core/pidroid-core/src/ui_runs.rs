@@ -501,8 +501,9 @@ pub fn read_waiting_conversations(policy_db: &Path) -> Result<HashSet<String>, P
     Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
 }
 
-/// A read-only connection to the policy database at `policy_db`; `None` when it is missing or
-/// not created yet, `Corrupt` when it is another schema version.
+/// A read-only connection to the policy database at `policy_db`; `None` when it is missing, not
+/// created yet, or still at 2.0.0's version (which had no extension runs; the store migrates it
+/// when it opens), `Corrupt` when it is another schema version.
 fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, PolicyError> {
     if !policy_db.exists() {
         return Ok(None);
@@ -514,7 +515,7 @@ fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, Poli
     c.busy_timeout(std::time::Duration::from_secs(5))?;
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match version {
-        0 => Ok(None),
+        0 | crate::policy::RELEASE_2_0_0 => Ok(None),
         v if v == crate::policy::schema_version() => Ok(Some(c)),
         v => Err(PolicyError::Corrupt(format!(
             "policy.db is version {v}, not {}",
