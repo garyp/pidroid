@@ -1135,7 +1135,7 @@ test("web_search_answer_mode_asks_a_chat_model_with_the_search_option", async ()
     const r = await call("web_search", { query: "capital of France (plaintext marker)", mode: "answer", allowed_domains: ["a.example"] });
     assert.notEqual(r.isError, true, r.output[0].text);
     assert.match(r.output[0].text, /^Paris, per/);
-    assert.match(r.output[0].text, /Sources:\n1\. A: https:\/\/a\.example$/);
+    assert.match(r.output[0].text, /Sources:\n1\. A: https:\/\/a\.example\n\nTell the user which sources you used, with their links\.$/);
     // One sealed chat request to the inference enclave; the web-search enclave was not used.
     assert.equal(mock.chats().length, 1);
     assert.equal(mock.chats()[0].body.includes("plaintext marker"), false);
