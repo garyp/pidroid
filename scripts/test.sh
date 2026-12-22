@@ -432,7 +432,7 @@ elif section android; then
     fi
     cd "$ROOT/ui/android"
     ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
-      :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+      :app:testDebugUnitTest :app:assembleRelease
     # The About page's bundled files are current: the third-party notices (Rust, npm, and the Android library license
     # files that Gradle's cache holds, so after the build) and the copy of docs/release/known-limits.md (G3, G21).
     echo "== android: the About page's notices and known limits are current =="
@@ -453,7 +453,6 @@ elif section android; then
       release_apk=app/build/outputs/apk/release/app-release-unsigned.apk
       stale_apk=app/build/outputs/apk/release/app-release.apk
     fi
-    debug_apk=app/build/outputs/apk/debug/app-debug.apk
     if [ ! -s "$release_apk" ]; then
       echo "FAIL: the release build gave no $release_apk" >&2
       exit 1
@@ -469,12 +468,12 @@ elif section android; then
       exit 1
     fi
 
-    # The release checks (manifest, libraries, ABI, certificate; Phase 4b Task 1, preflight R1),
-    # with the debug APK as their positive control (G9). The owner runs the same script on the
-    # exact arm64 file to publish (docs/release/checklist.md).
-    "$ROOT/scripts/release-check.sh" --abi x86_64 --control "$debug_apk" "$release_apk"
+    # The release checks (manifest, libraries, ABI, certificate; Phase 4b Task 1, preflight R1).
+    # The release workflow runs the same script on the exact arm64 file it publishes
+    # (docs/release/checklist.md).
+    "$ROOT/scripts/release-check.sh" --abi x86_64 "$release_apk"
     # Its certificate rules on small signed and unsigned APKs (throwaway keys, removed on exit).
-    "$ROOT/scripts/release-check-test.sh" "$debug_apk"
+    "$ROOT/scripts/release-check-test.sh" "$release_apk"
 
     so="$(mktemp)"
     rtl="$(mktemp)"

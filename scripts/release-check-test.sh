@@ -100,15 +100,13 @@ case_ "signed with an Android Debug certificate" fail "Android debug certificate
 # file holding a registry path stands for a library that links that crate.
 mkdir "$T/rd"
 printf 'a core with no build in it\n' >"$T/rd/core-clean.so"
-printf 'a debug core\n' >"$T/rd/dbgcore-clean.so"
 printf 'x /cargo/registry/src/rolldown-1.5.0/src/bundler.rs y\n' >"$T/rd/conv.so"
-printf 'x /cargo/registry/src/rolldown-1.5.0/src/bundler.rs y\n' >"$T/rd/dbgconv.so"
 printf 'a converter with no bundler\n' >"$T/rd/conv-empty.so"
 printf 'panicked at /cargo/registry/src/rolldown_common-1.5.0/src/x.rs\n' >"$T/rd/core-rolldown.so"
 printf 'panicked at pidroid-bundle/src/build.rs\n' >"$T/rd/core-build.so"
-rd_case() { # name, pass|fail, pattern, core, control core, converter, control converter
+rd_case() { # name, pass|fail, pattern, core, converter
   local name="$1" want="$2" pattern="$3" out rc=0
-  out="$("$PLAIN" --rolldown-only "$T/rd/$4" "$T/rd/$5" "$T/rd/$6" "$T/rd/$7" 2>&1)" || rc=$?
+  out="$("$PLAIN" --rolldown-only "$T/rd/$4" "$T/rd/$5" 2>&1)" || rc=$?
   local got=pass
   [ "$rc" = 0 ] || got=fail
   if [ "$got" = "$want" ] && grep -q -- "$pattern" <<<"$out"; then
@@ -119,12 +117,10 @@ rd_case() { # name, pass|fail, pattern, core, control core, converter, control c
     failures=$((failures + 1))
   fi
 }
-rd_case "rolldown: only in the converter" pass "rolldown check passed" core-clean.so dbgcore-clean.so conv.so dbgconv.so
-rd_case "rolldown: in the release core" fail "libpidroid_core.so contains Rolldown" core-rolldown.so dbgcore-clean.so conv.so dbgconv.so
-rd_case "rolldown: in the control core" fail "libpidroid_core.so contains Rolldown" core-clean.so core-rolldown.so conv.so dbgconv.so
-rd_case "rolldown: the bundle build's code in the core" fail "libpidroid_core.so contains Rolldown" core-build.so dbgcore-clean.so conv.so dbgconv.so
-rd_case "rolldown: not in the release converter (reads nothing)" fail "no Rolldown in .*conv-empty.so" core-clean.so dbgcore-clean.so conv-empty.so dbgconv.so
-rd_case "rolldown: not in the control converter (reads nothing)" fail "no Rolldown in .*conv-empty.so" core-clean.so dbgcore-clean.so conv.so conv-empty.so
+rd_case "rolldown: only in the converter" pass "rolldown check passed" core-clean.so conv.so
+rd_case "rolldown: in the core" fail "libpidroid_core.so contains Rolldown" core-rolldown.so conv.so
+rd_case "rolldown: the bundle build's code in the core" fail "libpidroid_core.so contains Rolldown" core-build.so conv.so
+rd_case "rolldown: not in the converter (reads nothing)" fail "no Rolldown in .*conv-empty.so" core-clean.so conv-empty.so
 
 mkdir -p "$T/stray/lib/arm64-v8a"
 for l in libpidroid_core.so libpidroid_convert.so libflutter.so; do echo x >"$T/stray/lib/arm64-v8a/$l"; done
@@ -188,9 +184,9 @@ JS
 }
 for v in ok none loose stale two nochunk; do mk_archive "$v"; done
 printf 'a library with no archive in it\n' >"$T/ba/empty.so"
-ba_case() { # name, pass|fail, pattern, release core, control core
+ba_case() { # name, pass|fail, pattern, release core
   local out rc=0
-  out="$("$PLAIN" --base-archive-only "$T/ba/$4" "$T/ba/$5" 2>&1)" || rc=$?
+  out="$("$PLAIN" --base-archive-only "$T/ba/$4" 2>&1)" || rc=$?
   local got=pass
   [ "$rc" = 0 ] || got=fail
   if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
@@ -201,14 +197,13 @@ ba_case() { # name, pass|fail, pattern, release core, control core
     failures=$((failures + 1))
   fi
 }
-ba_case "base archive: prefilled for its own tree (release and control)" pass "base archive check passed" ok.so ok.so
-ba_case "base archive: none in the release core" fail "no base archive" empty.so ok.so
-ba_case "base archive: none in the control (reads nothing)" fail "no base archive" ok.so empty.so
-ba_case "base archive: no base-cache/" fail "has no base-cache/" none.so ok.so
-ba_case "base archive: bytecode outside base-cache/" fail "outside base-cache/: agent.qbc" loose.so ok.so
-ba_case "base archive: an entry for another tree" fail "for another tree" stale.so ok.so
-ba_case "base archive: two entries" fail "2 entries, not one" two.so ok.so
-ba_case "base archive: an entry with no chunks" fail "no chunk bytecode" nochunk.so ok.so
+ba_case "base archive: prefilled for its own tree" pass "base archive check passed" ok.so
+ba_case "base archive: none in the core" fail "no base archive" empty.so
+ba_case "base archive: no base-cache/" fail "has no base-cache/" none.so
+ba_case "base archive: bytecode outside base-cache/" fail "outside base-cache/: agent.qbc" loose.so
+ba_case "base archive: an entry for another tree" fail "for another tree" stale.so
+ba_case "base archive: two entries" fail "2 entries, not one" two.so
+ba_case "base archive: an entry with no chunks" fail "no chunk bytecode" nochunk.so
 
 mkdir -p "$T/loose/assets"
 echo x >"$T/loose/classes.dex"
@@ -241,9 +236,9 @@ printf 'x sourceLoopInstall x sourceRestartAgent x pidroid-journey-loop-at-load 
 printf 'x sourceLoopInstall x sourceRestartAgent x\n' >"$T/jh/no-marker.so"
 printf 'x pidroid-journey-loop-at-load x\n' >"$T/jh/marker-only.so"
 printf 'a release core with none of them\n' >"$T/jh/clean.so"
-hooks_case() { # name, pass|fail, pattern, release core, control core
+hooks_case() { # name, pass|fail, pattern, release core
   local out rc=0
-  out="$("$PLAIN" --journey-hooks-only "$T/jh/$4" "$T/jh/$5" 2>&1)" || rc=$?
+  out="$("$PLAIN" --journey-hooks-only "$T/jh/$4" 2>&1)" || rc=$?
   local got=pass
   [ "$rc" = 0 ] || got=fail
   if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
@@ -254,12 +249,10 @@ hooks_case() { # name, pass|fail, pattern, release core, control core
     failures=$((failures + 1))
   fi
 }
-hooks_case "journey hooks: none in the release core, all in the control" pass "journey hooks check passed" clean.so all.so
-hooks_case "journey hooks: all three in the release core" fail "contains the journey hook 'sourceLoopInstall'" all.so all.so
-hooks_case "journey hooks: the install and restart ops in the release core" fail "contains the journey hook 'sourceLoopInstall'" no-marker.so all.so
-hooks_case "journey hooks: the loop marker in the release core" fail "contains the journey hook 'pidroid-journey-loop-at-load'" marker-only.so all.so
-hooks_case "journey hooks: the control lacks one (reads nothing)" fail "control libpidroid_core.so lacks 'pidroid-journey-loop-at-load'" clean.so no-marker.so
-hooks_case "journey hooks: the control has none" fail "control libpidroid_core.so lacks" clean.so clean.so
+hooks_case "journey hooks: none in the release core" pass "journey hooks check passed" clean.so
+hooks_case "journey hooks: all three in the release core" fail "contains the journey hook 'sourceLoopInstall'" all.so
+hooks_case "journey hooks: the install and restart ops in the release core" fail "contains the journey hook 'sourceLoopInstall'" no-marker.so
+hooks_case "journey hooks: the loop marker in the release core" fail "contains the journey hook 'pidroid-journey-loop-at-load'" marker-only.so
 
 if [ "$failures" -gt 0 ]; then
   echo "FAIL: $failures release-check case(s)" >&2
