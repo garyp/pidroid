@@ -33,9 +33,11 @@ pub(crate) const VERSION: i64 = 13;
 /// `SourceEditsParked`.
 pub const RELEASE_2_0_0: i64 = 10;
 
-/// The schema of [`RELEASE_2_0_0`]. Secrets are not here: they live in `keys/secrets.sealed`
-/// (ruling O7). A fresh database runs it and then [`SINCE_2_0_0`], as the migration does, so both
-/// store the same schema text (the restore compares it).
+/// The schema of [`RELEASE_2_0_0`], exactly as 2.0.0 wrote it: never edit it, not even the
+/// whitespace inside a statement; a change goes in [`SINCE_2_0_0`] and the migration. Secrets are
+/// not here: they live in `keys/secrets.sealed`. A fresh database runs it and then
+/// [`SINCE_2_0_0`], as the migration does, so both store the same schema text (the restore
+/// compares it).
 const SCHEMA: &str = r#"
     -- The append-only audit log, notices and settings.
     CREATE TABLE audit (

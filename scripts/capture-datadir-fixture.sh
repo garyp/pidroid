@@ -7,8 +7,9 @@
 # drives an App on the mock model and fills a fresh data directory and an export, then copies
 # them to core/pidroid-core/tests/fixtures/datadir-<version>/ as `data/` and `export.age`.
 # Run it on tag day for every release that changes a stored format. A later release adds its
-# fixture beside the earlier ones and never overwrites one (PIDROID_FIXTURE_OVERWRITE=1 forces
-# it, for re-capturing a fixture that was never tagged).
+# fixture beside the earlier ones and never overwrites one: a released fixture is what that
+# release wrote, and the backup tests open it to prove the migrations from it.
+# PIDROID_FIXTURE_OVERWRITE=1 re-captures one whose version has no v<version> tag on origin yet.
 #
 # The fixture holds no real key: the key file is wrapped by the tests' PlainKey and every stored
 # credential is a test value. The script refuses a key file that is not PlainKey-wrapped.
@@ -22,10 +23,18 @@ esac
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="$repo/core/pidroid-core/tests/fixtures/datadir-$version"
-if [ -e "$dest" ] && [ "${PIDROID_FIXTURE_OVERWRITE:-}" != 1 ]; then
-  echo "capture-datadir-fixture: $dest exists; a release's fixture is never overwritten" >&2
-  echo "(set PIDROID_FIXTURE_OVERWRITE=1 to re-capture a fixture that was never tagged)" >&2
-  exit 1
+if [ -e "$dest" ]; then
+  if [ "${PIDROID_FIXTURE_OVERWRITE:-}" != 1 ]; then
+    echo "capture-datadir-fixture: $dest exists; a release's fixture is never overwritten" >&2
+    echo "(set PIDROID_FIXTURE_OVERWRITE=1 to re-capture one whose version is not released yet)" >&2
+    exit 1
+  fi
+  # A failed lookup (no network) refuses too: only a version known to be unreleased is re-captured.
+  if ! tags="$(git -C "$repo" ls-remote --tags origin "refs/tags/v$version")" || [ -n "$tags" ]; then
+    echo "capture-datadir-fixture: v$version is released (or origin's tags could not be read); its fixture is" \
+      "never re-captured: migrate its data instead (AGENTS.md, \"Data compatibility\")" >&2
+    exit 1
+  fi
 fi
 
 work="$(mktemp -d)"

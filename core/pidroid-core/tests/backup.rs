@@ -820,6 +820,30 @@ async fn release_fixture_opens() {
         user_version(&root.join("db/surfaces.db")),
         pidroid_core::surfaces::SURFACES_VERSION
     );
+    // ...to the schema a fresh store has, table for table.
+    let schema = |p: &Path| -> Vec<(String, String, Option<String>)> {
+        let c =
+            rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let mut stmt = c
+            .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    let fresh = tempfile::tempdir().unwrap();
+    drop(PolicyStore::open(&fresh.path().join("policy.db")).unwrap());
+    drop(pidroid_core::surfaces::SurfaceStore::open(fresh.path()).unwrap());
+    assert_eq!(
+        schema(&root.join("policy/policy.db")),
+        schema(&fresh.path().join("policy.db"))
+    );
+    assert_eq!(
+        schema(&root.join("db/surfaces.db")),
+        schema(&fresh.path().join("surfaces.db"))
+    );
     let fixture_stamp: OpenedBy =
         serde_json::from_slice(&std::fs::read(fixture_data().join("db").join(STAMP)).unwrap())
             .unwrap();

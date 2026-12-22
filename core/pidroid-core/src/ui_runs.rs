@@ -824,6 +824,24 @@ pub fn read_live_runs(policy_db: &Path, conversation: &str) -> Result<Vec<String
 mod tests {
     use super::*;
 
+    /// 2.0.0's `policy.db` (the release fixture's) has no runs until the store migrates it.
+    #[test]
+    fn release_2_0_0_policy_db_has_no_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("policy.db");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/datadir-2.0.0/data/policy/policy.db"
+            ),
+            &db,
+        )
+        .unwrap();
+        assert_eq!(read_custom_input(&db, "c1").unwrap(), None);
+        assert!(read_waiting_conversations(&db).unwrap().is_empty());
+        assert!(read_live_runs(&db, "c1").unwrap().is_empty());
+    }
+
     fn reported(ext: &str, name: &str) -> ReportedCommand {
         ReportedCommand {
             ext: ext.into(),

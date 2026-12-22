@@ -61,8 +61,10 @@ const SIZE: &str = "length(CAST(components AS BLOB)) + length(CAST(data AS BLOB)
 /// How long a statement waits for another connection's lock (an export snapshot, say).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The schema of [`RELEASE_2_0_0`]. A fresh store runs it and then [`SINCE_2_0_0`], as the
-/// migration does, so both store the same schema text ([`check_archived`] compares it).
+/// The schema of [`RELEASE_2_0_0`], exactly as 2.0.0 wrote it: never edit it, not even the
+/// whitespace inside a statement; a change goes in [`SINCE_2_0_0`] and the migration. A fresh
+/// store runs it and then [`SINCE_2_0_0`], as the migration does, so both store the same schema
+/// text ([`check_archived`] compares it).
 const SCHEMA: &str = r#"
     CREATE TABLE surfaces (
         id TEXT PRIMARY KEY,
