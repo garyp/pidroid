@@ -50,7 +50,7 @@
 # with RELEASE_CERT_SHA256 committed, so test.sh's unsigned build keeps passing. The last
 # line is the APK's SHA-256, for docs/release/checklist.md.
 #
-# Needs ANDROID_HOME (aapt2 and apksigner of the build's buildToolsVersion), ANDROID_NDK_HOME
+# Needs ANDROID_HOME (aapt2 and apksigner of the build-tools in ui/android/gradle/libs.versions.toml), ANDROID_NDK_HOME
 # (llvm-nm, llvm-readelf), unzip and node.
 set -euo pipefail
 
@@ -238,11 +238,11 @@ if [ "$STRAY_ONLY" = 1 ]; then
 fi
 
 : "${ANDROID_HOME:?set ANDROID_HOME}"
-build_tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$ROOT/ui/android/app/build.gradle.kts")"
+build_tools="$(android_version android-buildTools)"
 aapt2="$ANDROID_HOME/build-tools/$build_tools/aapt2"
 apksigner="$ANDROID_HOME/build-tools/$build_tools/apksigner"
 [ -n "$build_tools" ] && [ -x "$aapt2" ] && [ -x "$apksigner" ] ||
-  fail "no aapt2 or apksigner for buildToolsVersion '$build_tools' under $ANDROID_HOME/build-tools"
+  fail "no aapt2 or apksigner for build-tools '$build_tools' (ui/android/gradle/libs.versions.toml) under $ANDROID_HOME/build-tools"
 if [ "$CERT_ONLY" = 1 ]; then
   # scripts/release-check-test.sh: the certificate rules alone, on small signed and unsigned APKs.
   check_certificate

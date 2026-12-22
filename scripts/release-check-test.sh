@@ -17,9 +17,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_APK="${1:?usage: $0 <any.apk>}"
 : "${ANDROID_HOME:?set ANDROID_HOME}"
 : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
-build_tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$ROOT/ui/android/app/build.gradle.kts")"
+build_tools="$(android_version android-buildTools)"
 apksigner="$ANDROID_HOME/build-tools/$build_tools/apksigner"
-[ -x "$apksigner" ] || { echo "FAIL: no apksigner for buildToolsVersion '$build_tools'" >&2; exit 1; }
+[ -x "$apksigner" ] || { echo "FAIL: no apksigner for build-tools '$build_tools' (ui/android/gradle/libs.versions.toml)" >&2; exit 1; }
 
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
@@ -51,8 +51,8 @@ sign dbg "$T/signed-debug.apk"
 # release-check.sh with RELEASE_CERT_SHA256 committed as $1 (empty: none), in its own tree.
 committed_copy() {
   local dir="$T/committed-$1"
-  mkdir -p "$dir/scripts" "$dir/ui/android/app"
-  cp "$ROOT/ui/android/app/build.gradle.kts" "$dir/ui/android/app/"
+  mkdir -p "$dir/scripts" "$dir/ui/android/gradle"
+  cp "$ROOT/ui/android/gradle/libs.versions.toml" "$dir/ui/android/gradle/"
   cp "$ROOT/scripts/android-env.sh" "$ROOT/scripts/base-archive.mjs" "$dir/scripts/"
   awk -v fp="$1" '/^RELEASE_CERT_SHA256="[0-9a-f]*"$/ { print "RELEASE_CERT_SHA256=\"" fp "\""; n++; next } { print } END { exit n != 1 }' \
     "$ROOT/scripts/release-check.sh" >"$dir/scripts/release-check.sh"

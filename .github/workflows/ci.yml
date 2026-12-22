@@ -208,27 +208,20 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # The SDK command-line tools come from mise's android-sdk; the runner's ANDROID_HOME holds the packages.
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          install_args: flutter
+          install_args: flutter android-sdk
           cache: true
-          cache_key_prefix: mise-v1-flutter
-      # The runner's own Android SDK (ANDROID_HOME) with the platform and build-tools that
-      # app/build.gradle.kts names; no NDK, since these tests build no native code. The mise task
-      # would otherwise install every tool in mise.toml first; only Flutter is needed.
+          cache_key_prefix: mise-v1-kotlin
+      # No NDK: these tests build no native code. The mise tasks would otherwise install every tool in
+      # mise.toml first; only the two above are needed.
       - name: Android SDK and Flutter
         env:
           MISE_TASK_RUN_AUTO_INSTALL: "false"
+          PIDROID_ANDROID_NDK: "0"
         run: |
-          gradle=ui/android/app/build.gradle.kts
-          api="$(sed -n 's/^ *version = release(\([0-9]*\)).*/\1/p' "$gradle")"
-          minor="$(sed -n 's/^ *minorApiLevel = \([0-9]*\).*/\1/p' "$gradle")"
-          tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$gradle")"
-          if [ -z "$api" ] || [ -z "$minor" ] || [ -z "$tools" ]; then
-            echo "::error::could not read compileSdk and buildToolsVersion from $gradle"
-            exit 1
-          fi
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$api.$minor" "build-tools;$tools" >/dev/null
+          mise run setup-android
           mise run setup-flutter
           (cd ui && flutter pub get)
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
