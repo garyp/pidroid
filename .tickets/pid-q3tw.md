@@ -1,6 +1,6 @@
 ---
 id: pid-q3tw
-status: in_progress
+status: open
 deps: []
 links: []
 created: 2026-12-22T10:25:13Z
