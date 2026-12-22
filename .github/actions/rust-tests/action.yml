@@ -60,6 +60,8 @@ runs:
       with:
         install_args: cargo-nextest
         cache: true
+        # Its own cache: mise-action keys on the config files, not on the tools installed.
+        cache_key_prefix: mise-v1-nextest
 
     # scripts/test.sh's runtime-js section without its JS tests (the runtime-js job runs those), with
     # debug builds of the bundler and the prefill tool: they share their dependencies with the test

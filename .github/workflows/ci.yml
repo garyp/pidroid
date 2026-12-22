@@ -160,6 +160,8 @@ jobs:
         with:
           install_args: flutter
           cache: true
+          # Its own cache: mise-action keys on the config files, not on the tools installed.
+          cache_key_prefix: mise-v1-flutter
       # catalog_test compares the renderer with runtime-js's A2UI catalog, which plain Node writes.
       - uses: actions/setup-node@v7
         with:
