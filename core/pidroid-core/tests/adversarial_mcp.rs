@@ -5,7 +5,7 @@
 //! evidence: the test server's log, pending approvals and their card fields, the stored server,
 //! the Inbox notice and the tools Rust lets run without asking.
 
-mod common;
+use crate::common;
 
 use common::{script, test_config, tool_calls_sse, within};
 

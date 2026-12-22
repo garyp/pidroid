@@ -1,6 +1,6 @@
 //! `surfaces.db`, Home read before the agent starts, and trusted pin/unpin (plan 1c Task 2).
 
-mod common;
+use crate::common;
 
 use common::within;
 

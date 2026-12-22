@@ -3,7 +3,7 @@
 //! to a route's origin is metered, a route's local-network opening is for its own hops only,
 //! and every redirect hop is checked again against the routes current then.
 
-mod common;
+use crate::common;
 
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};

@@ -2,7 +2,7 @@
 //! contract" step 4; B19; P6, P9, P10; preflight H1–H3, H9, H10): the test source
 //! `/device/test-items` on a `RecordingDevice`, with Settings grants on items 1 and 2.
 
-mod common;
+use crate::common;
 
 use common::{spec, test_config, within};
 

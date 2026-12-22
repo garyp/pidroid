@@ -17,7 +17,7 @@
 //! `spike_cold_boot_ms` measures cold boot (desktop `Agent::start` wall time from a fresh data directory, bytecode
 //! bundle, median of 5) and prints it: a record, not a gate (C23, plan Decision 23).
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -662,8 +662,8 @@ const BASELINE_BOOT_MS: f64 = 674.0;
 
 /// A measurement, not a gate (C23, plan Decision 23): the median `Agent::start` time of 5 cold boots, each from a fresh
 /// data directory, printed with its ratio to [`BASELINE_BOOT_MS`]. Run in release:
-/// `cargo nextest run --release -p pidroid-core --features test-hooks --test provider_spike --run-ignored only
-/// -E 'test(spike_cold_boot_ms)' --no-capture`.
+/// `cargo nextest run --release -p pidroid-core --features test-hooks --test integration --run-ignored only
+/// -E 'test(=provider_spike::spike_cold_boot_ms)' --no-capture`.
 #[tokio::test]
 #[ignore = "measurement; run in release with --run-ignored only --no-capture"]
 async fn spike_cold_boot_ms() {

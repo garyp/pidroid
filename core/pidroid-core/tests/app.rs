@@ -1,6 +1,6 @@
 //! The per-process `App` and the wake plan (Task 3).
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

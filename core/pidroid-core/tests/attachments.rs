@@ -5,7 +5,7 @@
 //! files as path lines; `read` and every tool result fit images too (`createReadTool({ images
 //! })`, `createFitImagesExtension`); each request's images stay within the `image-budget`.
 
-mod common;
+use crate::common;
 
 use common::{script, tool_call_sse, within};
 

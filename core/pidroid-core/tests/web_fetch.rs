@@ -3,10 +3,10 @@
 //! converted by Rust's `html_text` in the converter's child process (html2text; Task 8b). The page
 //! is served by a second `ScriptedServer`, with the page's origin rewritten to it (loopback, Ruling 8).
 
-mod common;
+use crate::common;
 
+use crate::html_cases;
 use common::{framed, script, tool_call_sse, unframed, within};
-mod html_cases;
 
 use std::path::Path;
 use std::sync::Arc;

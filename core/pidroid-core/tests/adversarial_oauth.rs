@@ -16,7 +16,7 @@
 //! nowhere but its server's endpoint, `mcp_unauthorized` cannot make Rust renew without a 401
 //! egress read itself, and the MCP sign-in's loopback listener is unreachable from the runtime.
 
-mod common;
+use crate::common;
 
 use std::io::Read as _;
 use std::sync::{Arc, Mutex, OnceLock};

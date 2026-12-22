@@ -5,7 +5,7 @@
 //! them run. The `sleeper` fixture's `nap` tool starts a background `sleeper.nap` task that
 //! sleeps the given milliseconds.
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

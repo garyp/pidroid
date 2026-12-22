@@ -1,7 +1,7 @@
 //! Prompt templates (plan 2f Task 2): the list the composer's sheet shows, capped and cleaned
 //! by Rust, and a turn submitted from a template, over the real runtime and a temporary VFS.
 
-mod common;
+use crate::common;
 
 use common::{script, test_config, within};
 

@@ -3,7 +3,7 @@
 //! `data:` URL, sniffs the type from the bytes (F7), has the converter encode an image again,
 //! and stages the result in `<cache>/media/`. It authorizes on every call (F8) and never asks.
 
-mod common;
+use crate::common;
 
 use common::within;
 

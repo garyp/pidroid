@@ -2,7 +2,7 @@
 //! (Phase 1a Task 5: SSRF filter, header timeout, abort before headers) and broker grants
 //! (Phase 1a Task 12b).
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::net::IpAddr;

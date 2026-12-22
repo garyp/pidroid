@@ -8,7 +8,7 @@
 //! binary (checked 2026-12-03: a leaked `Persistent` aborts a test binary there with SIGABRT). Each case tears the runtime down both ways the app does: dropping every handle (the
 //! actor stops on its own) and `shutdown` followed by a fresh runtime (recycling).
 
-mod common;
+use crate::common;
 
 use common::gate::eventually;
 

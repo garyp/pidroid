@@ -1,7 +1,7 @@
 //! The model gateway: daily request and byte caps at local midnight, and usage from Durable
 //! (Task 15, spec §7.5).
 
-mod common;
+use crate::common;
 
 use common::within;
 

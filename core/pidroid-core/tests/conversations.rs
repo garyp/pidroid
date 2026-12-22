@@ -3,7 +3,7 @@
 //! conversation; submissions go to it; titles and admissions are one commit; park detection
 //! per conversation (F11).
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

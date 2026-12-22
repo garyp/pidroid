@@ -9,7 +9,7 @@
 //! text, a `/workspace` file) reaches the model's prompt only by a route the user opened, on the
 //! request bodies the mock model received.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

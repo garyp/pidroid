@@ -6,7 +6,7 @@
 //!
 //! The packages are built here, in memory (`npm pack`'s layout: every entry under `package/`).
 
-mod common;
+use crate::common;
 
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};

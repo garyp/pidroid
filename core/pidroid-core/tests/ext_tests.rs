@@ -2,7 +2,7 @@
 //! real bundled Pi Durable, with the vitest-shaped runner and `pidroid:*` mocks; the shipped
 //! example's suite is the reference.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

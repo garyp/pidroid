@@ -11,7 +11,7 @@
 //! `anytype::lifecycle::local_network_server_reaches_anytype_socket_without_key`, which needs
 //! that suite's scripted Anytype bridge.
 
-mod common;
+use crate::common;
 
 use std::net::IpAddr;
 use std::sync::Arc;

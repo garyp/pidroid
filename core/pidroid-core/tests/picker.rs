@@ -5,7 +5,7 @@
 //! mints one grant per ticked item. The test source `/device/test-items` lists items 1–4 (item 4
 //! not visible, so not preselected).
 
-mod common;
+use crate::common;
 
 use common::{end_task, gate, spec, test_config, within};
 

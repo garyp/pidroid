@@ -8,7 +8,7 @@
 //! Rows are data: the keyed built-in is [`common::keyed_row`]; the custom provider is an
 //! OpenAI-compatible loopback mock. No test uses a real key.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

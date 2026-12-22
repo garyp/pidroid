@@ -7,7 +7,7 @@
 //! Most tests drive [`fetch_models`] over a bare [`Egress`] with the provider's route and binding
 //! (loopback mock, `local_network`); the App tests go through a running agent. No real key.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;

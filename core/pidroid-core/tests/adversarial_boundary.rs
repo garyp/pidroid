@@ -19,7 +19,7 @@
 //! `PIDROID_TEST_RUNTIME=remote`. Only the pure frame proptests (which build their own
 //! `RemoteFactory`, `ProcessSandbox` or `CodemodeProcess` over test pipes) do not depend on it.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs::File;

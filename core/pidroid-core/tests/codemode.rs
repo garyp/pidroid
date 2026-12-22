@@ -8,7 +8,7 @@
 //! `debug_count` tool, which appends a line to `/workspace/debug-count.txt` and returns the
 //! file's line count.
 
-mod common;
+use crate::common;
 
 use common::{framed, script, tool_results, within};
 

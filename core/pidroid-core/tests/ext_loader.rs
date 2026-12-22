@@ -4,7 +4,7 @@
 //! extension are refused, and a load that fails, hangs or allocates without bound turns that
 //! version off with an `ExtensionFailed` notice instead of looping.
 
-mod common;
+use crate::common;
 
 use common::{script, tool_results, within};
 

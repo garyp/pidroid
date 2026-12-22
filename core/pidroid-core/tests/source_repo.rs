@@ -1,7 +1,7 @@
 //! The store and the working copy `jsbuild::repo::seed` makes from the base's shipped pack, and the write grant the
 //! agent sets on the working copy once.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

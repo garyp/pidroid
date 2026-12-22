@@ -4,7 +4,7 @@
 //! `DeviceHost::run_for_test` (P8: `device_call` refuses read ops). A Settings grant
 //! `read /device/test-items/2` covers item 2's entries.
 
-mod common;
+use crate::common;
 
 use common::{gate, spec, test_config, within};
 

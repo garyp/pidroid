@@ -2,7 +2,7 @@
 //! git smart-HTTP server (`tests/fixtures/git_server.mjs`: Node over `git http-backend`, a repository of 300 files).
 //! The remote's address is `http://git.test`, rewritten to the loopback server (the SSRF filter refuses loopback).
 
-mod common;
+use crate::common;
 
 use common::git_server::GitServer;
 use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};

@@ -2,7 +2,7 @@
 //! has a key and whose MCP server has a token, exported; neither value appears anywhere in the
 //! zip (its bytes, or any file's text), and the thread's rows are there.
 
-mod common;
+use crate::common;
 
 use common::{script, test_config, within, TEST_KEY};
 

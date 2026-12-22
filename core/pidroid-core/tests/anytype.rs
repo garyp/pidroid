@@ -8,7 +8,7 @@
 //! grants and pins, a tier change moves the endpoint, a revoke files one notice, and the key
 //! never leaves Rust.
 
-mod common;
+use crate::common;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};

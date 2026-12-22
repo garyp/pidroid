@@ -1,7 +1,7 @@
 //! Approvals in the runtime: the `beforeTool` gate, its Durable signal, and parking and
 //! resuming a turn that waits on approval (Phase 1a Task 13a, spec §7.3).
 
-mod common;
+use crate::common;
 
 use common::{script, tool_results, within};
 

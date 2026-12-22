@@ -1,6 +1,6 @@
 //! Encrypted export and validated restore (Phase 1a Task 17).
 
-mod common;
+use crate::common;
 
 use common::within;
 

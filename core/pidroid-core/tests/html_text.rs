@@ -2,7 +2,7 @@
 //! child process with HTML on stdin, kills it at the deadline and caps its address space, so a
 //! hostile page costs a bounded time and never this process's memory.
 
-mod html_cases;
+use crate::html_cases;
 
 use std::time::{Duration, Instant};
 

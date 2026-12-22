@@ -7,7 +7,7 @@
 //! [`McpTestServer`]s, added through [`App::save_mcp_server`] as Settings adds them. A server
 //! named `<name>` is at `https://<name>.test/mcp`, rewritten to its test server.
 
-mod common;
+use crate::common;
 
 use common::{framed, script, test_config, tool_calls_sse, unframed, within};
 

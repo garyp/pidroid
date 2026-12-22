@@ -5,7 +5,7 @@
 //! Each denial must add exactly one `SqlDenied` audit row and leave the database directory's
 //! file list unchanged apart from the database and its `-wal`/`-shm` files.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

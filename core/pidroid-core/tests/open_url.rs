@@ -4,7 +4,7 @@
 //! (`Target::Origin`) or another scheme's exact URI. A surface link's approval is answered by
 //! the app, never delivered to the runtime. The provider is a [`RecordingDevice`].
 
-mod common;
+use crate::common;
 
 use common::{script, tool_call_sse, within};
 

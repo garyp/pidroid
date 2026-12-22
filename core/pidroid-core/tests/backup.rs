@@ -6,7 +6,7 @@
 //! after the stamp exists, and `export.age` an export of it, made by that version (passphrase
 //! [`FIXTURE_PASSPHRASE`]). Later releases add fixtures beside it and never overwrite it.
 
-mod common;
+use crate::common;
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};

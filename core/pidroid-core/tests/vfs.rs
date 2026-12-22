@@ -1,6 +1,6 @@
 //! The VFS: mounts, path rules, file operations and fs grants (Phase 1a Task 9, spec §7.4).
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};

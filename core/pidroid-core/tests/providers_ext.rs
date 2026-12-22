@@ -3,7 +3,7 @@
 //! none. The built-in extensions' declarations come from the process-wide derived facts, which
 //! these tests set.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

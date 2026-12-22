@@ -1,7 +1,7 @@
 //! The MCP server store `config/mcp.json`, its tokens as secrets `mcp-<name>` and the
 //! Settings API (plan 2e Task 2; decisions 1, 10–12).
 
-mod common;
+use crate::common;
 
 use common::{test_config, within, Unwritable};
 

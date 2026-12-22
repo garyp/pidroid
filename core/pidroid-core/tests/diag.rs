@@ -1,7 +1,7 @@
 //! Observability and storage recovery (Task 16): the report ring, telemetry spans,
 //! `restartLimit` and `storage_failed` recovery.
 
-mod common;
+use crate::common;
 
 use std::future::Future;
 use std::path::Path;

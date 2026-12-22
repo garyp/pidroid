@@ -9,7 +9,7 @@
 //! the stored expiry inside the 30 s margin. `https://mcp.test` and `https://as.test` are rewritten
 //! to the mock. No test uses a real account or key.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

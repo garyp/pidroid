@@ -5,7 +5,7 @@
 
 #![cfg(all(feature = "test-hooks", feature = "convert-child"))]
 
-mod common;
+use crate::common;
 
 use common::{
     commit_append, commit_edits, script, test_config, tool_calls_sse, tool_results, within,

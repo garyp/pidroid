@@ -2,7 +2,7 @@
 //! start when its digest changed, readable by default, never writable, never exported, and
 //! announced to the model by the `docs` section.
 
-mod common;
+use crate::common;
 
 use common::{script, tool_results, within};
 

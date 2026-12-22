@@ -5,7 +5,7 @@
 //! Plan 2b Task 6: the draft's tests run in the sandbox first; a failing suite makes no card,
 //! and the card shows the passed run.
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 
