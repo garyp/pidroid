@@ -34,12 +34,17 @@ pub enum GrantScope {
     /// Host calls attributed to one conversation thread ([`Grant::conversation`]), until
     /// revoked.
     Conversation,
-    /// Valid for an hour from creation.
+    /// Like [`GrantScope::Conversation`], for an hour from creation.
     OneHour,
     Always,
 }
 
 impl GrantScope {
+    /// Whether a grant of this scope names the conversation thread it applies to.
+    pub(crate) fn in_conversation(self) -> bool {
+        matches!(self, Self::Conversation | Self::OneHour)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Once => "once",
@@ -69,7 +74,8 @@ pub struct Grant {
     pub args_pin: Option<String>,
     pub mode: Mode,
     pub scope: GrantScope,
-    /// The thread root id of a [`GrantScope::Conversation`] grant; `None` for every other scope.
+    /// The thread root id of a [`GrantScope::Conversation`] or [`GrantScope::OneHour`] grant;
+    /// `None` for every other scope.
     pub conversation: Option<String>,
     /// An item grant's display name, from its card.
     pub label: Option<String>,
@@ -87,7 +93,7 @@ impl Grant {
     /// [target](Request::target) ([`path::covers`]). `pinned`: `req` is a redirect hop pinned to
     /// a device's address, to which a "site and subdomains" grant (the domain form), made for a
     /// public site, never applies (Task 5 review, Important 1). `thread`: the thread root the
-    /// host call is attributed to; a `conversation` grant applies only to its own. An args pin
+    /// host call is attributed to; a grant that names a conversation applies only to it. An args pin
     /// applies only to a request with exactly that text.
     pub(crate) fn applies_to(&self, req: &Request, pinned: bool, thread: Option<&str>) -> bool {
         self.applies_at(req, req.target(), pinned, thread)
@@ -108,9 +114,7 @@ impl Grant {
         if pinned && self.matching == Match::Prefix && self.path.is_domain_form() {
             return false;
         }
-        if self.scope == GrantScope::Conversation
-            && (thread.is_none() || self.conversation.as_deref() != thread)
-        {
+        if self.conversation.is_some() && self.conversation.as_deref() != thread {
             return false;
         }
         if self
@@ -137,7 +141,7 @@ pub struct GrantSpec {
     pub matching: Match,
     pub mode: Mode,
     pub scope: GrantScope,
-    /// The thread root id, with [`GrantScope::Conversation`] only.
+    /// The thread root id, with [`GrantScope::Conversation`] and [`GrantScope::OneHour`] only.
     pub conversation: Option<String>,
     pub label: Option<String>,
 }
@@ -323,7 +327,7 @@ fn live_where(
         &format!(
             "WHERE verb = ?1 AND {path_filter} AND consumed = 0 \
              AND (expires_ms IS NULL OR expires_ms > ?3) \
-             AND (scope <> 'conversation' OR conversation = ?6) \
+             AND (conversation IS NULL OR conversation = ?6) \
              AND (scope <> 'once' OR ((?5 OR expires_ms IS NOT NULL) \
                   AND approval IN (SELECT id FROM approvals WHERE task_id = ?4))) ORDER BY id"
         ),
@@ -426,19 +430,17 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
     let what = format!("{verb} {p}");
     match (spec.scope, &spec.conversation) {
         (GrantScope::Once, _) => return Err("only an approval mints a once lease".into()),
-        (GrantScope::Conversation, None) => {
-            return Err(format!(
-                "a conversation grant of {what} names no conversation"
-            ))
+        (s, None) if s.in_conversation() => {
+            return Err(format!("a {} grant of {what} names no conversation", s.as_str()))
         }
-        (GrantScope::Conversation, Some(c))
-            if !crate::ui::conversation::valid_conversation_id(c) =>
+        (s, Some(c))
+            if s.in_conversation() && !crate::ui::conversation::valid_conversation_id(c) =>
         {
             return Err(format!("{c:?} is not a conversation id"))
         }
-        (GrantScope::OneHour | GrantScope::Always, Some(_)) => {
+        (GrantScope::Always, Some(_)) => {
             return Err(format!(
-                "only a conversation grant names a conversation, not a {} one",
+                "only a conversation or 1h grant names a conversation, not an {} one",
                 spec.scope.as_str()
             ))
         }
@@ -480,12 +482,10 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
             }
         }
         Root::Device => check_device_allow(spec, &family, &what)?,
-        Root::Schedules => {
-            return Err(format!(
-                "{what} is allowed once at a time, never by a stored grant"
-            ))
+        Root::Schedules if !spec.scope.in_conversation() => {
+            return Err(format!("{what} is allowed in one conversation at a time"))
         }
-        Root::Net | Root::Mcp | Root::Model | Root::Ui => {}
+        Root::Schedules | Root::Net | Root::Mcp | Root::Model | Root::Ui => {}
     }
     Ok(())
 }
@@ -583,18 +583,18 @@ impl GrantAdmin {
         Ok(())
     }
 
-    /// Removes every `conversation` grant of thread `thread` (Settings' "Revoke all", P25) in
+    /// Removes every `conversation` and `1h` grant of thread `thread` (Settings' "Revoke all", P25) in
     /// one transaction, each audited `GrantRevoked`; grants of other threads and every other
     /// scope stay. Returns how many it removed.
     pub fn revoke_thread(&self, thread: &str) -> Result<usize, PolicyError> {
         let removed = self.broker.policy.with_tx(|tx| {
             let grants = query_grants(
                 tx,
-                "WHERE scope = 'conversation' AND conversation = ?1 ORDER BY id",
+                "WHERE conversation = ?1 ORDER BY id",
                 [thread],
             )?;
             tx.execute(
-                "DELETE FROM grants WHERE scope = 'conversation' AND conversation = ?1",
+                "DELETE FROM grants WHERE conversation = ?1",
                 [thread],
             )?;
             Ok(grants)

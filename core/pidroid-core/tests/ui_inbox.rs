@@ -31,7 +31,6 @@ use tokio::sync::watch;
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
 const HELLO_TEXT: &str = "Hello there.";
-const HOUR_MS: i64 = 3_600_000;
 
 /// Request 0 gets `first`, every later request the hello fixture.
 async fn server(first: &str) -> ScriptedServer {
@@ -253,16 +252,12 @@ async fn notice_grant() {
     assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
 
     let before = app.grants().await.unwrap().len();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
     // A double tap: one grant, the other tap refused.
     let (a, b) = within(
         "grants",
         futures::future::join(
-            app.grant_from_notice(n.id, GrantScope::OneHour),
-            app.grant_from_notice(n.id, GrantScope::OneHour),
+            app.grant_from_notice(n.id, GrantScope::Always),
+            app.grant_from_notice(n.id, GrantScope::Always),
         ),
     )
     .await;
@@ -277,9 +272,8 @@ async fn notice_grant() {
     assert_eq!(g.matching, "prefix");
     assert_eq!(g.sentence, "Change files in /files/x and below");
     assert_eq!(g.mode, "allow");
-    assert_eq!(g.scope, "1h");
-    let exp = g.expires_ms.unwrap();
-    assert!((exp - (now + HOUR_MS)).abs() < 60_000, "{exp} vs {now}");
+    assert_eq!(g.scope, "always");
+    assert_eq!(g.expires_ms, None);
     until("the notice gone", &mut rx, |i: &Arc<UiInbox>| {
         i.notices.iter().all(|x| x.id != n.id)
     })

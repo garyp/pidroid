@@ -410,95 +410,6 @@ async fn local_network_card_shows_pinned_ip() {
     let url: Vec<_> = v.fields.iter().filter(|f| f.name == "url").collect();
     assert_eq!(url.len(), 1);
     assert_eq!(url[0].value, "http://nas.example/admin (192.168.1.20)");
-    // Only Once or Deny: no site button, so no site label.
-    assert_eq!(v.site_label, None);
-    assert_eq!(v.domain_label, None);
-}
-
-/// "Allow site and subdomains" states its real duration too: with Once selected it reads
-/// `Allow site and subdomains for 1 hour`, and Rust answers it for 1 hour.
-#[test]
-fn domain_label_states_hour() {
-    let f = fixture();
-    let b = &f.broker;
-    let id = ask(b, "t1", &page("https://a.example.com/x"));
-    let v = debug_approval_view(&card(b, &id));
-    assert_eq!(v.domain.as_deref(), Some("example.com"));
-    assert_eq!(
-        v.domain_label.as_deref(),
-        Some("Allow site and subdomains for 1 hour")
-    );
-    let answer = answer_of(true, UiScope::Once, UiReach::SiteAndSubdomains);
-    assert_eq!(answer, ApprovalAnswer::AllowSubdomains(GrantScope::OneHour));
-    b.answer(&id, answer).unwrap();
-    let list = b.admin().list().unwrap();
-    assert_eq!(list.len(), 1);
-    assert_eq!(
-        (list[0].verb, list[0].path.as_str(), list[0].matching),
-        (Verb::Read, "/net/https/com.example", Match::Prefix)
-    );
-    assert_eq!(list[0].scope, GrantScope::OneHour);
-    let row = audit(&f.store, "ApprovalAnswered").pop().unwrap();
-    assert_eq!(row.detail["answer"], "domain");
-    assert_eq!(row.detail["scope"], "1h");
-    // No subdomain button (no registrable domain): no label.
-    let v = debug_approval_view(&card(b, &ask(b, "t2", &page("https://a.example/x"))));
-    assert_eq!(v.domain, None);
-    assert_eq!(v.domain_label, None);
-}
-
-/// The site button states its real duration: with Once selected it reads `Allow site for 1
-/// hour`, and Rust answers it for 1 hour, never as a lease on the call.
-#[test]
-fn site_label_states_hour() {
-    let f = fixture();
-    let b = &f.broker;
-    let id = ask(b, "t1", &page("https://a.example/x"));
-    let v = debug_approval_view(&card(b, &id));
-    assert!(v.site_allowed);
-    assert_eq!(v.site_label.as_deref(), Some("Allow site for 1 hour"));
-    let answer = answer_of(true, UiScope::Once, UiReach::Site);
-    assert_eq!(answer, ApprovalAnswer::AllowSite(GrantScope::OneHour));
-    b.answer(&id, answer).unwrap();
-    let list = b.admin().list().unwrap();
-    assert_eq!(list.len(), 1);
-    assert_eq!(
-        (list[0].verb, list[0].path.as_str(), list[0].matching),
-        (Verb::Read, "/net/https/example.a/", Match::Prefix)
-    );
-    assert_eq!(list[0].scope, GrantScope::OneHour);
-    let row = audit(&f.store, "ApprovalAnswered").pop().unwrap();
-    assert_eq!(row.detail["answer"], "site");
-    assert_eq!(row.detail["scope"], "1h");
-    // The other durations are the selector's; a card without Once, or without a site button,
-    // has no label.
-    assert_eq!(
-        answer_of(true, UiScope::Always, UiReach::Site),
-        ApprovalAnswer::AllowSite(GrantScope::Always)
-    );
-    let grant = match b
-        .gate(
-            "t2",
-            None,
-            None,
-            "request_grant",
-            &[page("https://b.example/x")],
-            None,
-        )
-        .unwrap()
-    {
-        GateVerdict::Ask { approval_id } => approval_id,
-        v => panic!("{v:?}"),
-    };
-    let v = debug_approval_view(&card(b, &grant));
-    assert!(v.site_allowed && !v.once_allowed);
-    assert_eq!(v.site_label, None);
-    assert_eq!(v.domain_label, None);
-    let post = Request::net("POST", "https://c.example/x").unwrap();
-    let v = debug_approval_view(&card(b, &ask(b, "t3", &post)));
-    assert!(!v.site_allowed);
-    assert_eq!(v.site_label, None);
-    assert_eq!(v.domain_label, None);
 }
 
 /// The audit row of an answer says which button: a site answer is told from a page answer.
@@ -507,13 +418,13 @@ fn audit_tells_site_from_page() {
     let f = fixture();
     let b = &f.broker;
     let a = ask(b, "t1", &page("https://a.example/x"));
-    b.answer(&a, ApprovalAnswer::Allow(GrantScope::OneHour))
+    b.answer(&a, ApprovalAnswer::Allow(GrantScope::Always))
         .unwrap();
     let s = ask(b, "t2", &page("https://b.example/x"));
-    b.answer(&s, ApprovalAnswer::AllowSite(GrantScope::OneHour))
+    b.answer(&s, ApprovalAnswer::AllowSite(GrantScope::Always))
         .unwrap();
     let d = ask(b, "t3", &page("https://c.example.com/x"));
-    b.answer(&d, ApprovalAnswer::AllowSubdomains(GrantScope::OneHour))
+    b.answer(&d, ApprovalAnswer::AllowSubdomains(GrantScope::Always))
         .unwrap();
     let n = ask(b, "t4", &page("https://d.example/x"));
     b.answer(&n, ApprovalAnswer::Deny(GrantScope::Once))
@@ -532,9 +443,9 @@ fn audit_tells_site_from_page() {
     assert_eq!(
         answers,
         [
-            ("page", "allow", "1h"),
-            ("site", "allow", "1h"),
-            ("domain", "allow", "1h"),
+            ("page", "allow", "always"),
+            ("site", "allow", "always"),
+            ("domain", "allow", "always"),
             ("deny", "deny", "once"),
         ]
     );
@@ -593,7 +504,7 @@ fn site_grant_stops_at_public_suffix() {
     let b = &f.broker;
     let a = ask(b, "t1", &page("https://a.example.co.uk/x"));
     assert_eq!(card(b, &a).domain.as_deref(), Some("example.co.uk"));
-    b.answer(&a, ApprovalAnswer::AllowSubdomains(GrantScope::OneHour))
+    b.answer(&a, ApprovalAnswer::AllowSubdomains(GrantScope::Always))
         .unwrap();
     let list = b.admin().list().unwrap();
     assert_eq!(list.len(), 1);
@@ -616,10 +527,7 @@ fn site_grant_stops_at_public_suffix() {
     let suffix = ask(b, "t4", &page("https://co.uk/"));
     assert_eq!(card(b, &suffix).domain, None);
     assert!(matches!(
-        b.answer(
-            &suffix,
-            ApprovalAnswer::AllowSubdomains(GrantScope::OneHour)
-        ),
+        b.answer(&suffix, ApprovalAnswer::AllowSubdomains(GrantScope::Always)),
         Err(BrokerError::InvalidGrant(_))
     ));
     assert_eq!(card(b, &other).domain.as_deref(), Some("other.co.uk"));

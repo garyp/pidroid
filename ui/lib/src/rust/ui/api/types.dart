@@ -152,10 +152,15 @@ class UiApproval {
   /// Whether "Once" is a duration this card takes.
   final bool onceAllowed;
 
-  /// Whether "This conversation" is a scope this card offers (Rust's one test for it, which
-  /// `answer_approval` applies too): the call is attributed to a conversation's thread, the
-  /// card is not a local-network hop, and its request is not once-only (share).
+  /// Whether "This conversation" and "1 hour" (the same conversation, for an hour) are offered
+  /// (Rust's one test for it, which `answer_approval` applies too): the call is attributed to
+  /// a conversation's thread, the card is not a local-network hop, and its request is neither
+  /// once-only (share) nor a `request_grant`.
   final bool conversationAllowed;
+
+  /// Whether "Always" is offered: not on a local-network hop, a once-only request or
+  /// scheduled work.
+  final bool alwaysAllowed;
 
   /// Whether the card offers "Allow page" and "Allow site" (a page request: `net` with a URL,
   /// `GET`, not `local_network`).
@@ -168,17 +173,6 @@ class UiApproval {
   /// The registrable domain "Allow site and subdomains" covers, when the card offers it
   /// (Rust's one test for it, which `answer_approval` applies too); `None` hides the button.
   final String? domain;
-
-  /// Rust's text for the site button while the duration selector shows Once: `Allow site
-  /// for 1 hour` on a card whose Once a site answer does not take (`answer_approval` answers
-  /// the site button with Once as 1 hour). `None` when the button uses the selector's
-  /// duration (no site button, or no Once on the card).
-  final String? siteLabel;
-
-  /// Rust's text for the "Allow site and subdomains" button while the selector shows Once:
-  /// `Allow site and subdomains for 1 hour` on a card with a `domain` and Once (answered as
-  /// 1 hour, as the site button). `None` when the button uses the selector's duration.
-  final String? domainLabel;
 
   /// A `net` card's saved keys that requests to its origin can use (spec C22): names only,
   /// card-safe, sorted, `provider-*` never listed; fixed when the card was filed. Empty for
@@ -225,11 +219,10 @@ class UiApproval {
     required this.createdMs,
     required this.onceAllowed,
     required this.conversationAllowed,
+    required this.alwaysAllowed,
     required this.siteAllowed,
     required this.localNetwork,
     this.domain,
-    this.siteLabel,
-    this.domainLabel,
     required this.usesKeys,
     this.keysNote,
     this.lastingNote,
@@ -254,11 +247,10 @@ class UiApproval {
       createdMs.hashCode ^
       onceAllowed.hashCode ^
       conversationAllowed.hashCode ^
+      alwaysAllowed.hashCode ^
       siteAllowed.hashCode ^
       localNetwork.hashCode ^
       domain.hashCode ^
-      siteLabel.hashCode ^
-      domainLabel.hashCode ^
       usesKeys.hashCode ^
       keysNote.hashCode ^
       lastingNote.hashCode ^
@@ -285,11 +277,10 @@ class UiApproval {
           createdMs == other.createdMs &&
           onceAllowed == other.onceAllowed &&
           conversationAllowed == other.conversationAllowed &&
+          alwaysAllowed == other.alwaysAllowed &&
           siteAllowed == other.siteAllowed &&
           localNetwork == other.localNetwork &&
           domain == other.domain &&
-          siteLabel == other.siteLabel &&
-          domainLabel == other.domainLabel &&
           usesKeys == other.usesKeys &&
           keysNote == other.keysNote &&
           lastingNote == other.lastingNote &&

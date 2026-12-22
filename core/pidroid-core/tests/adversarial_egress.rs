@@ -842,7 +842,7 @@ async fn site_grant_never_covers_post() {
         .fetch_carded(
             "GET",
             &format!("{SITE}/a"),
-            ApprovalAnswer::AllowSite(GrantScope::OneHour),
+            ApprovalAnswer::AllowSite(GrantScope::Always),
         )
         .await;
     assert_eq!(r, Ok((format!("{SITE}/a"), "ok".to_string())));
@@ -851,7 +851,7 @@ async fn site_grant_never_covers_post() {
         .fetch_carded(
             "GET",
             &format!("{SUB}/a"),
-            ApprovalAnswer::AllowSubdomains(GrantScope::OneHour),
+            ApprovalAnswer::AllowSubdomains(GrantScope::Always),
         )
         .await;
     assert_eq!(r, Ok((format!("{SUB}/a"), "ok".to_string())));

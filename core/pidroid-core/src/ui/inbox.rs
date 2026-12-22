@@ -410,11 +410,10 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         created_ms: to_i64(p.created_ms),
         once_allowed: p.once_allowed,
         conversation_allowed: p.conversation_allowed,
+        always_allowed: p.always_allowed,
         site_allowed: p.site_allowed,
         local_network: p.local_network,
         domain: p.domain.clone(),
-        site_label: p.site_label.clone(),
-        domain_label: p.domain_label.clone(),
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
         lasting_note: (p.request.verb() == Verb::Call
@@ -472,7 +471,7 @@ pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
                 // A picker card is answered on its card: the notification's text names no
                 // item, so it offers only Deny (final review M3).
                 "onceAllowed": p.once_allowed && p.picker.is_none(),
-                "siteAllowed": p.site_allowed && p.picker.is_none(),
+                "siteAllowed": p.site_allowed && p.conversation_allowed && p.picker.is_none(),
             })
         })
         .collect();
@@ -563,13 +562,12 @@ mod tests {
             created_ms: 7,
             once_allowed,
             conversation_allowed: false,
+            always_allowed: false,
             site_allowed: false,
             domain: None,
             local_network: false,
             uses_keys: Vec::new(),
             pinned_ip: None,
-            site_label: None,
-            domain_label: None,
             picker: None,
         }
     }
@@ -640,6 +638,7 @@ mod tests {
     fn notification_json_marks_page_requests() {
         let page = PendingApproval {
             site_allowed: true,
+            conversation_allowed: true,
             ..pending("apr_1", "web_fetch", true)
         };
         let v: Value = serde_json::from_str(&notification_json(&[page])).unwrap();

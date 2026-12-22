@@ -2015,12 +2015,12 @@ impl App {
     /// Grants a `CapabilityRequired` notice's request (read from the stored notice) for
     /// `scope` and dismisses the notice, in one transaction: for `fs`, the refused path and
     /// below; otherwise its family root (ruling 1c-R13). Returns the grant's id. `Invalid`:
-    /// `Once` (only an approval mints a lease) or `conversation` (a notice is of no thread), a
+    /// `Once` (only an approval mints a lease), or `conversation` or `1h` (a notice is of no thread), a
     /// notice that is gone (answered already) or of another kind, or a request denied now.
     pub async fn grant_from_notice(&self, id: i64, scope: GrantScope) -> Result<i64, AppError> {
-        if matches!(scope, GrantScope::Once | GrantScope::Conversation) {
+        if scope != GrantScope::Always {
             return Err(AppError::Invalid(
-                "a notice grant lasts 1 hour or always".into(),
+                "a notice grant is always".into(),
             ));
         }
         let slot = self.slot().await;

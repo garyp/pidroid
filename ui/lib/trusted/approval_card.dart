@@ -19,8 +19,9 @@ import 'trusted_frame.dart';
 ///
 /// Top to bottom: Rust's one line (the host bold where Rust places it), the detail fields (a
 /// page's URL, once), the agent's words, a picker card's items ([ChoicePicker]), the scope
-/// chips (P15) with the selected scope's line and Rust's lasting note, the site hint on a page
-/// card, and the buttons. The scope applies to whichever Allow is tapped; Deny is Once unless
+/// chips (P15, only the ones Rust offers) with the selected scope's line and Rust's lasting
+/// note, the site hint on a page card, and the buttons. A page card offers its site buttons
+/// for a duration longer than Once. The scope applies to whichever Allow is tapped; Deny is Once unless
 /// the user picked a scope on this card (ruling Final I1).
 ///
 /// Its buttons are armed ([ArmedButtons]): disabled until the card has been fully on screen
@@ -69,11 +70,10 @@ class ApprovalCard extends StatefulWidget {
     a.agentSays,
     a.onceAllowed,
     a.conversationAllowed,
+    a.alwaysAllowed,
     a.siteAllowed,
     a.localNetwork,
     a.domain,
-    a.siteLabel,
-    a.domainLabel,
     a.usesKeys,
     a.keysNote,
     a.lastingNote,
@@ -107,7 +107,7 @@ const _pickerDenyOnce = 'Deny applies only to this request.';
 String _scopeHelp(UiScope scope) => switch (scope) {
   UiScope.once => 'Only for this request.',
   UiScope.thisConversation => 'For this conversation, until you revoke it.',
-  UiScope.oneHour => 'In every conversation, for one hour.',
+  UiScope.oneHour => 'For this conversation, for one hour.',
   UiScope.always => 'In every conversation, until you revoke it.',
 };
 
@@ -136,13 +136,22 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// local-network hop).
   static bool _page(UiApproval a) => a.siteAllowed && !a.localNetwork;
 
+  /// Whether the card offers [scope], as Rust says.
+  static bool _offers(UiApproval a, UiScope scope) => switch (scope) {
+    UiScope.once => a.onceAllowed || a.localNetwork,
+    UiScope.thisConversation || UiScope.oneHour => a.conversationAllowed,
+    UiScope.always => a.alwaysAllowed,
+  };
+
   /// A local-network hop (Rust's `localNetwork`) is allowed once or denied: Rust refuses any
   /// other answer. A page card starts at 1 hour (owner, D1); any other card at Once when it
-  /// takes Once.
+  /// takes Once, else at the shortest duration it offers.
   static UiScope _defaultScope(UiApproval a) {
     if (a.localNetwork) return UiScope.once;
-    if (_page(a)) return UiScope.oneHour;
-    return a.onceAllowed ? UiScope.once : UiScope.oneHour;
+    if (_page(a) && a.conversationAllowed) return UiScope.oneHour;
+    return _scopes
+        .map((s) => s.$1)
+        .firstWhere((s) => _offers(a, s), orElse: () => UiScope.once);
   }
 
   @override
@@ -161,12 +170,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
       _picked = false;
       _busy = false;
       _error = null;
-    } else if (!widget.approval.onceAllowed &&
-        !widget.approval.localNetwork &&
-        _scope == UiScope.once) {
-      _scope = UiScope.oneHour;
-    } else if (!widget.approval.conversationAllowed &&
-        _scope == UiScope.thisConversation) {
+    } else if (!_offers(widget.approval, _scope)) {
       _scope = _defaultScope(widget.approval);
     }
     // Rust changed the picker's items (same card): start again from its preselection.
@@ -277,27 +281,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
   Widget build(BuildContext context) {
     final a = widget.approval;
     final page = _page(a);
-    // Rust's text for the site buttons while Once is picked: the hour they grant then.
-    final once = _scope == UiScope.once;
-    final siteLabel = (once ? a.siteLabel : null) ?? 'Allow site';
-    final domainLabel =
-        (once ? a.domainLabel : null) ?? 'Allow site and subdomains';
     return ArmedButtons(
       shieldHost: widget.host,
       contentKey: ApprovalCard.contentKey(a),
-      builder: (context, armed) =>
-          _card(context, a, page, armed, siteLabel, domainLabel),
+      builder: (context, armed) => _card(context, a, page, armed),
     );
   }
 
-  Widget _card(
-    BuildContext context,
-    UiApproval a,
-    bool page,
-    bool armed,
-    String siteLabel,
-    String domainLabel,
-  ) {
+  Widget _card(BuildContext context, UiApproval a, bool page, bool armed) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final label = theme.textTheme.labelMedium?.copyWith(
@@ -308,6 +299,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
     // A `net` card (Rust names its host) shows its URL alone; a device action's fields keep
     // their labels.
     final unlabelled = a.whatHost != null;
+    // A site is never allowed for one request.
+    final sites = page && _scope != UiScope.once;
     // Disabled until armed, and while an answer is in flight.
     final open = armed && !_busy;
     return TrustedFrame(
@@ -398,11 +391,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
               runSpacing: 4,
               children: [
                 for (final (scope, key, text) in _scopes)
-                  // Once where the card takes it; This conversation where Rust's
-                  // `conversationAllowed` offers it (the call belongs to a thread).
-                  if ((scope != UiScope.once || a.onceAllowed) &&
-                      (scope != UiScope.thisConversation ||
-                          a.conversationAllowed))
+                  if (_offers(a, scope))
                     ChoiceChip(
                       key: ValueKey(key),
                       label: Text(text),
@@ -447,7 +436,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
             const SizedBox(height: 8),
             Text(error, style: body?.copyWith(color: scheme.error)),
           ],
-          if (page) ...[
+          if (sites) ...[
             const SizedBox(height: 12),
             // A site grant is `net:<origin>` for any target, every page and every method; a
             // subdomain grant the same for every host under Rust's registrable domain.
@@ -478,16 +467,17 @@ class _ApprovalCardState extends State<ApprovalCard> {
                   onPressed: open ? () => _answer(true) : null,
                   child: const Text('Allow page'),
                 ),
-                FilledButton.tonal(
-                  onPressed: open ? () => _answer(true, UiReach.site) : null,
-                  child: Text(siteLabel),
-                ),
-                if (a.domain != null)
+                if (sites)
+                  FilledButton.tonal(
+                    onPressed: open ? () => _answer(true, UiReach.site) : null,
+                    child: const Text('Allow site'),
+                  ),
+                if (sites && a.domain != null)
                   FilledButton.tonal(
                     onPressed: open
                         ? () => _answer(true, UiReach.siteAndSubdomains)
                         : null,
-                    child: Text(domainLabel),
+                    child: const Text('Allow site and subdomains'),
                   ),
               ] else if (a.choicesTitle != null)
                 // A picker card allows only with at least one new tick.

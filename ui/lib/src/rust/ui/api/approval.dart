@@ -17,8 +17,6 @@ import 'types.dart';
 /// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
 /// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`). A
 /// deny ignores `reach`. A second answer is `already_answered`, which the UI treats as done.
-/// The site and the site-and-subdomains buttons with Once answer for 1 hour, as the card's
-/// `site_label` and `domain_label` say ([`answer_of`]).
 Future<void> answerApproval({
   required String id,
   required bool allow,

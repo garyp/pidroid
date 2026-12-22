@@ -2501,8 +2501,8 @@ void journeys() {
       if (answer.contains(hidden)) throw StateError('"$hidden" in: $answer');
     }
 
-    // J23: the agent asks for the page up front (request_grant); the card's "Allow page" for
-    // 1 hour (request_grant's card takes no Once) grants it, and the fetch then runs without
+    // J23: the agent asks for the page up front (request_grant); the card's "Allow page"
+    // (request_grant's card offers only Always) grants it, and the fetch then runs without
     // asking.
     before = await callTool(tester, 'request_grant', {
       'capability': {'verb': 'read', 'url': url},
@@ -2512,7 +2512,7 @@ void journeys() {
       tester,
       await cardWith(tester, 'http://page.test'),
       'Allow page',
-      scope: '1 hour',
+      scope: 'Always',
     );
     await waitAnswer(
       tester,

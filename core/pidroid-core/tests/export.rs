@@ -95,7 +95,10 @@ async fn source() -> Source {
         .unwrap();
     agent
         .grants()
-        .set(grant_spec(HOUR_ORIGIN, GrantScope::OneHour))
+        .set(GrantSpec {
+            conversation: Some("1".into()),
+            ..grant_spec(HOUR_ORIGIN, GrantScope::OneHour)
+        })
         .unwrap();
     let other =
         ApiPreset::AnthropicMessages.binding("other", vec!["https://other.example.com".into()]);

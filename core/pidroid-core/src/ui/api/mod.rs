@@ -1362,7 +1362,7 @@ mod tests {
         );
         assert_eq!(code(AppError::Invalid("x".into())).0, "invalid");
         // The broker's sentence reaches the card as it is, without the log prefix.
-        let thread_less = "this card is not part of a conversation: allow it once, for 1 hour \
+        let thread_less = "this card is not part of a conversation: allow it once \
                            or always.";
         assert_eq!(
             code(AppError::Broker(BrokerError::InvalidGrant(

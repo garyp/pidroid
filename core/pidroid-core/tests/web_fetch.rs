@@ -419,7 +419,7 @@ async fn request_grant_page_then_fetch_asks_once() {
     let model = grant_then_fetch_model(&url, &url).await;
     let pages = ScriptedServer::start(vec![("/a", vec![page("text/plain", b"a".to_vec())])]).await;
     let agent = start(config(dir.path(), &model, &pages)).await;
-    answer_the_card(&agent, ApprovalAnswer::Allow(GrantScope::OneHour)).await;
+    answer_the_card(&agent, ApprovalAnswer::Allow(GrantScope::Always)).await;
     let results = tool_results(&agent).await;
     assert_eq!(
         results,
@@ -777,7 +777,7 @@ async fn local_case(allow: bool) {
     );
     for answer in [
         ApprovalAnswer::AllowSite(GrantScope::Once),
-        ApprovalAnswer::Allow(GrantScope::OneHour),
+        ApprovalAnswer::Allow(GrantScope::Always),
     ] {
         assert!(agent.approvals().answer(&card.id, answer).await.is_err());
     }
@@ -1248,7 +1248,7 @@ async fn subdomain_grant_does_not_cover_pinned_hop() {
             path::net_domain(&url::Url::parse(&format!("http://example.com:{port}/")).unwrap())
                 .unwrap(),
             Mode::Allow,
-            GrantScope::OneHour,
+            GrantScope::Always,
         ))
         .unwrap();
     let card = submit_parks_on_hop(&agent).await;

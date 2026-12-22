@@ -1,6 +1,6 @@
 ---
 id: pid-c49k
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-22T10:25:13Z
@@ -18,3 +18,7 @@ Owner observation (2026-12-22, from using the app). The schedule approval card h
 **2026-12-22T11:42:34Z**
 
 Owner decision (2026-12-22): Yes, offer 'This conversation' for scheduling, accepting that an agent can then keep rescheduling itself, running and spending unattended until the grant is revoked.
+
+**2026-12-22T15:57:14Z**
+
+Implemented on claude/approval-card-scopes.

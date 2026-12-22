@@ -293,7 +293,7 @@ async fn picker_only_adds() {
     let dir = tempfile::tempdir().unwrap();
     let model = ScriptedServer::start(vec![]).await;
     let (agent, _) = agent_listing(dir.path(), &model, four_items()).await;
-    let one = allow_item(&agent, "1", GrantScope::OneHour);
+    let one = allow_item(&agent, "1", GrantScope::Always);
     let before = agent.grants().list().unwrap();
     let id = asked(&gate(&agent, "t1", json!([items(&["1", "2"])])).await);
     let card = one_card(&agent).await;
@@ -302,7 +302,7 @@ async fn picker_only_adds() {
         vec![Covered {
             id: "1".into(),
             title: "Alpha · Work".into(),
-            scope: "Allowed · 1 hour".into()
+            scope: "Allowed · Always".into()
         }]
     );
     let (opts_shown, default, _) = options(&card);
@@ -422,7 +422,7 @@ async fn plain_allow_takes_defaults() {
     assert_eq!(default, json!(["1", "2", "3"]));
     agent
         .approvals()
-        .answer(&id, ApprovalAnswer::Allow(GrantScope::OneHour))
+        .answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
         .await
         .unwrap();
     let id = asked(&gate(&agent, "t2", json!([items(&["2", "4"])])).await);
@@ -442,9 +442,9 @@ async fn plain_allow_takes_defaults() {
     assert_eq!(
         grants,
         [
-            ("/device/test-items/1".to_string(), GrantScope::OneHour),
-            ("/device/test-items/2".to_string(), GrantScope::OneHour),
-            ("/device/test-items/3".to_string(), GrantScope::OneHour),
+            ("/device/test-items/1".to_string(), GrantScope::Always),
+            ("/device/test-items/2".to_string(), GrantScope::Always),
+            ("/device/test-items/3".to_string(), GrantScope::Always),
             ("/device/test-items/4".to_string(), GrantScope::Always),
         ]
     );
@@ -534,7 +534,7 @@ async fn named_all_covered_runs_without_card() {
     let model = ScriptedServer::start(vec![]).await;
     let (agent, device) = agent_listing(dir.path(), &model, four_items()).await;
     allow_item(&agent, "1", GrantScope::Always);
-    allow_item(&agent, "2", GrantScope::OneHour);
+    allow_item(&agent, "2", GrantScope::Always);
     let v = gate(&agent, "t1", json!([items(&["2", "1"])])).await;
     assert_eq!(v["verdict"], "allow", "{v}");
     let lease = v["lease"].as_str().unwrap();
@@ -743,7 +743,7 @@ async fn ask_on_host_call_files_picker() {
         let (shown, default, max) = options(&card);
         assert_eq!(shown.len(), 4);
         assert_eq!((default, max), (json!(["1", "2"]), json!(5)));
-        answer_picked(&agent, &card.id, GrantScope::OneHour, &["1", "2"])
+        answer_picked(&agent, &card.id, GrantScope::Always, &["1", "2"])
             .await
             .unwrap();
     };
@@ -1025,7 +1025,7 @@ async fn ask_user_opens_picker() {
     let dir = tempfile::tempdir().unwrap();
     let model = ScriptedServer::start(vec![]).await;
     let (agent, _) = agent_listing(dir.path(), &model, four_items()).await;
-    allow_item(&agent, "1", GrantScope::OneHour);
+    allow_item(&agent, "1", GrantScope::Always);
     let id = asked(&gate(&agent, "t1", json!([ask_list(true)])).await);
     let card = one_card(&agent).await;
     let covered: Vec<String> = card
@@ -1097,7 +1097,7 @@ async fn ask_user_deny() {
     let dir = tempfile::tempdir().unwrap();
     let model = ScriptedServer::start(vec![]).await;
     let (agent, device) = agent_listing(dir.path(), &model, four_items()).await;
-    allow_item(&agent, "1", GrantScope::OneHour);
+    allow_item(&agent, "1", GrantScope::Always);
     let item_one = |agent: &Agent| -> Vec<Grant> {
         item_grants(agent)
             .into_iter()
@@ -1199,7 +1199,7 @@ async fn ask_user_host_call_without_gate() {
         let (shown, default, _) = options(&card);
         assert_eq!(shown.len(), 3);
         assert_eq!(default, json!(["2", "3"]));
-        answer_picked(&agent, &card.id, GrantScope::OneHour, &["4"])
+        answer_picked(&agent, &card.id, GrantScope::Always, &["4"])
             .await
             .unwrap();
     };

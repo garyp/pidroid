@@ -4917,11 +4917,10 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_createdMs = <i64>::sse_decode(deserializer);
         let mut var_onceAllowed = <bool>::sse_decode(deserializer);
         let mut var_conversationAllowed = <bool>::sse_decode(deserializer);
+        let mut var_alwaysAllowed = <bool>::sse_decode(deserializer);
         let mut var_siteAllowed = <bool>::sse_decode(deserializer);
         let mut var_localNetwork = <bool>::sse_decode(deserializer);
         let mut var_domain = <Option<String>>::sse_decode(deserializer);
-        let mut var_siteLabel = <Option<String>>::sse_decode(deserializer);
-        let mut var_domainLabel = <Option<String>>::sse_decode(deserializer);
         let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
         let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
         let mut var_lastingNote = <Option<String>>::sse_decode(deserializer);
@@ -4943,11 +4942,10 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             created_ms: var_createdMs,
             once_allowed: var_onceAllowed,
             conversation_allowed: var_conversationAllowed,
+            always_allowed: var_alwaysAllowed,
             site_allowed: var_siteAllowed,
             local_network: var_localNetwork,
             domain: var_domain,
-            site_label: var_siteLabel,
-            domain_label: var_domainLabel,
             uses_keys: var_usesKeys,
             keys_note: var_keysNote,
             lasting_note: var_lastingNote,
@@ -6731,11 +6729,10 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.created_ms.into_into_dart().into_dart(),
             self.once_allowed.into_into_dart().into_dart(),
             self.conversation_allowed.into_into_dart().into_dart(),
+            self.always_allowed.into_into_dart().into_dart(),
             self.site_allowed.into_into_dart().into_dart(),
             self.local_network.into_into_dart().into_dart(),
             self.domain.into_into_dart().into_dart(),
-            self.site_label.into_into_dart().into_dart(),
-            self.domain_label.into_into_dart().into_dart(),
             self.uses_keys.into_into_dart().into_dart(),
             self.keys_note.into_into_dart().into_dart(),
             self.lasting_note.into_into_dart().into_dart(),
@@ -9524,11 +9521,10 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <i64>::sse_encode(self.created_ms, serializer);
         <bool>::sse_encode(self.once_allowed, serializer);
         <bool>::sse_encode(self.conversation_allowed, serializer);
+        <bool>::sse_encode(self.always_allowed, serializer);
         <bool>::sse_encode(self.site_allowed, serializer);
         <bool>::sse_encode(self.local_network, serializer);
         <Option<String>>::sse_encode(self.domain, serializer);
-        <Option<String>>::sse_encode(self.site_label, serializer);
-        <Option<String>>::sse_encode(self.domain_label, serializer);
         <Vec<String>>::sse_encode(self.uses_keys, serializer);
         <Option<String>>::sse_encode(self.keys_note, serializer);
         <Option<String>>::sse_encode(self.lasting_note, serializer);

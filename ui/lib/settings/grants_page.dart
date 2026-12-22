@@ -12,8 +12,8 @@ import '../trusted/shield.dart';
 import 'settings_page.dart';
 
 /// Settings → Permissions (design "Settings", B9): the grants in force in two groups,
-/// **Everywhere** (Always and 1 hour), then one block per conversation thread (its "This
-/// conversation" grants), headed by the thread's title from the conversation list (untrusted
+/// **Everywhere** (Always), then one block per conversation thread (its "This
+/// conversation" and 1 hour grants), headed by the thread's title from the conversation list (untrusted
 /// display text; `In a conversation` when it has none or is not listed), its root id small
 /// under it, and **Revoke all**. Each row: Rust's sentence, the verb and path in monospace,
 /// Rust's status line, the saved-keys note, and **Revoke**. Paths can be agent-chosen: plain

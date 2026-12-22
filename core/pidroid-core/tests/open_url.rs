@@ -179,7 +179,7 @@ async fn notification_answer_opens() {
     let (cfg, device) = config(dir.path(), &model);
     let app = running(cfg).await;
     let id = ask(&app, "https://a.example/n").await;
-    app.answer_approval(&id, ApprovalAnswer::Allow(GrantScope::OneHour))
+    app.answer_approval(&id, ApprovalAnswer::Allow(GrantScope::Always))
         .await
         .unwrap();
     assert_eq!(opened(&device), vec!["https://a.example/n"]);
