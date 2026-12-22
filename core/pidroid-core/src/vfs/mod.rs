@@ -347,11 +347,7 @@ impl Vfs {
 
     /// Resolves `vfs_path` when `op` on it is allowed now with no tool call, else
     /// `permission_denied` with no card, notice or audit row ([`Broker::allows`]).
-    pub(crate) fn resolve_if_allowed(
-        &self,
-        vfs_path: &str,
-        op: FsOp,
-    ) -> Result<Resolved, FsError> {
+    pub(crate) fn resolve_if_allowed(&self, vfs_path: &str, op: FsOp) -> Result<Resolved, FsError> {
         let r = self.resolve_unchecked(vfs_path)?;
         let req = Request::fs(op.verb(), &r.vfs).map_err(|e| FsError::invalid(e.to_string()))?;
         if !self.broker.allows(&req) {
