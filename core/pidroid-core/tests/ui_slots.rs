@@ -1,7 +1,7 @@
 //! The UI slot store in `surfaces.db`: stacking and last-wins resolution, scope, limits and
 //! pruning (spec §5.2).
 
-mod common;
+use crate::common;
 
 use common::{inline, install, test_config, within};
 use pidroid_core::agent::Agent;

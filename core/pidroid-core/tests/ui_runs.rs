@@ -6,7 +6,7 @@
 //! extensions register list in the `/` sheet with clash suffixes and run in their own runs,
 //! each with a row in its conversation that holds its approval cards.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

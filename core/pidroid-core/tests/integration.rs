@@ -77,6 +77,7 @@ mod export;
 mod export_bug_report;
 #[cfg(feature = "test-hooks")]
 mod export_markdown;
+mod ext_attribution;
 #[cfg(feature = "test-hooks")]
 mod ext_blocked;
 #[cfg(feature = "test-hooks")]
@@ -229,6 +230,8 @@ mod turn;
 mod ui_conversation;
 #[cfg(feature = "test-hooks")]
 mod ui_inbox;
+mod ui_runs;
+mod ui_slots;
 #[cfg(feature = "test-hooks")]
 mod user_instructions;
 #[cfg(feature = "test-hooks")]
