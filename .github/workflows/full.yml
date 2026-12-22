@@ -1,5 +1,7 @@
 # The full scripts/test.sh, on demand only (Actions minutes): before a release, or after a risky
-# change. Emulator journeys are not here; they run on run.cloud from a session.
+# change. Its Rust test sections (no-hooks, workspace, remote) take about 3.5 hours on one 2-vCPU
+# runner, so they run split across four jobs; the other sections run in one. Emulator journeys are
+# not here; they run on run.cloud from a session.
 name: Full test suite
 
 on:
@@ -9,8 +11,14 @@ on:
         description: Run the Android section (Gradle, Robolectric, both x86_64 APKs, release checks)
         type: boolean
         default: true
+      rust:
+        description: Run the Rust test sections (no-hooks, workspace, remote), split across four jobs
+        type: boolean
+        default: true
       only:
-        description: Run only these comma-separated scripts/test.sh sections (empty runs all; most need runtime-js first)
+        description: >
+          Run only these comma-separated scripts/test.sh sections, in one job (empty runs all; most need
+          runtime-js first)
         type: string
         default: ""
 
@@ -47,7 +55,44 @@ jobs:
           ONLY: ${{ inputs.only }}
           ANDROID: ${{ inputs.android }}
         run: |
-          args=()
-          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          # The Rust test sections run in the rust jobs below, unless named here.
+          args=(--only "${ONLY:-runtime-js,format,deny,npm-audit,ui,android}")
           if [ "$ANDROID" != true ]; then args+=(--skip-android); fi
           scripts/test.sh "${args[@]}"
+
+  rust:
+    name: Rust tests (part ${{ matrix.part }} of 4)
+    if: inputs.rust && inputs.only == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      # A step that runs out of time fails (a job that does is cancelled, and saves no cache).
+      - uses: ./.github/actions/rust-tests
+        timeout-minutes: 45
+        with:
+          cache-key: full-rust
+          # One part saves; the others would race it for the same key.
+          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 }}
+      # The core, then the tests, then the run: the cache keeps whatever was built before a failure.
+      - name: Build the core
+        timeout-minutes: 30
+        working-directory: core
+        run: cargo build --keep-going --workspace --features pidroid-core/test-hooks
+      - name: Build the tests
+        timeout-minutes: 30
+        working-directory: core
+        run: cargo nextest run --no-run --workspace --features pidroid-core/test-hooks
+      # Part 1 also runs the no-hooks section and the passes that are not split.
+      - name: scripts/test.sh, part ${{ matrix.part }} of 4
+        timeout-minutes: 120
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          sections=workspace,remote
+          if [ "$PART" = 1 ]; then sections=no-hooks,$sections; fi
+          scripts/test.sh --only "$sections" --skip-flutter --partition "$PART/4"

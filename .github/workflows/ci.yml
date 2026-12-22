@@ -1,5 +1,7 @@
-# Cheap checks on every pull request, each only when its part of the tree changed. The expensive
-# ones (the Rust test suites, the Android build, the audits) run in full.yml, on demand.
+# Checks on every pull request, each only when its part of the tree changed. The Rust tests run
+# their quick tier here (scripts/test.sh --quick); the rest of scripts/test.sh (pidroid-core's and
+# pidroid-cli's integration tests, the child-runtime and no-hooks passes, the Android build, the
+# audits) runs in full.yml, on demand.
 name: CI
 
 on:
@@ -37,6 +39,7 @@ jobs:
               - scripts/test.sh
             core:
               - *shared
+              - .github/actions/rust-tests/**
               - core/**
               - rust-toolchain.toml
             js:
@@ -69,6 +72,35 @@ jobs:
       - run: scripts/test.sh --only format --skip-flutter
         env:
           PIDROID_MIN_FREE_GB: "0"
+
+  rust-tests:
+    name: Rust tests
+    needs: changes
+    if: needs.changes.outputs.core == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      # A step that runs out of time fails (a job that does is cancelled, and saves no cache).
+      - uses: ./.github/actions/rust-tests
+        timeout-minutes: 45
+        with:
+          cache-key: ci-rust
+          # CI never runs on main, so a PR's cache serves that PR's later pushes.
+          save-cache: "true"
+      # The core, then the tests, then the run: the cache keeps whatever was built before a failure.
+      - name: Build the core
+        timeout-minutes: 30
+        working-directory: core
+        run: cargo build --keep-going --workspace --features pidroid-core/test-hooks
+      # Every test binary, including those the quick tier does not run, so none fails to compile.
+      - name: Build the tests
+        timeout-minutes: 30
+        working-directory: core
+        run: cargo nextest run --no-run --workspace --features pidroid-core/test-hooks
+      - name: Run the quick tier
+        timeout-minutes: 40
+        run: scripts/test.sh --only workspace --skip-flutter --quick
 
   runtime-js:
     name: runtime-js build and tests
