@@ -51,3 +51,7 @@ Device check by the owner (2026-12-22, dev build of main be8be407): 1) web searc
 **2026-12-22T12:27:38Z**
 
 Device check 4 (owner): tinfoil_status reported the web-search enclave as not verified after searches in both modes. Cause: status only read the last check (which expires and is lost on a restart). Status now verifies the web-search enclave itself, naming the call, so the attestation fetch asks on a card like a search's. Re-check on a device.
+
+**2026-12-22T12:57:18Z**
+
+Review of the status/source-nudge change: cancelled or refused status checks now report their reason and are not remembered as failures; the shared call signal across overlapping calls is pid-oafl.

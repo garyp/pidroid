@@ -443,7 +443,44 @@ async function withSeam(seam, run) {
   }
 }
 
-const statusOf = async built => built.extension.tools.find(t => t.name === "tinfoil_status").execute({}, {}, {});
+const statusOf = async (built, context = {}) => built.extension.tools.find(t => t.name === "tinfoil_status").execute({}, {}, context);
+
+test("status_reports_an_enclave_it_could_not_reach_as_a_failure", async () => {
+  const mock = await enclave();
+  const web = await webEnclave();
+  try {
+    const built = tinfoilFor(mock, web);
+    web.close();
+    const result = await statusOf(built);
+    assert.equal(result.isError, true);
+    assert.equal(result.details.verified, false);
+    assert.equal(result.details.websearch.verified, false);
+    assert.notEqual(result.details.websearch.reason, "not checked");
+    assert.doesNotMatch(result.output[0].text, /web-search enclave has not been checked yet/);
+    assert.match(result.output[0].text, /web-search enclave is not verified/);
+  } finally {
+    mock.close();
+  }
+});
+
+test("a_cancelled_status_check_is_not_remembered_as_a_failure", async () => {
+  const mock = await enclave();
+  const web = await webEnclave();
+  try {
+    const built = tinfoilFor(mock, web);
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const first = await statusOf(built, { abortSignal: cancelled.signal });
+    assert.equal(first.details.verified, false, "the cancelled call checked nothing");
+    // The next call checks at once instead of waiting out a remembered failure.
+    const second = await statusOf(built);
+    assert.equal(second.details.verified, true, second.output[0].text);
+    assert.equal(second.details.websearch.verified, true);
+  } finally {
+    mock.close();
+    web.close();
+  }
+});
 
 test("status_names_the_config_release_of_an_enclave_run_from_the_registry", async () => {
   const mock = await enclave();

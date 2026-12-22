@@ -33,7 +33,7 @@ export function statusTool(enclave: Enclave, websearch: Enclave) {
         return rest;
       };
       // The model enclave's facts are the details' own; the web-search enclave's are under `websearch`. `verified` holds
-      // only when both passed .
+      // only when both passed.
       const details: Details = { ...strip(inference), verified: inference.verified && search.verified, websearch: strip(search) };
       // An enclave not checked yet, or due to be checked again, is no failure.
       const failed = [inference, search].some(x => !x.verified && x.reason !== NOT_CHECKED && x.reason !== EXPIRED);

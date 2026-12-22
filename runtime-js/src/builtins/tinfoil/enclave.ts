@@ -189,12 +189,16 @@ export class Enclave {
    */
   async status(signal?: AbortSignal): Promise<Status> {
     this.#callSignal = signal;
+    let failure: string | undefined;
     try {
       await (await this.#ensure()).ensureVerified();
-    } catch {
-      // `#last` holds the failure.
+    } catch (e) {
+      // `#last` holds a verification's failure; a client that could not even be created (the user refused the attestation
+      // fetch, the call was cancelled) left none, so its own message is the reason.
+      failure = messageOf(e);
     }
-    return this.lastStatus();
+    const status = this.lastStatus();
+    return !status.verified && status.reason === NOT_CHECKED && failure !== undefined ? { verified: false, reason: failure } : status;
   }
 
   /** The client, created (and the enclave verified) on first use; a failed creation is retried after a while. */
@@ -205,7 +209,8 @@ export class Enclave {
       const { findTinfoilError } = await loadTinfoil();
       const network = findTinfoilError(e)?.category === "network";
       const error = new EnclaveError(reasonOf(e), network ? UNCHECKED_PREFIX : FAILURE_PREFIX);
-      this.#failure = { error, until: Date.now() + FAILURE_MS };
+      // A call that was cancelled says nothing about the enclave: the next call tries again at once.
+      if (this.#callSignal?.aborted !== true) this.#failure = { error, until: Date.now() + FAILURE_MS };
       this.#client = undefined;
       throw error;
     });
