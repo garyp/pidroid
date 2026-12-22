@@ -22,3 +22,5 @@ last-checked: 2026-12-22
   own limit fails, and with `cache-on-failure` the cache is still saved.
 - nexte.st (nextest's docs) is not reachable from a session; `cargo nextest <command> --help` and a small local try
   (`cargo nextest archive -p <small crate>`) answer most questions.
+- The runner's Android SDK (`$ANDROID_HOME`) has `sdkmanager` under `cmdline-tools/latest/bin`, not on `PATH`
+  (2026-12-22).
