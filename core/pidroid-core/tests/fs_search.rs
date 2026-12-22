@@ -2,7 +2,7 @@
 //! pi-coding-agent 1.6.1's parameters and output format, gitignore applied, `/shared` asking
 //! like any other fs read, and every line cut before an agent-chosen regex runs on it (F15).
 
-mod common;
+use crate::common;
 
 use common::{script, tool_call_sse, tool_results, within};
 

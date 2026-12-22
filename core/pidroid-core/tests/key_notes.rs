@@ -6,7 +6,7 @@
 //! would, to `https://svc.test` (rewritten to a loopback origin nothing listens on: every card
 //! is denied, so no request is sent).
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};

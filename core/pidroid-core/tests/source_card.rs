@@ -3,7 +3,7 @@
 //! (`source_install.rs` covers the install); a newer proposal replaces a pending one; an install is refused when the
 //! installed source moved on after the card was made.
 
-mod common;
+use crate::common;
 
 use common::{commit_append, script, test_config, tool_calls_sse, within};
 

@@ -1,15 +1,15 @@
 # cargo-nextest configuration (scripts/test.sh runs `cargo nextest run`). Install it with
-# `mise install` (mise.toml). nextest runs each
-# test in its own process, so the tests of one binary overlap with the other binaries' tests.
+# `mise install` (mise.toml). nextest runs each test in its own process, and runs many at once.
+# pidroid-core's integration tests are one binary, `integration`, a module per file in
+# pidroid-core/tests/, so a filter names one as `test(=<file>::<test>)`.
 
 [profile.default]
 # Nothing legitimate runs a minute: the product's own deadlines (10 s compute limit, 30 s fetch)
 # are shorter. A hung test is killed after five periods.
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# Tests that assert a wall-clock bound run apart from the rest. Under `cargo test` the binaries ran
-# one after another; nextest overlaps every test, so a bound that holds on an idle machine can fail
-# under the load of the other tests. Two levels:
+# Tests that assert a wall-clock bound run apart from the rest. nextest overlaps every test, so a
+# bound that holds on an idle machine can fail under the load of the other tests. Two levels:
 #  - test group "timing": the tests in the first filter run one at a time. (This is also
 #    what the in-process SERIAL mutex in codemode.rs gave; it no longer works across nextest's
 #    per-test processes.)
@@ -18,51 +18,51 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 #    nothing runs beside them.
 # (A count of ticks within a window, as in app::tick_reapplies_while_active, is a wall-clock assert.)
 # To add a test with a wall-clock assert (`elapsed()`, `Instant`, a `< Duration` check, or a helper
-# that has one): add `test(=test_name)` to its binary's entry in the first filter; if its bound is
-# about 1.5 s or less, add `(binary(=name) & test(=test_name))` to the second. A test that waits for
-# an event with `common::gate` has no wall-clock bound and needs neither. Find candidates with:
+# that has one): add `test(=<file>::<test>)` to the first filter; if its bound is about 1.5 s or
+# less, add it to the second too. A test that waits for an event with `common::gate` has no
+# wall-clock bound and needs neither. Find candidates with:
 #   grep -n "elapsed()\|< Duration" core/pidroid-core/tests/*.rs
 [test-groups]
 timing = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = '''
-  (binary(=codemode) & (test(=stop_kills_script_mid_native_call) | test(=stop_ends_a_model_call_in_flight)
-      | test(=plan_applied_mid_close_keeps_the_service) | test(=hanging_wake_report_times_out)
-      | test(=agent_stays_responsive_while_script_spins)))
-  | (binary(=codemode_process) & (test(=native_loops_end_at_compute_limit)
-      | test(=stop_kills_child_mid_native_call) | test(=second_death_fails_sandbox)))
-  | (binary(=sandbox) & (test(=wall_timeout) | test(=wall_stops_a_job_that_keeps_resetting_its_slice)
-      | test(=agent_stays_responsive_while_sandbox_spins)))
-  | (binary(=html_text) & (test(=big_page_converts_and_output_is_capped) | test(=hostile_pages_killed)
-      | test(=short_deadline_times_out)))
-  | (binary(=images) & (test(=hostile_images_bounded) | test(=deadline_kills_the_converter)))
-  | (binary(=adversarial_sql) & test(=runaway_query_interrupted))
-  | (binary(=ext_tests) & (test(=hanging_tests_fail_within_the_cap) | test(=slow_transpile_is_converter_failed)
-      | test(=one_run_at_a_time)))
-  | (binary(=web_fetch) & (test(=private_address_blocked) | test(=html_whole_body_converted)
-      | test(=hostile_html_bounded) | test(=binary_not_shown) | test(=html_converted_in_rust)
-      | test(=redirect_loop_stops_at_limit) | test(=same_origin_redirect_inside_private_origin_no_card)))
-  | (binary(=attachments) & test(=hostile_images_bounded))
-  | (binary(=ext_loader) & test(=slow_transpile_at_load_keeps_the_version))
+  test(=codemode::stop_kills_script_mid_native_call) | test(=codemode::stop_ends_a_model_call_in_flight)
+      | test(=codemode::plan_applied_mid_close_keeps_the_service) | test(=codemode::hanging_wake_report_times_out)
+      | test(=codemode::agent_stays_responsive_while_script_spins)
+  | test(=codemode_process::native_loops_end_at_compute_limit)
+      | test(=codemode_process::stop_kills_child_mid_native_call) | test(=codemode_process::second_death_fails_sandbox)
+  | test(=sandbox::wall_timeout) | test(=sandbox::wall_stops_a_job_that_keeps_resetting_its_slice)
+      | test(=sandbox::agent_stays_responsive_while_sandbox_spins)
+  | test(=html_text::big_page_converts_and_output_is_capped) | test(=html_text::hostile_pages_killed)
+      | test(=html_text::short_deadline_times_out)
+  | test(=images::hostile_images_bounded) | test(=images::deadline_kills_the_converter)
+  | test(=adversarial_sql::runaway_query_interrupted)
+  | test(=ext_tests::hanging_tests_fail_within_the_cap) | test(=ext_tests::slow_transpile_is_converter_failed)
+      | test(=ext_tests::one_run_at_a_time)
+  | test(=web_fetch::private_address_blocked) | test(=web_fetch::html_whole_body_converted)
+      | test(=web_fetch::hostile_html_bounded) | test(=web_fetch::binary_not_shown) | test(=web_fetch::html_converted_in_rust)
+      | test(=web_fetch::redirect_loop_stops_at_limit) | test(=web_fetch::same_origin_redirect_inside_private_origin_no_card)
+  | test(=attachments::hostile_images_bounded)
+  | test(=ext_loader::slow_transpile_at_load_keeps_the_version)
 '''
 test-group = "timing"
 
 [[profile.default.overrides]]
 filter = '''
-  (binary(=codemode) & (test(=stop_kills_script_mid_native_call) | test(=stop_ends_a_model_call_in_flight)
-      | test(=agent_stays_responsive_while_script_spins)))
-  | (binary(=codemode_process) & (test(=stop_kills_child_mid_native_call) | test(=native_loops_end_at_compute_limit)))
-  | (binary(=sandbox) & test(=agent_stays_responsive_while_sandbox_spins))
-  | (binary(=html_text) & (test(=short_deadline_times_out) | test(=big_page_converts_and_output_is_capped)))
-  | (binary(=images) & (test(=hostile_images_bounded) | test(=deadline_kills_the_converter)))
-  | (binary(=adversarial_sql) & test(=runaway_query_interrupted))
-  | (binary(=ext_tests) & (test(=hanging_tests_fail_within_the_cap) | test(=slow_transpile_is_converter_failed)
-      | test(=one_run_at_a_time)))
-  | (binary(=attachments) & test(=hostile_images_bounded))
-  | (binary(=app) & test(=tick_reapplies_while_active))
-  | (binary(=adversarial_spend) & (test(=async_runaway_ui_answers_while_start_stalls)
-      | test(=async_runaway_ui_answers_while_a_turn_waits)))
+  test(=codemode::stop_kills_script_mid_native_call) | test(=codemode::stop_ends_a_model_call_in_flight)
+      | test(=codemode::agent_stays_responsive_while_script_spins)
+  | test(=codemode_process::stop_kills_child_mid_native_call) | test(=codemode_process::native_loops_end_at_compute_limit)
+  | test(=sandbox::agent_stays_responsive_while_sandbox_spins)
+  | test(=html_text::short_deadline_times_out) | test(=html_text::big_page_converts_and_output_is_capped)
+  | test(=images::hostile_images_bounded) | test(=images::deadline_kills_the_converter)
+  | test(=adversarial_sql::runaway_query_interrupted)
+  | test(=ext_tests::hanging_tests_fail_within_the_cap) | test(=ext_tests::slow_transpile_is_converter_failed)
+      | test(=ext_tests::one_run_at_a_time)
+  | test(=attachments::hostile_images_bounded)
+  | test(=app::tick_reapplies_while_active)
+  | test(=adversarial_spend::async_runaway_ui_answers_while_start_stalls)
+      | test(=adversarial_spend::async_runaway_ui_answers_while_a_turn_waits)
 '''
 threads-required = "num-cpus"
 
@@ -70,7 +70,7 @@ threads-required = "num-cpus"
 # long-reply turns at the mock's pace take about 10 minutes, so it gets 20, and all the CPUs so its
 # timings are not shared.
 [[profile.default.overrides]]
-filter = 'binary(=runtime_remote) & test(=turn_times_cross_check)'
+filter = 'test(=runtime_remote::turn_times_cross_check)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 threads-required = "num-cpus"
 

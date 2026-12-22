@@ -2,7 +2,7 @@
 //! each loaded extension's reported tools (`ExtTools`), so `ext_propose`, `ext_edit` and
 //! `surface_apply` do not trust the `ext` a host call claims.
 
-mod common;
+use crate::common;
 
 use common::{inline, install, test_config, within};
 

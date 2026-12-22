@@ -3,7 +3,7 @@
 //! client of the same issuer and port, or a new DCR registration, against the mock through
 //! `https://mcp.test` and `https://as.test`.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

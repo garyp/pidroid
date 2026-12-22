@@ -4,7 +4,7 @@
 //! `RendererToAgentMessageProcessor` makes it a turn framed as data in that surface's own
 //! conversation.
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

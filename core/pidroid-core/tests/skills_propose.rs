@@ -4,7 +4,7 @@
 //! (replacing the folder there in one swap), reads it back and records it reviewed and on;
 //! **Dismiss** drops it. At most eight wait at once, and a restart drops them (plan 2d F20).
 
-mod common;
+use crate::common;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};

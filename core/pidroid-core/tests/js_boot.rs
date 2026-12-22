@@ -7,7 +7,7 @@
 
 #![cfg(all(feature = "test-hooks", feature = "convert-child"))]
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

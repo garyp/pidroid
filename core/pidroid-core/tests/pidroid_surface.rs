@@ -2,7 +2,7 @@
 //! function, checked against `surface:write`, scoped to a conversation (F12), capped and all
 //! or nothing (plan 1d Task 3; Review Focus 4).
 
-mod common;
+use crate::common;
 
 use common::within;
 

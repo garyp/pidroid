@@ -12,7 +12,7 @@ use pidroid_core::runtime::{
 };
 use serde_json::json;
 
-mod common;
+use crate::common;
 
 fn host(fns: Vec<(&str, HostFn)>) -> HashMap<String, HostFn> {
     fns.into_iter().map(|(n, f)| (n.to_string(), f)).collect()

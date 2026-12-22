@@ -5,7 +5,7 @@
 //! authorize URL the core built, takes the `Allow` (or `Deny`) link and GETs it, which reaches the
 //! core's loopback listener. No test uses a real account or key (C9).
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};

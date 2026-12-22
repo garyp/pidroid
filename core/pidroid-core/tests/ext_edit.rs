@@ -3,7 +3,7 @@
 //! again. Rust (`ext_edit`) refuses built-ins, unknown and turned-off extensions, files that no
 //! longer match the pin, and a draft that already has files unless `replace` is set.
 
-mod common;
+use crate::common;
 
 use common::{install, test_config, tool_calls_sse, tool_results, within};
 

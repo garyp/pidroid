@@ -2,7 +2,7 @@
 //! upstream's `parseResponse` and returns the wire messages as its details; the `a2ui` skill is
 //! listed in the system prompt and read from `/resources/skills/a2ui/`, never inlined.
 
-mod common;
+use crate::common;
 
 use common::{script, tool_results, within};
 

@@ -5,7 +5,7 @@
 //! they fail. Turning on an old version re-tests it first. A row is made stale with
 //! `set_tests_stamp(name, version, "old")`, which stands for "PiDroid was updated".
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

@@ -44,8 +44,8 @@ cd "$repo/core"
 cargo build -p pidroid-codemode --bins
 cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks
 PIDROID_FIXTURE_DIR="$work/data" PIDROID_FIXTURE_ARCHIVE="$work/export.age" \
-  cargo nextest run -p pidroid-core --features test-hooks --test backup \
-  --run-ignored only capture_release_fixture
+  cargo nextest run -p pidroid-core --features test-hooks --test integration \
+  --run-ignored only backup::capture_release_fixture
 
 [ -d "$work/data" ] || { echo "capture-datadir-fixture: no data directory captured" >&2; exit 1; }
 [ -f "$work/export.age" ] || { echo "capture-datadir-fixture: no export captured" >&2; exit 1; }

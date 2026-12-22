@@ -2,7 +2,7 @@
 //! answers from the trusted UI, the platform's approval list, grants from a notice, and the
 //! grants, activity, budget and secrets screens.
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

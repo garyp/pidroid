@@ -1,7 +1,7 @@
 //! The built-in provider table (plan 2g Tasks 2 and 5): Rust's rows, generated from pi-ai's
 //! catalog (`builtin_table.rs`), equal the generated fixture.
 
-mod common;
+use crate::common;
 
 use common::{
     builtin_rows, key_only_rows, keyed_row, row_models, text_sse, BUILTIN_TABLE, CHAT_APIS,

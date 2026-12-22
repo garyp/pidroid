@@ -5,7 +5,7 @@
 //! (`codemodeConformance`). Upstream's host class (`CodemodeSandboxBase`) runs unmodified in the
 //! bundle; the VM runs in a `pidroid-codemode` child driven by `CodemodeHost`.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

@@ -2,7 +2,7 @@
 //! and checked here, and the `{ext, ver}` stamp on every built-in tool row, the results the
 //! Harness writes itself (a call the gate blocked) included.
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

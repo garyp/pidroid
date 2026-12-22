@@ -2,7 +2,7 @@
 //! Durable's `configure` (a change applies from the next request), and the stored default new
 //! conversations start from (owner answer A1, a row of policy.db's `settings`).
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

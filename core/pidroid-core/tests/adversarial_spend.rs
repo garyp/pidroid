@@ -16,7 +16,7 @@
 //! agent) or raw host calls. Every assertion is Rust-side: test-server logs, the budget's stored
 //! counts, audit rows, notices and the recording device.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

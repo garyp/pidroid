@@ -1,7 +1,7 @@
 //! A headless turn on the keyed built-in row through Pi Durable, against a mocked SSE server
 //! (Task 8). The boot gate's per-row test is `providers_runtime.rs` (`first_key_of_any_row_boots`).
 
-mod common;
+use crate::common;
 
 use common::within;
 

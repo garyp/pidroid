@@ -2,7 +2,7 @@
 //! (plan 2b Task 3). Phase 4 Task 5 runs each case that takes no host function on
 //! `ProcessSandbox` too (`*_in_child`), which runs the job in a `pidroid-runtime` child.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

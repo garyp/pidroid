@@ -8,7 +8,7 @@
 //! ([`common::chat_path`], [`common::text_sse`]); custom providers are OpenAI-compatible servers
 //! at a loopback mock's `/v1`. No test uses a real key.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;

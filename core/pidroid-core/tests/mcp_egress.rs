@@ -7,7 +7,7 @@
 //! Each test drives raw `fetch_open`/`fetch_read` through the agent's host table, as an
 //! extension's own `fetch` would reach them.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

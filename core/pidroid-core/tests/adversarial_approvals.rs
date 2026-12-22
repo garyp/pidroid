@@ -6,7 +6,7 @@
 //! picker answers on the test source `/device/test-items` and forged conversation attribution;
 //! Phase 6b (Task 11) a calendar named like a button and invented or mismatched calendars.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

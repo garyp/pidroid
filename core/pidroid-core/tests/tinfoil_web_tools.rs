@@ -5,7 +5,7 @@
 //! no key is needed (the stored key is the test key); the tools' behaviour against a mock enclave is in
 //! `runtime-js/test/tinfoil.test.mjs`.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

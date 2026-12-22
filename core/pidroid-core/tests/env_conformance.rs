@@ -2,7 +2,7 @@
 //! `VfsExecutionEnv` over the Rust VFS (Tasks 10 and 11). The runner and its exact-set check
 //! are shared with the Android self-tests (`pidroid_core::conformance`).
 
-mod common;
+use crate::common;
 
 use common::{end_task, lease, test_config};
 use pidroid_core::agent::Agent;

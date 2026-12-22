@@ -18,7 +18,7 @@
 //! so reformatting or rewording a comment keeps the pin, and any other edit (a variant, a field,
 //! a type, a derive, a serde attribute) changes it. The types hold no `//` inside a string.
 
-mod common;
+use crate::common;
 
 use common::{test_config, within};
 use pidroid_core::app::{App, AppConfig, AppStatus};

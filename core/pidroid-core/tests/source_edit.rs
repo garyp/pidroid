@@ -3,7 +3,7 @@
 //! `runtime-js/src` as the overlay. Only `source-edit` may call it. The overlay's own rules are unit-tested in
 //! `jsbuild/proposal.rs`; this goes through the booted agent's host table and the real repository.
 
-mod common;
+use crate::common;
 
 use common::{
     commit_append, git, script, test_config, tool_calls_sse, tool_results, within, working_copy,

@@ -3,7 +3,7 @@
 //! runtime through the read-only `user_instructions_get` host function and rendered as the
 //! `user_instructions` section on every request. No VFS path reaches them.
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

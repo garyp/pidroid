@@ -1,7 +1,7 @@
 //! Agent lifecycle: the runtime factory, the data-directory lock and layout, `close` and the
 //! test hooks (Task 2).
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

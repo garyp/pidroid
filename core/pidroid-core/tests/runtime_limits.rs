@@ -11,7 +11,7 @@ use pidroid_core::runtime::{json_host_fn, HostFn, RuntimeError, RuntimeHandle, R
 #[cfg(feature = "test-hooks")]
 use pidroid_core::runtime::{AgentRuntime, Trust};
 
-mod common;
+use crate::common;
 
 use common::gate::{eventually, Gate};
 

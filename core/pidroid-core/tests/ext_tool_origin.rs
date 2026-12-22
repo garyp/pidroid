@@ -4,7 +4,7 @@
 //! a model request. The tool origin's server is a `ScriptedServer`, the origin rewritten to it; no key or network
 //! beyond the loopback is used.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

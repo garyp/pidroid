@@ -6,7 +6,7 @@
 //! Needs the child binary built with test hooks (its hostile modes):
 //! `cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks`.
 
-mod common;
+use crate::common;
 
 use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
 
@@ -1270,8 +1270,8 @@ async fn cancel_racing_reply_keeps_the_child() {
 /// gate): turn T (200 chunks, three tool calls, 100 chunks) and the long-reply turn (2,000
 /// chunks), 5 ms apart, A B A B in process and in a child, `PIDROID_PERF_TURNS` (default 10)
 /// turns of each per block, against the mock model. Prints each block's pooled numbers. Run
-/// with `cargo nextest run -p pidroid-core --features test-hooks --test runtime_remote
-/// --run-ignored only turn_times_cross_check --no-capture`.
+/// with `cargo nextest run -p pidroid-core --features test-hooks --test integration
+/// --run-ignored only runtime_remote::turn_times_cross_check --no-capture`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement (Phase 4 Task 11), run by hand"]
 async fn turn_times_cross_check() {

@@ -259,7 +259,7 @@ if section no-hooks; then
     echo "FAIL: pidroid-runtime built without test hooks has the hostile mode" >&2
     exit 1
   fi
-  cargo nextest run -p pidroid-core --features test-hooks --test sandbox_process job_runs_in_child
+  cargo nextest run -p pidroid-core --features test-hooks --test integration sandbox_process::job_runs_in_child
   build_test_children
   # The lib's unit tests only, which include the one test of the no-hooks build
   # (`agent::tests::origin_rewrite_refused_without_test_hooks`: origin rewrites are refused). Every
@@ -300,12 +300,13 @@ if section remote; then
   # above), so the shipped path has the same agent-level and adversarial evidence (final review I1).
   # Every runtime-facing adversarial suite joins this pass (Phase 4b preflight G12). Only the pure
   # frame proptests (`adversarial_boundary`'s Parts A and B and its converter and codemode frames,
-  # which build their own child over test pipes) do not depend on it.
+  # which build their own child over test pipes) do not depend on it. Each suite is a module of the
+  # integration binary (pidroid-core/tests/integration.rs).
+  remote_suites=(turn agent_lifecycle retry ext_propose adversarial_exfil adversarial_approvals adversarial_mcp
+    adversarial_spend adversarial_oauth adversarial_boundary adversarial_egress adversarial_persist adversarial_secrets)
+  remote_filter="test(/^($(IFS='|'; echo "${remote_suites[*]}"))::/)"
   PIDROID_TEST_RUNTIME=remote cargo nextest run --no-fail-fast "${partition_args[@]}" -p pidroid-core --features test-hooks \
-    --test turn --test agent_lifecycle --test retry --test ext_propose \
-    --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp --test adversarial_spend \
-    --test adversarial_oauth --test adversarial_boundary --test adversarial_egress \
-    --test adversarial_persist --test adversarial_secrets
+    --test integration -E "$remote_filter"
 fi
 
 if section cleanup; then

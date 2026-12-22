@@ -9,7 +9,7 @@
 //! 6e83444, Apache-2.0, its `LICENSE.txt` inside), packed with that repository's own
 //! `skills/skill-creator/scripts/package_skill.py` from `skills/internal-comms`.
 
-mod common;
+use crate::common;
 
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};

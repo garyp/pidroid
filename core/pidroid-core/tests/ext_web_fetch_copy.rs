@@ -4,7 +4,7 @@
 //! ordinary path, and then behaves as the built-in does: the same cards (the gate's, each
 //! redirect hop's, the local-network one) and the same results, on the same servers.
 
-mod common;
+use crate::common;
 
 use common::{framed, script, tool_call_sse, within};
 

@@ -4,7 +4,7 @@
 //!
 //! Payloads cross as raw bytes and plain strings; the boundary has no base64 (R5).
 
-mod common;
+use crate::common;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

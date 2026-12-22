@@ -9,7 +9,7 @@
 //! Remote pass (preflight G12): `scripts/test.sh` runs this suite again with
 //! `PIDROID_TEST_RUNTIME=remote`.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::io::Read;

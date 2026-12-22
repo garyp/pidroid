@@ -2,7 +2,7 @@
 //! `ui_conversation`; the app merges it, joins tool calls to their results, pages older history
 //! and publishes it with the live state.
 
-mod common;
+use crate::common;
 
 use common::{script, within};
 

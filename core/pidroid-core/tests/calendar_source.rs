@@ -4,7 +4,7 @@
 //! against a `RecordingDevice` that answers like Kotlin. Its calendars are 2 (`Work`), 5
 //! (`Personal`) and 7 (`Team`, hidden).
 
-mod common;
+use crate::common;
 
 use common::{spec, test_config, within};
 

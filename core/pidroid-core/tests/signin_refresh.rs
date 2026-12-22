@@ -5,7 +5,7 @@
 //! stores the mock's tokens (`put_credential` through the running agent), and a [`ManualClock`]
 //! moves the stored expiry inside the 5-minute margin. No test uses a real account (C9).
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

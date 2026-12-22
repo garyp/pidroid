@@ -1,7 +1,7 @@
 //! Extension providers at agent start: egress's routes, the broker's `model:` list and the secrets
 //! egress applies come from the same registry the runtime's provider list does.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

@@ -3,7 +3,7 @@
 //! C18, C20, C21). Built-in rows come from the table fixture (`common::keyed_row`,
 //! `common::other_row`, Decision 12), never by name.
 
-mod common;
+use crate::common;
 
 use common::{
     config_without_key, keyed_row, other_row, shared_rows, test_cipher, test_config, within,

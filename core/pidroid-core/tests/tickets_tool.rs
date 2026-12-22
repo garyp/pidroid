@@ -5,7 +5,7 @@
 //! after the first one only has what changed since the one before, so the section appears in the first request that
 //! follows the change), with no grant on the folder.
 
-mod common;
+use crate::common;
 
 use common::git_server::GitServer;
 use common::{script, test_config, tool_calls_sse, tool_results, within};

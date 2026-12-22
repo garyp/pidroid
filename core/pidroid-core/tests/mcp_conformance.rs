@@ -1,7 +1,7 @@
 //! pi-mcp 1.8.0 on QuickJS (plan 2e Task 1): the conformance bundle's `mcpProbe` connects `McpClient` over
 //! `StreamableHttpTransport` to a `McpTestServer`, through the runtime's egress `fetch`.
 
-mod common;
+use crate::common;
 
 use common::test_config;
 use pidroid_core::agent::Agent;

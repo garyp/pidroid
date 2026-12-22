@@ -4,7 +4,7 @@
 //! install card, reviewed by Install when the card shows them in full, and listed in the prompt
 //! at the active version's real path.
 
-mod common;
+use crate::common;
 
 use common::{test_config, tool_calls_sse, tool_results, within};
 

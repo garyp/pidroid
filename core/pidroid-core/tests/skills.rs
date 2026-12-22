@@ -4,7 +4,7 @@
 //! `skills_check` answers the `skills` built-in which discovered directories are approved and
 //! on; `ui_skills` carries the discovered index to Settings, cleaned and capped.
 
-mod common;
+use crate::common;
 
 use common::{tool_results, within};
 

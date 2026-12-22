@@ -2,7 +2,7 @@
 //! end to end over the real runtime, and Rust's side of it: the checks, the 8 MiB re-check, the
 //! file name and the staging directory under the cache.
 
-mod common;
+use crate::common;
 
 use common::{script, test_config, within};
 

@@ -5,7 +5,7 @@
 //! `DeviceError ` and the JSON `{code, …}`, with no sentence. The provider is a
 //! [`RecordingDevice`], which records each call and answers `{"shown": "activity"}`.
 
-mod common;
+use crate::common;
 
 use common::{script, spec, tool_call_sse, tool_results, within};
 

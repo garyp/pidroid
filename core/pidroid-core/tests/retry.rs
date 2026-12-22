@@ -1,7 +1,7 @@
 //! Failed runs (plan 1d Task 12): Retry from `pi.live.runFailure` and a Durable `continue`, in
 //! the conversation and the Inbox; a `RunFailed` notice per run ended by crashes or a fault.
 
-mod common;
+use crate::common;
 
 use std::future::Future;
 use std::path::Path;
