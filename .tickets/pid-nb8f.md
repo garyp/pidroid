@@ -18,3 +18,7 @@ core/pidroid-core/tests/ext_loader.rs slow_transpile_at_load_keeps_the_version a
 **2026-12-22T03:25:22Z**
 
 Failed again in the full workspace pass on 2026-12-22 (28 s; a loaded host where all tests ran about 1.5x slower); passed in 21 s when rerun alone.
+
+**2026-12-22T18:31:55Z**
+
+2026-12-22: failed in the Full test suite on PR #164 (run 51114496618, Rust part 4 of 4, dependency upgrade); passed 3/3 locally.
