@@ -100,7 +100,7 @@ jobs:
 
       - uses: ./.github/actions/android-toolchain
         with:
-          mise-tools: flutter cargo:cargo-ndk android-sdk
+          mise-tools: flutter cargo-binstall cargo:cargo-ndk android-sdk
           cache-key: release
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
