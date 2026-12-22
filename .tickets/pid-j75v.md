@@ -16,4 +16,4 @@ tags: [phase-8, review, core, ui, ux]
 
 ## Acceptance Criteria
 
-A run whose handler throws shows "Failed" in its row, and an aborted run shows "Stopped" (a widget test for each status). A change to the stored format follows the CLAUDE.md pre-release policy: bump the version, no migration.
+A run whose handler throws shows "Failed" in its row, and an aborted run shows "Stopped" (a widget test for each status). A change to the stored format follows AGENTS.md "Data compatibility": no release has shipped yet, so bump the format version with no migration.
