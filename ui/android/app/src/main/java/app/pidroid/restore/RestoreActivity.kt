@@ -2,21 +2,25 @@ package app.pidroid.restore
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Process
 import android.text.InputType
 import android.util.Log
-import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
-import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -24,6 +28,12 @@ import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
 import app.pidroid.core.Core
 import app.pidroid.core.Native
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
@@ -181,7 +191,7 @@ internal fun extensionLines(extensions: List<RestoredExtension>): List<String> =
  * disabled and Back does nothing. The state lives in [RestoreViewModel]: a recreate re-renders
  * it and starts nothing.
  */
-class RestoreActivity : ComponentActivity() {
+class RestoreActivity : AppCompatActivity() {
     private val vm: RestoreViewModel by viewModels()
     private lateinit var archive: File
     private lateinit var pass: EditText
@@ -191,40 +201,36 @@ class RestoreActivity : ComponentActivity() {
     private lateinit var cancel: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         archive = File(intent.getStringExtra(Restore.EXTRA_ARCHIVE) ?: run { finish(); return })
-        val dp = resources.displayMetrics.density
-        pass = EditText(this).apply {
+        val field = TextInputLayout(this, null, com.google.android.material.R.attr.textInputOutlinedStyle).apply {
             hint = "Backup passphrase"
+        }
+        pass = TextInputEditText(field.context).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
         }
-        summary = TextView(this).apply { setTextIsSelectable(true) }
-        check = Button(this).apply {
+        field.addView(pass)
+        // Set after the field is in: the toggle reads the input type.
+        field.endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
+        summary = TextView(this).apply {
+            setTextIsSelectable(true)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+        }
+        check = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonTonalStyle).apply {
             text = "Check backup"
             setOnClickListener { vm.inspect(archive, pass.text.toString()) }
         }
-        replace = Button(this).apply {
+        replace = MaterialButton(this).apply {
             text = "Replace all data"
             setOnClickListener { vm.restore(dataDir(), archive) }
         }
-        cancel = Button(this).apply {
+        cancel = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Cancel"
             setOnClickListener { leave() }
         }
-        val pad = (16 * dp).toInt()
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            addView(TextView(context).apply {
-                text = "Restore replaces all of PiDroid's data with the backup's. The provider key and other secrets stay as they are."
-            })
-            listOf(pass, check).forEach { addView(it) }
-            addView(trustedFrame(dp, summary, replace), LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = pad / 2; bottomMargin = pad / 2 })
-            addView(cancel)
-        })
+        setContentView(screen(field))
         // Back is Cancel while idle; while a check or a restore runs (Cancel disabled) it is
         // swallowed, so the activity is never finished under a running restore.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -275,39 +281,85 @@ class RestoreActivity : ComponentActivity() {
     }
 
     /**
-     * The trusted frame around [content]: a 2 dp border in the theme's accent color, a lock
-     * badge and the title "PiDroid asks" (spec §7.3; the Inbox's `TrustedFrame` equivalent).
+     * The screen, laid out like the app's own pages: a title bar over a scrolling column. It draws edge to edge, so
+     * it pads itself clear of the system bars and the keyboard; the column then scrolls the focused field into view
+     * (developer.android.com, "Set up window insets").
      */
-    private fun trustedFrame(dp: Float, vararg content: android.view.View): LinearLayout {
-        val accent = theme.obtainStyledAttributes(intArrayOf(android.R.attr.colorAccent)).run {
-            // An opaque fallback (Material teal) if the theme has no accent: never invisible.
-            try { getColor(0, ACCENT_FALLBACK) } finally { recycle() }
-        }
-        val pad = (12 * dp).toInt()
-        return LinearLayout(this).apply {
+    private fun screen(field: View): View {
+        val gap = dp(16)
+        val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                setStroke((2 * dp).toInt().coerceAtLeast(1), accent)
-                cornerRadius = 8 * dp
-            }
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(ImageView(context).apply {
-                    setImageResource(android.R.drawable.ic_lock_lock)
-                    setColorFilter(accent)
-                    contentDescription = null // the title says it
-                }, LinearLayout.LayoutParams((24 * dp).toInt(), (24 * dp).toInt()).apply {
-                    marginEnd = (8 * dp).toInt()
-                })
-                addView(TextView(context).apply {
-                    text = "PiDroid asks"
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(accent)
-                })
+            setPadding(gap, gap, gap, gap)
+            addView(TextView(context).apply {
+                text = "Restore replaces all of PiDroid's data with the backup's. The provider key and other " +
+                    "secrets stay as they are."
+                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
             })
-            content.forEach { addView(it) }
+            addView(field, below(gap))
+            addView(check, below(dp(8), LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(trustedFrame(summary, replace), below(gap))
+            addView(cancel, below(gap, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(MaterialToolbar(context).apply { title = "Restore a backup" })
+            addView(ScrollView(context).apply { addView(column) }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+            ))
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val clear = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime(),
+            )
+            view.setPadding(clear.left, clear.top, clear.right, clear.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        return root
+    }
+
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+
+    private fun below(margin: Int, width: Int = LinearLayout.LayoutParams.MATCH_PARENT) =
+        LinearLayout.LayoutParams(width, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = margin }
+
+    /**
+     * The trusted frame around [content], as the app draws it (spec §7.3; `TrustedFrame` in
+     * `ui/lib/trusted/trusted_frame.dart`): a 2 dp border in the theme's tertiary color, a lock badge over the
+     * border's top-left edge and the title "PiDroid asks".
+     */
+    private fun trustedFrame(vararg content: View): View {
+        val tertiary = MaterialColors.getColor(this, com.google.android.material.R.attr.colorTertiary, TAG_COLORS)
+        val onTertiary = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnTertiary, TAG_COLORS)
+        val badge = dp(24)
+        val card = MaterialCardView(this, null, com.google.android.material.R.attr.materialCardViewOutlinedStyle)
+        card.strokeColor = tertiary
+        card.strokeWidth = dp(2)
+        card.radius = dp(12).toFloat()
+        card.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(20), dp(16), dp(16))
+            addView(TextView(context).apply {
+                text = "PiDroid asks"
+                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium)
+            })
+            content.forEach { addView(it, below(dp(8))) }
+        })
+        return FrameLayout(this).apply {
+            addView(card, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = badge / 2 })
+            addView(ImageView(context).apply {
+                setImageResource(android.R.drawable.ic_lock_lock)
+                setColorFilter(onTertiary)
+                setPadding(dp(5), dp(5), dp(5), dp(5))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(tertiary)
+                }
+                contentDescription = "PiDroid"
+                elevation = dp(2).toFloat()
+            }, FrameLayout.LayoutParams(badge, badge).apply { marginStart = dp(12) })
         }
     }
 
@@ -334,7 +386,7 @@ class RestoreActivity : ComponentActivity() {
     private fun dataDir() = Core.dataDir(application)
 
     private companion object {
-        /** The trusted frame's border when the theme gives no `colorAccent` (opaque). */
-        const val ACCENT_FALLBACK = 0xFF009688.toInt()
+        /** Names this screen in the error if the theme lacks a color. */
+        const val TAG_COLORS = "RestoreActivity"
     }
 }

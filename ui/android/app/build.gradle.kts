@@ -283,6 +283,9 @@ dependencies {
     // RestoreActivity: ComponentActivity, OnBackPressedCallback and its ViewModel (J1).
     implementation("androidx.activity:activity:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.1")
+    // RestoreActivity is native (the app's Flutter UI does not run in its process), so it draws Material 3 with
+    // Material Components.
+    implementation("com.google.android.material:material:1.14.0")
     // ApprovalNotifier: whether the app process is in the foreground (ProcessLifecycleOwner, J4).
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     // ApprovalNotifier: NotificationCompat (setSilent). Pinned, not left to what activity pulls in.
