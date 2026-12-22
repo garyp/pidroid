@@ -70,6 +70,23 @@ keep less security-sensitive code of our own. Its Node build imports `ws` and `n
 The client has no public clock, nonce or verifier option, so the tests wrap `Verifier.create` in the test bundle to
 fix the recorded time and nonce and to swap the mock enclave's key in.
 
+**Tinfoil's v2 SDK recommendations (2026-12-21, pid-smlc).** Tinfoil's December 2026 changelog moves every SDK to V3
+attestation. PiDroid already used `tinfoil` 2.1.0 and V3 only. Decided on what it had not adopted:
+- *Prompt-cache secret:* an enclave client sends none, so the built-in adds its own `user_cache_secret`. It is in memory,
+  one per runtime, as upstream advises for a single-user app; a restart costs at most one uncached request per
+  conversation, and there is no secret to store.
+- *`prompt_cache_key`:* pi-ai's `promptCacheKeyMode: "enabled"`, which sends the conversation's session id. Answer mode's
+  one-off requests send none.
+- *Pins:* the web-search enclave is accepted from its repository or the registry project of the same name, as the model
+  router already was, because upstream will remove repository collateral. `tinfoilsh` is Tinfoil's namespace on
+  registry.tinfoil.sh; on 2026-12-21 it had published neither project, and both enclaves still ran GitHub releases, so
+  the project name is upstream's convention. If Tinfoil picks another, web search refuses until the pin is changed.
+- *Router discovery (`RouterHTTPClient`): not adopted.* It contacts `atc.tinfoil.sh` and then whichever router host that
+  names, and sends the API key there; PiDroid confines a provider's key to its declared origins. `inference.tinfoil.sh`
+  is upstream's own fallback router.
+- *Pinned TLS, upstream's default outside browsers: not adopted.* PiDroid's fetch cannot pin a connection, and egress
+  must swap in the key. Bodies are sealed with EHBP, to the post-quantum key when the enclave attests one.
+
 **Tinfoil's output cap (owner, 2026-12-15).** `maxTokens` is each model's context window, not a fixed 16384: pi-ai
 clamps every request to the room left in the context.
 

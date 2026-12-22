@@ -276,8 +276,11 @@ one-shot `verify("sha256", data, key, signature)` for ECDSA P-256 with DER signa
   (build-config.json `browserBuilds`), which holds no Node TLS or WebSocket code.
 - Before the first request of a run, and again when the verification expires or the enclave rejects the key, the
   client verifies the enclave with `@tinfoilsh/verifier` (hardware report plus the Sigstore code measurement). A failed check fails the request with a
-  provider error naming the reason ("Tinfoil enclave verification failed: …"). It never falls back to unencrypted.
-- The verification result (enclave measurement, release, time) is kept while it is fresh and is shown in
+  provider error naming the reason ("Tinfoil enclave verification failed: …"), or "Could not check the Tinfoil enclave: …"
+  when the attestation could not be fetched. It never falls back to unencrypted.
+- Chat requests carry a random per-runtime `user_cache_secret` (prompt-cache isolation) and the conversation's session id
+  as `prompt_cache_key` (cache routing), both inside the sealed body.
+- The verification result (enclave measurement, release, time, expiry, encryption, steps) is kept while it is fresh and is shown in
   `details` of a `tinfoil_status` tool, so the user can ask "is this verified?". There's no trusted badge.
 - Bundles `tinfoil`, its verifier and `ehbp` (owner approval 2026-12-14; `tinfoil` itself 2026-12-15) at pinned
   versions.
