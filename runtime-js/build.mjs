@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { PUBLIC_BUILTINS, bundleNode, checkPublicImports, runBundler } from "./build-plugin.mjs";
 import { packRepo } from "./scripts/pack-repo.mjs";
 import { packSource } from "./scripts/pack-source.mjs";
+import { writeCatalogs } from "./scripts/catalogs.mjs";
 import { buildResources } from "./scripts/resources.mjs";
 import { writeIfChanged } from "./scripts/write-if-changed.mjs";
 
@@ -27,18 +28,8 @@ fs.mkdirSync("dist", { recursive: true });
   writeIfChanged("dist/codemode-prelude.js", PRELUDE_SOURCE);
 }
 
-// The A2UI catalogs for the Flutter catalog test and the digest check (`describeDerived().catalogs`, which Rust compares
-// with these files' digests at every boot, so an edit that changes a catalog is refused until a new APK carries it). The
-// catalog modules have no DOM and import nothing generated, so Node reads them directly (type stripping, JSON import
-// attributes): the document, the skill and the runtime's catalog cannot drift. Everything else the app learns from the
-// build (the registry, the import map, the tool views, the skills) comes from the build itself at every boot:
-// `describeDerived()` and the tree's `package.json` files, read by core/pidroid-core/src/jsbuild/derived.rs.
-{
-  const { pidroidCatalogDocument } = await import("./src/builtins/a2ui/catalog.ts");
-  const { chartsDocument } = await import("./src/builtins/a2ui/charts.ts");
-  writeIfChanged("dist/a2ui-catalog.json", JSON.stringify(pidroidCatalogDocument(), null, 2) + "\n");
-  writeIfChanged("dist/a2ui-charts-catalog.json", JSON.stringify(chartsDocument(), null, 2) + "\n");
-}
+// The A2UI catalogs (scripts/catalogs.mjs).
+await writeCatalogs();
 
 // The read-only `/resources` mount; core/pidroid-core/build.rs packs it. (The built-in skills are not in it: Rust
 // installs them from the build's `describeDerived().skills`.)

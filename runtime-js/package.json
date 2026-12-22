@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node build.mjs",
     "build:conformance": "node build.mjs --conformance",
+    "catalogs": "node scripts/catalogs.mjs",
     "intl-audit": "node scripts/intl-audit.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.mjs\"",
