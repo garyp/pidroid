@@ -1,6 +1,6 @@
 ---
 id: pid-y6nd
-status: in_progress
+status: closed
 deps: []
 links: [pid-pdch, pid-voph, pid-t7gy]
 created: 2026-12-22T02:11:15Z
@@ -19,3 +19,9 @@ Owner (2026-12-22): add a fast tier to PR CI, split the full Rust suite across p
 
 PR CI runs a Rust tier on core changes within its limit; full.yml runs the whole Rust suite (workspace, no-hooks, remote, bundle build, doctests) in parallel jobs and passes; the cargo cache is saved when tests fail.
 
+
+## Notes
+
+**2026-12-22T06:56:17Z**
+
+Done in PR #155: quick tier on PRs (40 min cold), full suite in four parts (70–100 min each cold), all passing; the release check without a debug control verified on a real release APK (full run 50984677298).
