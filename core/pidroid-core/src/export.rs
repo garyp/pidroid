@@ -1087,6 +1087,9 @@ fn stage(
             // not exported). Installed versions keep their pins, checked against the restored
             // files when each is loaded (`ExtensionStore::verify`).
             tx.execute("DELETE FROM ext_proposals", [])?;
+            // Extension runs are bound to the archive's Durable tasks by route tokens this
+            // device never issued: a restored run's rerun is refused at its gate and ends.
+            tx.execute("DELETE FROM ext_runs", [])?;
             Ok(())
         })
         .map_err(corrupt)?;

@@ -16,7 +16,8 @@ Phases 0–2i, 4–6b and 7 are done. Phase 3 (on-device models, with the separa
 | 7 | Editing PiDroid's own JS on the phone | Done 2026-12-13. Design `../specs/2026-12-12-pidroid-v2-phase7-editable-js-design.md`; decisions and results `2026-12-12-phase7-decisions.md`. |
 | 7b | Git in the app | One `git` tool passing calls through to isomorphic-git, callable from code mode, for any repo. Fast follow: native SHA-1 and compression. Independent of Phase 8; built first (owner, 2026-12-14). Design `../specs/2026-12-14-pidroid-v2-git-and-tickets-design.md`. |
 | 7c | Tickets tools in the app | A generic tickets extension: `ticket_list`, `ticket_show`, `ticket_write` over wedow/ticket's format. Same design. |
-| 8 | Extension surfaces and UI slots | A2UI additions, extension-owned surfaces and the `onAction` tap path, in one phase. |
+| 8 | Extension surfaces and UI slots | Extension-owned surfaces in UI slots (status line, above and below the composer), the `onAction` tap path, custom input and dialogs, and commands. Design `../specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md`. |
+| 8b | Renderers for custom entries, messages and tools | Split from Phase 8 (owner, 2026-12-17). |
 | 9 | Upgrading npm packages on the phone | Pi Durable, pi-ai and the rest, with npm resolution on the phone; the owner leans to Deno's `deno_npm`. |
 | 10 | The signed trusted side | The two-actor split, fingerprint-signed trusted JS, the independent review, permission logic moved out of Rust onto the kernel floor. Changes the security boundary: re-run Phase 4's adversarial review. |
 | 11 | Conversation profiles | Named ceilings (verb and path prefixes) with standing grants, chosen per conversation; sub-agents only narrow them. |

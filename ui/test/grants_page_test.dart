@@ -34,6 +34,7 @@ UiConversationMeta meta(String id, String title) => UiConversationMeta(
   createdMs: 0,
   updatedMs: 0,
   pinned: false,
+  waiting: false,
 );
 
 /// Settings → Permissions over [gateway], then the conversation list [conversations] as the

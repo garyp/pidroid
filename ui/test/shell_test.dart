@@ -21,6 +21,7 @@ const tripAndGroceries = [
     createdMs: 0,
     updatedMs: 0,
     pinned: false,
+    waiting: false,
   ),
   UiConversationMeta(
     id: '2',
@@ -28,6 +29,7 @@ const tripAndGroceries = [
     createdMs: 0,
     updatedMs: 0,
     pinned: false,
+    waiting: false,
   ),
 ];
 
@@ -60,6 +62,28 @@ UiInbox twoApprovals() => UiInbox(
 );
 
 void main() {
+  testWidgets('run_notice_shows_snackbar_naming_extension', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    gateway.runNoticesController.add(
+      const UiRunNotice(
+        conversationId: '7',
+        ext: 'tapper',
+        level: 'error',
+        message: 'Failed: kaput',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text('tapper: Failed: kaput'), findsOneWidget);
+    // Transient: it goes away by itself.
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('tapper: Failed: kaput'), findsNothing);
+  });
+
   testWidgets('shows_status_and_error', (tester) async {
     final gateway = FakeGateway();
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
@@ -163,6 +187,46 @@ void main() {
         findsOneWidget,
       );
     }
+  });
+
+  testWidgets('drawer_row_shows_waiting_badge', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openDrawer(tester);
+    UiConversationMeta row(UiConversationMeta m, {required bool waiting}) =>
+        UiConversationMeta(
+          id: m.id,
+          title: m.title,
+          createdMs: m.createdMs,
+          updatedMs: m.updatedMs,
+          pinned: m.pinned,
+          waiting: waiting,
+        );
+    final badge = find.byWidgetPredicate(
+      (w) => w is Icon && w.semanticLabel == 'Waiting for you',
+    );
+    gateway.conversationsController.add(tripAndGroceries);
+    await tester.pump();
+    expect(badge, findsNothing);
+    // One row waits: only it carries the badge.
+    gateway.conversationsController.add([
+      tripAndGroceries[0],
+      row(tripAndGroceries[1], waiting: true),
+    ]);
+    await tester.pump();
+    expect(badge, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Groceries'),
+        matching: badge,
+      ),
+      findsOneWidget,
+    );
+    // Answered: the badge goes without a reload.
+    gateway.conversationsController.add(tripAndGroceries);
+    await tester.pump();
+    expect(badge, findsNothing);
   });
 
   testWidgets('hamburger_badge_counts_approvals', (tester) async {

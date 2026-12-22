@@ -14,9 +14,14 @@ last-checked: 2026-12-19
 - `cargo-nextest` and `cargo-deny` may be missing too: `test.sh` names the exact `cargo install` lines.
 - Maven Central answered Gradle's user agent with HTTP 429 from the sandbox's egress while curl got 200
   (2026-12-15), so Android builds failed on uncached dependencies. A session-local init script fixed it: every
-  Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing the script until the owner approves, so ask first. A build that hit the 429s can leave
-  broken jars in `~/.gradle/caches` ("Could not find implementation class"): stop the Gradle daemon and delete the
-  caches before retrying (confirmed again 2026-12-16). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
+  Android step of `test.sh` and the emulator journeys then passed. Auto mode blocks writing the script until the
+  owner approves, so ask first.
+- A build that hit the 429s can leave broken jars in `~/.gradle/caches` ("Could not find implementation class"): stop
+  the Gradle daemon and delete the caches before retrying (confirmed 2026-12-16). A fresh `~/.gradle` got the 429s
+  again, and so did a retry two minutes later (2026-12-19).
+- The plugin portal also redirects jars to Central. So the script puts the mirror first among the plugin
+  repositories, and re-adds the portal only for a build that names no plugin repository (Flutter's own
+  `flutter_tools/gradle`; confirmed 2026-12-19). Write the script to `~/.gradle/init.d/maven-central-mirror.gradle`:
 
   ```groovy
   def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
@@ -29,21 +34,21 @@ last-checked: 2026-12-19
       }
   }
   beforeSettings { s ->
+      // Before the settings script runs, so the mirror is the first plugin repository: the plugin portal redirects
+      // jars it does not host to Maven Central, which answers 429.
+      s.pluginManagement.repositories.maven { url = mirror }
       redirect(s.pluginManagement.repositories)
       redirect(s.dependencyResolutionManagement.repositories)
+  }
+  // A build that names no plugin repositories would otherwise have only the mirror: add the portal Gradle defaults to.
+  settingsEvaluated { s ->
+      if (s.pluginManagement.repositories.size() == 1) {
+          s.pluginManagement.repositories.gradlePluginPortal()
+      }
   }
   allprojects {
       redirect(buildscript.repositories)
       redirect(repositories)
-  }
-  ```
-  Flutter's own Gradle build (`flutter_tools/gradle`) declares no plugin repository and gets the plugin portal, which forwards
-  Kotlin artifacts to Maven Central (429). Also put the mirror first in `pluginManagement` and re-add the portal only when
-  that list then holds just the mirror, after the settings are evaluated (confirmed 2026-12-17, journey passed):
-  ```groovy
-  beforeSettings { s -> s.pluginManagement.repositories.maven { url = mirror } }  // after the redirect calls
-  gradle.settingsEvaluated { s ->
-      if (s.pluginManagement.repositories.size() == 1) s.pluginManagement.repositories.gradlePluginPortal()
   }
   ```
 - Robolectric's `gcp.mirrors.maven.org` (in `settings.gradle.kts` and the run-time jar URL in `app/build.gradle.kts`)

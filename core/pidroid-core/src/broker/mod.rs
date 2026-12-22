@@ -241,6 +241,9 @@ pub struct Broker {
     closing: AtomicBool,
     /// What lists a choices source's items for its picker ([`Broker::set_choices`], P9).
     choices: std::sync::RwLock<Option<Arc<dyn ChoiceSource>>>,
+    /// The extension runs routed to the runtime and the tasks they are bound to
+    /// ([`crate::ui_runs`]), in memory only.
+    runs: crate::ui_runs::RunRoutes,
 }
 
 /// Abort id → switch, and the ids aborted before their host call registered.
@@ -377,6 +380,7 @@ pub(crate) enum AskPass {
 impl Broker {
     pub fn new(policy: Arc<PolicyStore>, defaults: Defaults, clock: Arc<dyn Clock>) -> Arc<Self> {
         Arc::new(Self {
+            runs: crate::ui_runs::RunRoutes::new(policy.clone()),
             policy,
             defaults,
             clock,
@@ -388,6 +392,12 @@ impl Broker {
             closing: AtomicBool::new(false),
             choices: std::sync::RwLock::default(),
         })
+    }
+
+    /// The extension runs' routes ([`crate::ui_runs`]): `broker_check` binds a run's lease
+    /// through them.
+    pub fn runs(&self) -> &crate::ui_runs::RunRoutes {
+        &self.runs
     }
 
     /// Sets what lists a choices source's items (P9): the agent's device, set when it builds

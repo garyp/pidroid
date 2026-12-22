@@ -575,6 +575,12 @@ pub struct App {
     pub(crate) home: watch::Sender<Arc<Vec<UiSurface>>>,
     /// Held across each Home read and its publish, so an older read never replaces a newer.
     pub(crate) home_lock: Mutex<()>,
+    /// Ticks whenever the UI slot entries may have changed: with every Home reload and every
+    /// change of the extensions ([`App::watch_ui_slots`] recomputes on it).
+    pub(crate) slots_tick: watch::Sender<u64>,
+    /// The extensions' load order the running agent last reported, kept for reading slots
+    /// while no agent runs.
+    pub(crate) slot_order: Mutex<Vec<String>>,
     /// The conversation feed ([`App::watch_conversation`], [`App::watch_live`]); outlives
     /// agent restarts.
     pub(crate) feed: Arc<ConvFeed>,
@@ -724,6 +730,8 @@ impl App {
             agent: RwLock::new(None),
             home: watch::Sender::new(Arc::new(Vec::new())),
             home_lock: Mutex::new(()),
+            slots_tick: watch::Sender::new(0),
+            slot_order: Mutex::new(Vec::new()),
             feed: Arc::new(ConvFeed::default()),
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),
@@ -1032,14 +1040,27 @@ impl App {
 
     /// **Stop** in the composer: [`App::stop_turn`] for the conversation of each composer
     /// submission running ([`App::submit_with`]'s target, so the conversation Rust submitted
-    /// to, whatever the UI shows meanwhile). Nothing running: `Ok`, nothing stopped. Every
-    /// turn is tried even when one fails; the first error is returned after the loop.
-    pub async fn stop_composer_turn(&self) -> Result<(), AppError> {
+    /// to, whatever the UI shows meanwhile), and for `shown`, the conversation the UI shows,
+    /// when it has live extension runs (spec §5.6: Stop cancels the conversation's runs, also
+    /// with no send running and while a run's dialog replaces the composer). Nothing running:
+    /// `Ok`, nothing stopped. Every conversation is tried even when one fails; the first error is
+    /// returned after the loop.
+    pub async fn stop_composer_turn(&self, shown: Option<&str>) -> Result<(), AppError> {
         let mut ids = self
             .composer_turns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        if let Some(shown) = shown {
+            let policy_db = self.cfg.agent.data_dir.join("policy").join("policy.db");
+            let live = crate::ui_runs::read_live_runs(&policy_db, shown).unwrap_or_else(|e| {
+                log::error!(target: LOG, "reading the live runs: {e}");
+                vec![]
+            });
+            if !live.is_empty() {
+                ids.push(shown.to_owned());
+            }
+        }
         ids.sort();
         ids.dedup();
         let mut first = Ok(());
@@ -1362,7 +1383,11 @@ impl App {
                     self.feed.next_generation(),
                     agent.selected_conversation(),
                 );
-                self.feed.forward_list(agent.watch_conversations());
+                self.feed.forward_list(
+                    agent.watch_conversations(),
+                    agent.run_input_changes(),
+                    self.cfg.agent.data_dir.join("policy").join("policy.db"),
+                );
                 self.forward_skills(agent.skills().watch(), agent.skills().watch_problems());
                 inbox_changes = Some((
                     agent.broker_changes(),
@@ -1372,6 +1397,7 @@ impl App {
                     agent.skills().proposal_changes(),
                     agent.secret_changes(),
                     agent.source_proposals().subscribe(),
+                    agent.run_input_changes(),
                 ));
                 // A new agent is never paused: a notice an earlier process left is stale.
                 match agent.notices() {
@@ -1401,11 +1427,11 @@ impl App {
             // The status did not change; the waker task picks up the new wake state.
             self.kick.send_replace(());
         }
-        if let Some((approvals, notices, surfaces, extensions, skills, secrets, source)) =
+        if let Some((approvals, notices, surfaces, extensions, skills, secrets, source, runs)) =
             inbox_changes
         {
             self.spawn_inbox(
-                approvals, notices, surfaces, extensions, skills, secrets, source,
+                approvals, notices, surfaces, extensions, skills, secrets, source, runs,
             );
         }
         self.reapply().await;

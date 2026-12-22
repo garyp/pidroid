@@ -81,7 +81,7 @@ pub struct SkillFiles {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Derived {
     /// Every extension the runtime installs, with its tools: the built-ins (one per directory under `src/builtins`) and
-    /// the others `build-config.json` lists (`fit-images`, `image-budget`, `tool-search`, `debug-tools`).
+    /// the others `build-config.json` lists (`fit-images`, `image-budget`, `ext-run`, `tool-search`, `debug-tools`).
     pub builtins: BTreeMap<String, Vec<String>>,
     pub import_map: ImportMap,
     /// The bundled packages' versions and a hash of the import map. An installed version whose tests passed under another

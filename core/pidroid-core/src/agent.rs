@@ -73,8 +73,8 @@ use crate::egress::{
 };
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
-    api_stamp, ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, KnownExtensions,
-    TestError, TranspileCache, TranspileError,
+    api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtTools, ExtensionStore,
+    ExtensionVersion, KnownExtensions, TestError, TranspileCache, TranspileError,
 };
 use crate::gateway::ModelBudget;
 use crate::mcp::McpState;
@@ -100,6 +100,7 @@ use crate::ui::conversation::{
     parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
     FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
+use crate::ui_runs::{RunRecord, RunRequest, RunStarted};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 // The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`). The bundle's code is
@@ -475,6 +476,12 @@ pub struct AgentConfig {
     /// Where the load of PiDroid's JavaScript is reported ([`crate::jsbuild::JsStatusHub`]); the
     /// app's UI watches the same one. Default: a hub of its own.
     pub js_status: crate::jsbuild::JsStatusHub,
+    /// Where extension runs send their transient messages ([`crate::ui_runs::RunNotices`]); an
+    /// [`crate::app::App`] shares its own with every agent it starts. Default: a hub of its own.
+    pub run_notices: crate::ui_runs::RunNotices,
+    /// The commands the runtime's extensions registered ([`crate::ui_runs::ExtCommands`]); an
+    /// [`crate::app::App`] shares its own with every agent it starts. Default: a list of its own.
+    pub ext_commands: crate::ui_runs::ExtCommands,
     /// Test-only: the converter and compiler of the JS load, instead of `converter` and the
     /// runtime factory's child. Lets many agents in one test process share one build of the base.
     #[cfg(feature = "test-hooks")]
@@ -593,6 +600,8 @@ impl AgentConfig {
             #[cfg(feature = "test-hooks")]
             debug_watch_polling: false,
             js_status: Default::default(),
+            run_notices: Default::default(),
+            ext_commands: Default::default(),
             #[cfg(feature = "test-hooks")]
             debug_js_pipeline: None,
             #[cfg(feature = "test-hooks")]
@@ -892,6 +901,10 @@ struct Settings {
     /// again for each switch to another generation ([`AgentHost::restart_onto_active`]); every runtime
     /// loads what it holds when it boots.
     js_code: std::sync::RwLock<Arc<BundleCode>>,
+    /// The key of the JavaScript build [`Settings::js_code`] holds ([`load_js`]'s): it changes with
+    /// every change to PiDroid's own code, a new generation built on the device included, so a
+    /// built-in extension's runs record it as their version ([`current_run_version`]).
+    js_build: std::sync::RwLock<String>,
     /// What [`load_js`] needs, kept for the loads that follow an install or a rollback.
     js_inputs: JsInputs,
     /// Held across a whole install or rollback ([`crate::jsbuild::InstallEnv::lock`]).
@@ -931,6 +944,10 @@ struct Settings {
     device: Option<Arc<dyn Device>>,
     /// The device sources' rate windows, kept across runtime and agent restarts (P26).
     rate_windows: Arc<RateWindows>,
+    /// Where extension runs' transient messages go (`ui_run_notice`).
+    run_notices: crate::ui_runs::RunNotices,
+    /// The extensions' commands, as the current runtime reports them (`ui_commands`).
+    ext_commands: crate::ui_runs::ExtCommands,
     /// Surface media staging ([`crate::media`]): its cache, cap and slots.
     media: crate::media::MediaCache,
     /// The installed extensions: the data directory's one store (its start-up sweep ran when
@@ -949,6 +966,8 @@ struct Settings {
     /// The extension names `pidroid:*` host functions accept: the built-ins and those the
     /// current runtime loaded.
     known: KnownExtensions,
+    /// Which extension owns each tool of the current runtime, for attributing a lease.
+    ext_tools: ExtTools,
     /// Why the extension store's start-up sweep failed, if it did: then no extension loads.
     extensions_unreadable: Option<String>,
     /// Whether the notice saying extensions were not loaded (unreadable, or skipped after
@@ -1845,6 +1864,8 @@ impl Agent {
             },
             device: cfg.device,
             rate_windows: cfg.rate_windows,
+            run_notices: cfg.run_notices.clone(),
+            ext_commands: cfg.ext_commands.clone(),
             media: {
                 let cache = crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
                     #[cfg(feature = "test-hooks")]
@@ -1875,6 +1896,7 @@ impl Agent {
             #[cfg(not(feature = "test-hooks"))]
             watch_backend: WatchBackend::Native,
             js_code: std::sync::RwLock::new(js_code.clone()),
+            js_build: std::sync::RwLock::new(build_key.clone()),
             js_inputs: js_inputs.clone(),
             switch_lock: Arc::default(),
             closing: tokio::sync::watch::Sender::new(false),
@@ -1888,6 +1910,7 @@ impl Agent {
             source_proposals: Default::default(),
             candidate_env,
             known: KnownExtensions::default(),
+            ext_tools: ExtTools::default(),
             extensions_unreadable,
             extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
             turned_off: Default::default(),
@@ -1925,6 +1948,7 @@ impl Agent {
                     load_js(js_inputs.clone(), &settings.data_dir).await
                 {
                     *settings.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
+                    *settings.js_build.write().unwrap_or_else(|e| e.into_inner()) = key.clone();
                     settings.tests.set_bundle(code);
                     crate::jsbuild::DerivedRegistry::global().set(derived.clone());
                     install_build_skills(&settings.data_dir, &derived, &key, skip_sync).await;
@@ -2239,6 +2263,12 @@ impl Agent {
         self.settings.broker.subscribe()
     }
 
+    /// [`crate::ui_runs::RunRoutes::subscribe_inputs`]: bumped when an extension run's dialog
+    /// is shown, answered or gone.
+    pub(crate) fn run_input_changes(&self) -> watch::Receiver<u64> {
+        self.settings.broker.runs().subscribe_inputs()
+    }
+
     /// [`PolicyStore::subscribe_notices`]: bumped when a notice is added or dismissed.
     pub(crate) fn notice_changes(&self) -> watch::Receiver<u64> {
         self.settings.policy.subscribe_notices()
@@ -2279,6 +2309,30 @@ impl Agent {
         let v = self.call("debugExtensions", json!([])).await?;
         serde_json::from_value(v.clone())
             .map_err(|e| AgentError::BadResult(format!("debugExtensions: {e}: {v}")))
+    }
+
+    /// The extensions in load order ([`ExtTools::load_order`]), which orders UI slot entries.
+    pub fn ext_load_order(&self) -> Vec<String> {
+        self.settings.ext_tools.load_order()
+    }
+
+    /// Test-only: the table of which extension owns each tool.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_ext_tools(&self) -> ExtTools {
+        self.settings.ext_tools.clone()
+    }
+
+    /// Test-only: the version an extension run of `ext` would record now
+    /// ([`current_run_version`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_run_version(&self, ext: &str) -> Result<Option<String>, ExtError> {
+        current_run_version(&self.settings, ext)
+    }
+
+    /// Test-only: the store of pinned and slot surfaces.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_surfaces(&self) -> Arc<SurfaceStore> {
+        self.settings.surfaces.clone()
     }
 
     /// Test-only: resolves once the re-test pass this agent started has finished.
@@ -2760,6 +2814,7 @@ impl Agent {
                     NotPassed::Failed(reason) => {
                         if v.active {
                             turn_off(&self.settings, &v, &reason);
+                            abort_outdated_runs(&self.settings, &*self.parts.read().await).await;
                         } else {
                             record_failure(&self.settings, &v, &reason);
                         }
@@ -2775,9 +2830,14 @@ impl Agent {
         // Held until the version is active, so a restart cannot rebuild the runtime in between
         // (it would load the old active version).
         let parts = self.parts.read().await;
-        hot_load(&self.settings, &self.parts, parts, &v, true).await?;
+        let loaded = hot_load(&self.settings, &self.parts, parts, &v, true).await;
+        let parts = self.parts.read().await;
+        // Runs of the version replaced (or of one the load turned off) end: a rerun must not
+        // replay answers into changed code.
+        abort_outdated_runs(&self.settings, &parts).await;
+        loaded?;
         // Its tasks that were blocked can run again.
-        refresh_blocked_notice(&self.settings, &*self.parts.read().await).await;
+        refresh_blocked_notice(&self.settings, &parts).await;
         Ok(())
     }
 
@@ -2808,6 +2868,10 @@ impl Agent {
         let generation = parts.generation;
         self.settings.extensions.set_active(name, None)?;
         self.settings.known.remove(name);
+        self.settings.ext_tools.release(name);
+        clear_slots(&self.settings, name);
+        // Its runs end with it, and so do the dialogs they show.
+        abort_outdated_runs(&self.settings, &parts).await;
         let args = Message::json(json!([name]).to_string());
         match parts.rt.call(MODULE, "uninstallExtension", args).await {
             Ok(_) => {}
@@ -2979,6 +3043,89 @@ impl Agent {
         }
     }
 
+    /// Starts a run of an extension handler in conversation `conversation` (spec §5.6, "One
+    /// runner task"): records the run's route ([`crate::ui_runs::RunRoutes::route`]) and calls
+    /// the runtime's `runExtension`, which creates the `pidroid.ext-run` task and returns its id
+    /// at once, without waiting for the handler. The task's first gate presents the route's
+    /// token, which binds the run's lease to `run:<ext>/action` or `run:<ext>/<command>`. The
+    /// run's input records the extension's version: its active installed version, or `builtin`
+    /// for a built-in. An extension that is neither is [`ExtError::NotFound`].
+    pub async fn run_extension(
+        &self,
+        conversation: &str,
+        request: RunRequest,
+    ) -> Result<RunStarted, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let version = self.run_version(request.ext())?;
+        let runs = self.broker().runs();
+        let record = RunRecord {
+            ext: request.ext().to_owned(),
+            version: version.clone(),
+            tool: request.pseudo_tool(),
+            conversation: conversation.to_owned(),
+            // Every conversation is its own thread root (`threadOf`, runtime-js/src/approvals.ts).
+            thread: conversation.to_owned(),
+        };
+        let token = runs
+            .route(record, self.settings.clock.now_ms())
+            .map_err(AgentError::BadResult)?;
+        let v = match self
+            .call(
+                "runExtension",
+                json!([conversation, request.to_wire(&version), token]),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                runs.forget_route(&token);
+                return Err(e);
+            }
+        };
+        match v["taskId"].as_str() {
+            Some(id) if !id.is_empty() => Ok(RunStarted {
+                task_id: id.to_owned(),
+            }),
+            _ => Err(AgentError::BadResult(format!("runExtension: {v}"))),
+        }
+    }
+
+    /// The version an extension run records for `ext` ([`current_run_version`]): the build's key
+    /// for a built-in, else its active installed version.
+    fn run_version(&self, ext: &str) -> Result<String, AgentError> {
+        current_run_version(&self.settings, ext)?
+            .ok_or_else(|| ExtError::NotFound(format!("extension {ext}")).into())
+    }
+
+    /// Delivers the user's answer to dialog `n` of extension run `run_id` (spec §5.6):
+    /// `action` is the tapped component's A2UI action (`{name, context}`), `None` a cancel.
+    /// Only the dialog its conversation shows takes an answer
+    /// ([`crate::ui_runs::RunRoutes::is_shown`]); any other is `Ok(false)` and nothing is
+    /// sent. The runtime signals the run's task (`answerRun`), which wakes and reruns its
+    /// handler; then the dialog is cleared, so the next one waiting shows. A run that ended
+    /// meanwhile is forgotten.
+    pub async fn answer_custom_input(
+        &self,
+        run_id: &str,
+        n: u32,
+        action: Option<&Value>,
+    ) -> Result<bool, AgentError> {
+        let runs = self.broker().runs();
+        if !runs.is_shown(run_id, n)? {
+            return Ok(false);
+        }
+        let v = self.call("answerRun", json!([run_id, n, action])).await?;
+        match v.as_str() {
+            Some("delivered" | "duplicate") => {}
+            Some("closed" | "not_found") => {
+                self.broker().cancel_task(run_id)?;
+            }
+            _ => return Err(AgentError::BadResult(format!("answerRun: {v}"))),
+        }
+        runs.clear_input(run_id, n)?;
+        Ok(true)
+    }
+
     /// Retries conversation `conversation`'s failed run (`pi.live.runFailure`) with a Durable
     /// `continue` under `request_id`, which also places the inputs queued behind it, and waits like
     /// [`Agent::submit`]. Runtime errors: `Busy: …` while a run works, `Nothing to retry` without a
@@ -3010,7 +3157,8 @@ impl Agent {
     }
 
     /// Stop (Phase 4b carry a): asks the runtime to abort conversation `conversation`'s work
-    /// (`stopConversation`), and if its turn (a `submit`, `submitUiMessage` or
+    /// (`stopConversation`), its extension runs included (their records and dialogs end at
+    /// once, spec §5.6), and if its turn (a `submit`, `submitUiMessage` or
     /// `retryConversation` running here) has not ended within [`STOP_GRACE`], discards the
     /// runtime as after a crash: its child is killed first, the turn fails
     /// [`AgentError::RuntimeRestarted`], and the next call gets a fresh runtime, which aborts
@@ -3022,6 +3170,18 @@ impl Agent {
         check_conversation_id(Some(conversation))?;
         let generation = self.parts.read().await.generation;
         let mut turns = self.turns.subscribe();
+        // The conversation's extension runs end too, and the dialogs they show go at once.
+        let runs: Vec<String> = self
+            .broker()
+            .runs()
+            .stored_runs()?
+            .into_iter()
+            .filter(|r| r.conversation == conversation)
+            .map(|r| r.task_id)
+            .collect();
+        for id in &runs {
+            self.broker().cancel_task(id)?;
+        }
         let ended = async {
             // The runtime refused the stop itself (an unknown conversation): nothing to end.
             // Otherwise it answered, or died meanwhile (which ends the turn too).
@@ -3029,6 +3189,12 @@ impl Agent {
                 self.call("stopConversation", json!([conversation])).await
             {
                 return Err(e);
+            }
+            // The conversation's abort reaches its runs; aborted by id as well, so none waits on.
+            if !runs.is_empty() {
+                if let Err(e) = self.call("abortRuns", json!([runs])).await {
+                    log::warn!(target: "pidroid::agent", "aborting the stopped conversation's runs: {e}");
+                }
             }
             let _ = turns
                 .wait_for(|t| t.get(conversation).copied().unwrap_or(0) == 0)
@@ -3846,6 +4012,7 @@ impl crate::jsbuild::InstallHost for AgentHost {
             },
         })?;
         *s.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
+        *s.js_build.write().unwrap_or_else(|e| e.into_inner()) = key.clone();
         s.tests.set_bundle(code);
         crate::jsbuild::DerivedRegistry::global().set(derived.clone());
         install_build_skills(&s.data_dir, &derived, &key, s.skip_resources_sync).await;
@@ -4125,7 +4292,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     settings
         .boots
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    // The new runtime reports each MCP server's connection afresh.
+    // The new runtime reports its extensions' tools and commands afresh, as it reports each MCP
+    // server's connection.
+    settings.ext_tools.clear();
+    settings.ext_commands.clear();
     settings.mcp.runtime_started();
     // The Anytype link binds while a runtime runs; a restart (a discard, an idle death) keeps
     // it attached and Ready (preflight F5).
@@ -4243,13 +4413,18 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             vfs.clone(),
             settings.extensions.clone(),
             settings.tests.clone(),
+            proposal_caller(settings),
         ),
     );
     // `edit_extension` (plan 2d Task 7, owner answer 13): the install flow's built-in copies an
     // installed version back into a draft.
     host.insert(
         "ext_edit".into(),
-        crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
+        crate::ext::proposal::edit_host_fn(
+            vfs.clone(),
+            settings.extensions.clone(),
+            proposal_caller(settings),
+        ),
     );
     // `propose_source_change`: the `source-edit` built-in's only.
     host.insert(
@@ -4284,10 +4459,46 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         clock: settings.broker.clock(),
     }));
     host.insert(
+        "ext_runtime_tools".into(),
+        ext_runtime_tools_fn(settings.ext_tools.clone()),
+    );
+    host.insert(
+        "ui_slot_set".into(),
+        ui_slot_set_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.ext_tools.clone(),
+            settings.surfaces.clone(),
+            settings.clock.clone(),
+        ),
+    );
+    host.insert(
+        "ui_run_notice".into(),
+        crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.run_notices.clone()),
+    );
+    host.insert(
+        "ui_custom_show".into(),
+        crate::ui_runs::custom_show_host_fn(settings.broker.clone()),
+    );
+    host.insert(
+        "ui_commands".into(),
+        crate::ui_runs::commands_host_fn(settings.ext_commands.clone()),
+    );
+    host.insert(
+        "ui_slot_update".into(),
+        ui_slot_update_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.ext_tools.clone(),
+            settings.surfaces.clone(),
+        ),
+    );
+    host.insert(
         "surface_apply".into(),
         surface_apply_fn(
             settings.broker.clone(),
             settings.known.clone(),
+            settings.ext_tools.clone(),
             settings.surfaces.clone(),
             settings.clock.clone(),
         ),
@@ -4528,7 +4739,129 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
         }
         Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
     }
+    sweep_runs(settings, parts).await;
     refresh_blocked_notice(settings, parts).await;
+}
+
+/// The runtime's live `pidroid.ext-run` tasks (`liveRuns`).
+#[derive(serde::Deserialize)]
+struct LiveRun {
+    #[serde(rename = "taskId")]
+    task_id: String,
+    sleeping: bool,
+}
+
+/// Brings the stored extension runs in step with the runtime's tasks at each boot: a stored
+/// run whose task is gone or ended is forgotten (the process died before it reported its
+/// end); a run parked on a dialog with no stored record (it lost it while no runtime ran) is
+/// aborted, since nothing can answer it; and runs of an extension turned off or replaced
+/// meanwhile are aborted ([`abort_outdated_runs`]). A run still starting (not yet past its
+/// gate) has no record yet and is left alone.
+async fn sweep_runs(settings: &Settings, parts: &Parts) {
+    let live = match parts
+        .rt
+        .call(MODULE, "liveRuns", Message::json("[]"))
+        .await
+        .and_then(json_result)
+        .map(|out| serde_json::from_str::<Vec<LiveRun>>(&out))
+    {
+        Ok(Ok(live)) => live,
+        Ok(Err(e)) => {
+            log::error!(target: "pidroid::agent", "liveRuns: {e}");
+            return;
+        }
+        Err(e) => {
+            log::warn!(target: "pidroid::agent", "listing extension runs: {e}");
+            return;
+        }
+    };
+    let stored = match settings.broker.runs().stored_runs() {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reading the stored extension runs: {e}");
+            return;
+        }
+    };
+    for run in stored
+        .iter()
+        .filter(|r| !live.iter().any(|l| l.task_id == r.task_id))
+    {
+        if let Err(e) = settings.broker.cancel_task(&run.task_id) {
+            log::error!(target: "pidroid::agent", "forgetting ended run {}: {e}", run.task_id);
+        }
+    }
+    let orphans: Vec<String> = live
+        .into_iter()
+        .filter(|l| l.sleeping && !stored.iter().any(|r| r.task_id == l.task_id))
+        .map(|l| l.task_id)
+        .collect();
+    abort_runs(settings, parts, orphans).await;
+    abort_outdated_runs(settings, parts).await;
+}
+
+/// Aborts extension runs `ids`: Rust's records end first ([`Broker::cancel_task`]: their
+/// leases, cards, stored rows and dialogs), then the runtime aborts their tasks (`abortRuns`).
+async fn abort_runs(settings: &Settings, parts: &Parts, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    for id in &ids {
+        if let Err(e) = settings.broker.cancel_task(id) {
+            log::error!(target: "pidroid::agent", "ending run {id}: {e}");
+        }
+    }
+    let args = Message::json(json!([ids]).to_string());
+    if let Err(e) = parts.rt.call(MODULE, "abortRuns", args).await {
+        log::warn!(target: "pidroid::agent", "aborting extension runs: {e}");
+    }
+}
+
+/// Aborts every stored extension run whose extension no longer has the version it started on
+/// (spec §5.6: it was turned off, uninstalled, or another version was made active), so a rerun
+/// never replays a dialog's answers into changed code, and drops the pending routes of such
+/// runs, whose gate then refuses them. A store that cannot be read leaves the runs as they are.
+async fn abort_outdated_runs(settings: &Settings, parts: &Parts) {
+    let runs = settings.broker.runs();
+    let outdated = |ext: &str, version: &str| match current_run_version(settings, ext) {
+        Ok(current) => current.as_deref() != Some(version),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "the version of {ext}: {e}");
+            false
+        }
+    };
+    runs.forget_routes_where(|r| outdated(&r.ext, &r.version));
+    let ids = match runs.stored_runs() {
+        Ok(stored) => stored
+            .into_iter()
+            .filter(|r| outdated(&r.ext, &r.version))
+            .map(|r| r.task_id)
+            .collect(),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reading the stored extension runs: {e}");
+            return;
+        }
+    };
+    abort_runs(settings, parts, ids).await;
+}
+
+/// The version an extension run of `ext` records: for a built-in, `builtin:` and the key of
+/// the JavaScript build that runs ([`Settings::js_build`]), so switching to another generation of
+/// PiDroid's own code outdates the built-ins' runs as a new version outdates an installed
+/// extension's; else its active installed version. `None` when it has none.
+fn current_run_version(settings: &Settings, ext: &str) -> Result<Option<String>, ExtError> {
+    if crate::jsbuild::derived::current()
+        .builtins
+        .contains_key(ext)
+    {
+        let build = settings.js_build.read().unwrap_or_else(|e| e.into_inner());
+        return Ok(Some(format!("builtin:{build}")));
+    }
+    Ok(settings
+        .extensions
+        .active()?
+        .into_iter()
+        .find(|v| v.name == ext)
+        .map(|v| v.version))
 }
 
 /// Whether every extension that is on is loaded in the current runtime: extensions are not
@@ -4640,7 +4973,6 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         }
         match load_version(settings, parts, &v).await {
             Loaded::Ok => {
-                settings.known.insert(&v.name);
                 if v.load_error.is_some() {
                     if let Err(e) = settings
                         .extensions
@@ -4667,7 +4999,28 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
             }
         }
     }
+    // Only an extension that is off or gone loses its surfaces: one turned off here lost them in
+    // `turn_off`, and one that is still on but did not load this time (waiting for its re-test, or
+    // unavailable) keeps them for its next load. Its taps fail with a snackbar until then.
+    let mut keep: std::collections::BTreeSet<String> = match settings.extensions.active() {
+        Ok(active) => active.into_iter().map(|v| v.name).collect(),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "extensions unreadable: {e}");
+            return true;
+        }
+    };
+    keep.extend(crate::jsbuild::derived::current().builtins.keys().cloned());
+    if let Err(e) = settings.surfaces.slots_keep_only(&keep) {
+        log::error!(target: "pidroid::agent", "dropping slots of extensions that are off: {e}");
+    }
     true
+}
+
+/// Removes every UI slot surface of extension `name` (it is off or gone).
+fn clear_slots(settings: &Settings, name: &str) {
+    if let Err(e) = settings.surfaces.slots_remove_ext(name) {
+        log::error!(target: "pidroid::agent", "clearing the slots of {name}: {e}");
+    }
 }
 
 /// Sets [`Settings::activating`] while it lives.
@@ -4750,7 +5103,24 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         Err(e) => Err(e),
     };
     let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
+    let name = v.name.clone();
+    // Known from the moment its modules evaluate, so `pidroid:ui` calls made at load (a top-level
+    // `setSlot`) are attributed to it ([`KnownExtensions::check`]); forgotten again unless the
+    // load succeeds. A name already known (another version of it is loaded) stays known.
+    let newly_known = !settings.known.contains(&v.name);
+    if newly_known {
+        settings.known.insert(&v.name);
+    }
     let loaded = tokio::time::timeout(left, async move {
+        // The `pidroid:ui` handlers an earlier version of this extension set in this runtime are
+        // dropped first: the new version's modules set their own as they evaluate, and one that
+        // sets none must not keep the old version's.
+        rt.call(
+            MODULE,
+            "forgetExtensionUi",
+            Message::json(json!([name]).to_string()),
+        )
+        .await?;
         rt.load_module(
             &install,
             source.map_err(RuntimeError::Js)?,
@@ -4765,13 +5135,35 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         .await
     })
     .await;
-    match loaded {
-        Ok(Ok(_)) => Loaded::Ok,
+    let outcome = match loaded {
+        Ok(Ok(result)) => {
+            // `installExtension`'s `{tools, providers}`.
+            let tools = serde_json::from_str::<Value>(&result.json)
+                .ok()
+                .and_then(|r| serde_json::from_value::<Vec<String>>(r.get("tools")?.clone()).ok())
+                .unwrap_or_default();
+            match settings.ext_tools.set(&v.name, &v.version, tools) {
+                Ok(()) => Loaded::Ok,
+                Err(reason) => {
+                    // Its install ran, so the runtime still offers its tools: take them out
+                    // again, as a turn-off does.
+                    let args = Message::json(json!([v.name]).to_string());
+                    if let Err(e) = parts.rt.call(MODULE, "uninstallExtension", args).await {
+                        log::warn!(target: "pidroid::agent", "uninstalling {}: {e}", v.name);
+                    }
+                    Loaded::Failed(failed_to_load(&reason))
+                }
+            }
+        }
         // Code that ran before the error (timers it set) stays until the runtime restarts.
         Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(failed_to_load(&e)),
         Ok(Err(e)) => Loaded::Stopped(e),
         Err(_) => Loaded::TimedOut,
+    };
+    if newly_known && !matches!(outcome, Loaded::Ok) {
+        settings.known.remove(&v.name);
     }
+    outcome
 }
 
 /// Whether `v`'s tests last passed against other bundled packages than these
@@ -4874,7 +5266,6 @@ async fn hot_load(
     let _activating = Activating::set(&settings.activating, format!("{name}@{version}"));
     match load_version(settings, &parts, v).await {
         Loaded::Ok => {
-            settings.known.insert(name);
             let stored = if make_active {
                 settings.extensions.set_active(name, Some(version))
             } else {
@@ -4999,7 +5390,10 @@ async fn retest_pass(
         return;
     };
     let _one = settings.activation.lock().await;
-    refresh_blocked_notice(&settings, &*parts.read().await).await;
+    let parts = parts.read().await;
+    // Versions the pass turned off end their runs.
+    abort_outdated_runs(&settings, &parts).await;
+    refresh_blocked_notice(&settings, &parts).await;
 }
 
 /// `v` as the store has it now, if the re-test pass should still handle it: active, stale, not
@@ -5143,6 +5537,8 @@ fn turn_off(settings: &Settings, v: &ExtensionVersion, reason: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert((v.name.clone(), v.version.clone()));
+    settings.ext_tools.release(&v.name);
+    clear_slots(settings, &v.name);
     if let Err(e) = settings.extensions.set_active(&v.name, None) {
         log::error!(target: "pidroid::agent", "turning off {} {}: {e}", v.name, v.version);
     }
@@ -5515,18 +5911,25 @@ struct SurfaceApplyArgs {
 fn surface_apply_fn(
     broker: Arc<Broker>,
     known: KnownExtensions,
+    tools: ExtTools,
     surfaces: Arc<SurfaceStore>,
     clock: Arc<dyn Clock>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
         let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
-        let known = known.clone();
+        let (known, tools) = (known.clone(), tools.clone());
         async move {
             let v: Value = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
             let args: SurfaceApplyArgs = crate::host_args::parse(&v)
                 .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
-            let ext = known.check(args.ext.as_deref())?;
+            let ext = attributed_ext(
+                &broker,
+                &tools,
+                &known,
+                args.call.as_deref(),
+                args.ext.as_deref(),
+            )?;
             if ext != "a2ui" {
                 return Err("CapabilityDenied: surface_apply is only for the a2ui built-in".into());
             }
@@ -5541,7 +5944,7 @@ fn surface_apply_fn(
             let req = crate::broker::Request::surface();
             let abort = v.get("abortId").and_then(Value::as_str);
             broker
-                .ask_until(&req, Some(ext), args.call.as_deref(), None, abort)
+                .ask_until(&req, Some(&ext), args.call.as_deref(), None, abort)
                 .await
                 .map_err(|e| e.to_string())?;
             let now_ms = clock.now_ms();
@@ -5557,11 +5960,236 @@ fn surface_apply_fn(
     })
 }
 
-/// A [`SurfaceError`] as JS sees it: `invalid: …`, `LimitExceeded: …` or `SqlError: …`.
-fn surface_error(e: SurfaceError) -> String {
+/// The caller attribution of `ext_propose` and `ext_edit`.
+fn proposal_caller(settings: &Settings) -> crate::ext::proposal::Caller {
+    crate::ext::proposal::Caller {
+        broker: settings.broker.clone(),
+        tools: settings.ext_tools.clone(),
+        known: settings.known.clone(),
+    }
+}
+
+/// Arguments of `ext_runtime_tools`: `{ext, tools}` when the runtime installed an extension of
+/// its own (`installRuntimeExtension`), `{ext, released: true}` when it uninstalled it.
+#[derive(serde::Deserialize)]
+struct RuntimeToolsArgs {
+    ext: String,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    released: bool,
+}
+
+/// Host function `ext_runtime_tools`: records the tools of an extension the runtime makes
+/// itself (the `mcp-http` built-in's servers), which no install module reports, in
+/// [`ExtTools`]. The name of a built-in is refused: a built-in's tools are the build's.
+fn ext_runtime_tools_fn(tools: ExtTools) -> HostFn {
+    json_host_fn(move |json: String| {
+        let tools = tools.clone();
+        async move {
+            let args: RuntimeToolsArgs = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ext_runtime_tools arguments: {e}"))?;
+            if crate::jsbuild::derived::current()
+                .builtins
+                .contains_key(&args.ext)
+            {
+                return Err(format!("invalid: {} is a built-in", args.ext));
+            }
+            if args.released {
+                tools.release(&args.ext);
+            } else {
+                tools.set(&args.ext, "", args.tools)?;
+            }
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// A slot surface as `pidroid:ui`'s `setSlot` sends it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotSurfaceArg {
+    components: Value,
+    #[serde(default)]
+    data: Option<Value>,
+    #[serde(default, rename = "catalogId")]
+    catalog_id: Option<String>,
+}
+
+/// Arguments of `ui_slot_set`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct UiSlotSetArgs {
+    slot: String,
+    key: String,
+    #[serde(default, rename = "conversationId")]
+    conversation_id: Option<String>,
+    /// Absent: clear the entry.
+    #[serde(default)]
+    surface: Option<SlotSurfaceArg>,
+    #[serde(default)]
+    order: Option<i64>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// Arguments of `ui_slot_update`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct UiSlotUpdateArgs {
+    slot: String,
+    key: String,
+    #[serde(default, rename = "conversationId")]
+    conversation_id: Option<String>,
+    path: String,
+    /// Required; `null` is a value (it removes an object's key).
+    #[serde(default, deserialize_with = "crate::host_args::present")]
+    value: Option<Value>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// Host function `ui_slot_set` `{ext, call?, slot, key, conversationId?, surface?, order?}` ->
+/// `null`, called by `pidroid:ui`'s `setSlot`: holds `surface` (`{components, data?,
+/// catalogId?}`; the catalog defaults to the app's own) in `slot` under `key` for the
+/// extension, in `conversationId`'s scope (else every conversation's), or clears the entry
+/// when `surface` is absent ([`SurfaceStore::slot_set`]). The extension is the call's lease
+/// holder when `call` names a live call ([`attributed_ext`]), else the module instance's
+/// claim. It authorizes `write /ui/surfaces` as `surface_update` does. A bad slot, key or
+/// surface is `invalid`; too many keys or too large an entry, `LimitExceeded`.
+fn ui_slot_set_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    tools: ExtTools,
+    surfaces: Arc<SurfaceStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
+        let (known, tools) = (known.clone(), tools.clone());
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ui_slot_set arguments: {e}"))?;
+            let args: UiSlotSetArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad ui_slot_set arguments: {e}"))?;
+            let slot: crate::ui_slots::SlotName =
+                args.slot.parse().map_err(|e| format!("invalid: {e}"))?;
+            let ext = attributed_ext(
+                &broker,
+                &tools,
+                &known,
+                args.call.as_deref(),
+                args.ext.as_deref(),
+            )?;
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(
+                    &crate::broker::Request::surface(),
+                    Some(&ext),
+                    args.call.as_deref(),
+                    None,
+                    abort,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let now_ms = clock.now_ms();
+            tokio::task::spawn_blocking(move || {
+                let entry = args.surface.map(|s| crate::ui_slots::SlotSurfaceIn {
+                    catalog_id: s
+                        .catalog_id
+                        .unwrap_or_else(|| crate::ui_slots::PIDROID_APP_CATALOG.to_string()),
+                    components: s.components,
+                    data: s.data.unwrap_or_else(|| json!({})),
+                });
+                surfaces
+                    .slot_set(
+                        slot,
+                        &ext,
+                        &args.key,
+                        args.conversation_id.as_deref(),
+                        entry,
+                        args.order.unwrap_or(0),
+                        now_ms,
+                    )
+                    .map(|()| "null".to_string())
+                    .map_err(surface_error)
+            })
+            .await
+            .map_err(|e| format!("SqlError: ui_slot_set panicked: {e}"))?
+        }
+    })
+}
+
+/// Host function `ui_slot_update` `{ext, call?, slot, key, conversationId?, path, value}` ->
+/// `null`, called by `pidroid:ui`'s `updateSlot`: sets `value` at JSON Pointer `path` in the
+/// data of the extension's entry at `(slot, key, conversationId)`
+/// ([`SurfaceStore::slot_update`]). Attributed and authorized as [`ui_slot_set_fn`] is. A
+/// missing entry is `NotFound`.
+fn ui_slot_update_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    tools: ExtTools,
+    surfaces: Arc<SurfaceStore>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces) = (broker.clone(), surfaces.clone());
+        let (known, tools) = (known.clone(), tools.clone());
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ui_slot_update arguments: {e}"))?;
+            let mut args: UiSlotUpdateArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad ui_slot_update arguments: {e}"))?;
+            let value = args
+                .value
+                .take()
+                .ok_or("invalid: ui_slot_update needs a value")?;
+            let slot: crate::ui_slots::SlotName =
+                args.slot.parse().map_err(|e| format!("invalid: {e}"))?;
+            let ext = attributed_ext(
+                &broker,
+                &tools,
+                &known,
+                args.call.as_deref(),
+                args.ext.as_deref(),
+            )?;
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(
+                    &crate::broker::Request::surface(),
+                    Some(&ext),
+                    args.call.as_deref(),
+                    None,
+                    abort,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                surfaces
+                    .slot_update(
+                        slot,
+                        &ext,
+                        &args.key,
+                        args.conversation_id.as_deref(),
+                        &args.path,
+                        value,
+                    )
+                    .map(|()| "null".to_string())
+                    .map_err(surface_error)
+            })
+            .await
+            .map_err(|e| format!("SqlError: ui_slot_update panicked: {e}"))?
+        }
+    })
+}
+
+/// A [`SurfaceError`] as JS sees it: `invalid: …`, `LimitExceeded: …`, `NotFound: …` or `SqlError: …`.
+pub(crate) fn surface_error(e: SurfaceError) -> String {
     match e {
         SurfaceError::Invalid(why) => format!("invalid: {why}"),
         e @ SurfaceError::TooLarge(_) => e.to_string(),
+        SurfaceError::NotFound(what) => format!("NotFound: no surface {what}"),
         e => format!("SqlError: {e}"),
     }
 }

@@ -32,11 +32,12 @@ use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
-    UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo, UiDeviceSource,
-    UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox,
-    UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
-    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState,
-    UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiCommand, UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo,
+    UiDeviceSource, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult,
+    UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia,
+    UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiRunNotice, UiScope,
+    UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -405,6 +406,38 @@ pub fn watch_home(sink: StreamSink<Vec<UiSurface>>) -> Result<(), UiError> {
     spawn_pump(rx, move |h| sink.add((*h).clone()).is_ok())
 }
 
+/// What conversation `conversation_id` shows in the chat screen's UI slots, then each change
+/// (at most one push per 250 ms; the newest state always arrives; a push may repeat the state). `invalid`: not a
+/// conversation id.
+pub fn watch_ui_slots(conversation_id: String, sink: StreamSink<UiSlots>) -> Result<(), UiError> {
+    let a = attached()?;
+    a.app.watch_ui_slots(&conversation_id, &a.rt, move |s| {
+        sink.add((*s).clone()).is_ok()
+    })?;
+    Ok(())
+}
+
+/// The transient messages of extension runs (a run's `ctx.ui.notify` text, or why it failed),
+/// as they are sent, for any conversation; none is stored or repeated.
+pub fn watch_run_notices(sink: StreamSink<UiRunNotice>) -> Result<(), UiError> {
+    let a = attached()?;
+    let mut rx = a.app.watch_run_notices();
+    a.rt.spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(n) => {
+                    if sink.add(n).is_err() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+    Ok(())
+}
+
 /// The conversation list (pinned first, then the most recently updated), then each change.
 /// Titles are untrusted plain text.
 pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<(), UiError> {
@@ -634,6 +667,45 @@ pub async fn notification_tapped(task_id: String, key: String) -> Result<(), UiE
     run(|app| async move { app.notification_tapped(&task_id, &key).await.map(|_| ()) }).await
 }
 
+/// Answers the custom input an extension run shows (`UiSlots.custom_input`): dialog `n` of run
+/// `run_id`, with `action_json` the tapped component's A2UI action (`{name, context}`), or
+/// `None` to cancel it (Android Back, the close button). Throws `invalid` when that dialog is not
+/// the one its conversation shows now (answered already, or its run ended), and for a malformed
+/// action.
+pub async fn answer_custom_input(
+    run_id: String,
+    n: u32,
+    action_json: Option<String>,
+) -> Result<(), UiError> {
+    run(|app| async move {
+        let action =
+            match action_json {
+                None => None,
+                Some(json) => Some(serde_json::from_str::<serde_json::Value>(&json).map_err(
+                    |_| crate::app::AppError::Invalid("an answer is a JSON action".into()),
+                )?),
+            };
+        app.answer_custom_input(&run_id, n, action).await
+    })
+    .await
+}
+
+/// The commands the extensions registered, for the composer's `/` sheet (its Commands section,
+/// before the prompts): each one's `id` for [`run_command`], its `label` (`/review`; when two
+/// extensions register `review`, `/review:1` and `/review:2` in load order), its description
+/// (untrusted text: show it inside `AgentContentFrame`) and its extension. The list the runtime
+/// last reported, also while PiDroid is suspended; empty before PiDroid first starts.
+pub fn commands() -> Result<Vec<UiCommand>, UiError> {
+    Ok(attached()?.app.commands())
+}
+
+/// Runs command `id` (a [`UiCommand`]'s) in conversation `conversation_id`, with `args` the text
+/// typed after it, and returns once the run has started. Throws `invalid` for a command no longer
+/// listed, args over 64 KiB, or an unknown conversation; `not_running` while PiDroid starts.
+pub async fn run_command(conversation_id: String, id: String, args: String) -> Result<(), UiError> {
+    run(|app| async move { app.run_command(&conversation_id, &id, &args).await }).await
+}
+
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
 /// directory, F3) into `/inbox/<kind>/<conversation_id>/…` under `name` sanitized; `kind` is
 /// `attachments` (the only kind: share-in is deferred to after v1), `conversation_id` the
@@ -830,13 +902,15 @@ pub async fn stop_blocked_tasks(id: i64) -> Result<(), UiError> {
     run(|app| async move { app.stop_blocked_tasks(id).await }).await
 }
 
-/// **Stop** in the composer while a turn runs: aborts the work of the conversation each running
-/// [`submit`] went to (the one Rust resolved, whatever the UI shows meanwhile), and discards the
-/// runtime (as after a crash) if its turn has not ended within about 10 s. The stopped turn's
-/// submit then returns [`UiSubmitStatus::Stopped`] (or, after a discard, throws). Nothing
-/// running: nothing is stopped. `not_running` while PiDroid starts.
-pub async fn stop_turn() -> Result<(), UiError> {
-    run(|app| async move { app.stop_composer_turn().await }).await
+/// **Stop** in the composer while a turn or an extension run is live: aborts the work of the
+/// conversation each running [`submit`] went to (the one Rust resolved, whatever the UI shows
+/// meanwhile) and of `conversation_id`, the conversation the UI shows, when it has live runs (its
+/// runs end and their dialogs go), and discards the runtime (as after a crash) if a turn has not
+/// ended within about 10 s. The stopped turn's submit then returns [`UiSubmitStatus::Stopped`]
+/// (or, after a discard, throws). Nothing running: nothing is stopped. `not_running` while
+/// PiDroid starts.
+pub async fn stop_turn(conversation_id: Option<String>) -> Result<(), UiError> {
+    run(|app| async move { app.stop_composer_turn(conversation_id.as_deref()).await }).await
 }
 
 /// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it

@@ -1,6 +1,6 @@
 ---
 id: pid-3q46
-status: open
+status: closed
 deps: [pid-xefg, pid-0bg8]
 links: []
 created: 2026-12-07T00:00:00Z
@@ -26,3 +26,9 @@ Design inputs, all to be checked against the latest upstream first:
 - To design: several extensions in one slot (side by side as Pi's `setStatus` does, or last-wins with a Settings choice); update batching (context usage changes per token); Rust keeps each slot's last surface so it shows while the JS runtime is suspended, as with Home pins; a per-slot height limit.
 
 **Related tickets:** the unplaced A2UI features (tag `a2ui`: pid-8z7s, pid-s9q7, pid-2l6x, pid-lsyg) are linked from the design ticket, which decides which join. Phase 7 follow-ups suggested for this phase: pid-gykd, pid-z0h7, pid-vx3n.
+
+## Notes
+
+**2026-12-19T15:28:40Z**
+
+Implemented on claude/happy-fermi-ksbejv; PR #148. Deferred work is in the tickets that depend on this epic.

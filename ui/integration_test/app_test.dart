@@ -23,9 +23,10 @@
 // ([drive]) and wait for the effect. While another app or the shade is in front no frame comes,
 // so those waits do not pump ([waitOffscreen]).
 //
-// `export_restore` ends its process (the restore runs in the native restore screen, which
-// relaunches the app): it writes [_pendingFile] first, and the next start runs only its
-// continuation, with the counts so far.
+// Two tests end their process: `export_restore` (the restore runs in the native restore screen,
+// which relaunches the app) and `extension_command_dialog` (the driver stops the app and opens it
+// again). Each writes [_pendingFile] first ([handOver]), and the next start runs its continuation
+// (`pidroidTest`'s `resumed`) and then the tests after it, with the counts so far.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -46,6 +47,7 @@ import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/inline_surface.dart';
 import 'package:pidroid/conversation/model_picker.dart';
 import 'package:pidroid/conversation/tool_row.dart';
+import 'package:pidroid/conversation/ui_slots.dart';
 import 'package:pidroid/gateway/gateway.dart';
 import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/home/home_page.dart';
@@ -61,6 +63,7 @@ import 'package:pidroid/settings/skills_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/startup.dart';
+import 'package:pidroid/src/rust/ui/api.dart' show UiError;
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
@@ -71,7 +74,7 @@ import 'package:pidroid/trusted/source_card.dart';
 
 import 'live_binding.dart';
 
-const _expected = 56;
+const _expected = 58;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -79,8 +82,16 @@ const _filesDir = '/data/user/0/app.pidroid.debug/files';
 /// The tree of the debug documents provider ("PiDroid test docs" in the system pickers).
 const _testdocs = '$_filesDir/testdocs';
 
-/// Written before `export_restore` ends its process: the counts so far.
+/// Written before a test ends its process ([handOver]): the counts so far, the test whose
+/// continuation the next start runs, and what that continuation reads.
 final _pendingFile = File('$_filesDir/selftest/ui-pending.json');
+
+/// At a start after a test ended the process: that test, until it is registered again (with its
+/// continuation); the tests before it ran in the earlier process and are not registered.
+String? _resumeAt;
+
+/// What the test that ended the process left for its continuation ([handOver]'s `state`).
+Map<String, Object?> _resumeState = const {};
 
 /// The debug build's test channel (`DebugHooks.configureEngine`).
 const _debug = MethodChannel('app.pidroid.debug/test');
@@ -337,20 +348,15 @@ Future<void> answerWithoutCard(
 Finder inSheet(Finder finder) =>
     find.descendant(of: find.byType(BottomSheet), matching: finder);
 
-/// Taps the chat's stats line (or its `Choose model` chip, before the agent is reported):
-/// the model picker opens.
+/// Taps the chat's status segment (the `status-line` built-in's, which reads `Choose model`
+/// before the agent is reported): the model picker opens.
 Future<void> openModelPicker(WidgetTester tester) async {
-  await waitFor(tester, find.byType(ChatStatsLine));
-  final chip = find.widgetWithText(ActionChip, 'Choose model');
-  await tap(
-    tester,
-    chip.evaluate().isNotEmpty
-        ? chip
-        : find.descendant(
-            of: find.byType(ChatStatsLine),
-            matching: find.byType(InkWell),
-          ),
+  final tapTarget = find.descendant(
+    of: find.byType(UiSlotRow),
+    matching: find.byType(TextButton),
   );
+  await waitFor(tester, tapTarget);
+  await tap(tester, tapTarget);
   await waitFor(tester, inSheet(find.text('Choose model')));
 }
 
@@ -399,9 +405,9 @@ Future<List<UiModel>> aModels({int count = 2}) async {
   return models;
 }
 
-/// The stats line's provider badge reading [name] (Rust text, outside the frame).
+/// The status segment's provider badge reading [name].
 Finder statsBadge(String name) =>
-    find.descendant(of: find.byType(ChatStatsLine), matching: find.text(name));
+    find.descendant(of: find.byType(UiSlotRow), matching: find.text(name));
 
 /// Closes the open (dismissible) sheet with a tap on its barrier.
 Future<void> closeSheet(WidgetTester tester) async {
@@ -667,13 +673,26 @@ final Set<String>? _only = _onlyDefine.isEmpty
 /// framework caught while the body ran (a build or layout error) fails it too. Not registered
 /// when [_only] leaves it out. [key] (default): [ensureKey] runs first, so the test starts with
 /// a keyed provider and a default model whether or not `set_key_boots` ran; only the tests that
-/// check the very first run, or the state after a restore, set it false.
+/// check the very first run, or the state after a restore, set it false. [resumed]: the test ends
+/// its process ([handOver]), and at the next start [resumed] runs in its place (without
+/// [ensureKey]: the data is what the process left, or what a restore put there), then the tests
+/// after it.
 void pidroidTest(
   String name,
   Future<void> Function(WidgetTester) body, {
   bool key = true,
+  Future<void> Function(WidgetTester)? resumed,
 }) {
   if (_only != null && !_only!.contains(name)) return;
+  if (_resumeAt != null) {
+    if (name != _resumeAt) return;
+    _resumeAt = null;
+    if (resumed == null) {
+      throw StateError('$name ended the process but has no continuation');
+    }
+    body = resumed;
+    key = false;
+  }
   _names.add(name);
   testWidgets(name, (tester) async {
     final watch = Stopwatch()..start();
@@ -682,10 +701,34 @@ void pidroidTest(
       await body(tester);
       final caught = tester.takeException();
       if (caught != null) throw StateError('framework exception: $caught');
+    } on UiError catch (e, stack) {
+      // The generated UiError has no toString: name its code and message in the failure.
+      Error.throwWithStackTrace(
+        StateError('UiError ${e.code}: ${e.message}'),
+        stack,
+      );
     } finally {
       _ms[name] = watch.elapsedMilliseconds;
     }
   });
+}
+
+/// Before test [test] ends this process: logs the tests finished so far and writes
+/// [_pendingFile] with their counts and [state] (its continuation reads it as [_resumeState]).
+/// The DRIVE count written includes one more drive, the one the caller asks for next to end the
+/// process.
+void handOver(String test, [Map<String, Object?> state = const {}]) {
+  _report(IntegrationTestWidgetsFlutterBinding.instance);
+  _pendingFile.parent.createSync(recursive: true);
+  _pendingFile.writeAsStringSync(
+    jsonEncode({
+      'passed': _passed,
+      'failed': _failed,
+      'drives': _drives + 1,
+      'test': test,
+      'state': state,
+    }),
+  );
 }
 
 /// Pumps frames until [finder] finds something, or fails after [timeout].
@@ -1741,6 +1784,72 @@ Future<void> deleteMcpServer(WidgetTester tester, String name) async {
   );
 }
 
+/// The conversation `extension_command_dialog` left with the plan widget (J64), for
+/// `slot_tap_on_action`.
+String? _planConversation;
+
+/// Opens conversation [id] from its drawer row (keyed by the id).
+Future<void> openConversationRow(WidgetTester tester, String id) async {
+  await openDrawer(tester);
+  final row = inDrawer(find.byKey(ValueKey(id)));
+  await scrollTo(tester, row, find.byType(ShellDrawer));
+  await tap(tester, row);
+  await waitUntil(tester, () => _conv?.conversationId == id, '$id shown');
+  await drawerClosed(tester);
+}
+
+/// Chooses [label] in the `/` sheet's Commands, which run with the composer's text as args.
+/// A command an install just added is listed once the runtime has loaded it: until then the
+/// sheet is closed and opened again (for at most 30 s).
+Future<void> chooseCommand(WidgetTester tester, String label) async {
+  final end = DateTime.now().add(const Duration(seconds: 30));
+  while (true) {
+    await tap(tester, find.byTooltip('Prompts and skills'));
+    await waitFor(tester, inSheet(find.text('Prompts')));
+    final row = inSheet(find.text(label));
+    if (row.evaluate().isNotEmpty) {
+      await tap(tester, row);
+      return;
+    }
+    if (DateTime.now().isAfter(end)) {
+      throw TimeoutException(
+        '$label not in the / sheet (showing: ${shownTexts()})',
+      );
+    }
+    await closeSheet(tester);
+    await tester.pump(const Duration(seconds: 1));
+  }
+}
+
+/// Answers the run dialog of an extension's `ctx.ui.input` (a text field and OK, in place of the
+/// composer) whose field shows [placeholder] with [text], then waits until that dialog has gone
+/// (the run's next dialog, or the composer, shows).
+Future<void> answerRunInput(
+  WidgetTester tester,
+  String placeholder,
+  String text,
+) async {
+  final dialog = find.byType(UiCustomInputView);
+  await waitFor(
+    tester,
+    find.descendant(of: dialog, matching: find.text(placeholder)),
+  );
+  final n = tester.widget<UiCustomInputView>(dialog).input.n;
+  final field = find.descendant(of: dialog, matching: find.byType(TextField));
+  // The surface's field writes its data model from `onChanged`, which typing calls.
+  setText(tester, field, text);
+  tester.widget<TextField>(field.first).onChanged?.call(text);
+  await tester.pump();
+  await tap(tester, find.descendant(of: dialog, matching: find.text('OK')));
+  await waitUntil(
+    tester,
+    () =>
+        dialog.evaluate().isEmpty ||
+        tester.widget<UiCustomInputView>(dialog).input.n != n,
+    'the dialog "$placeholder" answered',
+  );
+}
+
 const _journeyA = String.fromEnvironment(
   'PIDROID_JOURNEY_A',
   defaultValue: 'ant-ling',
@@ -1771,18 +1880,18 @@ void main() {
     );
   });
 
-  // After `export_restore` ended the first process: only its continuation (C: the counts so
-  // far come from the pending file).
+  // After a test ended the earlier process ([handOver]): its continuation, then the tests after
+  // it (C: the counts so far come from the pending file).
   if (_pendingFile.existsSync()) {
     final pending =
         jsonDecode(_pendingFile.readAsStringSync()) as Map<String, Object?>;
     _passed = pending['passed']! as int;
     _failed = pending['failed']! as int;
     _drives = pending['drives']! as int;
+    _resumeAt = pending['test']! as String;
+    _resumeState = pending['state']! as Map<String, Object?>;
     _pendingFile.deleteSync();
-    _log('INFO resume: export_restore after the restore');
-    pidroidTest('export_restore', exportRestoreContinued, key: false);
-    return;
+    _log('INFO resume: $_resumeAt after its process ended');
   }
 
   pidroidTest('set_key_boots', (tester) async {
@@ -2873,9 +2982,9 @@ describe("$name", () => {
   });
 
   pidroidTest('model_picker_reaches_model', (tester) async {
-    // J22: the chat's stats line opens the model picker; the pick (an **A** model other than the
-    // default J1 set) reaches the model's requests, and the line shows A's badge and, after an
-    // answer, the model's context window.
+    // J22: the status row's model segment opens the model picker; the pick (an **A** model other
+    // than the default J1 set) reaches the model's requests, and the segment shows A's badge and,
+    // after an answer, the model's context window.
     final a = (await journeyRows(RustGateway())).a;
     final model = (await aModels())[1];
     final level = model.thinkingLevels.last;
@@ -2899,7 +3008,7 @@ describe("$name", () => {
     await waitFor(
       tester,
       find.descendant(
-        of: find.byType(ChatStatsLine),
+        of: find.byType(UiSlotRow),
         matching: find.byWidgetPredicate(
           (w) => w is Text && (w.data?.endsWith('/ $window') ?? false),
         ),
@@ -3906,7 +4015,7 @@ describe("$name", () => {
 
   pidroidTest('provider_second_builtin', (tester) async {
     // J37: a second built-in's key (row **B**); its model answers with the key in its own
-    // header slot, and the stats line's badge is its name.
+    // header slot, and the model segment's provider is its name.
     final b = await journeyB();
     final (bName, bId) = (b.name, b.id);
     await startApp(tester);
@@ -5132,6 +5241,201 @@ describe("$name", () => {
     }
   });
 
+  pidroidTest('status_line_extension', (tester) async {
+    // J63: the chat's status row is the `status-line` built-in's surface (slot `status`, key
+    // `model`): it shows the conversation's provider and `<model> · thinking <level>` from the
+    // app's `/app` data, and a tap on it runs `openModelPicker`, which opens the model sheet on
+    // the conversation's model. Picking through the sheet is J22's.
+    final g = RustGateway();
+    final a = (await journeyRows(g)).a;
+    final choice = await g.defaultAgent();
+    final model = (await g.models()).firstWhere(
+      (m) => m.provider == choice.provider && m.id == choice.modelId,
+    );
+    await startApp(tester);
+    await openNewConversation(tester);
+    final before = _answers().length;
+    await send(tester, 'hello');
+    await waitAnswer(tester, before, 'Hello there.');
+    final segment = find.byKey(const ValueKey('status-line/model'));
+    await waitFor(
+      tester,
+      find.descendant(
+        of: segment,
+        matching: anyText('${model.name} · thinking ${choice.thinkingLevel}'),
+      ),
+      timeout: const Duration(seconds: 10),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: segment, matching: find.text(a.name)),
+    );
+    await tap(
+      tester,
+      find.descendant(of: segment, matching: find.byType(TextButton)),
+    );
+    await waitFor(tester, inSheet(find.text('Choose model')));
+    final group = inSheet(find.byType(RadioGroup<ModelKey>));
+    await waitFor(tester, group);
+    final picked = tester.widget<RadioGroup<ModelKey>>(group.first).groupValue;
+    if (picked != (provider: choice.provider, id: choice.modelId)) {
+      throw StateError('the sheet opened on $picked, not ${choice.modelId}');
+    }
+    await closeSheet(tester);
+  });
+
+  pidroidTest('extension_command_dialog', (tester) async {
+    // J64: an extension's command, its dialogs, and the app stopped while one is open. The
+    // agent copies the shipped `plan-notes` example into its drafts and proposes it; Install
+    // from the Inbox. In the conversation, `Release` typed and `/plan` chosen from the `/`
+    // sheet's Commands: the run's row `Ran /plan · plan-notes`, and its `input` dialog
+    // (`plan-notes asks`, title `Release`) in place of the composer. The first step is
+    // answered; while the second dialog is open the driver stops the app and opens it again,
+    // and the continuation ([extensionCommandDialogContinued]) answers it there.
+    await startApp(tester);
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'codemode', {
+      'code':
+          'const from = "/resources/examples/extensions/plan-notes/"; '
+          'const to = "/workspace/ext-drafts/plan-notes/"; '
+          'for (const f of ["package.json", "index.ts", "test.ts"]) '
+          'await tools.write({ path: to + f, content: await tools.read({ path: from + f }) }); '
+          'return "copied";',
+    });
+    await answerWithoutCard(tester, before, 'copied');
+    before = await callTool(tester, 'propose_extension', {
+      'name': 'plan-notes',
+    });
+    await answerWithoutCard(tester, before, 'Proposed plan-notes 1.0.0');
+    final conversation = _conv!.conversationId;
+    await goTo(tester, 'Inbox');
+    final install = find.ancestor(
+      of: find.text('Install plan-notes 1.0.0?'),
+      matching: find.byType(ExtensionCard),
+    );
+    await waitFor(tester, install, timeout: const Duration(seconds: 30));
+    await waitArmed(tester, install);
+    cardAnswered(tester, install);
+    await tap(
+      tester,
+      find.descendant(
+        of: install,
+        matching: find.widgetWithText(FilledButton, 'Install'),
+      ),
+    );
+    await waitUntil(
+      tester,
+      () => install.evaluate().isEmpty,
+      'the install card answered',
+      timeout: const Duration(seconds: 30),
+    );
+    await goTo(tester, 'Chat');
+    if (_conv?.conversationId != conversation) {
+      throw StateError(
+        'Chat shows ${_conv?.conversationId}, not $conversation',
+      );
+    }
+    final answers = _answers().length;
+
+    setText(tester, find.byType(Composer), 'Release');
+    await chooseCommand(tester, '/plan');
+    final dialog = find.byType(UiCustomInputView);
+    await waitFor(
+      tester,
+      find.descendant(of: dialog, matching: find.text('plan-notes asks')),
+      timeout: const Duration(seconds: 30),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: dialog, matching: find.text('Release')),
+    );
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.byType(ConversationPage),
+        matching: anyText('Ran /plan · plan-notes'),
+      ),
+    );
+    await answerRunInput(tester, 'First step', 'Write tests');
+    await waitFor(
+      tester,
+      find.descendant(
+        of: dialog,
+        matching: find.text('Next step (empty to finish)'),
+      ),
+      timeout: const Duration(seconds: 30),
+    );
+
+    // The second dialog is open: the driver stops the app (a force stop) and opens it.
+    handOver('extension_command_dialog', {
+      'conversation': conversation,
+      'answers': answers,
+    });
+    drive('terminate ; sleep 3 ; launch');
+    await waitOffscreen(
+      () => false,
+      'the driver stopping the app',
+      timeout: const Duration(minutes: 2),
+    );
+  }, resumed: extensionCommandDialogContinued);
+
+  pidroidTest('slot_tap_on_action', (tester) async {
+    // J65 (after J64, in the conversation it leaves shown with the plan): a tap on the step
+    // `○ Ship it` in the widget above the composer goes to plan-notes' `onAction`, which ticks it
+    // off with `updateSlot`: the step reads `✓ Ship it` and the status segment `Plan 1/2`. The
+    // tap starts no model turn (the mock serves no request, no answer comes) and shows no run
+    // row.
+    await startApp(tester);
+    await goTo(tester, 'Chat');
+    final conversation = _planConversation;
+    if (conversation == null) {
+      throw StateError(
+        'no plan conversation: run extension_command_dialog first',
+      );
+    }
+    if (_conv?.conversationId != conversation) {
+      await openConversationRow(tester, conversation);
+    }
+    final above = find.byType(UiSlotStack);
+    final step = find.descendant(of: above, matching: find.text('○ Ship it'));
+    await waitFor(tester, step, timeout: const Duration(seconds: 30));
+    final served = (await debugOp('mockServed'))['served'];
+    final answers = _answers().length;
+    await tap(tester, step);
+    await waitFor(
+      tester,
+      find.descendant(of: above, matching: find.text('✓ Ship it')),
+    );
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.byType(UiSlotRow),
+        matching: find.text('Plan 1/2'),
+      ),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: above, matching: find.text('○ Write tests')),
+    );
+    // Long enough for a turn the tap started to reach the mock.
+    await Future<void>.delayed(const Duration(seconds: 5));
+    await tester.pump();
+    final servedAfter = (await debugOp('mockServed'))['served'];
+    if (servedAfter != served) {
+      throw StateError(
+        'the tap reached the model: served $served, then $servedAfter',
+      );
+    }
+    if (_answers().length != answers) {
+      throw StateError(
+        'an answer came after the tap: ${_answers().skip(answers).toList()}',
+      );
+    }
+    if (anyText('Action toggle · plan-notes').evaluate().isNotEmpty) {
+      throw StateError('the tap shows a run row');
+    }
+  });
+
   pidroidTest('export_restore', (tester) async {
     // Settings → Backup: export to a file in the system save picker, change the instructions,
     // then restore that file: the native restore screen replaces the data and relaunches the
@@ -5175,11 +5479,7 @@ describe("$name", () => {
     await waitFor(tester, find.text('Instructions saved.'));
     await back(tester);
     // The process ends in the restore: hand the counts to the next start.
-    _report(IntegrationTestWidgetsFlutterBinding.instance);
-    _pendingFile.parent.createSync(recursive: true);
-    _pendingFile.writeAsStringSync(
-      jsonEncode({'passed': _passed, 'failed': _failed, 'drives': _drives + 1}),
-    );
+    handOver('export_restore');
     away = _lifecycle.away;
     drive(
       // The restore screen by keyboard: its window reports bounds under its action bar.
@@ -5196,7 +5496,7 @@ describe("$name", () => {
       'the restore ending this process',
       timeout: const Duration(minutes: 5),
     );
-  });
+  }, resumed: exportRestoreContinued);
 }
 
 /// `export_restore` after the restore relaunched the app: the core runs again (on J38's keyless
@@ -5233,4 +5533,82 @@ Future<void> exportRestoreContinued(WidgetTester tester) async {
     await tester.drag(list.first, const Offset(0, -300));
     await tester.pump(const Duration(milliseconds: 300));
   }
+}
+
+/// `extension_command_dialog` after the driver stopped the app and opened it again, with the
+/// run's second dialog open: the drawer row of the conversation carries `Waiting for you`, and
+/// opening it shows the same dialog (the run reran from the top, replaying the first answer).
+/// `Ship it`, then an empty step, end the plan: the widget above the composer shows `Release`,
+/// `○ Write tests` and `○ Ship it`, the status row `Plan 0/2`, the composer is back, and the
+/// conversation holds the plan as a user message (`My plan "Release": 1. Write tests; 2. Ship
+/// it`) with no answer after it (`triggerTurn: false`).
+Future<void> extensionCommandDialogContinued(WidgetTester tester) async {
+  final conversation = _resumeState['conversation']! as String;
+  final answers = _resumeState['answers']! as int;
+  await startApp(tester);
+  await openDrawer(tester);
+  final row = inDrawer(find.byKey(ValueKey(conversation)));
+  await waitFor(tester, row, timeout: const Duration(seconds: 60));
+  await waitFor(
+    tester,
+    find.descendant(
+      of: row,
+      matching: find.byWidgetPredicate(
+        (w) => w is Icon && w.semanticLabel == 'Waiting for you',
+      ),
+    ),
+    timeout: const Duration(seconds: 60),
+  );
+  await tap(tester, row);
+  await waitUntil(
+    tester,
+    () => _conv?.conversationId == conversation,
+    'the plan conversation shown',
+  );
+  await drawerClosed(tester);
+  const next = 'Next step (empty to finish)';
+  final dialog = find.byType(UiCustomInputView);
+  await waitFor(
+    tester,
+    find.descendant(of: dialog, matching: find.text(next)),
+    timeout: const Duration(seconds: 60),
+  );
+  await waitFor(
+    tester,
+    find.descendant(of: dialog, matching: find.text('Release')),
+  );
+  await answerRunInput(tester, next, 'Ship it');
+  await answerRunInput(tester, next, '');
+  final above = find.byType(UiSlotStack);
+  for (final text in ['Release', '○ Write tests', '○ Ship it']) {
+    await waitFor(
+      tester,
+      find.descendant(of: above, matching: find.text(text)),
+      timeout: const Duration(seconds: 30),
+    );
+  }
+  await waitFor(
+    tester,
+    find.descendant(
+      of: find.byType(UiSlotRow),
+      matching: find.text('Plan 0/2'),
+    ),
+  );
+  await waitFor(tester, find.byType(Composer));
+  const plan = 'My plan "Release": 1. Write tests; 2. Ship it';
+  await waitUntil(
+    tester,
+    () => (_conv?.items ?? const <UiItem>[]).any(
+      (i) => i.kind == UiItemKind.user && i.text.contains(plan),
+    ),
+    'the plan as a user message',
+  );
+  await Future<void>.delayed(const Duration(seconds: 3));
+  await tester.pump();
+  if (_answers().length != answers) {
+    throw StateError(
+      'the command was answered: ${_answers().skip(answers).toList()}',
+    );
+  }
+  _planConversation = conversation;
 }

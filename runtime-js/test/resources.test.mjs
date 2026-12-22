@@ -27,6 +27,8 @@ const files = walk(out);
 
 /** The adapted docs: every Markdown file from agent-docs/ except the license. */
 const ADAPTED = ["README.md", "docs/how-pi-works.md", "docs/extensions.md", "docs/skills.md", "docs/codemode.md"];
+/** PiDroid's own docs: no attribution line, but their links resolve like the adapted docs'. */
+const OWN = ["docs/extension-ui.md", "docs/own-code.md"];
 /** The attribution line of an adapted doc: every adapted doc follows pi-coding-agent 1.8.0. */
 const attribution = () =>
   "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).";
@@ -96,7 +98,7 @@ test("attribution_present", () => {
 
 test("docs links resolve inside /resources", () => {
   // Relative Markdown links in the adapted docs point at files that ship.
-  for (const doc of ADAPTED) {
+  for (const doc of [...ADAPTED, ...OWN]) {
     for (const [, target] of read(doc).matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)) {
       if (/^[a-z]+:/.test(target)) continue;
       const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(doc), target));

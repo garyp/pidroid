@@ -12,7 +12,7 @@ export const DOCS_SECTION = [
   "- Examples: /resources/examples (extensions)",
   "- Package sources: /resources/src (Pi Durable, pi-ai, pi-schema, chord, pi-codemode: README, .d.ts types and compiled .js)",
   "- When reading PiDroid docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory",
-  "- When asked about: how PiDroid works (docs/how-pi-works.md), extensions (docs/extensions.md, examples/durable/, examples/extensions/), skills (docs/skills.md), codemode scripts (docs/codemode.md)",
+  "- When asked about: how PiDroid works (docs/how-pi-works.md), extensions (docs/extensions.md, docs/extension-ui.md for commands and UI slots, examples/durable/, examples/extensions/), skills (docs/skills.md), codemode scripts (docs/codemode.md)",
   "- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.",
 ].join("\n");
 

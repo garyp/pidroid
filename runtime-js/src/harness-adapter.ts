@@ -1,7 +1,7 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations, each on its
 // own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
-// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github`, `tinfoil` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github`, `tinfoil`, `status-line` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
@@ -120,6 +120,16 @@ import { SourceEdit } from "./builtins/source-edit/index.ts";
 import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
+import { StatusLine, setStatusSegment } from "./builtins/status-line/index.ts";
+import statusLinePkg from "./builtins/status-line/package.json";
+import {
+  EXT_RUN_TASK,
+  RunExtension,
+  answerRun as answerRunTask,
+  runRequest,
+  runsWaitingOnCards,
+  startRun,
+} from "./runs/index.ts";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
@@ -223,6 +233,8 @@ const waitingListeners = new Set<() => void>();
 function setWaitingTasks(taskIds: unknown): void {
   waitingTasks = new Set(Array.isArray(taskIds) ? taskIds.filter((t): t is string => typeof t === "string") : []);
   for (const listener of [...waitingListeners]) listener();
+  // An extension run that asks gets its row in the chat, for its cards.
+  runsWaitingOnCards(waitingTasks);
 }
 
 /** Rust's push: `taskIds` now have a host call waiting on a card (all of them; the set is replaced). */
@@ -481,6 +493,12 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);
   // each server's extension is installed while the runtime runs (`startMcp`).
   installBuiltin(registry, "mcp-http", mcpHttpPkg, McpHttp);
+  // The model segment of the status row; its surface is set at the end of `boot` (`setStatusSegment`).
+  installBuiltin(registry, "status-line", statusLinePkg, StatusLine);
+  // The `pidroid.ext-run` task kind (src/runs): taps on extensions' slot surfaces and their commands run their
+  // handlers in it (`runExtension`). It is the runtime's, not an extension's, so it is installed with the registry
+  // directly.
+  registry.install(RunExtension);
   // Deferred tools cost no context until `tool_search` loads them: it is there whenever a built-in is deferred, whether
   // or not an MCP server is listed (Durable's `tool-search`, `dist/tool-search/tool-search.js`).
   if (registry.snapshot().tools().some(({ tool }) => tool.deferred === true)) registry.install(createToolSearchExtension());
@@ -578,6 +596,9 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     primeTemplates();
     // Lists the configured MCP servers and connects them in the background: a server that is down blocks nothing.
     if (cfg.mcpOff !== true) await startMcp().catch(() => {});
+    // Before the no-conversation return: the status row is the app's, not a conversation's. A refusal leaves the row
+    // empty and blocks nothing.
+    await setStatusSegment().catch(() => {});
     if (!selected) return null;
     await startUiFeed(selected, feedWindow);
     return String(selected.id);
@@ -1088,6 +1109,85 @@ export async function submitUiMessage(
   const submission = await next;
   if (submission === undefined) return { status: "dropped" };
   return outcomeOf(conversation, submission);
+}
+
+/**
+ * Starts a run of an extension handler (src/runs, spec §5.6 "One runner task") in listed conversation
+ * `conversationId`: `request` is Rust's `RunRequest` (a tap on a slot surface, or a command) with the extension's
+ * version, `routeToken` the route Rust recorded for it, which the run's gate presents. Resolves with the run's task id
+ * as soon as the task is stored, without waiting for the handler; Rust shows what the run reports. A run is a user's
+ * action, as a submit is: it starts the scheduler (a no-op once started). `NotFound: …` for an unlisted conversation,
+ * `invalid: …` for a malformed request.
+ */
+export async function runExtension(
+  conversationId: string,
+  request: unknown,
+  routeToken: string,
+): Promise<{ taskId: string }> {
+  const { harness } = booted();
+  if (typeof routeToken !== "string" || routeToken === "") throw new Error("invalid: a run needs its route token");
+  const r = runRequest(request);
+  const conversation = await conversationFor(conversationId);
+  const taskId = await startRun(harness, conversation.id, r, routeToken);
+  harness.resume();
+  return { taskId: String(taskId) };
+}
+
+/**
+ * Delivers the answer to run `taskId`'s dialog `n` (src/runs' `answerRun`): `action` is the tapped component's action
+ * (`{name, context}`), or `null` for a cancel. Rust checked that the dialog is the one its conversation shows. Returns
+ * Durable's result (`delivered`, `duplicate`, `closed`, `not_found`). A delivery wakes the run, so it starts the
+ * scheduler, as a submit does.
+ */
+export async function answerRun(taskId: string, n: number, action: unknown): Promise<string> {
+  const { harness } = booted();
+  const id = Number(taskId);
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid: a run's task id is a positive integer");
+  let answer: { value?: { name: string; context: Record<string, unknown> }; cancelled: boolean } = { cancelled: true };
+  if (action !== null) {
+    const a = action as { name?: unknown; context?: unknown };
+    if (typeof a !== "object" || typeof a.name !== "string") throw new Error("invalid: an answer is an action with a name");
+    const context = a.context !== null && typeof a.context === "object" && !Array.isArray(a.context) ? a.context : {};
+    answer = { value: { name: a.name, context: context as Record<string, unknown> }, cancelled: false };
+  }
+  const result = await answerRunTask(harness, id as TaskId, n, answer);
+  harness.resume();
+  return result;
+}
+
+/**
+ * Aborts runs `taskIds` (Rust's: their extension was turned off or replaced, or Stop) with upstream
+ * `Harness.abortTask()`; their abort handlers end their leases. An unknown or ended one is skipped.
+ */
+export async function abortRuns(taskIds: string[]): Promise<void> {
+  const { harness } = booted();
+  for (const t of taskIds) {
+    try {
+      await harness.abortTask(Number(t) as TaskId, BACKGROUND_CONTEXT);
+    } catch {
+      // Gone already (`Task <id> does not exist`).
+    }
+  }
+}
+
+/**
+ * The live `pidroid.ext-run` tasks, for Rust's sweep at boot: each one's task id, extension and version, and whether it
+ * sleeps (on a dialog).
+ */
+export async function liveRuns(): Promise<{ taskId: string; ext: string; version: string; sleeping: boolean }[]> {
+  const { harness } = booted();
+  const { tasks } = await harness.inspect(BACKGROUND_CONTEXT);
+  return tasks
+    .filter(t => t.record.kind === EXT_RUN_TASK && t.record.state.status !== "terminal")
+    .map(t => {
+      const r = (t.record.input as { request?: { ext?: unknown; version?: unknown } }).request;
+      return {
+        taskId: String(t.record.id),
+        ext: String(r?.ext ?? ""),
+        version: String(r?.version ?? ""),
+        sleeping: t.state.kind === "sleeping",
+      };
+    });
 }
 
 /**

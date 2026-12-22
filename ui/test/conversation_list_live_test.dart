@@ -22,6 +22,7 @@ class _ListGateway extends FakeGateway {
         createdMs: 0,
         updatedMs: 0,
         pinned: false,
+        waiting: false,
       ),
   ];
 
@@ -47,6 +48,7 @@ class _ListGateway extends FakeGateway {
                 createdMs: 0,
                 updatedMs: 0,
                 pinned: pinned ?? r.pinned,
+                waiting: false,
               )
             : r,
     ];

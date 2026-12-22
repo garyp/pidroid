@@ -32,9 +32,13 @@ class FakeGateway implements Gateway {
   final conversationsController =
       StreamController<List<UiConversationMeta>>.broadcast(sync: true);
   final inboxController = StreamController<UiInbox>.broadcast(sync: true);
+  final runNoticesController = StreamController<UiRunNotice>.broadcast(
+    sync: true,
+  );
   final homeController = StreamController<List<UiSurface>>.broadcast(
     sync: true,
   );
+  final _slotsControllers = <String, StreamController<UiSlots>>{};
   final extensionsController = StreamController<List<UiExtension>>.broadcast(
     sync: true,
   );
@@ -182,6 +186,47 @@ class FakeGateway implements Gateway {
 
   @override
   Stream<List<UiSurface>> home() => homeController.stream;
+
+  StreamController<UiSlots> _slotsController(String conversationId) =>
+      _slotsControllers.putIfAbsent(
+        conversationId,
+        () => StreamController<UiSlots>.broadcast(sync: true),
+      );
+
+  /// Pushes [slots] to the watchers of its conversation.
+  void emitSlots(UiSlots slots) =>
+      _slotsController(slots.conversationId).add(slots);
+
+  /// Like the bridge: Rust refuses an empty conversation id, and the refusal reaches Dart as an
+  /// unhandled error (which fails the test), not through the stream's `onError`.
+  @override
+  Stream<UiSlots> uiSlots(String conversationId) {
+    if (conversationId.isEmpty) {
+      unawaited(
+        Future<void>.error(
+          const UiError(code: 'invalid', message: 'not a conversation id'),
+        ),
+      );
+    }
+    return _slotsController(conversationId).stream;
+  }
+
+  @override
+  Stream<UiRunNotice> runNotices() => runNoticesController.stream;
+
+  @override
+  Future<void> answerCustomInput(String runId, int n, String? actionJson) =>
+      _call('answerCustomInput($runId, $n, $actionJson)', null);
+
+  /// What [commands] answers. Not recorded in [calls]: every chat page and `/` sheet reads it.
+  List<UiCommand> nextCommands = const [];
+
+  @override
+  Future<List<UiCommand>> commands() async => nextCommands;
+
+  @override
+  Future<void> runCommand(String conversationId, String id, String args) =>
+      _call('runCommand($conversationId, $id, $args)', null);
 
   @override
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
@@ -630,7 +675,8 @@ class FakeGateway implements Gateway {
   Future<void> stopBlockedTasks(int id) => _call('stopBlockedTasks($id)', null);
 
   @override
-  Future<void> stopTurn() => _call('stopTurn', null);
+  Future<void> stopTurn({String? conversationId}) =>
+      _call('stopTurn($conversationId)', null);
 
   @override
   Future<void> retryConversation(String conversationId) =>

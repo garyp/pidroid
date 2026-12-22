@@ -80,6 +80,31 @@ abstract interface class Gateway {
   Stream<UiLive> live();
   Stream<UiInbox> inbox();
   Stream<List<UiSurface>> home();
+
+  /// What conversation [conversationId] shows in each UI slot, then each change (at most one
+  /// push per 250 ms). Works while the agent is closed. Throws [UiError] (`invalid`: not a
+  /// conversation id).
+  Stream<UiSlots> uiSlots(String conversationId);
+
+  /// The transient messages of extension runs (a run's `ctx.ui.notify` text, or why it
+  /// failed), for any conversation, as Rust sends them; none is stored or sent again.
+  Stream<UiRunNotice> runNotices();
+
+  /// Answers dialog [n] of extension run [runId] (`UiSlots.customInput`): [actionJson] is
+  /// the tapped component's action, `null` a cancel. Throws `invalid` when that dialog is not
+  /// showing any more.
+  Future<void> answerCustomInput(String runId, int n, String? actionJson);
+
+  /// The commands extensions registered, for the composer's `/` sheet, in extension load
+  /// order: each one's [UiCommand.label] (`/review`; `/review:1` and `/review:2` when two
+  /// extensions register `review`) and its untrusted description (show it inside `AgentContentFrame`). The list
+  /// PiDroid last had, also while it is suspended.
+  Future<List<UiCommand>> commands();
+
+  /// Runs command [id] (a [UiCommand.id]) in conversation [conversationId] with [args], the
+  /// text typed after it, and returns once its run has started. Throws [UiError] (`invalid`:
+  /// the command is no longer listed, or the conversation is unknown; `not_running`).
+  Future<void> runCommand(String conversationId, String id, String args);
   Future<bool> loadEarlier();
 
   /// Submits [text] with [attachments] (paths [importAttachment] returned for the conversation
@@ -310,11 +335,13 @@ abstract interface class Gateway {
   /// turned-off extension, then dismisses the notice. Throws [UiError] (`invalid`: another kind).
   Future<void> stopBlockedTasks(int id);
 
-  /// **Stop** in the composer while a turn runs: Rust aborts the work of the conversation the
-  /// running [submit] went to (the one Rust resolved, whatever is shown meanwhile), and
-  /// discards the runtime if its turn has not ended within about 10 s. The turn's [submit] then
-  /// returns [UiSubmitStatus.stopped] (or, after a discard, throws). Nothing running: no-op.
-  Future<void> stopTurn();
+  /// **Stop** while a turn or an extension run is live: Rust aborts the work of the
+  /// conversation the running [submit] went to (the one Rust resolved, whatever is shown
+  /// meanwhile) and, when it has live runs, of [conversationId], the conversation shown (its
+  /// runs end and their dialogs go; spec §5.6). It discards the runtime if a turn has not ended
+  /// within about 10 s. The turn's [submit] then returns [UiSubmitStatus.stopped] (or, after a
+  /// discard, throws). Nothing running: no-op.
+  Future<void> stopTurn({String? conversationId});
 
   /// Retries conversation [conversationId]'s failed run (`UiLive.failure`) and waits until it
   /// is answered or parks. Throws [UiError] (`invalid`: busy, or nothing to retry;

@@ -7,8 +7,8 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `from_entries`, `is_terminal`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -335,7 +335,7 @@ class UiAudit {
 /// How a credential is obtained (C20).
 enum UiAuthKind { apiKey, oAuth }
 
-/// One way to authenticate to a provider (C20); 2g lists one, `{api_key, ApiKey, "API key"}`.
+/// One way to authenticate to a provider (spec C20), such as `{api_key, ApiKey, "API key"}`.
 class UiAuthMethod {
   final String id;
   final UiAuthKind kind;
@@ -562,6 +562,45 @@ class UiChoice {
           ticked == other.ticked;
 }
 
+/// A command an extension registered, as the composer's `/` sheet lists it
+/// ([`crate::app::App::commands`]).
+class UiCommand {
+  /// What [`crate::app::App::run_command`] takes: `<ext>/<name>`.
+  final String id;
+
+  /// `/<name>` when one extension registers the name; when two or more do, `/<name>:<n>` on
+  /// each, `n` counting from 1 in extension load order.
+  final String label;
+
+  /// The extension's text, cleaned of control and format characters and cut to 200
+  /// characters.
+  final String description;
+
+  /// The extension that registered it.
+  final String ext;
+
+  const UiCommand({
+    required this.id,
+    required this.label,
+    required this.description,
+    required this.ext,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ label.hashCode ^ description.hashCode ^ ext.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiCommand &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          label == other.label &&
+          description == other.description &&
+          ext == other.ext;
+}
+
 /// The conversation as the UI shows it: the newest held entries (at most
 /// `MAX_SNAPSHOT_ITEMS` items and `MAX_SNAPSHOT_BYTES`, more after "Load earlier") assembled
 /// into items.
@@ -626,12 +665,17 @@ class UiConversationMeta {
   final PlatformInt64 updatedMs;
   final bool pinned;
 
+  /// An extension run's dialog (custom input) for this conversation is showing or queued,
+  /// so it waits for the user. Read from the policy database, not reported by the runtime.
+  final bool waiting;
+
   const UiConversationMeta({
     required this.id,
     required this.title,
     required this.createdMs,
     required this.updatedMs,
     required this.pinned,
+    required this.waiting,
   });
 
   @override
@@ -640,7 +684,8 @@ class UiConversationMeta {
       title.hashCode ^
       createdMs.hashCode ^
       updatedMs.hashCode ^
-      pinned.hashCode;
+      pinned.hashCode ^
+      waiting.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -651,7 +696,8 @@ class UiConversationMeta {
           title == other.title &&
           createdMs == other.createdMs &&
           updatedMs == other.updatedMs &&
-          pinned == other.pinned;
+          pinned == other.pinned &&
+          waiting == other.waiting;
 }
 
 /// An item a grant already covers, on a picker card.
@@ -676,6 +722,64 @@ class UiCovered {
           id == other.id &&
           title == other.title &&
           scope == other.scope;
+}
+
+/// A dialog of an extension run ([`crate::ui_runs`]): an A2UI surface shown in place of its
+/// conversation's composer until the user answers it
+/// ([`crate::app::App::answer_custom_input`]) or cancels it. Taps inside it use the surface
+/// key `custom:<run_id>:<n>`.
+class UiCustomInput {
+  /// The run's Durable task id.
+  final String runId;
+
+  /// The extension the run belongs to, as Rust routed it.
+  final String ext;
+
+  /// The dialog's number in the run (1 for its first).
+  final int n;
+  final String catalogId;
+
+  /// A JSON array of A2UI v1.0 components.
+  final String componentsJson;
+
+  /// A JSON object: the surface's data model.
+  final String dataJson;
+
+  /// Shown above the surface, cleaned and cut to 80 characters.
+  final String? title;
+
+  const UiCustomInput({
+    required this.runId,
+    required this.ext,
+    required this.n,
+    required this.catalogId,
+    required this.componentsJson,
+    required this.dataJson,
+    this.title,
+  });
+
+  @override
+  int get hashCode =>
+      runId.hashCode ^
+      ext.hashCode ^
+      n.hashCode ^
+      catalogId.hashCode ^
+      componentsJson.hashCode ^
+      dataJson.hashCode ^
+      title.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiCustomInput &&
+          runtimeType == other.runtimeType &&
+          runId == other.runId &&
+          ext == other.ext &&
+          n == other.n &&
+          catalogId == other.catalogId &&
+          componentsJson == other.componentsJson &&
+          dataJson == other.dataJson &&
+          title == other.title;
 }
 
 /// A custom provider's model (`providers.json`).
@@ -923,8 +1027,8 @@ class UiDiffLine {
           text == other.text;
 }
 
-/// A conversation's Markdown export, staged for Save or Share (plan 2f Task 5,
-/// [`crate::app::App::export_markdown`]): [`path`](Self::path) is the file directly inside the
+/// A conversation's Markdown export, staged for Save or Share
+/// ([`crate::app::App::export_markdown`]): [`path`](Self::path) is the file directly inside the
 /// cache's `export/` directory (Kotlin's `ExportFiles.staged` accepts nothing else),
 /// [`name`](Self::name) its file name (`<title> <yyyy-mm-dd>.md`, cleaned: the save picker's
 /// suggestion), [`bytes`](Self::bytes) its size.
@@ -996,7 +1100,7 @@ class UiExtensionFile {
           bytes == other.bytes;
 }
 
-/// An extension's install card (plan 2a Task 8), built in Rust from the staged snapshot. Every
+/// An extension's install card, built in Rust from the staged snapshot. Every
 /// string the extension supplied (description, file paths, the diff, capability values) has
 /// card-unsafe characters replaced; show it as untrusted plain text.
 class UiExtensionProposal {
@@ -1032,7 +1136,7 @@ class UiExtensionProposal {
   /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
   final String tests;
 
-  /// The skills the extension ships, by path (plan 2d Task 7): Install adds them, reviewed
+  /// The skills the extension ships, by path: Install adds them, reviewed
   /// when shown in full.
   final List<UiExtensionSkill> skills;
 
@@ -1302,8 +1406,8 @@ class UiGrant {
           keysNote == other.keysNote;
 }
 
-/// What an imported file is ([`crate::ui::api::import_skill`]; plan 2f Task 7): exactly one of
-/// a single skill (2d's review, unchanged) or a Pi package's review.
+/// What an imported file is ([`crate::ui::api::import_skill`]): exactly one of a
+/// single skill's review or a Pi package's review.
 class UiImport {
   final UiSkillReview? skill;
   final UiPackageReview? package;
@@ -1349,7 +1453,7 @@ class UiImportResult {
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but
 /// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
-/// skill proposals (oldest first; plan 2d Task 6).
+/// skill proposals (oldest first).
 class UiInbox {
   final List<UiApproval> approvals;
   final List<UiNotice> notices;
@@ -1414,19 +1518,22 @@ class UiItem {
   /// Set for [`UiItemKind::Tool`].
   final UiToolCall? tool;
 
-  /// A user item made by a surface (plan 1d Task 16): `action` (its text is the surface's
+  /// Set for [`UiItemKind::Run`].
+  final UiRunRow? run;
+
+  /// A user item made by a surface: `action` (its text is the surface's
   /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
   /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
   final String? origin;
 
-  /// A user item whose turn invoked a skill from the composer (plan 2d Task 4): its name (at
+  /// A user item whose turn invoked a skill from the composer: its name (at
   /// most 64 characters, card-unsafe characters replaced); the item's `text` is then only what
   /// was typed, never the skill's body. The UI shows a `Skill: <name>` chip. Runtime-reported,
   /// like the rest.
   final String? skill;
 
-  /// A user item whose turn was made from a prompt template picked in the composer (plan 2f
-  /// Task 2): its name (at most 64 characters, card-unsafe characters replaced). The item's
+  /// A user item whose turn was made from a prompt template picked in the composer: its
+  /// name (at most 64 characters, card-unsafe characters replaced). The item's
   /// `text` is the template's expansion, the user's own message. The UI shows a
   /// `Prompt: <name>` label. Runtime-reported, like the rest.
   final String? template;
@@ -1446,6 +1553,7 @@ class UiItem {
     required this.text,
     this.error,
     this.tool,
+    this.run,
     this.origin,
     this.skill,
     this.template,
@@ -1460,6 +1568,7 @@ class UiItem {
       text.hashCode ^
       error.hashCode ^
       tool.hashCode ^
+      run.hashCode ^
       origin.hashCode ^
       skill.hashCode ^
       template.hashCode ^
@@ -1476,6 +1585,7 @@ class UiItem {
           text == other.text &&
           error == other.error &&
           tool == other.tool &&
+          run == other.run &&
           origin == other.origin &&
           skill == other.skill &&
           template == other.template &&
@@ -1492,6 +1602,9 @@ enum UiItemKind {
   /// An assistant entry's reasoning (its thinking blocks), before the entry's other items;
   /// the UI shows it collapsed.
   thinking,
+
+  /// An extension run's row ([`UiItem::run`]).
+  run,
 }
 
 /// Where the load of PiDroid's JavaScript is ([`crate::jsbuild`]).
@@ -1649,7 +1762,7 @@ class UiLive {
           agent == other.agent;
 }
 
-/// One MCP server for Settings → MCP servers (plan 2e). The token is never here: only whether
+/// One MCP server for Settings → MCP servers. The token is never here: only whether
 /// one is stored.
 class UiMcpServer {
   final String name;
@@ -1961,7 +2074,7 @@ class UiMedia {
           mime == other.mime;
 }
 
-/// What a surface's media component shows (plan 1d Task 15).
+/// What a surface's media component shows.
 enum UiMediaKind { image, video, audio }
 
 /// A model the picker lists (pi-ai's, capped and cleaned in Rust): the name is runtime-reported
@@ -2154,10 +2267,10 @@ class UiPackagePrompt {
           text == other.text;
 }
 
-/// A Pi package staged for review (plan 2f; spec "Pi package import"), held in memory: the
-/// skills and prompts Import writes, every one new (controller call C0) and shown in full, and
+/// A Pi package staged for review (spec "Pi package import"), held in memory: the
+/// skills and prompts Import writes, every one new and shown in full, and
 /// the items left out with Rust's reason. Every string but `id` is untrusted plain text from
-/// the package, cleaned as the 2d review cleans it (card-unsafe characters replaced; names,
+/// the package, cleaned as a skill's review cleans it (card-unsafe characters replaced; names,
 /// items and reasons cut to 300 characters). Import ([`crate::ui::api::approve_package`])
 /// writes exactly these items.
 class UiPackageReview {
@@ -2264,7 +2377,7 @@ class UiProvider {
   /// The method of the stored credential; `None` without one.
   final String? activeMethod;
 
-  /// Who signed in (a later phase); `None` in 2g.
+  /// Who signed in. Nothing reports it yet, so it is always `None`.
   final String? accountLabel;
 
   /// Where to get a key (built-ins with one, `scripts/builtin-overrides.json`, C23; an
@@ -2397,8 +2510,8 @@ class UiProviderCard {
           lines == other.lines;
 }
 
-/// A provider's state for Settings → Providers (spec C20; plan 2g Decision 9). 2g never
-/// reports `SignedIn` or `Expired`.
+/// A provider's state for Settings → Providers (spec C20). Nothing reports
+/// `SignedIn` or `Expired` yet.
 enum UiProviderStatus {
   noKey,
   keyStored,
@@ -2425,11 +2538,12 @@ enum UiReach {
 }
 
 /// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
-/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
+/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context.
 class UiRendererMessage {
   /// The surface it comes from: the A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`) of an inline
-  /// or pinned surface, or a tool item's key (`tool:<entry id>:<call id>`, at most 278
-  /// bytes) for a tool view (P6).
+  /// or pinned surface, a tool item's key (`tool:<entry id>:<call id>`, at most 278
+  /// bytes) for a tool view (P6), or `slot:<slot>:<ext>:<key>` for an extension's slot
+  /// surface (its taps run the extension's `onAction`, not a turn).
   final String surfaceKey;
 
   /// The surface's conversation: an inline surface's, a pinned row's; `None`: the one shown.
@@ -2466,6 +2580,93 @@ class UiRendererMessage {
           conversationId == other.conversationId &&
           messageJson == other.messageJson &&
           renderId == other.renderId;
+}
+
+/// A transient message from an extension run (a tap on its surface, or its command): its
+/// `ctx.ui.notify` text, or why it failed. The app shows it briefly (a snackbar) naming the
+/// extension; it is not stored ([`crate::app::App::watch_run_notices`]).
+class UiRunNotice {
+  /// The conversation the run ran in.
+  final String conversationId;
+
+  /// The extension Rust routed the run to.
+  final String ext;
+
+  /// `info`, `warning` or `error` (a failure is `error`).
+  final String level;
+
+  /// The run's text, cleaned of control and format characters and cut to 300 characters; a
+  /// failure's starts with `Failed: `.
+  final String message;
+
+  const UiRunNotice({
+    required this.conversationId,
+    required this.ext,
+    required this.level,
+    required this.message,
+  });
+
+  @override
+  int get hashCode =>
+      conversationId.hashCode ^
+      ext.hashCode ^
+      level.hashCode ^
+      message.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiRunNotice &&
+          runtimeType == other.runtimeType &&
+          conversationId == other.conversationId &&
+          ext == other.ext &&
+          level == other.level &&
+          message == other.message;
+}
+
+/// What a [`UiItemKind::Run`] item ran: an extension's command, or its handler of taps on its
+/// surfaces. Runtime-reported, like the rest of [`UiItem`]; the app attaches the approval cards
+/// of task `task_id` to the row.
+class UiRunRow {
+  /// The run's Durable task id.
+  final String taskId;
+  final String ext;
+
+  /// The command's name; `None` for a tap's run.
+  final String? command;
+
+  /// The text typed after the command (empty for a tap's run).
+  final String args;
+
+  /// The tapped component's action name; `None` for a command.
+  final String? action;
+
+  const UiRunRow({
+    required this.taskId,
+    required this.ext,
+    this.command,
+    required this.args,
+    this.action,
+  });
+
+  @override
+  int get hashCode =>
+      taskId.hashCode ^
+      ext.hashCode ^
+      command.hashCode ^
+      args.hashCode ^
+      action.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiRunRow &&
+          runtimeType == other.runtimeType &&
+          taskId == other.taskId &&
+          ext == other.ext &&
+          command == other.command &&
+          args == other.args &&
+          action == other.action;
 }
 
 /// How long an answer or a grant lasts.
@@ -2522,7 +2723,7 @@ class UiSecret {
           provider == other.provider;
 }
 
-/// A started sign-in (plan Decision 6): Kotlin opens `url`. The URL holds `state` and the PKCE
+/// A started sign-in: Kotlin opens `url`. The URL holds `state` and the PKCE
 /// challenge, never the verifier; it is never logged.
 class UiSignIn {
   final String id;
@@ -2597,7 +2798,7 @@ class UiSignInState {
           message == other.message;
 }
 
-/// A skill, for Settings → Skills (plan 2d): the `skills` built-in's index as it last pushed it
+/// A skill, for Settings → Skills: the `skills` built-in's index as it last pushed it
 /// (`ui_skills`), cleaned and capped by Rust, merged with Rust's review record. `name`,
 /// `description` and `diagnostics` are untrusted plain text (card-unsafe characters replaced);
 /// `state_text` and `source_text` are Rust's own copy.
@@ -2692,7 +2893,7 @@ class UiSkillFile {
           bytes == other.bytes;
 }
 
-/// A skill the agent proposed (`propose_skill`, plan 2d Task 6), built in Rust from the
+/// A skill the agent proposed (`propose_skill`), built in Rust from the
 /// snapshot of its draft. Every string but `id` comes from the skill's files (the agent wrote
 /// them): Rust parsed the name and description itself and replaced card-unsafe characters, and
 /// the UI shows them as untrusted plain text.
@@ -2769,7 +2970,7 @@ class UiSkillProposal {
           replaces == other.replaces;
 }
 
-/// A skill staged for review in Settings → Skills (plan 2d Task 5): a skill of yours as its
+/// A skill staged for review in Settings → Skills: a skill of yours as its
 /// files are now ([`crate::ui::api::review_skill`]) or an imported archive, held in memory
 /// ([`crate::ui::api::import_skill`]). `name` and `description` are Rust's own parse of the
 /// `SKILL.md` frontmatter ([`crate::skills::frontmatter`]); they, `skill_md` and the paths are
@@ -2933,6 +3134,109 @@ class UiSlot {
           ext == other.ext &&
           ver == other.ver &&
           truncatedBytes == other.truncatedBytes;
+}
+
+/// One entry an extension holds in a chat-screen slot ([`crate::ui_slots`]).
+class UiSlotSurface {
+  /// The slot's name in the extension API (`status`, `statusLine`, `aboveComposer`,
+  /// `belowComposer`).
+  final String slot;
+
+  /// The extension that set it.
+  final String ext;
+  final String key;
+  final String catalogId;
+
+  /// A JSON array of A2UI v1.0 components.
+  final String componentsJson;
+
+  /// A JSON object: the entry's data model.
+  final String dataJson;
+
+  const UiSlotSurface({
+    required this.slot,
+    required this.ext,
+    required this.key,
+    required this.catalogId,
+    required this.componentsJson,
+    required this.dataJson,
+  });
+
+  @override
+  int get hashCode =>
+      slot.hashCode ^
+      ext.hashCode ^
+      key.hashCode ^
+      catalogId.hashCode ^
+      componentsJson.hashCode ^
+      dataJson.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSlotSurface &&
+          runtimeType == other.runtimeType &&
+          slot == other.slot &&
+          ext == other.ext &&
+          key == other.key &&
+          catalogId == other.catalogId &&
+          componentsJson == other.componentsJson &&
+          dataJson == other.dataJson;
+}
+
+/// What one conversation shows in each slot, in display order ([`crate::app::App::watch_ui_slots`]).
+class UiSlots {
+  final String conversationId;
+  final List<UiSlotSurface> status;
+
+  /// The one entry set last, if any.
+  final UiSlotSurface? statusLine;
+  final List<UiSlotSurface> aboveComposer;
+  final List<UiSlotSurface> belowComposer;
+
+  /// The dialog an extension run shows in place of the composer, if any: the oldest waiting
+  /// one; the others wait behind it.
+  final UiCustomInput? customInput;
+
+  /// The task ids of the conversation's extension runs that have not ended, oldest first: a
+  /// run row ([`UiRunRow`]) whose task is among them is still running.
+  final List<String> liveRuns;
+
+  const UiSlots({
+    required this.conversationId,
+    required this.status,
+    this.statusLine,
+    required this.aboveComposer,
+    required this.belowComposer,
+    this.customInput,
+    required this.liveRuns,
+  });
+
+  static Future<UiSlots> default_() =>
+      RustLib.instance.api.crateUiApiTypesUiSlotsDefault();
+
+  @override
+  int get hashCode =>
+      conversationId.hashCode ^
+      status.hashCode ^
+      statusLine.hashCode ^
+      aboveComposer.hashCode ^
+      belowComposer.hashCode ^
+      customInput.hashCode ^
+      liveRuns.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSlots &&
+          runtimeType == other.runtimeType &&
+          conversationId == other.conversationId &&
+          status == other.status &&
+          statusLine == other.statusLine &&
+          aboveComposer == other.aboveComposer &&
+          belowComposer == other.belowComposer &&
+          customInput == other.customInput &&
+          liveRuns == other.liveRuns;
 }
 
 /// One smoke test of a proposed source change.
@@ -3179,7 +3483,7 @@ class UiSurfaceInput {
           conversationId == other.conversationId;
 }
 
-/// A prompt template for the composer's Prompts section (plan 2f Task 2): a
+/// A prompt template for the composer's Prompts section: a
 /// `/files/prompts/<name>.md` file as the `prompt-templates` built-in lists it, capped and
 /// cleaned by Rust ([`crate::templates::cap_templates`]). Every field is untrusted plain text
 /// from the file, shown inside `AgentContentFrame`.
@@ -3299,7 +3603,7 @@ class UiToolView {
   final String? componentsJson;
 
   /// A built-in's view (embedded at build time); `false` for an installed extension
-  /// version's (plan 2a Task 9). Only a built-in's view may stand in for a row whose own
+  /// version's. Only a built-in's view may stand in for a row whose own
   /// version declares none.
   final bool builtin;
 

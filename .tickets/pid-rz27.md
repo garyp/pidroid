@@ -18,3 +18,7 @@ core/pidroid-core/tests/storage_conformance.rs conformance_bundle_fresh compares
 **2026-12-15T09:15:27Z**
 
 dist/conformance.mjs has the same problem: after a rebase (which resets src mtimes) npm run build:conformance leaves it untouched and the test fails.
+
+**2026-12-19T04:00:46Z**
+
+Seen again at the Phase 8 phase end (2026-12-19): a comment-only change in ext-run/index.ts left dist/agent unchanged; worked around by touching dist/agent.

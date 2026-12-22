@@ -6,7 +6,7 @@
 
 Extensions are TypeScript modules that extend PiDroid's behavior. They are standard Pi Durable extensions: they call `defineExtension` from `@earendil-works/pi-durable` and can register tools the model calls, add sections to the system prompt, hook into the harness's own tasks, and keep their own state.
 
-An extension runs inside PiDroid's JavaScript engine, next to the harness and every other extension. It can read the conversation, rewrite Durable state and call any `pidroid:*` module. What it cannot do is reach the device without the core: every file, network, device and model access is a host call that PiDroid's Rust core checks against the user's grants (see [Declaring capabilities](#declaring-capabilities)).
+An extension runs inside PiDroid's JavaScript engine, next to the harness and every other extension. It can read the conversation, rewrite Durable state and call any `pidroid:*` module. What it cannot do is reach the device without the core: every file, network, device and model access is a host call that PiDroid's Rust core checks against the user's grants (see [Declaring capabilities](#declaring-capabilities)). Its JavaScript gets 2 s of CPU between awaits on the host (`RuntimeLimits.cpu_slice`); time spent waiting for a host call, a model or the user does not count. A longer synchronous stretch stops PiDroid's whole runtime, which restarts and cuts off every extension's in-flight work; PiDroid turns off the extension it can tell was running, and after repeated trips it starts the runtime without installed extensions. Break long work into steps with an `await` between them, and push heavy compute into host calls.
 
 **Key capabilities:**
 - **Custom tools** - Tools the model can call, defined with `defineTool()`
@@ -94,7 +94,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `version` | Its version (1–32 of letters, digits, `.`, `+` and `-`; compared as text); every tool result of the extension is stamped with name and version, which picks its tool view |
 | `pidroid.extensions` | 1–8 relative entry paths (`.ts` or `.js`), each exporting one `defineExtension` |
 | `pidroid.capabilities` | What each tool's calls use, with concrete parameters (see [Declaring capabilities](#declaring-capabilities)) |
-| `pidroid.toolViews` | How the app shows each tool's calls (see [Custom UI](#custom-ui)) |
+| `pidroid.toolViews` | How the app shows each tool's calls (see [Tool views](extension-ui.md#tool-views)) |
 | `pidroid.test` | Required: the relative path of the test entry, run in a sandbox before the install card, after PiDroid updates and before an older version is turned on (see [Testing](#testing)) |
 
 `description`, `type`, `exports` and `dependencies` are allowed and ignored. Any other key under `"pidroid"` is refused. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API, and a `pi.extensions` key is refused.
@@ -114,6 +114,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `@earendil-works/chord/context` | `Context`, the cancellation handle every call takes, and its helpers |
 | `@a2ui/agent` | A2UI catalogs and `validatePayload`, for tool views and generated UI |
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
+| `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `registerCommand(name, { description, handler })` adds a command to the composer's `/` sheet; `onAction(handler)` handles taps on the extension's surfaces. See [extension-ui.md](extension-ui.md) |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
@@ -525,13 +526,7 @@ A tool that waits for the outside world (a person, a slow job) returns a park in
 
 ## Custom UI
 
-An extension cannot ship Flutter code; the app draws everything. An extension shapes what the user sees in three ways:
-
-- **Tool views:** in `package.json`, `pidroid.toolViews` says how each tool's rows look. A view is `{ displayName, icon, summary, components? }`. `icon` is one of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`, `key`, `code`, `event`. `summary` is a one-line pattern with `{args.<key>}` and `{details.<key>}` placeholders (top-level strings and numbers; a missing key renders empty; cut to 120 characters). `components`, optional, is a flat A2UI v1.0 component list with one `root`, bound to the data model `{ args, details, output, status }`. Rendering is a pure function of these: no extension code runs to draw a row. Without a view, a row shows the tool name, an argument summary, its status and output.
-- **Generated UI:** the model draws interactive UI with the `render_ui` tool; read the `a2ui` skill first (`/resources/skills/a2ui/SKILL.md`). The user can pin a surface to Home. A later `render_ui` call can update a surface in place, wherever it is in the conversation, and its pinned copies on Home change with it.
-- **Pinned surfaces:** `pidroid:surface`'s `update()` refreshes the data of surfaces pinned from a conversation; it cannot create or change their components.
-
-Approval cards are drawn by the app from the core's data, with a frame no extension can produce. An extension cannot draw or answer one.
+An extension cannot ship Flutter code; the app draws everything, from A2UI components the extension describes. An extension can register commands the user runs from the composer's `/` sheet, draw surfaces in the chat screen's UI slots (the status row, above and below the composer), ask the user questions in dialogs in place of the composer, handle taps on its surfaces, and shape how its tools' calls look. [extension-ui.md](extension-ui.md) covers all of it, with the limits and a worked example, `/resources/examples/extensions/plan-notes/`. Approval cards are drawn by the app from the core's data, with a frame no extension can produce; an extension cannot draw or answer one.
 
 ## Ship skills
 
@@ -631,5 +626,6 @@ The tests run again after PiDroid updates its bundled packages (an extension sta
 
 - `/resources/examples/extensions/ask-before-sharing/`: an installable draft (`package.json`, `index.ts`, `test.ts`): a PiDroid tool that shares a file through `pidroid:device`, with its capability declared so the user approves each share, and a tool view. To try the flow, copy the directory to `/workspace/ext-drafts/ask-before-sharing` and propose it.
 - `/resources/examples/extensions/fetch-page/`: a small installable draft that reads a web page with plain `fetch` (passing the call's `context.abortSignal`) and `pidroid:html` `toText`. It declares no capability and has no approval code: PiDroid asks on the call's card for the request and for each redirect it follows.
+- `/resources/examples/extensions/plan-notes/`: a `/plan` command that asks for steps with `ctx.ui.input`, shows them as a widget above the composer and as an `n/m` segment in the status row, and ticks a step off when the user taps it (`onAction`). It declares `tools: []`. See [extension-ui.md](extension-ui.md).
 - `/resources/examples/extensions/skill-pack/`: a minimal extension with no tools that ships one skill, `skills/trip-notes/SKILL.md` (see [Ship skills](#ship-skills)).
 - `/resources/examples/durable/`: all of Pi Durable's own examples, as upstream ships them (with their `LICENSE`). Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`, "Examples") lists what each one shows. They import the package from its sources (`../../src/index.ts`); in an extension, import `@earendil-works/pi-durable` instead. They create their own `Harness`, storage and models to run standalone; an extension only defines and exports its `defineExtension`. Some examples use Node APIs; replace them with the APIs available here as needed.

@@ -39,6 +39,21 @@
   Pushing upstream and tickets are optional extensions to it. Owner decision 34
   (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs against it.
 
+## Extensions stand alone; the core stays lean (owner, 2026-12-21)
+
+- Keep PiDroid's core as lean as possible. An extension, built-in or installed, must stand alone: it uses only the
+  official PiDroid extension APIs (Pi Durable and the `pidroid:*` modules and host functions every extension gets),
+  and neither the core nor another extension depends on special knowledge of it.
+- Code that imports runtime internals, calls private host functions, or that the core calls or names directly is core,
+  not an extension. Put it in the runtime proper, not in `runtime-js/src/builtins/`, and don't present it as a PiDroid
+  extension, even when Pi Durable needs it registered through a Durable extension (task kinds are).
+- Core code still keeps good encapsulation. Keep the core itself to a small set of primitives, and build the rest of
+  the required functionality on them in a modular way. Where a feature has to be core because it uses private
+  functions, build it as a self-contained unit in the spirit of an extension: its own module, a narrow interface, and
+  as little special knowledge of it elsewhere as possible. Where that line falls is a judgment call.
+- Owner decision 35 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
+  against it.
+
 ## Dependencies (owner, 2026-11-26)
 
 - **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled

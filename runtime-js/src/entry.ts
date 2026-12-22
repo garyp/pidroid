@@ -6,6 +6,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { BUILTIN_FACTORIES } from "./providers.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { bind as bindSurface } from "./pidroid/surface.ts";
+import { bind as bindUi } from "./pidroid/ui.ts";
 import { bind as bindDevice } from "./pidroid/device.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
 import { bind as bindModel } from "./pidroid/model.ts";
@@ -55,6 +56,10 @@ export {
   stopConversation,
   abortAfterDiscard,
   submitUiMessage,
+  runExtension,
+  answerRun,
+  abortRuns,
+  liveRuns,
   debugReport,
   blockedTasks,
   abortBlockedTasks,
@@ -65,6 +70,8 @@ export {
   deliverNotificationTap,
 } from "./harness-adapter.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";
+// Rust drops an extension's `pidroid:ui` handlers before it loads a version of it (a hot reinstall included).
+export { forgetExtensionUi } from "./pidroid/ui.ts";
 import { INTERFACE_VERSION } from "./interface-version.ts";
 
 /** The interface this JavaScript speaks (see `interface-version.ts`); the core refuses a boot when it differs from its own. */
@@ -94,8 +101,10 @@ export { runSmoke, runBuiltinTool } from "./smoke.ts";
  * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
  * build-plugin.mjs).
  */
-export function pidroidBind(module: "surface" | "device" | "html" | "model", ext: string): object {
+export function pidroidBind(module: "surface" | "device" | "html" | "model" | "ui", ext: string): object {
   switch (module) {
+    case "ui":
+      return bindUi(ext);
     case "surface":
       return bindSurface(ext);
     case "device":

@@ -10,7 +10,7 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [GitHub access](github-access.md): only `gh api` REST works; tag pushes and branch deletes are blocked
 - [GitHub Actions](github-actions.md): read runs and logs with gh api; test workflows with a temporary branch push trigger
 - [Timing tests and load](test-timing.md): warm lazy globals before a clock; wait for events with gate.rs, not sleeps; nextest CPU budgets
-- [Feature-gated tests](feature-gated-tests.md): default runs skip them; grep when changing shared types
+- [Feature-gated tests](feature-gated-tests.md): default runs skip them; a new host fn or schema bump breaks pinned fixtures
 - [Bundle-leak check false positives](bundle-leak-check.md): look at the matched bytes before assuming a leak
 - [Commits and generated code](commits-and-generated-code.md): commit by path; never format generated code
 - [Parallel subagents](parallel-subagents.md): disjoint files; no git stash; don't commit their work mid-edit
@@ -18,6 +18,8 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Anytype](anytype.md): nothing from the owner's fork is committed
 - [Journey models](journey-models.md): device journeys default to a text-only model; desktop tests use Anthropic
 - [Adding an npm dependency](npm-deps-notices.md): regenerate notices (fetch crates and npm ci first); test.sh holds the audit ignore list
-- [Journey subsets](journey-subsets.md): journeys build on earlier ones; a UI_ONLY subset needs its dependencies
+- [Journey subsets](journey-subsets.md): journeys build on earlier ones; a UI_ONLY subset needs its dependencies; handOver restarts
 - [Android refuses hard links](android-hard-links.md): link(2) is EACCES on device; fall back to rename_no_replace; KEEP_LOGCAT for core logs
 - [rustfmt and frb_hidden modules](rustfmt-hidden-modules.md): cargo fmt skips them; run rustfmt on the module files
+- [Prefilled base cache after a dist rebuild](prefilled-base-cache.md): npm run build makes base-cache stale; run pidroid-prefill before Rust tests that count base builds
+- [A refused frb watch is an unhandled Dart error](frb-stream-errors.md): a `watch_*` that returns Err reaches Dart as an unhandled error, not onError; never call one with input it refuses

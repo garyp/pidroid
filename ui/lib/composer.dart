@@ -28,10 +28,10 @@ class ComposerState {
     const [],
   );
 
-  /// The skill chosen in the picker (plan 2d Task 4), sent with the text; null when none.
+  /// The skill chosen in the picker, sent with the text; null when none.
   final ValueNotifier<String?> skill = ValueNotifier(null);
 
-  /// The prompt template chosen in the `/` sheet (plan 2f Task 3), sent with the text (its
+  /// The prompt template chosen in the `/` sheet, sent with the text (its
   /// arguments); null when none.
   final ValueNotifier<String?> template = ValueNotifier(null);
 
@@ -55,10 +55,12 @@ class ComposerState {
 /// The message box under Home, Inbox and Chat: text (system dictation included), an
 /// **Attach** menu (the photo picker or the document picker), a removable chip per staged
 /// file, and a `/` button, **Prompts and skills** (or `/` typed first in an empty field), that
-/// opens one sheet: the prompt templates in `/files/prompts` (plan 2f Task 3), then the skills
-/// that are on (plan 2d Task 4, owner answer 6; v1's `/skill:<name>`). A chosen prompt shows as
-/// a removable `Prompt: <name>` chip and its argument hint becomes the field's hint; a chosen
-/// skill as a `Skill: <name>` chip; both may be set, and both are sent with the text.
+/// opens one sheet: the commands extensions registered (spec
+/// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6), the
+/// prompt templates in `/files/prompts`, then the skills that are on (v1's `/skill:<name>`). A
+/// chosen command runs at once with the field's text as its args, and the field is cleared. A chosen prompt shows as a removable
+/// `Prompt: <name>` chip and its argument hint becomes the field's hint; a chosen skill as a
+/// `Skill: <name>` chip; both may be set, and both are sent with the text.
 ///
 /// Upstream pi-coding-agent's interactive mode offers templates and skills in one `/`
 /// autocomplete, templates (name, description, argument hint) before skills (`/skill:<name>`)
@@ -79,7 +81,10 @@ class Composer extends StatefulWidget {
     required this.onAttach,
     required this.skills,
     required this.templates,
+    this.commands,
+    this.onCommand,
     this.onStop,
+    this.runsLive = false,
   });
 
   final ComposerState state;
@@ -101,12 +106,23 @@ class Composer extends StatefulWidget {
   /// shows disabled).
   final Future<void> Function()? onStop;
 
+  /// An extension run is live in the conversation shown: **Stop** shows beside Send even with
+  /// no send running, since Stop cancels the conversation's runs (spec
+  /// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6).
+  final bool runsLive;
+
   /// The skills as Settings lists them; the picker offers those whose state is `on`.
   final Future<List<UiSkill>> Function() skills;
 
   /// The prompt templates the sheet's Prompts section lists; throws [UiError] `not_running`
   /// while PiDroid starts (the section then reads `Starting…`).
   final Future<List<UiTemplate>> Function() templates;
+
+  /// The commands the sheet's Commands section lists, first; null or empty: no section.
+  final Future<List<UiCommand>> Function()? commands;
+
+  /// Runs a command chosen in the sheet ([UiCommand.id]) with the field's text as its args.
+  final Future<void> Function(String id, String args)? onCommand;
 
   /// Shows the photo picker ([media]) or the document picker and stages what was picked in
   /// [state].
@@ -160,17 +176,28 @@ class _ComposerWidgetState extends State<Composer> {
   Future<void> _pick({bool slash = false}) async {
     _picking = true;
     try {
-      final (templates, on) = await (_loadTemplates(), _loadSkills()).wait;
+      final (commands, templates, on) = await (
+        _loadCommands(),
+        _loadTemplates(),
+        _loadSkills(),
+      ).wait;
       if (!mounted) return;
       final chosen = await showModalBottomSheet<_Pick>(
         context: context,
         showDragHandle: true,
         isScrollControlled: true,
         useSafeArea: true,
-        builder: (context) => _SlashSheet(templates: templates, skills: on),
+        builder: (context) =>
+            _SlashSheet(commands: commands, templates: templates, skills: on),
       );
       if (chosen == null) return;
       switch (chosen) {
+        case (_PickKind.command, final id, _):
+          final text = _state.text.text;
+          final args = slash && text.startsWith('/') ? text.substring(1) : text;
+          _state.text.clear();
+          await widget.onCommand?.call(id, args.trim());
+          return;
         case (_PickKind.prompt, final name, final hint):
           _state.template.value = name;
           _state.templateHint.value = hint == null || hint.isEmpty
@@ -182,6 +209,15 @@ class _ComposerWidgetState extends State<Composer> {
       if (slash && _state.text.text == '/') _state.text.clear();
     } finally {
       _picking = false;
+    }
+  }
+
+  /// The commands; empty when there are none or they cannot be read.
+  Future<List<UiCommand>> _loadCommands() async {
+    try {
+      return await widget.commands?.call() ?? const [];
+    } catch (_) {
+      return const [];
     }
   }
 
@@ -389,22 +425,30 @@ class _ComposerWidgetState extends State<Composer> {
                   ),
                 ),
               ),
-              // While a turn runs, Send becomes Stop; it returns when the turn ends.
+              // While a turn runs, Send becomes Stop; it returns when the turn ends. While only
+              // a run is live, Stop shows beside Send.
               ValueListenableBuilder(
                 valueListenable: _state.running,
-                builder: (context, running, _) => running
-                    ? IconButton(
-                        tooltip: 'Stop',
-                        icon: const Icon(Icons.stop),
-                        onPressed: widget.onStop == null || _stopping
-                            ? null
-                            : _stop,
-                      )
-                    : IconButton(
-                        tooltip: 'Send',
-                        icon: const Icon(Icons.send),
-                        onPressed: _send,
-                      ),
+                builder: (context, running, _) {
+                  final stop = IconButton(
+                    tooltip: 'Stop',
+                    icon: const Icon(Icons.stop),
+                    onPressed: widget.onStop == null || _stopping
+                        ? null
+                        : _stop,
+                  );
+                  if (running) return stop;
+                  final send = IconButton(
+                    tooltip: 'Send',
+                    icon: const Icon(Icons.send),
+                    onPressed: _send,
+                  );
+                  if (!widget.runsLive) return send;
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [stop, send],
+                  );
+                },
               ),
             ],
           ),
@@ -414,19 +458,27 @@ class _ComposerWidgetState extends State<Composer> {
   }
 }
 
-enum _PickKind { prompt, skill }
+enum _PickKind { command, prompt, skill }
 
-/// What the `/` sheet pops: the kind, the name, and (for a prompt) its argument hint.
+/// What the `/` sheet pops: the kind, the name (a command's id), and (for a prompt) its
+/// argument hint.
 typedef _Pick = (_PickKind, String, String?);
 
-/// The `/` sheet: `Prompts and skills`, then the `Prompts` section (one row per template:
-/// name, description, argument hint), then the `Skills` section (one row per skill that is
-/// on: name, description). Every name, description and hint comes from a file, so each
-/// section's rows sit inside one [AgentContentFrame] (2e ruling 10); the titles and the empty
-/// texts are PiDroid's own. [templates] is null while PiDroid starts.
+/// The `/` sheet: `Prompts and skills` (`Commands, prompts and skills` when there are
+/// commands), then the `Commands` section when extensions registered any (one row per
+/// command: its label, its description, its extension), the `Prompts` section (one row per
+/// template: name, description, argument hint), then the `Skills` section (one row per skill
+/// that is on: name, description). Every name, description and hint comes from a file or an
+/// extension, so each section's rows sit inside one [AgentContentFrame]; the
+/// titles and the empty texts are PiDroid's own. [templates] is null while PiDroid starts.
 class _SlashSheet extends StatelessWidget {
-  const _SlashSheet({required this.templates, required this.skills});
+  const _SlashSheet({
+    required this.commands,
+    required this.templates,
+    required this.skills,
+  });
 
+  final List<UiCommand> commands;
   final List<UiTemplate>? templates;
   final List<UiSkill> skills;
 
@@ -455,13 +507,40 @@ class _SlashSheet extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Text('Prompts and skills', style: theme.textTheme.titleMedium),
+          child: Text(
+            commands.isEmpty
+                ? 'Prompts and skills'
+                : 'Commands, prompts and skills',
+            style: theme.textTheme.titleMedium,
+          ),
         ),
         Flexible(
           child: ListView(
             shrinkWrap: true,
             padding: const EdgeInsets.only(bottom: 24),
             children: [
+              if (commands.isNotEmpty) ...[
+                header('Commands'),
+                framed([
+                  for (final c in commands)
+                    ListTile(
+                      title: Text(
+                        c.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        c.description,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Text(c.ext, style: theme.textTheme.bodySmall),
+                      onTap: () =>
+                          Navigator.of(context)
+                              .pop<_Pick>((_PickKind.command, c.id, null)),
+                    ),
+                ]),
+              ],
               header('Prompts'),
               if (templates == null)
                 note('Starting…')

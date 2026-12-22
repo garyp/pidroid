@@ -401,6 +401,11 @@ impl KnownExtensions {
         *self.0.write().unwrap_or_else(|e| e.into_inner()) = names;
     }
 
+    /// The loaded extensions' names (the built-ins are not in it).
+    pub fn names(&self) -> BTreeSet<String> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Adds loaded extension `name`.
     pub fn insert(&self, name: &str) {
         self.0
@@ -451,6 +456,129 @@ impl KnownExtensions {
                 .collect();
             format!("BadHandle: unknown extension {shown}")
         })
+    }
+}
+
+/// Which extension owns each tool of the current runtime, and the order the extensions loaded in.
+/// JS reports an extension's tool names when it installs it (the install module's result, or
+/// `ext_runtime_tools` for an extension the runtime makes itself), and Rust attributes a lease
+/// to an extension by the tool the gate recorded for it ([`crate::broker::Broker::lease_ext`]),
+/// not by the `ext` a host call claims.
+///
+/// This is advisory, like [`KnownExtensions`]: the rows are what JS reports, so a compromised
+/// runtime can misreport them (spec §3 accepts that for integrity controls; the boundary is
+/// the capability checks Rust applies to every request). It still stops an extension that is
+/// not compromised from acting as another one by mistake. Built-ins' tools come from the
+/// build's derived facts and are never reported.
+#[derive(Clone, Default)]
+pub struct ExtTools(Arc<RwLock<Vec<ExtRow>>>);
+
+/// One installed or runtime-made extension's reported tools.
+struct ExtRow {
+    ext: String,
+    tools: Vec<String>,
+}
+
+impl ExtTools {
+    /// Records that `ext` provides `tools`, replacing its earlier row in place (a reinstall keeps
+    /// its place in the load order). `_version` is the reported version, which attribution does
+    /// not need. Refused, changing nothing, with `invalid: tool <t> belongs to <other>` when
+    /// another loaded extension or a built-in owns one of them.
+    pub fn set(&self, ext: &str, _version: &str, tools: Vec<String>) -> Result<(), String> {
+        let mut rows = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let derived = crate::jsbuild::derived::current();
+        let builtins = &derived.builtins;
+        for tool in &tools {
+            let other = rows
+                .iter()
+                .find(|r| r.ext != ext && r.tools.contains(tool))
+                .map(|r| r.ext.as_str())
+                .or_else(|| {
+                    builtins
+                        .iter()
+                        .find(|(name, owned)| name.as_str() != ext && owned.contains(tool))
+                        .map(|(name, _)| name.as_str())
+                });
+            if let Some(other) = other {
+                return Err(format!("invalid: tool {tool} belongs to {other}"));
+            }
+        }
+        let row = ExtRow {
+            ext: ext.to_string(),
+            tools,
+        };
+        match rows.iter_mut().find(|r| r.ext == ext) {
+            Some(existing) => *existing = row,
+            None => rows.push(row),
+        }
+        Ok(())
+    }
+
+    /// Forgets `ext` (it was uninstalled or turned off).
+    pub fn release(&self, ext: &str) {
+        self.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r| r.ext != ext);
+    }
+
+    /// Forgets every extension (a new runtime starts empty).
+    pub fn clear(&self) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// The extension that provides `tool`: a loaded one's reported tool, else a built-in's.
+    pub fn owner(&self, tool: &str) -> Option<String> {
+        let reported = self
+            .0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|r| r.tools.iter().any(|t| t == tool))
+            .map(|r| r.ext.clone());
+        reported.or_else(|| {
+            crate::jsbuild::derived::current()
+                .builtins
+                .iter()
+                .find(|(_, owned)| owned.iter().any(|t| t == tool))
+                .map(|(name, _)| name.clone())
+        })
+    }
+
+    /// Every extension in load order: the built-ins first (by name; the build lists no order),
+    /// then the others in the order they loaded.
+    pub fn load_order(&self) -> Vec<String> {
+        let mut order: Vec<String> = crate::jsbuild::derived::current()
+            .builtins
+            .keys()
+            .cloned()
+            .collect();
+        let rows = self.0.read().unwrap_or_else(|e| e.into_inner());
+        order.extend(rows.iter().map(|r| r.ext.clone()));
+        order
+    }
+}
+
+/// The extension a host call comes from: the one that owns the tool of its live lease `call`
+/// ([`crate::broker::Broker::lease_ext`]), so a claim of another extension is
+/// `CapabilityDenied: call belongs to <ext>`. Without a lease (none given, ended, or of a tool
+/// no extension is known to own) the `claimed` name stands, if `known` accepts it
+/// ([`KnownExtensions::check`]). Advisory, as [`ExtTools`] says.
+pub fn attributed_ext(
+    broker: &crate::broker::Broker,
+    tools: &ExtTools,
+    known: &KnownExtensions,
+    call: Option<&str>,
+    claimed: Option<&str>,
+) -> Result<String, String> {
+    match call.and_then(|token| broker.lease_ext(token, tools)) {
+        Some(leased) => match claimed {
+            Some(claim) if claim != leased => {
+                Err(format!("CapabilityDenied: call belongs to {leased}"))
+            }
+            _ => Ok(leased),
+        },
+        None => known.check(claimed).map(str::to_owned),
     }
 }
 

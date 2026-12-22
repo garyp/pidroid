@@ -82,6 +82,24 @@ class RustGateway implements Gateway {
   Stream<List<UiSurface>> home() => api.watchHome();
 
   @override
+  Stream<UiSlots> uiSlots(String conversationId) =>
+      api.watchUiSlots(conversationId: conversationId);
+
+  @override
+  Stream<UiRunNotice> runNotices() => api.watchRunNotices();
+
+  @override
+  Future<void> answerCustomInput(String runId, int n, String? actionJson) =>
+      api.answerCustomInput(runId: runId, n: n, actionJson: actionJson);
+
+  @override
+  Future<List<UiCommand>> commands() async => api.commands();
+
+  @override
+  Future<void> runCommand(String conversationId, String id, String args) =>
+      api.runCommand(conversationId: conversationId, id: id, args: args);
+
+  @override
   Future<bool> loadEarlier() => api.loadEarlier();
 
   @override
@@ -274,7 +292,8 @@ class RustGateway implements Gateway {
   Future<void> stopBlockedTasks(int id) => api.stopBlockedTasks(id: id);
 
   @override
-  Future<void> stopTurn() => api.stopTurn();
+  Future<void> stopTurn({String? conversationId}) =>
+      api.stopTurn(conversationId: conversationId);
 
   @override
   Future<void> retryConversation(String conversationId) =>

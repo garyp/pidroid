@@ -1,0 +1,578 @@
+import 'dart:convert';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/app_catalog.dart';
+import 'package:pidroid/composer.dart';
+import 'package:pidroid/conversation/ui_slots.dart';
+import 'package:pidroid/shell.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+import 'chat_fixtures.dart';
+import 'drawer_helpers.dart';
+import 'fake_gateway.dart';
+import 'surfaces.dart';
+
+/// A slot surface of one `Text` showing [text] (a literal or a `{'@path': …}` binding).
+UiSlotSurface textSurface(
+  String slot,
+  String key,
+  Object text, {
+  String catalogId = pidroidAppCatalogId,
+  String ext = 'ext',
+}) => UiSlotSurface(
+  slot: slot,
+  ext: ext,
+  key: key,
+  catalogId: catalogId,
+  componentsJson: jsonEncode([
+    {'id': 'root', 'component': 'Text', 'text': text},
+  ]),
+  dataJson: '{}',
+);
+
+UiSlots slotsOf({
+  List<UiSlotSurface> status = const [],
+  UiSlotSurface? statusLine,
+  List<UiSlotSurface> above = const [],
+  List<UiSlotSurface> below = const [],
+  UiCustomInput? customInput,
+  List<String> liveRuns = const [],
+}) => UiSlots(
+  conversationId: '1',
+  status: status,
+  statusLine: statusLine,
+  aboveComposer: above,
+  belowComposer: below,
+  customInput: customInput,
+  liveRuns: liveRuns,
+);
+
+/// Run 7's first dialog: a title and one `Green` button whose action is `select`.
+UiCustomInput greenDialog() => UiCustomInput(
+  runId: '7',
+  ext: 'asker',
+  n: 1,
+  catalogId: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+  componentsJson: jsonEncode([
+    {
+      'id': 'root',
+      'component': 'Button',
+      'child': 'label',
+      'action': {
+        'event': {
+          'name': 'select',
+          'context': {'index': 1},
+        },
+      },
+    },
+    {'id': 'label', 'component': 'Text', 'text': 'Green'},
+  ]),
+  dataJson: '{}',
+  title: 'Colour',
+);
+
+/// The app on Chat, showing conversation `1`.
+Future<FakeGateway> onChat(WidgetTester tester) async {
+  final gateway = FakeGateway()
+    ..current = const UiStatus(status: 'running', service: true);
+  await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+  await goTo(tester, 'Chat');
+  gateway.conversationController.add(conversation([]));
+  await tester.pump();
+  return gateway;
+}
+
+Widget host(Widget child, {FakeGateway? gateway}) => withSurfaceServices(
+  gateway: gateway,
+  MaterialApp(home: Scaffold(body: child)),
+);
+
+void main() {
+  test('app_data_status_line_parts', () {
+    Map<String, Object?> conv(Map<String, Object?> d) =>
+        d['conversation']! as Map<String, Object?>;
+    final none = conv(appData(null, busy: false));
+    expect(none['folderPrefix'], '');
+    expect(none['statsSuffix'], '');
+    expect(none['modelLabel'], 'Choose model');
+    final some = conv(
+      appData(chatAgent(folder: '/files/repos/pidroid'), busy: false),
+    );
+    expect(some['folderPrefix'], 'pidroid · ');
+    expect(some['statsSuffix'], ' · thinking off · 12.3k / 1M');
+    expect(conv(appData(chatAgent(), busy: false))['folderPrefix'], '');
+  });
+
+  testWidgets('status_segments_render_side_by_side', (tester) async {
+    await tester.pumpWidget(
+      host(
+        UiSlotRow(
+          conversationId: '1',
+          slots: slotsOf(
+            status: [
+              textSurface('status', 'a', 'Alpha'),
+              textSurface('status', 'b', 'Beta'),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final a = tester.getTopLeft(find.text('Alpha'));
+    final b = tester.getTopLeft(find.text('Beta'));
+    expect(b.dx, greaterThan(a.dx));
+    expect(b.dy, a.dy);
+    expect(find.byType(AgentContentFrame), findsNWidgets(2));
+  });
+
+  testWidgets('status_line_replaces_segments', (tester) async {
+    await tester.pumpWidget(
+      host(
+        UiSlotRow(
+          conversationId: '1',
+          slots: slotsOf(
+            status: [textSurface('status', 'a', 'Alpha')],
+            statusLine: textSurface('statusLine', 'line', 'Whole line'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Whole line'), findsOneWidget);
+    expect(find.text('Alpha'), findsNothing);
+  });
+
+  testWidgets('empty_status_takes_no_height', (tester) async {
+    await tester.pumpWidget(
+      host(UiSlotRow(conversationId: '1', slots: slotsOf())),
+    );
+    expect(tester.getSize(find.byType(UiSlotRow)).height, 0);
+    expect(UiSlotRow.hasContent(slotsOf()), isFalse);
+  });
+
+  testWidgets('widget_is_capped_at_160dp', (tester) async {
+    final tall = UiSlotSurface(
+      slot: 'aboveComposer',
+      ext: 'ext',
+      key: 'tall',
+      catalogId: pidroidAppCatalogId,
+      componentsJson: jsonEncode([
+        {
+          'id': 'root',
+          'component': 'Column',
+          'children': [for (var i = 0; i < 30; i++) 't$i'],
+        },
+        for (var i = 0; i < 30; i++)
+          {'id': 't$i', 'component': 'Text', 'text': 'Line $i'},
+      ]),
+      dataJson: '{}',
+    );
+    await tester.pumpWidget(
+      host(UiSlotStack(conversationId: '1', surfaces: [tall])),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(AgentContentFrame)).height,
+      lessThanOrEqualTo(160),
+    );
+  });
+
+  testWidgets('stack_scrolls_beyond_40_percent_of_the_screen', (tester) async {
+    tester.view
+      ..physicalSize = const Size(800, 600)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      host(
+        UiSlotStack(
+          conversationId: '1',
+          surfaces: [
+            for (var i = 0; i < 6; i++)
+              textSurface('aboveComposer', 'w$i', 'W$i'),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(UiSlotStack)).height, 240);
+  });
+
+  testWidgets('widgets_show_only_on_their_conversation_tab', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await goTo(tester, 'Chat');
+    gateway.conversationController.add(conversation([]));
+    await tester.pump();
+    gateway.emitSlots(
+      slotsOf(
+        above: [textSurface('aboveComposer', 'up', 'Up widget')],
+        below: [textSurface('belowComposer', 'down', 'Down widget')],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final composer = tester.getTopLeft(find.byType(TextField).first).dy;
+    expect(tester.getTopLeft(find.text('Up widget')).dy, lessThan(composer));
+    expect(
+      tester.getTopLeft(find.text('Down widget')).dy,
+      greaterThan(composer),
+    );
+    await goTo(tester, 'Home');
+    expect(find.text('Up widget'), findsNothing);
+    expect(find.text('Down widget'), findsNothing);
+  });
+
+  testWidgets('no_conversation_watches_no_slots', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      host(
+        gateway: gateway,
+        UiSlotsBuilder(
+          gateway: gateway,
+          conversationId: '',
+          builder: (context, slots, live) => Text('slots: $slots'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('slots: null'), findsOneWidget);
+  });
+
+  testWidgets('app_data_binding_updates_without_a_slot_push', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      host(
+        gateway: gateway,
+        UiSlotsBuilder(
+          gateway: gateway,
+          conversationId: '1',
+          builder: (context, slots, live) =>
+              UiSlotRow(conversationId: '1', slots: slots, live: live),
+        ),
+      ),
+    );
+    gateway.emitSlots(
+      slotsOf(
+        status: [
+          textSurface('status', 'm', {'@path': '/app/conversation/modelLabel'}),
+          textSurface('status', 'c', {
+            '@path': '/app/conversation/contextText',
+          }),
+          textSurface('status', 'f', {'@path': '/app/conversation/folderName'}),
+        ],
+      ),
+    );
+    gateway.liveController.add(
+      live(
+        agent: chatAgent(modelName: 'Haiku', folder: '/files/repos/pidroid'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Haiku'), findsOneWidget);
+    expect(find.text('12.3k / 1M'), findsOneWidget);
+    expect(find.text('pidroid'), findsOneWidget);
+    gateway.liveController.add(
+      live(
+        agent: chatAgent(
+          modelName: 'Sonnet',
+          contextTokens: null,
+          contextWindow: 200000,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Sonnet'), findsOneWidget);
+    expect(find.text('Haiku'), findsNothing);
+    expect(find.text('– / 200k'), findsOneWidget);
+  });
+
+  testWidgets('openModelPicker_opens_picker_on_tap', (tester) async {
+    final gateway = FakeGateway()..modelsResult = [];
+    final button = UiSlotSurface(
+      slot: 'status',
+      ext: 'ext',
+      key: 'model',
+      catalogId: pidroidAppCatalogId,
+      componentsJson: jsonEncode([
+        {
+          'id': 'root',
+          'component': 'Button',
+          'child': 'label',
+          'action': {
+            'functionCall': {'@call': 'openModelPicker', 'args': {}},
+          },
+        },
+        {'id': 'label', 'component': 'Text', 'text': 'Pick'},
+      ]),
+      dataJson: '{}',
+    );
+    await tester.pumpWidget(
+      host(
+        gateway: gateway,
+        UiSlotRow(
+          conversationId: '1',
+          slots: slotsOf(status: [button]),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pick'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(gateway.uiMessages, isEmpty);
+    expect(gateway.calls.where((c) => c.startsWith('sendUiMessage')), isEmpty);
+  });
+
+  testWidgets('slot_tap_sends_under_the_slot_surface_key', (tester) async {
+    final gateway = FakeGateway();
+    final button = UiSlotSurface(
+      slot: 'aboveComposer',
+      ext: 'ext',
+      key: 'go',
+      catalogId: pidroidAppCatalogId,
+      componentsJson: jsonEncode([
+        {
+          'id': 'root',
+          'component': 'Button',
+          'child': 'label',
+          'action': {
+            'event': {'name': 'go'},
+          },
+        },
+        {'id': 'label', 'component': 'Text', 'text': 'Go'},
+      ]),
+      dataJson: '{}',
+    );
+    await tester.pumpWidget(
+      host(
+        gateway: gateway,
+        UiSlotStack(conversationId: '1', surfaces: [button]),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Go'));
+    await tester.pumpAndSettle();
+    expect(gateway.uiMessages.single.surfaceKey, 'slot:aboveComposer:ext:go');
+    expect(gateway.uiMessages.single.conversationId, '1');
+  });
+
+  testWidgets('basic_catalog_id_is_accepted', (tester) async {
+    await tester.pumpWidget(
+      host(
+        UiSlotStack(
+          conversationId: '1',
+          surfaces: [
+            textSurface(
+              'aboveComposer',
+              'b',
+              'Basic text',
+              catalogId: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Basic text'), findsOneWidget);
+  });
+
+  testWidgets('custom_input_replaces_composer', (tester) async {
+    final gateway = await onChat(tester);
+    expect(find.byType(Composer), findsOneWidget);
+    gateway.emitSlots(slotsOf(customInput: greenDialog()));
+    await tester.pumpAndSettle();
+    expect(find.byType(Composer), findsNothing);
+    expect(find.text('Colour'), findsOneWidget);
+    // It names the extension that asks.
+    expect(find.textContaining('asker'), findsOneWidget);
+    await tester.tap(find.text('Green'));
+    await tester.pumpAndSettle();
+    final sent = gateway.uiMessages.single;
+    expect(sent.surfaceKey, 'custom:7:1');
+    expect(sent.conversationId, '1');
+    // Only on its conversation's Chat tab: Home has the composer.
+    await goTo(tester, 'Home');
+    expect(find.byType(Composer), findsOneWidget);
+    expect(find.text('Green'), findsNothing);
+    await goTo(tester, 'Chat');
+    expect(find.text('Green'), findsOneWidget);
+    // Answered: Rust's next push has none, and the composer is back.
+    gateway.emitSlots(slotsOf());
+    await tester.pumpAndSettle();
+    expect(find.byType(Composer), findsOneWidget);
+    expect(find.text('Colour'), findsNothing);
+  });
+
+  testWidgets('back_cancels_custom_input', (tester) async {
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: greenDialog()));
+    await tester.pumpAndSettle();
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('answerCustomInput(7, 1, null)'));
+    // Back answered the dialog; it did not leave Chat.
+    expect(find.text('Green'), findsOneWidget);
+    expect(gateway.uiMessages, isEmpty);
+    // The close button cancels too.
+    gateway.calls.clear();
+    await tester.tap(find.byTooltip('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerCustomInput(7, 1, null)']);
+  });
+
+  // Spec §5.6: Stop cancels the conversation's runs, so it is there while one is live, beside
+  // Send with no send running.
+  testWidgets('stop_shows_while_a_run_is_live', (tester) async {
+    final gateway = await onChat(tester);
+    expect(find.byTooltip('Stop'), findsNothing);
+    gateway.emitSlots(slotsOf(liveRuns: ['7']));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Stop'), findsOneWidget);
+    expect(find.byTooltip('Send'), findsOneWidget);
+    await tester.tap(find.byTooltip('Stop'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('stopTurn(1)'));
+    gateway.emitSlots(slotsOf());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Stop'), findsNothing);
+  });
+
+  // The dialog hides the composer, and its Stop with it: the dialog's header offers Stop.
+  testWidgets('dialog_offers_stop', (tester) async {
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: greenDialog(), liveRuns: ['7']));
+    await tester.pumpAndSettle();
+    expect(find.byType(Composer), findsNothing);
+    expect(find.byTooltip('Stop'), findsOneWidget);
+    await tester.tap(find.byTooltip('Stop'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('stopTurn(1)'));
+    // Stop is not a cancel: the dialog's answer is left to Rust's stop.
+    expect(gateway.calls, isNot(contains('answerCustomInput(7, 1, null)')));
+  });
+
+  testWidgets('long_dialog_scrolls_within_its_cap', (tester) async {
+    tester.view
+      ..physicalSize = const Size(800, 600)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: longSelect(40)));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      lessThanOrEqualTo(600 * slotStackMaxFraction),
+    );
+    // The chat above keeps its room.
+    expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(100));
+    // The last option scrolls into view inside the frame and answers.
+    await tester.scrollUntilVisible(
+      find.text('Option 39'),
+      100,
+      scrollable: find
+          .descendant(
+            of: find.byType(UiCustomInputView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(find.text('Option 39'));
+    await tester.pumpAndSettle();
+    expect(gateway.uiMessages.single.surfaceKey, 'custom:7:1');
+  });
+
+  testWidgets('dialog_cap_leaves_room_above_the_keyboard', (tester) async {
+    tester.view
+      ..physicalSize = const Size(800, 900)
+      ..devicePixelRatio = 1
+      ..viewInsets = const FakeViewPadding(bottom: 350);
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: longSelect(40)));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      lessThanOrEqualTo((900 - 350) * slotStackMaxFraction),
+    );
+    expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
+  });
+
+  testWidgets('dialog_shrinks_when_the_keyboard_opens_after_it', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(800, 900)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: longSelect(40)));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      greaterThan((900 - 350) * slotStackMaxFraction),
+    );
+    tester.view.viewInsets = const FakeViewPadding(bottom: 350);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      lessThanOrEqualTo((900 - 350) * slotStackMaxFraction),
+    );
+    expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
+  });
+
+  testWidgets('dialog_scrolls_whole_in_a_tiny_room', (tester) async {
+    tester.view
+      ..physicalSize = const Size(800, 400)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    gateway.emitSlots(slotsOf(customInput: longSelect(40)));
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('asker asks'), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(UiCustomInputView)).height,
+      lessThanOrEqualTo((400 - 250) * slotStackMaxFraction),
+    );
+  });
+}
+
+/// Run 7's first dialog: a `select` of [count] options, `Option 0` to `Option <count - 1>`.
+UiCustomInput longSelect(int count) => UiCustomInput(
+  runId: '7',
+  ext: 'asker',
+  n: 1,
+  catalogId: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+  componentsJson: jsonEncode([
+    {
+      'id': 'root',
+      'component': 'Column',
+      'children': [for (var i = 0; i < count; i++) 'o$i'],
+    },
+    for (var i = 0; i < count; i++) ...[
+      {
+        'id': 'o$i',
+        'component': 'Button',
+        'child': 'l$i',
+        'action': {
+          'event': {
+            'name': 'select',
+            'context': {'index': i},
+          },
+        },
+      },
+      {'id': 'l$i', 'component': 'Text', 'text': 'Option $i'},
+    ],
+  ]),
+  dataJson: '{}',
+  title: 'Pick',
+);

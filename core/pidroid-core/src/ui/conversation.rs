@@ -22,7 +22,8 @@ use crate::vfs::path::check_folder;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
-    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiSlot, UiToolCall,
+    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiRunRow, UiSlot,
+    UiToolCall,
 };
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
@@ -133,6 +134,21 @@ pub enum FeedEntry {
         ext: Option<String>,
         #[serde(default)]
         ver: Option<String>,
+        #[serde(default, deserialize_with = "truncated")]
+        truncated_bytes: u64,
+    },
+    /// An extension run's row (spec §5.6 "Approvals in runs"): its task id, and the command
+    /// with its args, or the tapped action's name.
+    Run {
+        id: String,
+        task_id: String,
+        ext: String,
+        #[serde(default)]
+        command: Option<String>,
+        #[serde(default)]
+        args: Option<String>,
+        #[serde(default)]
+        action: Option<String>,
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
@@ -377,6 +393,7 @@ pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>,
             created_ms: row.created_ms,
             updated_ms: row.updated_ms,
             pinned: row.pinned,
+            waiting: false,
         });
     }
     let num = |id: &str| id.parse::<u64>().unwrap_or(0);
@@ -563,12 +580,32 @@ impl FeedEntry {
                     + ext.as_ref().map_or(0, String::len)
                     + ver.as_ref().map_or(0, String::len)
             }
+            Self::Run {
+                id,
+                task_id,
+                ext,
+                command,
+                args,
+                action,
+                ..
+            } => {
+                id.len()
+                    + task_id.len()
+                    + ext.len()
+                    + [command, args, action]
+                        .iter()
+                        .map(|s| s.as_ref().map_or(0, String::len))
+                        .sum::<usize>()
+            }
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            Self::User { id, .. } | Self::Assistant { id, .. } | Self::ToolResult { id, .. } => id,
+            Self::User { id, .. }
+            | Self::Assistant { id, .. }
+            | Self::ToolResult { id, .. }
+            | Self::Run { id, .. } => id,
         }
     }
 
@@ -581,6 +618,9 @@ impl FeedEntry {
                 truncated_bytes, ..
             }
             | Self::ToolResult {
+                truncated_bytes, ..
+            }
+            | Self::Run {
                 truncated_bytes, ..
             } => *truncated_bytes,
         }
@@ -645,6 +685,21 @@ impl FeedEntry {
                 cap_opt_json(details, cut);
                 cap_opt_id(ext, cut);
                 cap_opt_id(ver, cut);
+            }
+            Self::Run {
+                task_id,
+                ext,
+                command,
+                args,
+                action,
+                truncated_bytes: cut,
+                ..
+            } => {
+                cap_id(task_id, cut);
+                cap_id(ext, cut);
+                cap_opt_id(command, cut);
+                cap_opt_text(args, cut);
+                cap_opt_id(action, cut);
             }
         }
     }
@@ -889,7 +944,7 @@ impl ConvHolder {
         let mut start = self.entries.len();
         for (i, e) in self.entries.iter().enumerate().rev() {
             let n = match e {
-                FeedEntry::User { .. } => 1,
+                FeedEntry::User { .. } | FeedEntry::Run { .. } => 1,
                 FeedEntry::ToolResult { call_id, .. } => {
                     results.insert(call_id);
                     1
@@ -1051,7 +1106,7 @@ impl ConvHolder {
                         open.insert(&c.id, i);
                     }
                 }
-                FeedEntry::User { .. } => {}
+                FeedEntry::User { .. } | FeedEntry::Run { .. } => {}
             }
         }
         let mut items = Vec::with_capacity(shown.len());
@@ -1070,6 +1125,7 @@ impl ConvHolder {
                     text: text.clone(),
                     error: None,
                     tool: None,
+                    run: None,
                     origin: origin.clone(),
                     skill: skill.clone(),
                     template: template.clone(),
@@ -1092,6 +1148,7 @@ impl ConvHolder {
                             text: thinking.clone().unwrap_or_default(),
                             error: None,
                             tool: None,
+                            run: None,
                             origin: None,
                             skill: None,
                             template: None,
@@ -1107,6 +1164,7 @@ impl ConvHolder {
                             text: text.clone(),
                             error: error.clone(),
                             tool: None,
+                            run: None,
                             origin: None,
                             skill: None,
                             template: None,
@@ -1135,6 +1193,44 @@ impl ConvHolder {
                     if !joined.contains(&i) {
                         items.push(tool_item(id, call_id, name, None, Some(e)));
                     }
+                }
+                FeedEntry::Run {
+                    id,
+                    task_id,
+                    ext,
+                    command,
+                    args,
+                    action,
+                    ..
+                } => {
+                    // A row names a command or an action, never both.
+                    let (command, action) = match (command, action) {
+                        (Some(c), _) => (Some(c.clone()), None),
+                        (None, a) => (None, a.clone()),
+                    };
+                    items.push(UiItem {
+                        key: id.clone(),
+                        kind: UiItemKind::Run,
+                        text: String::new(),
+                        error: None,
+                        tool: None,
+                        run: Some(UiRunRow {
+                            task_id: task_id.clone(),
+                            ext: ext.clone(),
+                            args: if command.is_some() {
+                                args.clone().unwrap_or_default()
+                            } else {
+                                String::new()
+                            },
+                            command,
+                            action,
+                        }),
+                        origin: None,
+                        skill: None,
+                        template: None,
+                        redacted: false,
+                        truncated_bytes: to_i64(e.truncated()),
+                    });
                 }
             }
         }
@@ -1199,6 +1295,7 @@ fn tool_item(
             ext,
             ver,
         }),
+        run: None,
         origin: None,
         skill: None,
         template: None,

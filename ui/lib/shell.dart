@@ -8,9 +8,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'catalog.dart' show SurfaceServices;
 import 'composer.dart';
 import 'conversation/conversation_list_page.dart' show ConversationTitle;
 import 'conversation/conversation_page.dart';
+import 'conversation/ui_slots.dart';
 import 'conversation/model_picker.dart'
     show newConversationWithPick, withModelPick;
 import 'gateway/gateway.dart';
@@ -66,8 +68,7 @@ class PidroidApp extends StatelessWidget {
 const maxAttachments = 8;
 
 /// A refused submission's snackbar: Rust's message for the refusals it words for the user
-/// (`invalid`, `not_running`, `limit`, `model_unavailable`), fixed text for anything else
-/// (Task 12's rule).
+/// (`invalid`, `not_running`, `limit`, `model_unavailable`), fixed text for anything else.
 String sendFailure(Object e) => switch (e) {
   UiError(code: 'invalid' || 'not_running' || 'limit' || 'model_unavailable') =>
     e.message,
@@ -104,9 +105,14 @@ final _tapRoute = RegExp(
   r'^tap:(\d{1,19}):([A-Za-z0-9_-]{16,64}):([A-Za-z0-9_-]{1,64})$',
 );
 
+/// The snackbar text of an extension run's message: the extension's name, then the run's text
+/// (Rust cleaned and cut it).
+String runNoticeText(UiRunNotice n) => '${n.ext}: ${n.message}';
+
 /// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
 /// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but
-/// Settings.
+/// Settings. On Chat, the conversation shown's extension widgets sit above and below the
+/// composer, and an extension run's dialog takes the composer's place until it is answered.
 class PidroidShell extends StatefulWidget {
   const PidroidShell({super.key, required this.gateway, required this.host});
 
@@ -142,9 +148,17 @@ class _PidroidShellState extends State<PidroidShell> {
   int _approvals = 0;
   StreamSubscription<UiStatus>? _statusSub;
   StreamSubscription<UiInbox>? _inboxSub;
+  StreamSubscription<UiRunNotice>? _runNoticesSub;
   StreamSubscription<String>? _routeSub;
   StreamSubscription<UiConversation>? _conversationSub;
   StreamSubscription<List<UiConversationMeta>>? _conversationsSub;
+  StreamSubscription<UiSlots>? _slotsSub;
+  StreamSubscription<UiLive>? _liveSub;
+
+  /// The UI slots of [_current] (`null` until Rust's first push for it), and the live state
+  /// their `/app` data comes from.
+  UiSlots? _slots;
+  UiLive? _live;
 
   /// The conversation Rust shows (`null` before its first value): attachments are imported
   /// for it, and staged ones are dropped when it changes (they belong to their conversation).
@@ -192,9 +206,12 @@ class _PidroidShellState extends State<PidroidShell> {
     _lifecycle.dispose();
     _statusSub?.cancel();
     _inboxSub?.cancel();
+    _runNoticesSub?.cancel();
     _routeSub?.cancel();
     _conversationSub?.cancel();
     _conversationsSub?.cancel();
+    _slotsSub?.cancel();
+    _liveSub?.cancel();
     _composer.dispose();
     super.dispose();
   }
@@ -208,8 +225,10 @@ class _PidroidShellState extends State<PidroidShell> {
   void _subscribe() {
     _statusSub?.cancel();
     _inboxSub?.cancel();
+    _runNoticesSub?.cancel();
     _conversationSub?.cancel();
     _conversationsSub?.cancel();
+    _liveSub?.cancel();
     try {
       _status = _gateway.statusNow();
       _attached = true;
@@ -238,9 +257,16 @@ class _PidroidShellState extends State<PidroidShell> {
       (inbox) => setState(() => _approvals = inbox.approvals.length),
       onError: (Object _) {},
     );
+    // An extension run's message (a tap on its surface, or its command): shown briefly, naming
+    // the extension, whichever conversation the run ran in.
+    _runNoticesSub = _gateway.runNotices().listen(
+      (n) => _tell(runNoticeText(n)),
+      onError: (Object _) {},
+    );
     _conversationSub = _gateway.conversation().listen((c) {
       if (c.conversationId.isNotEmpty && c.conversationId != _current) {
         setState(() => _current = c.conversationId);
+        _watchSlots();
       }
       _noneShown = c.conversationId.isEmpty;
       _showing(c.conversationId);
@@ -249,6 +275,39 @@ class _PidroidShellState extends State<PidroidShell> {
       (rows) => setState(() => _conversations = rows),
       onError: (Object _) {},
     );
+    _liveSub = _gateway.live().listen(
+      (l) => setState(() => _live = l),
+      onError: (Object _) {},
+    );
+    _watchSlots();
+  }
+
+  /// Watches the UI slots of [_current] (none before a conversation is shown); a push for
+  /// another conversation is ignored.
+  void _watchSlots() {
+    _slotsSub?.cancel();
+    _slotsSub = null;
+    _slots = null;
+    final current = _current;
+    if (current == null) return;
+    _slotsSub = _gateway.uiSlots(current).listen((s) {
+      if (s.conversationId == _current) setState(() => _slots = s);
+    }, onError: (Object _) {});
+  }
+
+  /// The dialog an extension run shows in [_current], while Chat shows it.
+  UiCustomInput? get _customInput =>
+      _tab == ShellTab.chat ? _slots?.customInput : null;
+
+  /// Cancels [input] (its close button, or Back): the run's dialog resolves with nothing. A
+  /// refusal (answered meanwhile, or the run ended) is not reported: Rust's next push shows
+  /// what is current.
+  Future<void> _cancelCustomInput(UiCustomInput input) async {
+    try {
+      await _gateway.answerCustomInput(input.runId, input.n, null);
+    } on UiError catch (e) {
+      if (kDebugMode) debugPrint('PidroidUi custom input cancel: ${e.message}');
+    }
   }
 
   /// The files [_requesting] took out of the composer, with the conversation they belong to,
@@ -367,7 +426,7 @@ class _PidroidShellState extends State<PidroidShell> {
   /// rethrown, so the composer puts the text and files back. A run that failed after its
   /// input was admitted returns normally (nothing to send again: no duplicate) and is
   /// reported with fixed text: its reason is runtime text, shown in the feed inside an
-  /// `AgentContentFrame` (Task 12's rule, as for Retry). A model pi-ai no longer lists asks
+  /// `AgentContentFrame` (as for Retry). A model pi-ai no longer lists asks
   /// for another for the conversation shown first, then sends again ([withModelPick]). With no
   /// conversation shown at all (first run, spec C5), the send starts one first, through the
   /// required picker when no default is stored ([newConversationWithPick]), and goes to it.
@@ -426,14 +485,34 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// **Stop** in the composer: asks Rust to end the running send's turn ([Gateway.stopTurn]:
-  /// Rust stops the conversation it submitted to, so no id is guessed here); the send then
-  /// completes. A refusal is reported, and the send is no longer treated as stopped: a real
-  /// failure later shows its error and puts the text back.
+  /// A command chosen in the composer's `/` sheet: runs it in the conversation shown, with
+  /// [args] the composer's text, and shows Chat, where its row appears. With no conversation
+  /// shown there is nowhere to run it; a refusal is told.
+  Future<void> _runCommand(String id, String args) async {
+    final current = _current;
+    if (current == null) {
+      _tell('Open a conversation to run a command in.');
+      return;
+    }
+    setState(() => _tab = ShellTab.chat);
+    try {
+      await _gateway.runCommand(current, id, args);
+    } on UiError catch (e) {
+      _tell(e.message);
+    } catch (_) {
+      _tell("Couldn't run the command; try again.");
+    }
+  }
+
+  /// **Stop** in the composer or a run's dialog: asks Rust to end the running send's turn
+  /// ([Gateway.stopTurn]: Rust stops the conversation it submitted to, so no id is guessed for
+  /// it) and the extension runs of the conversation shown; the send then completes. A refusal
+  /// is reported, and the send is no longer treated as stopped: a real failure later shows its
+  /// error and puts the text back.
   Future<void> _stop() async {
     _stopAsked = true;
     try {
-      await _gateway.stopTurn();
+      await _gateway.stopTurn(conversationId: _current);
     } catch (e) {
       _stopAsked = false;
       _tell(switch (e) {
@@ -443,7 +522,7 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// Shows a picker (Task 11's `Host.pickAttachments`), then imports each picked file into
+  /// Shows a picker (`Host.pickAttachments`), then imports each picked file into
   /// `/inbox/attachments/<conversation shown>/` and stages it in the composer. A file Rust
   /// refuses is reported and left out; the rest are staged.
   Future<void> _attach({required bool media}) async {
@@ -487,7 +566,7 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// The conversation menu's Save as Markdown… (plan 2f): Rust exports the conversation shown
+  /// The conversation menu's Save as Markdown…: Rust exports the conversation shown
   /// and stages the file; the system save picker (suggesting its name) picks where it goes,
   /// then the host copies it there. Cancelling the picker does nothing.
   Future<void> _saveMarkdown(String conversation) async {
@@ -502,7 +581,7 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// The conversation menu's Share as Markdown (plan 2f): Rust exports the conversation shown
+  /// The conversation menu's Share as Markdown: Rust exports the conversation shown
   /// and stages the file; the host shows the share chooser for it.
   Future<void> _shareMarkdown(String conversation) async {
     try {
@@ -599,7 +678,11 @@ class _PidroidShellState extends State<PidroidShell> {
     ShellTab.chat =>
       _status.status != 'running'
           ? _StatusPlaceholder(status: _status)
-          : ConversationPage(gateway: _gateway, host: widget.host),
+          : ConversationPage(
+              gateway: _gateway,
+              host: widget.host,
+              liveRuns: _slots?.liveRuns ?? const [],
+            ),
     ShellTab.settings => SettingsPage(
       gateway: _gateway,
       host: widget.host,
@@ -631,14 +714,51 @@ class _PidroidShellState extends State<PidroidShell> {
     // Home, and Home leaves the app. A PopScope that cannot pop vetoes the route's pop before
     // its local history (the drawer's entry) is asked (`ModalRoute.popDisposition`), so it
     // can pop while the drawer is open.
+    // A run's dialog on Chat takes Back first: it is cancelled, and Chat stays.
+    final custom = _customInput;
     return PopScope(
       canPop: _tab == ShellTab.home || _drawerOpen,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) setState(() => _tab = ShellTab.home);
+        if (didPop) return;
+        if (custom != null) {
+          unawaited(_cancelCustomInput(custom));
+        } else {
+          setState(() => _tab = ShellTab.home);
+        }
       },
       child: _scaffold(context),
     );
   }
+
+  /// Extension UI around the composer, in [SurfaceServices]: only on Chat, for the
+  /// conversation shown.
+  Widget _slotUi(Widget Function(String conversation, UiSlots slots) build) {
+    final current = _current;
+    final slots = _slots;
+    if (_tab != ShellTab.chat || current == null || slots == null) {
+      return const SizedBox.shrink();
+    }
+    return SurfaceServices(
+      gateway: _gateway,
+      host: widget.host,
+      openUrl: _openSurfaceLink,
+      child: build(current, slots),
+    );
+  }
+
+  /// The extension widgets above or below the composer.
+  Widget _slotStack({required bool above}) => _slotUi(
+    (current, slots) => UiSlotStack(
+      surfaces: above ? slots.aboveComposer : slots.belowComposer,
+      conversationId: current,
+      live: _live,
+    ),
+  );
+
+  /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
+  /// catalogs across rebuilds.
+  Future<void> _openSurfaceLink(Uri url) =>
+      openSurfaceLink(context, _gateway, widget.host, url);
 
   Widget _scaffold(BuildContext context) {
     return Scaffold(
@@ -665,28 +785,51 @@ class _PidroidShellState extends State<PidroidShell> {
         onRequestFailed: _requestFailed,
       ),
       body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: KeyedSubtree(
-                key: ValueKey(_generation),
-                child: IndexedStack(
-                  index: _tab.index,
-                  children: [for (final t in ShellTab.values) _page(t)],
+        // The body's height follows the keyboard: a run's dialog takes its share of it.
+        child: LayoutBuilder(
+          builder: (context, box) => Column(
+            children: [
+              Expanded(
+                child: KeyedSubtree(
+                  key: ValueKey(_generation),
+                  child: IndexedStack(
+                    index: _tab.index,
+                    children: [for (final t in ShellTab.values) _page(t)],
+                  ),
                 ),
               ),
-            ),
-            // The composer sends to the conversation Rust shows: not from Settings.
-            if (_tab != ShellTab.settings)
-              Composer(
-                state: _composer,
-                onSend: _send,
-                onStop: _stop,
-                onAttach: _attach,
-                skills: _gateway.skills,
-                templates: _gateway.promptTemplates,
-              ),
-          ],
+              _slotStack(above: true),
+              // A run's dialog takes the composer's place on Chat until it is answered.
+              if (_customInput case final custom?)
+                _slotUi(
+                  (current, _) => UiCustomInputView(
+                    key: ValueKey('${custom.runId}/${custom.n}'),
+                    input: custom,
+                    conversationId: current,
+                    live: _live,
+                    onCancel: () => unawaited(_cancelCustomInput(custom)),
+                    onStop: () => unawaited(_stop()),
+                    room: box.maxHeight,
+                  ),
+                )
+              // The composer sends to the conversation Rust shows: not from Settings.
+              else if (_tab != ShellTab.settings)
+                Composer(
+                  state: _composer,
+                  onSend: _send,
+                  onStop: _stop,
+                  runsLive:
+                      _tab == ShellTab.chat &&
+                      (_slots?.liveRuns.isNotEmpty ?? false),
+                  onAttach: _attach,
+                  skills: _gateway.skills,
+                  templates: _gateway.promptTemplates,
+                  commands: _gateway.commands,
+                  onCommand: _runCommand,
+                ),
+              _slotStack(above: false),
+            ],
+          ),
         ),
       ),
     );
@@ -734,7 +877,7 @@ class _StatusPlaceholder extends StatelessWidget {
   }
 }
 
-/// A surface's `openUrl` (Task 15, G2): asks Rust to open [url] exactly as a2ui_core passed it
+/// A surface's `openUrl`: asks Rust to open [url] exactly as a2ui_core passed it
 /// (`Gateway.openLink`, `device:intents.open`). On `ask` it shows the pending approval's
 /// trusted [ApprovalCard] at once in a dialog on the root navigator, the card's every text
 /// from Rust's pending approvals (the Inbox and the notification show it too); `denied` and

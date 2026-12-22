@@ -295,3 +295,44 @@ test("own_code_doc_listed_and_names_real_tools", () => {
   // The README tells the agent about the flow in the words the tools use.
   for (const name of ["propose_source_change", "git"]) assert.ok(readme.includes(`\`${name}\``), name);
 });
+
+// The extension UI page is PiDroid's own: no pi-coding-agent attribution, linked from the README, extensions.md and the
+// import table, and its limits are the core's.
+test("extension_ui_doc_is_linked_and_matches_the_core", () => {
+  const page = fs.readFileSync("agent-docs/docs/extension-ui.md", "utf8");
+  assert.ok(!page.includes("pi-coding-agent"), "PiDroid's own page carries no attribution line");
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  assert.ok(readme.includes("(docs/extension-ui.md)"), "README links the page");
+  assert.ok(doc.includes("(extension-ui.md)"), "extensions.md links the page");
+  assert.ok(section("Available Imports").includes("| `pidroid:ui` |") && section("Available Imports").includes("(extension-ui.md"));
+  for (const heading of [
+    "Commands",
+    "UI slots",
+    "Custom input and dialogs",
+    "Taps",
+    "Approvals in commands and taps",
+    "App actions",
+    "Tool views",
+    "Generated UI",
+    "Pinned surfaces",
+  ]) {
+    assert.ok(page.includes(`\n## ${heading}\n`), heading);
+  }
+  assert.ok(page.includes("examples/extensions/plan-notes/"));
+  // The numbers the page names are the core's and the app's.
+  const slots = fs.readFileSync("../core/pidroid-core/src/ui_slots.rs", "utf8");
+  const keys = /MAX_KEYS_PER_SLOT: i64 = (\d+);/.exec(slots)[1];
+  const kib = /MAX_SLOT_ENTRY_BYTES: usize = (\d+) \* 1024;/.exec(slots)[1];
+  assert.ok(page.includes(`${keys} keys`), "keys per slot");
+  assert.ok(page.includes(`${kib} KiB`), "entry size");
+  const runs = fs.readFileSync("../core/pidroid-core/src/ui_runs.rs", "utf8");
+  assert.equal(/MAX_RUN_NOTICES: u32 = (\d+);/.exec(runs)[1], "3");
+  assert.ok(page.includes("At most three messages per run"), "notices per run");
+  assert.ok(page.includes(`${/MAX_NOTICE_CHARS: usize = (\d+);/.exec(runs)[1]} characters`), "notice length");
+  assert.ok(page.includes(`${/MAX_TITLE_CHARS: usize = (\d+);/.exec(runs)[1]} characters`), "title length");
+  const ui = fs.readFileSync("../ui/lib/conversation/ui_slots.dart", "utf8");
+  assert.ok(page.includes(`${/slotSurfaceMaxHeight = (\d+)/.exec(ui)[1]} dp`), "widget height");
+  assert.ok(page.includes("40%") && /slotStackMaxFraction = 0\.4;/.test(ui), "stack share");
+  const cmd = fs.readFileSync("src/pidroid/ui.ts", "utf8");
+  assert.ok(page.includes("`^[a-z][a-z0-9-]{0,31}$`") && cmd.includes("/^[a-z][a-z0-9-]{0,31}$/"), "command names");
+});

@@ -29,6 +29,7 @@
     "src/node-shims/buffer-inject.ts"
   ],
   "otherExtensions": {
+    "ext-run": [],
     "fit-images": [],
     "image-budget": [],
     "tool-search": [
@@ -40,6 +41,13 @@
     ]
   },
   "pidroidModules": {
+    "ui": [
+      "ext",
+      "setSlot",
+      "updateSlot",
+      "onAction",
+      "registerCommand"
+    ],
     "surface": [
       "ext",
       "update",

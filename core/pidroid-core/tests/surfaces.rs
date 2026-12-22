@@ -287,7 +287,7 @@ async fn old_version_refused() {
     match status {
         AppStatus::Failed(text) => {
             assert!(text.contains("Clear storage"), "{text}");
-            assert!(text.contains("version 2"), "{text}");
+            assert!(text.contains("version 3"), "{text}");
             assert!(text.contains("version 1"), "{text}");
         }
         other => panic!("expected Failed, got {other:?}"),

@@ -1,0 +1,271 @@
+// `pidroid:ui`: draws A2UI surfaces in the app's UI slots, over the Rust `ui_slot_set` and `ui_slot_update` host
+// functions. A slot surface belongs to the extension that set it, under a key the extension picks; setting the same
+// (slot, key) again replaces it, and `undefined` removes it. Rust authorizes `write /ui/surfaces` (default allow),
+// checks the surface against the slot's catalog and size caps, and applies it all or nothing. Surfaces vanish with the
+// extension (disable, uninstall) and are dropped at boot when their extension did not load.
+//
+// `onAction` registers the extension's handler for taps on its slot surfaces, and `registerCommand` a command the user
+// runs from the composer's `/` sheet. Rust routes each tap to the extension that holds the tapped surface, and each
+// command to the extension that registered it, and the runtime's `pidroid.ext-run` task (src/runs) calls the handler
+// (spec docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). The handlers live
+// here, in maps keyed by extension that the extensions' modules fill as they load (every boot). Rust clears an
+// extension's handlers (`forgetExtensionUi`) before it loads a version of it, and `uninstallExtension` clears them
+// too. Whenever the commands change, the whole list goes to Rust (`ui_commands`), which names them in the sheet.
+import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import { callOf } from "../approvals.ts";
+import { hostCall, hostCallUntil } from "../host.ts";
+
+/** How a run's `ctx.ui.notify` message reads: the app's transient message shows it. */
+export type NotifyLevel = "info" | "warning" | "error";
+
+/** A surface a run shows in place of the composer: A2UI components, data and catalog as for a slot surface. */
+export interface CustomSurface {
+  components: unknown[];
+  data?: unknown;
+  catalogId?: string;
+}
+
+/** How the user answered a custom input: the A2UI action of the component they tapped (its `name` and `context`). */
+export interface CustomAnswer {
+  name: string;
+  context: Record<string, unknown>;
+}
+
+/**
+ * A run's UI. `notify` shows a message naming the extension as a transient message in the app (at most three a run).
+ *
+ * The dialogs show a surface in place of the conversation's composer and resolve with the user's answer; a cancel
+ * (Android Back, or the close button) resolves `custom`, `select` and `input` with `undefined` and `confirm` with
+ * `false`. `custom` resolves with the action of the first tapped component that has an `event` action. A dialog ends
+ * the run's step: the run sleeps until it is answered, also across restarts, then the handler runs again from its
+ * top, and each dialog it already passed returns its stored answer at once. So code before a dialog runs again on
+ * every answer (a `notify` there shows again): keep its side effects idempotent, or do them after the last dialog.
+ * Await one dialog before asking the next. One custom input shows per conversation at a time; later ones wait in
+ * order, and they show only while their conversation is open.
+ */
+export interface RunUi {
+  notify(message: string, level?: NotifyLevel): void;
+  custom(surface: CustomSurface, opts?: { title?: string }): Promise<CustomAnswer | undefined>;
+  /** One button per option; the option tapped. */
+  select(title: string, options: string[]): Promise<string | undefined>;
+  /** `message` with No and Yes buttons; `true` for Yes. */
+  confirm(title: string, message: string): Promise<boolean>;
+  /** A text field and OK; the text entered. */
+  input(title: string, placeholder?: string): Promise<string | undefined>;
+}
+
+/**
+ * How `sendUserMessage` delivers its message. `deliverAs` applies while the agent is answering: `followUp` (the
+ * default) waits for the answer to end and starts the next one, `steer` joins the current answer after its tool round.
+ * `triggerTurn: false` never starts an answer: the message is added to the conversation, and the model reads it with
+ * the next message the user sends.
+ */
+export interface SendUserMessageOptions {
+  deliverAs?: "steer" | "followUp";
+  triggerTurn?: boolean;
+}
+
+/**
+ * What a run's handler gets besides its request: the conversation the run belongs to, a signal aborted when the run is
+ * stopped (pass it to `fetch`, so Rust names the run's requests by its lease), the run's UI, and `sendUserMessage`,
+ * which sends `text` to the conversation as the user's own message. A run's messages are sent once each: a rerun of
+ * the handler (after a dialog's answer) sends the ones it already sent again, and the conversation drops those
+ * repeats, matching each by its place among the run's `sendUserMessage` calls. `memo` keeps a value the same across
+ * those reruns.
+ */
+export interface RunContext {
+  conversationId: string;
+  signal: AbortSignal;
+  ui: RunUi;
+  sendUserMessage(text: string, opts?: SendUserMessageOptions): Promise<void>;
+  /**
+   * The run's durable memo `name`: the value stored under it, or `undefined` when none is. With a `candidate` (any JSON
+   * value), stores it unless the memo exists, and returns the stored value: the first write wins, across reruns after
+   * a dialog and across restarts. Code before a dialog reruns, so `await ctx.memo("order", crypto.randomUUID())` gives
+   * an external call the same idempotency key on every pass.
+   */
+  memo<T extends JsonValue>(name: string): Promise<T | undefined>;
+  memo<T extends JsonValue>(name: string, candidate: T): Promise<T>;
+}
+
+/** A tap on one of the extension's slot surfaces: the A2UI action's `name` and `context`, and the surface's slot and key. */
+export interface SlotAction {
+  name: string;
+  context: Record<string, unknown>;
+  slot: string;
+  key: string;
+}
+
+export type ActionHandler = (action: SlotAction, ctx: RunContext) => Promise<void>;
+/** A command's handler: the text typed after the command, and the run's context. */
+export type CommandHandler = (args: string, ctx: RunContext) => Promise<void>;
+
+/** A command as an extension registers it: what the `/` sheet shows under its name, and its handler. */
+export interface CommandSpec {
+  description: string;
+  handler: CommandHandler;
+}
+
+/** A command's name: a lowercase letter, then up to 31 lowercase letters, digits and `-`. */
+export const COMMAND_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** Each extension's `onAction` handler. */
+const actionHandlers = new Map<string, ActionHandler>();
+/** Each extension's commands, by name; `commandHandlerOf` reads them for a command run. */
+const commandHandlers = new Map<string, Map<string, CommandSpec>>();
+
+/** The command list Rust last took (`ui_commands`), as JSON; a report goes only when the list changed. */
+let reportedCommands = "[]";
+/** A report is due at the end of the current job, so one module's registrations go in one report. */
+let reportDue = false;
+
+/** Every registered command, by extension then name, as `ui_commands` takes them. */
+function commandList(): { ext: string; name: string; description: string }[] {
+  return [...commandHandlers].flatMap(([ext, commands]) =>
+    [...commands].map(([name, spec]) => ({ ext, name, description: spec.description })),
+  );
+}
+
+/** Reports the command list to Rust once the current job ends, if it changed since the last report. */
+function reportCommands(): void {
+  if (reportDue) return;
+  reportDue = true;
+  queueMicrotask(() => {
+    reportDue = false;
+    const commands = commandList();
+    const json = JSON.stringify(commands);
+    if (json === reportedCommands) return;
+    reportedCommands = json;
+    hostCall("ui_commands", { commands }).catch(e => {
+      // The next change reports the whole list again.
+      reportedCommands = "";
+      console.warn(`pidroid: the command list was not reported: ${e instanceof Error ? e.message : String(e)}`);
+    });
+  });
+}
+
+/** Extension `ext`'s `onAction` handler, if it registered one. */
+export function actionHandlerOf(ext: string): ActionHandler | undefined {
+  return actionHandlers.get(ext);
+}
+
+/** Extension `ext`'s handler of command `command`, if it registered one. */
+export function commandHandlerOf(ext: string, command: string): CommandHandler | undefined {
+  return commandHandlers.get(ext)?.get(command)?.handler;
+}
+
+/** Forgets every handler extension `ext` registered: it was uninstalled, or a version of it is about to load. */
+export function forgetExtensionUi(ext: string): void {
+  actionHandlers.delete(ext);
+  if (commandHandlers.delete(ext)) reportCommands();
+}
+
+/** An A2UI surface for a slot. `catalogId` defaults to `pidroid-app`, the app's superset catalog. */
+export interface SlotSurface {
+  components: unknown[];
+  data?: unknown;
+  catalogId?: string;
+}
+
+export function bind(ext: string): {
+  /** The extension this instance is bound to. */
+  readonly ext: string;
+  /**
+   * Sets (or, with `surface` undefined, removes) the surface under `key` in `slot` (`status`, `statusLine`,
+   * `aboveComposer` or `belowComposer`). With `opts.conversationId` the surface shows in that conversation only;
+   * `opts.order` sorts it among the slot's surfaces. Inside a tool call, pass its `context` so Rust names the call.
+   * A refusal (`CapabilityDenied`, `invalid`, `LimitExceeded`) rejects and changes nothing.
+   */
+  setSlot(
+    slot: string,
+    key: string,
+    surface: SlotSurface | undefined,
+    opts?: { conversationId?: string; order?: number },
+    context?: Context,
+  ): Promise<void>;
+  /**
+   * Sets `value` at JSON Pointer `path` in the data model of this extension's surface under `key` in `slot`, with A2UI
+   * `updateDataModel` semantics. A refusal rejects and changes nothing.
+   */
+  updateSlot(
+    slot: string,
+    key: string,
+    path: string,
+    value: unknown,
+    opts?: { conversationId?: string },
+    context?: Context,
+  ): Promise<void>;
+  /**
+   * Sets this extension's handler for taps on its slot surfaces, replacing any it set before. Each tap runs it once,
+   * in its own run: `action` is the tapped component's A2UI action (`name`, `context`) and the surface's `slot` and
+   * `key`. A handler that throws ends its run, and its error shows briefly in the app naming the extension.
+   */
+  onAction(handler: ActionHandler): void;
+  /**
+   * Registers command `name` (a lowercase letter, then up to 31 lowercase letters, digits and `-`), replacing one this
+   * extension registered under the same name. The composer's `/` sheet lists it with `description` under the
+   * Commands heading; when other extensions have a command of the same name, each of them shows with a suffix in
+   * extension load order, `/<name>:1`, `/<name>:2` (as Pi numbers them). Choosing it runs `handler` once, in its own run, with the text typed in the composer as
+   * `args`. A handler that throws ends its run, and its error shows briefly in the app naming the extension. An
+   * extension that only registers commands still exports a `defineExtension`, with `tools: []`.
+   */
+  registerCommand(name: string, spec: CommandSpec): void;
+} {
+  return {
+    ext,
+    setSlot: async (slot, key, surface, opts, context) => {
+      const call = context === undefined ? undefined : callOf(context);
+      await hostCallUntil<unknown>(
+        "ui_slot_set",
+        {
+          ext,
+          ...(call === undefined ? {} : { call }),
+          slot,
+          key,
+          ...(opts?.conversationId === undefined ? {} : { conversationId: opts.conversationId }),
+          ...(surface === undefined ? {} : { surface }),
+          ...(opts?.order === undefined ? {} : { order: opts.order }),
+        },
+        context?.abortSignal,
+      );
+    },
+    updateSlot: async (slot, key, path, value, opts, context) => {
+      if (value === undefined) throw new Error("invalid: value is undefined");
+      const call = context === undefined ? undefined : callOf(context);
+      await hostCallUntil<unknown>(
+        "ui_slot_update",
+        {
+          ext,
+          ...(call === undefined ? {} : { call }),
+          slot,
+          key,
+          ...(opts?.conversationId === undefined ? {} : { conversationId: opts.conversationId }),
+          path,
+          value,
+        },
+        context?.abortSignal,
+      );
+    },
+    onAction: handler => {
+      if (typeof handler !== "function") throw new Error("invalid: onAction takes a function");
+      actionHandlers.set(ext, handler);
+    },
+    registerCommand: (name, spec) => {
+      if (typeof name !== "string" || !COMMAND_NAME.test(name)) {
+        throw new Error("invalid: a command name is a lowercase letter, then up to 31 of a-z, 0-9 and -");
+      }
+      if (spec === null || typeof spec !== "object" || typeof spec.handler !== "function") {
+        throw new Error("invalid: registerCommand takes {description, handler}");
+      }
+      if (typeof spec.description !== "string") throw new Error("invalid: a command's description is a string");
+      let commands = commandHandlers.get(ext);
+      if (commands === undefined) {
+        commands = new Map();
+        commandHandlers.set(ext, commands);
+      }
+      commands.set(name, { description: spec.description, handler: spec.handler });
+      reportCommands();
+    },
+  };
+}

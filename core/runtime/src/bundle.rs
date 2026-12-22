@@ -13,7 +13,7 @@ pub const DURABLE_VERSION: &str = env!("PIDROID_DURABLE_VERSION");
 /// and the core refuses a child that differs; the core refuses JavaScript whose number differs
 /// (this is what refuses an edited overlay). Bump both when `core/pidroid-core/tests/interface_pin.rs`
 /// fails, then update `interface.pin`.
-pub const INTERFACE_VERSION: u32 = 6;
+pub const INTERFACE_VERSION: u32 = 7;
 
 /// The most bytes of the Durable version a `Start` answer may carry
 /// ([`crate::wire::RuntimeChild::Started`]).

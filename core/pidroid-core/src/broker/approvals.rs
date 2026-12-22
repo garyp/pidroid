@@ -35,7 +35,22 @@ const MAX_AGENT_SAYS: usize = 500;
 /// manifest keeps exactly that, `ext::manifest::is_tool_name`) plus `.`: upstream's internal
 /// codemode tools are gated under dotted names, `pi.codemode.models.classify` and
 /// `pi.codemode.models.generateImages` (pi-durable 1.8.0 `dist/codemode/models.js` L4–6).
+///
+/// An extension run's pseudo-tool, `run:<ext>/<name>` with each part such a name
+/// ([`crate::ui_runs`]), passes too; only a route Rust recorded gives a call one
+/// ([`Broker::check_json`]).
 pub(crate) fn is_gated_tool_name(tool: &str) -> bool {
+    match tool
+        .strip_prefix(crate::ui_runs::RUN_TOOL_PREFIX)
+        .and_then(|rest| rest.split_once('/'))
+    {
+        Some((ext, name)) => is_plain_tool_name(ext) && is_plain_tool_name(name),
+        None => is_plain_tool_name(tool),
+    }
+}
+
+/// 1-64 characters of `[A-Za-z0-9_.-]` ([`is_gated_tool_name`]).
+fn is_plain_tool_name(tool: &str) -> bool {
     (1..=64).contains(&tool.len())
         && tool
             .bytes()
@@ -1401,6 +1416,9 @@ struct CheckArgs {
     /// ([`Request::from_wire_text`]).
     requests: Vec<Box<serde_json::value::RawValue>>,
     agent_says: Option<String>,
+    /// An extension run's route token ([`crate::ui_runs`]): the run's pseudo-tool and
+    /// conversation are then the route's, whatever `tool` and `conversation_id` say.
+    route_token: Option<String>,
 }
 
 /// The conversation and thread a `broker_check` reports (P10): both checked to be Durable
@@ -1488,6 +1506,18 @@ impl Broker {
         self.lease_call(token).map(|c| c.tool)
     }
 
+    /// The extension a live lease token's call belongs to, from the tool the gate recorded for it
+    /// (the core's record, never the caller's claim): for a `run:<ext>/...` pseudo-tool, `<ext>`;
+    /// otherwise the owner of the tool in `tools` ([`crate::ext::ExtTools`], advisory). `None`
+    /// for an unknown or ended token, or a tool no extension is known to own.
+    pub fn lease_ext(&self, token: &str, tools: &crate::ext::ExtTools) -> Option<String> {
+        let tool = self.lease_tool(token)?;
+        match tool.strip_prefix("run:") {
+            Some(rest) => rest.split('/').next().map(str::to_owned),
+            None => tools.owner(&tool),
+        }
+    }
+
     /// The thread root a live lease token's call is attributed to; `None` for an unknown or
     /// ended token, or a call of no conversation.
     pub fn lease_thread(&self, token: &str) -> Option<String> {
@@ -1509,8 +1539,9 @@ impl Broker {
         tokens.by_token.get(token).cloned()
     }
 
-    /// Ends task `task_id` (its tool call ended): its lease token and its leases (ruling O9)
-    /// end, and its pending approvals are cancelled, so they leave the
+    /// Ends task `task_id` (its tool call or extension run ended): its lease token, its leases
+    /// (ruling O9) and its stored run record ([`crate::ui_runs`]) end, and its pending approvals are
+    /// cancelled, so they leave the
     /// pending list (and its cap) and are never delivered. A host call of it still waiting on a
     /// card ends `CapabilityRequired` ([`Broker::ask`]). Returns how many approvals it
     /// cancelled.
@@ -1523,18 +1554,24 @@ impl Broker {
         }
         self.end_waiters(|w| w.task == task_id);
         let now = self.clock.now_ms();
-        let cancelled = self.policy.with_tx(|tx| {
+        let (ended, cancelled) = self.policy.with_tx(|tx| {
+            let ended = crate::ui_runs::RunRoutes::end_in(tx, task_id)?;
             tx.execute(
                 "UPDATE grants SET consumed = 1 WHERE scope = 'once' AND consumed = 0 \
                  AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
                 [task_id],
             )?;
-            Ok(tx.execute(
+            let cancelled = tx.execute(
                 "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2, delivered = 1 \
                  WHERE task_id = ?1 AND answer IS NULL",
                 params![task_id, now as i64],
-            )?)
+            )?;
+            Ok((ended, cancelled))
         })?;
+        if ended > 0 {
+            // Its dialog, if it showed one, is gone with it.
+            self.runs().inputs_changed();
+        }
         if cancelled > 0 {
             self.changed();
         }
@@ -1548,6 +1585,45 @@ impl Broker {
     fn check_json(&self, json: &str) -> Result<Value, String> {
         let mut args: CheckArgs = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad broker_check arguments: {e}"))?;
+        // An extension run's gate: Rust's route record names its pseudo-tool, conversation and
+        // thread (spec §5.7). A run pseudo-tool any other way is refused, and so is any gate of
+        // a run's task without its token, so no call picks its own attribution or reaches a
+        // run's lease by naming its task.
+        match args.route_token.as_deref() {
+            Some(token) => {
+                let bound = self
+                    .runs
+                    .bind(token, &args.task_id, self.clock.now_ms())
+                    .map_err(|e| format!("CapabilityDenied: {e}"))?;
+                let Some(run) = bound else {
+                    return Ok(json!({
+                        "verdict": "invalid",
+                        "detail": "the run's route is unknown, used or expired",
+                    }));
+                };
+                args.tool = run.tool;
+                args.thread_id = Some(run.thread);
+                args.conversation_id = Some(run.conversation);
+            }
+            None if args.tool.starts_with(crate::ui_runs::RUN_TOOL_PREFIX) => {
+                return Ok(json!({
+                    "verdict": "invalid",
+                    "detail": "an extension run's gate names its route",
+                }));
+            }
+            None => {
+                let run = self
+                    .runs
+                    .run(&args.task_id)
+                    .map_err(|e| format!("CapabilityDenied: {e}"))?;
+                if run.is_some() {
+                    return Ok(json!({
+                        "verdict": "invalid",
+                        "detail": "an extension run's gate names its route",
+                    }));
+                }
+            }
+        }
         // The tool name and the agent's text are shown on the approval card. The name opens
         // its line, so only [`is_gated_tool_name`] names pass (fail closed); the agent's text
         // has no control or format (bidi, zero-width) characters.

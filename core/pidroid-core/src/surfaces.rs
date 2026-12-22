@@ -16,7 +16,10 @@
 //! ([`SurfaceStore::apply_messages`], scoped to the conversation). Both are capped, all or
 //! nothing. Every write ticks [`SurfaceStore::changes`], which Home follows.
 //!
-//! One schema, tagged `PRAGMA user_version = 2` ([`SURFACES_VERSION`]); any other stored
+//! The same file holds the extensions' UI slot entries (`ui_slots`, [`crate::ui_slots`]), so
+//! they show while the JS runtime is suspended.
+//!
+//! One schema, tagged `PRAGMA user_version = 3` ([`SURFACES_VERSION`]); any other stored
 //! version is refused with [`SurfaceError::Version`] (`AGENTS.md`, "Data compatibility").
 
 use std::collections::BTreeMap;
@@ -34,7 +37,7 @@ use crate::a2ui::{apply_pointer, remove_pointer, validate_components};
 /// The store's file name, in the data directory's `db/`.
 pub const SURFACES_DB: &str = "surfaces.db";
 /// The one schema version this build reads and writes.
-pub const SURFACES_VERSION: i64 = 2;
+pub const SURFACES_VERSION: i64 = 3;
 /// The only A2UI catalog accepted in 1c (`BasicCatalog.v1_0Id`).
 pub const BASIC_CATALOG_V1: &str =
     "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
@@ -65,6 +68,18 @@ const SCHEMA: &str = r#"
         updated_ms INTEGER NOT NULL,
         surface_key TEXT NOT NULL,
         conversation_id TEXT
+    );
+    CREATE TABLE ui_slots (
+        slot TEXT NOT NULL,
+        ext TEXT NOT NULL,
+        key TEXT NOT NULL,
+        conversation_id TEXT NOT NULL DEFAULT '',
+        catalog_id TEXT NOT NULL,
+        components TEXT NOT NULL,
+        data TEXT NOT NULL,
+        ord INTEGER NOT NULL,
+        set_ms INTEGER NOT NULL,
+        PRIMARY KEY (slot, ext, key, conversation_id)
     );
 "#;
 
@@ -130,7 +145,7 @@ pub struct SurfaceStore {
 }
 
 impl SurfaceStore {
-    /// Opens `db_dir/surfaces.db`, creating it (and `db_dir`) at version 2 if needed; any
+    /// Opens `db_dir/surfaces.db`, creating it (and `db_dir`) at the current version if needed; any
     /// other stored version is [`SurfaceError::Version`] and the file is left untouched.
     pub fn open(db_dir: &Path) -> Result<Self, SurfaceError> {
         std::fs::create_dir_all(db_dir)
@@ -166,7 +181,7 @@ impl SurfaceStore {
         self.changes.subscribe()
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
@@ -367,19 +382,18 @@ impl SurfaceStore {
         Ok(())
     }
 
-    fn lock(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// The pinned surfaces in Home order, read with a fresh read-only connection (no agent
-/// needed). A missing file, or one never given a schema, is an empty Home. Read defensively,
-/// since the file may come from a restored archive: rows over [`MAX_SURFACE_BYTES`] are
-/// skipped and at most [`MAX_SURFACES`] are returned.
-pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
+/// A fresh read-only connection to `db_dir/surfaces.db`, or `None` when there is nothing to
+/// read yet (no file, or one created but not yet given its schema, a start cut off in
+/// between). Any other stored version is [`SurfaceError::Version`].
+pub(crate) fn open_read_only(db_dir: &Path) -> Result<Option<Connection>, SurfaceError> {
     let path = db_dir.join(SURFACES_DB);
     if !path.exists() {
-        return Ok(vec![]);
+        return Ok(None);
     }
     let c = Connection::open_with_flags(
         &path,
@@ -388,11 +402,20 @@ pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
     harden(&c)?;
     c.busy_timeout(BUSY_TIMEOUT)?;
     match user_version(&c)? {
-        SURFACES_VERSION => {}
-        // Created but not yet given its schema (a start cut off in between).
-        0 => return Ok(vec![]),
-        other => return Err(SurfaceError::Version(other)),
+        SURFACES_VERSION => Ok(Some(c)),
+        0 => Ok(None),
+        other => Err(SurfaceError::Version(other)),
     }
+}
+
+/// The pinned surfaces in Home order, read with a fresh read-only connection (no agent
+/// needed). A missing file, or one never given a schema, is an empty Home. Read defensively,
+/// since the file may come from a restored archive: rows over [`MAX_SURFACE_BYTES`] are
+/// skipped and at most [`MAX_SURFACES`] are returned.
+pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
+    let Some(c) = open_read_only(db_dir)? else {
+        return Ok(vec![]);
+    };
     let mut stmt = c.prepare(&format!(
         "SELECT id, catalog_id, components, data, updated_ms, surface_key, conversation_id \
          FROM surfaces \
@@ -726,6 +749,21 @@ mod tests {
         drop(SurfaceStore::open(dir.path()).unwrap());
         let c = Connection::open(dir.path().join(SURFACES_DB)).unwrap();
         check_archived(&c).unwrap();
+    }
+
+    #[test]
+    fn archive_with_slot_rows_passes_check_archived() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(SurfaceStore::open(dir.path()).unwrap());
+        let c = Connection::open(dir.path().join(SURFACES_DB)).unwrap();
+        c.execute(
+            "INSERT INTO ui_slots VALUES ('status', 'e', 'k', '', ?1, '[]', '{}', 0, 1)",
+            [BASIC_CATALOG_V1],
+        )
+        .unwrap();
+        check_archived(&c).unwrap();
+        c.execute("PRAGMA user_version = 2", []).unwrap();
+        assert!(matches!(check_archived(&c), Err(SurfaceError::Version(2))));
     }
 
     #[test]

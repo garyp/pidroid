@@ -551,6 +551,110 @@ void main() {
     );
   });
 
+  // Spec §5.6 "Commands in the `/` sheet": extensions' commands list first, under Commands.
+  testWidgets('slash_sheet_lists_commands_first', (tester) async {
+    final gateway = FakeGateway()
+      ..nextCommands = const [
+        UiCommand(
+          id: 'acme/review',
+          label: '/review:1',
+          description: 'Review the diff',
+          ext: 'acme',
+        ),
+        UiCommand(
+          id: 'beta/review',
+          label: '/review:2',
+          description: "Beta's review",
+          ext: 'beta',
+        ),
+      ]
+      ..nextTemplates = [template('draft')]
+      ..nextSkills = [skill('notes')];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openSlashSheet(tester);
+    expect(find.text('Commands, prompts and skills'), findsOneWidget);
+    final commands = find.text('Commands');
+    expect(commands, findsOneWidget);
+    expect(
+      tester.getTopLeft(commands).dy,
+      lessThan(tester.getTopLeft(find.text('Prompts')).dy),
+    );
+    for (final label in ['/review:1', '/review:2']) {
+      final row = find.text(label);
+      expect(row, findsOneWidget);
+      expect(
+        tester.getTopLeft(row).dy,
+        lessThan(tester.getTopLeft(find.text('Prompts')).dy),
+      );
+      // The extension's text sits inside the agent content frame.
+      expect(
+        find.ancestor(of: row, matching: find.byType(AgentContentFrame)),
+        findsOneWidget,
+      );
+    }
+    expect(find.text('Review the diff'), findsOneWidget);
+    expect(find.text('beta'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('/review:1')).dy,
+      lessThan(tester.getTopLeft(find.text('/review:2')).dy),
+    );
+  });
+
+  testWidgets('no_commands_no_section', (tester) async {
+    final gateway = FakeGateway()..nextSkills = [skill('notes')];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openSlashSheet(tester);
+    expect(find.text('Prompts and skills'), findsOneWidget);
+    expect(find.text('Commands'), findsNothing);
+  });
+
+  testWidgets('choosing_command_runs_it_with_text_as_args', (tester) async {
+    final gateway = FakeGateway()
+      ..nextCommands = const [
+        UiCommand(
+          id: 'beta/review',
+          label: '/review:2',
+          description: "Beta's review",
+          ext: 'beta',
+        ),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    show(gateway, '7');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'the diff ');
+    await openSlashSheet(tester);
+    await tester.tap(find.text('/review:2'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('runCommand(7, beta/review, the diff)'));
+    expect(composerText(tester).text, isEmpty);
+    expect(gateway.calls.where((c) => c.startsWith('submit(')), isEmpty);
+    // Opened by typing `/` into the empty field: the `/` is no argument.
+    await tester.enterText(find.byType(TextField), '/');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('/review:2'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('runCommand(7, beta/review, )'));
+    expect(composerText(tester).text, isEmpty);
+  });
+
+  testWidgets('command_refusal_is_told', (tester) async {
+    final gateway = FakeGateway()
+      ..nextCommands = const [
+        UiCommand(id: 'acme/x', label: '/x', description: '', ext: 'acme'),
+      ]
+      ..failOn['runCommand'] = const UiError(
+        code: 'invalid',
+        message: 'That command is not available any more',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    show(gateway, '7');
+    await tester.pumpAndSettle();
+    await openSlashSheet(tester);
+    await tester.tap(find.text('/x'));
+    await tester.pumpAndSettle();
+    expect(find.text('That command is not available any more'), findsOneWidget);
+  });
+
   testWidgets('empty_prompts_text', (tester) async {
     final gateway = FakeGateway()..nextSkills = [skill('notes')];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
@@ -738,7 +842,7 @@ void main() {
     expect(find.byIcon(Icons.stop), findsOneWidget);
     await tester.tap(find.byTooltip('Stop'));
     await tester.pump();
-    expect(gateway.calls, contains('stopTurn'));
+    expect(gateway.calls, contains('stopTurn(7)'));
     turn.complete(const UiSubmitResult(status: UiSubmitStatus.stopped));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Stop'), findsNothing);
@@ -785,7 +889,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('Stop'));
     await tester.pump();
-    expect(gateway.calls, contains('stopTurn'));
+    expect(gateway.calls, contains('stopTurn(7)'));
     expect(find.text("Couldn't stop the reply; try again."), findsOneWidget);
     // Let that message go before the next one shows.
     tester

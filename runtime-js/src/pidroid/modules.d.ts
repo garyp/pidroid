@@ -6,6 +6,14 @@ declare module "pidroid:surface" {
   export const update: Surface["update"];
   export const apply: Surface["apply"];
 }
+declare module "pidroid:ui" {
+  type Ui = ReturnType<typeof import("./ui.ts").bind>;
+  export const ext: Ui["ext"];
+  export const setSlot: Ui["setSlot"];
+  export const updateSlot: Ui["updateSlot"];
+  export const onAction: Ui["onAction"];
+  export const registerCommand: Ui["registerCommand"];
+}
 declare module "pidroid:html" {
   type Html = ReturnType<typeof import("./html.ts").bind>;
   export const ext: Html["ext"];

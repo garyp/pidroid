@@ -1,0 +1,19 @@
+---
+id: pid-j75v
+status: open
+deps: [pid-3q46]
+links: []
+created: 2026-12-19T00:00:00Z
+type: bug
+priority: 2
+tags: [phase-8, review, core, ui, ux]
+---
+# Show failed runs as failed in the run row, not Done
+
+**Problem:** the conversation's run row maps every run that is not live and not waiting to `RunRowStatus.done`, which reads "Done" (`ui/lib/conversation/run_row.dart:20-31`). A run that failed (the handler threw, its gate refused it, or it ended with a failure notice) reads Done too, because the run's outcome is not stored: the run record ends at its terminal state (`core/pidroid-core/src/ui_runs.rs`). The failure snackbar does show (the run's failure message always shows, see `runtime-js/agent-docs/docs/extension-ui.md`), but the row still reads Done afterwards. Spec: `docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md` section 5.6.
+
+**Fix:** store the outcome (done, failed, aborted) with the run's record and show it in the row.
+
+## Acceptance Criteria
+
+A run whose handler throws shows "Failed" in its row, and an aborted run shows "Stopped" (a widget test for each status). A change to the stored format follows AGENTS.md "Data compatibility": no release has shipped yet, so bump the format version with no migration.

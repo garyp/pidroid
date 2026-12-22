@@ -2,7 +2,7 @@
 id: pid-ujws
 status: closed
 deps: []
-links: [pid-cuid]
+links: [pid-cuid, pid-bund]
 created: 2026-12-15T00:29:08Z
 type: bug
 priority: 2

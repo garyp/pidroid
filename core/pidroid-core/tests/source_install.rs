@@ -1668,3 +1668,28 @@ async fn starts_that_fail_before_the_code_runs_do_not_count_toward_parking() {
     assert_eq!(active(dir.path()), Some(id));
     within("close", agent.close()).await.unwrap();
 }
+
+/// A built-in's runs record the build that runs as their version, so a switch to another
+/// generation of PiDroid's own code (an install or a rollback) outdates them, as a new version
+/// outdates an installed extension's runs (spec §5.6).
+#[tokio::test]
+async fn builtin_run_version_follows_the_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), scripts(&[propose_call("first")]), Build::Base).await;
+    let version = || rig.agent.debug_run_version("fs-search").unwrap().unwrap();
+    let base = version();
+    assert!(
+        base.starts_with("builtin:") && base.len() > "builtin:".len(),
+        "{base}"
+    );
+    let id = rig.propose_comment("\n// one\n").await;
+    rig.agent.answer_source_proposal(&id, true).unwrap();
+    rig.booted(2).await;
+    let installed = version();
+    assert_ne!(installed, base);
+    within("rollback", rig.agent.set_js_generation(None))
+        .await
+        .unwrap();
+    rig.booted(3).await;
+    assert_eq!(version(), base);
+}

@@ -301,6 +301,13 @@ class Writer {
       if (labels.length > 0) this.block(labels.join(" · "));
       return;
     }
+    if (f.role === "run") {
+      // An extension run's row: what ran, never what the extension did (that is not in the transcript).
+      this.flushCalls();
+      const what = f.command === undefined ? `action ${codeSpan(oneLine(f.action ?? ""))}` : codeSpan(oneLine(`/${f.command} ${f.args ?? ""}`.trim()));
+      this.block(`*Ran ${what} · ${inline(f.ext)}*`);
+      return;
+    }
     if (f.role === "assistant") {
       this.flushCalls();
       this.heading("PiDroid");

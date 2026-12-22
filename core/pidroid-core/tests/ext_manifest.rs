@@ -59,6 +59,7 @@ fn builtin_names_are_embedded_and_reserved() {
         "stamp",
         "fit-images",
         "image-budget",
+        "ext-run",
         "debug-tools",
         "extension-install",
         "media",

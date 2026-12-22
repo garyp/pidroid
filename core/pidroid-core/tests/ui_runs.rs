@@ -1,0 +1,1441 @@
+//! Taps on extension slot surfaces run the owner's `onAction` in a `pidroid.ext-run` task, not
+//! a model turn (spec §5.6 "Routing", "One runner task"); the run's lease is bound by Rust's
+//! own route record and attributed to the extension (spec §5.7). A run's dialogs show as its
+//! conversation's custom input, one at a time, and survive the agent closing and the process
+//! restarting; turning the extension off or replacing it, and Stop, abort its runs. Commands
+//! extensions register list in the `/` sheet with clash suffixes and run in their own runs,
+//! each with a row in its conversation that holds its approval cards.
+
+mod common;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{inline, install, script, test_config, within};
+use pidroid_core::agent::SubmitOutcome;
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::broker::capability::Defaults;
+use pidroid_core::broker::{ApprovalAnswer, Broker, GrantScope, ManualClock};
+use pidroid_core::ext::ExtTools;
+use pidroid_core::policy::PolicyStore;
+use pidroid_core::surfaces::BASIC_CATALOG_V1;
+use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
+use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage};
+use pidroid_core::ui_runs::{
+    read_custom_input, read_live_runs, RunRecord, UiRunNotice, ROUTE_TTL_MS,
+};
+use pidroid_core::ui_slots::{read_slots, SlotEntry, SlotName, SlotSurfaceIn};
+use pidroid_core::waker::RecordingPlatform;
+use serde_json::{json, Value};
+use test_support::ScriptedServer;
+
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+/// The first listed conversation (Durable's root, 1, is hidden).
+const FIRST: &str = "2";
+
+// ---- The run's lease, on the broker ----
+
+fn broker() -> (tempfile::TempDir, Arc<ManualClock>, Arc<Broker>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let broker = Broker::new(store, Defaults::default(), clock.clone());
+    (dir, clock, broker)
+}
+
+/// The route of a tap on `acme`'s surface in the first conversation.
+fn acme_tap() -> RunRecord {
+    RunRecord {
+        ext: "acme".into(),
+        version: "1.0.0".into(),
+        tool: "run:acme/action".into(),
+        conversation: FIRST.into(),
+        thread: FIRST.into(),
+    }
+}
+
+fn check(b: &Broker, args: Value) -> Value {
+    b.broker_check_for_test(&args.to_string()).unwrap()
+}
+
+#[test]
+fn run_lease_attributes_to_ext() {
+    let (_dir, clock, b) = broker();
+    let token = b.runs().route(acme_tap(), clock.now()).unwrap();
+    // The runner's first gate presents the route token; the tool and conversation it claims
+    // do not count: Rust's route record names them.
+    let v = check(
+        &b,
+        json!({"taskId": "7", "tool": "run:other/action", "conversationId": "3",
+               "routeToken": token, "requests": []}),
+    );
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let lease = v["lease"].as_str().unwrap();
+    assert_eq!(b.lease_tool(lease).as_deref(), Some("run:acme/action"));
+    assert_eq!(
+        b.lease_ext(lease, &ExtTools::default()).as_deref(),
+        Some("acme")
+    );
+    assert_eq!(b.lease_thread(lease).as_deref(), Some(FIRST));
+    // A rerun of the same task (its phase after a crash) gets the same lease back.
+    let again = check(
+        &b,
+        json!({"taskId": "7", "tool": "run:acme/action", "routeToken": token, "requests": []}),
+    );
+    assert_eq!(again["lease"], v["lease"], "{again}");
+    // The token is single-use: another task cannot bind it.
+    let other = check(
+        &b,
+        json!({"taskId": "8", "tool": "run:acme/action", "routeToken": token, "requests": []}),
+    );
+    assert_eq!(other["verdict"], "invalid", "{other}");
+    // A run pseudo-tool without a route is refused: no JS call picks its own attribution.
+    let forged = check(
+        &b,
+        json!({"taskId": "9", "tool": "run:acme/action", "requests": []}),
+    );
+    assert_eq!(forged["verdict"], "invalid", "{forged}");
+    // A gate of the run's task without the token is refused, whatever tool it names: nothing
+    // reaches the run's lease by naming its task.
+    let tokenless = check(&b, json!({"taskId": "7", "tool": "write", "requests": []}));
+    assert_eq!(tokenless["verdict"], "invalid", "{tokenless}");
+    // The run's end ends its lease and its record.
+    b.cancel_task("7").unwrap();
+    assert!(b.lease_tool(lease).is_none());
+    assert!(b.runs().run("7").unwrap().is_none());
+    let ended = check(
+        &b,
+        json!({"taskId": "7", "tool": "run:acme/action", "routeToken": token, "requests": []}),
+    );
+    assert_eq!(ended["verdict"], "invalid", "{ended}");
+}
+
+/// A bound run is stored: after the agent closes (or the runtime or the process restarts), a
+/// new broker over the same `policy.db` binds the rerun's gate to the same record, and only
+/// with the run's token.
+#[test]
+fn bound_run_survives_a_new_broker() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("policy.db");
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let token = {
+        let b = Broker::new(
+            PolicyStore::open(&db).unwrap(),
+            Defaults::default(),
+            clock.clone(),
+        );
+        let token = b.runs().route(acme_tap(), clock.now()).unwrap();
+        let v = check(
+            &b,
+            json!({"taskId": "7", "tool": "run:acme/action", "routeToken": token, "requests": []}),
+        );
+        assert_eq!(v["verdict"], "allow", "{v}");
+        token
+    };
+    // Past the route's time too: the stored run does not expire.
+    clock.advance_ms(ROUTE_TTL_MS * 10);
+    let b = Broker::new(
+        PolicyStore::open(&db).unwrap(),
+        Defaults::default(),
+        clock.clone(),
+    );
+    let v = check(
+        &b,
+        json!({"taskId": "7", "tool": "run:other/action", "conversationId": "3",
+               "routeToken": token, "requests": []}),
+    );
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let lease = v["lease"].as_str().unwrap();
+    assert_eq!(b.lease_tool(lease).as_deref(), Some("run:acme/action"));
+    assert_eq!(
+        b.lease_ext(lease, &ExtTools::default()).as_deref(),
+        Some("acme")
+    );
+    assert_eq!(b.lease_thread(lease).as_deref(), Some(FIRST));
+    assert_eq!(b.runs().run("7").unwrap(), Some(acme_tap()));
+    let wrong = check(
+        &b,
+        json!({"taskId": "7", "tool": "run:acme/action", "routeToken": "0".repeat(32),
+               "requests": []}),
+    );
+    assert_eq!(wrong["verdict"], "invalid", "{wrong}");
+    let tokenless = check(&b, json!({"taskId": "7", "tool": "write", "requests": []}));
+    assert_eq!(tokenless["verdict"], "invalid", "{tokenless}");
+}
+
+#[test]
+fn route_token_expires() {
+    let (_dir, clock, b) = broker();
+    let token = b.runs().route(acme_tap(), clock.now()).unwrap();
+    clock.advance_ms(ROUTE_TTL_MS + 1);
+    let v = check(
+        &b,
+        json!({"taskId": "7", "tool": "run:acme/action", "routeToken": token, "requests": []}),
+    );
+    assert_eq!(v["verdict"], "invalid", "{v}");
+}
+
+/// The clock's time, as the route takes it.
+trait Now {
+    fn now(&self) -> u64;
+}
+
+impl Now for ManualClock {
+    fn now(&self) -> u64 {
+        pidroid_core::broker::Clock::now_ms(self)
+    }
+}
+
+// ---- Taps, through the App ----
+
+/// Extension `tapper`: its `onAction` records each tap in its own status entry `tapped`, and
+/// its tool `wait_here` parks until a signal that never comes.
+fn tapper() -> pidroid_core::ext::Snapshot {
+    inline(
+        "tapper",
+        r#"import { defineExtension, defineSignal, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+import { onAction, setSlot } from "pidroid:ui";
+const Never = defineSignal({ name: "tapper.never", version: 1, schema: obj({}) });
+export const E = defineExtension({ name: "tapper", tools: [defineTool({
+  name: "wait_here", description: "x", parameters: obj({}), replay: "safe",
+  execute: async () => ({ kind: "sleep", signals: [Never.key("never")] }),
+})] });
+let taps = 0;
+onAction(async (action, ctx) => {
+  taps += 1;
+  const seen = { taps, name: action.name, slot: action.slot, key: action.key, context: action.context,
+    conversationId: ctx.conversationId, signal: ctx.signal instanceof AbortSignal };
+  await setSlot("status", "tapped", { components: [{ id: "root", component: "Text", text: JSON.stringify(seen) }] });
+  if (action.name === "boom") throw new Error("kaput");
+  if (action.name === "say") ctx.ui.notify("hi there", "warning");
+});
+"#,
+    )
+}
+
+/// `snap` with `version` in its package.json.
+fn at_version(mut snap: pidroid_core::ext::Snapshot, version: &str) -> pidroid_core::ext::Snapshot {
+    let pkg = snap.files.get_mut("package.json").unwrap();
+    let mut v: Value = serde_json::from_slice(pkg).unwrap();
+    v["version"] = json!(version);
+    *pkg = serde_json::to_vec(&v).unwrap();
+    snap
+}
+
+fn text(t: &str) -> SlotSurfaceIn {
+    SlotSurfaceIn {
+        catalog_id: BASIC_CATALOG_V1.into(),
+        components: json!([{"id": "root", "component": "Text", "text": t}]),
+        data: json!({}),
+    }
+}
+
+/// An A2UI v1.0 `ActionMessage` named `name` from surface `surface`.
+fn action(surface: &str, name: &str, context: Value) -> Value {
+    json!({"version": "1.0", "action": {
+        "name": name,
+        "surfaceId": surface,
+        "sourceComponentId": "go",
+        "timestamp": "2026-12-18T10:00:00.000Z",
+        "context": context,
+    }})
+}
+
+fn msg(key: &str, conversation: Option<&str>, message: &Value) -> UiRendererMessage {
+    UiRendererMessage {
+        surface_key: key.into(),
+        conversation_id: conversation.map(str::to_owned),
+        message_json: message.to_string(),
+        render_id: None,
+    }
+}
+
+async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.debug_wake_recheck_ms = Some(200);
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+/// What `tapper`'s `onAction` recorded in its `tapped` entry, once it is there.
+async fn tapped(dir: &Path) -> Value {
+    within("the tap's run", async {
+        loop {
+            let entries: Vec<SlotEntry> = read_slots(&dir.join("db"), FIRST, &[]).unwrap();
+            if let Some(e) = entries.iter().find(|e| e.key == "tapped") {
+                assert_eq!(e.ext, "tapper");
+                return serde_json::from_str(e.components[0]["text"].as_str().unwrap()).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn slot_tap_routes_to_owner_not_model() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[tapper()]);
+    let app = running(dir.path(), &server).await;
+    app.debug_slot_set(
+        SlotName::AboveComposer,
+        "tapper",
+        "btn",
+        None,
+        Some(text("go")),
+    )
+    .await
+    .unwrap();
+    let key = "slot:aboveComposer:tapper:btn";
+    let out = within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "go", json!({"n": 1})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    assert_eq!(
+        tapped(dir.path()).await,
+        json!({"taps": 1, "name": "go", "slot": "aboveComposer", "key": "btn",
+               "context": {"n": 1}, "conversationId": FIRST, "signal": true})
+    );
+    // No model turn: the conversation is as it was.
+    assert!(server.requests().is_empty());
+    let transcript = app
+        .with_agent(async |a| a.transcript_of(Some(FIRST)).await)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(transcript.is_empty(), "{transcript:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn tap_on_unknown_slot_key_is_dropped() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[tapper()]);
+    let app = running(dir.path(), &server).await;
+    app.debug_slot_set(
+        SlotName::AboveComposer,
+        "tapper",
+        "btn",
+        None,
+        Some(text("go")),
+    )
+    .await
+    .unwrap();
+    // No entry under that extension and key: the key names its owner, and the store does not
+    // know it, so nothing runs.
+    for key in [
+        "slot:aboveComposer:a2ui:btn",
+        "slot:aboveComposer:tapper:gone",
+        "slot:status:tapper:btn",
+    ] {
+        let out = within(
+            "tap",
+            app.submit_ui_message(msg(key, Some(FIRST), &action(key, "go", json!({})))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, SubmitOutcome::Dropped, "{key}");
+    }
+    // A malformed slot key is refused.
+    for key in [
+        "slot:footer:tapper:btn",
+        "slot:aboveComposer:tapper",
+        "slot:aboveComposer:tapper:b:c",
+        "slot:aboveComposer::btn",
+    ] {
+        let err = app
+            .submit_ui_message(msg(key, Some(FIRST), &action(key, "go", json!({}))))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("slot"), "{key}: {err}");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let entries = read_slots(&dir.path().join("db"), FIRST, &[]).unwrap();
+    assert!(entries.iter().all(|e| e.key != "tapped"), "{entries:?}");
+    assert!(server.requests().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The next run message `rx` receives.
+async fn next_notice(rx: &mut tokio::sync::broadcast::Receiver<UiRunNotice>) -> UiRunNotice {
+    within("the run's message", rx.recv()).await.unwrap()
+}
+
+#[tokio::test]
+async fn throwing_handler_sends_message_naming_ext() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[tapper()]);
+    let app = running(dir.path(), &server).await;
+    app.debug_slot_set(SlotName::Status, "tapper", "btn", None, Some(text("go")))
+        .await
+        .unwrap();
+    let mut rx = app.watch_run_notices();
+    let key = "slot:status:tapper:btn";
+    within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "boom", json!({})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        next_notice(&mut rx).await,
+        UiRunNotice {
+            conversation_id: FIRST.into(),
+            ext: "tapper".into(),
+            level: "error".into(),
+            message: "Failed: kaput".into(),
+        }
+    );
+    // Nothing is stored: the Inbox has no notice of it.
+    let inbox = app.watch_inbox().borrow().clone();
+    assert!(inbox.notices.is_empty(), "{:?}", inbox.notices);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn notify_sends_transient_message() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[tapper()]);
+    let app = running(dir.path(), &server).await;
+    app.debug_slot_set(SlotName::Status, "tapper", "btn", None, Some(text("go")))
+        .await
+        .unwrap();
+    let mut rx = app.watch_run_notices();
+    let key = "slot:status:tapper:btn";
+    within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "say", json!({})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        next_notice(&mut rx).await,
+        UiRunNotice {
+            conversation_id: FIRST.into(),
+            ext: "tapper".into(),
+            level: "warning".into(),
+            message: "hi there".into(),
+        }
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A hot reinstall to a version that sets no `onAction` drops the old version's handler: a tap
+/// then fails for want of one.
+#[tokio::test]
+async fn reinstall_without_handler_drops_old_handler() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let bare = inline(
+        "tapper",
+        r#"import { defineExtension } from "@earendil-works/pi-durable";
+export const E = defineExtension({ name: "tapper", tools: [] });
+"#,
+    );
+    // The later install is the active one: 1.0.0, with its handler.
+    install(dir.path(), &[at_version(bare, "1.0.1"), tapper()]);
+    let app = running(dir.path(), &server).await;
+    within(
+        "activate",
+        app.with_agent(async |a| a.activate("tapper", "1.0.1").await),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    app.debug_slot_set(SlotName::Status, "tapper", "btn", None, Some(text("go")))
+        .await
+        .unwrap();
+    let mut rx = app.watch_run_notices();
+    let key = "slot:status:tapper:btn";
+    within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "go", json!({})))),
+    )
+    .await
+    .unwrap();
+    let notice = next_notice(&mut rx).await;
+    assert_eq!(notice.ext, "tapper");
+    assert!(notice.message.contains("no handler"), "{notice:?}");
+    let entries = read_slots(&dir.path().join("db"), FIRST, &[]).unwrap();
+    assert!(entries.iter().all(|e| e.key != "tapped"), "{entries:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// One Anthropic SSE answer that calls `tool` with no arguments.
+fn tool_call_sse(tool: &str) -> String {
+    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+    [
+        ev(
+            "message_start",
+            json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
+        ),
+        ev(
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
+        ),
+        ev(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}),
+        ),
+        ev("content_block_stop", json!({"type":"content_block_stop","index":0})),
+        ev(
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
+        ),
+        ev("message_stop", json!({"type":"message_stop"})),
+    ]
+    .concat()
+}
+
+/// The agent closed while it waits only on a parked call (no UI attached): a tap reopens it and
+/// runs the handler.
+#[tokio::test]
+async fn slot_tap_wakes_closed_agent() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(&tool_call_sse("wait_here"))],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[tapper()]);
+    let app = running(dir.path(), &server).await;
+    app.debug_slot_set(SlotName::Status, "tapper", "btn", None, Some(text("go")))
+        .await
+        .unwrap();
+    let out = within("submit", app.submit("wait", "r1")).await.unwrap();
+    assert_eq!(out, SubmitOutcome::Parked);
+    within("suspended", async {
+        while !app.debug_suspended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let key = "slot:status:tapper:btn";
+    within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "go", json!({})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tapped(dir.path()).await["taps"], 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A tap on a chat surface still becomes a model turn.
+#[tokio::test]
+async fn chat_tap_still_makes_a_turn() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[tapper()]);
+    let app = running(dir.path(), &server).await;
+    let out = within(
+        "tap",
+        app.submit_ui_message(msg("form", None, &action("form", "go", json!({})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    assert_eq!(server.requests().len(), 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- Dialogs ----
+
+/// Extension `asker`: a tap on `ask` asks for a colour and a name, then shows both in its
+/// status entry `answered`; each pass of the handler counts itself in `passes`.
+fn asker() -> pidroid_core::ext::Snapshot {
+    inline(
+        "asker",
+        r#"import { defineExtension } from "@earendil-works/pi-durable";
+import { onAction, setSlot } from "pidroid:ui";
+export const E = defineExtension({ name: "asker", tools: [] });
+onAction(async (action, ctx) => {
+  if (action.name !== "ask") return;
+  const colour = await ctx.ui.select("Colour", ["red", "green"]);
+  const name = await ctx.ui.input("Name");
+  await setSlot("status", "answered", { components: [{ id: "root", component: "Text", text: JSON.stringify({ colour, name }) }] });
+});
+"#,
+    )
+}
+
+fn policy_db(dir: &Path) -> std::path::PathBuf {
+    dir.join("policy").join("policy.db")
+}
+
+/// The custom input the first conversation shows now.
+fn shown(dir: &Path) -> Option<UiCustomInput> {
+    read_custom_input(&policy_db(dir), FIRST).unwrap()
+}
+
+/// Waits until the first conversation shows dialog `n` (of any run), and returns it.
+async fn shows(dir: &Path, n: u32) -> UiCustomInput {
+    within("the dialog", async {
+        loop {
+            if let Some(c) = shown(dir).filter(|c| c.n == n) {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// How many dialogs wait in the first conversation, the one shown included.
+fn waiting(dir: &Path) -> i64 {
+    let c = rusqlite::Connection::open(policy_db(dir)).unwrap();
+    c.query_row(
+        "SELECT COUNT(*) FROM ext_runs WHERE conversation = ?1 AND input_n IS NOT NULL",
+        [FIRST],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// The stored runs.
+fn runs(dir: &Path) -> i64 {
+    let c = rusqlite::Connection::open(policy_db(dir)).unwrap();
+    c.query_row("SELECT COUNT(*) FROM ext_runs", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Taps `asker`'s status button with action `ask`.
+async fn ask(app: &App) {
+    let key = "slot:status:asker:btn";
+    let out = within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "ask", json!({})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+}
+
+/// What `asker` recorded in its `answered` entry, once it is there.
+async fn answered(dir: &Path) -> Value {
+    within("the run's end", async {
+        loop {
+            let entries: Vec<SlotEntry> = read_slots(&dir.join("db"), FIRST, &[]).unwrap();
+            if let Some(e) = entries.iter().find(|e| e.key == "answered") {
+                return serde_json::from_str(e.components[0]["text"].as_str().unwrap()).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// Run `id`'s Durable status.
+async fn task_status(app: &App, id: &str) -> String {
+    let out = app
+        .with_agent_reopened(async |a| {
+            a.debug_call("agent", "debugTaskStatus", &json!([id]).to_string())
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
+async fn with_button(app: &App) {
+    app.debug_slot_set(SlotName::Status, "asker", "btn", None, Some(text("ask")))
+        .await
+        .unwrap();
+}
+
+/// A dialog answered after the agent closed, and another after the process restarted, reach
+/// the right `await`s: the run finishes with both answers, and an answered dialog does not
+/// show again.
+#[tokio::test]
+async fn answer_after_agent_close_resumes_run() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    assert_eq!(first.ext, "asker");
+    assert_eq!(first.title.as_deref(), Some("Colour"));
+    assert_eq!(first.catalog_id, BASIC_CATALOG_V1);
+    assert!(first.components_json.contains("green"), "{first:?}");
+    // The run sleeps on its signal: the agent closes for real.
+    within("suspended", async {
+        while !app.debug_suspended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within(
+        "answer",
+        app.answer_custom_input(
+            &first.run_id,
+            1,
+            Some(json!({"name": "select", "context": {"index": 1}})),
+        ),
+    )
+    .await
+    .unwrap();
+    let second = shows(dir.path(), 2).await;
+    assert_eq!(second.run_id, first.run_id);
+    assert_eq!(second.title.as_deref(), Some("Name"));
+    // An answered dialog is gone: answering it again is refused.
+    let again = app
+        .answer_custom_input(
+            &first.run_id,
+            1,
+            Some(json!({"name": "select", "context": {}})),
+        )
+        .await
+        .unwrap_err();
+    assert!(again.to_string().contains("not showing"), "{again}");
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    // The process restarts: the dialog still shows, and its answer reaches the run.
+    let app = running(dir.path(), &server).await;
+    assert_eq!(shown(dir.path()), Some(second.clone()));
+    within(
+        "answer",
+        app.answer_custom_input(
+            &second.run_id,
+            2,
+            Some(json!({"name": "submit", "context": {"value": "Ann"}})),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answered(dir.path()).await,
+        json!({"colour": "green", "name": "Ann"})
+    );
+    within("the run's record ends", async {
+        while runs(dir.path()) > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(shown(dir.path()), None);
+    assert!(server.requests().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// One custom input per conversation: a second run's dialog waits behind the first, and each
+/// next dialog joins the back of the queue. A tap inside the custom input is its answer.
+#[tokio::test]
+async fn second_dialog_queues() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let a = shows(dir.path(), 1).await;
+    ask(&app).await;
+    within("the second run's dialog", async {
+        while waiting(dir.path()) < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    // The first still shows.
+    assert_eq!(shown(dir.path()).unwrap().run_id, a.run_id);
+    // Only the dialog shown can be answered.
+    let b_id = {
+        let c = rusqlite::Connection::open(policy_db(dir.path())).unwrap();
+        c.query_row(
+            "SELECT task_id FROM ext_runs WHERE task_id <> ?1",
+            [&a.run_id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let early = app.answer_custom_input(&b_id, 1, None).await.unwrap_err();
+    assert!(early.to_string().contains("not showing"), "{early}");
+    // A cancel of the first: its run asks its second question, behind the other run's first.
+    within("cancel", app.answer_custom_input(&a.run_id, 1, None))
+        .await
+        .unwrap();
+    within("the queue moves", async {
+        loop {
+            match shown(dir.path()) {
+                Some(c) if c.run_id == b_id && waiting(dir.path()) == 2 => return,
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    })
+    .await;
+    // A tap inside the custom input answers it.
+    let key = format!("custom:{b_id}:1");
+    let out = within(
+        "tap",
+        app.submit_ui_message(msg(
+            &key,
+            Some(FIRST),
+            &action(&key, "select", json!({"index": 0})),
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let next = shows(dir.path(), 2).await;
+    assert_eq!(next.run_id, a.run_id);
+    // A stale tap is dropped.
+    let out = app
+        .submit_ui_message(msg(
+            &key,
+            Some(FIRST),
+            &action(&key, "select", json!({"index": 1})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Dropped);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Waits until the first conversation's list row has `waiting` `want`.
+async fn listed_waiting(
+    list: &mut tokio::sync::watch::Receiver<Arc<Vec<UiConversationMeta>>>,
+    want: bool,
+) {
+    within(&format!("the row waits: {want}"), async {
+        loop {
+            if list
+                .borrow_and_update()
+                .iter()
+                .any(|r| r.id == FIRST && r.waiting == want)
+            {
+                return;
+            }
+            if list.changed().await.is_err() {
+                panic!("the list ended");
+            }
+        }
+    })
+    .await;
+}
+
+/// A conversation's list row is `waiting` from its first dialog until its run has none left,
+/// and the list follows each change without a reload.
+#[tokio::test]
+async fn conversation_meta_waiting_follows_custom_input() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    let mut list = app.watch_conversations();
+    listed_waiting(&mut list, false).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    listed_waiting(&mut list, true).await;
+    // Answering the first dialog leaves the run's second one waiting.
+    within("answer", app.answer_custom_input(&first.run_id, 1, None))
+        .await
+        .unwrap();
+    shows(dir.path(), 2).await;
+    listed_waiting(&mut list, true).await;
+    // Cancelling the last dialog ends the wait.
+    within("cancel", app.answer_custom_input(&first.run_id, 2, None))
+        .await
+        .unwrap();
+    listed_waiting(&mut list, false).await;
+    // A run aborted while it waits ends the wait too.
+    ask(&app).await;
+    shows(dir.path(), 1).await;
+    listed_waiting(&mut list, true).await;
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
+    listed_waiting(&mut list, false).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A new version of an extension made active, or the extension turned off, aborts its parked
+/// runs and clears their custom input: a rerun never replays answers into changed code.
+#[tokio::test]
+async fn reinstall_aborts_parked_run_and_clears_input() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    // The later install is the active one: 1.0.0.
+    install(dir.path(), &[at_version(asker(), "1.0.1"), asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    within(
+        "activate",
+        // The parked run lets the agent close: reopened, as the Settings screen's call is.
+        app.with_agent_reopened(async |a| a.activate("asker", "1.0.1").await),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    within("aborted", async {
+        while task_status(&app, &first.run_id).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let late = app
+        .answer_custom_input(&first.run_id, 1, None)
+        .await
+        .unwrap_err();
+    assert!(late.to_string().contains("not showing"), "{late}");
+
+    // The same for turning it off.
+    with_button(&app).await;
+    ask(&app).await;
+    let second = shows(dir.path(), 1).await;
+    within(
+        "deactivate",
+        app.with_agent_reopened(async |a| a.deactivate("asker").await),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    within("aborted", async {
+        while task_status(&app, &second.run_id).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Stop aborts the conversation's runs and clears their custom input.
+#[tokio::test]
+async fn stop_cancels_runs() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    within("aborted", async {
+        while task_status(&app, &first.run_id).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// At agent open, a stored run whose Durable task is gone is forgotten.
+#[tokio::test]
+async fn open_sweeps_runs_whose_task_is_gone() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    {
+        let clock = Arc::new(ManualClock::new(1_000_000));
+        let b = Broker::new(
+            PolicyStore::open(&policy_db(dir.path())).unwrap(),
+            Defaults::default(),
+            clock.clone(),
+        );
+        let mut record = acme_tap();
+        record.ext = "asker".into();
+        record.tool = "run:asker/action".into();
+        let token = b.runs().route(record, clock.now()).unwrap();
+        let v = check(
+            &b,
+            json!({"taskId": "999", "tool": "run:asker/action", "routeToken": token,
+                   "requests": []}),
+        );
+        assert_eq!(v["verdict"], "allow", "{v}");
+    }
+    assert_eq!(runs(dir.path()), 1);
+    let app = running(dir.path(), &server).await;
+    assert_eq!(runs(dir.path()), 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- Commands ----
+
+/// Extension `name` registering `review` (and, for `alpha`, `plan` too): each run records the
+/// extension and its args in its own status entry `ran-<name>`.
+fn reviewer(name: &str) -> pidroid_core::ext::Snapshot {
+    let plan = if name == "alpha" {
+        r#"registerCommand("plan", { description: "Plan first", handler: async () => {} });"#
+    } else {
+        ""
+    };
+    inline(
+        name,
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ registerCommand, setSlot }} from "pidroid:ui";
+export const E = defineExtension({{ name: "{name}", tools: [] }});
+registerCommand("review", {{
+  description: "{name} reviews",
+  handler: async (args, ctx) => {{
+    const seen = {{ ext: "{name}", args, conversationId: ctx.conversationId }};
+    await setSlot("status", "ran-{name}", {{ components: [{{ id: "root", component: "Text", text: JSON.stringify(seen) }}] }});
+  }},
+}});
+{plan}
+"#
+        ),
+    )
+}
+
+/// What extension `ext`'s command recorded in its `ran-<ext>` entry, once it is there.
+async fn ran(dir: &Path, ext: &str) -> Value {
+    let key = format!("ran-{ext}");
+    within("the command's run", async {
+        loop {
+            let entries: Vec<SlotEntry> = read_slots(&dir.join("db"), FIRST, &[]).unwrap();
+            if let Some(e) = entries.iter().find(|e| e.key == key) {
+                return serde_json::from_str(e.components[0]["text"].as_str().unwrap()).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// The app's command list once it holds `n` commands.
+async fn commands(app: &App, n: usize) -> Vec<UiCommand> {
+    within("the command list", async {
+        loop {
+            let list = app.commands();
+            if list.len() == n {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// The shown conversation's run rows, once `pick` accepts them.
+async fn run_rows(app: &App, pick: impl Fn(&[UiRunRow]) -> bool) -> Vec<UiRunRow> {
+    let mut rx = app.watch_conversation();
+    within("the run rows", async {
+        loop {
+            let rows: Vec<UiRunRow> = rx
+                .borrow_and_update()
+                .items
+                .iter()
+                .filter(|i| i.kind == UiItemKind::Run)
+                .filter_map(|i| i.run.clone())
+                .collect();
+            if pick(&rows) {
+                return rows;
+            }
+            rx.changed().await.unwrap();
+        }
+    })
+    .await
+}
+
+/// Two extensions registering `review` both stay runnable: the one loaded first lists as
+/// `/review:1`, the other as `/review:2`, and each id runs its own extension's handler. A name
+/// only one extension registers stays bare.
+#[tokio::test]
+async fn clashing_commands_get_suffixes_and_route_correctly() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[reviewer("alpha"), reviewer("beta")]);
+    let app = running(dir.path(), &server).await;
+    let list = commands(&app, 3).await;
+    let order = app.with_agent(async |a| a.ext_load_order()).await.unwrap();
+    let alpha_first =
+        order.iter().position(|e| e == "alpha") < order.iter().position(|e| e == "beta");
+    let (first, second) = if alpha_first {
+        ("alpha", "beta")
+    } else {
+        ("beta", "alpha")
+    };
+    let labels: Vec<(&str, &str, &str)> = list
+        .iter()
+        .map(|c| (c.id.as_str(), c.label.as_str(), c.ext.as_str()))
+        .collect();
+    let review = |ext: &str| format!("{ext}/review");
+    assert!(
+        labels.contains(&(review(first).as_str(), "/review:1", first)),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&(review(second).as_str(), "/review:2", second)),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&("alpha/plan", "/plan", "alpha")),
+        "{labels:?}"
+    );
+    let beta = list.iter().find(|c| c.id == "beta/review").unwrap();
+    assert_eq!(beta.description, "beta reviews");
+
+    within("run", app.run_command(FIRST, "beta/review", "the diff"))
+        .await
+        .unwrap();
+    assert_eq!(
+        ran(dir.path(), "beta").await,
+        json!({"ext": "beta", "args": "the diff", "conversationId": FIRST})
+    );
+    within("run", app.run_command(FIRST, "alpha/review", ""))
+        .await
+        .unwrap();
+    assert_eq!(ran(dir.path(), "alpha").await["ext"], "alpha");
+    // An id the list does not hold runs nothing.
+    let err = within("run", app.run_command(FIRST, "gamma/review", ""))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A command run gets its args and its conversation, shows as a run row there (the model sees
+/// nothing: no turn), and the list stays while the agent is suspended.
+#[tokio::test]
+async fn run_command_starts_run_with_args() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[reviewer("beta")]);
+    let app = running(dir.path(), &server).await;
+    commands(&app, 1).await;
+    within("run", app.run_command(FIRST, "beta/review", "  two words "))
+        .await
+        .unwrap();
+    assert_eq!(ran(dir.path(), "beta").await["args"], "  two words ");
+    let rows = run_rows(&app, |r| !r.is_empty()).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].ext, "beta");
+    assert_eq!(rows[0].command.as_deref(), Some("review"));
+    assert_eq!(rows[0].args, "  two words ");
+    assert_eq!(rows[0].action, None);
+    assert!(
+        server.requests().is_empty(),
+        "a command makes no model turn"
+    );
+    // The run ended: no live run is left.
+    within("the run's end", async {
+        while runs(dir.path()) > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    // Over-long args are refused.
+    let long = "x".repeat(pidroid_core::ui_runs::MAX_COMMAND_ARGS + 1);
+    assert!(matches!(
+        within("run", app.run_command(FIRST, "beta/review", &long)).await,
+        Err(AppError::Invalid(_))
+    ));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The first pending approval card, once there is one. Read through the App, which reopens an
+/// agent closed while the run waits only on that card.
+async fn first_card(app: &App) -> pidroid_core::broker::PendingApproval {
+    within("the card", async {
+        loop {
+            if let Ok(pending) = app.pending_approvals().await {
+                if let Some(c) = pending.into_iter().next() {
+                    return c;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// The page origin `checker`'s command fetches, rewritten to a loopback mock.
+const PAGE: &str = "http://page.test";
+
+/// Extension `checker`: its command `check` fetches `PAGE/a` with the run's signal.
+fn checker() -> pidroid_core::ext::Snapshot {
+    inline(
+        "checker",
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ registerCommand }} from "pidroid:ui";
+export const E = defineExtension({{ name: "checker", tools: [] }});
+registerCommand("check", {{
+  description: "Checks the page",
+  handler: async (_args, ctx) => {{ await fetch("{PAGE}/a", {{ signal: ctx.signal }}); }},
+}});
+"#
+        ),
+    )
+}
+
+/// A command's gated request asks on a card of the run's own task, which the run's row in the
+/// conversation names, under the run's pseudo-tool; the run stays live until it is answered.
+#[tokio::test]
+async fn gated_request_in_command_asks_on_its_row() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[checker()]);
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_wake_recheck_ms = Some(200);
+    cfg.origin_rewrites.push((PAGE.into(), server.origin()));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    commands(&app, 1).await;
+    within("run", app.run_command(FIRST, "checker/check", ""))
+        .await
+        .unwrap();
+    let card = first_card(&app).await;
+    assert_eq!(card.tool, "run:checker/check");
+    let rows = run_rows(&app, |r| !r.is_empty()).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].task_id, card.task_id);
+    assert_eq!(rows[0].command.as_deref(), Some("check"));
+    // The run is live while it waits on its card: the row shows it running.
+    assert_eq!(
+        read_live_runs(&policy_db(dir.path()), FIRST).unwrap(),
+        vec![card.task_id.clone()]
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Extension `prober`: a tap on its status button fetches `PAGE/a` with the run's signal.
+fn prober() -> pidroid_core::ext::Snapshot {
+    inline(
+        "prober",
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ onAction }} from "pidroid:ui";
+export const E = defineExtension({{ name: "prober", tools: [] }});
+onAction(async (_action, ctx) => {{ await fetch("{PAGE}/a", {{ signal: ctx.signal }}); }});
+"#
+        ),
+    )
+}
+
+/// A tap's gated request asks on a card of the run's task, and the run writes its row then
+/// (the broker reports the task waiting on the card): exactly one row, which names the card's
+/// task, and it stays after the card is answered and the run ends.
+#[tokio::test]
+async fn asking_tap_gets_one_row_with_its_card() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[prober()]);
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_wake_recheck_ms = Some(200);
+    cfg.origin_rewrites.push((PAGE.into(), server.origin()));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app.debug_slot_set(SlotName::Status, "prober", "btn", None, Some(text("probe")))
+        .await
+        .unwrap();
+    let key = "slot:status:prober:btn";
+    let out = within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "probe", json!({})))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let card = first_card(&app).await;
+    assert_eq!(card.tool, "run:prober/action");
+    let rows = run_rows(&app, |r| !r.is_empty()).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].task_id, card.task_id);
+    assert_eq!(rows[0].ext, "prober");
+    assert_eq!(rows[0].action.as_deref(), Some("probe"));
+    assert_eq!(rows[0].command, None);
+    within(
+        "answer",
+        app.answer_approval(&card.id.0, ApprovalAnswer::Deny(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    within("the run's end", async {
+        while !read_live_runs(&policy_db(dir.path()), FIRST)
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let rows = run_rows(&app, |_| true).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].task_id, card.task_id);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Extension `waiter`: its command `get` fetches `PAGE/a` with the run's signal, then records
+/// the page's text in its status entry `got`; each pass counts itself.
+fn waiter() -> pidroid_core::ext::Snapshot {
+    inline(
+        "waiter",
+        &format!(
+            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
+import {{ registerCommand, setSlot }} from "pidroid:ui";
+export const E = defineExtension({{ name: "waiter", tools: [] }});
+registerCommand("get", {{
+  description: "Gets the page",
+  handler: async (_args, ctx) => {{
+    const res = await fetch("{PAGE}/a", {{ signal: ctx.signal }});
+    const text = await res.text();
+    await setSlot("status", "got", {{ components: [{{ id: "root", component: "Text", text }}] }});
+  }},
+}});
+"#
+        ),
+    )
+}
+
+/// A run whose request waits on its approval card waits only on the user: the agent closes
+/// (no UI is attached), and the answer reopens it; the run reruns, its request finds the
+/// answered card, and the run finishes.
+#[tokio::test]
+async fn run_waiting_on_card_releases_agent_and_resumes_on_answer() {
+    let server = ScriptedServer::start(vec![
+        ("/v1/messages", vec![script(HELLO)]),
+        (
+            "/a",
+            vec![vec![
+                test_support::Step::Header("content-type", "text/plain".into()),
+                test_support::Step::Chunk(b"the page".to_vec()),
+                test_support::Step::End,
+            ]],
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[waiter()]);
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_wake_recheck_ms = Some(200);
+    cfg.origin_rewrites.push((PAGE.into(), server.origin()));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    commands(&app, 1).await;
+    within("run", app.run_command(FIRST, "waiter/get", ""))
+        .await
+        .unwrap();
+    let card = first_card(&app).await;
+    assert_eq!(card.tool, "run:waiter/get");
+    within("suspended", async {
+        while !app.debug_suspended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // The run is still live while the agent is closed, and its card still pending.
+    assert_eq!(
+        read_live_runs(&policy_db(dir.path()), FIRST).unwrap(),
+        vec![card.task_id.clone()]
+    );
+    within(
+        "answer",
+        app.answer_approval(&card.id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    let got = within("the run's end", async {
+        loop {
+            let entries: Vec<SlotEntry> = read_slots(&dir.path().join("db"), FIRST, &[]).unwrap();
+            if let Some(e) = entries.iter().find(|e| e.key == "got") {
+                return e.components[0]["text"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(got, "the page");
+    within("the run's record ends", async {
+        while runs(dir.path()) > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Extension `hanger`: its command `hang` awaits a promise that never settles and ignores its
+/// signal.
+fn hanger() -> pidroid_core::ext::Snapshot {
+    inline(
+        "hanger",
+        r#"import { defineExtension } from "@earendil-works/pi-durable";
+import { registerCommand } from "pidroid:ui";
+export const E = defineExtension({ name: "hanger", tools: [] });
+registerCommand("hang", { description: "Hangs", handler: async () => { await new Promise(() => {}); } });
+"#,
+    )
+}
+
+/// The composer's Stop with no send running stops the runs of the conversation the UI shows
+/// (spec §5.6): a run parked on a dialog, and a run whose handler hangs and ignores its signal
+/// (its task ends `aborted`, so it no longer holds the runtime). Runs of another conversation
+/// are left alone.
+#[tokio::test]
+async fn stop_with_no_turn_cancels_shown_conversations_runs() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker(), hanger()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    // Another conversation's Stop leaves this one's run.
+    within("stop elsewhere", app.stop_composer_turn(Some("99")))
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(dir.path()).map(|c| c.run_id),
+        Some(first.run_id.clone())
+    );
+    within("stop", app.stop_composer_turn(Some(FIRST)))
+        .await
+        .unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    within("aborted", async {
+        while task_status(&app, &first.run_id).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    commands(&app, 1).await;
+    within("run", app.run_command(FIRST, "hanger/hang", ""))
+        .await
+        .unwrap();
+    let hung = within("the hung run", async {
+        loop {
+            if let Some(id) = read_live_runs(&policy_db(dir.path()), FIRST)
+                .unwrap()
+                .into_iter()
+                .next()
+            {
+                return id;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("stop", app.stop_composer_turn(Some(FIRST)))
+        .await
+        .unwrap();
+    within("aborted", async {
+        while task_status(&app, &hung).await != "terminal:aborted" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(runs(dir.path()), 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}

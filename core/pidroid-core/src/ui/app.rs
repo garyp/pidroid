@@ -26,11 +26,12 @@ use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
-    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
-    UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
-    UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
-    UiOpenLink, UiProviderCard, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSmokeStep,
-    UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
+    UiConversationMeta, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
+    UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
+    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiRendererMessage, UiRunNotice,
+    UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal,
+    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -40,6 +41,8 @@ use crate::ui::conversation::{
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
+use crate::ui_runs::{RunRequest, MAX_COMMAND_ARGS, NO_COMMAND};
+use crate::ui_slots::SlotName;
 use crate::vfs::path::check_folder;
 
 /// Most audit rows [`App::activity`] returns.
@@ -159,8 +162,168 @@ impl App {
             }
         };
         self.home.send_replace(Arc::new(home));
+        self.slots_tick.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// What conversation `conversation_id` shows in each UI slot, and the custom input it shows
+    /// ([`crate::ui_runs::read_custom_input`]): `send` gets the state now,
+    /// then the state after each change. Read from `<data>/db` like Home, so it works while
+    /// the agent is closed or suspended. Sends are at most [`SLOTS_PUSH_INTERVAL`] apart; a
+    /// change inside the interval waits for its end, so the newest state always arrives.
+    /// The task `rt` runs ends when `send` returns `false` (the consumer is gone), which
+    /// it learns at the next change, since it sends on every change, even to an unchanged state.
+    pub fn watch_ui_slots(
+        &self,
+        conversation_id: &str,
+        rt: &tokio::runtime::Handle,
+        mut send: impl FnMut(Arc<UiSlots>) -> bool + Send + 'static,
+    ) -> Result<(), AppError> {
+        if !crate::ui::conversation::valid_conversation_id(conversation_id) {
+            return Err(AppError::Invalid(format!(
+                "conversation id {:?} is not a conversation id",
+                conversation_id.chars().take(64).collect::<String>()
+            )));
+        }
+        // Subscribed before the first read: a change in between is not missed.
+        let mut tick = self.slots_tick.subscribe();
+        let (app, conversation) = (self.me.clone(), conversation_id.to_owned());
+        rt.spawn(async move {
+            let mut first = true;
+            loop {
+                if !first && tick.changed().await.is_err() {
+                    return;
+                }
+                first = false;
+                let Some(a) = app.upgrade() else { return };
+                let conv = conversation.clone();
+                let Ok(slots) = tokio::task::spawn_blocking(move || a.read_ui_slots(&conv)).await
+                else {
+                    return;
+                };
+                if !send(slots) {
+                    return;
+                }
+                tokio::time::sleep(SLOTS_PUSH_INTERVAL).await;
+            }
+        });
+        Ok(())
+    }
+
+    /// Test-only: how many [`App::watch_ui_slots`] tasks run.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_slots_watchers(&self) -> usize {
+        self.slots_tick.receiver_count()
+    }
+
+    /// The extensions in load order: the running agent's, else the order it last had.
+    fn ext_order(&self) -> Vec<String> {
+        let mut order = self.slot_order.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(agent) = self
+            .agent
+            .try_read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|a| a.ext_load_order()))
+        {
+            *order = agent;
+        }
+        order.clone()
+    }
+
+    /// The commands the extensions registered, as the composer's `/` sheet lists them
+    /// ([`crate::ui_runs::ExtCommands::list`]): those the runtime last reported, also while the
+    /// agent is suspended.
+    pub fn commands(&self) -> Vec<UiCommand> {
+        self.cfg.agent.ext_commands.list(&self.ext_order())
+    }
+
+    /// Runs listed command `id` (a [`UiCommand::id`]) in conversation `conversation`, with
+    /// `args` the text typed after it (spec §5.6): starts a command run of the extension the
+    /// list names ([`crate::agent::Agent::run_extension`]) and returns once it has started. A
+    /// suspended agent is reopened first ([`App::slot`]). A command the list does not hold is
+    /// [`AppError::Invalid`], and so are args over [`MAX_COMMAND_ARGS`] bytes.
+    pub async fn run_command(
+        &self,
+        conversation: &str,
+        id: &str,
+        args: &str,
+    ) -> Result<(), AppError> {
+        if args.len() > MAX_COMMAND_ARGS {
+            return Err(AppError::Invalid(format!(
+                "a command's text is at most {MAX_COMMAND_ARGS} bytes"
+            )));
+        }
+        let guard = self.slot().await;
+        let agent = self.running(&guard)?;
+        let (ext, command) = self
+            .cfg
+            .agent
+            .ext_commands
+            .find(id, &agent.ext_load_order())
+            .ok_or_else(|| AppError::Invalid(NO_COMMAND.into()))?;
+        let request = RunRequest::Command {
+            ext,
+            command,
+            args: args.to_owned(),
+        };
+        agent
+            .run_extension(conversation, request)
+            .await
+            .map_err(not_found)?;
+        Ok(())
+    }
+
+    /// Reads what `conversation` shows in each slot, its custom input and its live runs. A failing
+    /// read (another version, say) logs and shows nothing. The load order comes from the running
+    /// agent, else the last one it reported.
+    fn read_ui_slots(&self, conversation: &str) -> Arc<UiSlots> {
+        let order = self.ext_order();
+        let entries =
+            crate::ui_slots::read_slots(&self.cfg.agent.data_dir.join("db"), conversation, &order)
+                .unwrap_or_else(|e| {
+                    log::error!(target: LOG, "reading UI slots: {e}");
+                    vec![]
+                });
+        let policy_db = self.cfg.agent.data_dir.join("policy").join("policy.db");
+        let custom =
+            crate::ui_runs::read_custom_input(&policy_db, conversation).unwrap_or_else(|e| {
+                log::error!(target: LOG, "reading the custom input: {e}");
+                None
+            });
+        let runs = crate::ui_runs::read_live_runs(&policy_db, conversation).unwrap_or_else(|e| {
+            log::error!(target: LOG, "reading the live runs: {e}");
+            vec![]
+        });
+        Arc::new(UiSlots::from_entries(conversation, entries, custom, runs))
+    }
+
+    /// Test-only: sets (or, with `entry` `None`, clears) a slot entry through the running
+    /// agent's store.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_slot_set(
+        &self,
+        slot: crate::ui_slots::SlotName,
+        ext: &str,
+        key: &str,
+        conversation: Option<&str>,
+        entry: Option<crate::ui_slots::SlotSurfaceIn>,
+    ) -> Result<(), AppError> {
+        let now = self.cfg.agent.clock.now_ms();
+        let slot_guard = self.slot().await;
+        self.running(&slot_guard)?.surfaces().slot_set(
+            slot,
+            ext,
+            key,
+            conversation,
+            entry,
+            0,
+            now,
+        )?;
+        Ok(())
     }
 }
+
+/// The shortest time between two pushes of [`App::watch_ui_slots`].
+pub const SLOTS_PUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The conversation feed of an [`App`]: the held entries of the conversation shown, the
 /// conversation list and what the UI watches. One per process; it outlives agent restarts.
@@ -267,20 +430,47 @@ impl ConvFeed {
     }
 
     /// Spawns the task that forwards a booted agent's conversation list
-    /// ([`crate::agent::Agent::watch_conversations`]). The list stays when the agent is gone.
+    /// ([`crate::agent::Agent::watch_conversations`]). Each row's `waiting` is read from the
+    /// policy database at `policy_db` ([`crate::ui_runs::read_waiting_conversations`]) and
+    /// re-read whenever `run_inputs` ticks, so the list follows a dialog being shown, answered
+    /// or dropped. The list stays when the agent is gone.
     pub(crate) fn forward_list(
         self: &Arc<Self>,
         mut rx: watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>>,
+        mut run_inputs: watch::Receiver<u64>,
+        policy_db: std::path::PathBuf,
     ) {
         let feed = self.clone();
         tokio::spawn(async move {
+            // What the agent reported last; the list held before it reports is kept.
+            let mut reported: Vec<UiConversationMeta> = feed.conversations.borrow().to_vec();
             loop {
-                let list = rx.borrow_and_update().clone();
-                if let Some(list) = list {
-                    feed.conversations.send_replace(list);
+                if let Some(list) = rx.borrow_and_update().clone() {
+                    reported = list.to_vec();
                 }
-                if rx.changed().await.is_err() {
-                    return;
+                run_inputs.borrow_and_update();
+                let waiting = crate::ui_runs::read_waiting_conversations(&policy_db)
+                    .unwrap_or_else(|e| {
+                        log::error!(target: LOG, "reading the waiting conversations: {e}");
+                        Default::default()
+                    });
+                let rows: Vec<UiConversationMeta> = reported
+                    .iter()
+                    .map(|r| UiConversationMeta {
+                        waiting: waiting.contains(&r.id),
+                        ..r.clone()
+                    })
+                    .collect();
+                feed.conversations.send_if_modified(|held| {
+                    let same = held.as_slice() == rows.as_slice();
+                    if !same {
+                        *held = Arc::new(rows);
+                    }
+                    !same
+                });
+                tokio::select! {
+                    r = rx.changed() => if r.is_err() { return },
+                    r = run_inputs.changed() => if r.is_err() { return },
                 }
             }
         });
@@ -959,6 +1149,20 @@ impl App {
         let message = check_ui_message(&m.message_json, &m.surface_key)?;
         let target = self.submit_target();
         let conversation = m.conversation_id.clone().or(target.clone());
+        if let Some(slot_key) = parse_slot_key(&m.surface_key) {
+            return self.run_slot_action(slot_key, conversation, &message).await;
+        }
+        if let Some((run, n)) = parse_custom_key(&m.surface_key) {
+            // A tap inside a custom input is its answer; a renderer error is not sent.
+            let Some(action) = message.get("action") else {
+                return Ok(SubmitOutcome::Dropped);
+            };
+            return match self.answer_custom_input(run, n, Some(action.clone())).await {
+                Ok(()) => Ok(SubmitOutcome::Answered),
+                Err(AppError::Invalid(why)) if why == NOT_SHOWING => Ok(SubmitOutcome::Dropped),
+                Err(e) => Err(e),
+            };
+        }
         if message.get("error").is_some()
             && (m.surface_key.starts_with(TOOL_KEY_PREFIX)
                 || (target.is_some() && conversation != target))
@@ -1010,6 +1214,85 @@ impl App {
             .notification_tapped(task_id, key)
             .await
             .map_err(AppError::from)
+    }
+
+    /// A tap on an extension's slot surface (spec §5.6 "Routing"): runs the `onAction` of the
+    /// extension that holds the tapped entry in Rust's slot store ([`Agent::run_extension`]),
+    /// in `conversation`, and returns [`SubmitOutcome::Answered`] once the run has started
+    /// (not when it ends); no model turn. The owner is the store's, never the message's: a tap
+    /// on an entry the conversation does not show is [`SubmitOutcome::Dropped`], and so is a
+    /// renderer error from a slot surface. A tap with no conversation is
+    /// [`AppError::Invalid`]. A suspended agent is reopened first ([`App::slot`]).
+    ///
+    /// [`Agent::run_extension`]: crate::agent::Agent::run_extension
+    async fn run_slot_action(
+        &self,
+        (slot, ext, key): (SlotName, &str, &str),
+        conversation: Option<String>,
+        message: &serde_json::Value,
+    ) -> Result<SubmitOutcome, AppError> {
+        let Some(action) = message.get("action") else {
+            if cfg!(debug_assertions) {
+                log::debug!(target: LOG, "slot surface {slot:?}/{ext}/{key} error not sent: {message}");
+            }
+            return Ok(SubmitOutcome::Dropped);
+        };
+        let Some(conversation) = conversation else {
+            return Err(AppError::Invalid(
+                "a tap on a slot surface names its conversation".into(),
+            ));
+        };
+        let guard = self.slot().await;
+        let agent = self.running(&guard)?;
+        let order = agent.ext_load_order();
+        let owner = agent
+            .surfaces()
+            .slots_for(&conversation, &order)?
+            .into_iter()
+            .find(|e| e.slot == slot && e.ext == ext && e.key == key)
+            .map(|e| e.ext);
+        let Some(owner) = owner else {
+            return Ok(SubmitOutcome::Dropped);
+        };
+        let request = RunRequest::Action {
+            ext: owner,
+            slot: slot.as_str().to_owned(),
+            key: key.to_owned(),
+            action: action.clone(),
+        };
+        agent
+            .run_extension(&conversation, request)
+            .await
+            .map_err(not_found)?;
+        Ok(SubmitOutcome::Answered)
+    }
+
+    /// Answers dialog `n` of extension run `run_id` (the conversation's custom input,
+    /// [`UiCustomInput`]): `action` is the tapped component's A2UI action (its `name` and
+    /// `context` reach the run), `None` a cancel. Only the dialog its conversation shows now
+    /// takes an answer; any other is [`AppError::Invalid`] with [`NOT_SHOWING`]. A suspended
+    /// agent is reopened first ([`App::slot`]); the run then wakes and goes on.
+    ///
+    /// [`UiCustomInput`]: crate::ui::api::types::UiCustomInput
+    pub async fn answer_custom_input(
+        &self,
+        run_id: &str,
+        n: u32,
+        action: Option<serde_json::Value>,
+    ) -> Result<(), AppError> {
+        if !valid_run_id(run_id) || n == 0 {
+            return Err(AppError::Invalid(NOT_SHOWING.into()));
+        }
+        let answer = action.as_ref().map(custom_answer).transpose()?;
+        let guard = self.slot().await;
+        let shown = self
+            .running(&guard)?
+            .answer_custom_input(run_id, n, answer.as_ref())
+            .await?;
+        if !shown {
+            return Err(AppError::Invalid(NOT_SHOWING.into()));
+        }
+        Ok(())
     }
 
     /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a
@@ -1229,9 +1512,94 @@ const TOOL_KEY_PREFIX: &str = "tool:";
 /// `:` and its call id (a tool item's key, `ui::conversation`).
 const MAX_TOOL_KEY: usize = 17 + MAX_CALL_ID;
 
-/// A surface id (`^[A-Za-z0-9_-]{1,64}$`), or `tool:` and 1 to [`MAX_TOOL_KEY`] bytes without
-/// control characters (P6: a tool item's key); else [`AppError::Invalid`].
+/// An extension slot surface's key: this, then `<slot>:<ext>:<key>`.
+const SLOT_KEY_PREFIX: &str = "slot:";
+
+/// An extension run's custom input's surface key: this, then `<run id>:<n>`.
+const CUSTOM_KEY_PREFIX: &str = "custom:";
+
+/// The run id and dialog number of custom-input surface key `key` (`custom:<run id>:<n>`, the
+/// run id a Durable task id, `n` from 1); `None` for any other key.
+fn parse_custom_key(key: &str) -> Option<(&str, u32)> {
+    let (run, n) = key.strip_prefix(CUSTOM_KEY_PREFIX)?.split_once(':')?;
+    if !valid_run_id(run) {
+        return None;
+    }
+    let parsed = n
+        .parse::<u32>()
+        .ok()
+        .filter(|p| *p > 0 && p.to_string() == n)?;
+    Some((run, parsed))
+}
+
+/// Whether `id` looks like a Durable task id: 1 to 20 ASCII digits.
+fn valid_run_id(id: &str) -> bool {
+    (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The answer a custom input's action carries to its run: its `name` and `context` only.
+fn custom_answer(action: &serde_json::Value) -> Result<serde_json::Value, AppError> {
+    let name = action
+        .get("name")
+        .and_then(|n| n.as_str())
+        .filter(|n| n.len() <= MAX_ACTION_NAME)
+        .ok_or_else(|| {
+            AppError::Invalid(format!(
+                "an answer is an action with a name of at most {MAX_ACTION_NAME} bytes"
+            ))
+        })?;
+    let context = match action.get("context") {
+        None => serde_json::json!({}),
+        Some(c) if c.is_object() => c.clone(),
+        Some(_) => return Err(AppError::Invalid("an answer's context is an object".into())),
+    };
+    let answer = serde_json::json!({"name": name, "context": context});
+    if answer.to_string().len() > MAX_UI_MESSAGE {
+        return Err(AppError::Invalid(format!(
+            "an answer is at most {MAX_UI_MESSAGE} bytes"
+        )));
+    }
+    Ok(answer)
+}
+
+/// Why an answer to a dialog that is not the one shown is refused.
+pub const NOT_SHOWING: &str = "That dialog is not showing any more";
+
+/// The slot, extension and key of slot surface key `key` (`slot:<slot>:<ext>:<key>`, the
+/// extension and key each 1 to 64 of `[A-Za-z0-9_-]`); `None` for any other key.
+fn parse_slot_key(key: &str) -> Option<(SlotName, &str, &str)> {
+    let rest = key.strip_prefix(SLOT_KEY_PREFIX)?;
+    let mut parts = rest.split(':');
+    let (slot, ext, key) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let slot = slot.parse::<SlotName>().ok()?;
+    crate::surfaces::check_key("extension", ext).ok()?;
+    crate::surfaces::check_key("slot key", key).ok()?;
+    Some((slot, ext, key))
+}
+
+/// A surface id (`^[A-Za-z0-9_-]{1,64}$`), `tool:` and 1 to [`MAX_TOOL_KEY`] bytes without
+/// control characters (P6: a tool item's key), or a slot surface's key ([`parse_slot_key`]);
+/// else [`AppError::Invalid`].
 fn check_surface_key(key: &str) -> Result<(), AppError> {
+    if key.starts_with(CUSTOM_KEY_PREFIX) {
+        return match parse_custom_key(key) {
+            Some(_) => Ok(()),
+            None => Err(AppError::Invalid(
+                "a custom input's key is custom:<run id>:<n>".into(),
+            )),
+        };
+    }
+    if key.starts_with(SLOT_KEY_PREFIX) {
+        return match parse_slot_key(key) {
+            Some(_) => Ok(()),
+            None => Err(AppError::Invalid(
+                "a slot surface's key is slot:<slot>:<extension>:<key>".into(),
+            )),
+        };
+    }
     match key.strip_prefix(TOOL_KEY_PREFIX) {
         Some(k) if (1..=MAX_TOOL_KEY).contains(&k.len()) && !k.chars().any(char::is_control) => {
             Ok(())
@@ -1444,6 +1812,14 @@ impl App {
     /// The Inbox: pending approvals and notices while the agent runs; empty otherwise.
     pub fn watch_inbox(&self) -> watch::Receiver<Arc<UiInbox>> {
         self.inbox.subscribe()
+    }
+
+    /// The transient messages extension runs send from now on, for any conversation and across
+    /// agent restarts (every agent this app starts shares one hub, [`AgentConfig::run_notices`]).
+    ///
+    /// [`AgentConfig::run_notices`]: crate::agent::AgentConfig::run_notices
+    pub fn watch_run_notices(&self) -> tokio::sync::broadcast::Receiver<UiRunNotice> {
+        self.cfg.agent.run_notices.subscribe()
     }
 
     /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.
@@ -2228,7 +2604,9 @@ impl App {
     /// Spawns the task that recomputes the Inbox on every change of the running agent's
     /// approvals or notices, or of its secret bindings (a notice's key note, C22), and reloads Home on every change of its pinned surfaces
     /// ([`crate::surfaces::SurfaceStore::changes`]: pins, unpins and `pidroid:surface` data
-    /// updates). It ends once the agent's broker, policy store or surface store is gone.
+    /// updates). It ends once the agent's broker, policy store or surface store is gone. A
+    /// change of an extension run's dialog pushes the UI slots again.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_inbox(
         &self,
         mut approvals: watch::Receiver<u64>,
@@ -2238,6 +2616,7 @@ impl App {
         mut skills: watch::Receiver<u64>,
         mut secrets: watch::Receiver<u64>,
         mut source: watch::Receiver<u64>,
+        mut run_inputs: watch::Receiver<u64>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
@@ -2246,6 +2625,8 @@ impl App {
             loop {
                 let Some(a) = app.upgrade() else { return };
                 if inbox {
+                    // The extensions' load order may have changed: it orders slot entries.
+                    a.slots_tick.send_modify(|n| *n = n.wrapping_add(1));
                     approvals.borrow_and_update();
                     notices.borrow_and_update();
                     extensions.borrow_and_update();
@@ -2273,6 +2654,11 @@ impl App {
                     r = secrets.changed() => if r.is_err() { return } else { inbox = true },
                     // A source-change card shown, replaced, answered or dropped.
                     r = source.changed() => if r.is_err() { return } else { inbox = true },
+                    // An extension run's dialog shown, answered or gone: the slots carry it.
+                    r = run_inputs.changed() => match (r, app.upgrade()) {
+                        (Ok(()), Some(a)) => a.slots_tick.send_modify(|n| *n = n.wrapping_add(1)),
+                        _ => return,
+                    },
                 }
             }
         });

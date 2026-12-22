@@ -18,8 +18,10 @@ import '../trusted/notice_card.dart' show retryFailure;
 import 'inline_surface.dart';
 import 'model_picker.dart';
 import 'overlay.dart';
+import 'run_row.dart';
 import 'thinking_row.dart';
 import 'tool_row.dart';
+import 'ui_slots.dart';
 
 /// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
 /// newest at the bottom. A pending approval whose call is on screen shows as its trusted card
@@ -40,19 +42,25 @@ import 'tool_row.dart';
 /// `Updated "<id>" above`. Other tool rows use the tool views ([ToolRow]).
 ///
 /// The shell's app bar shows the conversation's title; its drawer lists the conversations.
-/// Above the feed, the [ChatStatsLine] (model, thinking level, context use) opens the
-/// model picker.
+/// Above the feed, the status row ([UiSlotRow]) shows what extensions put in the status
+/// slots; the `status-line` built-in's segment (model, thinking level, context use) opens the
+/// model picker. With nothing to show, the row takes no height.
 class ConversationPage extends StatefulWidget {
   const ConversationPage({
     super.key,
     required this.gateway,
     required this.host,
+    this.liveRuns = const [],
   });
 
   final Gateway gateway;
 
   /// Reaches Providers' sign-in from the model picker.
   final Host host;
+
+  /// The task ids of the conversation's extension runs that have not ended
+  /// (`UiSlots.liveRuns`), for the run rows' status.
+  final List<String> liveRuns;
 
   @override
   State<ConversationPage> createState() => _ConversationPageState();
@@ -74,6 +82,10 @@ class _ConversationPageState extends State<ConversationPage> {
 
   /// The installed extensions' active versions (`<ext>@<ver>`), for [ToolRow.active].
   Set<String> _active = const {};
+
+  /// The `/` sheet's command labels by command id (`<ext>/<name>`), for the run rows; read
+  /// again with the tool views.
+  Map<String, String> _commandLabels = const {};
   final _subs = <StreamSubscription<Object>>[];
 
   Gateway get _gateway => widget.gateway;
@@ -127,6 +139,14 @@ class _ConversationPageState extends State<ConversationPage> {
         if (mounted) setState(() => _views = v);
       },
       // No views: every row is the fallback row.
+      onError: (Object _) {},
+    );
+    _gateway.commands().then(
+      (l) {
+        if (!mounted) return;
+        setState(() => _commandLabels = {for (final c in l) c.id: c.label});
+      },
+      // No labels: run rows name the command as it was registered.
       onError: (Object _) {},
     );
   }
@@ -221,6 +241,20 @@ class _ConversationPageState extends State<ConversationPage> {
         error: item.error,
       );
     }
+    if (item?.run case final run?) {
+      return Column(
+        key: ValueKey(item!.key),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          RunRow(
+            run: run,
+            status: runRowStatus(run, row.approvals, widget.liveRuns),
+            label: _commandLabels['${run.ext}/${run.command}'],
+          ),
+          ..._cards(row),
+        ],
+      );
+    }
     if (item != null && row.slot == null) {
       if (renderUiCall(item) case final call?) {
         return _Surfaces(
@@ -249,23 +283,7 @@ class _ConversationPageState extends State<ConversationPage> {
               ? null
               : conv.conversationId,
         ),
-        for (final approval in row.approvals)
-          Padding(
-            key: ValueKey('approval:${approval.id}'),
-            padding: const EdgeInsets.only(top: 8),
-            child: ApprovalCard(
-              key: ValueKey(approval.id),
-              approval: approval,
-              host: widget.host,
-              onAnswer: (allow, scope, reach) =>
-                  _answer(approval.id, allow, scope, reach),
-              onPick: (scope, ids) => _gateway.answerPickedApproval(
-                approval.id,
-                scope: scope,
-                ids: ids,
-              ),
-            ),
-          ),
+        ..._cards(row),
         if (drawn != null && item != null)
           _Surfaces(
             key: ValueKey('drawn:${item.key}'),
@@ -278,6 +296,27 @@ class _ConversationPageState extends State<ConversationPage> {
       ],
     );
   }
+
+  /// [row]'s pending approval cards, each under the one before.
+  List<Widget> _cards(ChatRow row) => [
+    for (final approval in row.approvals)
+      Padding(
+        key: ValueKey('approval:${approval.id}'),
+        padding: const EdgeInsets.only(top: 8),
+        child: ApprovalCard(
+          key: ValueKey(approval.id),
+          approval: approval,
+          host: widget.host,
+          onAnswer: (allow, scope, reach) =>
+              _answer(approval.id, allow, scope, reach),
+          onPick: (scope, ids) => _gateway.answerPickedApproval(
+            approval.id,
+            scope: scope,
+            ids: ids,
+          ),
+        ),
+      ),
+  ];
 
   /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
   /// catalogs across rebuilds.
@@ -353,17 +392,15 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
     ];
-    final agent = _live.agent;
     return Column(
       children: [
-        ChatStatsLine(
-          agent: agent,
-          onTap: () => showModelPicker(
-            context,
-            _gateway,
-            widget.host,
-            conv.conversationId,
-            agent,
+        UiSlotsBuilder(
+          gateway: _gateway,
+          conversationId: conv.conversationId,
+          builder: (context, slots, live) => UiSlotRow(
+            slots: slots,
+            conversationId: conv.conversationId,
+            live: live,
           ),
         ),
         Expanded(child: _feed(entries)),

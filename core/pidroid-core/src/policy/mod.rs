@@ -166,8 +166,7 @@ impl NoticeKind {
             Self::DevicePermissionOff => "DevicePermissionOff",
             Self::SourceInstallFailed => "SourceInstallFailed",
             Self::SourceBootFallback => "SourceBootFallback",
-            // The stored name is part of `policy.db`'s format (schema version 10) and stays as it is.
-            Self::SourceUpdate => "SourceEditsParked",
+            Self::SourceUpdate => "SourceUpdate",
         }
     }
 
