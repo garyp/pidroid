@@ -101,4 +101,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getRect(find.byType(TextField)).bottom, lessThan(240));
   });
+
+  testWidgets('draws what Kotlin sends while it is open', (tester) async {
+    await tester.pumpWidget(RestoreApp(host: FakeRestore(view())));
+    await tester.pumpAndSettle();
+    final screen =
+        tester.state(find.byType(RestoreScreen)) as RestoreFlutterApi;
+    screen.show(view(busy: true));
+    await tester.pump();
+    expect(enabled(tester, 'Cancel'), isFalse);
+    screen.show(view(canReplace: true));
+    await tester.pump();
+    expect(enabled(tester, 'Replace all data'), isTrue);
+  });
 }

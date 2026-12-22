@@ -72,7 +72,7 @@ abstract class PidroidHostApi {
   @TaskQueue(type: TaskQueueType.serialBackgroundThread)
   String exportTo(String uri, String passphrase);
 
-  /// Shows the system file picker, then hands over to the native restore screen.
+  /// Shows the system file picker, then hands over to the restore screen.
   @asyncCallback
   void restoreBackup();
 

@@ -38,6 +38,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/common.dart' show Failure;
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pidroid/main.dart' as app;
 import 'package:pidroid/charts/chart_view.dart';
 import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/conversation_list_page.dart';
@@ -1856,6 +1857,10 @@ const _journeyB = String.fromEnvironment(
   'PIDROID_JOURNEY_B',
   defaultValue: 'baseten',
 );
+
+/// `RestoreActivity`'s entry point: the engine looks for it in this build's root library.
+@pragma('vm:entry-point')
+void restoreMain() => app.restoreMain();
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();

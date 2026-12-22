@@ -88,6 +88,8 @@ class _RestoreScreenState extends State<RestoreScreen>
                   obscureText: _hidden,
                   enableSuggestions: false,
                   autocorrect: false,
+                  enableIMEPersonalizedLearning: false,
+                  keyboardType: TextInputType.visiblePassword,
                   onSubmitted: (_) => _check(),
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),

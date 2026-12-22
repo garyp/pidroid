@@ -31,7 +31,7 @@ const restorePreupdateExplanation =
 
 /// Settings → Backup. **Export…** opens the system save picker first, and only then asks
 /// for the passphrase twice (J3): no passphrase exists while the picker is up. **Restore…**
-/// warns, then picks a file and hands over to the native restore screen.
+/// warns, then picks a file and hands over to the restore screen.
 ///
 /// [resumeTarget] is a save target picked before the process died (the `export:<uri>`
 /// route): the page opens on the passphrase prompt for it.

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
+import android.view.View
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.viewModels
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
@@ -188,6 +190,14 @@ class RestoreActivity : FlutterFragmentActivity(), RestoreHostApi {
             finish()
             return
         }
+        // A trusted confirmation (spec §7.3): other apps' overlays are hidden, and a touch that
+        // passed through another app's window is dropped, as on the app's trusted cards.
+        window.setHideOverlayWindows(true)
+        findViewById<View>(android.R.id.content).filterTouchesWhenObscured = true
+        // Back before Flutter is up; after that the screen's own handler takes it.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = cancel()
+        })
         // Nothing runs in this VM yet: an earlier process may have left inspect staging behind.
         if (vm.state.value == RestoreState.Idle) clearInspectLeftovers()
         vm.state.observe(this, ::render)

@@ -482,7 +482,7 @@ class PidroidHostApi {
     return pigeonVar_replyValue! as String;
   }
 
-  /// Shows the system file picker, then hands over to the native restore screen.
+  /// Shows the system file picker, then hands over to the restore screen.
   Future<void> restoreBackup() async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.restoreBackup$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(

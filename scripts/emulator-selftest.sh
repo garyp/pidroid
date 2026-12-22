@@ -66,7 +66,7 @@
 # `type <text>`, `key <key> [--shift]` (a keyboard key), `focus <label>` (Tab until that node,
 # or role `#<role>`, has the focus), `press <label>` (Tab until that node has the focus, then
 # Enter: for buttons whose neighbour a tap could hit, like a notification's actions),
-# `pick <label>` (a `tap` on a picker's item that must then go away, aimed again if it stays), `passphrase <text>` (the native restore screen: types it and
+# `pick <label>` (a `tap` on a picker's item that must then go away, aimed again if it stays), `passphrase <text>` (the restore screen: types it and
 # checks the backup, retrying until "Replace all data" is enabled), `upload <file>` (a repository file into the gallery),
 # `open <url>`, `grant <service>` (run.cloud's `permissions grant` for the app, e.g. `calendar`), `sleep <s>` and `memwarn` (`simulate-memory-warning`, suite splitprobe). Before each command that sends input, a system error dialog of
 # another app ("… keeps stopping") is closed first; PiDroid's own crash or ANR dialog fails the

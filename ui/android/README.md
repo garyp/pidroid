@@ -708,7 +708,7 @@ mock adds the journey markers (`pidroid-call:<tool> <json>`, whose answer echoes
 result; `pidroid-probe:`, `pidroid-probe-user:`, `pidroid-attach-echo`, `pidroid-fail-runs:`) and serves the test web
 pages under `/page/`, which the debug core reaches as `http://page.test`. What only the device's
 own UI can do (the system photo, document, folder and save pickers, the notification shade,
-Home, Back, the keyboard, the native restore screen) a test asks of the run's driver: it logs
+Home, Back, the keyboard, the restore screen) a test asks of the run's driver: it logs
 `DRIVE <n> <commands>` and `scripts/emulator-selftest.sh` carries them out with the runcloud CLI
 (`press-button`, `swipe`, `tap` on an accessibility node found by its label, `type-text`,
 `upload-media`, `launch-app`, `terminate-app`, `open-url`), logging `DRIVE-OK <n>` or

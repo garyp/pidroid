@@ -413,7 +413,7 @@ interface PidroidHostApi {
   fun discardExportTarget(uri: String)
   /** Exports an encrypted backup to [uri], the target just picked: `Saved: <n> files, <size>`. */
   fun exportTo(uri: String, passphrase: String): String
-  /** Shows the system file picker, then hands over to the native restore screen. */
+  /** Shows the system file picker, then hands over to the restore screen. */
   fun restoreBackup(callback: (Result<Unit>) -> Unit)
   /** Milliseconds since this process started. */
   fun processUptimeMs(): Long

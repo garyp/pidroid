@@ -45,7 +45,7 @@ abstract interface class Host {
   /// returned (the host refuses any other): `Saved: <n> files, <size>`. Throws [HostError].
   Future<String> exportTo(String uri, String passphrase);
 
-  /// Shows the system file picker, then hands over to the native restore screen (this
+  /// Shows the system file picker, then hands over to the restore screen (this
   /// process exits). Throws [HostError] (with [HostError.cancelled] when the user backed out).
   Future<void> restoreBackup();
 
