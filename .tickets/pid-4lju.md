@@ -1,6 +1,6 @@
 ---
 id: pid-4lju
-status: open
+status: closed
 deps: []
 links: [pid-oy3b, pid-3tog]
 created: 2026-12-21T14:22:23Z
@@ -38,3 +38,7 @@ Owner (2026-12-21): releases come from merging a versionName bump into main, so 
 **2026-12-21T18:45:14Z**
 
 Second build at 8ef7df3 (run 50863465162) passed in 27 min with warm caches.
+
+**2026-12-22T07:57:14Z**
+
+Done: the first publish ran (Release run 50953299291 on main, 2026-12-22) and created the GitHub Release v2.0.0 with the signed APK, the symbols zip and the SHA-256 notes. PR #155 drops the debug control APK from the build and release-check (owner, 2026-12-22).

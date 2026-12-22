@@ -50,9 +50,10 @@ fi
 
 rm -rf "$dest"
 mkdir -p "$dest/data"
-# The lock, the extracted resources, the cache and the JS build with its bytecode cache (`js/`) are rebuilt on open;
-# keep the fixture small.
-(cd "$work/data" && tar --exclude=./LOCK --exclude=./vfs/resources --exclude=./cache --exclude=./js -cf - .) |
+# The lock, the extracted resources, the installed JS base and the bytecode cache are rebuilt from
+# the app on open (the export leaves them out too); keep the fixture small.
+(cd "$work/data" && tar --exclude=./LOCK --exclude=./vfs/resources --exclude=./js/base --exclude=./js/cache \
+  --exclude=./cache -cf - .) |
   (cd "$dest/data" && tar -xf -)
 cp "$work/export.age" "$dest/export.age"
 

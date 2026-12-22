@@ -19,3 +19,7 @@ NoticeKind::SourceUpdate is still stored as the string "SourceEditsParked" in po
 **2026-12-19T02:09:10Z**
 
 Done in the commit 'Store the source update notice kind as SourceUpdate (policy.db schema 13)' on claude/happy-fermi-ksbejv (Phase 8 final review fix wave): as_str() returns "SourceUpdate", policy.db schema 12 -> 13 with no migration, and the datadir-2.0.0 fixture recaptured.
+
+**2026-12-22T08:12:14Z**
+
+2026-12-22: the rename shipped after 2.0.0 without a migration; PR #155 adds the migration from 2.0.0's policy.db (schema 10, stored 'SourceEditsParked') and tests it on the datadir-2.0.0 fixture re-captured from the v2.0.0 tag.
