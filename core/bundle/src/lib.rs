@@ -45,8 +45,8 @@ pub const MAX_TREE_BYTES: u64 = 512 * 1024 * 1024;
 /// build of the base tree takes about a second on four.
 pub const BUILD_THREADS: usize = 4;
 
-/// The Rolldown version this crate builds with (`=1.5.0` in Cargo.toml).
-pub const ROLLDOWN_VERSION: &str = "1.5.0";
+/// The Rolldown version this crate builds with (`=1.5.1` in Cargo.toml).
+pub const ROLLDOWN_VERSION: &str = "1.5.1";
 
 /// The files of a build: `src/**`, `node_modules/**` and `build-config.json`, by relative `/`-separated path.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

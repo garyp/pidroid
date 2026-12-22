@@ -488,8 +488,8 @@ mod tests {
     fn key(n: u8) -> CacheKey {
         CacheKey {
             tree_hash: [n; 32],
-            rolldown: "1.5.0".into(),
-            quickjs: "0.15.0".into(),
+            rolldown: "1.5.1".into(),
+            quickjs: "0.14.0".into(),
             interface: 2,
         }
     }

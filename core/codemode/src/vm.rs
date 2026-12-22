@@ -47,8 +47,8 @@ pub const LAYER_SOURCE: &str = include_str!("layer.js");
 /// Bumped whenever this module or the layer changes what a deterministic script observes beyond
 /// what the fingerprint's other parts capture (upstream's `DETERMINISTIC_VERSION`, `vm.js` L44).
 pub const PIDROID_DETERMINISTIC_VERSION: u32 = 1;
-/// The rquickjs crate this VM runs on (pinned `=0.15.0` in the workspace).
-pub const RQUICKJS_VERSION: &str = "0.15.0";
+/// The rquickjs crate this VM runs on (pinned `=0.14.0` in the workspace).
+pub const RQUICKJS_VERSION: &str = "0.14.0";
 
 /// The stack of the `pidroid-codemode` thread, well above the guard.
 pub const CODEMODE_THREAD_STACK_BYTES: usize = 4 << 20;
@@ -397,10 +397,11 @@ fn text_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<String> 
 /// string, and builds any other in the VM's own capped heap. So the count is the same on
 /// every run of the same script.
 ///
-/// The measured `CString` is WTF-8 (quickjs-ng keeps a lone surrogate as a 3-byte sequence
-/// that is not UTF-8) and is used for its length only. The copy is made by `String::to_string`,
-/// which validates the bytes and fails on such a string. The prelude passes only
-/// `JSON.stringify` output, which escapes lone surrogates.
+/// The measured `CString` is used for its length only, never `CString::as_str`: that is
+/// `from_utf8_unchecked` (rquickjs-core 0.14.0 `value/string.rs` L90–95), and quickjs-ng keeps a
+/// lone surrogate as a 3-byte sequence that is not UTF-8. The copy is made by
+/// `String::to_string`, which checks the bytes with `str::from_utf8` and fails on such a
+/// string. The prelude passes only `JSON.stringify` output, which escapes lone surrogates.
 fn bounded_text<'js>(
     ctx: &Ctx<'js>,
     value: &Value<'js>,
@@ -768,7 +769,10 @@ impl Vm {
         let mut jobs: u64 = 0;
         while self.rt.is_job_pending() {
             // A job only fails for uncatchable errors, such as an interrupt.
-            self.run_one_job()?;
+            if let Err(failed) = self.rt.execute_pending_job() {
+                failed.0.with(|ctx| drop(ctx.catch()));
+                return Err("Error: Promise job failed".into());
+            }
             jobs += 1;
             if jobs.is_multiple_of(JOBS_PER_POLL) && self.shared.should_interrupt() {
                 return Err("Error: Execution interrupted".into());
@@ -785,24 +789,6 @@ impl Vm {
                 .call::<_, Value>((This(api),))
                 .map(drop)
                 .map_err(|e| crash_text(&ctx, e))
-        })
-    }
-
-    /// Runs the next queued job. rquickjs offers no public single step (only
-    /// `Ctx::drain_jobs`, which empties the queue), and [`Vm::drain`] polls between jobs.
-    fn run_one_job(&self) -> Result<(), String> {
-        self.ctx.with(|ctx| {
-            let mut job_ctx = std::ptr::null_mut();
-            // SAFETY: a `Ctx` is only usable while the runtime lock is held.
-            let ran = unsafe {
-                let rt = qjs::JS_GetRuntime(ctx.as_raw().as_ptr());
-                qjs::JS_ExecutePendingJob(rt, &mut job_ctx)
-            };
-            if ran < 0 {
-                drop(ctx.catch());
-                return Err("Error: Promise job failed".into());
-            }
-            Ok(())
         })
     }
 

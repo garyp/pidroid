@@ -1,4 +1,4 @@
-# Rolldown 1.5.0 (the on-device bundler) and oxc 0.159.0 and later need rustc 1.98.
+# Rolldown 1.5.1 (the on-device bundler) and oxc 0.159.0 and later need rustc 1.98.
 [toolchain]
 channel = "1.98.0"
 components = ["rustfmt", "clippy"]
