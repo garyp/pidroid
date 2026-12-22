@@ -2,6 +2,7 @@ package app.pidroid.restore
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Process
@@ -210,6 +211,8 @@ class RestoreActivity : AppCompatActivity() {
         pass = TextInputEditText(field.context).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
+            // A password input type switches to monospace, which the hint would take over.
+            typeface = Typeface.DEFAULT
         }
         field.addView(pass)
         // Set after the field is in: the toggle reads the input type.

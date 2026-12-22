@@ -1,7 +1,7 @@
 ---
 name: Cloud session toolchain gaps
 description: Android SDK missing: run `mise run setup-android`; nextest and deny may be missing; Maven Central throttles Gradle (429): mirror init script
-last-checked: 2026-12-19
+last-checked: 2026-12-22
 ---
 
 - A fresh cloud container may have no Android SDK. Then `scripts/test.sh` stops at "the Android SDK and NDK ... is not
