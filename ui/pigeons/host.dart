@@ -163,7 +163,11 @@ abstract class PidroidHostEvents {
 /// in the trusted frame (Rust's description of the backup, or why it cannot be restored), [busy]
 /// is true while a check or a restore runs, and [canReplace] once the backup is checked.
 class RestoreView {
-  RestoreView({required this.message, required this.busy, required this.canReplace});
+  RestoreView({
+    required this.message,
+    required this.busy,
+    required this.canReplace,
+  });
   String message;
   bool busy;
   bool canReplace;
