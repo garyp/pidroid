@@ -386,7 +386,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Steps:** Settings → Backup → **Export…**; the system save picker (a folder, Save); passphrase
   twice; Export. Change something (the instructions). **Restore…** → Restore; the system file
-  picker (the backup); the native restore screen: passphrase, **Check backup**, **Replace all
+  picker (the backup); the restore screen: passphrase, **Check backup**, **Replace all
   data**.
 - **Expected:** `Saved: <n> files, <size>` and the file in the folder; the app closes, the restore
   screen runs in `:restore`, and the app comes back running (the key kept) with the backup's data
@@ -1328,7 +1328,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 
 - Taps go to accessibility nodes the driver finds by label. Two run.cloud quirks are handled in
   the script: a dialog window reports its own size as the screen (taps are normalized to the
-  display size read at launch), and the native restore screen reports bounds under its action
+  display size read at launch), and the restore screen reports bounds under its action
   bar (it is driven by keyboard focus, `focus`/`key`, instead of taps).
 - A drive that waits while the app is in the background can meet Android's cached-app freezer
   (`ActivityManager: freezing … app.pidroid.debug`); an approval notification was once missing
