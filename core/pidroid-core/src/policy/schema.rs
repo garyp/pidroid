@@ -265,7 +265,8 @@ mod tests {
             [],
         )
         .unwrap();
-        c.pragma_update(None, "user_version", RELEASE_2_0_0).unwrap();
+        c.pragma_update(None, "user_version", RELEASE_2_0_0)
+            .unwrap();
         c
     }
 
@@ -273,9 +274,13 @@ mod tests {
     fn release_2_0_0_is_migrated() {
         let mut c = release_2_0_0();
         open_schema(&mut c).unwrap();
-        let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, VERSION);
-        let kind: String = c.query_row("SELECT kind FROM notices", [], |r| r.get(0)).unwrap();
+        let kind: String = c
+            .query_row("SELECT kind FROM notices", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(kind, "SourceUpdate");
         let mut fresh = Connection::open_in_memory().unwrap();
         open_schema(&mut fresh).unwrap();

@@ -774,7 +774,8 @@ mod tests {
                 [BASIC_CATALOG_V1],
             )
             .unwrap();
-            c.pragma_update(None, "user_version", RELEASE_2_0_0).unwrap();
+            c.pragma_update(None, "user_version", RELEASE_2_0_0)
+                .unwrap();
             check_archived(&c).unwrap();
         }
         // Until the store migrates it, the read-only readers see its surfaces and no slots.

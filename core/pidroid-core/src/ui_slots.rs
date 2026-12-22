@@ -22,8 +22,8 @@ use serde_json::Value;
 
 use crate::a2ui::{apply_pointer, validate_components};
 use crate::surfaces::{
-    check_key, open_read_only, SurfaceError, SurfaceStore, BASIC_CATALOG_V1, MAX_UPDATE_VALUE_BYTES,
-    SURFACES_VERSION,
+    check_key, open_read_only, SurfaceError, SurfaceStore, BASIC_CATALOG_V1,
+    MAX_UPDATE_VALUE_BYTES, SURFACES_VERSION,
 };
 
 /// The app-defined catalog id slot entries may use besides [`BASIC_CATALOG_V1`].
