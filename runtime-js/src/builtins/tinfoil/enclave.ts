@@ -161,8 +161,13 @@ export class Enclave {
   #created: EnclaveHTTPClient | undefined;
   #failure: { error: EnclaveError; until: number } | undefined;
   #last: VerificationAttempt | undefined;
-  /** The signal of the call now sealing a request: it names the call to egress, so the attestation fetch it may cause is asked about with it. */
+  /**
+   * The signal of the call whose verification is running: it names the call to egress, which asks about the attestation
+   * fetch with it. Verifications run one at a time (`#verified`), so each is named after its own call.
+   */
   #callSignal: AbortSignal | undefined;
+  /** The verification now running or last queued; the next one starts when it settles. */
+  #turn: Promise<unknown> = Promise.resolve();
 
   constructor(env: EnclaveEnv) {
     this.#env = env;
@@ -188,10 +193,9 @@ export class Enclave {
    * calling tool's: it names the call to egress, which asks about the attestation fetch of a tool origin.
    */
   async status(signal?: AbortSignal): Promise<Status> {
-    this.#callSignal = signal;
     let failure: string | undefined;
     try {
-      await (await this.#ensure()).ensureVerified();
+      await this.#verified(signal);
     } catch (e) {
       // `#last` holds a verification's failure; a client that could not even be created (the user refused the attestation
       // fetch, the call was cancelled) left none, so its own message is the reason.
@@ -199,6 +203,28 @@ export class Enclave {
     }
     const status = this.lastStatus();
     return !status.verified && status.reason === NOT_CHECKED && failure !== undefined ? { verified: false, reason: failure } : status;
+  }
+
+  /**
+   * The client, verified now (created and verified on first use, verified again once the verification expired), after
+   * every verification queued before it. The verification runs under `signal`, the calling tool's, so an attestation
+   * fetch is named after the call that needs it and ends with it, whatever other calls are doing.
+   */
+  #verified(signal: AbortSignal | undefined): Promise<EnclaveHTTPClient> {
+    const run = async (): Promise<EnclaveHTTPClient> => {
+      const outer = this.#callSignal;
+      this.#callSignal = signal;
+      try {
+        const client = await this.#ensure();
+        await client.ensureVerified();
+        return client;
+      } finally {
+        this.#callSignal = outer;
+      }
+    };
+    const next = this.#turn.then(run, run);
+    this.#turn = next.catch(() => undefined);
+    return next;
   }
 
   /** The client, created (and the enclave verified) on first use; a failed creation is retried after a while. */
@@ -248,10 +274,18 @@ export class Enclave {
     }
     const url = new URL(request?.url ?? String(input));
     if (url.origin !== this.#env.origin) throw new EnclaveError(`refusing to send a request to ${url.origin}`);
-    this.#callSignal = init?.signal ?? request?.signal;
-    const client = await this.#ensure();
+    const signal = init?.signal ?? request?.signal ?? undefined;
     try {
-      return await unverifiedErrors(await client.fetch(input, init));
+      const client = await this.#verified(signal);
+      // A verification the request itself causes (the key was rejected, or the check expired since) is named after this
+      // call too, unless another call's verification is running.
+      const free = this.#callSignal === undefined;
+      if (free) this.#callSignal = signal;
+      try {
+        return await unverifiedErrors(await client.fetch(input, init));
+      } finally {
+        if (free && this.#callSignal === signal) this.#callSignal = undefined;
+      }
     } catch (e) {
       const { findTinfoilError } = await loadTinfoil();
       const error: TinfoilError | undefined = findTinfoilError(e);

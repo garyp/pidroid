@@ -463,6 +463,25 @@ test("status_reports_an_enclave_it_could_not_reach_as_a_failure", async () => {
   }
 });
 
+test("a_call_ending_does_not_cancel_another_calls_verification", async () => {
+  const mock = await enclave();
+  const web = await webEnclave();
+  try {
+    const built = tinfoilFor(mock, web);
+    const a = new AbortController();
+    const b = new AbortController();
+    // Two calls check the same unverified enclave; the second is cancelled while the first's check is under way.
+    const first = built.websearch.status(a.signal);
+    const second = built.websearch.status(b.signal);
+    b.abort();
+    const [checked] = await Promise.all([first, second]);
+    assert.equal(checked.verified, true, JSON.stringify(checked));
+  } finally {
+    mock.close();
+    web.close();
+  }
+});
+
 test("a_cancelled_status_check_is_not_remembered_as_a_failure", async () => {
   const mock = await enclave();
   const web = await webEnclave();
