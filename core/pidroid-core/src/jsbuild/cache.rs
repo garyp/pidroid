@@ -525,7 +525,7 @@ mod tests {
                 ..base.clone()
             },
             CacheKey {
-                rolldown: "1.5.1".into(),
+                rolldown: "1.5.2".into(),
                 ..base.clone()
             },
             CacheKey {
@@ -546,7 +546,7 @@ mod tests {
         // The same key names the same directory, and a part moved between fields does not.
         assert_eq!(base.dir_name(), key(1).dir_name());
         let shifted = CacheKey {
-            rolldown: "1.5.0.0.14".into(),
+            rolldown: "1.5.1.0.14".into(),
             quickjs: "0".into(),
             ..base.clone()
         };

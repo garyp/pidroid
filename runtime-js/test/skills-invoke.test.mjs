@@ -2,7 +2,7 @@
 // upstream's `/skill:` block (pi-coding-agent 1.8.0 `_expandSkillCommand`, `dist/core/agent-session.js` L1850–1874),
 // `skillInvocation` finds the skill among those that are on and takes a user skill's text from Rust's `skills_check`
 // answer only (controller ruling: never a JS read), and the UI feed shows the typed text with a `skill` chip, never
-// the body. `block_matches_upstream` compares with `test/fixtures/skills/pi-1.8.0.json` `blocks`, recorded from the
+// the body. `block_matches_upstream` compares with `test/fixtures/skills/pi-1.11.0.json` `blocks`, recorded from the
 // real package by `scripts/skills-parity.mjs`.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ const { skillFromText, skillBlock, invocationContent, MAX_INVOKE_BYTES, skillInv
 
 const ctx = BACKGROUND_CONTEXT;
 const fixtures = path.resolve("test/fixtures/skills");
-const pi = JSON.parse(fs.readFileSync(path.join(fixtures, "pi-1.8.0.json"), "utf8"));
+const pi = JSON.parse(fs.readFileSync(path.join(fixtures, "pi-1.11.0.json"), "utf8"));
 
 test("block_matches_upstream", () => {
   assert.ok(pi.blocks.length >= 20, "the recording has the blocks");

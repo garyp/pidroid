@@ -48,10 +48,10 @@ test("bundle is self-contained and Node-free", () => {
 
 const PI_PACKAGES = ["pi-durable", "pi-ai", "pi-schema", "chord"];
 
-test("pi_packages_are_1_8_0", () => {
+test("pi_packages_are_1_11_0", () => {
   for (const p of PI_PACKAGES) {
     const v = JSON.parse(fs.readFileSync(`node_modules/@earendil-works/${p}/package.json`, "utf8")).version;
-    assert.equal(v, "1.8.0", `${p} installed version`);
+    assert.equal(v, "1.11.0", `${p} installed version`);
   }
   // The API stamp starts with the stamped packages' versions (Rust adds them to the import map's hash).
   const config = JSON.parse(fs.readFileSync("build-config.json", "utf8"));

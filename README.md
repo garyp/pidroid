@@ -86,7 +86,7 @@ The full design is in
 | `scripts` | Test, build, release and emulator scripts, and `tk` (tickets) |
 | `docs` | Specs, plans and decisions (`docs/superpowers`), testing, performance and release docs |
 
-Main upstream libraries: Pi Durable, pi-ai, pi-mcp and pi-codemode 1.8.0; `@a2ui/agent` and `a2ui_flutter`;
+Main upstream libraries: Pi Durable, pi-ai, pi-mcp and pi-codemode 1.11.0; `@a2ui/agent` and `a2ui_flutter`;
 rquickjs; Rolldown and oxc; flutter_rust_bridge.
 
 ## Releases

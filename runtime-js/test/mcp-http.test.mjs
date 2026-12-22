@@ -166,13 +166,25 @@ test("bad_tool_names_skipped_and_collisions_hashed", () => {
     ["a-b", "mcp__docs__a_b_4f33a9a2"],
     ["a_b", "mcp__docs__a_b_63617bb9"],
   ]);
-  assert.equal(tools.filter(t => !m.isSupportedToolName(t.name)).length, 4, "skipped and counted");
+  assert.equal(tools.filter(t => !m.isSupportedTool(t)).length, 4, "skipped and counted");
   assert.equal(m.MAX_MCP_TOOLS, 256);
   const many = Array.from({ length: 300 }, (_, i) => tool(`t${i}`));
   const capped = m.assignToolNames("docs", many, new Map());
   assert.equal(capped.size, 256);
   assert.equal(capped.get("t255"), "mcp__docs__t255");
   assert.equal(capped.has("t256"), false);
+});
+
+test("undeclarable_input_schemas_skipped", () => {
+  const schema = properties => ({ type: "object", properties });
+  const tools = [
+    tool("ok", { inputSchema: schema({ "a.b-c_1": { type: "string", enum: ["$x"] } }) }),
+    tool("dollar", { inputSchema: schema({ $filter: { type: "string" } }) }),
+    tool("nested", { inputSchema: schema({ q: { type: "array", items: schema({ "StartTime<": {} }) } }) }),
+    tool("long", { inputSchema: schema({ ["p".repeat(65)]: {} }) }),
+  ];
+  assert.deepEqual([...m.assignToolNames("docs", tools, new Map()).keys()], ["ok"]);
+  assert.deepEqual(tools.filter(t => !m.isSupportedTool(t)).map(t => t.name), ["dollar", "nested", "long"]);
 });
 
 // --- Results (pi-coding-agent 1.8.0 `tools.js` L41–58) ------------------------------------------------------------
@@ -587,7 +599,7 @@ test("servers_section_matches_upstream", () => {
   const many = Array.from({ length: 200 }, (_, i) => ({ name: `server${String(i).padStart(3, "0")}`, description: "x".repeat(100) }));
   const capped = m.renderServersSection(many);
   assert.ok(capped.length <= m.MAX_SERVERS_SECTION_CHARS, `${capped.length}`);
-  assert.match(capped.split("\n").at(-1), /^- … \d+ more servers; find their tools with searchTools\(\)$/);
+  assert.match(capped.split("\n").at(-1), /^- … \d+ more servers; find their tools with api\(\)$/);
   assert.equal(capped.split("\n")[1], "- mcp__server000 (tool_search)");
 });
 

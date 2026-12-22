@@ -303,12 +303,29 @@ pub(super) fn canonical(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     Ok(json!(r.vfs))
 }
 
+#[derive(Deserialize)]
+struct ExistsArgs {
+    path: String,
+    /// As [`PathArgs::call`].
+    #[serde(default, deserialize_with = "lenient")]
+    call: Option<String>,
+    /// Answer only where `read` is allowed with no tool call's leases, and file no card or
+    /// notice elsewhere: a tool call's declaration looks up its path before its gate.
+    #[serde(default)]
+    quiet: bool,
+}
+
 pub(super) fn exists(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    let a: PathArgs = parse_args(args)?;
+    let a: ExistsArgs = parse_args(args)?;
     if is_root(&a.path)? {
         return Ok(json!(true));
     }
-    let r = match vfs.resolve(&a.path, FsOp::Read, a.call.as_deref()) {
+    let resolved = if a.quiet {
+        vfs.resolve_if_allowed(&a.path, FsOp::Read)
+    } else {
+        vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())
+    };
+    let r = match resolved {
         // `/shared` without a provider.
         Err(e) if e.code == "not_found" => return Ok(json!(false)),
         r => r?,

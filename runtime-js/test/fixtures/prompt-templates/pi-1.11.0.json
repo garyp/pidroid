@@ -1,5 +1,5 @@
 {
-  "upstream": "@earendil-works/pi-coding-agent@1.8.0",
+  "upstream": "@earendil-works/pi-coding-agent@1.11.0",
   "parse": [
     {
       "input": "a b",

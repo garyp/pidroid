@@ -1,5 +1,5 @@
 {
-  "source": "@earendil-works/pi-coding-agent@1.8.0 dist/core/provider-composer.js modelFromJson",
+  "source": "@earendil-works/pi-coding-agent@1.11.0 dist/core/provider-composer.js modelFromJson",
   "cases": [
     {
       "label": "id only",

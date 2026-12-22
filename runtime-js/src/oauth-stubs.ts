@@ -39,7 +39,7 @@ function unused(key: string): StubFlow {
   return { name: key, login: fail, refresh: fail, toAuth: fail };
 }
 
-/** Registers the nine loader keys of `dist/bun-oauth.js` L18–28, once per runtime boot. */
+/** Registers the loader keys of `dist/bun-oauth.js`, once per runtime boot. */
 export function installOAuthStubs(): void {
   registerBundledOAuthFlowLoaders({
     anthropic: async () => unused("anthropic"),
@@ -51,5 +51,6 @@ export function installOAuthStubs(): void {
     meta: async () => unused("meta"),
     xai: async () => unused("xai"),
     radius: async () => unused("radius"),
+    googleAiUltra: async () => unused("googleAiUltra"),
   });
 }

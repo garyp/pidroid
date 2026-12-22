@@ -209,9 +209,9 @@ test("capabilities_name_the_directory_and_the_remote", () => {
   const local = declare({ op: "commit", dir: "/files/repo", args: {} }, "/files", "c");
   assert.deepEqual(local.map(r => r.verb), ["read", "write"]);
   assert.deepEqual(declare({ op: "log", dir: 5 }, "/files", "c"), []);
-  // The declaration and the call name the same folder: a leading `@` is dropped by both.
+  // The declaration and the call name the same folder: a leading `@` is part of the name to both.
   const at = declare({ op: "commit", dir: "@repo", args: {} }, "/files", "c");
-  assert.ok(at.every(r => r.path === "/fs/files/repo"), JSON.stringify(at));
+  assert.ok(at.every(r => r.path === "/fs/files/@repo"), JSON.stringify(at));
 });
 
 test("results_are_declared_untrusted_content", () => {
@@ -219,10 +219,13 @@ test("results_are_declared_untrusted_content", () => {
 });
 
 test("an_at_prefixed_dir_is_the_folder_the_card_names", async () => {
+  // The `@` is part of the folder's name, as `read` and `write` take a path: the call makes and names that folder.
   const dir = fresh();
   const rel = `@${path.basename(dir)}`;
+  const [{ path: card }] = m.declarationOf("git").declare({ op: "init", dir: rel, args: {} }, "/files", "c");
+  assert.equal(card, `/fs/files/${rel}`);
   assert.equal((await run("clone", rel, { url })).isError, false);
-  assert.ok(fs.existsSync(path.join(dir, "README.md")));
+  assert.ok(!fs.existsSync(path.join(dir, "README.md")));
 });
 
 test("a_github_push_refused_with_401_says_to_save_the_token", async () => {

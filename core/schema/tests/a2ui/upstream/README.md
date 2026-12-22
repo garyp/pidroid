@@ -1,14 +1,13 @@
 # Upstream A2UI conformance data (vendored test data)
 
 NOTICE: The files in this directory, except this README, are copied unchanged from the A2UI project,
-https://github.com/a2ui-project/a2ui, at commit `f30d0c1bf36cdb69e6ed3ed412c17737b7b8575f`
-("chore(release): prepare Dart, Swift, Python, and npm releases (#4485)", 2026-12-01), Copyright 2024 Google LLC,
+https://github.com/a2ui-project/a2ui, at commit `bce719f454de76b5d2c9108f2eb76b180088e9ce`
+("chore(release): prepare Dart, npm, Python, and Swift releases (#4897)", 2026-12-21), Copyright 2024 Google LLC,
 licensed under the Apache License, Version 2.0 (`LICENSE`). They are test data, not a dependency.
 
-That commit is the release of `@a2ui/agent` 0.3.0, `@a2ui/web_core` 0.17.0, `a2ui_core` 0.10.0 and `a2ui_flutter`
-0.6.0 (the repository has no tag for the JS or Dart releases). These files are byte-identical at that commit, at the
-previous release commit `7a776e7` (2026-11-23) and on `main` at `cb2ca8b` (2026-12-03). The examples are also
-identical to `a2ui_flutter-0.6.0/a2ui_explorer/assets/examples/v1_0/`, where they were copied from.
+That commit is the release of `a2ui_core` 0.12.0 and `a2ui_flutter` 0.8.0 (the repository has no tag for the JS or Dart
+releases). `@a2ui/agent` 0.4.0 and `@a2ui/web_core` 0.18.0 are the npm release before it (commit `2424881`,
+2026-12-12): web_core 0.19.0 does not work with zod 4 (https://github.com/a2ui-project/a2ui/issues/4941).
 
 | Here | Upstream |
 |---|---|
@@ -25,7 +24,7 @@ exactly these versions; on an upgrade, change all four, re-vendor these files fr
 the NOTICE above.
 
 <!-- pairing: read by a2ui_pairing_pinned -->
-- `@a2ui/agent` 0.3.0
-- `@a2ui/web_core` 0.17.0
-- `a2ui_core` 0.10.0
-- `a2ui_flutter` 0.6.0
+- `@a2ui/agent` 0.4.0
+- `@a2ui/web_core` 0.18.0
+- `a2ui_core` 0.12.0
+- `a2ui_flutter` 0.8.0

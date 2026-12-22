@@ -14,7 +14,7 @@ import { type Context } from "@earendil-works/chord/context";
 import { arr, nullable, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { declareCapabilities, declareToolTraits, fsRequest } from "../../approvals.ts";
-import { normalizeToolPath, resolveToolPath } from "../../tool-paths.ts";
+import { toolPath } from "../../tool-paths.ts";
 import * as cmd from "./lib/commands.ts";
 import { depTree, type Listing } from "./lib/commands.ts";
 import { TicketError, resolve } from "./lib/ids.ts";
@@ -65,7 +65,7 @@ function done(text: string) {
 function ticketsRequests(verbs: readonly ("read" | "write")[]) {
   return (args: Record<string, unknown>, cwd: string) => {
     if (typeof args.dir !== "string") return [];
-    const dir = resolveToolPath(args.dir, cwd).replace(/\/+$/, "");
+    const dir = toolPath(args.dir, cwd).replace(/\/+$/, "");
     return verbs.flatMap(verb => fsRequest(verb, `${dir}/.tickets`));
   };
 }
@@ -83,7 +83,7 @@ type Opened = { store: TicketStore; dir: string; exists: boolean };
 async function open(input: Input, env: ExecutionEnv | undefined, context: Context): Promise<Opened | { error: string }> {
   if (env === undefined) return { error: "No execution environment is configured." };
   // The same folder the approval declaration names.
-  const abs = await env.absolutePath(normalizeToolPath(input.dir), context);
+  const abs = await env.absolutePath(input.dir, context);
   if (!abs.ok) return { error: abs.error.message };
   const store = new TicketStore(envFiles(env, context), abs.value);
   const there = await env.exists(store.ticketsDir, context);

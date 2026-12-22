@@ -26,6 +26,9 @@
 //! | `vfs_glob_match` | none (touches no file) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
+//! `vfs_exists` with `quiet` never asks: a request that is not already allowed is refused with no
+//! card, notice or audit row.
+//!
 //! `vfs_mkdir` of an existing directory with `recursive` needs only read. At `/`, `vfs_list`
 //! lists the mounts as synthetic directories (`/shared` only with a provider; without one it
 //! does not exist); `vfs_list_files` there is `not_supported`.
@@ -340,6 +343,23 @@ impl Vfs {
             At::Disk(validated_path(&self.mount_root(mount), rel)?)
         };
         Ok(Resolved { mount, vfs, at })
+    }
+
+    /// Resolves `vfs_path` when `op` on it is allowed now with no tool call, else
+    /// `permission_denied` with no card, notice or audit row ([`Broker::allows`]).
+    pub(crate) fn resolve_if_allowed(
+        &self,
+        vfs_path: &str,
+        op: FsOp,
+    ) -> Result<Resolved, FsError> {
+        let r = self.resolve_unchecked(vfs_path)?;
+        let req = Request::fs(op.verb(), &r.vfs).map_err(|e| FsError::invalid(e.to_string()))?;
+        if !self.broker.allows(&req) {
+            return Err(FsError::permission_denied(format!(
+                "CapabilityRequired: {req}"
+            )));
+        }
+        Ok(r)
     }
 
     /// `<op> /fs<path>` for the path of `r`, through [`Broker::authorize`], for tool call

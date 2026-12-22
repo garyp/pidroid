@@ -187,9 +187,11 @@ async fn prompt_has_codemode_section_and_guideline() {
         .nth(1)
         .and_then(|s| s.split("</codemode>").next())
         .unwrap_or_else(|| panic!("no codemode section in {system}"));
-    assert!(section.contains("debug_count"), "{section}");
-    // `models.*` runs on internal tools (`callers: ["tools"]`, pi-durable 1.8.0
-    // `dist/codemode/models.js` L204, L220): never offered to the model.
+    // The section lists the namespaces scripts can call, not the tools the model is offered.
+    assert!(tools.contains(&"debug_count"), "{tools:?}");
+    assert!(section.contains(r#"api("<namespace>")"#), "{section}");
+    assert!(section.contains("- calendar:"), "{section}");
+    // `models.*` runs on internal tools (`callers: ["tools"]`): never offered to the model.
     assert!(
         !tools.iter().any(|t| t.starts_with("pi.codemode.")),
         "{tools:?}"
@@ -2028,30 +2030,32 @@ text(JSON.stringify({{ first, second }}));"#
     within("close", agent.close()).await.unwrap();
 }
 
-/// Stop while the script awaits a nested call parked on its card ends the script's VM and the
-/// card: the approval is cancelled (nothing left to deliver), the child is gone within 1 s, and
-/// no Inbox notice is added.
+/// A script that waits on nothing but a nested call parked on its card is set aside with its
+/// VM ended; Stop then cancels the card (nothing left to deliver), starts no child and adds no
+/// Inbox notice.
 #[tokio::test(flavor = "multi_thread")]
-async fn stop_while_nested_parked_ends_vm_and_card() {
+async fn stop_while_nested_parked_cancels_card() {
     let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let code = r#"await tools.write({path:"/files/r.md", content: "x"}); return "written""#;
     let server = server(&[&codemode_sse(code)]).await;
     let cfg = kill_config(dir.path(), &server, None, None);
     let agent = boot(&cfg).await;
-    let before = codemode_children();
     let cards = submit_parks(&agent).await;
     assert_eq!(cards.len(), 1, "{cards:?}");
     assert_eq!(cards[0].tool, "write");
-    let child = new_child(&before).await;
+    within("the script's VM ends", async {
+        while !codemode_children().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
     assert!(agent.notices().unwrap().is_empty());
 
     agent.debug_call("agent", "debugAbort", "[]").await.unwrap();
     within("resume", agent.resume()).await.unwrap();
     assert!(agent.approvals().pending().unwrap().is_empty());
     assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!alive(child), "the script's child outlived the Stop by 1 s");
     assert!(codemode_children().is_empty());
     assert!(
         agent.notices().unwrap().is_empty(),

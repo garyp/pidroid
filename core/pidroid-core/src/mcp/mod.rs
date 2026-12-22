@@ -116,7 +116,7 @@ pub struct ServerStatus {
     pub state: &'static str,
     /// Why it failed ([`shown_reason`]), while `failed`.
     pub error: Option<String>,
-    /// Tools the runtime left out because their names are not supported.
+    /// Tools the runtime left out because their names or input schemas are not supported.
     pub skipped: u32,
 }
 

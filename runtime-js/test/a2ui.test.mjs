@@ -82,7 +82,8 @@ test("split_is_lossless", () => {
   const { catalog } = m.generatedSkills();
   const joined = skill("components.md") + skill("functions.md") + skill("guidelines.md");
   assert.equal(joined, catalog.trimStart());
-  assert.ok(skill("components.md").startsWith("## Positional Component Signatures\n"));
+  assert.ok(skill("components.md").startsWith("## Common Component Properties\n"));
+  assert.match(skill("components.md"), /^## Positional Component Signatures$/m);
   assert.ok(skill("functions.md").startsWith("## Positional Function Signatures\n"));
   assert.ok(skill("guidelines.md").startsWith("## Catalog Instructions\n"));
   assert.match(skill("components.md"), /^• Modal\(/m);
@@ -839,6 +840,32 @@ test("codemode_scripts_do_not_see_each_others_renders", async () => {
       ),
     );
     assert.deepEqual(out.map(r => r.output[0].text), ["Shown: same.", "Shown: same."]);
+  } finally {
+    useHost({});
+  }
+});
+
+// Code mode calls a tool with `{ wait: false }` and reads the handle's `result()` (pi-durable
+// `codemode/codemode.js` `callTool`), so the render is in what `result()` resolves with, not in the handle.
+test("codemode_renders_recorded_from_a_call_it_does_not_wait_for", async () => {
+  useHost({ surface_apply: async () => [JSON.stringify({ updated: 0 }), []] });
+  try {
+    const waiting = scriptApi("T8");
+    const api = {
+      ...waiting,
+      executeTool: async (name, args, _context, options) => {
+        assert.equal(options.wait, false);
+        const done = waiting.executeTool(name, args);
+        return { taskId: 9, result: () => done };
+      },
+    };
+    const result = await m.recordCodemodeRenders(api, {}, async a => {
+      const called = await a.executeTool("render_ui", { ui: small("handled") }, {}, { key: "c1", wait: false });
+      assert.equal(called.taskId, 9);
+      assert.equal((await called.result({})).output[0].text, "Shown: handled.");
+      return body;
+    });
+    assert.deepEqual(result.details.renders.map(r => r.surfaceIds), [["handled"]]);
   } finally {
     useHost({});
   }

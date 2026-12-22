@@ -160,7 +160,7 @@ void main() {
     );
     expect(find.text('Asks first'), findsOneWidget);
     expect(
-      find.text('2 tools skipped: their names are not supported'),
+      find.text('2 tools skipped: their names or inputs are not supported'),
       findsOneWidget,
     );
     expect(find.text('Reconnect'), findsOneWidget);

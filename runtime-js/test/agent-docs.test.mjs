@@ -69,7 +69,7 @@ test("codemode_doc_matches_pidroid", () => {
   const page = fs.readFileSync("agent-docs/docs/codemode.md", "utf8");
   assert.equal(
     page.split("\n")[0],
-    "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+    "> Adapted from the pi-coding-agent 1.11.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
   );
   assert.ok(!page.includes("Phase 2"), "no Phase 2 note");
   assert.ok(!page.includes("codemode.mode"), "no codemode.mode paragraph");
@@ -169,12 +169,12 @@ test("edit_extension_documented", () => {
   assert.ok(doc.includes("\n## Ship skills\n"));
 });
 
-// Plan 2d Task 8: the skills page is upstream 1.8.0's, adapted to PiDroid's paths and limits.
+// Plan 2d Task 8: the skills page is upstream 1.11.0's, adapted to PiDroid's paths and limits.
 test("skills_doc_matches_pidroid", () => {
   const page = fs.readFileSync("agent-docs/docs/skills.md", "utf8");
   assert.ok(
     page.startsWith(
-      "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+      "> Adapted from the pi-coding-agent 1.11.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
     ),
   );
   assert.ok(!page.includes("Phase 2"), "no Phase 2 note");
@@ -224,7 +224,7 @@ test("mcp_doc_listed_and_linked", () => {
   const page = fs.readFileSync("agent-docs/docs/mcp.md", "utf8");
   assert.equal(
     page.split("\n")[0],
-    "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+    "> Adapted from the pi-coding-agent 1.11.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
   );
   for (const needle of ["tool_search", "mcp__<server>__<tool>", "/workspace/.tmp/mcp/", "The user adds MCP servers in Settings"]) {
     assert.ok(page.includes(needle), needle);
@@ -240,7 +240,7 @@ test("prompt_templates_doc_listed_and_linked", () => {
   const page = fs.readFileSync("agent-docs/docs/prompt-templates.md", "utf8");
   assert.equal(
     page.split("\n")[0],
-    "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+    "> Adapted from the pi-coding-agent 1.11.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
   );
   for (const needle of ["/files/prompts/", "argument-hint", "$1", "$@", "${1:-default}", "${@:N:L}", "picks it from the composer"]) {
     assert.ok(page.includes(needle), needle);

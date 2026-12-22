@@ -33,43 +33,43 @@ function assertRequest(r, where) {
   if (r.args !== undefined) assert.equal(typeof r.args, "object", where);
 }
 
-function declared(tool, args, cwd = "/workspace", conversationId = "1", from = m) {
+async function declared(tool, args, cwd = "/workspace", conversationId = "1", from = m) {
   const d = from.declarationOf(tool);
   assert.ok(d, `${tool} declares`);
-  const out = d.declare(args, cwd, conversationId);
+  const out = await d.declare(args, cwd, conversationId);
   for (const r of out) assertRequest(r, tool);
   return out;
 }
 
-test("every_builtin_declares_the_request_shape", () => {
-  assert.deepEqual(declared("read", { path: "notes/a.md" }), [{ verb: "read", path: "/fs/workspace/notes/a.md" }]);
-  assert.deepEqual(declared("write", { path: "/files/b.txt" }), [{ verb: "write", path: "/fs/files/b.txt" }]);
-  assert.deepEqual(declared("edit", { path: "c.md" }, "/files/docs"), [{ verb: "write", path: "/fs/files/docs/c.md" }]);
+test("every_builtin_declares_the_request_shape", async () => {
+  assert.deepEqual(await declared("read", { path: "notes/a.md" }), [{ verb: "read", path: "/fs/workspace/notes/a.md" }]);
+  assert.deepEqual(await declared("write", { path: "/files/b.txt" }), [{ verb: "write", path: "/fs/files/b.txt" }]);
+  assert.deepEqual(await declared("edit", { path: "c.md" }, "/files/docs"), [{ verb: "write", path: "/fs/files/docs/c.md" }]);
   for (const tool of ["grep", "find", "ls"]) {
-    assert.deepEqual(declared(tool, {}), [{ verb: "read", path: "/fs/workspace" }], tool);
-    assert.deepEqual(declared(tool, { path: "src" }), [{ verb: "read", path: "/fs/workspace/src" }], tool);
+    assert.deepEqual(await declared(tool, {}), [{ verb: "read", path: "/fs/workspace" }], tool);
+    assert.deepEqual(await declared(tool, { path: "src" }), [{ verb: "read", path: "/fs/workspace/src" }], tool);
   }
-  assert.deepEqual(declared("share", { path: "/files/a.jpg" }), [
+  assert.deepEqual(await declared("share", { path: "/files/a.jpg" }), [
     { verb: "call", path: "/device/share", args: { op: "share", path: "/files/a.jpg" } },
   ]);
-  assert.deepEqual(declared("notify", { title: "T", text: "x" }, "/workspace", "9"), [
+  assert.deepEqual(await declared("notify", { title: "T", text: "x" }, "/workspace", "9"), [
     { verb: "call", path: "/device/notify", args: { conversationId: "9", op: "post", text: "x", title: "T" } },
   ]);
-  assert.deepEqual(declared("open_url", { url: "https://a.example/" }), [
+  assert.deepEqual(await declared("open_url", { url: "https://a.example/" }), [
     { verb: "call", path: "/device/open", args: { op: "open", url: "https://a.example/" } },
   ]);
-  assert.deepEqual(declared("propose_skill", { name: "my-skill" }, "/workspace", "1", skills), [
+  assert.deepEqual(await declared("propose_skill", { name: "my-skill" }, "/workspace", "1", skills), [
     { verb: "read", path: "/fs/workspace/skill-drafts/my-skill" },
   ]);
-  const [ext] = declared("propose_extension", { name: "greeter" }, "/workspace", "1", extInstall);
+  const [ext] = await declared("propose_extension", { name: "greeter" }, "/workspace", "1", extInstall);
   assert.equal(ext.verb, "read");
   assert.ok(ext.path.startsWith("/fs/workspace/"), ext.path);
-  const [edit] = declared("edit_extension", { name: "greeter" }, "/workspace", "1", extInstall);
+  const [edit] = await declared("edit_extension", { name: "greeter" }, "/workspace", "1", extInstall);
   assert.deepEqual(edit, { verb: "write", path: ext.path });
 
   // An MCP tool, as the mcp-http built-in declares each server tool.
   m.declareCapabilities("docs_echo", args => [m.mcpRequest("docs", "echo", args)]);
-  assert.deepEqual(declared("docs_echo", { q: "x" }), [{ verb: "call", path: "/mcp/docs/echo", args: { q: "x" } }]);
+  assert.deepEqual(await declared("docs_echo", { q: "x" }), [{ verb: "call", path: "/mcp/docs/echo", args: { q: "x" } }]);
 });
 
 test("fill_requests_resolves_path_file_and_url_templates", () => {

@@ -478,7 +478,7 @@ class McpServerDetails extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(
-              '${s.skipped} tools skipped: their names are not supported',
+              '${s.skipped} tools skipped: their names or inputs are not supported',
             ),
           ),
         for (final t in s.tools)

@@ -1,7 +1,7 @@
 //! The codemode VM (plan 2c, option A′): one script of upstream pi-codemode on a native rquickjs
 //! runtime of its own, on its own `pidroid-codemode` thread.
 //!
-//! This is a port of pi-codemode 1.8.0's `dist/runtime/vm.js` (`startVm`, L122–292), with the
+//! This is a port of pi-codemode 1.11.0's `dist/runtime/vm.js` (`startVm`, L122–292), with the
 //! interrupt accounting of `dist/runtime/inline.js` (`inlineLauncher`, L15–53). The JS that runs
 //! is upstream's own: `PRELUDE_SOURCE` (`dist/runtime/prelude-source.js`), byte for byte, whose
 //! only native function is `bridge`. Messages are upstream's protocol
@@ -38,7 +38,7 @@ use rquickjs::context::EvalOptions;
 use rquickjs::function::{Rest, This};
 use rquickjs::{qjs, Coerced, Context, Ctx, FromJs, Function, Object, Persistent, Runtime, Value};
 
-/// pi-codemode 1.8.0's `PRELUDE_SOURCE`, copied by `build.rs` from what `runtime-js/build.mjs`
+/// pi-codemode 1.11.0's `PRELUDE_SOURCE`, copied by `build.rs` from what `runtime-js/build.mjs`
 /// wrote (`dist/codemode-prelude.js`).
 pub const PRELUDE_SOURCE: &str = include_str!(env!("PIDROID_CODEMODE_PRELUDE"));
 /// The determinism layer, evaluated before the prelude in deterministic mode.
@@ -675,6 +675,8 @@ impl Vm {
         let tools = serde_json::to_string(&start.tools).map_err(|e| e.to_string())?;
         let globals = serde_json::to_string(&start.globals).map_err(|e| e.to_string())?;
         let store = serde_json::to_string(&start.store).map_err(|e| e.to_string())?;
+        let pending =
+            serde_json::to_string(&start.pending_namespaces).map_err(|e| e.to_string())?;
         let clock = self.clock.clone();
         let shared = self.shared.clone();
         let poster = self.poster.clone();
@@ -705,7 +707,7 @@ impl Vm {
                 .eval_with_options(PRELUDE_SOURCE, eval_options("codemode-prelude.js"))
                 .map_err(fail)?;
             let api: Object = prelude
-                .call((bridge, tools, globals, store))
+                .call((bridge, tools, globals, store, pending))
                 .map_err(fail)?;
             let settle: Function = api.get("settle").map_err(fail)?;
             let stalled: Function = api.get("stalled").map_err(fail)?;

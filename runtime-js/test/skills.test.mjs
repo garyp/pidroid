@@ -1,6 +1,6 @@
 // The skill format and discovery (plan 2d Task 1): `builtins/skills/format.ts` and `discover.ts`, a port of
 // pi-coding-agent 1.8.0's `skills.js` and `frontmatter.js` over Durable's `ExecutionEnv`. The parity test compares
-// them with `test/fixtures/skills/pi-1.8.0.json`, recorded from the real package by `scripts/skills-parity.mjs`
+// them with `test/fixtures/skills/pi-1.11.0.json`, recorded from the real package by `scripts/skills-parity.mjs`
 // (see its header for how to obtain upstream). The prompt-section half of parity (plan 2d F12) and the index's
 // first-wins pass are the `skills` built-in's (`builtins/skills/index.ts`, Task 3), tested at the end.
 import test from "node:test";
@@ -41,7 +41,7 @@ const {
 
 const ctx = BACKGROUND_CONTEXT;
 const fixtures = path.resolve("test/fixtures/skills");
-const pi = JSON.parse(fs.readFileSync(path.join(fixtures, "pi-1.8.0.json"), "utf8"));
+const pi = JSON.parse(fs.readFileSync(path.join(fixtures, "pi-1.11.0.json"), "utf8"));
 const envAt = cwd => new NodeExecutionEnv({ cwd });
 const rel = (root, p) => path.relative(root, p).split(path.sep).join("/");
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);

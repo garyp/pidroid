@@ -418,7 +418,7 @@ export function rendersOf(entry: EntryRecord): RenderDetails[] {
 }
 
 // A script's `tools.render_ui` is a nested call: its result goes back to the script and never enters the transcript
-// (pi-durable 1.8.0 `harness/types.d.ts` `executeTool`: "Its result returns here instead of entering the transcript";
+// (pi-durable 1.11.0 `harness/types.d.ts` `executeTool`: "Its result returns here instead of entering the transcript";
 // the result "retires with the caller"), so the feed could not show it. The codemode built-in therefore wraps the
 // `codemode` tool's `executeTool` (`recordCodemodeRenders`): each successful nested `render_ui` is kept for the script's
 // own later calls (its recording in `running`) and added to the script's result as `details.renders`, which the feed
@@ -455,34 +455,41 @@ export async function recordCodemodeRenders<A extends NestedApi, R extends objec
         return typeof v === "function" ? v.bind(target) : v;
       }
       return async (name: string, ...rest: unknown[]) => {
-        const result = await target.executeTool(name, ...rest);
-        if (name !== "render_ui" || result?.isError || result?.details === undefined) return result;
-        // Without the built-in stamp (`_pidroid`), as the feed shows a direct call's details.
-        const { _pidroid: _stamp, ...details } = result.details as RenderDetails & { _pidroid?: unknown };
-        const bytes = utf8Length(JSON.stringify(details));
-        if (mine.bytes + bytes > MAX_CODEMODE_RENDER_BYTES) {
-          return {
-            ...result,
-            isError: true,
-            structuredOutput: undefined,
-            details: undefined,
-            diagnostics: [
-              {
-                severity: "error",
-                code: "ui_too_large",
-                message:
-                  `UI not shown: a script's render_ui calls may draw at most ${MAX_CODEMODE_RENDER_BYTES} bytes together ` +
-                  `(this one would bring it to ${mine.bytes + bytes}). Call render_ui directly, outside a script, for larger UI.`,
-              },
-            ],
-          };
-        }
-        mine.bytes += bytes;
-        mine.renders.push(details);
-        return result;
+        const called = await target.executeTool(name, ...rest);
+        if (name !== "render_ui") return called;
+        // With `{ wait: false }` (code mode's calls) the answer is a handle, whose `result()` resolves with it.
+        if (typeof called?.result !== "function") return record(called);
+        return { ...called, result: async (...args: unknown[]) => record(await called.result(...args)) };
       };
     },
   });
+  /** `result`, a nested `render_ui`'s, after keeping what it drew: an error instead where that is too large. */
+  function record(result: any): any {
+    if (result?.isError || result?.details === undefined) return result;
+    // Without the built-in stamp (`_pidroid`), as the feed shows a direct call's details.
+    const { _pidroid: _stamp, ...details } = result.details as RenderDetails & { _pidroid?: unknown };
+    const bytes = utf8Length(JSON.stringify(details));
+    if (mine.bytes + bytes > MAX_CODEMODE_RENDER_BYTES) {
+      return {
+        ...result,
+        isError: true,
+        structuredOutput: undefined,
+        details: undefined,
+        diagnostics: [
+          {
+            severity: "error",
+            code: "ui_too_large",
+            message:
+              `UI not shown: a script's render_ui calls may draw at most ${MAX_CODEMODE_RENDER_BYTES} bytes together ` +
+              `(this one would bring it to ${mine.bytes + bytes}). Call render_ui directly, outside a script, for larger UI.`,
+          },
+        ],
+      };
+    }
+    mine.bytes += bytes;
+    mine.renders.push(details);
+    return result;
+  }
   try {
     const result = await body(wrapped);
     // A park (`kind`) has no details; the script's result is stored and returned again on a rerun, without nested calls.

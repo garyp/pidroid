@@ -120,6 +120,7 @@ fn start_of(code: &str) -> VmStart {
             description: "Returns its argument".into(),
         }],
         globals: vec![],
+        pending_namespaces: vec![],
         memory_limit_bytes: None,
         store: BTreeMap::new(),
         deterministic: Some(Deterministic {

@@ -1,4 +1,4 @@
-// Refreshes vendor/pi-durable-examples/ from the earendil-works/pi repository at the pinned 1.8.0 release commit:
+// Refreshes vendor/pi-durable-examples/ from the earendil-works/pi repository at the pinned 1.11.0 release commit:
 // the whole packages/durable/test/examples/ directory and the repository LICENSE, byte for byte (they are not in the
 // npm tarball). The build copies the directory into dist/resources/examples/durable/ unchanged (scripts/resources.mjs).
 //
@@ -17,8 +17,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The commit of tag v1.8.0 (pi-durable 1.8.0, the version package.json pins). */
-export const COMMIT = "867444aa64f64a5dd69efe74a620530fa5fd37ea";
+/** The commit of tag v1.11.0 (pi-durable 1.11.0, the version package.json pins). */
+export const COMMIT = "968e93846beaa5c881d32ed95dd8b7be072e323f";
 export const REPO = "https://github.com/earendil-works/pi.git";
 const EXAMPLES = "packages/durable/test/examples";
 
@@ -45,7 +45,7 @@ export const FILES = [
   ["18-json.ts", "4e60aa74bdd18caaef28c80d7042c16c2b09209bb865d5ff7699bce14d6df730"],
   ["19-inbox.ts", "52844936e583617b19df805f8ad451b08bdf87525a89ee7007d2a9561336e1d3"],
   ["20-late-join.ts", "61791116e107033aa319731ef2071318b86f29f95cd46aa847dfdfdd7bac2e74"],
-  ["21-subagent-foreground.ts", "8d791c02a6975d9352cf9a667d5f4e9af569fc61263fb92ac0b6b1e811bf7107"],
+  ["21-subagent-foreground.ts", "2323e000667e37ef46b38a4d1c3d902b3bf006565409e36528461c44220264e7"],
   ["22-subagent-background.ts", "4f6835bc86ecebbfb76e964e91b4ad1d04f0730de960ededcef561d4728b8e1d"],
   ["23-child-tasks.ts", "233420aabb6d135fce16e773a9d93f4d518aaaf04b49d7741b3254371e7903b3"],
   ["24-compaction.ts", "f40b7e09024f33a5ae0a0c025f7ab77d9283c2143d5a41d480b5eab68637551e"],
@@ -72,6 +72,7 @@ export const FILES = [
   ["45-review-on-yield.ts", "97d3ff7cf9f85c7df66014f674646ef8f0773f655c42e453a1409a71c9d5ab0c"],
   ["46-after-tools-terminate.ts", "9f95224a5785cbee4c4dce0fe5b766a46b8e7d97c7cb42603088bd3ac7f7926a"],
   ["47-fit-images.ts", "bd1101c6e215ff7c2ebb9727c710984aed8b6ce178fd7af4727c9bc7fc0412fb"],
+  ["48-run-ends.ts", "f056044dfe93767fc06229a6241a6bfb17f2a8a03385932090849f3a872a0afd"],
   ["LICENSE", "4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7"],
 ];
 

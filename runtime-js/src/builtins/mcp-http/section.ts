@@ -49,7 +49,7 @@ export function renderServersSection(
   if (listed.length === 0) return undefined;
   const heads = listed.map(server => `- ${mcpNamespace(server.name)} (${REACH})`);
   const omitted = (count: number): string[] =>
-    count > 0 ? [`- … ${count} more server${count === 1 ? "" : "s"}; find their tools with searchTools()`] : [];
+    count > 0 ? [`- … ${count} more server${count === 1 ? "" : "s"}; find their tools with api()`] : [];
   // Characters of the intro, the first `kept` server lines without descriptions, and the omission line.
   const size = (kept: number): number => [INTRO, ...heads.slice(0, kept), ...omitted(listed.length - kept)].join("\n").length;
   let kept = listed.length;
