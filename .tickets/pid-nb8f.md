@@ -12,3 +12,9 @@ tags: [tests, flaky, core]
 
 core/pidroid-core/tests/ext_loader.rs slow_transpile_at_load_keeps_the_version asserts start-up under 4.0 s; on a 4-core cloud container it measured 4.0-4.3 s and failed 4 of 7 runs, on the baseline as well as on Phase 8 Task 1's branch (2026-12-18). Its path doesn't touch the changed code. Raise the budget or measure the transpile wait itself rather than the whole start-up (see docs/agent-memory/test-timing.md).
 
+
+## Notes
+
+**2026-12-22T03:25:22Z**
+
+Failed again in the full workspace pass on 2026-12-22 (28 s; a loaded host where all tests ran about 1.5x slower); passed in 21 s when rerun alone.
