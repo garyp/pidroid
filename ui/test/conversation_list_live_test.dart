@@ -1,9 +1,8 @@
+import 'package:flutter_test/flutter_test.dart';
 // The conversation list under a live test binding, as the emulator suite runs it (J14 in
 // docs/testing/user-journeys.md): after Pin and Rename from the long-press sheet, a tap on the
 // same row still opens it. See integration_test/live_binding.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';

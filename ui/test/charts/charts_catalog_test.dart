@@ -2,13 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:fl_chart/fl_chart.dart';
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/charts/charts_catalog.dart';
 import 'package:pidroid/home/surface_view.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import '../fake_gateway.dart';
 import '../surfaces.dart';
@@ -264,7 +262,9 @@ void main() {
       expect(ys(tester), [1, 2, 3, 4, 5]);
     });
 
-    for (final (name, call) in [
+    // A path with no value fails the function's own check when it runs; the others fail the
+    // surface's validation before that.
+    for (final (name, call, refusal) in [
       (
         'a_missing_path',
         chartCall(
@@ -273,9 +273,10 @@ void main() {
             'a': {'@path': '/missing'},
           },
         ),
+        'Validation failed',
       ),
-      ('a_string_entry', chartCall('a*x', vars: {'a': 'two'})),
-      ('an_extra_arg', chartCall('a*x', extra: {'bogus': 1})),
+      ('a_string_entry', chartCall('a*x', vars: {'a': 'two'}), 'not match'),
+      ('an_extra_arg', chartCall('a*x', extra: {'bogus': 1}), 'not match'),
     ]) {
       testWidgets('${name}_is_a_surface_error_not_a_crash', (tester) async {
         final gateway = await pump(
@@ -287,7 +288,7 @@ void main() {
         expect(find.byType(LineChart), findsNothing);
         expect(gateway.uiMessages, hasLength(1));
         expect(gateway.uiMessages.single.messageJson, contains('sample'));
-        expect(gateway.uiMessages.single.messageJson, contains('not match'));
+        expect(gateway.uiMessages.single.messageJson, contains(refusal));
       });
     }
   });

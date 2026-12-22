@@ -1,7 +1,5 @@
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Markdown that never touches the network (spec §7.3): an image is a grey box with its
 /// alt text and a broken-image icon, and a link is styled but inert (opening links is 1d's
@@ -13,6 +11,9 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 /// (`link_rendered_as_text_without_target`). A builder for `a` stops flutter_markdown_plus
 /// from making a link recognizer (`builder.dart` `visitElementBefore`), and returning no
 /// widget keeps the link's text.
+///
+/// flutter_markdown_plus builds on Flutter's built-in Material library, a separate one from
+/// material_ui: the bridge gives it the nearest [Theme]'s colours and text styles.
 class SafeMarkdown extends StatelessWidget {
   const SafeMarkdown(
     this.data, {
@@ -27,16 +28,20 @@ class SafeMarkdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // The link style merges over the paragraph's, so a link styled as a paragraph looks
-    // like the text around it.
-    final sheet = MarkdownStyleSheet.fromTheme(Theme.of(context));
-    return MarkdownBody(
-      data: data,
-      selectable: selectable,
-      imageBuilder: (uri, title, alt) => _ImagePlaceholder(alt: alt),
-      onTapLink: (text, href, title) {},
-      styleSheet: plainLinks ? sheet.copyWith(a: sheet.p) : null,
-      builders: plainLinks ? {'a': _PlainLink()} : const {},
+    // ignore: deprecated_member_use
+    return MaterialUiCompatibilityBridge(
+      child: MarkdownBody(
+        data: data,
+        selectable: selectable,
+        imageBuilder: (uri, title, alt) => _ImagePlaceholder(alt: alt),
+        onTapLink: (text, href, title) {},
+        // The link style merges over the paragraph's, so a link styled as a paragraph looks
+        // like the text around it.
+        styleSheet: plainLinks
+            ? MarkdownStyleSheet(a: Theme.of(context).textTheme.bodyMedium)
+            : null,
+        builders: plainLinks ? {'a': _PlainLink()} : const {},
+      ),
     );
   }
 }

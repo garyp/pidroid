@@ -13,18 +13,18 @@ packages:
     dependency: "direct main"
     description:
       name: a2ui_core
-      sha256: b77173594a26f05f6c89ccca15b65728f40335017bed617b916f94fbdbf0fb31
+      sha256: "13aa13087acf85692da3e0a3ed1318cb12571dc9cff2f54e96b4c068e194955d"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.12.0"
   a2ui_flutter:
     dependency: "direct main"
     description:
       name: a2ui_flutter
-      sha256: "0c4fd841dbd0dba6895d975412bfcc0f3755aa57f5739bba6ebe99865103660e"
+      sha256: d8dae6dbcd40d8dc5e8a051017e96a09d80b8abe40c8fffb6167044fca507997
       url: "https://pub.dev"
     source: hosted
-    version: "0.6.0"
+    version: "0.8.0"
   analyzer:
     dependency: transitive
     description:
@@ -137,6 +137,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.0.2"
+  cupertino_ui:
+    dependency: transitive
+    description:
+      name: cupertino_ui
+      sha256: "97e193a476a8aae209594f9378dfffe4912ab9a4fe9616a8caacdcb788a8133f"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.1.8"
   dart_style:
     dependency: transitive
     description:
@@ -220,7 +228,7 @@ packages:
     source: hosted
     version: "6.0.0"
   flutter_localizations:
-    dependency: "direct main"
+    dependency: transitive
     description: flutter
     source: sdk
     version: "0.0.0"
@@ -228,10 +236,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_markdown_plus
-      sha256: fce641d6c2106cc495de1cd603f97a4f9d615a97a64011928ded380dbdade935
+      sha256: "9c5b93d76d087b8f5f56313517d35d9e5e4b77ef6ea15201787f93ef39e45fcb"
       url: "https://pub.dev"
     source: hosted
-    version: "1.0.12"
+    version: "1.1.0"
   flutter_rust_bridge:
     dependency: "direct main"
     description:
@@ -388,6 +396,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.13.0"
+  material_ui:
+    dependency: "direct main"
+    description:
+      name: material_ui
+      sha256: "78e38fa3f51c5210da9f4880a5ced6104286d03bec9852bc36339f204e80c626"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.14.0"
   meta:
     dependency: transitive
     description:
@@ -424,10 +440,10 @@ packages:
     dependency: "direct dev"
     description:
       name: pigeon
-      sha256: "5c2ac8dd19571590eaf4c178bf4a093b5646dc376d2d2619943ce2aa0aa860d0"
+      sha256: "975486dc1ea5e4ccbf331c9394dbcad28c8ddad435ea8f001fae10f277606804"
       url: "https://pub.dev"
     source: hosted
-    version: "30.0.4"
+    version: "31.1.0"
   platform:
     dependency: transitive
     description:
@@ -635,4 +651,4 @@ packages:
     version: "3.1.4"
 sdks:
   dart: ">=3.14.0 <4.0.0"
-  flutter: "3.50.1"
+  flutter: "3.50.4"

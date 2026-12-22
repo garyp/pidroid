@@ -26,7 +26,7 @@ pub static BASE_TGZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/base.tar.
 /// The SHA-256 of [`BASE_TGZ`] (lowercase hex), computed by `build.rs`.
 pub const BASE_SHA256: &str = env!("PIDROID_BASE_SHA256");
 
-/// The pinned rquickjs version (`rquickjs = { version = "=0.14.0"` in `core/Cargo.toml`), set by `build.rs`
+/// The pinned rquickjs version (`rquickjs = { version = "=0.15.0"` in `core/Cargo.toml`), set by `build.rs`
 /// (which records it in the manifest). The one value the phone's cache key and the prefill's both use.
 pub const QUICKJS_VERSION: &str = env!("PIDROID_QUICKJS_VERSION");
 

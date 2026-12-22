@@ -1,9 +1,7 @@
 import 'dart:async';
 
-// Flutter 3.47 deprecated this library; see lib/shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/settings/anytype_sheet.dart';
 import 'package:pidroid/settings/anytype_view.dart';

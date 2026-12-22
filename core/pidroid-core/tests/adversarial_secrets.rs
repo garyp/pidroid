@@ -713,6 +713,7 @@ async fn heap_scan_runtime_child_no_secret() {
         .unwrap();
 
     // Sign in through the mock's authorize page (the browser's two GETs).
+    #[allow(deprecated)] // ring has no post-quantum key exchange; see rustls 0.23.48
     let _ = rustls::crypto::ring::default_provider().install_default();
     let plain = reqwest::Client::builder().no_proxy().build().unwrap();
     let sign_in = async |provider: &str, method: &str, name: &str| {

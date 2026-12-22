@@ -487,7 +487,7 @@ fn fingerprint_before_any_call_and_idle_counts() {
     let print = r.fingerprint.clone().unwrap();
     println!("fingerprint: {print}");
     let pattern = format!(
-        "pidroid-native rquickjs 0.14.0, quickjs-ng 0.16.2, prelude {UPSTREAM_PRELUDE_HASH}, layer "
+        "pidroid-native rquickjs 0.15.0, quickjs-ng 0.18.0, prelude {UPSTREAM_PRELUDE_HASH}, layer "
     );
     assert!(print.starts_with(&pattern), "{print}");
     assert!(
@@ -1081,7 +1081,7 @@ fn script_reaches_nothing_but_the_bridge() {
         .map(|n| n.as_str().unwrap())
         .collect();
     const ALLOWED: &[&str] = &[
-        // ECMAScript built-ins (quickjs-ng 0.16.2's base objects and the intrinsics chosen).
+        // ECMAScript built-ins (quickjs-ng 0.18.0's base objects and the intrinsics chosen).
         "AggregateError",
         "Array",
         "ArrayBuffer",

@@ -2,7 +2,7 @@
 // `ExecutionEnv`. Only the promise API is provided; isomorphic-git detects `promises` and uses it.
 //
 // `ExecutionEnv` has no symlinks, modes or inode numbers. A file reports mode 0, which isomorphic-git reads as "this
-// file system cannot tell the mode" (`_modeUnknown` and `GitIndex.insert` in isomorphic-git 1.45.12): it then compares
+// file system cannot tell the mode" (`_modeUnknown` and `GitIndex.insert` in isomorphic-git 1.45.16): it then compares
 // files by content alone and a file staged as executable (100755) keeps that mode when it is added again, as git does
 // with `core.filemode` false. A directory reports 40000. `lstat` is `stat`, and `chmod` does nothing. Symbolic links
 // are handled as git does with `core.symlinks` false: `symlink` writes a plain file whose text is the link's target, and

@@ -8,16 +8,16 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-rquickjs = { version = "=0.14.0", features = ["parallel", "futures", "loader", "macro"] }
-rusqlite = { version = "=0.43.0", features = ["bundled", "hooks", "limits", "backup"] }
+rquickjs = { version = "=0.15.0", features = ["parallel", "futures", "loader", "macro"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "hooks", "limits", "backup"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "http2"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "=1.0.12"
 # The runtime's WebCrypto subset (runtime/src/shims/webcrypto.rs); already in the tree through rustls.
 ring = "=0.17.14"
-tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio = { version = "=1.55.0", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 async-trait = "=0.1.92"
-libc = "=0.2.191"
+libc = "=0.2.192"
 # Local wall times in the phone's zone (`pidroid-core/src/zone.rs`); already in the tree through gix.
 jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-platform"] }
 log = "=0.4.35"
@@ -30,16 +30,16 @@ thiserror = "=2.0.21"
 futures = "=0.3.34"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 sha1 = "=0.11.0"
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 url = "=2.5.9"
-psl = "=2.1.270"
+psl = "=2.1.282"
 base64 = "=0.23.1"
 bytes = "=1.12.2"
-jni = "=0.22.4"
-hyper = { version = "=1.13.0", features = ["server", "http1"] }
-hyper-util = { version = "=0.1.21", features = ["tokio"] }
+jni = "=0.22.5"
+hyper = { version = "=1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
 http-body-util = "=0.1.5"
 globset = "=0.4.22"
 html2text = "=0.17.4"
@@ -49,20 +49,20 @@ ignore = "=0.4.35"
 regex = "=1.13.2"
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 zeroize = { version = "=1.9.2", features = ["serde"] }
-notify = { version = "=8.2.2", default-features = false }
+notify = { version = "=9.0.1", default-features = false }
 age = "=0.13.0"
-tar = "=0.4.46"
+tar = "=0.4.47"
 # Default features: the pure-Rust miniz_oxide backend.
 flate2 = "=1.1.11"
 # Skill import (plan 2d Task 5): reads `.zip`/`.skill` archives; only the `deflate` method.
-zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2"] }
 unicode-general-category = "=1.1.0"
-rustix = { version = "=1.1.6", features = ["fs", "process", "time"] }
-ipnet = "=2.12.2"
-walkdir = "=2.5.1"
+rustix = { version = "=1.1.7", features = ["fs", "process", "time"] }
+ipnet = "=2.12.3"
+walkdir = "=3.1.1"
 # Parses MCP `tools/list` answers sent as `text/event-stream` (plan 2e Task 4, egress observation).
 # Unified source diffs on the extension install card (plan 2a Task 8).
-similar = "=3.2.1"
+similar = "=3.3.0"
 form_urlencoded = "=1.2.3"
 # Encodes a non-http(s) link's text into one `/device/open/<scheme>/…` path segment (broker::path);
 # already in the tree through `url`.
@@ -83,12 +83,12 @@ rpassword = "=7.5.5"
 # 0.162.0: the version Rolldown 1.5.0 (the on-device bundler) depends on, so the tree
 # holds one copy of oxc (convert/tests/one_oxc.rs). oxc 0.159.0 and later need rustc 1.98, which
 # rust-toolchain.toml pins.
-oxc = { version = "=0.162.0", default-features = false, features = ["transformer", "semantic", "ast_visit"] }
+oxc = { version = "=0.163.0", default-features = false, features = ["transformer", "semantic", "ast_visit"] }
 # oxc's printer, without its default `sourcemap` feature (oxc's own `codegen` feature turns it on):
 # oxc_sourcemap is also built as a cdylib, which cargo-ndk would copy into the APK unused. Rolldown
 # needs it anyway, so scripts/build-android-libs.sh removes the copy and release-check.sh
 # fails if an APK carries one.
-oxc_codegen = { version = "=0.162.0", default-features = false }
+oxc_codegen = { version = "=0.163.0", default-features = false }
 # The Flutter UI bridge (plan 1c). No `user-utils`: the core installs its own android_logger.
 flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "log", "portable-atomic", "rust-async", "thread-pool"] }
 

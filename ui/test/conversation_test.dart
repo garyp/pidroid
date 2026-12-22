@@ -1,7 +1,9 @@
+// The Material library flutter_markdown_plus builds on: its selectable text is this type.
 // ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' as markdown show SelectableText;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/thinking_row.dart';
@@ -61,8 +63,8 @@ bool hasBold(WidgetTester tester, String text) {
     });
   }
 
-  for (final w in tester.widgetList(find.byType(SelectableText))) {
-    visit((w as SelectableText).textSpan);
+  for (final w in tester.widgetList(find.byType(markdown.SelectableText))) {
+    visit((w as markdown.SelectableText).textSpan);
   }
   for (final w in tester.widgetList(find.byType(RichText))) {
     visit((w as RichText).text);
@@ -529,8 +531,8 @@ void main() {
         .colorScheme
         .onSurfaceVariant;
     final styles = <TextStyle?>[];
-    for (final w in tester.widgetList(find.byType(SelectableText))) {
-      (w as SelectableText).textSpan?.visitChildren((s) {
+    for (final w in tester.widgetList(find.byType(markdown.SelectableText))) {
+      (w as markdown.SelectableText).textSpan?.visitChildren((s) {
         if (s is TextSpan && s.text == 'Plan: ') styles.add(s.style);
         return true;
       });

@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,8 +16,8 @@ use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::promise::MaybePromise;
 use rquickjs::{
-    qjs, Array, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, Module,
-    Object, Persistent, Promise, TypedArray, Value,
+    qjs, Array, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, JobError,
+    Module, Object, Persistent, Promise, TypedArray, Value,
 };
 
 use super::cpu::ThreadCpuClock;
@@ -113,7 +114,7 @@ impl Tripwire {
     /// The first frame of the JS stack, from the top, whose function was compiled from an
     /// installed extension's module (`ext:<name>@<version>/<path>`), as `<name>@<version>`.
     ///
-    /// Upstream: quickjs-ng's `JS_GetScriptOrModuleName(ctx, n)` (rquickjs-sys 0.14.0
+    /// Upstream: quickjs-ng's `JS_GetScriptOrModuleName(ctx, n)` (rquickjs-sys 0.15.0
     /// `quickjs.c` L31710) is the file name of the function `n` frames down, `JS_ATOM_NULL`
     /// for a native frame or past the stack's end. Module names are the file names of their
     /// functions, and only the loader (`pidroid_core::ext::loader`) names modules `ext:…`; code
@@ -395,6 +396,22 @@ impl SliceClock {
 /// How many jobs [`Engine::flush`] runs between yields to the actor's other tasks.
 const FLUSH_YIELD_EVERY: u32 = 128;
 
+/// Runs the next queued job, if there is one. rquickjs offers no public single step (only
+/// `Ctx::drain_jobs`, which empties the queue), and [`Engine::flush`] yields between jobs.
+fn run_one_job(ctx: &Ctx<'_>, trip: &Tripwire) -> Result<bool, RuntimeError> {
+    let mut job_ctx = std::ptr::null_mut();
+    // SAFETY: a `Ctx` is only usable while the runtime lock is held. The job's exception is
+    // left pending on the runtime, where `js_error` takes it.
+    let ran = unsafe {
+        let rt = qjs::JS_GetRuntime(ctx.as_raw().as_ptr());
+        qjs::JS_ExecutePendingJob(rt, &mut job_ctx)
+    };
+    if ran < 0 {
+        return Err(js_error(ctx, rquickjs::Error::Exception, trip));
+    }
+    Ok(ran > 0)
+}
+
 /// A module namespace kept alive across `async_with` scopes.
 #[derive(Clone)]
 struct Namespace(Persistent<Object<'static>>);
@@ -480,7 +497,8 @@ impl Engine {
             .await;
             res.map_err(|e| js_error(&ctx, e, &init_trip))
         })
-        .await?;
+        .await
+        .map_err(|e| RuntimeError::Js(e.to_string()))??;
         let engine = Self {
             modules: RefCell::new(HashMap::new()),
             ctx,
@@ -517,7 +535,9 @@ impl Engine {
         // between), so its jobs share the slice the command started.
         let mut ran = 0u32;
         loop {
-            match self.rt.execute_pending_job().await {
+            let trip = self.trip.clone();
+            let step = self.ctx.with(move |ctx| run_one_job(&ctx, &trip)).await;
+            match step {
                 Ok(true) => {
                     ran = ran.wrapping_add(1);
                     if ran.is_multiple_of(FLUSH_YIELD_EVERY) {
@@ -525,20 +545,10 @@ impl Engine {
                     }
                 }
                 Ok(false) => break,
-                Err(exc) => {
-                    // `AsyncJobException` is not exported; its context is the job's context.
-                    let trip = self.trip.clone();
-                    let err = exc
-                        .0
-                        .with(move |ctx| js_error(&ctx, rquickjs::Error::Exception, &trip))
-                        .await;
-                    match err {
-                        RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted => {
-                            return Err(err)
-                        }
-                        other => log::error!(target: "pidroid::js", "uncaught in job: {other}"),
-                    }
+                Err(err @ (RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted)) => {
+                    return Err(err)
                 }
+                Err(other) => log::error!(target: "pidroid::js", "uncaught in job: {other}"),
             }
         }
         self.ctx.with(|ctx| ctx.spawn(async {})).await;
@@ -587,8 +597,15 @@ impl Engine {
     }
 
     /// Future that drives spawned JS futures (host promises, timers) between calls.
-    pub(super) fn drive(&self) -> rquickjs::runtime::DriveFuture {
-        self.rt.drive()
+    /// It ends only when the runtime is dropped; a failed job ([`JobError`]) is logged.
+    pub(super) fn drive(&self) -> impl Future<Output = ()> {
+        // Weak on the runtime, so this future does not keep it alive.
+        let mut drive = Box::pin(self.rt.drive());
+        async move {
+            while let Err(error) = drive.as_mut().await {
+                log::error!(target: "pidroid::js", "uncaught in job: {error}");
+            }
+        }
     }
 
     pub(super) async fn load_module(
@@ -628,7 +645,8 @@ impl Engine {
         if trust == Trust::Bundled {
             self.slice.end_trusted();
         }
-        self.modules.borrow_mut().insert(key, ns?);
+        let ns = ns.map_err(|e| self.job_failed(e))??;
+        self.modules.borrow_mut().insert(key, ns);
         Ok(())
     }
 
@@ -669,6 +687,17 @@ impl Engine {
                 res.map_err(|e| js_error(&ctx, e, &trip))
             })
             .await
+            .map_err(|e| self.job_failed(e))?
+    }
+
+    /// The error of a command during which a job failed. Jobs throw only what JS cannot catch
+    /// (an interrupt, out of memory): `globals.js` catches what a microtask callback throws.
+    fn job_failed(&self, error: JobError) -> RuntimeError {
+        if self.trip.is_set() {
+            RuntimeError::CpuBudgetExceeded
+        } else {
+            RuntimeError::Js(error.to_string())
+        }
     }
 
     /// Drops module namespaces while holding the runtime lock, before the runtime goes away.
@@ -752,7 +781,7 @@ fn load_bytecode_as<'js>(
 /// declares `chunks` (name, source) for the imports QuickJS resolves while compiling (quickjs-ng
 /// `__JS_EvalInternal` calls `js_resolve_module` also for `JS_EVAL_FLAG_COMPILE_ONLY`): upstream's
 /// `BuiltinResolver` (relative names against the importer's directory) and `BuiltinLoader`
-/// (rquickjs 0.14.0 `src/loader/builtin_{resolver,loader}.rs`). Only the module's own function is
+/// (rquickjs 0.15.0 `src/loader/builtin_{resolver,loader}.rs`). Only the module's own function is
 /// written; its imports stay names, resolved again at load.
 ///
 /// Written little-endian, as every target ABI is. `strip_source` keeps the functions' source text
@@ -852,7 +881,7 @@ impl Resolver for SourceResolver {
 
 /// QuickJS's module loader over a [`ModuleSource`], called only for resolved names not loaded
 /// yet: it declares the source under that name, or reads bytecode that passes
-/// [`check_bytecode_header`] and was compiled under that name (as upstream's `loader::Bundle` reads embedded bytecode, rquickjs 0.14.0
+/// [`check_bytecode_header`] and was compiled under that name (as upstream's `loader::Bundle` reads embedded bytecode, rquickjs 0.15.0
 /// `src/loader/bundle.rs`); QuickJS links and evaluates it.
 struct SourceLoader(Arc<dyn ModuleSource>);
 

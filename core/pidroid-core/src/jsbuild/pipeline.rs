@@ -706,7 +706,7 @@ mod tests {
             compiler: compiler.clone(),
             cache: Arc::new(BytecodeCache::open(&dir.path().join("cache")).unwrap()),
             rolldown: "1.5.0".into(),
-            quickjs: "0.14.0".into(),
+            quickjs: "0.15.0".into(),
             interface: 2,
         };
         Rig {

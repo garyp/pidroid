@@ -1,8 +1,7 @@
 import 'dart:async';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/settings/extensions_page.dart';
@@ -10,11 +9,11 @@ import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/extension_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/source_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
-import 'package:pidroid/trusted/arming.dart';
 
 import 'chat_fixtures.dart';
 import 'fake_gateway.dart';

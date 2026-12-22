@@ -104,7 +104,7 @@ Requirements:
 
 - Rust 1.98 (from `rust-toolchain.toml`, with the Android targets)
 - Node.js 22.21+ or 24.5+
-- [mise](https://mise.jdx.dev/) for Flutter 3.50.1 and the cargo tools (`mise.toml`)
+- [mise](https://mise.jdx.dev/) for Flutter 3.50.4 and the cargo tools (`mise.toml`)
 - Android SDK and NDK 30.0.16248370 (`mise run setup-android` installs them); the app targets Android 16+ (minSdk 36)
 - About 25 GB free disk for a full test run
 

@@ -1,9 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../gateway/gateway.dart';
 import '../src/rust/ui/api.dart';
@@ -13,7 +11,7 @@ import '../src/rust/ui/api/types.dart';
 /// (`catalogs/basic/v1/basic_catalog_implementation_guide.md`, "Media URLs (Image, Video,
 /// AudioPlayer)"), checked as upstream's reference `sanitizeMediaUrl` checks them
 /// (`typescript/core/web_core/src/common/sanitize_media_url.ts` on a2ui main, 2026-11-26;
-/// a2ui_flutter 0.6.0 has none): trimmed; only `http:`/`https:` written as `scheme://host`,
+/// a2ui_flutter 0.8.0 has none): trimmed; only `http:`/`https:` written as `scheme://host`,
 /// `data:` and relative paths (a PiDroid file path such as `/files/a.png` is one); never
 /// `//host`, counting `\` as `/` and ignoring tab, CR and LF. Only the first characters are
 /// looked at, so a long `data:` URL costs nothing. False: render nothing, with no error.
@@ -118,7 +116,7 @@ class MediaPlaceholder extends StatelessWidget {
 /// the agent's bytes. A source the media URL rules refuse ([acceptableMediaUrl]) renders
 /// nothing and calls no gateway method; one Rust refuses shows [MediaPlaceholder].
 ///
-/// The layout is upstream's (`a2ui_flutter-0.5.0/lib/src/catalog/basic/image.dart`,
+/// The layout is upstream's (`a2ui_flutter-0.8.0/lib/src/catalog/basic/image.dart`,
 /// `buildImage`): [variant] `icon` 24 square, `avatar` 40 round, `smallFeature` at most 100
 /// wide, `largeFeature` at most 400 high, `header` 200 high; [fit] by name, default `fill`
 /// (`cover` for `header`); [description] labels it.

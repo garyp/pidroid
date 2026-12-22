@@ -1,17 +1,16 @@
 import 'dart:async';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/app_catalog.dart';
-import 'package:pidroid/conversation/ui_slots.dart';
 import 'package:pidroid/conversation/model_picker.dart';
+import 'package:pidroid/conversation/ui_slots.dart';
 import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/shell.dart';
-import 'package:pidroid/trusted/notice_card.dart' show retryFailure;
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/notice_card.dart' show retryFailure;
 
 import 'chat_fixtures.dart';
 import 'conversation_test.dart' show pumpChat;

@@ -107,7 +107,7 @@ form_urlencoded = { workspace = true }
 percent-encoding = { workspace = true }
 # Device results are checked against their declared JSON Schemas (2020-12; Phase 6 design B43).
 # No default features: no HTTP or file resolver, so a remote or file `$ref` cannot compile.
-jsonschema = { version = "=0.65.0", default-features = false }
+jsonschema = { version = "=0.67.0", default-features = false }
 # The type of a shared file, from its name (pidroid:device `share`).
 mime_guess = { workspace = true }
 time = { workspace = true }

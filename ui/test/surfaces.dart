@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-// ignore: deprecated_member_use
 import 'package:flutter/widgets.dart';
 import 'package:pidroid/catalog.dart';
 import 'package:pidroid/gateway/gateway.dart';
