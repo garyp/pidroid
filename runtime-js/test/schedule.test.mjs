@@ -526,7 +526,7 @@ test("create_description_names_each_use_case", () => {
   assert.match(description, /report/);
   assert.match(description, /shown to the user/);
   assert.match(description, /self-contained/);
-  assert.match(description, /approves each schedule/);
+  assert.match(description, /approves a schedule on a card/);
   assert.match(description, /another time zone goes in `at` with that IANA `zone`/);
 });
 
