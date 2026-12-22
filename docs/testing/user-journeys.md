@@ -454,7 +454,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Walked by:** `ui:web_fetch_html`, after J8 (since the journey audit of 2026-12-07).
 - **Preconditions:** no grant for `http://page.test` (J8's **Allow page** was Once).
 - **Steps:** a turn whose model calls `request_grant` for `net` on
-  `http://page.test/page/article.html` with a reason; the card's **1 hour** (a `request_grant`
+  `http://page.test/page/article.html` with a reason; the card's **Always** (a `request_grant`
   card takes no Once), then **Allow page**; then a `web_fetch` of that page.
 - **Expected:** `Tool result: The user answered. Retry the original call. If they allowed only
   that page, it and the pages below it are allowed; other URLs still need approval.`; the row reads `Permission request` and shows
@@ -932,7 +932,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Steps:** `DRIVE` `grant calendar` (run.cloud grants the Calendar permissions, `WRITE_CALENDAR` included, which the
   debug seeder needs; P20); the test channel's `seedCalendar` (retried until the grant has landed) writes the test
   calendars (`CalendarSeeder`). A new conversation: `pidroid-call:calendar_events {"from":"2027-01-07","to":"2027-01-07"}`;
-  on its card untick `PiDroid Test Personal · pidroid-test`, choose `1 hour`, wait until `Allow` is enabled, `Allow`.
+  on its card untick `PiDroid Test Personal · pidroid-test`, choose `Always`, wait until `Allow` is enabled, `Allow`.
   Then `pidroid-call:calendar_list {}`.
 - **Expected:** the card reads `calendar_events wants to read your calendar` with the picker headed `Calendars it may
   read`, its rows `PiDroid Test Work · pidroid-test` and `PiDroid Test Personal · pidroid-test` ticked (the hidden
@@ -946,13 +946,13 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J53. Search the calendar and read one event
 
-- **Preconditions:** J52's 1-hour grant on `PiDroid Test Work` and the seeded calendars.
+- **Preconditions:** J52's Always grant on `PiDroid Test Work` and the seeded calendars.
 - **Steps:** A new conversation: `pidroid-call:calendar_search {"query":"Standup","from":"2027-01-01","to":"2027-01-31"}`.
   From its result (the JSON after the frame) take the 2027-01-14 occurrence's `calendarIds` key, `baseEventId` and
   `utcStart`; `pidroid-call:calendar_event` with them as `calendarId`, `eventId` and `begin`. Settings → Permissions.
 - **Expected:** neither call asks; the search finds three `Standup` occurrences (01-07, 01-14, 01-21 moved; 01-28 is
   excluded); the event's result starts with the frame and holds `Room 4, bring notes` and `alex@example.com`;
-  Permissions has a row `Read your calendar: PiDroid Test Work` whose status starts `Allow · 1 hour`.
+  Permissions has a row `Read your calendar: PiDroid Test Work` whose status starts `Allow · Always`.
 - **Crosses:** JS (`calendar` built-in) → core broker (the item grant covers the occurrence's calendar) → core device →
   Android (`CalendarSource`: `Instances` search, the event with its attendees); UI (`GrantsPage`).
 

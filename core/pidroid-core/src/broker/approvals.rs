@@ -1662,11 +1662,15 @@ impl Broker {
                 .iter()
                 .find(|r| !lasting_offered(r) || !always_offered(r))
             {
+                let why = if always_offered(req) {
+                    "is allowed one use at a time, on its card"
+                } else {
+                    "is asked for on its own card, in its conversation"
+                };
                 return Ok(json!({
                     "verdict": "invalid",
                     "detail": format!(
-                        "{} is allowed one use at a time, on its card: request_grant cannot ask \
-                         for it",
+                        "{} {why}: request_grant cannot ask for it",
                         req.target().family_root()
                     ),
                 }));

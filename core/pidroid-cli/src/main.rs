@@ -488,10 +488,10 @@ fn grant_spec(
     };
     let scope = match scope.as_deref() {
         None => GrantScope::Always,
-        Some("once" | "conversation") => {
+        Some("once" | "conversation" | "1h") => {
             return Err(
-                "grants set takes --scope 1h or always: a once lease or a conversation grant \
-                 comes only from `approvals answer <id> allow --scope once|conversation`"
+                "grants set takes --scope always: a once lease, a conversation grant or a 1h \
+                 grant comes only from `approvals answer <id> allow --scope once|conversation|1h`"
                     .into(),
             )
         }
@@ -1076,14 +1076,14 @@ mod tests {
                     "allow",
                     "--exact",
                     "--scope",
-                    "1h",
+                    "always",
                 ],
                 Command::GrantsSet(spec(
                     Verb::Read,
                     "/fs/files/b.md",
                     Match::Exact,
                     Mode::Allow,
-                    GrantScope::OneHour,
+                    GrantScope::Always,
                 )),
             ),
             (
@@ -1094,14 +1094,14 @@ mod tests {
                     "/fs/files",
                     "ask",
                     "--scope",
-                    "1h",
+                    "always",
                 ],
                 Command::GrantsSet(spec(
                     Verb::Write,
                     "/fs/files",
                     Match::Prefix,
                     Mode::Ask,
-                    GrantScope::OneHour,
+                    GrantScope::Always,
                 )),
             ),
             (
@@ -1169,6 +1169,15 @@ mod tests {
             &["approvals", "answer", "x"],
             &["approvals", "answer", "x", "allow", "--scope", "forever"],
             &["approvals", "list", "--scope", "1h"],
+            &[
+                "grants",
+                "set",
+                "read",
+                "/fs/files",
+                "allow",
+                "--scope",
+                "1h",
+            ],
             &["approvals"],
             &["grants", "set", "read", "/core/grants", "allow"],
             &["grants", "set", "read", "/fs/files/a/../b", "allow"],

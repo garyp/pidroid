@@ -4779,7 +4779,7 @@ describe("$name", () => {
       () => tester.widget<CheckboxListTile>(pickRow(personal)).value == false,
       'Personal unticked',
     );
-    await tap(tester, find.descendant(of: card, matching: find.text('1 hour')));
+    await tap(tester, find.descendant(of: card, matching: find.text('Always')));
     final allow = find.descendant(
       of: card,
       matching: find.widgetWithText(FilledButton, 'Allow'),
@@ -4817,7 +4817,7 @@ describe("$name", () => {
   });
 
   pidroidTest('calendar_search_and_event', (tester) async {
-    // J53: under J52's 1-hour grant on Work, calendar_search finds the three Standup
+    // J53: under J52's Always grant on Work, calendar_search finds the three Standup
     // occurrences of January and calendar_event reads the 2027-01-14 one in full (its series'
     // description and attendee), with no card; Settings → Permissions shows the grant.
     await startApp(tester);
@@ -4870,7 +4870,7 @@ describe("$name", () => {
     await scrollTo(tester, row, page);
     await waitFor(
       tester,
-      find.descendant(of: row, matching: find.textContaining('Allow · 1 hour')),
+      find.descendant(of: row, matching: find.textContaining('Allow · Always')),
     );
     await back(tester);
   });

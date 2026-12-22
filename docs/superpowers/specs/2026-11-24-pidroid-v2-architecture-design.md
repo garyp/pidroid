@@ -402,7 +402,8 @@ The following are **core-only**: install or enable extensions, approve, turn on 
 4. The answer mints grants matching **exactly what the card showed**. The scopes are:
    - **Once:** a lease for this tool call only, until it ends and at most 10 minutes, pinned to the card's exact `args`;
    - **This conversation:** a grant keyed on the **user-visible thread** the call belongs to (its root conversation id). Retries, edits and other in-thread branches keep it; a sub-agent's conversation, a scheduled run, an extension's task-owned child and a "Fork from here" node are not in the thread. A host call of no conversation never matches it;
-   - **1 hour** and **Always:** global, in every conversation and for host calls of no conversation.
+   - **1 hour:** in the conversation it was answered in, for an hour.
+   - **Always:** global, in every conversation and for host calls of no conversation.
 
    A once-only path offers Once only, a local-network hop card Once or Deny, and `request_grant` no Once. A lasting answer to a page card is `read <path of the URL>` exact; "Allow site" is `read <origin path>/` and "site and subdomains" `read /net/<scheme>[:<port>]/<reversed registrable domain>`. A **lasting `call` grant on `net`** is exact on its path but covers **every method but `GET` and `HEAD`** there, with any query (owner decision 13: grants never pin the method); the card's help line says so, and Once still pins the exact request. Deny mints a deny lease or grant at the family root.
 5. Rust matches later host calls against the grant itself. The hook is only flow control.
@@ -415,7 +416,7 @@ The following are **core-only**: install or enable extensions, approve, turn on 
 #### Approval UI
 
 - Approval cards are rendered by a fixed Dart component, from Rust-owned data: the verb and path, concrete parameters, and a line from Rust's card table keyed by family root and verb (for device sources, from the declaration). The scope control reads Once · This conversation · 1 hour · Always, with one line saying what the selected scope means.
-- **Settings → Permissions** lists grants from Rust in two groups, "Everywhere" (1 hour and Always) and one block per thread ("In “<title>”", with Revoke all); each row shows Rust's sentence, the verb and path, the mode and scope, and Revoke (Phase 6a).
+- **Settings → Permissions** lists grants from Rust in two groups, "Everywhere" (Always) and one block per thread, holding its This conversation and 1 hour grants ("In “<title>”", with Revoke all); each row shows Rust's sentence, the verb and path, the mode and scope, and Revoke (Phase 6a).
 - The card uses **reserved trusted styling** (a system-colored frame and a lock badge) that no catalog component can produce.
 - The agent may add an explanation, shown marked "the agent says".
 - **Answers travel on a dedicated UI→Rust-core channel,** bound to a pending-approval id.

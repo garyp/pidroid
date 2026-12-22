@@ -854,3 +854,28 @@ fn a_card_of_no_conversation_offers_no_hour() {
         Err(BrokerError::InvalidGrant(_))
     ));
 }
+
+/// A 1 hour grant stored with no conversation (an earlier release's) applies in every
+/// conversation until it expires.
+#[test]
+fn a_stored_hour_grant_of_no_conversation_still_applies() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("policy.db");
+    let (_store, b) = open(&db);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO grants (verb, path, match_kind, mode, scope, created_ms, expires_ms) \
+             VALUES ('write', '/fs/files', 'prefix', 'allow', '1h', ?1, ?2)",
+            [NOON as i64, NOON as i64 + 3_600_000],
+        )
+        .unwrap();
+    let req = write("/files/notes.md");
+    lease(&check(
+        &b,
+        "t1",
+        Some("5"),
+        Some("5"),
+        std::slice::from_ref(&req),
+    ));
+}

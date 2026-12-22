@@ -2051,7 +2051,7 @@ impl App {
         Ok(self.running(&slot)?.grants().revoke(id)?)
     }
 
-    /// Removes every `conversation` grant of thread `thread` (P25), each audited; a thread
+    /// Removes every grant kept to thread `thread` (P25), each audited; a thread
     /// with none: nothing happens. `invalid` for a `thread` that is not a conversation id.
     pub async fn revoke_thread_grants(&self, thread: &str) -> Result<(), AppError> {
         if !crate::ui::conversation::valid_conversation_id(thread) {

@@ -76,7 +76,7 @@ pub enum BrokerError {
     #[error("approval {0} already answered")]
     AlreadyAnswered(String),
     /// `Allow(Once)` on a `request_grant` card: the lease would end with that call, unused.
-    #[error("approval {0} asks for a lasting grant: allow it for 1h or always, or deny it")]
+    #[error("approval {0} asks for a lasting grant: allow it always, or deny it")]
     OnceNotAllowed(String),
     #[error("approval {0} not answered yet")]
     Unanswered(String),
