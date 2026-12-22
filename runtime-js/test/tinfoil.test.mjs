@@ -397,14 +397,7 @@ test("status_tool_reports", async () => {
   try {
     const good = tinfoilFor(mock, web);
     const tool = good.extension.tools.find(t => t.name === "tinfoil_status");
-    // Before any search the web-search enclave is not checked (checking it is a request to its host, which asks), and that is no error.
-    const first = await tool.execute({}, {}, {});
-    assert.equal(first.details.verified, false);
-    assert.deepEqual(first.details.websearch, { verified: false, reason: "not checked" });
-    assert.equal(first.isError, undefined);
-    assert.match(first.output[0].text, /web-search enclave has not been checked yet/);
-    web.mcp = () => asResult({ results: [] });
-    await good.webTools.find(t => t.name === "web_search").execute({ query: "q" }, {}, {});
+    // Status checks both enclaves itself, whether or not a search has run.
     const result = await tool.execute({}, {}, {});
     assert.equal(result.details.verified, true);
     assert.deepEqual(Object.keys(result.details).sort(), ["checkedAt", "encryption", "freshUntil", "measurement", "release", "steps", "verified", "websearch"]);
@@ -450,7 +443,44 @@ async function withSeam(seam, run) {
   }
 }
 
-const statusOf = async built => built.extension.tools.find(t => t.name === "tinfoil_status").execute({}, {}, {});
+const statusOf = async (built, context = {}) => built.extension.tools.find(t => t.name === "tinfoil_status").execute({}, {}, context);
+
+test("status_reports_an_enclave_it_could_not_reach_as_a_failure", async () => {
+  const mock = await enclave();
+  const web = await webEnclave();
+  try {
+    const built = tinfoilFor(mock, web);
+    web.close();
+    const result = await statusOf(built);
+    assert.equal(result.isError, true);
+    assert.equal(result.details.verified, false);
+    assert.equal(result.details.websearch.verified, false);
+    assert.notEqual(result.details.websearch.reason, "not checked");
+    assert.doesNotMatch(result.output[0].text, /web-search enclave has not been checked yet/);
+    assert.match(result.output[0].text, /web-search enclave is not verified/);
+  } finally {
+    mock.close();
+  }
+});
+
+test("a_cancelled_status_check_is_not_remembered_as_a_failure", async () => {
+  const mock = await enclave();
+  const web = await webEnclave();
+  try {
+    const built = tinfoilFor(mock, web);
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const first = await statusOf(built, { abortSignal: cancelled.signal });
+    assert.equal(first.details.verified, false, "the cancelled call checked nothing");
+    // The next call checks at once instead of waiting out a remembered failure.
+    const second = await statusOf(built);
+    assert.equal(second.details.verified, true, second.output[0].text);
+    assert.equal(second.details.websearch.verified, true);
+  } finally {
+    mock.close();
+    web.close();
+  }
+});
 
 test("status_names_the_config_release_of_an_enclave_run_from_the_registry", async () => {
   const mock = await enclave();
@@ -465,7 +495,7 @@ test("status_names_the_config_release_of_an_enclave_run_from_the_registry", asyn
   }
 });
 
-test("an_expired_web_search_verification_is_not_reported_as_verified", async () => {
+test("status_checks_an_expired_web_search_verification_again", async () => {
   await withSearch(async ({ web, built, call }) => {
     web.mcp = () => asResult({ results: [] });
     await withSeam({ freshMs: 3000 }, async () => {
@@ -475,10 +505,11 @@ test("an_expired_web_search_verification_is_not_reported_as_verified", async () 
     assert.equal(built.websearch.lastStatus().verified, true);
     await new Promise(resolve => setTimeout(resolve, 3100));
     assert.deepEqual(built.websearch.lastStatus(), { verified: false, reason: "the last check has expired" });
-    // It is checked again by the next search, so it is no error.
+    // Status checks it again rather than reporting the expiry.
     const result = await statusOf(built);
-    assert.equal(result.isError, undefined);
-    assert.match(result.output[0].text, /web-search enclave's last check has expired: the next use checks it again/);
+    assert.equal(result.isError, undefined, result.output[0].text);
+    assert.match(result.output[0].text, /web-search enclave is verified/);
+    assert.equal(built.websearch.lastStatus().verified, true);
   });
 });
 
@@ -1141,7 +1172,7 @@ test("web_search_answer_mode_asks_a_chat_model_with_the_search_option", async ()
     const r = await call("web_search", { query: "capital of France (plaintext marker)", mode: "answer", allowed_domains: ["a.example"] });
     assert.notEqual(r.isError, true, r.output[0].text);
     assert.match(r.output[0].text, /^Paris, per/);
-    assert.match(r.output[0].text, /Sources:\n1\. A: https:\/\/a\.example$/);
+    assert.match(r.output[0].text, /Sources:\n1\. A: https:\/\/a\.example\n\nTell the user which sources you used, with their links\.$/);
     // One sealed chat request to the inference enclave; the web-search enclave was not used.
     assert.equal(mock.chats().length, 1);
     assert.equal(mock.chats()[0].body.includes("plaintext marker"), false);
