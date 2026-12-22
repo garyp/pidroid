@@ -431,7 +431,10 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
     match (spec.scope, &spec.conversation) {
         (GrantScope::Once, _) => return Err("only an approval mints a once lease".into()),
         (s, None) if s.in_conversation() => {
-            return Err(format!("a {} grant of {what} names no conversation", s.as_str()))
+            return Err(format!(
+                "a {} grant of {what} names no conversation",
+                s.as_str()
+            ))
         }
         (s, Some(c))
             if s.in_conversation() && !crate::ui::conversation::valid_conversation_id(c) =>
@@ -588,15 +591,8 @@ impl GrantAdmin {
     /// scope stay. Returns how many it removed.
     pub fn revoke_thread(&self, thread: &str) -> Result<usize, PolicyError> {
         let removed = self.broker.policy.with_tx(|tx| {
-            let grants = query_grants(
-                tx,
-                "WHERE conversation = ?1 ORDER BY id",
-                [thread],
-            )?;
-            tx.execute(
-                "DELETE FROM grants WHERE conversation = ?1",
-                [thread],
-            )?;
+            let grants = query_grants(tx, "WHERE conversation = ?1 ORDER BY id", [thread])?;
+            tx.execute("DELETE FROM grants WHERE conversation = ?1", [thread])?;
             Ok(grants)
         })?;
         let n = removed.len();

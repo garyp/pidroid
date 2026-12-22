@@ -2019,9 +2019,7 @@ impl App {
     /// notice that is gone (answered already) or of another kind, or a request denied now.
     pub async fn grant_from_notice(&self, id: i64, scope: GrantScope) -> Result<i64, AppError> {
         if scope != GrantScope::Always {
-            return Err(AppError::Invalid(
-                "a notice grant is always".into(),
-            ));
+            return Err(AppError::Invalid("a notice grant is always".into()));
         }
         let slot = self.slot().await;
         let agent = self.running(&slot)?;

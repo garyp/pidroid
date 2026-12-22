@@ -877,8 +877,7 @@ impl Broker {
             }
             if scope.in_conversation() && thread.is_none() {
                 return Ok(Err(BrokerError::InvalidGrant(
-                    "this card is not part of a conversation: allow it once or always."
-                        .into(),
+                    "this card is not part of a conversation: allow it once or always.".into(),
                 )));
             }
             if scope.in_conversation() && tool == REQUEST_GRANT {
@@ -1085,9 +1084,7 @@ impl Broker {
                         && !local
                         && lasting_offered(&request)
                         && tool != REQUEST_GRANT,
-                    always_allowed: !local
-                        && lasting_offered(&request)
-                        && always_offered(&request),
+                    always_allowed: !local && lasting_offered(&request) && always_offered(&request),
                     once_allowed,
                     site_allowed: site,
                     pinned_ip,
@@ -1370,9 +1367,7 @@ fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), St
                 (req.path().clone(), Match::Prefix)
             }
         }
-        Root::Mcp | Root::Model | Root::Ui | Root::Schedules => {
-            (req.path().clone(), Match::Prefix)
-        }
+        Root::Mcp | Root::Model | Root::Ui | Root::Schedules => (req.path().clone(), Match::Prefix),
     })
 }
 
