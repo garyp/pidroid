@@ -1,0 +1,14 @@
+---
+id: pid-pgh1
+status: open
+deps: []
+links: []
+created: 2026-12-22T10:25:13Z
+type: feature
+priority: 2
+tags: [ui, core, security, owner-observations]
+---
+# Make the 1 hour approval apply to this conversation by default
+
+Owner observation (2026-12-22, from using the app). '1 hour' grants in every conversation. The permission is given in the context of one conversation, so the owner thinks 1 hour in this conversation makes more sense as the default. ui/lib/trusted/approval_card.dart (_scopeHelp, _defaultScope), core/pidroid-core/src/broker/grants.rs.
+

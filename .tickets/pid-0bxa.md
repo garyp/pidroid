@@ -1,0 +1,14 @@
+---
+id: pid-0bxa
+status: open
+deps: []
+links: []
+created: 2026-12-22T10:25:13Z
+type: bug
+priority: 2
+tags: [ui, ux, owner-observations]
+---
+# Approval card: with Once selected, the site buttons say 'for 1 hour'
+
+Owner observation (2026-12-22, from using the app). With Once selected the card shows Deny, Allow page, and 'Allow site for 1 hour' buttons, which contradicts the Once chip and duplicates the 1 hour chip. Seen on web fetch; probably other page cards. ui/lib/trusted/approval_card.dart (siteLabel), SITE_FOR_HOUR and DOMAIN_FOR_HOUR in core/pidroid-core/src/broker/approvals.rs.
+
