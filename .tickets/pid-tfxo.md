@@ -43,3 +43,7 @@ Check the server's real query length limit (we allow 2000 characters; a longer q
 **2026-12-21T23:13:02Z**
 
 2026-12-21: docs.tinfoil.sh/guides/mcp-websearch.md now gives a query limit of about 400 characters for search; websearch.ts allows 2000 (MAX_QUERY_CHARS). Check live whether longer queries are refused. Tinfoil also added deepseek-v4-1-flash-1214; consider it as DEFAULT_ANSWER_MODEL. Keyless live check: both enclaves verify with PiDroid's pins and attest a post-quantum key.
+
+**2026-12-22T12:22:35Z**
+
+Device check by the owner (2026-12-22, dev build of main be8be407): 1) web search works. 2) A first search in results mode shows two cards (the search, then the attestation fetch). 3) Answer mode: the tool output lists all the sources, so the extension delivers them; the model did not link them in its reply. Still to check: tinfoil_status for both enclaves, a long fetch URL on the card, a query between 400 and 2000 characters, the server's real query limit.
