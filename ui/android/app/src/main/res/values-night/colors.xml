@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Flutter theme's colors (ColorScheme from the indigo seed, ui/lib/shell.dart), for native screens. -->
+<resources>
+    <color name="md_primary">#BAC3FF</color>
+    <color name="md_on_primary">#222C61</color>
+    <color name="md_secondary_container">#434659</color>
+    <color name="md_on_secondary_container">#E0E1F9</color>
+    <color name="md_tertiary">#E6BAD7</color>
+    <color name="md_on_tertiary">#44263D</color>
+    <color name="md_surface">#121318</color>
+    <color name="md_on_surface">#E4E1E9</color>
+    <color name="md_on_surface_variant">#C7C5D0</color>
+    <color name="md_outline">#90909A</color>
+    <color name="md_outline_variant">#46464F</color>
+    <color name="md_error">#FFB4AB</color>
+</resources>
