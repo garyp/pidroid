@@ -12,3 +12,9 @@ tags: [ui, core, security, owner-observations]
 
 Owner observation (2026-12-22, from using the app). '1 hour' grants in every conversation. The permission is given in the context of one conversation, so the owner thinks 1 hour in this conversation makes more sense as the default. ui/lib/trusted/approval_card.dart (_scopeHelp, _defaultScope), core/pidroid-core/src/broker/grants.rs.
 
+
+## Notes
+
+**2026-12-22T11:42:34Z**
+
+Owner decision (2026-12-22): '1 hour' always means this conversation. The all-conversations hour is dropped; Always still covers every conversation.
