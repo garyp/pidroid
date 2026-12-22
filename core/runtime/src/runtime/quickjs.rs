@@ -516,8 +516,8 @@ impl Engine {
         Ok(engine)
     }
 
-    /// Runs the jobs (microtasks and settled native futures) left queued after a command, within
-    /// the command's own slice, then wakes the [`Engine::drive`] future.
+    /// Runs the JS jobs left queued after a command, within the command's own slice (native
+    /// futures are left to the drive future), then wakes the [`Engine::drive`] future.
     ///
     /// `WithFuture` stops running jobs once a command's own future is ready, so a call that
     /// returns synchronously would otherwise leave its microtasks queued until the next wake.
@@ -1270,25 +1270,13 @@ fn run_job(ctx: &Ctx<'_>, trip: &Tripwire) -> Result<bool, RuntimeError> {
 ///
 /// A promise reaction turns a catchable error into a rejection, so a job throws one only from a
 /// callback with no promise (a `FinalizationRegistry` cleanup): it is logged, and nothing else
-/// is affected. An uncatchable error (an interrupt, or an engine `InternalError`, which is what
-/// running out of memory usually throws) kills
-/// the whole chain of JS running in the job: its `catch` and `finally` blocks are skipped and
-/// the promises it would have settled stay pending, whoever awaits them. The actor is poisoned
-/// then, and the error says why.
+/// is affected. Anything [`js_error`] does not class as `Js` ends the engine.
 fn job_failed(ctx: &Ctx<'_>, trip: &Tripwire) -> Result<(), RuntimeError> {
-    let exc = ctx.catch();
-    let uncatchable = exc.is_uncatchable_error();
-    let _ = ctx.throw(exc);
     match js_error(ctx, rquickjs::Error::Exception, trip) {
         e @ (RuntimeError::CpuBudgetExceeded | RuntimeError::Poisoned) => Err(e),
         RuntimeError::HeapExhausted => {
             trip.trip_heap_in_job();
             Err(RuntimeError::HeapExhausted)
-        }
-        e if uncatchable => {
-            log::error!(target: "pidroid::js", "uncatchable error in job: {e}");
-            trip.set();
-            Err(RuntimeError::Poisoned)
         }
         e => {
             log::error!(target: "pidroid::js", "uncaught in job: {e}");
@@ -1306,7 +1294,9 @@ fn job_failed(ctx: &Ctx<'_>, trip: &Tripwire) -> Result<(), RuntimeError> {
 /// poisons its own runtime, as exhausting the heap itself would. So is a `null` exception once
 /// the heap cap has refused an allocation: QuickJS throws `null` when it cannot allocate its
 /// "out of memory" error (`throw null` after a refusal poisons only its own runtime too).
-/// Everything else is `Js`, with the exception's text.
+/// Any other uncatchable exception (an engine `InternalError`, such as a string too long)
+/// poisons the runtime too: it skipped the `catch` and `finally` blocks of the JS it left, so
+/// that JS's state cannot be trusted. Everything else is `Js`, with the exception's text.
 fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError {
     if matches!(e, rquickjs::Error::Allocation) {
         return RuntimeError::HeapExhausted;
@@ -1315,9 +1305,10 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError 
         return RuntimeError::Js(e.to_string());
     }
     let exc = ctx.catch();
+    let uncatchable = exc.is_uncatchable_error();
     // Poisoned by something else than the watchdog (`RuntimeHandle::shutdown`, a heap trip):
     // the interrupt that stopped this JS is no CPU limit.
-    if exc.is_uncatchable_error() && trip.is_set() && !trip.cpu_cause() {
+    if uncatchable && trip.is_set() && !trip.cpu_cause() {
         return RuntimeError::Poisoned;
     }
     if trip.cpu_cause() {
@@ -1326,7 +1317,11 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError 
     let oom = exc
         .as_object()
         .and_then(|o| Exception::from_object(o.clone()))
-        .is_some_and(|x| x.message().is_some_and(|m| m.starts_with(OUT_OF_MEMORY)));
+        .is_some_and(|x| {
+            x.get::<_, String>("name")
+                .is_ok_and(|n| n == "InternalError")
+                && x.message().is_some_and(|m| m.starts_with(OUT_OF_MEMORY))
+        });
     if oom || (exc.is_null() && trip.heap_refusals() > 0) {
         return RuntimeError::HeapExhausted;
     }
@@ -1334,6 +1329,11 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError 
         Ok(s) => s.0,
         Err(_) => "<unprintable exception>".to_string(),
     };
+    if uncatchable {
+        log::error!(target: "pidroid::js", "uncatchable error: {text}");
+        trip.set();
+        return RuntimeError::Poisoned;
+    }
     RuntimeError::Js(text)
 }
 

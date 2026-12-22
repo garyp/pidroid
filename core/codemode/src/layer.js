@@ -12,7 +12,7 @@
 // - Randomness: `Math.random()` is quickjs-ng's own generator (xorshift64*, quickjs.c
 //   L49509-49530) seeded as upstream's VM seeds it: the realtime clock reads seed + 1
 //   microseconds while the context is created, and the context takes one draw for its hash seed
-//   (quickjs.c L2884-2888). So the values equal upstream's (deterministic.test.ts L407-410).
+//   (quickjs.c L2954-2962). So the values equal upstream's (deterministic.test.ts L407-410).
 // - Timezone: UTC. Every local-time method is the UTC one, `getTimezoneOffset()` is 0, the
 //   `to*String` family formats as quickjs-ng's `get_date_string` does with offset 0 (quickjs.c
 //   L57525-57625), and `Date.parse` is a port of quickjs-ng's parser (quickjs.c L57713-58180)

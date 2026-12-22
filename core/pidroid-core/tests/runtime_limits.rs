@@ -705,6 +705,44 @@ async fn uncatchable_engine_error_in_a_job_does_not_hang() {
     assert_eq!(err, RuntimeError::Poisoned);
 }
 
+/// The same error before the first `await` skips `finally` as well, so it discards the runtime
+/// the same way.
+#[tokio::test]
+async fn uncatchable_engine_error_in_a_call_discards_the_runtime() {
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"export function f(){
+             let s = "a".repeat(1024); for (let i = 0; i < 21; i++) s += s;
+           }
+           export function g(){ return 1; }"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    let err = within(rt.call("m", "f", "[]".into())).await.unwrap_err();
+    assert_eq!(err, RuntimeError::Poisoned);
+    let err = within(rt.call("m", "g", "[]".into())).await.unwrap_err();
+    assert_eq!(err, RuntimeError::Poisoned);
+}
+
+/// An extension's own error is not a heap limit, whatever its message says.
+#[tokio::test]
+async fn an_error_reading_out_of_memory_is_not_a_limit() {
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"export async function f(){ throw new Error("out of memory: the server said so"); }
+           export function g(){ return 1; }"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    let err = within(rt.call("m", "f", "[]".into())).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Js(_)), "{err:?}");
+    within(rt.call("m", "g", "[]".into())).await.unwrap();
+}
+
 /// A job that throws a catchable error (only a callback with no promise can) is logged: it
 /// cancels no command, neither the one whose turn ran it nor one waiting meanwhile, in a call,
 /// a module load or between commands.
