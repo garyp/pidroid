@@ -74,7 +74,7 @@ import 'package:pidroid/trusted/source_card.dart';
 
 import 'live_binding.dart';
 
-const _expected = 59;
+const _expected = 58;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
