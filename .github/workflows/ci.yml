@@ -1,0 +1,138 @@
+# Cheap checks on every pull request, each only when its part of the tree changed. The expensive
+# ones (the Rust test suites, the Android build, the audits) run in full.yml, on demand.
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: changed paths
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      core: ${{ steps.filter.outputs.core }}
+      js: ${{ steps.filter.outputs.js }}
+      ui: ${{ steps.filter.outputs.ui }}
+    steps:
+      - uses: actions/checkout@v7
+      # A skipped job still reports success, so a job filtered by `if:` (not the workflow by
+      # `paths:`) can be a required check.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        id: filter
+        with:
+          filters: |
+            shared: &shared
+              - .github/workflows/ci.yml
+              - scripts/test.sh
+            core:
+              - *shared
+              - core/**
+              - rust-toolchain.toml
+            js:
+              - *shared
+              - runtime-js/**
+              - core/bundle/**
+              - core/Cargo.lock
+              - rust-toolchain.toml
+            ui:
+              - *shared
+              - ui/lib/**
+              - ui/test/**
+              - ui/integration_test/**
+              - ui/pigeons/**
+              - ui/assets/**
+              - ui/pubspec.*
+              - ui/analysis_options.yaml
+              - mise.toml
+              - mise.lock
+
+  rust-format:
+    name: rustfmt
+    needs: changes
+    if: needs.changes.outputs.core == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: scripts/test.sh --only format --skip-flutter
+        env:
+          PIDROID_MIN_FREE_GB: "0"
+
+  runtime-js:
+    name: runtime-js build and tests
+    needs: changes
+    # Also for UI changes: the Flutter tests read the built A2UI catalog.
+    if: needs.changes.outputs.js == 'true' || needs.changes.outputs.ui == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: runtime-js/package-lock.json
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: core
+          prefix-key: ci-js
+          # CI never runs on main, so a PR's cache serves that PR's later pushes.
+          save-if: true
+      # The steps of scripts/test.sh's runtime-js section that need no pidroid-core build.
+      - name: Build and test
+        working-directory: runtime-js
+        run: |
+          npm ci
+          (cd ../core && cargo build -p pidroid-bundle --features build --release)
+          npm run build
+          npm run build:conformance
+          npm run typecheck
+          npm test
+          npm run intl-audit
+      - uses: actions/upload-artifact@v7
+        with:
+          name: a2ui-catalog
+          path: runtime-js/dist/a2ui-catalog.json
+          retention-days: 1
+
+  flutter:
+    name: Flutter format, analyze and test
+    needs: [changes, runtime-js]
+    # Also for runtime-js changes: catalog_test compares the renderer with the catalog runtime-js builds.
+    if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.js == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: flutter
+          cache: true
+      # catalog_test compares the renderer with the catalog `npm run build` writes.
+      - uses: actions/download-artifact@v8
+        with:
+          name: a2ui-catalog
+          path: runtime-js/dist
+      # scripts/test.sh's ui section without the generated-code freshness checks, which need the
+      # Rust toolchain and the codegen tools.
+      - name: Format, analyze, test
+        working-directory: ui
+        run: |
+          flutter pub get
+          find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
+            xargs -0 dart format --output=none --set-exit-if-changed
+          flutter analyze
+          flutter test

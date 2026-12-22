@@ -148,10 +148,17 @@ android {
         applicationId = "app.pidroid"
         minSdk = 36 // run.cloud emulators run Android 16 (API 36); owner decision 2026-11-25
         targetSdk = 37
-        // Decision 32: 20000 + n, rising every release; the release script sets it with
-        // -Ppidroid.versionCode (scripts/emulator-release.sh builds 20001 for the update test).
-        versionCode = (findProperty("pidroid.versionCode") as String?)?.toInt() ?: 20000
+        // A push to main that changes versionName releases it as v<versionName>
+        // (.github/workflows/release.yml). versionCode is
+        // derived from it, major * 10000 + minor * 100 + patch (2.0.0 is 20000, 2.1.3 is 20103), so it
+        // rises with every release (Decision 32: 20000 and up). -Ppidroid.versionCode overrides it
+        // (scripts/emulator-release.sh builds 20001 for the update test).
         versionName = "2.0.0"
+        versionCode = (findProperty("pidroid.versionCode") as String?)?.toInt()
+            ?: versionName!!.split('.').map { it.toInt() }.let { (major, minor, patch) ->
+                check(minor < 100 && patch < 100) { "versionName $versionName: minor and patch must be below 100" }
+                major * 10000 + minor * 100 + patch
+            }
     }
 
     signingConfigs {
@@ -282,9 +289,9 @@ dependencies {
     implementation("androidx.core:core:1.19.1")
     // Provider sign-in: the Custom Tab (HostChannel.openSignIn).
     implementation("androidx.browser:browser:1.10.0")
-    // Anytype MCP: the bridge client (AnytypeBridge), built locally from the PR source by
-    // scripts/anytype-client.sh (owner approvals 2026-12-08; license Any Source Available License 1.0).
-    implementation("io.anytype.apibridge:api-bridge-client:0.50.4")
+    // Anytype MCP: the bridge client (AnytypeBridge), from GitHub Packages (settings.gradle.kts;
+    // owner approvals 2026-12-08; license Any Source Available License 1.0).
+    implementation("io.anytype.apibridge:api-bridge-client:0.50.7")
     // The client's public API is suspend functions and flows; pinned to the version it was built against (owner approval 2026-12-08).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     // Dispatchers.Main for the client's callbacks (owner approval 2026-12-08).

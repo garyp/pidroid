@@ -98,30 +98,13 @@ symlink to the name it holds.
 
 ### The Anytype bridge client
 
-The app depends on `io.anytype.apibridge:api-bridge-client:0.50.4`, the client library of the Anytype bridge
-(pull request 1 of `garyp/anytype-kotlin`, commit `5cb15275`; license: Any Source Available License 1.0, approved by the
-owner on 2026-12-08). It is not published anywhere yet, so `scripts/anytype-client.sh` builds it from source and
-publishes it to a local Maven repository; nothing from Anytype is committed here.
+The app depends on `io.anytype.apibridge:api-bridge-client:0.50.7`, the client library of the Anytype bridge
+(`garyp/anytype-kotlin`; license: Any Source Available License 1.0, approved by the owner on 2026-12-08), from GitHub
+Packages (`maven.pkg.github.com/garyp/anytype-kotlin`, `ui/android/settings.gradle.kts`). GitHub Packages needs a token
+with `read:packages` even to download: put `gpr.user` and `gpr.key` in `~/.gradle/gradle.properties`, or set
+`GITHUB_TOKEN` (CI does). In a cloud session the proxy injects the credential. Nothing from Anytype is committed here.
 
-| Item | Path |
-|---|---|
-| Local Maven repository (`io.anytype.apibridge` only) | `~/.cache/pidroid-anytype/m2`; override with `$PIDROID_ANYTYPE_M2` (Gradle: `-Ppidroid.anytypeMavenRepo=`) |
-| Source (fetched by commit SHA, read with `git archive` only) | `~/.cache/pidroid-anytype/src`; override with `--src <git checkout>` or `$PIDROID_ANYTYPE_SRC` |
-| The library's licence | `~/.cache/pidroid-anytype/api-bridge-client-LICENSE.md` |
-
-```sh
-scripts/anytype-client.sh                  # build, run the library's own unit tests, publish
-scripts/anytype-client.sh --skip-tests     # publish without the tests
-scripts/anytype-client.sh --if-missing     # do nothing when the AAR is already published
-scripts/anytype-client.sh --src ~/anytype-kotlin   # a checkout that already has the commit (never written)
-```
-
-The tests need Robolectric's artifacts from Maven Central; when they cannot run (for example, a 429 from Central),
-the script says `tests: did not run` and still publishes. A fresh cloud session builds the library on the first
-`scripts/test.sh` or emulator run. `ui/android/settings.gradle.kts` serves the group from the local repository only;
-GitHub Packages (`maven.pkg.github.com/garyp/anytype-kotlin`) is added in front of it only when `gpr.key` (with
-`gpr.user`), `GITHUB_TOKEN` or `-Ppidroid.anytypeGithubPackages=true` is set, because it answers 401 without a
-credential and Gradle treats that as a failure.
+`scripts/gen-notices.mjs` lists the library's license files from its AAR in Gradle's cache, when the AAR has any.
 
 ## Build
 
@@ -142,16 +125,18 @@ cd ui/android
   `ui/android/keystore.properties` (ignored by git, like `*.jks` and `*.keystore` under
   `ui/android`). Neither: the release APK is unsigned, never signed with the debug key. A partial
   set fails the build. Signature schemes v2 and v3 only (minSdk 36). The release key is the
-  owner's; cloud sessions build unsigned APKs or rehearse with throwaway keys
-  (`scripts/emulator-release.sh`).
-- **Versions.** `versionName` 2.0.0; `versionCode` from `-Ppidroid.versionCode` (default 20000;
-  20000 + n, rising every release).
+  owner's, kept on the owner's machine (with an offline backup) and in the GitHub Actions environment
+  `release` (`.github/workflows/release.yml` builds every release); cloud sessions build unsigned APKs or
+  rehearse with throwaway keys (`scripts/emulator-release.sh`).
+- **Versions.** `versionName` (2.0.0) is released as tag `v<versionName>` when a change to it reaches `main`;
+  `versionCode` is derived from it, major * 10000 + minor * 100 + patch (2.0.0 is 20000), unless
+  `-Ppidroid.versionCode` sets it.
 - **Release checks.** `scripts/release-check.sh [--abi <abi>] --control <debug.apk> <release.apk>`
   checks the merged manifest (package, debuggable, debug components, the two exported
   components, the Anytype `<queries>` entry), the libraries (ABI, test hooks, sign-in identity,
   stripped) and the certificate, with the debug APK of the same commit as the positive control,
-  and prints the APK's SHA-256. `scripts/test.sh` runs it on its x86_64 build; the owner runs it
-  on the exact arm64 file to publish (`docs/release/checklist.md`).
+  and prints the APK's SHA-256. `scripts/test.sh` runs it on its x86_64 build; the release
+  workflow runs it on the exact arm64 file it publishes (`docs/release/checklist.md`).
 - `flutter pub get` writes `GeneratedPluginRegistrant` with the dev-dependency plugin
   `integration_test`, which release builds leave off the classpath, so a release build after it
   fails to compile. `flutter build apk --release --config-only` rewrites it without (and builds
@@ -215,8 +200,7 @@ A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped dat
    fresh data key) and returns while the agent boots in the background.
 
 If the Keystore key is gone but the data stays (credentials cleared), init reports `failed` with
-an error naming the key file, and changes nothing. There is no migration before release: delete
-the app's data and start again.
+an error naming the key file, and changes nothing. Delete the app's data and start again.
 
 ## Lifecycle (spec §7.1)
 
@@ -532,9 +516,9 @@ build unless it says otherwise:
     (`filterTouchesWhenObscured`, `setHideOverlayWindows`); after leaving the card or page, the
     overlay shows again.
 40. **The owner-signed release (Phase 4b Task 1; required before the tag, F30).** Uninstall
-    `app.pidroid.dev` (an older package) and any `app.pidroid`. Build the release APK with the
-    real key on the owner's machine (`docs/release/checklist.md`), run `scripts/release-check.sh`
-    on it, `adb install` it on the Pixel and smoke-test: Home shows, one real-key turn answers,
+    `app.pidroid.dev` (an older package) and any `app.pidroid`. Download the APK from the GitHub
+    Release (built and checked by `.github/workflows/release.yml`; `docs/release/checklist.md`),
+    `adb install` it on the Pixel and smoke-test: Home shows, one real-key turn answers,
     and one approval card is answered. **Pass:** all three. If the emulator update test could not
     run on either install path (F1 "D"), this item also runs the update test, and it is
     release-blocking: install a build of the next `versionCode` with `adb install -r` and check

@@ -13,8 +13,8 @@
 //!
 //! An install writes the generation directory (with `pending`), syncs it, then replaces `active`
 //! last and drops `pending`. A crash before the flip leaves `active` on the old id; [`open`]
-//! sweeps the directory that carries `pending`. Pre-release there is no migration: another
-//! [`OVERLAY_VERSION`] is refused with [`JsDirError::Incompatible`]'s text.
+//! sweeps the directory that carries `pending`. Another [`OVERLAY_VERSION`]
+//! is refused with [`JsDirError::Incompatible`]'s text.
 //!
 //! [`open`]: GenerationStore::open
 

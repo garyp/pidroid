@@ -116,6 +116,11 @@ export function packRepo(repoRoot, outDirArg) {
     // read-only: the temporary one, with the developer's object directory as an alternate.
     const env = { ...base };
     if (head !== null) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = path.join(commonDir, "objects");
+    // A shallow clone (CI checks out one commit) lacks the parents of its oldest commits; its `shallow` file tells git
+    // to treat them as roots. Alternates do not carry it, so the temporary repository gets a copy.
+    if (head !== null && fs.existsSync(path.join(commonDir, "shallow"))) {
+      fs.copyFileSync(path.join(commonDir, "shallow"), path.join(tmpGit, "shallow"));
+    }
 
     let commit;
     let extra = [];

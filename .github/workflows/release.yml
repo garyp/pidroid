@@ -1,0 +1,188 @@
+# The signed release APK (app.pidroid, arm64-v8a). docs/release/checklist.md is the release
+# procedure.
+# - A push to main that changes versionName (ui/android/app/build.gradle.kts) to one with no
+#   v<versionName> tag builds the APK and publishes it as a GitHub Release, creating the tag. So
+#   merging a version-bump pull request releases.
+# - A manual run builds the APK of the chosen branch as a workflow artifact; with `publish` (main
+#   only) it releases the current versionName, e.g. after a release run that failed.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [ui/android/app/build.gradle.kts]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a GitHub Release of this versionName (main only; it must have no release yet)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One release run at a time; a later one waits rather than cancelling a release half made.
+concurrency:
+  group: release
+
+jobs:
+  version:
+    name: what to build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      name: ${{ steps.decide.outputs.name }}
+      build: ${{ steps.decide.outputs.build }}
+      publish: ${{ steps.decide.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          gradle=ui/android/app/build.gradle.kts
+          version_of() { sed -n 's/^ *versionName = "\(.*\)"$/\1/p'; }
+          name="$(version_of <"$gradle")"
+          if [ -z "$name" ]; then
+            echo "::error::no versionName in $gradle"
+            exit 1
+          fi
+          released=false
+          if git ls-remote --exit-code --tags origin "refs/tags/v$name" >/dev/null; then released=true; fi
+          build=false
+          publish=false
+          if [ "$EVENT" = push ]; then
+            # The versionName before this push; empty when that commit cannot be read.
+            old=""
+            if git fetch -q --depth=1 origin "$BEFORE" 2>/dev/null; then
+              old="$(git show "$BEFORE:$gradle" | version_of)"
+            fi
+            if [ "$old" != "$name" ] && [ "$released" = false ]; then
+              build=true
+              publish=true
+            fi
+            echo "versionName ${old:-?} -> $name; v$name released: $released; publish: $publish" >>"$GITHUB_STEP_SUMMARY"
+          else
+            build=true
+            if [ "$PUBLISH" = true ]; then
+              if [ "$GITHUB_REF" != refs/heads/main ]; then
+                echo "::error::publish releases main only, not $GITHUB_REF"
+                exit 1
+              fi
+              if [ "$released" = true ]; then
+                echo "::error::v$name is already released: bump versionName in $gradle first"
+                exit 1
+              fi
+              publish=true
+            fi
+          fi
+          { echo "name=$name"; echo "build=$build"; echo "publish=$publish"; } >>"$GITHUB_OUTPUT"
+
+  apk:
+    name: release APK
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # The release key's secrets (PIDROID_KEYSTORE_BASE64, PIDROID_KEYSTORE_PASSWORD,
+    # PIDROID_KEY_PASSWORD) and its alias (the variable PIDROID_KEY_ALIAS) live in this environment.
+    environment: release
+    permissions:
+      contents: write # gh release create (and its tag)
+      packages: read # the Anytype bridge client from GitHub Packages
+    env:
+      NAME: ${{ needs.version.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/android-toolchain
+        with:
+          mise-tools: flutter cargo:cargo-ndk android-sdk
+          cache-key: release
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.PIDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::PIDROID_KEYSTORE_BASE64 is not set in the release environment"
+            exit 1
+          fi
+          base64 -d <<<"$KEYSTORE_BASE64" >"$RUNNER_TEMP/release.jks"
+          echo "PIDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >>"$GITHUB_ENV"
+
+      # The debug APK is release-check's positive control (scripts/release-check.sh), built for the
+      # same single ABI. The keystore is deleted as soon as the build ends, so no later step (and no
+      # third-party action's post step) can read it.
+      - name: Build
+        env:
+          # ui/android/settings.gradle.kts reads the Anytype bridge client from GitHub Packages with
+          # GITHUB_TOKEN. ANYTYPE_PACKAGES_TOKEN (a token with read:packages) is needed only if this
+          # repository's own token cannot read the package.
+          GITHUB_TOKEN: ${{ secrets.ANYTYPE_PACKAGES_TOKEN || github.token }}
+          PIDROID_KEYSTORE_PASSWORD: ${{ secrets.PIDROID_KEYSTORE_PASSWORD }}
+          PIDROID_KEY_ALIAS: ${{ vars.PIDROID_KEY_ALIAS || 'pidroid' }} # the alias of docs/release/checklist.md's keytool command
+          PIDROID_KEY_PASSWORD: ${{ secrets.PIDROID_KEY_PASSWORD }}
+        run: |
+          (cd ui && flutter pub get && flutter build apk --release --config-only)
+          cd ui/android
+          trap 'rm -f "$PIDROID_KEYSTORE"' EXIT
+          ./gradlew -Ppidroid.abis=arm64-v8a -Ptarget-platform=android-arm64 :app:assembleRelease :app:assembleDebug
+
+      - name: Release checks
+        working-directory: ui/android
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          if [ ! -s "$apk" ]; then
+            echo "::error::no signed $apk: the release key was not picked up"
+            exit 1
+          fi
+          # With the committed fingerprint set, an APK signed with any other key, or unsigned, fails.
+          PIDROID_RELEASE_CERT_SHA256="$(sed -n 's/^RELEASE_CERT_SHA256="\(.*\)"$/\1/p' ../../scripts/release-check.sh)"
+          export PIDROID_RELEASE_CERT_SHA256
+          ../../scripts/release-check.sh --control app/build/outputs/apk/debug/app-debug.apk "$apk"
+
+      - name: Collect the APK and symbols
+        id: files
+        working-directory: ui/android/app/build
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          apk="$out/pidroid-$NAME.apk"
+          cp outputs/apk/release/app-release.apk "$apk"
+          # The unstripped native libraries of this build, to symbolicate native crash reports.
+          (cd intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib &&
+            zip -qr "$out/pidroid-$NAME-symbols.zip" arm64-v8a)
+          build_tools="$(sed -n 's/^ *buildToolsVersion = "\(.*\)"$/\1/p' ../build.gradle.kts)"
+          cert="$("$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --print-certs "$apk" |
+            sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          {
+            echo "APK SHA-256: \`$(sha256sum "$apk" | cut -d' ' -f1)\`"
+            echo
+            echo "Signing certificate SHA-256: \`$cert\`"
+          } >"$out/notes.md"
+          cat "$out/notes.md" >>"$GITHUB_STEP_SUMMARY"
+          echo "dir=$out" >>"$GITHUB_OUTPUT"
+
+      - name: Upload (builds that publish nothing)
+        if: needs.version.outputs.publish != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pidroid-${{ needs.version.outputs.name }}-${{ github.sha }}
+          path: |
+            ${{ steps.files.outputs.dir }}/*.apk
+            ${{ steps.files.outputs.dir }}/*.zip
+          retention-days: 7
+
+      - name: GitHub Release
+        if: needs.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="${{ steps.files.outputs.dir }}"
+          gh release create "v$NAME" --target "$GITHUB_SHA" --title "PiDroid $NAME" \
+            --notes-file "$dir/notes.md" --generate-notes "$dir"/*.apk "$dir"/*.zip

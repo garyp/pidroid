@@ -465,14 +465,14 @@ impl SecretStore {
     /// Opens the entry stored under `name`. One sealed for another name, whose binding names
     /// another secret, or that is not a format-3 entry (an unknown credential kind, a field
     /// this build does not know) is [`SecretError::Cipher`]; the last says to clear PiDroid's
-    /// storage, as an older file does (no migration before release).
+    /// storage, as an older file does.
     fn open_entry(&self, name: &str, entry: &str) -> Result<Entry, SecretError> {
         let plain = self.open_plain(name, entry)?;
         let e: Entry = serde_json::from_slice(&plain).map_err(|_| {
             bad_entry(
                 name,
                 "sealed entry is not one this build reads (an unknown credential kind or \
-                 layout); there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) \
+                 layout); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) \
                  and start again",
             )
         })?;

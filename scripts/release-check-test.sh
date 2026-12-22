@@ -4,9 +4,9 @@
 #
 #   scripts/release-check-test.sh <any.apk>
 #
-# A committed RELEASE_CERT_SHA256 is tested on a copy of release-check.sh in a temp dir with the
-# constant filled in; the repository's copy is never changed. The keys live in that temp dir, which
-# is removed on exit. Needs ANDROID_HOME, ANDROID_NDK_HOME (llvm-nm, for the Rolldown cases), keytool and zip.
+# Each RELEASE_CERT_SHA256 case runs a copy of release-check.sh in a temp dir with the constant set
+# to the case's value (empty for "nothing committed"); the repository's copy is never changed. The
+# keys live in that temp dir, which is removed on exit. Needs ANDROID_HOME, ANDROID_NDK_HOME (llvm-nm, for the Rolldown cases), keytool and zip.
 # It also tests the two Rolldown steps and the base-archive and loose-bytecode steps
 # on small stand-in libraries and APKs. Needs node and tar for the latter. The journey-hook step is
 # tested on stand-in libraries too.
@@ -48,18 +48,18 @@ key dbg 'CN=Android Debug,O=Android,C=US' >/dev/null
 sign a "$T/signed-a.apk"
 sign dbg "$T/signed-debug.apk"
 
-# release-check.sh with RELEASE_CERT_SHA256 committed as $1, in its own tree.
+# release-check.sh with RELEASE_CERT_SHA256 committed as $1 (empty: none), in its own tree.
 committed_copy() {
   local dir="$T/committed-$1"
   mkdir -p "$dir/scripts" "$dir/ui/android/app"
   cp "$ROOT/ui/android/app/build.gradle.kts" "$dir/ui/android/app/"
-  cp "$ROOT/scripts/android-env.sh" "$dir/scripts/"
-  awk -v fp="$1" '/^RELEASE_CERT_SHA256=""$/ { print "RELEASE_CERT_SHA256=\"" fp "\""; n++; next } { print } END { exit n != 1 }' \
+  cp "$ROOT/scripts/android-env.sh" "$ROOT/scripts/base-archive.mjs" "$dir/scripts/"
+  awk -v fp="$1" '/^RELEASE_CERT_SHA256="[0-9a-f]*"$/ { print "RELEASE_CERT_SHA256=\"" fp "\""; n++; next } { print } END { exit n != 1 }' \
     "$ROOT/scripts/release-check.sh" >"$dir/scripts/release-check.sh"
   chmod +x "$dir/scripts/release-check.sh"
   echo "$dir/scripts/release-check.sh"
 }
-PLAIN="$ROOT/scripts/release-check.sh"
+PLAIN="$(committed_copy "")"
 COMMITTED_A="$(committed_copy "$FP_A")"
 
 failures=0

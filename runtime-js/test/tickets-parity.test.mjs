@@ -212,7 +212,7 @@ test("commands_and_listings_match_tk", { skip }, async () => {
   await same("closed", ["closed"], () => cmd.closed(store));
   await same("closed --limit=1", ["closed", "--limit=1"], () => cmd.closed(store, { limit: 1 }));
   for (const id of ["aaaa", "bbbb", "cccc", "dddd", "eeee", "ffff"]) {
-    await same(`show ${id}`, ["show", id], () => cmd.show(store, id), normShow);
+    await same(`show ${id}`, ["show", id], () => cmd.show(store, id), (t) => normShow(normFile(t)));
     await same(`dep tree ${id}`, ["dep", "tree", id], () => cmd.depTree(store, id));
     await same(`dep tree --full ${id}`, ["dep", "tree", "--full", id], () => cmd.depTree(store, id, { full: true }));
   }

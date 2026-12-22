@@ -64,10 +64,10 @@ fn io(what: &Path, e: std::io::Error) -> SecretError {
     SecretError::Io(format!("{}: {e}", what.display()))
 }
 
-/// Refuses old or foreign data, pointing at the only remedy before release.
+/// Refuses old or foreign data, pointing at the remedy: clearing PiDroid's storage.
 fn refuse_old_data(path: &Path, what: &str) -> SecretError {
     SecretError::Cipher(format!(
-        "{}: {what}; there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) \
+        "{}: {what}; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) \
          and start again",
         path.display()
     ))

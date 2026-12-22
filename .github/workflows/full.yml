@@ -1,0 +1,53 @@
+# The full scripts/test.sh, on demand only (Actions minutes): before a release, or after a risky
+# change. Emulator journeys are not here; they run on run.cloud from a session.
+name: Full test suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      android:
+        description: Run the Android section (Gradle, Robolectric, both x86_64 APKs, release checks)
+        type: boolean
+        default: true
+      only:
+        description: Run only these comma-separated scripts/test.sh sections (empty runs all; most need runtime-js first)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: scripts/test.sh
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      packages: read # the Anytype bridge client from GitHub Packages
+    env:
+      GITHUB_TOKEN: ${{ secrets.ANYTYPE_PACKAGES_TOKEN || github.token }}
+      PIDROID_REQUIRE_AUDIT: "1"
+      # The free-space check counts on a developer's disk; the runner's is measured by the setup step.
+      PIDROID_MIN_FREE_GB: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/android-toolchain
+        with:
+          cache-key: full
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: scripts/test.sh
+        env:
+          ONLY: ${{ inputs.only }}
+          ANDROID: ${{ inputs.android }}
+        run: |
+          args=()
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ "$ANDROID" != true ]; then args+=(--skip-android); fi
+          scripts/test.sh "${args[@]}"

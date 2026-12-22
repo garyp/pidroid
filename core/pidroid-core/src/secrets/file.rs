@@ -50,8 +50,8 @@ pub(crate) fn read_entries(path: &Path) -> Result<BTreeMap<String, String>, Secr
         .map_err(|e| SecretError::Cipher(format!("{}: not a secrets file: {e}", path.display())))?;
     if file.format != FORMAT {
         return Err(SecretError::Cipher(format!(
-            "{}: secrets file format {}, but this build reads only format {FORMAT}; there is \
-             no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again",
+            "{}: secrets file format {}, but this build reads only format {FORMAT}; \
+             clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again",
             path.display(),
             file.format
         )));

@@ -312,8 +312,6 @@ command -v flutter >/dev/null || fail "flutter is not on PATH: run `mise install
 (cd "$ROOT/ui" && flutter pub get >&2)
 # The release build compiles GeneratedPluginRegistrant without the dev-only plugins (test.sh).
 (cd "$ROOT/ui" && flutter build apk --release --config-only >&2)
-# The Anytype bridge client is built locally until it is published (carry d).
-"$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests >&2
 OUT="$ROOT/ui/android/app/build/outputs/apk"
 gradle() { (cd "$ROOT/ui/android" && ./gradlew -q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 "$@") >&2; }
 # A signed release build of versionCode $2 with key $1, copied to $WORK/$3.
@@ -341,7 +339,14 @@ if [ "$MODE" = update ]; then
   build_debug 20001 debug-n1.apk
   build_debug 20000 debug-n.apk
   echo "== release-check on the signed release n (the debug n as its control) ==" >&2
-  PIDROID_RELEASE_CERT_SHA256="$FP_A" "$ROOT/scripts/release-check.sh" --abi x86_64 --control "$WORK/debug-n.apk" "$WORK/release-n.apk" >&2
+  # Key A is not the release key, so release-check runs from a copy whose committed fingerprint is
+  # key A's (the files it reads beside itself are copied too).
+  mkdir -p "$WORK/check/scripts" "$WORK/check/ui/android/app"
+  cp "$ROOT/scripts/android-env.sh" "$ROOT/scripts/base-archive.mjs" "$WORK/check/scripts/"
+  cp "$ROOT/ui/android/app/build.gradle.kts" "$WORK/check/ui/android/app/"
+  sed "s/^RELEASE_CERT_SHA256=\".*\"\$/RELEASE_CERT_SHA256=\"$FP_A\"/" "$ROOT/scripts/release-check.sh" >"$WORK/check/scripts/release-check.sh"
+  grep -q "^RELEASE_CERT_SHA256=\"$FP_A\"\$" "$WORK/check/scripts/release-check.sh" || fail "could not set key A's fingerprint in the release-check copy"
+  PIDROID_RELEASE_CERT_SHA256="$FP_A" bash "$WORK/check/scripts/release-check.sh" --abi x86_64 --control "$WORK/debug-n.apk" "$WORK/release-n.apk" >&2
 fi
 
 push() { # $1 file, $2 name; prints the asset id

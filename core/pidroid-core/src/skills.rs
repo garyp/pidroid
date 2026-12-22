@@ -9,7 +9,7 @@
 //! - **Record.** `<data>/config/skills.json`, outside the VFS, written only by trusted UI (and
 //!   test hooks), atomically: `{"version":1,"skills":{"<key>":{"hashes":{"<version>":"<hex>"},
 //!   "on":true}}}`. Keys are [`SkillKey`]s; a user skill has the one version `user`. Any other
-//!   `version` is refused with a "Clear storage" instruction (AGENTS.md: no migration). It is
+//!   `version` is refused with a "Clear storage" instruction (AGENTS.md, "Data compatibility"). It is
 //!   exported and restored with the rest of `config/` ([`crate::export`]).
 //! - **Host functions** for the `skills` built-in only ([`SKILLS_EXT`]): `skills_check` answers
 //!   which discovered directories are approved and on, with each one's current hash and, for
@@ -276,7 +276,7 @@ impl FromStr for SkillKey {
 /// Why the record could not be read or changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SkillsError {
-    /// Another record format (no migration: AGENTS.md).
+    /// Another record format (AGENTS.md, "Data compatibility").
     #[error("skills.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)")]
     Version(u64),
     /// The record is not one this build wrote.

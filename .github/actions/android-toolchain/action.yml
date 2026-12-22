@@ -1,0 +1,70 @@
+name: Android toolchain
+description: >
+  Everything the Android build needs, from the repository's own pins: JDK, Node, Rust
+  (rust-toolchain.toml), the mise tools (mise.toml, mise.lock), the Android SDK and NDK
+  (`mise run setup-android`) and Flutter (`mise run setup-flutter`), plus Gradle and cargo caches.
+
+inputs:
+  mise-tools:
+    description: Space-separated mise tools to install; empty installs every tool in mise.toml.
+    default: ""
+  cache-key:
+    description: Names this workflow's cargo cache, so workflows building different targets keep separate caches.
+    required: true
+  save-cache:
+    description: >
+      "true" to save the cargo cache. Only runs on main should: a tag or branch run's cache can be
+      restored by no other ref, and would only take room from main's.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # The runner has about 14 GB free; the Rust targets, Gradle and Flutter need more. Removes
+    # preinstalled toolchains PiDroid never uses (never the Android SDK).
+    - name: Free disk space
+      shell: bash
+      run: |
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+          /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL /usr/share/swift
+        df -h /
+
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: "21"
+
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "22"
+        cache: npm
+        cache-dependency-path: runtime-js/package-lock.json
+
+    # rustup reads rust-toolchain.toml (channel, components, the Android targets).
+    - name: Rust
+      shell: bash
+      run: rustup toolchain install
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        workspaces: core
+        prefix-key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-cache == 'true' }}
+
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        install_args: ${{ inputs.mise-tools }}
+        cache: true
+
+    # The runner exports ANDROID_NDK_HOME for its own NDK; PiDroid needs the one in
+    # app/build.gradle.kts, which scripts/android-env.sh derives when the variable is unset.
+    - name: Android SDK, NDK and Flutter
+      shell: bash
+      run: |
+        mise run setup-android
+        mise run setup-flutter
+        ndk="$(sed -n 's/^ *ndkVersion = "\([0-9.]*\)".*/\1/p' ui/android/app/build.gradle.kts)"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >>"$GITHUB_ENV"
+        echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >>"$GITHUB_ENV"
+
+    - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6

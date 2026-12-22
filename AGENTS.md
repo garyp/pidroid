@@ -20,13 +20,17 @@
   An APK with a higher minSdk fails to install, and run.cloud reports that failure as a
   misleading `api_origin_unavailable` error and ends the session (seen via the MCP `install_app` tool).
 
-## Pre-release data policy
+## Data compatibility (owner, 2026-12-21)
 
-- PiDroid v2 has no users and no data to preserve. Write no backwards-compatibility or migration
-  code. On a breaking change to any stored format (databases, sealed files, data-dir layout),
-  bump the version, refuse to open older data with a clear "delete the data dir" error, and
-  start from scratch. Keep one current schema, not a chain of migrations.
-- This applies to PiDroid's own code only. Use an upstream library's own migrations (e.g. Pi Durable's
+- An update from one release build (`app.pidroid`, tagged `v*`) to a later one keeps the user's data. When a stored
+  format (databases, sealed files, data-dir layout) changes, migrate data written by the last release; avoid
+  breaking changes. Make one only when it is truly needed: then bump the format version, refuse older data with a
+  clear "Clear storage" error, and say so in the release notes.
+- Between releases, formats may break freely: dev and debug builds, and unreleased commits, need not read each
+  other's data. A format that changes several times between two releases needs one migration, from the last
+  release's format, not a chain through each intermediate one.
+- The first release (2.0.0) has no earlier release to migrate from.
+- This applies to PiDroid's own code. Use an upstream library's own migrations (e.g. Pi Durable's
   `SqliteStorage` schema upgrades) rather than refusing its older data (owner, 2026-12-04).
 
 ## Offline self-modification (owner, 2026-12-16)

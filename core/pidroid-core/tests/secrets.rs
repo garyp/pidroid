@@ -482,7 +482,7 @@ fn secrets_file_format_3() {
 }
 
 /// A secrets file of an older format (1a's 1, 2f's 2) is refused with the delete text and never
-/// rewritten (no migration before release).
+/// rewritten.
 #[test]
 fn format_2_refused_with_delete_text() {
     for format in [1, 2] {
