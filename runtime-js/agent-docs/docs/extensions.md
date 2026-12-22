@@ -552,7 +552,7 @@ An extension that brings only skills still needs its entry: `export const SkillP
 - A throwing hook is reported and skipped; a throwing `beforeTool` blocks the call.
 - A throwing commit callback rolls that commit back.
 - Host calls reject with an error whose message starts with its kind: `CapabilityRequired: <capability>` (inside a tool, the request was made without the call's signal or `context`: pass `context.abortSignal` to `fetch` and `context` to `pidroid:*` calls, and the request asks on the call's card instead; a request without them gets no card, is refused, and leaves a notice in the Inbox; from a hook or a background task, which has no call, ask ahead with `request_grant`), `CapabilityDenied: ...` (stop and tell the user), `invalid: ...`, `LimitExceeded: ...`, `not_found`, `permission_denied` (files).
-- An engine that runs out of memory or time is discarded and the harness reopens from storage; tasks resume, and a task cut off too often ends with a `restart_limit` error result. Keep work in small steps that commit as they go.
+- Running out of memory or time usually ends the script; do not rely on `try`/`catch` or `finally` to handle it. An engine that runs out of either is discarded and the harness reopens from storage; tasks resume, and a task cut off too often ends with a `restart_limit` error result. Keep work in small steps that commit as they go.
 
 ## Testing
 

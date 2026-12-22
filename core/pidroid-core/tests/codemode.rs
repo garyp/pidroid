@@ -2149,11 +2149,13 @@ async fn agent_stays_responsive_while_script_spins() {
 }
 
 /// A script that counts once, then computes natively for a few seconds (well under
-/// `CODEMODE_COMPUTE_MS` in a desktop debug build) and returns the count.
+/// `CODEMODE_COMPUTE_MS` in a desktop debug build) and returns the count. The needle has two
+/// characters that match at every position but the second: quickjs-ng finds a single character
+/// with `memchr`, far too fast to be killed in the middle.
 const COUNT_THEN_COMPUTE: &str = r#"const n = await tools.debug_count({});
 const s = "a".repeat(4 << 20);
 let k = 0;
-for (let i = 0; i < 400; i++) k += s.indexOf("x");
+for (let i = 0; i < 80; i++) k += s.indexOf("ax");
 return [n, k];"#;
 
 /// Runs [`COUNT_THEN_COMPUTE`] on `cfg` and kills the agent while the child computes; returns
@@ -2202,7 +2204,7 @@ async fn app_killed_while_child_runs_replays() {
         text.starts_with(&framed("codemode", "Script completed")),
         "{text}"
     );
-    assert!(text.contains("-400"), "{text}");
+    assert!(text.contains("-80"), "{text}");
     assert_eq!(count_lines(dir.path()), 1, "debug_count ran again");
     assert!(codemode_children().is_empty());
     within("close", agent.close()).await.unwrap();

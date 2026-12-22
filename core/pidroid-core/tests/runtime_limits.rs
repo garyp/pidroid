@@ -607,3 +607,164 @@ async fn limit_trips_name_the_extension_on_the_stack() {
     assert_eq!(res.unwrap_err(), RuntimeError::CpuBudgetExceeded);
     assert_eq!(rt.limit_culprit(), Some(None));
 }
+
+/// A refused allocation usually ends the script: the JS `catch` around it does not run, before
+/// the first `await` and after it alike, and the runtime is discarded.
+#[tokio::test]
+async fn out_of_memory_usually_skips_catch() {
+    for body in [
+        "try { new ArrayBuffer(1 << 30); } catch (e) { return 'caught'; }",
+        "new ArrayBuffer(1 << 30);",
+        "await null; new ArrayBuffer(1 << 30);",
+        "try { await null; new ArrayBuffer(1 << 30); } catch (e) { return 'caught'; }",
+    ] {
+        let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+        let source =
+            format!("export async function f(){{ const a = []; {body} }} export function ok(){{}}");
+        rt.load_module("m", source).await.unwrap();
+        let err = within(rt.call("m", "f", "[]".into())).await.unwrap_err();
+        assert_eq!(err, RuntimeError::HeapExhausted, "{body}");
+        let next = within(rt.call("m", "ok", "[]".into())).await;
+        assert_eq!(next.unwrap_err(), RuntimeError::Poisoned, "{body}");
+        within(rt.shutdown()).await;
+    }
+}
+
+/// A module whose evaluation runs out of memory fails its load, at the top level and after a
+/// top-level `await`.
+#[tokio::test]
+async fn out_of_memory_in_a_module_load_is_heap_exhausted() {
+    for source in [
+        "new ArrayBuffer(1 << 30);",
+        "await null; new ArrayBuffer(1 << 30);",
+    ] {
+        let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+        let err = within(rt.load_module("m", source.into()))
+            .await
+            .unwrap_err();
+        assert_eq!(err, RuntimeError::HeapExhausted, "{source}");
+        within(rt.shutdown()).await;
+    }
+}
+
+/// A detached chain that runs out of memory never settles what it would have settled, so the
+/// runtime is discarded. The first command to observe it (here the one waiting on a host call)
+/// reports `HeapExhausted`, whether the job ran in a command's flush or between commands.
+#[tokio::test]
+async fn detached_out_of_memory_ends_waiting_commands() {
+    for start in [
+        // The job runs in the flush after `bomb`.
+        "Promise.resolve().then(() => { new ArrayBuffer(1 << 30); });",
+        // A timer's callback runs between commands.
+        "setTimeout(() => { new ArrayBuffer(1 << 30); }, 10);",
+    ] {
+        let gate = Gate::closed();
+        let host = HashMap::from([("sleep".to_string(), gate.host_fn())]);
+        let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), host).unwrap();
+        let source = format!(
+            "export async function wait(){{ await __host.sleep('null'); }}
+             export function bomb(){{ {start} }}"
+        );
+        rt.load_module("m", source).await.unwrap();
+        let wait = rt.call("m", "wait", "[]".into());
+        let bomb = async {
+            gate.entered().await;
+            rt.call("m", "bomb", "[]".into()).await
+        };
+        let (wait, bomb) = within(async { tokio::join!(wait, bomb) }).await;
+        // One of the two reports the limit, the other (if it had not finished) `Poisoned`.
+        let errs: Vec<_> = [wait.err(), bomb.err()].into_iter().flatten().collect();
+        assert!(
+            errs.contains(&RuntimeError::HeapExhausted),
+            "{start}: {errs:?}"
+        );
+        let next = within(rt.call("m", "bomb", "[]".into())).await;
+        assert_eq!(next.unwrap_err(), RuntimeError::Poisoned, "{start}");
+        within(rt.shutdown()).await;
+    }
+}
+
+/// An `InternalError` of the engine other than a limit is uncatchable too: thrown in a job, it
+/// leaves the command's promise pending for good, so the runtime is discarded.
+#[tokio::test]
+async fn uncatchable_engine_error_in_a_job_does_not_hang() {
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"export async function f(){
+             await null;
+             try { let s = "a".repeat(1024); for (let i = 0; i < 21; i++) s += s; }
+             catch (e) { return String(e); }
+             return "built";
+           }"#
+        .into(),
+    )
+    .await
+    .unwrap();
+    let err = within(rt.call("m", "f", "[]".into())).await.unwrap_err();
+    assert_eq!(err, RuntimeError::Poisoned);
+}
+
+/// A job that throws a catchable error (only a callback with no promise can) is logged: it
+/// cancels no command, neither the one whose turn ran it nor one waiting meanwhile, in a call,
+/// a module load or between commands.
+#[tokio::test]
+async fn a_throwing_job_does_not_fail_commands() {
+    let gate = Gate::closed();
+    let host = HashMap::from([("sleep".to_string(), gate.host_fn())]);
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), host).unwrap();
+    // A registry's cleanup job is queued as soon as the unreferenced value is freed.
+    let prelude = "const registry = new FinalizationRegistry(() => { throw new Error('boom'); });
+                   const fail = () => registry.register({}, 0);";
+    let load = format!("{prelude} fail(); await null; fail(); await null; export const x = 1;");
+    within(rt.load_module("load", load)).await.unwrap();
+    let source = format!(
+        "{prelude}
+         export async function wait(){{ await __host.sleep('null'); fail(); await null; return 1; }}
+         export async function now(){{ fail(); await null; fail(); await null; return 2; }}
+         export function later(){{ setTimeout(fail, 1); return 3; }}"
+    );
+    rt.load_module("m", source).await.unwrap();
+    let wait = rt.call("m", "wait", "[]".into());
+    let others = async {
+        gate.entered().await;
+        let now = rt.call("m", "now", "[]".into()).await;
+        let later = rt.call("m", "later", "[]".into()).await;
+        gate.release();
+        (now, later)
+    };
+    let (wait, (now, later)) = within(async { tokio::join!(wait, others) }).await;
+    assert_eq!(wait.unwrap().json, "1");
+    assert_eq!(now.unwrap().json, "2");
+    assert_eq!(later.unwrap().json, "3");
+    assert_eq!(
+        within(rt.call("m", "now", "[]".into())).await.unwrap().json,
+        "2"
+    );
+}
+
+/// Two refusals reach JS: a promise executor's rejects the promise, and QuickJS throws a
+/// catchable `null` when it cannot allocate the error itself. With the memory freed, the
+/// runtime carries on.
+#[tokio::test]
+async fn out_of_memory_a_script_can_still_catch() {
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"export async function executor(){
+             return await new Promise(() => { new ArrayBuffer(1 << 30); })
+               .catch((e) => e.message);
+           }
+           export function tiny(){
+             let a = null;
+             try { for (;;) a = [a]; } catch (e) { a = null; return String(e); }
+           }"#
+        .into(),
+    )
+    .await
+    .unwrap();
+    let executor = within(rt.call("m", "executor", "[]".into())).await;
+    assert_eq!(executor.unwrap().json, r#""out of memory""#);
+    let tiny = within(rt.call("m", "tiny", "[]".into())).await;
+    assert_eq!(tiny.unwrap().json, r#""null""#);
+}

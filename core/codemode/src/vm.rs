@@ -47,8 +47,8 @@ pub const LAYER_SOURCE: &str = include_str!("layer.js");
 /// Bumped whenever this module or the layer changes what a deterministic script observes beyond
 /// what the fingerprint's other parts capture (upstream's `DETERMINISTIC_VERSION`, `vm.js` L44).
 pub const PIDROID_DETERMINISTIC_VERSION: u32 = 1;
-/// The rquickjs crate this VM runs on (pinned `=0.14.0` in the workspace).
-pub const RQUICKJS_VERSION: &str = "0.14.0";
+/// The rquickjs crate this VM runs on (pinned `=0.15.0` in the workspace).
+pub const RQUICKJS_VERSION: &str = "0.15.0";
 
 /// The stack of the `pidroid-codemode` thread, well above the guard.
 pub const CODEMODE_THREAD_STACK_BYTES: usize = 4 << 20;
@@ -369,6 +369,29 @@ fn crash_text(ctx: &Ctx<'_>, error: rquickjs::Error) -> String {
     }
 }
 
+/// Runs one queued job. A job fails for an uncatchable error (an interrupt, or an
+/// `InternalError` of the engine such as running out of memory: the prelude's `catch` does not
+/// run for these) or for a throwing `queueMicrotask` callback; the error is the run's crash,
+/// which names an `InternalError` other than an interrupt.
+fn run_job(ctx: &Ctx<'_>) -> Result<(), String> {
+    let mut job_ctx = std::mem::MaybeUninit::<*mut qjs::JSContext>::uninit();
+    // SAFETY: `ctx` is live and its runtime locked; `job_ctx` is only an out-parameter.
+    let ran = unsafe {
+        let rt = qjs::JS_GetRuntime(ctx.as_raw().as_ptr());
+        qjs::JS_ExecutePendingJob(rt, job_ctx.as_mut_ptr())
+    };
+    if ran >= 0 {
+        return Ok(());
+    }
+    // The VM has one context, so the job's exception is pending on `ctx`.
+    let (name, message, _) = exception_parts(ctx, ctx.catch());
+    if name == "InternalError" && message != "interrupted" {
+        Err(format!("{name}: {message}"))
+    } else {
+        Err("Error: Promise job failed".into())
+    }
+}
+
 /// `describeException` (`vm.js` L112–116): the JSON a failed `done` carries for a script that
 /// does not compile.
 fn describe_exception<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> String {
@@ -397,11 +420,10 @@ fn text_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<String> 
 /// string, and builds any other in the VM's own capped heap. So the count is the same on
 /// every run of the same script.
 ///
-/// The measured `CString` is used for its length only, never `CString::as_str`: that is
-/// `from_utf8_unchecked` (rquickjs-core 0.14.0 `value/string.rs` L90–95), and quickjs-ng keeps a
-/// lone surrogate as a 3-byte sequence that is not UTF-8. The copy is made by
-/// `String::to_string`, which checks the bytes with `str::from_utf8` and fails on such a
-/// string. The prelude passes only `JSON.stringify` output, which escapes lone surrogates.
+/// The measured `CString` is used for its length only: quickjs-ng keeps a lone surrogate as a
+/// 3-byte sequence that is not UTF-8. The copy is made by `String::to_string`, which checks the
+/// bytes with `str::from_utf8` (rquickjs-core 0.15.0 `value/string.rs` L17–20) and fails on
+/// such a string. The prelude passes only `JSON.stringify` output, which escapes lone surrogates.
 fn bounded_text<'js>(
     ctx: &Ctx<'js>,
     value: &Value<'js>,
@@ -770,11 +792,7 @@ impl Vm {
     fn drain(&self) -> Result<(), String> {
         let mut jobs: u64 = 0;
         while self.rt.is_job_pending() {
-            // A job only fails for uncatchable errors, such as an interrupt.
-            if let Err(failed) = self.rt.execute_pending_job() {
-                failed.0.with(|ctx| drop(ctx.catch()));
-                return Err("Error: Promise job failed".into());
-            }
+            self.ctx.with(|ctx| run_job(&ctx))?;
             jobs += 1;
             if jobs.is_multiple_of(JOBS_PER_POLL) && self.shared.should_interrupt() {
                 return Err("Error: Execution interrupted".into());

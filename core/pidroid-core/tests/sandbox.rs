@@ -203,17 +203,25 @@ async fn cpu_and_heap_limits_in_child() {
     cpu_and_heap_limits_on(&process_sandbox()).await;
 }
 
-/// A job that catches the heap cap's `out of memory` error and returns normally still hit its
-/// limit (plan 2b Task 5: a test runner catches every case's error).
+/// A job that swallows running out of memory and returns normally still hit its limit (plan 2b
+/// Task 5: a test runner catches every case's error): a promise executor's refusal rejects the
+/// promise, and QuickJS throws a catchable `null` when it cannot allocate the error itself.
+/// `runtime_limits::out_of_memory_a_script_can_still_catch` shows both are caught.
 async fn caught_out_of_memory_is_a_limit_on(sb: &dyn SandboxRuntime) {
-    let mut bomb = job(
-        r#"export function main() {
-  try { const a = []; for (;;) a.push(new Array(1e6)); } catch (e) { return String(e); }
+    for src in [
+        r#"export async function main() {
+  await new Promise(() => { new ArrayBuffer(1 << 30); }).catch(() => {});
+  return "swallowed";
 }"#,
-        "[]",
-    );
-    bomb.limits.runtime.heap_bytes = 32 << 20;
-    assert_eq!(sb.run(bomb).await, Err(SandboxError::Limit));
+        r#"export function main() {
+  let a = null;
+  try { for (;;) a = [a]; } catch (e) { a = null; return String(e); }
+}"#,
+    ] {
+        let mut bomb = job(src, "[]");
+        bomb.limits.runtime.heap_bytes = 32 << 20;
+        assert_eq!(sb.run(bomb).await, Err(SandboxError::Limit), "{src}");
+    }
 }
 
 #[tokio::test]

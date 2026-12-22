@@ -151,9 +151,9 @@ fn watch_git(git: &dyn Fn(&[&str]) -> Option<String>) {
     }
 }
 
-/// The pinned rquickjs version (`rquickjs = { version = "=0.14.0"` in `core/Cargo.toml`), which the
+/// The pinned rquickjs version (`rquickjs = { version = "=0.15.0"` in `core/Cargo.toml`), which the
 /// base manifest records. `jsbuild::source::tests::quickjs_version_is_the_pinned_one` checks it.
-const RQUICKJS_VERSION: &str = "0.14.0";
+const RQUICKJS_VERSION: &str = "0.15.0";
 
 /// Packs the base (`runtime-js/dist/base`, written by `scripts/pack-source.mjs`: PiDroid's JS as
 /// source) with `manifest.json` (the SHA-256 of every file, the build commit, the interface

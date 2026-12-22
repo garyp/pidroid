@@ -488,7 +488,7 @@ fn fingerprint_before_any_call_and_idle_counts() {
     let print = r.fingerprint.clone().unwrap();
     println!("fingerprint: {print}");
     let pattern = format!(
-        "pidroid-native rquickjs 0.14.0, quickjs-ng 0.16.2, prelude {UPSTREAM_PRELUDE_HASH}, layer "
+        "pidroid-native rquickjs 0.15.0, quickjs-ng 0.18.0, prelude {UPSTREAM_PRELUDE_HASH}, layer "
     );
     assert!(print.starts_with(&pattern), "{print}");
     assert!(
@@ -1261,19 +1261,19 @@ fn spin_stops_at_budget_deterministically() {
 /// an unbounded native loop is not stopped by either limit.
 #[test]
 fn native_work_uses_little_budget() {
-    let native = "const s = 'x'.repeat(1 << 22); let n = 0; for (let i = 0; i < 400; i++) n += s.indexOf('y'); return n";
+    let native = "const s = 'x'.repeat(1 << 22); let n = 0; for (let i = 0; i < 80; i++) n += s.indexOf('xy'); return n";
     let baseline = spin("return 1", u64::MAX);
     let t0 = Instant::now();
     let heavy = spin(native, u64::MAX);
     let took = t0.elapsed();
     let polls = heavy.polls - baseline.polls;
-    println!("400 indexOf scans of 4 MiB: {took:?}, {polls} polls more than `return 1`");
+    println!("80 indexOf scans of 4 MiB: {took:?}, {polls} polls more than `return 1`");
     assert!(
         matches!(heavy.terminal, Some(VmMessage::Done { ok: true, .. })),
         "{:?}",
         heavy.terminal
     );
-    // 1.6 G characters scanned on a handful of polls: a `for(;;){}` runs ~50,000 polls/s here.
+    // 336 M positions scanned on a handful of polls: a `for(;;){}` runs ~50,000 polls/s here.
     assert!(polls < 10, "{polls} polls");
 }
 
@@ -1426,28 +1426,28 @@ fn heap_bomb_is_out_of_memory() {
         memory_limit_bytes: Some(16 << 20),
         ..Opts::default()
     };
-    let caught = run_with(
-        r#"function bomb() { const a = []; for (;;) a.push(new Array(100000).fill(0)); }
-        try { bomb(); } catch (e) { return [e.name, e.message, String(e)]; }"#,
-        opts(),
-    );
-    assert_eq!(
-        caught.value(),
-        json!([
-            "InternalError",
-            "out of memory",
-            "InternalError: out of memory"
-        ])
-    );
-    let uncaught = run_with(
-        "const a = []; for (;;) a.push(new Array(100000).fill(0));",
-        opts(),
-    );
-    let error = uncaught.error();
-    assert_eq!(
-        (&error["name"], &error["message"]),
-        (&json!("InternalError"), &json!("out of memory"))
-    );
+    let bomb = "const a = []; for (;;) a.push(new Array(100000).fill(0));";
+    // This out of memory skips the script's `catch` and the prelude's, so the run ends in a
+    // crash, before the script first waits and in a later job alike.
+    for script in [
+        bomb.to_string(),
+        format!("try {{ {bomb} }} catch (e) {{ return 'caught' }}"),
+        format!("await null; {bomb}"),
+        format!("try {{ await null; {bomb} }} catch (e) {{ return 'caught' }}"),
+    ] {
+        let run = run_with(&script, opts());
+        assert_eq!(crash_text(&run), "InternalError: out of memory", "{script}");
+    }
+    // The next run's VM is a fresh one.
+    assert_eq!(run_with("return 1", opts()).value(), json!(1));
+}
+
+/// An engine `InternalError` other than out of memory, thrown in a later job, crashes the run
+/// with its name and message.
+#[test]
+fn engine_error_in_a_job_is_named_in_the_crash() {
+    let run = run("await null; let s = 'a'.repeat(1024); for (let i = 0; i < 21; i++) s += s;");
+    assert_eq!(crash_text(&run), "InternalError: string too long");
 }
 
 #[test]

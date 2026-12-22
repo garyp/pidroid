@@ -78,7 +78,7 @@ fn random_fill<'js>(ctx: Ctx<'js>, n: usize) -> rquickjs::Result<TypedArray<'js,
     }
     let mut buf = vec![0u8; n];
     getrandom::fill(&mut buf)
-        .map_err(|e| Exception::throw_internal(&ctx, &format!("randomFill: {e}")))?;
+        .map_err(|e| Exception::throw_message(&ctx, &format!("randomFill: {e}")))?;
     TypedArray::new_copy(ctx, buf)
 }
 

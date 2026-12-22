@@ -22487,10 +22487,10 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% rolldown_std_utils 1.5.1 (crate, MIT)	11
 %%PIDROID-PACKAGE%% rolldown_tracing 1.5.1 (crate, MIT)	11
 %%PIDROID-PACKAGE%% rolldown_utils 1.5.1 (crate, MIT)	11
-%%PIDROID-PACKAGE%% rquickjs 0.14.0 (crate, MIT)	300
-%%PIDROID-PACKAGE%% rquickjs-core 0.14.0 (crate, MIT)	11
-%%PIDROID-PACKAGE%% rquickjs-macro 0.14.0 (crate, MIT)	11
-%%PIDROID-PACKAGE%% rquickjs-sys 0.14.0 (crate, MIT)	11
+%%PIDROID-PACKAGE%% rquickjs 0.15.0 (crate, MIT)	300
+%%PIDROID-PACKAGE%% rquickjs-core 0.15.0 (crate, MIT)	11
+%%PIDROID-PACKAGE%% rquickjs-macro 0.15.0 (crate, MIT)	11
+%%PIDROID-PACKAGE%% rquickjs-sys 0.15.0 (crate, MIT)	11
 %%PIDROID-PACKAGE%% rusqlite 0.44.0 (crate, MIT)	221
 %%PIDROID-PACKAGE%% rust-embed 8.14.0 (crate, MIT)	301
 %%PIDROID-PACKAGE%% rust-embed-impl 8.14.0 (crate, MIT)	301
