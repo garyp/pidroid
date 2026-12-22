@@ -92,6 +92,13 @@ oxc_codegen = { version = "=0.162.0", default-features = false }
 # The Flutter UI bridge (plan 1c). No `user-utils`: the core installs its own android_logger.
 flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "log", "portable-atomic", "rust-async", "thread-pool"] }
 
+# oxc's minifier asserts (debug_assert!) that its peephole loop settles within 10 passes; on some
+# inputs it does not, and a release build just stops there, as the phone's does. With the assertion,
+# a debug build of the bundler or the core (CI builds both in debug) panics where the shipped one
+# bundles.
+[profile.dev.package.oxc_minifier]
+debug-assertions = false
+
 # QuickJS is C compiled by rquickjs-sys's build script, which follows the profile's opt-level.
 # Unoptimised, parsing and evaluating the 3.4 MB agent bundle takes ~1.8 s, close to the 2 s
 # CPU slice, so debug test runs would trip the watchdog under load.

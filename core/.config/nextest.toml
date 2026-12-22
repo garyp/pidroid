@@ -73,3 +73,10 @@ threads-required = "num-cpus"
 filter = 'binary(=runtime_remote) & test(=turn_times_cross_check)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 threads-required = "num-cpus"
+
+# The quick tier (`scripts/test.sh --quick`, which PR CI runs): every package's unit tests and the
+# integration tests of the small crates. pidroid-core's and pidroid-cli's integration tests start
+# agents, about 20 s each on a 2-vCPU runner, so they run only in the full suite. The default
+# profile's settings and overrides still apply.
+[profile.quick]
+default-filter = 'not ((package(pidroid-core) | package(pidroid-cli)) & kind(test))'

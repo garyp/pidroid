@@ -38,16 +38,17 @@ fn load(order: &[&str]) -> Vec<String> {
     order.iter().map(|s| s.to_string()).collect()
 }
 
+/// 2.0.0's version is migrated (`surfaces::tests`); one older than any release is refused.
 #[test]
 fn older_surfaces_db_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     Connection::open(dir.path().join(SURFACES_DB))
         .unwrap()
-        .pragma_update(None, "user_version", 2)
+        .pragma_update(None, "user_version", 1)
         .unwrap();
     match SurfaceStore::open(dir.path()) {
-        Err(SurfaceError::Version(2)) => {}
-        other => panic!("expected Version(2), got {:?}", other.map(|_| ())),
+        Err(SurfaceError::Version(1)) => {}
+        other => panic!("expected Version(1), got {:?}", other.map(|_| ())),
     }
 }
 

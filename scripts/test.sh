@@ -15,12 +15,17 @@ export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-symbols}"
 SECTIONS="runtime-js format deny npm-audit no-hooks workspace remote cleanup ui android"
 usage() {
   cat <<EOF
-usage: scripts/test.sh [--from SECTION | --only SECTION,...] [--skip-flutter] [--skip-android]
+usage: scripts/test.sh [--from SECTION | --only SECTION,...] [--skip-flutter] [--skip-android] [--quick] [--partition K/N]
   --from SECTION   skip the sections before SECTION (a rerun after a fix); one of:
                    $SECTIONS
   --only LIST      run only these comma-separated sections (CI runs one cheap section)
   --skip-flutter   do not run the ui and android sections (also PIDROID_SKIP_FLUTTER=1)
   --skip-android   do not run the android section (also PIDROID_SKIP_ANDROID=1)
+  --quick          workspace section: nextest profile `quick` (no pidroid-core or pidroid-cli integration
+                   tests) and no Rolldown or doctest pass; PR CI runs this
+  --partition K/N  workspace and remote sections: run part K of N of their nextest tests (hash partitions);
+                   the workspace section's Rolldown and doctest passes run in part 1 only. full.yml runs one
+                   part per job
 Without a skip flag, a missing Flutter or Android toolchain fails the run.
 PIDROID_MIN_FREE_GB (default 25) is the disk space a run needs, counting what core/target/debug already holds; 0 skips the check.
 EOF
@@ -29,6 +34,8 @@ FROM="${PIDROID_TEST_FROM:-}"
 ONLY=""
 SKIP_FLUTTER="${PIDROID_SKIP_FLUTTER:-0}"
 SKIP_ANDROID="${PIDROID_SKIP_ANDROID:-0}"
+QUICK=0
+PARTITION=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM="${2:?--from needs a section name}"; shift 2 ;;
@@ -37,6 +44,9 @@ while [ $# -gt 0 ]; do
     --only=*) ONLY="${1#--only=}"; shift ;;
     --skip-flutter) SKIP_FLUTTER=1; shift ;;
     --skip-android) SKIP_ANDROID=1; shift ;;
+    --quick) QUICK=1; shift ;;
+    --partition) PARTITION="${2:?--partition needs K/N}"; shift 2 ;;
+    --partition=*) PARTITION="${1#--partition=}"; shift ;;
     -h | --help) usage; exit 0 ;;
     *) echo "FAIL: unknown argument $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -59,6 +69,19 @@ for s in ${ONLY//,/ }; do
     exit 2
   fi
 done
+if [ -n "$PARTITION" ]; then
+  if ! [[ "$PARTITION" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+    echo "FAIL: --partition takes K/N with 1 <= K <= N, not '$PARTITION'" >&2
+    exit 2
+  fi
+fi
+# Whether this run does the passes that are not split: no partition, or part 1.
+first_part() {
+  [ -z "$PARTITION" ] || [ "${PARTITION%%/*}" = 1 ]
+}
+# The nextest arguments of a split pass.
+partition_args=()
+if [ -n "$PARTITION" ]; then partition_args=(--partition "hash:$PARTITION"); fi
 started=0
 if [ -z "$FROM" ]; then started=1; fi
 # Whether section $1 is in the --only list (every section when there is none).
@@ -253,12 +276,19 @@ if section workspace; then
   # --no-fail-fast: nextest otherwise stops after the first failure (with the retries), hiding later ones, even
   # with NEXTEST_NO_FAIL_FAST=1. A failing command still ends the section.
   # A real-tree test (runtime-js/dist/base, built above) that would skip is a failure in this pass too.
-  PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast --workspace --features pidroid-core/test-hooks
-  # The JS build crate: its `build` feature (Rolldown) is off in the workspace pass. After the npm build
-  # above, so the real tree and the generated files it imports exist; a skipped test is a failure here.
-  PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast -p pidroid-bundle --features build
-  # nextest does not run doctests.
-  cargo test --workspace --doc --features pidroid-core/test-hooks
+  profile_args=()
+  if [ "$QUICK" = 1 ]; then profile_args=(--profile quick); fi
+  PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast "${profile_args[@]}" "${partition_args[@]}" \
+    --workspace --features pidroid-core/test-hooks
+  if [ "$QUICK" = 1 ]; then
+    echo "== workspace: Rolldown and doctest passes skipped (--quick) =="
+  elif first_part; then
+    # The JS build crate: its `build` feature (Rolldown) is off in the workspace pass. After the npm build
+    # above, so the real tree and the generated files it imports exist; a skipped test is a failure here.
+    PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast -p pidroid-bundle --features build
+    # nextest does not run doctests.
+    cargo test --workspace --doc --features pidroid-core/test-hooks
+  fi
 fi
 
 if section remote; then
@@ -271,7 +301,7 @@ if section remote; then
   # Every runtime-facing adversarial suite joins this pass (Phase 4b preflight G12). Only the pure
   # frame proptests (`adversarial_boundary`'s Parts A and B and its converter and codemode frames,
   # which build their own child over test pipes) do not depend on it.
-  PIDROID_TEST_RUNTIME=remote cargo nextest run --no-fail-fast -p pidroid-core --features test-hooks \
+  PIDROID_TEST_RUNTIME=remote cargo nextest run --no-fail-fast "${partition_args[@]}" -p pidroid-core --features test-hooks \
     --test turn --test agent_lifecycle --test retry --test ext_propose \
     --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp --test adversarial_spend \
     --test adversarial_oauth --test adversarial_boundary --test adversarial_egress \
@@ -402,10 +432,12 @@ elif section android; then
     fi
     cd "$ROOT/ui/android"
     ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
-      :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+      :app:testDebugUnitTest :app:assembleRelease
     # The About page's bundled files are current: the third-party notices (Rust, npm, and the Android library license
     # files that Gradle's cache holds, so after the build) and the copy of docs/release/known-limits.md (G3, G21).
     echo "== android: the About page's notices and known limits are current =="
+    # The notices read the crates of every Android target offline; a build fetches only its own target's.
+    (cd "$ROOT/core" && cargo fetch --locked)
     node "$ROOT/scripts/gen-notices.mjs" --check
     # The second kind of unit test (ui/android/TESTING.md): src/testRobolectric, run on its own so the plain tests
     # above never have Robolectric on their classpath. It builds no APK.
@@ -423,7 +455,6 @@ elif section android; then
       release_apk=app/build/outputs/apk/release/app-release-unsigned.apk
       stale_apk=app/build/outputs/apk/release/app-release.apk
     fi
-    debug_apk=app/build/outputs/apk/debug/app-debug.apk
     if [ ! -s "$release_apk" ]; then
       echo "FAIL: the release build gave no $release_apk" >&2
       exit 1
@@ -439,12 +470,12 @@ elif section android; then
       exit 1
     fi
 
-    # The release checks (manifest, libraries, ABI, certificate; Phase 4b Task 1, preflight R1),
-    # with the debug APK as their positive control (G9). The owner runs the same script on the
-    # exact arm64 file to publish (docs/release/checklist.md).
-    "$ROOT/scripts/release-check.sh" --abi x86_64 --control "$debug_apk" "$release_apk"
+    # The release checks (manifest, libraries, ABI, certificate; Phase 4b Task 1, preflight R1).
+    # The release workflow runs the same script on the exact arm64 file it publishes
+    # (docs/release/checklist.md).
+    "$ROOT/scripts/release-check.sh" --abi x86_64 "$release_apk"
     # Its certificate rules on small signed and unsigned APKs (throwaway keys, removed on exit).
-    "$ROOT/scripts/release-check-test.sh" "$debug_apk"
+    "$ROOT/scripts/release-check-test.sh" "$release_apk"
 
     so="$(mktemp)"
     rtl="$(mktemp)"

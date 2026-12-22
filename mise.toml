@@ -12,6 +12,9 @@ flutter = "3.50"
 # flutter_rust_bridge_codegen reads the crate through cargo-expand, so cargo-expand is a tool here too and the lock pins it.
 "cargo:cargo-expand" = "1.0"
 "cargo:cargo-ndk" = "4"
+# The cargo backend installs the `cargo:` tools above with cargo-binstall when it is present: prebuilt binaries
+# when the crate publishes them (or cargo-quickinstall has them), else a build from source.
+cargo-binstall = "1"
 cargo-nextest = "0.9"
 cargo-deny = "0.22"
 # Google's `android` CLI.

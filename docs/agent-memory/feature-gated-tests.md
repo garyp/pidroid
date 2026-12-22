@@ -1,7 +1,7 @@
 ---
 name: Feature-gated tests
-description: Default runs skip feature-gated tests; a new host fn or a stored-schema bump breaks pinned fixtures
-last-checked: 2026-12-19
+description: Default runs skip feature-gated tests; a new host fn breaks a pinned fixture; a schema bump needs a 2.0.0 migration
+last-checked: 2026-12-22
 ---
 
 Some tests are behind Cargo features, and a default `cargo nextest` run skips them. When you change a shared
@@ -13,7 +13,9 @@ after several tasks' focused runs passed):
 
 - A new host function: add its name, in sorted place, to `core/pidroid-core/tests/fixtures/host_table.txt`
   (`approvals.rs` `no_host_fn_answers_approvals`, `ext_propose.rs` `no_runtime_path_installs`).
-- A schema version bump of any stored format (`policy.db`, `surfaces.db`, ...): re-capture the never-tagged
-  `datadir-2.0.0` fixture with `PIDROID_FIXTURE_OVERWRITE=1 scripts/capture-datadir-fixture.sh`, with test.sh's
-  `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_STRIP=symbols` so it reuses that build. Otherwise
-  `backup.rs` (`format_versions_pinned`, `release_fixture_opens`, ...) refuses the old version.
+- A schema version bump of any stored format (`policy.db`, `surfaces.db`, ...): 2.0.0 is released, so the bump
+  needs a migration from 2.0.0's version (AGENTS.md, "Data compatibility"). For `policy.db` and `surfaces.db`, add the
+  change to `SINCE_2_0_0` and to the migration in their open; never edit `SCHEMA` (2.0.0's, frozen). Never re-capture
+  `datadir-2.0.0`: it is what 2.0.0 wrote, and `backup.rs` (`format_versions_pinned`, `release_fixture_opens`,
+  `export_archive_2_0_0_restores`) opens it to prove the migration. Phase 8 re-captured it after a bump instead
+  (2026-12-19), which hid a missing migration until the next rebase (pid-t28a).

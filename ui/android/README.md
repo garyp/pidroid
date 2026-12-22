@@ -131,11 +131,10 @@ cd ui/android
 - **Versions.** `versionName` (2.0.0) is released as tag `v<versionName>` when a change to it reaches `main`;
   `versionCode` is derived from it, major * 10000 + minor * 100 + patch (2.0.0 is 20000), unless
   `-Ppidroid.versionCode` sets it.
-- **Release checks.** `scripts/release-check.sh [--abi <abi>] --control <debug.apk> <release.apk>`
+- **Release checks.** `scripts/release-check.sh [--abi <abi>] <release.apk>`
   checks the merged manifest (package, debuggable, debug components, the two exported
   components, the Anytype `<queries>` entry), the libraries (ABI, test hooks, sign-in identity,
-  stripped) and the certificate, with the debug APK of the same commit as the positive control,
-  and prints the APK's SHA-256. `scripts/test.sh` runs it on its x86_64 build; the release
+  stripped) and the certificate, and prints the APK's SHA-256. `scripts/test.sh` runs it on its x86_64 build; the release
   workflow runs it on the exact arm64 file it publishes (`docs/release/checklist.md`).
 - `flutter pub get` writes `GeneratedPluginRegistrant` with the dev-dependency plugin
   `integration_test`, which release builds leave off the classpath, so a release build after it

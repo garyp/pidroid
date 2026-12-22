@@ -1,6 +1,6 @@
 ---
 id: pid-ao7l
-status: open
+status: closed
 deps: []
 links: [pid-ey4s, pid-mdh3]
 created: 2026-12-21T14:21:56Z
@@ -24,3 +24,9 @@ Owner (2026-12-21):
 
 v2.0.0 is a GitHub Release with an APK signed by the release key, built by a workflow; PRs get a cheap CI check.
 
+
+## Notes
+
+**2026-12-22T08:03:40Z**
+
+Done (PR #155): v2.0.0 is a GitHub Release signed by the release key, built by release.yml (run 50953299291); PRs get a cheap CI tier, with the full suite on demand. pid-4881 (the owner's Pixel items on the release) stays open on its own.

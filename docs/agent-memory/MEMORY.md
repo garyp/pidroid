@@ -10,7 +10,7 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [GitHub access](github-access.md): only `gh api` REST works; tag pushes and branch deletes are blocked
 - [GitHub Actions](github-actions.md): read runs and logs with gh api; test workflows with a temporary branch push trigger
 - [Timing tests and load](test-timing.md): warm lazy globals before a clock; wait for events with gate.rs, not sleeps; nextest CPU budgets
-- [Feature-gated tests](feature-gated-tests.md): default runs skip them; a new host fn or schema bump breaks pinned fixtures
+- [Feature-gated tests](feature-gated-tests.md): default runs skip them; a new host fn breaks a pinned fixture; a schema bump needs a 2.0.0 migration
 - [Bundle-leak check false positives](bundle-leak-check.md): look at the matched bytes before assuming a leak
 - [Commits and generated code](commits-and-generated-code.md): commit by path; never format generated code
 - [Parallel subagents](parallel-subagents.md): disjoint files; no git stash; don't commit their work mid-edit

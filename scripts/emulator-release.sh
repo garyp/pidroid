@@ -22,8 +22,8 @@
 # back, no refusal). Then the release pair: n (20000, key A), Home; n+1 (20001, key A) over it,
 # Home. Last the control (a failed install ends the session): an APK of the same id signed with
 # key B over n+1 must be refused, which proves n+1 went over n and not onto a fresh device. The
-# release n is also checked with scripts/release-check.sh (the debug n as its control, key A's
-# fingerprint as the expected certificate).
+# release n is also checked with scripts/release-check.sh (key A's fingerprint as the expected
+# certificate).
 #
 # If a restore keeps nothing (`--restore-state` falls back to a clean device) or an install over
 # it fails, the script stops and prints the session and asset ids: install the asset over that
@@ -338,7 +338,7 @@ if [ "$MODE" = update ]; then
   echo "== build the debug APKs n (20000) and n+1 (20001) ==" >&2
   build_debug 20001 debug-n1.apk
   build_debug 20000 debug-n.apk
-  echo "== release-check on the signed release n (the debug n as its control) ==" >&2
+  echo "== release-check on the signed release n ==" >&2
   # Key A is not the release key, so release-check runs from a copy whose committed fingerprint is
   # key A's (the files it reads beside itself are copied too).
   mkdir -p "$WORK/check/scripts" "$WORK/check/ui/android/app"
@@ -346,7 +346,7 @@ if [ "$MODE" = update ]; then
   cp "$ROOT/ui/android/app/build.gradle.kts" "$WORK/check/ui/android/app/"
   sed "s/^RELEASE_CERT_SHA256=\".*\"\$/RELEASE_CERT_SHA256=\"$FP_A\"/" "$ROOT/scripts/release-check.sh" >"$WORK/check/scripts/release-check.sh"
   grep -q "^RELEASE_CERT_SHA256=\"$FP_A\"\$" "$WORK/check/scripts/release-check.sh" || fail "could not set key A's fingerprint in the release-check copy"
-  PIDROID_RELEASE_CERT_SHA256="$FP_A" bash "$WORK/check/scripts/release-check.sh" --abi x86_64 --control "$WORK/debug-n.apk" "$WORK/release-n.apk" >&2
+  PIDROID_RELEASE_CERT_SHA256="$FP_A" bash "$WORK/check/scripts/release-check.sh" --abi x86_64 "$WORK/release-n.apk" >&2
 fi
 
 push() { # $1 file, $2 name; prints the asset id

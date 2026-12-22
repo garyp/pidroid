@@ -1,0 +1,83 @@
+name: Rust tests setup
+description: >
+  What the Rust test sections of scripts/test.sh need on a runner: Node, Rust (rust-toolchain.toml),
+  cargo-nextest, the cargo cache, and the runtime-js tree they read (the built tree, the conformance
+  bundle and the prefilled bytecode cache).
+
+inputs:
+  cache-key:
+    description: Names this workflow's cargo cache.
+    required: true
+  save-cache:
+    description: '"true" to save the cargo cache when the job ends, whether it passed or failed.'
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # The runner has about 14 GB free and the debug target reaches about 13 GB. Removes preinstalled
+    # toolchains these jobs never use.
+    - name: Free disk space
+      shell: bash
+      run: |
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+          /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/lib/android
+        df -h /
+
+    # scripts/test.sh's build settings (no debug info, no incremental caches, stripped), for every
+    # step, so the builds before it are the ones it reuses.
+    - name: Build settings
+      shell: bash
+      run: |
+        {
+          echo "CARGO_PROFILE_DEV_DEBUG=0"
+          echo "CARGO_INCREMENTAL=0"
+          echo "CARGO_PROFILE_DEV_STRIP=symbols"
+          echo "PIDROID_MIN_FREE_GB=0"
+        } >>"$GITHUB_ENV"
+
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "22"
+        cache: npm
+        cache-dependency-path: runtime-js/package-lock.json
+
+    - name: Rust
+      shell: bash
+      run: rustup toolchain install
+
+    # Saved even when a later step fails, so a failing test or a compile error in one crate does not
+    # throw away the dependencies built before it. The builds use --keep-going so that every
+    # dependency is built even then.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        workspaces: core
+        prefix-key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-cache == 'true' }}
+        cache-on-failure: true
+
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        install_args: cargo-nextest
+        cache: true
+        # Its own cache: mise-action keys on the config files, not on the tools installed.
+        cache_key_prefix: mise-v1-nextest
+
+    # scripts/test.sh's runtime-js section without its typecheck and JS tests (the runtime-js job or the
+    # Rust tests job's runtime-js checks run those). The intl audit writes dist/intl-usage.json, which
+    # tests/intl.rs reads. The bundler and the prefill tool are debug builds: they share their
+    # dependencies with the test build, where release builds would compile everything a second time,
+    # and the prefilled cache comes out the same.
+    - name: Build runtime-js
+      shell: bash
+      working-directory: runtime-js
+      run: |
+        dist="$PWD/dist"
+        npm ci
+        (cd ../core && cargo build --keep-going -p pidroid-bundle --features build)
+        export PIDROID_BUNDLE_BIN="$PWD/../core/target/debug/pidroid-bundle"
+        npm run build
+        npm run build:conformance
+        npm run intl-audit
+        (cd ../core && cargo run -p pidroid-core --bin pidroid-prefill \
+          --features convert-child,in-process-runtime -- "$dist/base" "$dist")

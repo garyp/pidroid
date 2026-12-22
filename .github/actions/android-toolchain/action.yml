@@ -51,10 +51,14 @@ runs:
         prefix-key: ${{ inputs.cache-key }}
         save-if: ${{ inputs.save-cache == 'true' }}
 
+    # mise-action keys its cache on the mise config files only, not on the tools a job installs:
+    # each tool set gets its own prefix, or a job installing fewer tools saves the key first and the
+    # others build the rest on every run.
     - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       with:
         install_args: ${{ inputs.mise-tools }}
         cache: true
+        cache_key_prefix: mise-v1-${{ inputs.cache-key }}
 
     # The runner exports ANDROID_NDK_HOME for its own NDK; PiDroid needs the one in
     # app/build.gradle.kts, which scripts/android-env.sh derives when the variable is unset.

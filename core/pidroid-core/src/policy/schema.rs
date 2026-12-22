@@ -1,9 +1,9 @@
 //! The one current `policy.db` schema, tagged by `PRAGMA user_version`.
 //!
-//! A change to the schema edits [`SCHEMA`] and bumps [`VERSION`] when it breaks what is stored,
-//! and a database of any other version is refused with an error that says to clear PiDroid's
-//! storage. Once a release has shipped a version, a change needs a migration from it instead
-//! (`AGENTS.md`, "Data compatibility").
+//! A database at [`VERSION`] is opened as it is; one at [`RELEASE_2_0_0`], the version 2.0.0
+//! shipped, is migrated to [`VERSION`] when the store opens it; any other version is refused with
+//! an error that says to clear PiDroid's storage (`AGENTS.md`, "Data compatibility"). A later
+//! change to the schema adds to the migration from the last release's version.
 
 use rusqlite::Connection;
 
@@ -29,7 +29,15 @@ use super::PolicyError;
 /// update notice is stored under its own name, `SourceUpdate`.
 pub(crate) const VERSION: i64 = 13;
 
-/// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
+/// The version PiDroid 2.0.0 writes: [`SCHEMA`] alone, with source update notices stored as
+/// `SourceEditsParked`.
+pub const RELEASE_2_0_0: i64 = 10;
+
+/// The schema of [`RELEASE_2_0_0`], exactly as 2.0.0 wrote it: never edit it, not even the
+/// whitespace inside a statement; a change goes in [`SINCE_2_0_0`] and the migration. Secrets are
+/// not here: they live in `keys/secrets.sealed`. A fresh database runs it and then
+/// [`SINCE_2_0_0`], as the migration does, so both store the same schema text (the restore
+/// compares it).
 const SCHEMA: &str = r#"
     -- The append-only audit log, notices and settings.
     CREATE TABLE audit (
@@ -153,7 +161,10 @@ const SCHEMA: &str = r#"
         tests_stamp TEXT NOT NULL,
         created_ms INTEGER NOT NULL
     );
+"#;
 
+/// What [`VERSION`] adds to [`RELEASE_2_0_0`]'s schema.
+const SINCE_2_0_0: &str = r#"
     -- Extension runs bound to their Durable task (crate::ui_runs), until the run ends: the
     -- extension and version Rust routed the run to, its pseudo-tool, the conversation and thread
     -- root it runs in, the SHA-256 (hex) of its route token, and how many messages it has sent.
@@ -175,8 +186,9 @@ const SCHEMA: &str = r#"
     );
 "#;
 
-/// Creates the schema in a fresh database (version 0) in one transaction, and accepts one at
-/// [`VERSION`]. Any other version, older or newer, is refused as corrupt and left untouched.
+/// Creates the schema in a fresh database (version 0) and migrates one at [`RELEASE_2_0_0`],
+/// each in one transaction, and accepts one at [`VERSION`]. Any other version, older or newer, is
+/// refused as corrupt and left untouched.
 pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
     let current: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match current {
@@ -184,6 +196,18 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
         0 => {
             let tx = c.transaction()?;
             tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(SINCE_2_0_0)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.commit()?;
+            Ok(())
+        }
+        RELEASE_2_0_0 => {
+            let tx = c.transaction()?;
+            tx.execute_batch(SINCE_2_0_0)?;
+            tx.execute(
+                "UPDATE notices SET kind = 'SourceUpdate' WHERE kind = 'SourceEditsParked'",
+                [],
+            )?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
             Ok(())
@@ -195,19 +219,24 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
     }
 }
 
-/// Checks an untrusted `policy.db` (an archive's): its version must be [`VERSION`] and its
-/// `sqlite_schema` rows exactly those of a fresh database, so it carries no extra table, index,
-/// view or trigger that the trusted [`PolicyStore`](super::PolicyStore) would then run.
+/// Checks an untrusted `policy.db` (an archive's): its version must be [`VERSION`] or
+/// [`RELEASE_2_0_0`] (an export made by 2.0.0, migrated when the store first opens it) and its
+/// `sqlite_schema` rows exactly those of a fresh database of that version, so it carries no extra
+/// table, index, view or trigger that the trusted [`PolicyStore`](super::PolicyStore) would then
+/// run.
 pub(crate) fn check_schema(c: &Connection) -> Result<(), PolicyError> {
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version != VERSION {
-        return Err(PolicyError::Corrupt(format!(
-            "policy.db has schema version {version}, but this build restores only version \
-             {VERSION}"
-        )));
+    let fresh = Connection::open_in_memory()?;
+    match version {
+        VERSION => fresh.execute_batch(&format!("{SCHEMA}{SINCE_2_0_0}"))?,
+        RELEASE_2_0_0 => fresh.execute_batch(SCHEMA)?,
+        _ => {
+            return Err(PolicyError::Corrupt(format!(
+                "policy.db has schema version {version}, but this build restores only versions \
+                 {RELEASE_2_0_0} and {VERSION}"
+            )))
+        }
     }
-    let mut fresh = Connection::open_in_memory()?;
-    open_schema(&mut fresh)?;
     if schema_rows(c)? != schema_rows(&fresh)? {
         return Err(PolicyError::Corrupt(
             "policy.db schema differs from this build's".into(),
@@ -223,4 +252,59 @@ fn schema_rows(c: &Connection) -> Result<Vec<SchemaRow>, PolicyError> {
         c.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database as 2.0.0 left it, with a source update notice under 2.0.0's name.
+    fn release_2_0_0() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute(
+            "INSERT INTO notices (at_ms, kind, detail_json) VALUES (1, 'SourceEditsParked', '{}')",
+            [],
+        )
+        .unwrap();
+        c.pragma_update(None, "user_version", RELEASE_2_0_0)
+            .unwrap();
+        c
+    }
+
+    #[test]
+    fn release_2_0_0_is_migrated() {
+        let mut c = release_2_0_0();
+        open_schema(&mut c).unwrap();
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+        let kind: String = c
+            .query_row("SELECT kind FROM notices", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kind, "SourceUpdate");
+        let mut fresh = Connection::open_in_memory().unwrap();
+        open_schema(&mut fresh).unwrap();
+        assert_eq!(schema_rows(&c).unwrap(), schema_rows(&fresh).unwrap());
+        check_schema(&c).unwrap();
+    }
+
+    #[test]
+    fn release_2_0_0_archive_is_checked_against_its_own_schema() {
+        let c = release_2_0_0();
+        check_schema(&c).unwrap();
+        c.execute_batch("CREATE TABLE extra (x)").unwrap();
+        assert!(matches!(check_schema(&c), Err(PolicyError::Corrupt(_))));
+    }
+
+    #[test]
+    fn other_versions_are_refused() {
+        for v in [RELEASE_2_0_0 - 1, VERSION + 1] {
+            let mut c = Connection::open_in_memory().unwrap();
+            c.pragma_update(None, "user_version", v).unwrap();
+            assert!(matches!(open_schema(&mut c), Err(PolicyError::Corrupt(_))));
+            assert!(matches!(check_schema(&c), Err(PolicyError::Corrupt(_))));
+        }
+    }
 }

@@ -39,8 +39,7 @@ Merge the version PR into `main` (the GitHub app on a phone is enough). When a p
 to one with no `v<versionName>` tag, the "Release" workflow (`.github/workflows/release.yml`):
 
 - builds the arm64-v8a release APK signed with the release key (the secrets of the GitHub environment `release`; the
-  key never enters the repository or a cloud session), and the debug APK of the same commit as release-check's
-  control;
+  key never enters the repository or a cloud session);
 - fails if the APK is unsigned;
 - runs `scripts/release-check.sh` (R1, release-blocking): manifest, libraries, ABI and certificate, against the
   committed `RELEASE_CERT_SHA256` (`scripts/release-check.sh`, also in `README.md`);

@@ -19,8 +19,9 @@
 //! The same file holds the extensions' UI slot entries (`ui_slots`, [`crate::ui_slots`]), so
 //! they show while the JS runtime is suspended.
 //!
-//! One schema, tagged `PRAGMA user_version = 3` ([`SURFACES_VERSION`]); any other stored
-//! version is refused with [`SurfaceError::Version`] (`AGENTS.md`, "Data compatibility").
+//! One schema, tagged `PRAGMA user_version = 3` ([`SURFACES_VERSION`]). A file at
+//! [`RELEASE_2_0_0`], the version 2.0.0 shipped, is migrated when the store opens it; any other
+//! stored version is refused with [`SurfaceError::Version`] (`AGENTS.md`, "Data compatibility").
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -38,6 +39,8 @@ use crate::a2ui::{apply_pointer, remove_pointer, validate_components};
 pub const SURFACES_DB: &str = "surfaces.db";
 /// The one schema version this build reads and writes.
 pub const SURFACES_VERSION: i64 = 3;
+/// The version PiDroid 2.0.0 writes: [`SCHEMA`] alone, no `ui_slots`.
+pub const RELEASE_2_0_0: i64 = 2;
 /// The only A2UI catalog accepted in 1c (`BasicCatalog.v1_0Id`).
 pub const BASIC_CATALOG_V1: &str =
     "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
@@ -58,6 +61,10 @@ const SIZE: &str = "length(CAST(components AS BLOB)) + length(CAST(data AS BLOB)
 /// How long a statement waits for another connection's lock (an export snapshot, say).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The schema of [`RELEASE_2_0_0`], exactly as 2.0.0 wrote it: never edit it, not even the
+/// whitespace inside a statement; a change goes in [`SINCE_2_0_0`] and the migration. A fresh
+/// store runs it and then [`SINCE_2_0_0`], as the migration does, so both store the same schema
+/// text ([`check_archived`] compares it).
 const SCHEMA: &str = r#"
     CREATE TABLE surfaces (
         id TEXT PRIMARY KEY,
@@ -69,6 +76,10 @@ const SCHEMA: &str = r#"
         surface_key TEXT NOT NULL,
         conversation_id TEXT
     );
+"#;
+
+/// What [`SURFACES_VERSION`] adds to [`RELEASE_2_0_0`]'s schema.
+const SINCE_2_0_0: &str = r#"
     CREATE TABLE ui_slots (
         slot TEXT NOT NULL,
         ext TEXT NOT NULL,
@@ -145,8 +156,9 @@ pub struct SurfaceStore {
 }
 
 impl SurfaceStore {
-    /// Opens `db_dir/surfaces.db`, creating it (and `db_dir`) at the current version if needed; any
-    /// other stored version is [`SurfaceError::Version`] and the file is left untouched.
+    /// Opens `db_dir/surfaces.db`, creating it (and `db_dir`) at the current version if needed and
+    /// migrating one at [`RELEASE_2_0_0`]; any other stored version is [`SurfaceError::Version`]
+    /// and the file is left untouched.
     pub fn open(db_dir: &Path) -> Result<Self, SurfaceError> {
         std::fs::create_dir_all(db_dir)
             .map_err(|e| SurfaceError::Sql(format!("cannot create {db_dir:?}: {e}")))?;
@@ -158,6 +170,13 @@ impl SurfaceStore {
             0 => {
                 let tx = c.transaction()?;
                 tx.execute_batch(SCHEMA)?;
+                tx.execute_batch(SINCE_2_0_0)?;
+                tx.pragma_update(None, "user_version", SURFACES_VERSION)?;
+                tx.commit()?;
+            }
+            RELEASE_2_0_0 => {
+                let tx = c.transaction()?;
+                tx.execute_batch(SINCE_2_0_0)?;
                 tx.pragma_update(None, "user_version", SURFACES_VERSION)?;
                 tx.commit()?;
             }
@@ -387,10 +406,11 @@ impl SurfaceStore {
     }
 }
 
-/// A fresh read-only connection to `db_dir/surfaces.db`, or `None` when there is nothing to
-/// read yet (no file, or one created but not yet given its schema, a start cut off in
-/// between). Any other stored version is [`SurfaceError::Version`].
-pub(crate) fn open_read_only(db_dir: &Path) -> Result<Option<Connection>, SurfaceError> {
+/// A fresh read-only connection to `db_dir/surfaces.db` and its version ([`SURFACES_VERSION`],
+/// or [`RELEASE_2_0_0`] until the store migrates it: the same `surfaces`, no `ui_slots`), or
+/// `None` when there is nothing to read yet (no file, or one created but not yet given its
+/// schema, a start cut off in between). Any other stored version is [`SurfaceError::Version`].
+pub(crate) fn open_read_only(db_dir: &Path) -> Result<Option<(Connection, i64)>, SurfaceError> {
     let path = db_dir.join(SURFACES_DB);
     if !path.exists() {
         return Ok(None);
@@ -402,7 +422,7 @@ pub(crate) fn open_read_only(db_dir: &Path) -> Result<Option<Connection>, Surfac
     harden(&c)?;
     c.busy_timeout(BUSY_TIMEOUT)?;
     match user_version(&c)? {
-        SURFACES_VERSION => Ok(Some(c)),
+        v @ (SURFACES_VERSION | RELEASE_2_0_0) => Ok(Some((c, v))),
         0 => Ok(None),
         other => Err(SurfaceError::Version(other)),
     }
@@ -413,7 +433,7 @@ pub(crate) fn open_read_only(db_dir: &Path) -> Result<Option<Connection>, Surfac
 /// since the file may come from a restored archive: rows over [`MAX_SURFACE_BYTES`] are
 /// skipped and at most [`MAX_SURFACES`] are returned.
 pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
-    let Some(c) = open_read_only(db_dir)? else {
+    let Some((c, _)) = open_read_only(db_dir)? else {
         return Ok(vec![]);
     };
     let mut stmt = c.prepare(&format!(
@@ -438,17 +458,19 @@ pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Checks an untrusted `surfaces.db` (an archive's): its version must be [`SURFACES_VERSION`],
-/// its `sqlite_schema` rows exactly those of a fresh store (so it carries no extra table,
+/// Checks an untrusted `surfaces.db` (an archive's): its version must be [`SURFACES_VERSION`] or
+/// [`RELEASE_2_0_0`] (an export made by 2.0.0, migrated when the store first opens it), its
+/// `sqlite_schema` rows exactly those of a fresh store of that version (so it carries no extra table,
 /// index, view or trigger that [`SurfaceStore`] would then run), and its rows within what a
 /// pin allows: at most [`MAX_SURFACES`], none over [`MAX_SURFACE_BYTES`].
 pub(crate) fn check_archived(c: &Connection) -> Result<(), SurfaceError> {
     let version = user_version(c)?;
-    if version != SURFACES_VERSION {
-        return Err(SurfaceError::Version(version));
-    }
     let fresh = Connection::open_in_memory()?;
-    fresh.execute_batch(SCHEMA)?;
+    match version {
+        SURFACES_VERSION => fresh.execute_batch(&format!("{SCHEMA}{SINCE_2_0_0}"))?,
+        RELEASE_2_0_0 => fresh.execute_batch(SCHEMA)?,
+        _ => return Err(SurfaceError::Version(version)),
+    }
     if schema_rows(c)? != schema_rows(&fresh)? {
         return Err(SurfaceError::Sql(
             "surfaces.db schema differs from this build's".into(),
@@ -744,6 +766,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_2_0_0_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let c = Connection::open(dir.path().join(SURFACES_DB)).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.execute(
+                "INSERT INTO surfaces VALUES ('srf_1', 0, ?1, '[]', '{}', 1, 'k', NULL)",
+                [BASIC_CATALOG_V1],
+            )
+            .unwrap();
+            c.pragma_update(None, "user_version", RELEASE_2_0_0)
+                .unwrap();
+            check_archived(&c).unwrap();
+        }
+        // Until the store migrates it, the read-only readers see its surfaces and no slots.
+        assert_eq!(read_home(dir.path()).unwrap().len(), 1);
+        assert!(crate::ui_slots::read_slots(dir.path(), "c1", &[])
+            .unwrap()
+            .is_empty());
+        drop(SurfaceStore::open(dir.path()).unwrap());
+        let c = Connection::open(dir.path().join(SURFACES_DB)).unwrap();
+        assert_eq!(user_version(&c).unwrap(), SURFACES_VERSION);
+        check_archived(&c).unwrap();
+        assert_eq!(read_home(dir.path()).unwrap().len(), 1);
+    }
+
+    #[test]
     fn fresh_store_passes_check_archived() {
         let dir = tempfile::tempdir().unwrap();
         drop(SurfaceStore::open(dir.path()).unwrap());
@@ -762,8 +811,11 @@ mod tests {
         )
         .unwrap();
         check_archived(&c).unwrap();
+        // 2.0.0's version has no `ui_slots`, so a file claiming it with one is refused.
         c.execute("PRAGMA user_version = 2", []).unwrap();
-        assert!(matches!(check_archived(&c), Err(SurfaceError::Version(2))));
+        assert!(matches!(check_archived(&c), Err(SurfaceError::Sql(_))));
+        c.execute("PRAGMA user_version = 1", []).unwrap();
+        assert!(matches!(check_archived(&c), Err(SurfaceError::Version(1))));
     }
 
     #[test]

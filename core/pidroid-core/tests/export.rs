@@ -1052,15 +1052,17 @@ async fn export_includes_surfaces() {
     assert_eq!(home[0].conversation_id.as_deref(), Some("c1"));
 }
 
-/// An archive whose `surfaces.db` is not this build's version 3 or schema is refused up front,
-/// instead of restoring a directory the next start refuses.
+/// An archive whose `surfaces.db` is neither this build's version 3 nor 2.0.0's version 2, or
+/// whose schema is not that version's, is refused up front, instead of restoring a directory the
+/// next start refuses.
 #[tokio::test]
 async fn surfaces_other_schema_refused() {
     let src = source().await;
     let root = src.root();
     let before = snapshot(&root);
     for (what, sql) in [
-        ("version 2", "PRAGMA user_version = 2;"),
+        ("version 2 with version 3's ui_slots", "PRAGMA user_version = 2;"),
+        ("version 1", "PRAGMA user_version = 1;"),
         ("version 4", "PRAGMA user_version = 4;"),
         (
             "extra trigger",

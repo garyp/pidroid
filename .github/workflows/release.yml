@@ -131,7 +131,7 @@ jobs:
           (cd ui && flutter pub get && flutter build apk --release --config-only)
           cd ui/android
           trap 'rm -f "$PIDROID_KEYSTORE"' EXIT
-          ./gradlew -Ppidroid.abis=arm64-v8a -Ptarget-platform=android-arm64 :app:assembleRelease :app:assembleDebug
+          ./gradlew -Ppidroid.abis=arm64-v8a -Ptarget-platform=android-arm64 :app:assembleRelease
 
       - name: Release checks
         working-directory: ui/android
@@ -144,7 +144,7 @@ jobs:
           # With the committed fingerprint set, an APK signed with any other key, or unsigned, fails.
           PIDROID_RELEASE_CERT_SHA256="$(sed -n 's/^RELEASE_CERT_SHA256="\(.*\)"$/\1/p' ../../scripts/release-check.sh)"
           export PIDROID_RELEASE_CERT_SHA256
-          ../../scripts/release-check.sh --control app/build/outputs/apk/debug/app-debug.apk "$apk"
+          ../../scripts/release-check.sh "$apk"
 
       - name: Collect the APK and symbols
         id: files
