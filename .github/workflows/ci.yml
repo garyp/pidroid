@@ -1,7 +1,7 @@
 # Checks on every pull request, each only when its part of the tree changed. The Rust tests run
-# their quick tier here (scripts/test.sh --quick); the rest of scripts/test.sh (pidroid-core's and
-# pidroid-cli's integration tests, the child-runtime and no-hooks passes, the Android build, the
-# audits) runs in full.yml, on demand.
+# their quick tier here (scripts/test.sh --quick), and the Kotlin unit tests run without the Rust
+# build; the rest of scripts/test.sh (pidroid-core's and pidroid-cli's integration tests, the
+# child-runtime and no-hooks passes, the Android build, the audits) runs in full.yml, on demand.
 name: CI
 
 on:
@@ -26,6 +26,7 @@ jobs:
       core: ${{ steps.filter.outputs.core }}
       js: ${{ steps.filter.outputs.js }}
       ui: ${{ steps.filter.outputs.ui }}
+      android: ${{ steps.filter.outputs.android }}
     steps:
       - uses: actions/checkout@v7
       # A skipped job still reports success, so a job filtered by `if:` (not the workflow by
@@ -57,6 +58,15 @@ jobs:
               - ui/assets/**
               - ui/pubspec.*
               - ui/analysis_options.yaml
+              - mise.toml
+              - mise.lock
+            # The Kotlin unit tests also read the device-source declaration and its golden fixtures.
+            android:
+              - *shared
+              - ui/android/**
+              - ui/pubspec.*
+              - core/schema/device-sources*.json
+              - core/schema/tests/device/**
               - mise.toml
               - mise.lock
 
@@ -182,3 +192,53 @@ jobs:
             xargs -0 dart format --output=none --set-exit-if-changed
           flutter analyze
           flutter test
+
+  kotlin:
+    name: Kotlin unit tests
+    needs: changes
+    if: needs.changes.outputs.android == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read # the Anytype bridge client from GitHub Packages
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      # The SDK command-line tools come from mise's android-sdk; the runner's ANDROID_HOME holds the packages.
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: flutter android-sdk
+          cache: true
+          cache_key_prefix: mise-v1-kotlin
+      # No NDK: these tests build no native code. The mise tasks would otherwise install every tool in
+      # mise.toml first; only the two above are needed.
+      - name: Android SDK and Flutter
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: "false"
+          PIDROID_ANDROID_NDK: "0"
+        run: |
+          mise run setup-android
+          mise run setup-flutter
+          (cd ui && flutter pub get)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+      # Both kinds of unit test (ui/android/TESTING.md): the plain JVM tests, then the Robolectric
+      # ones, as scripts/test.sh runs them. Neither needs the Rust libraries or the JS bundles; the
+      # dry run fails the job if a change makes either pull in the Rust build. The Robolectric run
+      # also compiles the Dart app (compileFlutterBuildDebug).
+      - name: Unit tests
+        working-directory: ui/android
+        env:
+          GITHUB_TOKEN: ${{ secrets.ANYTYPE_PACKAGES_TOKEN || github.token }}
+        run: |
+          for kind in "" "-Ppidroid.robolectric"; do
+            tasks="$(./gradlew -q -m -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 $kind :app:testDebugUnitTest)"
+            if grep -n 'buildRust' <<<"$tasks"; then
+              echo "::error:::app:testDebugUnitTest ${kind:-(plain)} depends on the Rust build"
+              exit 1
+            fi
+            ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 $kind :app:testDebugUnitTest
+          done

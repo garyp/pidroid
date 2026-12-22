@@ -157,7 +157,9 @@ jobs:
           # The unstripped native libraries of this build, to symbolicate native crash reports.
           (cd intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib &&
             zip -qr "$out/pidroid-$NAME-symbols.zip" arm64-v8a)
-          build_tools="$(sed -n 's/^ *buildToolsVersion = "\(.*\)"$/\1/p' ../build.gradle.kts)"
+          ROOT="$GITHUB_WORKSPACE"
+          . "$ROOT/scripts/android-env.sh"
+          build_tools="$(android_version android-buildTools)"
           cert="$("$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --print-certs "$apk" |
             sed -En 's/^(Signer #1 |V[0-9.]+ Signer: )certificate SHA-256 digest: //p' | sort -u)"
           {

@@ -341,9 +341,9 @@ if [ "$MODE" = update ]; then
   echo "== release-check on the signed release n ==" >&2
   # Key A is not the release key, so release-check runs from a copy whose committed fingerprint is
   # key A's (the files it reads beside itself are copied too).
-  mkdir -p "$WORK/check/scripts" "$WORK/check/ui/android/app"
+  mkdir -p "$WORK/check/scripts" "$WORK/check/ui/android/gradle"
   cp "$ROOT/scripts/android-env.sh" "$ROOT/scripts/base-archive.mjs" "$WORK/check/scripts/"
-  cp "$ROOT/ui/android/app/build.gradle.kts" "$WORK/check/ui/android/app/"
+  cp "$ROOT/ui/android/gradle/libs.versions.toml" "$WORK/check/ui/android/gradle/"
   sed "s/^RELEASE_CERT_SHA256=\".*\"\$/RELEASE_CERT_SHA256=\"$FP_A\"/" "$ROOT/scripts/release-check.sh" >"$WORK/check/scripts/release-check.sh"
   grep -q "^RELEASE_CERT_SHA256=\"$FP_A\"\$" "$WORK/check/scripts/release-check.sh" || fail "could not set key A's fingerprint in the release-check copy"
   PIDROID_RELEASE_CERT_SHA256="$FP_A" bash "$WORK/check/scripts/release-check.sh" --abi x86_64 "$WORK/release-n.apk" >&2

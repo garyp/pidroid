@@ -62,7 +62,7 @@ provider; it is the owner's real-key path (paste the key in the app's key field)
 |---|---|
 | Rust | 1.98.0 (pinned by `rust-toolchain.toml`), targets `aarch64-linux-android`, `x86_64-linux-android` |
 | JDK | 17 or newer (21 used) |
-| Platform | `platforms;android-37.2` (compileSdk 37.2; targetSdk 37; minSdk 36 so it installs on run.cloud's Android 16 emulators) |
+| Platform | `platforms;android-37.2` (gradle/libs.versions.toml; compileSdk 37.2; targetSdk 37; minSdk 36 so it installs on run.cloud's Android 16 emulators) |
 | build-tools | 37.0.0 |
 | NDK | r30, `ndk;30.0.16248370` |
 | cargo-ndk | 4.1.2 (mise.toml) |
@@ -82,12 +82,13 @@ the repository names a path. `ANDROID_NDK_HOME` defaults to `$ANDROID_HOME/ndk/3
 rustup target add aarch64-linux-android x86_64-linux-android
 mise install                    # Flutter, frb codegen, cargo tools, and the Android command-line tools (mise.toml)
 # optional: export ANDROID_HOME=$HOME/Android/Sdk    # your own SDK location; otherwise mise's is used
-mise run setup-android          # licenses, platform-tools, platforms;android-37.2, build-tools;37.0.0, ndk;30.0.16248370
+mise run setup-android          # licenses, platform-tools and the platform, build-tools and NDK in gradle/libs.versions.toml
 mise run setup-flutter          # Flutter's Android SDK config and ui/android/local.properties
 # Run the tools through mise: `mise exec -- scripts/test.sh`, or `eval "$(mise activate bash)"` in your shell.
 ```
 
-`setup-android` can be re-run; it installs only what is missing. Without mise, install Google's command-line tools,
+`setup-android` can be re-run; it installs only what is missing. The SDK versions live in
+`gradle/libs.versions.toml`, which the build, `setup-android` and the release scripts all read. Without mise, install Google's command-line tools,
 point `ANDROID_HOME` at the SDK and run
 `sdkmanager --licenses` and `sdkmanager "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"`.
 

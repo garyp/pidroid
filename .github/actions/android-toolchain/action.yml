@@ -61,13 +61,15 @@ runs:
         cache_key_prefix: mise-v1-${{ inputs.cache-key }}
 
     # The runner exports ANDROID_NDK_HOME for its own NDK; PiDroid needs the one in
-    # app/build.gradle.kts, which scripts/android-env.sh derives when the variable is unset.
+    # ui/android/gradle/libs.versions.toml, which scripts/android-env.sh derives when the variable is unset.
     - name: Android SDK, NDK and Flutter
       shell: bash
       run: |
         mise run setup-android
         mise run setup-flutter
-        ndk="$(sed -n 's/^ *ndkVersion = "\([0-9.]*\)".*/\1/p' ui/android/app/build.gradle.kts)"
+        ROOT="$PWD"
+        . scripts/android-env.sh
+        ndk="$(android_version android-ndk)"
         echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >>"$GITHUB_ENV"
         echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >>"$GITHUB_ENV"
 

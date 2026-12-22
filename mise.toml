@@ -31,17 +31,27 @@ ANDROID_HOME = { value = "{{ get_env(name='ANDROID_HOME', default=env.ANDROID_HO
 
 [tasks.setup-android]
 description = "Accept the Android licenses and install the SDK platform, build-tools, platform-tools and NDK into ANDROID_HOME"
+# PIDROID_ANDROID_NDK=0 leaves the NDK out, for builds of no native code (CI's Kotlin unit tests).
 # The script uses `set -o pipefail` (see setup-flutter).
 shell = "bash -c"
 run = '''
 set -euo pipefail
 : "${ANDROID_HOME:?set ANDROID_HOME}"
-# The platform, build-tools and NDK versions are the ones in ui/android/app/build.gradle.kts.
+# The platform, build-tools and NDK versions are in ui/android/gradle/libs.versions.toml.
 # sdkmanager, not the `android` CLI: the CLI unpacks the NDK without its symlinks (ui/android/README.md).
+ROOT="$PWD"
+. scripts/android-env.sh
+api="$(android_version android-compileSdk)" minor="$(android_version android-compileSdkMinor)"
+tools="$(android_version android-buildTools)" ndk="$(android_version android-ndk)"
+for v in "$api" "$minor" "$tools" "$ndk"; do
+  [ -n "$v" ] || { echo "setup-android: a version is missing from ui/android/gradle/libs.versions.toml" >&2; exit 1; }
+done
+packages=("platform-tools" "platforms;android-$api.$minor" "build-tools;$tools")
+if [ "${PIDROID_ANDROID_NDK:-1}" != 0 ]; then packages+=("ndk;$ndk"); fi
 mkdir -p "$ANDROID_HOME"
 # `yes` dies of SIGPIPE when sdkmanager stops reading; `|| true` keeps pipefail from counting that.
 { yes || true; } | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null
-sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"
+sdkmanager --sdk_root="$ANDROID_HOME" "${packages[@]}"
 '''
 
 [tasks.setup-flutter]

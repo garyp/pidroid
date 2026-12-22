@@ -134,15 +134,15 @@ abstract class CopyDebugAssets : DefaultTask() {
 
 android {
     namespace = "app.pidroid"
-    // API 37 ships as minor platforms (`platforms;android-37.0/.1/.2`); 37.2 is the newest stable.
-    // AGP 9's DSL addresses them directly (a bare `compileSdk = 37` resolves to android-37.0).
+    // The SDK versions are in gradle/libs.versions.toml, which the setup and release scripts read too.
+    // AGP 9's DSL addresses a minor platform directly (a bare `compileSdk = 37` resolves to android-37.0).
     compileSdk {
-        version = release(37) {
-            minorApiLevel = 2
+        version = release(libs.versions.android.compileSdk.get().toInt()) {
+            minorApiLevel = libs.versions.android.compileSdkMinor.get().toInt()
         }
     }
-    buildToolsVersion = "37.0.0"
-    ndkVersion = "30.0.16248370"
+    buildToolsVersion = libs.versions.android.buildTools.get()
+    ndkVersion = libs.versions.android.ndk.get()
 
     defaultConfig {
         applicationId = "app.pidroid"
