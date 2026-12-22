@@ -59,10 +59,14 @@ jobs:
               - ui/pubspec.*
               - ui/analysis_options.yaml
               - mise.toml
+              - mise.lock
+            # The Kotlin unit tests also read the device-source declaration and its golden fixtures.
             android:
               - *shared
               - ui/android/**
               - ui/pubspec.*
+              - core/schema/device-sources*.json
+              - core/schema/tests/device/**
               - mise.toml
               - mise.lock
 
@@ -198,8 +202,6 @@ jobs:
     permissions:
       contents: read
       packages: read # the Anytype bridge client from GitHub Packages
-    env:
-      GITHUB_TOKEN: ${{ secrets.ANYTYPE_PACKAGES_TOKEN || github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -212,18 +214,32 @@ jobs:
           cache: true
           cache_key_prefix: mise-v1-flutter
       # The runner's own Android SDK (ANDROID_HOME) with the platform and build-tools that
-      # app/build.gradle.kts names; no NDK, since these tests build no native code.
+      # app/build.gradle.kts names; no NDK, since these tests build no native code. The mise task
+      # would otherwise install every tool in mise.toml first; only Flutter is needed.
       - name: Android SDK and Flutter
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: "false"
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" >/dev/null
+          gradle=ui/android/app/build.gradle.kts
+          api="$(sed -n 's/^ *version = release(\([0-9]*\)).*/\1/p' "$gradle")"
+          minor="$(sed -n 's/^ *minorApiLevel = \([0-9]*\).*/\1/p' "$gradle")"
+          tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$gradle")"
+          if [ -z "$api" ] || [ -z "$minor" ] || [ -z "$tools" ]; then
+            echo "::error::could not read compileSdk and buildToolsVersion from $gradle"
+            exit 1
+          fi
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$api.$minor" "build-tools;$tools" >/dev/null
           mise run setup-flutter
           (cd ui && flutter pub get)
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
       # Both kinds of unit test (ui/android/TESTING.md): the plain JVM tests, then the Robolectric
       # ones, as scripts/test.sh runs them. Neither needs the Rust libraries or the JS bundles; the
-      # dry run fails the job if a change makes either pull in the Rust build.
+      # dry run fails the job if a change makes either pull in the Rust build. The Robolectric run
+      # also compiles the Dart app (compileFlutterBuildDebug).
       - name: Unit tests
         working-directory: ui/android
+        env:
+          GITHUB_TOKEN: ${{ secrets.ANYTYPE_PACKAGES_TOKEN || github.token }}
         run: |
           for kind in "" "-Ppidroid.robolectric"; do
             tasks="$(./gradlew -q -m -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 $kind :app:testDebugUnitTest)"
