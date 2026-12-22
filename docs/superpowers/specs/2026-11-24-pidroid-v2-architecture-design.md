@@ -415,7 +415,7 @@ The following are **core-only**: install or enable extensions, approve, turn on 
 
 #### Approval UI
 
-- Approval cards are rendered by a fixed Dart component, from Rust-owned data: the verb and path, concrete parameters, and a line from Rust's card table keyed by family root and verb (for device sources, from the declaration). The scope control reads Once · This conversation · 1 hour · Always, with one line saying what the selected scope means.
+- Approval cards are rendered by a fixed Dart component, from Rust-owned data: the verb and path, concrete parameters, and a line from Rust's card table keyed by family root and verb (for device sources, from the declaration). The scope control reads Once · This conversation · 1 hour · Always, with one line saying what the selected scope means. Always is never preselected: a card with nothing shorter has no scope picked, and Allow stays off until one is. Where a card cannot be allowed Always (scheduling, sharing), picking it leaves only Deny. A local-network card has no scope control.
 - **Settings → Permissions** lists grants from Rust in two groups, "Everywhere" (Always) and one block per thread, holding its This conversation and 1 hour grants ("In “<title>”", with Revoke all); each row shows Rust's sentence, the verb and path, the mode and scope, and Revoke (Phase 6a).
 - The card uses **reserved trusted styling** (a system-colored frame and a lock badge) that no catalog component can produce.
 - The agent may add an explanation, shown marked "the agent says".

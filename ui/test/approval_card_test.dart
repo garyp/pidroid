@@ -521,19 +521,46 @@ void main() {
     ]);
   });
 
-  testWidgets('once_hidden_when_not_allowed', (tester) async {
-    UiScope? answered;
-    await pumpCard(
+  testWidgets('always_is_never_preselected', (tester) async {
+    final answers = <(bool, UiScope)>[];
+    Future<void> pump() => pumpCard(
       tester,
       fsApproval(onceAllowed: false, conversationAllowed: false),
-      onAnswer: (allow, scope, reach) async => answered = scope,
+      onAnswer: (allow, scope, reach) async => answers.add((allow, scope)),
     );
+    await pump();
     expect(inCard(find.text('Once')), findsNothing);
     expect(inCard(find.text('1 hour')), findsNothing);
-    expect(selectedScopes(tester), {UiScope.always});
+    expect(selectedScopes(tester), isEmpty);
+    expect(allowButton(tester).onPressed, isNull);
+    // Deny works at once, and blocks only this request.
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(answers, [(false, UiScope.once)]);
+
+    answers.clear();
+    await tester.pumpWidget(const SizedBox());
+    await pump();
+    await tester.tap(inCard(find.text('Always')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
-    expect(answered, UiScope.always);
+    expect(answers, [(true, UiScope.always)]);
+  });
+
+  testWidgets('always_offers_only_deny_where_rust_allows_none', (tester) async {
+    final answers = <(bool, UiScope)>[];
+    await pumpCard(
+      tester,
+      fsApproval(alwaysAllowed: false),
+      onAnswer: (allow, scope, reach) async => answers.add((allow, scope)),
+    );
+    await tester.tap(inCard(find.text('Always')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('Allow')), findsNothing);
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(answers, [(false, UiScope.always)]);
   });
 
   // "This conversation" (Phase 6a Task 6): offered only where Rust says the card takes it.
@@ -803,16 +830,16 @@ void main() {
     // Of no conversation: no "This conversation" and no hour.
     await pumpCard(tester, fsApproval(conversationAllowed: false));
     expect(chips(), [UiScope.once, UiScope.always]);
-    // Scheduled work: never everywhere.
+    // Scheduled work: Always is there for Deny.
     await pumpCard(tester, fsApproval(id: 'apr_2', alwaysAllowed: false));
-    expect(chips(), [UiScope.once, UiScope.thisConversation, UiScope.oneHour]);
+    expect(chips(), UiScope.values);
     // A request_grant: always only.
     await pumpCard(
       tester,
       fsApproval(id: 'apr_3', onceAllowed: false, conversationAllowed: false),
     );
     expect(chips(), [UiScope.always]);
-    expect(selectedScopes(tester), {UiScope.always});
+    expect(selectedScopes(tester), isEmpty);
   });
 
   // W3 C4: integers as their source text, as sent.

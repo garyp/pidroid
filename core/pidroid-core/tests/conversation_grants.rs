@@ -879,3 +879,23 @@ fn a_stored_hour_grant_of_no_conversation_still_applies() {
         std::slice::from_ref(&req),
     ));
 }
+
+/// Scheduling is never allowed everywhere, but it can always be denied.
+#[test]
+fn scheduling_can_be_denied_always() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = schedule("first");
+    let id = asked(&check(
+        b,
+        "t1",
+        Some("5"),
+        Some("5"),
+        std::slice::from_ref(&req),
+    ));
+    b.answer(&id, ApprovalAnswer::Deny(GrantScope::Always))
+        .unwrap();
+    let grants = b.admin().list().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!(grants[0].mode, Mode::Deny);
+}

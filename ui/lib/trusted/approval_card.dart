@@ -104,7 +104,8 @@ const _pickerDenyOnce = 'Deny applies only to this request.';
 
 /// The line under the chips: what the selected scope means (design "Card copy", word for
 /// word).
-String _scopeHelp(UiScope scope) => switch (scope) {
+String _scopeHelp(UiScope? scope) => switch (scope) {
+  null => 'Tap Always to allow this.',
   UiScope.once => 'Only for this request.',
   UiScope.thisConversation => 'For this conversation, until you revoke it.',
   UiScope.oneHour => 'For this conversation, for one hour.',
@@ -112,8 +113,9 @@ String _scopeHelp(UiScope scope) => switch (scope) {
 };
 
 class _ApprovalCardState extends State<ApprovalCard> {
-  /// The duration every Allow on this card gives.
-  late UiScope _scope;
+  /// The duration every Allow on this card gives; null until the user picks one, on a card
+  /// that offers nothing shorter than Always.
+  late UiScope? _scope;
 
   /// The user picked a duration on this card: Deny gives [_scope] too. Until then Deny is
   /// Once, so one tap never blocks a site or capability for longer than this request (the
@@ -136,22 +138,24 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// local-network hop).
   static bool _page(UiApproval a) => a.siteAllowed && !a.localNetwork;
 
-  /// Whether the card offers [scope], as Rust says.
+  /// Whether the card shows [scope]'s chip, as Rust says. Every card but a local-network one
+  /// shows Always: where Rust does not allow it (`alwaysAllowed`), it is for Deny alone.
   static bool _offers(UiApproval a, UiScope scope) => switch (scope) {
     UiScope.once => a.onceAllowed || a.localNetwork,
     UiScope.thisConversation || UiScope.oneHour => a.conversationAllowed,
-    UiScope.always => a.alwaysAllowed,
+    UiScope.always => !a.localNetwork,
   };
 
   /// A local-network hop (Rust's `localNetwork`) is allowed once or denied: Rust refuses any
   /// other answer. A page card starts at 1 hour (owner, D1); any other card at Once when it
-  /// takes Once, else at the shortest duration it offers.
-  static UiScope _defaultScope(UiApproval a) {
+  /// takes Once, else at the shortest duration it offers. Always is never preselected.
+  static UiScope? _defaultScope(UiApproval a) {
     if (a.localNetwork) return UiScope.once;
     if (_page(a) && a.conversationAllowed) return UiScope.oneHour;
     return _scopes
         .map((s) => s.$1)
-        .firstWhere((s) => _offers(a, s), orElse: () => UiScope.once);
+        .where((s) => s != UiScope.always && _offers(a, s))
+        .firstOrNull;
   }
 
   @override
@@ -170,7 +174,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
       _picked = false;
       _busy = false;
       _error = null;
-    } else if (!_offers(widget.approval, _scope)) {
+    } else if (_scope == null || !_offers(widget.approval, _scope!)) {
       _scope = _defaultScope(widget.approval);
     }
     // Rust changed the picker's items (same card): start again from its preselection.
@@ -196,13 +200,13 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// (preflight H20: a lasting deny at the source's root would also cut the covered items).
   Future<void> _answer(bool allow, [UiReach reach = UiReach.page]) => _send(() {
     final picker = widget.approval.choicesTitle != null;
-    final scope = allow || (_picked && !picker) ? _scope : UiScope.once;
+    final scope = allow || (_picked && !picker) ? _scope! : UiScope.once;
     return widget.onAnswer(allow, scope, reach);
   });
 
   /// Allow on a picker card: the ticked items, in Rust's order.
   Future<void> _pick() => _send(
-    () => widget.onPick(_scope, [
+    () => widget.onPick(_scope!, [
       for (final c in widget.approval.choices)
         if (_ticked.contains(c.id)) c.id,
     ]),
@@ -299,10 +303,15 @@ class _ApprovalCardState extends State<ApprovalCard> {
     // A `net` card (Rust names its host) shows its URL alone; a device action's fields keep
     // their labels.
     final unlabelled = a.whatHost != null;
+    // Always picked where Rust allows no such grant: the card offers Deny alone.
+    final denyOnly = _scope == UiScope.always && !a.alwaysAllowed;
+    // What an Allow would give lasts beyond this request.
+    final lasting = _scope != null && _scope != UiScope.once && !denyOnly;
     // A site is never allowed for one request.
-    final sites = page && _scope != UiScope.once;
+    final sites = page && lasting;
     // Disabled until armed, and while an answer is in flight.
     final open = armed && !_busy;
+    final allow = open && _scope != null;
     return TrustedFrame(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -409,13 +418,15 @@ class _ApprovalCardState extends State<ApprovalCard> {
             ),
             const SizedBox(height: 4),
             Text(
-              _scopeHelp(_scope),
+              denyOnly
+                  ? 'Only to deny, until you revoke it.'
+                  : _scopeHelp(_scope),
               key: const ValueKey('scope-help'),
               textAlign: TextAlign.end,
               style: label,
             ),
             // On a picker card the scope is Allow's only: Deny is always Once (H20).
-            if (a.choicesTitle != null && _scope != UiScope.once)
+            if (a.choicesTitle != null && lasting)
               Text(
                 _pickerDenyOnce,
                 key: const ValueKey('picker-deny-once'),
@@ -424,7 +435,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
               ),
             // Rust's note for a lasting `call /net` grant: it covers every request that can
             // change things there, not only this one.
-            if (a.lastingNote case final note? when _scope != UiScope.once)
+            if (a.lastingNote case final note? when lasting)
               Text(
                 note,
                 key: const ValueKey('lasting-note'),
@@ -457,24 +468,26 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 onPressed: open ? () => _answer(false) : null,
                 child: const Text('Deny'),
               ),
-              if (a.localNetwork)
+              if (denyOnly)
+                ...[]
+              else if (a.localNetwork)
                 FilledButton(
-                  onPressed: open ? () => _answer(true) : null,
+                  onPressed: allow ? () => _answer(true) : null,
                   child: const Text('Allow once'),
                 )
               else if (page) ...[
                 FilledButton(
-                  onPressed: open ? () => _answer(true) : null,
+                  onPressed: allow ? () => _answer(true) : null,
                   child: const Text('Allow page'),
                 ),
                 if (sites)
                   FilledButton.tonal(
-                    onPressed: open ? () => _answer(true, UiReach.site) : null,
+                    onPressed: allow ? () => _answer(true, UiReach.site) : null,
                     child: const Text('Allow site'),
                   ),
                 if (sites && a.domain != null)
                   FilledButton.tonal(
-                    onPressed: open
+                    onPressed: allow
                         ? () => _answer(true, UiReach.siteAndSubdomains)
                         : null,
                     child: const Text('Allow site and subdomains'),
@@ -482,12 +495,12 @@ class _ApprovalCardState extends State<ApprovalCard> {
               ] else if (a.choicesTitle != null)
                 // A picker card allows only with at least one new tick.
                 FilledButton(
-                  onPressed: open && _ticked.isNotEmpty ? _pick : null,
+                  onPressed: allow && _ticked.isNotEmpty ? _pick : null,
                   child: const Text('Allow'),
                 )
               else
                 FilledButton(
-                  onPressed: open ? () => _answer(true) : null,
+                  onPressed: allow ? () => _answer(true) : null,
                   child: const Text('Allow'),
                 ),
             ],

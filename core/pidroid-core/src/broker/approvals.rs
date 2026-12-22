@@ -888,7 +888,9 @@ impl Broker {
                 )));
             }
             // A once-only card never offers it (preflight H17): refused as its lasting allow is.
-            if scope != GrantScope::Once && !lasting_offered(&request) {
+            // Every card but a local-network one takes a Deny "Always".
+            let lasting_deny = !allow && scope == GrantScope::Always;
+            if scope != GrantScope::Once && !lasting_offered(&request) && !lasting_deny {
                 return Ok(Err(BrokerError::InvalidGrant(format!(
                     "{} is allowed once at a time: allow it once",
                     request.target().family_root()
