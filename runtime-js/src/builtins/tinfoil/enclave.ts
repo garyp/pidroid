@@ -183,8 +183,12 @@ export class Enclave {
     return { verified: false, reason: this.#last.error !== undefined ? reasonOf(this.#last.error) : EXPIRED };
   }
 
-  /** As {@link lastStatus}, verifying first when there has been no verification or it is no longer fresh. */
-  async status(): Promise<Status> {
+  /**
+   * As {@link lastStatus}, verifying first when there has been no verification or it is no longer fresh. `signal` is the
+   * calling tool's: it names the call to egress, which asks about the attestation fetch of a tool origin.
+   */
+  async status(signal?: AbortSignal): Promise<Status> {
+    this.#callSignal = signal;
     try {
       await (await this.#ensure()).ensureVerified();
     } catch {

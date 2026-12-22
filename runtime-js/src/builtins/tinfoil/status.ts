@@ -19,13 +19,13 @@ export function statusTool(enclave: Enclave, websearch: Enclave) {
     description:
       "Say whether the Tinfoil model provider's enclave and its web-search enclave passed verification (their attested " +
       "hardware and the code release they run), and which enclaves: the measurement, the release, when each was " +
-      "checked, until when that holds and the encryption used. Checks the model enclave now if it has not been checked yet; the web-search enclave is checked by the first search. Tinfoil requests are sent encrypted to those enclaves only.",
+      "checked, until when that holds and the encryption used. Checks each enclave now if it has not been checked yet or its check has expired (the user is asked before the web-search enclave's attestation is fetched). Tinfoil requests are sent encrypted to those enclaves only.",
     parameters: obj({}),
     replay: "safe",
-    execute: async () => {
-      // The web-search enclave's last check only: verifying it means a request to its host, which asks the user, and a
-      // search does that.
-      const [inference, search] = [await enclave.status(), websearch.lastStatus()];
+    execute: async (_args, _api, context) => {
+      // Checking the web-search enclave is a request to its host, which asks the user; the call's signal names the call.
+      const signal = context?.abortSignal;
+      const [inference, search] = await Promise.all([enclave.status(signal), websearch.status(signal)]);
       type Details = { verified: boolean } & Record<string, string | boolean | Record<string, string | boolean>>;
       const strip = (status: Status): Record<string, string | boolean> => {
         if (!status.verified) return status;
@@ -33,7 +33,7 @@ export function statusTool(enclave: Enclave, websearch: Enclave) {
         return rest;
       };
       // The model enclave's facts are the details' own; the web-search enclave's are under `websearch`. `verified` holds
-      // only when both passed (one not checked yet is not verified, and no error).
+      // only when both passed .
       const details: Details = { ...strip(inference), verified: inference.verified && search.verified, websearch: strip(search) };
       // An enclave not checked yet, or due to be checked again, is no failure.
       const failed = [inference, search].some(x => !x.verified && x.reason !== NOT_CHECKED && x.reason !== EXPIRED);
