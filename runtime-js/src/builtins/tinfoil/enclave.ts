@@ -212,19 +212,19 @@ export class Enclave {
    */
   #verified(signal: AbortSignal | undefined): Promise<EnclaveHTTPClient> {
     const run = async (): Promise<EnclaveHTTPClient> => {
-      const outer = this.#callSignal;
+      signal?.throwIfAborted();
       this.#callSignal = signal;
       try {
         const client = await this.#ensure();
         await client.ensureVerified();
         return client;
       } finally {
-        this.#callSignal = outer;
+        if (this.#callSignal === signal) this.#callSignal = undefined;
       }
     };
-    const next = this.#turn.then(run, run);
+    const next = this.#turn.then(run);
     this.#turn = next.catch(() => undefined);
-    return next;
+    return signal === undefined ? next : leaveOnAbort(next, signal);
   }
 
   /** The client, created (and the enclave verified) on first use; a failed creation is retried after a while. */
@@ -278,7 +278,7 @@ export class Enclave {
     try {
       const client = await this.#verified(signal);
       // A verification the request itself causes (the key was rejected, or the check expired since) is named after this
-      // call too, unless another call's verification is running.
+      // call too, when no other call's name is set. Two requests that both cause one at once name only the first.
       const free = this.#callSignal === undefined;
       if (free) this.#callSignal = signal;
       try {
@@ -293,6 +293,16 @@ export class Enclave {
       throw e;
     }
   }
+}
+
+/** `promise`, or a rejection with the reason as soon as `signal` aborts, so a call waiting its turn can leave. */
+function leaveOnAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 /** The enclave client of `origin` (running `trust`, the model router by default), with `fetch` for every request. */
