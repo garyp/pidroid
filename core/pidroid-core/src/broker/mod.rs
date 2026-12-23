@@ -36,7 +36,7 @@ use tokio::sync::{oneshot, watch};
 
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
-    PendingApproval, DOMAIN_FOR_HOUR, REQUEST_GRANT, SITE_FOR_HOUR,
+    PendingApproval, REQUEST_GRANT,
 };
 pub(crate) use approvals::{Deliver, Filed};
 use capability::{default_mode, Defaults, Mode};
@@ -76,7 +76,7 @@ pub enum BrokerError {
     #[error("approval {0} already answered")]
     AlreadyAnswered(String),
     /// `Allow(Once)` on a `request_grant` card: the lease would end with that call, unused.
-    #[error("approval {0} asks for a lasting grant: allow it for 1h or always, or deny it")]
+    #[error("approval {0} asks for a lasting grant: allow it always, or deny it")]
     OnceNotAllowed(String),
     #[error("approval {0} not answered yet")]
     Unanswered(String),

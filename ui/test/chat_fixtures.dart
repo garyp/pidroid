@@ -113,7 +113,8 @@ UiApproval fsApproval({
   String id = 'apr_1',
   String taskId = 'task_1',
   bool onceAllowed = true,
-  bool conversationAllowed = false,
+  bool conversationAllowed = true,
+  bool alwaysAllowed = true,
   String tool = 'write',
 }) => UiApproval(
   id: id,
@@ -128,6 +129,7 @@ UiApproval fsApproval({
   createdMs: 1764200000000,
   onceAllowed: onceAllowed,
   conversationAllowed: conversationAllowed,
+  alwaysAllowed: alwaysAllowed,
   siteAllowed: false,
   localNetwork: false,
   usesKeys: const [],
@@ -148,8 +150,6 @@ UiApproval pageApproval({
   String? agentSays,
   List<String> usesKeys = const [],
   String? keysNote,
-  String? siteLabel,
-  String? domainLabel,
 }) {
   final host = Uri.parse(url).hasPort
       ? '${Uri.parse(url).host}:${Uri.parse(url).port}'
@@ -174,12 +174,11 @@ UiApproval pageApproval({
     agentSays: agentSays,
     createdMs: 1764200000000,
     onceAllowed: true,
-    conversationAllowed: false,
+    conversationAllowed: !localNetwork,
+    alwaysAllowed: !localNetwork,
     siteAllowed: method == 'GET' && !localNetwork,
     localNetwork: localNetwork,
     domain: domain,
-    siteLabel: siteLabel,
-    domainLabel: domainLabel,
     usesKeys: usesKeys,
     keysNote: keysNote,
     choices: const [],
@@ -203,23 +202,11 @@ UiApproval netApproval() => pageApproval(
 /// The owner's example (app-test fix-ups Task 6): a search page on www.google.com.
 const googleUrl = 'https://www.google.com/search?q=x';
 
-UiApproval googleApproval({
-  String? domain = 'google.com',
-  String? siteLabel,
-  String? domainLabel,
-}) => pageApproval(
+UiApproval googleApproval({String? domain = 'google.com'}) => pageApproval(
   id: 'apr_google',
   tool: 'web_fetch',
   url: googleUrl,
   domain: domain,
-  siteLabel: siteLabel,
-  domainLabel: domainLabel,
-);
-
-/// Rust's site-button texts while the selector shows Once (Task 6): those buttons grant 1 hour.
-UiApproval googleHourApproval() => googleApproval(
-  siteLabel: 'Allow site for 1 hour',
-  domainLabel: 'Allow site and subdomains for 1 hour',
 );
 
 /// An MCP call with an integer past 2^53, as Rust shows it: its source text, as sent (C4).
@@ -237,6 +224,7 @@ UiApproval hugeIntegerApproval() => UiApproval(
   createdMs: 1764200000000,
   onceAllowed: true,
   conversationAllowed: false,
+  alwaysAllowed: true,
   siteAllowed: false,
   localNetwork: false,
   usesKeys: const [],
@@ -266,6 +254,7 @@ UiApproval pinnedIpApproval() {
     createdMs: 1764200000000,
     onceAllowed: true,
     conversationAllowed: false,
+    alwaysAllowed: false,
     siteAllowed: false,
     localNetwork: true,
     usesKeys: const [],

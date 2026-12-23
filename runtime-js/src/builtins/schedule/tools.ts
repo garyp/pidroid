@@ -1,6 +1,6 @@
 // The `schedule` built-in's tools: create, list and cancel one-shot schedules.
 //
-// Creating a schedule needs the user's approval (`write /schedules/<conversationId>`, asked every time): the tool
+// Creating a schedule needs the user's approval (`write /schedules/<conversationId>`, asked unless the user allowed it for the conversation): the tool
 // declares the request in index.ts, and the card shows the label, when, message, prompt, start and report.
 import { defineTool, type ConversationId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
@@ -107,8 +107,8 @@ async function liveCount(tx: Tx): Promise<number> {
 export const scheduleCreate = defineTool({
   name: "schedule_create",
   description:
-    "Schedule something for a later time, once: a reminder, an agent run, or both. The user approves each schedule on " +
-    "a card showing the label, time, message and prompt. Pick the use case:\n" +
+    "Schedule something for a later time, once: a reminder, an agent run, or both. The user approves a schedule on " +
+    "a card (an approval may cover later ones in this conversation) showing the label, time, message and prompt. Pick the use case:\n" +
     "- Reminder: give only `message`. The user gets a notification and a note in this conversation; you do not run.\n" +
     "- Remind, then act when they are ready: give `message` and `prompt` with `start: \"on_open\"`. The prompt is " +
     "delivered to you when the user taps the notification (at once if it can't be shown; dropped after 7 days).\n" +

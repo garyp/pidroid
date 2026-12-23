@@ -46,6 +46,7 @@ UiApproval _approval(String id, List<(String, String)> fields) => UiApproval(
   createdMs: 0,
   onceAllowed: true,
   conversationAllowed: false,
+  alwaysAllowed: true,
   siteAllowed: false,
   localNetwork: false,
   usesKeys: const [],

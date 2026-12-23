@@ -102,6 +102,7 @@ void main() {
       createdMs: older.createdMs + 1000,
       onceAllowed: true,
       conversationAllowed: false,
+      alwaysAllowed: true,
       siteAllowed: false,
       localNetwork: false,
       usesKeys: const [],
@@ -199,9 +200,8 @@ void main() {
     await tester.tap(find.text('Always allow'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['grantFromNotice(7, always)']);
-    await tester.tap(find.text('Allow for 1 hour'));
-    await tester.pumpAndSettle();
-    expect(gateway.calls.last, 'grantFromNotice(7, oneHour)');
+    // A notice is of no conversation, so it has no hour to offer.
+    expect(find.text('Allow for 1 hour'), findsNothing);
   });
 
   testWidgets('run_failed_has_retry', (tester) async {

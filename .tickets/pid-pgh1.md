@@ -1,6 +1,6 @@
 ---
 id: pid-pgh1
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-22T10:25:13Z
@@ -18,3 +18,7 @@ Owner observation (2026-12-22, from using the app). '1 hour' grants in every con
 **2026-12-22T11:42:34Z**
 
 Owner decision (2026-12-22): '1 hour' always means this conversation. The all-conversations hour is dropped; Always still covers every conversation.
+
+**2026-12-22T15:57:14Z**
+
+Implemented on claude/approval-card-scopes.

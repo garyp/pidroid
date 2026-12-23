@@ -92,7 +92,7 @@ Set<UiScope> selectedScopes(WidgetTester tester) => {
 const scopeHelp = {
   UiScope.once: 'Only for this request.',
   UiScope.thisConversation: 'For this conversation, until you revoke it.',
-  UiScope.oneHour: 'In every conversation, for one hour.',
+  UiScope.oneHour: 'For this conversation, for one hour.',
   UiScope.always: 'In every conversation, until you revoke it.',
 };
 
@@ -119,11 +119,10 @@ UiApproval withLastingNote(UiApproval a, String? note) => UiApproval(
   createdMs: a.createdMs,
   onceAllowed: a.onceAllowed,
   conversationAllowed: a.conversationAllowed,
+  alwaysAllowed: a.alwaysAllowed,
   siteAllowed: a.siteAllowed,
   localNetwork: a.localNetwork,
   domain: a.domain,
-  siteLabel: a.siteLabel,
-  domainLabel: a.domainLabel,
   usesKeys: a.usesKeys,
   keysNote: a.keysNote,
   lastingNote: note,
@@ -158,6 +157,7 @@ UiApproval pickerApproval({
   createdMs: 1764200000000,
   onceAllowed: true,
   conversationAllowed: true,
+  alwaysAllowed: true,
   siteAllowed: false,
   localNetwork: false,
   usesKeys: const [],
@@ -336,6 +336,7 @@ void main() {
       createdMs: good.createdMs,
       onceAllowed: true,
       conversationAllowed: good.conversationAllowed,
+      alwaysAllowed: good.alwaysAllowed,
       siteAllowed: true,
       localNetwork: false,
       domain: good.domain,
@@ -519,25 +520,51 @@ void main() {
     ]);
   });
 
-  testWidgets('once_hidden_when_not_allowed', (tester) async {
-    UiScope? answered;
-    await pumpCard(
+  testWidgets('always_is_never_preselected', (tester) async {
+    final answers = <(bool, UiScope)>[];
+    Future<void> pump() => pumpCard(
       tester,
-      fsApproval(onceAllowed: false),
-      onAnswer: (allow, scope, reach) async => answered = scope,
+      fsApproval(onceAllowed: false, conversationAllowed: false),
+      onAnswer: (allow, scope, reach) async => answers.add((allow, scope)),
     );
+    await pump();
     expect(inCard(find.text('Once')), findsNothing);
-    expect(inCard(find.text('1 hour')), findsOneWidget);
-    expect(inCard(find.text('Always')), findsOneWidget);
-    expect(selectedScopes(tester), {UiScope.oneHour});
+    expect(inCard(find.text('1 hour')), findsNothing);
+    expect(selectedScopes(tester), isEmpty);
+    expect(allowButton(tester).onPressed, isNull);
+    // Deny works at once, and blocks only this request.
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(answers, [(false, UiScope.once)]);
+
+    answers.clear();
+    await tester.pumpWidget(const SizedBox());
+    await pump();
+    await tester.tap(inCard(find.text('Always')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
-    expect(answered, UiScope.oneHour);
+    expect(answers, [(true, UiScope.always)]);
+  });
+
+  testWidgets('always_offers_only_deny_where_rust_allows_none', (tester) async {
+    final answers = <(bool, UiScope)>[];
+    await pumpCard(
+      tester,
+      fsApproval(alwaysAllowed: false),
+      onAnswer: (allow, scope, reach) async => answers.add((allow, scope)),
+    );
+    await tester.tap(inCard(find.text('Always')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('Allow')), findsNothing);
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(answers, [(false, UiScope.always)]);
   });
 
   // "This conversation" (Phase 6a Task 6): offered only where Rust says the card takes it.
   testWidgets('this_conversation_only_when_allowed', (tester) async {
-    await pumpCard(tester, fsApproval());
+    await pumpCard(tester, fsApproval(conversationAllowed: false));
     expect(inCard(find.text('This conversation')), findsNothing);
 
     final answers = <(bool, UiScope, UiReach)>[];
@@ -599,7 +626,7 @@ void main() {
     expect(inCard(find.text('Allow page')), findsOneWidget);
     expect(inCard(find.text('Allow site')), findsOneWidget);
     expect(inCard(find.textContaining('subdomains')), findsNothing);
-    expect(find.byType(ChoiceChip), findsNWidgets(3));
+    expect(find.byType(ChoiceChip), findsNWidgets(4));
     expect(selectedScopes(tester), {UiScope.oneHour});
     expect(find.text('Allow once'), findsNothing);
   });
@@ -648,6 +675,7 @@ void main() {
         createdMs: 0,
         onceAllowed: true,
         conversationAllowed: false,
+        alwaysAllowed: true,
         siteAllowed: false,
         localNetwork: false,
         usesKeys: [],
@@ -781,68 +809,36 @@ void main() {
     expect(inCard(find.byIcon(Icons.key_outlined)), findsNothing);
   });
 
-  // Task 6: with Once picked, the site buttons grant 1 hour, and say so in Rust's words.
-  testWidgets('site_button_shows_rust_label', (tester) async {
-    final answers = <(bool, UiScope, UiReach)>[];
-    await pumpCard(
-      tester,
-      googleHourApproval(),
-      onAnswer: (a, s, r) async => answers.add((a, s, r)),
-      size: const Size(400, 1200),
-    );
-    // The selector starts at 1 hour: the plain texts.
-    expect(inCard(find.text('Allow site')), findsOneWidget);
-    expect(inCard(find.text('Allow site and subdomains')), findsOneWidget);
-    expect(inCard(find.text('Allow site for 1 hour')), findsNothing);
-    await tester.tap(inCard(find.text('Once')));
-    await tester.pumpAndSettle();
-    expect(inCard(find.text('Allow site')), findsNothing);
-    expect(inCard(find.text('Allow site and subdomains')), findsNothing);
-    expect(inCard(find.text('Allow site for 1 hour')), findsOneWidget);
-    expect(
-      inCard(find.text('Allow site and subdomains for 1 hour')),
-      findsOneWidget,
-    );
-    // Allow page keeps Once.
-    expect(inCard(find.text('Allow page')), findsOneWidget);
-    await tester.tap(inCard(find.text('Allow site for 1 hour')));
-    await tester.pumpAndSettle();
-    expect(answers, [(true, UiScope.once, UiReach.site)]);
-
-    // The domain button too, on its own card.
-    answers.clear();
-    await pumpCard(
-      tester,
-      pageApproval(
-        id: 'apr_google_2',
-        tool: 'web_fetch',
-        url: googleUrl,
-        domain: 'google.com',
-        siteLabel: 'Allow site for 1 hour',
-        domainLabel: 'Allow site and subdomains for 1 hour',
-      ),
-      onAnswer: (a, s, r) async => answers.add((a, s, r)),
-      size: const Size(400, 1200),
-    );
-    await tester.tap(inCard(find.text('Once')));
-    await tester.pumpAndSettle();
-    await tester.tap(inCard(find.text('Allow site and subdomains for 1 hour')));
-    await tester.pumpAndSettle();
-    expect(answers, [(true, UiScope.once, UiReach.siteAndSubdomains)]);
-
-    // Back to Always: the plain texts again.
-    await pumpCard(tester, googleHourApproval(), size: const Size(400, 1200));
-    await tester.tap(inCard(find.text('Always')));
-    await tester.pumpAndSettle();
-    expect(inCard(find.text('Allow site')), findsOneWidget);
-    expect(inCard(find.text('Allow site and subdomains')), findsOneWidget);
-
-    // Without Rust's labels, Once keeps the plain texts.
+  testWidgets('once_offers_no_site_buttons', (tester) async {
     await pumpCard(tester, googleApproval(), size: const Size(400, 1200));
-    await tester.tap(inCard(find.text('Once')));
-    await tester.pumpAndSettle();
     expect(inCard(find.text('Allow site')), findsOneWidget);
     expect(inCard(find.text('Allow site and subdomains')), findsOneWidget);
+    await tester.tap(inCard(find.text('Once')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.textContaining('Allow site')), findsNothing);
+    expect(inCard(find.textContaining('Site options')), findsNothing);
+    expect(inCard(find.text('Allow page')), findsOneWidget);
+    expect(inCard(find.text('Deny')), findsOneWidget);
+  });
+
+  testWidgets('chips_are_the_ones_rust_offers', (tester) async {
+    List<UiScope> chips() => [
+      for (final MapEntry(key: scope, value: key) in scopeKeys.entries)
+        if (find.byKey(ValueKey(key)).evaluate().isNotEmpty) scope,
+    ];
+    // Of no conversation: no "This conversation" and no hour.
+    await pumpCard(tester, fsApproval(conversationAllowed: false));
+    expect(chips(), [UiScope.once, UiScope.always]);
+    // Scheduled work: Always is there for Deny.
+    await pumpCard(tester, fsApproval(id: 'apr_2', alwaysAllowed: false));
+    expect(chips(), UiScope.values);
+    // A request_grant: always only.
+    await pumpCard(
+      tester,
+      fsApproval(id: 'apr_3', onceAllowed: false, conversationAllowed: false),
+    );
+    expect(chips(), [UiScope.always]);
+    expect(selectedScopes(tester), isEmpty);
   });
 
   // W3 C4: integers as their source text, as sent.
@@ -870,18 +866,6 @@ void main() {
     await expectLater(
       find.byType(ApprovalCard),
       matchesGoldenFile('goldens/card_local_network_pinned_ip.png'),
-    );
-  });
-
-  // W3 C4: the selector shows what will be granted; with Once, the site button says 1 hour.
-  testWidgets('card_site_hour', (tester) async {
-    await pumpCard(tester, googleHourApproval(), size: const Size(400, 900));
-    await tester.tap(inCard(find.text('Once')));
-    await tester.pumpAndSettle();
-    expect(inCard(find.text('Allow site for 1 hour')), findsOneWidget);
-    await expectLater(
-      find.byType(ApprovalCard),
-      matchesGoldenFile('goldens/card_site_hour.png'),
     );
   });
 
@@ -931,10 +915,10 @@ void main() {
   });
 
   testWidgets('conversation_hidden_without_thread', (tester) async {
-    await pumpCard(tester, fsApproval());
+    await pumpCard(tester, fsApproval(conversationAllowed: false));
     expect(find.byKey(const ValueKey('scope-conversation')), findsNothing);
     expect(inCard(find.text('This conversation')), findsNothing);
-    for (final key in ['scope-once', 'scope-1h', 'scope-always']) {
+    for (final key in ['scope-once', 'scope-always']) {
       expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
     }
   });
@@ -1231,7 +1215,7 @@ void main() {
       ('conversationAllowed', fsApproval(conversationAllowed: true)),
     ]) {
       final against = what == 'conversationAllowed'
-          ? ApprovalCard.contentKey(fsApproval())
+          ? ApprovalCard.contentKey(fsApproval(conversationAllowed: false))
           : key;
       expect(ApprovalCard.contentKey(other), isNot(against), reason: what);
     }

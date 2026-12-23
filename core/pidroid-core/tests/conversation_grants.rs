@@ -20,7 +20,7 @@ const NOON: u64 = 1_795_608_000_000;
 
 /// The Copy text for "This conversation" on a card of no conversation.
 const THREAD_LESS: &str =
-    "invalid grant: this card is not part of a conversation: allow it once, for 1 hour or always.";
+    "invalid grant: this card is not part of a conversation: allow it once or always.";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -51,6 +51,11 @@ fn fixture() -> Fixture {
 /// `write` on the VFS path `vfs` (it asks by default under `/files`).
 fn write(vfs: &str) -> Request {
     Request::fs(Verb::Write, vfs).unwrap()
+}
+
+/// Scheduling in conversation 5, labelled `label`.
+fn schedule(label: &str) -> Request {
+    Request::schedule("5", json!({"label": label, "when": "in 2h"})).unwrap()
 }
 
 /// One `broker_check` of task `task` (tool `write`) in conversation `conv` and thread
@@ -373,14 +378,14 @@ fn global_scopes_cover_every_thread_and_none() {
         })
         .unwrap();
     let page = Request::net("GET", "https://example.com/a").unwrap();
-    let hour = b
+    let net = b
         .admin()
         .set(GrantSpec {
             verb: Verb::Read,
             path: path::parse("/net/https/com.example/").unwrap(),
             matching: Match::Prefix,
             mode: Mode::Allow,
-            scope: GrantScope::OneHour,
+            scope: GrantScope::Always,
             conversation: None,
             label: None,
         })
@@ -400,7 +405,7 @@ fn global_scopes_cover_every_thread_and_none() {
         );
         assert_eq!(
             b.authorize(&page, None, Some(&token)).unwrap().grant_id,
-            Some(hour)
+            Some(net)
         );
     }
     // A host call of no conversation (no token) too.
@@ -408,7 +413,7 @@ fn global_scopes_cover_every_thread_and_none() {
         b.authorize(&req, None, None).unwrap().grant_id,
         Some(always)
     );
-    assert_eq!(b.authorize(&page, None, None).unwrap().grant_id, Some(hour));
+    assert_eq!(b.authorize(&page, None, None).unwrap().grant_id, Some(net));
 }
 
 /// Review Focus 2: a card answered "This conversation" while PiDroid was stopped, then the
@@ -603,11 +608,11 @@ fn request_grant_offers_no_conversation() {
     assert!(matches!(err, BrokerError::InvalidGrant(_)), "{err}");
     assert_eq!(
         err.to_string(),
-        "invalid grant: request_grant asks for hooks and background tasks, which a This \
-         conversation grant never covers: allow it for 1 hour or always."
+        "invalid grant: request_grant asks for hooks and background tasks, which no \
+         conversation covers: allow it always."
     );
     assert!(b.admin().list().unwrap().is_empty());
-    b.answer(&id, ApprovalAnswer::Allow(GrantScope::OneHour))
+    b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
         .unwrap();
     assert_eq!(b.admin().list().unwrap().len(), 1);
 }
@@ -731,7 +736,7 @@ fn redirect_hop_covered_by_thread_allow() {
     let hop = page("https://b.example.com/x");
     for (scope, thread) in [
         (GrantScope::Always, None),
-        (GrantScope::OneHour, None),
+        (GrantScope::OneHour, Some("5")),
         (GrantScope::Conversation, Some("5")),
     ] {
         let id = net_grant(b, "/net/https/com.example", Mode::Allow, scope, thread);
@@ -753,4 +758,144 @@ fn redirect_hop_covered_by_thread_allow() {
         b.cancel_task("t1").unwrap();
         b.cancel_task("t2").unwrap();
     }
+}
+
+#[test]
+fn one_hour_covers_its_conversation_only() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = write("/files/notes.md");
+    answer_in(
+        b,
+        "t1",
+        "5",
+        &req,
+        ApprovalAnswer::Allow(GrantScope::OneHour),
+    );
+    let grants = b.admin().list().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!(grants[0].conversation.as_deref(), Some("5"));
+
+    let token = lease(&check(
+        b,
+        "t2",
+        Some("5"),
+        Some("5"),
+        std::slice::from_ref(&req),
+    ));
+    assert!(b.authorize(&req, None, Some(&token)).is_ok());
+    asked(&check(
+        b,
+        "t3",
+        Some("6"),
+        Some("6"),
+        std::slice::from_ref(&req),
+    ));
+
+    // "Revoke all" for the conversation takes its hour too.
+    assert_eq!(b.admin().revoke_thread("5").unwrap(), 1);
+    assert!(b.admin().list().unwrap().is_empty());
+}
+
+#[test]
+fn scheduling_is_allowed_for_this_conversation_never_everywhere() {
+    for scope in [GrantScope::Conversation, GrantScope::OneHour] {
+        let f = fixture();
+        let b = &f.broker;
+        let req = schedule("first");
+        let id = asked(&check(
+            b,
+            "t1",
+            Some("5"),
+            Some("5"),
+            std::slice::from_ref(&req),
+        ));
+        let card = b.pending().unwrap().remove(0);
+        assert!(card.conversation_allowed, "{card:?}");
+        assert!(!card.always_allowed, "{card:?}");
+        assert!(matches!(
+            b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always)),
+            Err(BrokerError::InvalidGrant(_))
+        ));
+        b.answer(&id, ApprovalAnswer::Allow(scope)).unwrap();
+
+        // The next schedule, with other arguments, runs in that conversation and asks elsewhere.
+        let next = schedule("second");
+        lease(&check(
+            b,
+            "t2",
+            Some("5"),
+            Some("5"),
+            std::slice::from_ref(&next),
+        ));
+        asked(&check(
+            b,
+            "t3",
+            Some("6"),
+            Some("6"),
+            std::slice::from_ref(&next),
+        ));
+    }
+}
+
+#[test]
+fn a_card_of_no_conversation_offers_no_hour() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = write("/files/notes.md");
+    let id = asked(&check(b, "t1", None, None, std::slice::from_ref(&req)));
+    let card = b.pending().unwrap().remove(0);
+    assert!(
+        !card.conversation_allowed && card.always_allowed,
+        "{card:?}"
+    );
+    assert!(matches!(
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::OneHour)),
+        Err(BrokerError::InvalidGrant(_))
+    ));
+}
+
+/// A 1 hour grant stored with no conversation (an earlier release's) applies in every
+/// conversation until it expires.
+#[test]
+fn a_stored_hour_grant_of_no_conversation_still_applies() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("policy.db");
+    let (_store, b) = open(&db);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO grants (verb, path, match_kind, mode, scope, created_ms, expires_ms) \
+             VALUES ('write', '/fs/files', 'prefix', 'allow', '1h', ?1, ?2)",
+            [NOON as i64, NOON as i64 + 3_600_000],
+        )
+        .unwrap();
+    let req = write("/files/notes.md");
+    lease(&check(
+        &b,
+        "t1",
+        Some("5"),
+        Some("5"),
+        std::slice::from_ref(&req),
+    ));
+}
+
+/// Scheduling is never allowed everywhere, but it can always be denied.
+#[test]
+fn scheduling_can_be_denied_always() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = schedule("first");
+    let id = asked(&check(
+        b,
+        "t1",
+        Some("5"),
+        Some("5"),
+        std::slice::from_ref(&req),
+    ));
+    b.answer(&id, ApprovalAnswer::Deny(GrantScope::Always))
+        .unwrap();
+    let grants = b.admin().list().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!(grants[0].mode, Mode::Deny);
 }

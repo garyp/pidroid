@@ -1,6 +1,6 @@
 ---
 id: pid-0bxa
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-22T10:25:13Z
@@ -18,3 +18,7 @@ Owner observation (2026-12-22, from using the app). With Once selected the card 
 **2026-12-22T11:42:34Z**
 
 Owner decision (2026-12-22): Once shows only Deny and Allow page. Site and subdomain buttons appear only with a longer duration picked.
+
+**2026-12-22T15:57:14Z**
+
+Implemented on claude/approval-card-scopes.

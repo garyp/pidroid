@@ -87,11 +87,16 @@ pub struct PendingApproval {
     /// Whether `Allow(Once)` is an answer this card takes (false for [`REQUEST_GRANT`]); a UI
     /// hides the option when it is not.
     pub once_allowed: bool,
-    /// Whether "This conversation" ([`GrantScope::Conversation`]) is a scope this card offers:
-    /// its call is attributed to a thread (design "Scopes per conversation"), the card is not
-    /// a local-network hop (Once or Deny only), and its request is not on a once-only source
-    /// (share, preflight H17). [`Broker::answer`] refuses that scope wherever this is false.
+    /// Whether the scopes of one conversation ([`GrantScope::Conversation`] and
+    /// [`GrantScope::OneHour`]) are offered: the call is attributed to a thread (design "Scopes
+    /// per conversation"), the card is not a local-network hop (Once or Deny only), its request
+    /// is not on a once-only source (share, preflight H17) and it is no [`REQUEST_GRANT`].
+    /// [`Broker::answer`] refuses those scopes wherever this is false.
     pub conversation_allowed: bool,
+    /// Whether [`GrantScope::Always`] is offered: not on a local-network hop, a once-only
+    /// source or scheduled work (allowed in one conversation at a time).
+    /// [`Broker::answer`] refuses an `Always` allow wherever this is false.
+    pub always_allowed: bool,
     /// Whether [`ApprovalAnswer::AllowSite`] is an answer this card takes: the request is a
     /// page request (`read /net/…` with a URL) and not `local_network`.
     pub site_allowed: bool,
@@ -117,21 +122,7 @@ pub struct PendingApproval {
     /// (`local_network` or not; stored on the approval): [`PendingApproval::what`] and the
     /// card's `url` name the host as `<host> (<pinned IP>)` (W3 C4). `None` otherwise.
     pub pinned_ip: Option<IpAddr>,
-    /// The site button's text when the card's "Once" would not apply to a site answer
-    /// ([`SITE_FOR_HOUR`]: the trusted UI answers the site button with Once selected as
-    /// `AllowSite(OneHour)`, [`crate::ui::api::approval::answer_of`]); `None` when the button
-    /// answers with the duration selected (no site button, or no "Once" on the card).
-    pub site_label: Option<String>,
-    /// The "Allow site and subdomains" button's text on the same terms ([`DOMAIN_FOR_HOUR`]:
-    /// with Once selected the trusted UI answers it as `AllowSubdomains(OneHour)`); `None`
-    /// when the card offers no such button or no "Once".
-    pub domain_label: Option<String>,
 }
-
-/// The site button's text on a card whose "Once" a site answer does not take (Copy, W3 C4).
-pub const SITE_FOR_HOUR: &str = "Allow site for 1 hour";
-/// The subdomain button's text on a card whose "Once" a site answer does not take (W3 C4).
-pub const DOMAIN_FOR_HOUR: &str = "Allow site and subdomains for 1 hour";
 
 /// The built-in tool with which the agent asks for a capability. Its call does nothing but
 /// ask, so a lease on it (`Allow(Once)`, ruling O9) would end unused with that call:
@@ -884,26 +875,31 @@ impl Broker {
                     id.0
                 ))));
             }
-            if scope == GrantScope::Conversation && thread.is_none() {
+            if scope.in_conversation() && thread.is_none() {
                 return Ok(Err(BrokerError::InvalidGrant(
-                    "this card is not part of a conversation: allow it once, for 1 hour or \
-                     always."
-                        .into(),
+                    "this card is not part of a conversation: allow it once or always.".into(),
                 )));
             }
-            if scope == GrantScope::Conversation && tool == REQUEST_GRANT {
+            if scope.in_conversation() && tool == REQUEST_GRANT {
                 return Ok(Err(BrokerError::InvalidGrant(
-                    "request_grant asks for hooks and background tasks, which a This \
-                     conversation grant never covers: allow it for 1 hour or always."
+                    "request_grant asks for hooks and background tasks, which no \
+                     conversation covers: allow it always."
                         .into(),
                 )));
             }
             // A once-only card never offers it (preflight H17): refused as its lasting allow is.
-            if scope == GrantScope::Conversation && !lasting_offered(&request) {
+            // Every card but a local-network one takes a Deny "Always".
+            let lasting_deny = !allow && scope == GrantScope::Always;
+            if scope != GrantScope::Once && !lasting_offered(&request) && !lasting_deny {
                 return Ok(Err(BrokerError::InvalidGrant(format!(
                     "{} is allowed once at a time: allow it once",
                     request.target().family_root()
                 ))));
+            }
+            if allow && scope == GrantScope::Always && !always_offered(&request) {
+                return Ok(Err(BrokerError::InvalidGrant(
+                    "scheduling work is allowed in one conversation at a time".into(),
+                )));
             }
             if let (Some(picker), true) = (&picker, allow) {
                 if subdomains {
@@ -972,9 +968,7 @@ impl Broker {
                 matching,
                 mode: if allow { Mode::Allow } else { Mode::Deny },
                 scope,
-                conversation: (scope == GrantScope::Conversation)
-                    .then(|| thread.clone())
-                    .flatten(),
+                conversation: scope.in_conversation().then(|| thread.clone()).flatten(),
                 label: None,
             };
             if scope != GrantScope::Once {
@@ -1092,14 +1086,10 @@ impl Broker {
                         && !local
                         && lasting_offered(&request)
                         && tool != REQUEST_GRANT,
+                    always_allowed: !local && lasting_offered(&request) && always_offered(&request),
                     once_allowed,
                     site_allowed: site,
-                    site_label: (site && once_allowed).then(|| SITE_FOR_HOUR.to_owned()),
                     pinned_ip,
-                    domain_label: domain
-                        .as_ref()
-                        .filter(|_| once_allowed)
-                        .map(|_| DOMAIN_FOR_HOUR.to_owned()),
                     domain,
                     local_network: local,
                     id: ApprovalId(id),
@@ -1318,9 +1308,7 @@ fn picked_specs(
             matching: Match::Prefix,
             mode: Mode::Allow,
             scope,
-            conversation: (scope == GrantScope::Conversation)
-                .then(|| thread.clone())
-                .flatten(),
+            conversation: scope.in_conversation().then(|| thread.clone()).flatten(),
             label: Some(label),
         };
         if scope != GrantScope::Once {
@@ -1332,16 +1320,21 @@ fn picked_specs(
 }
 
 /// Whether a card for `req` may offer a lasting scope at all: not on a device source that is
-/// granted once at a time only (`lasting: false`, share; preflight H17), and not for scheduling work.
+/// granted once at a time only (`lasting: false`, share; preflight H17).
 fn lasting_offered(req: &Request) -> bool {
     let family = req.target().family_root();
     match family.root() {
-        Root::Schedules => false,
         Root::Device => crate::device::decl::sources()
             .get(family.as_str())
             .is_none_or(|src| src.lasting),
         _ => true,
     }
+}
+
+/// Whether a lasting allow of `req` may reach every conversation: not scheduled work, which
+/// runs and spends unattended.
+fn always_offered(req: &Request) -> bool {
+    req.target().family_root().root() != Root::Schedules
 }
 
 /// The path and match a lasting `Allow` of `req` grants (not a site answer): see
@@ -1376,10 +1369,7 @@ fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), St
                 (req.path().clone(), Match::Prefix)
             }
         }
-        Root::Mcp | Root::Model | Root::Ui => (req.path().clone(), Match::Prefix),
-        Root::Schedules => {
-            return Err("scheduling work is allowed once at a time: allow it once".into())
-        }
+        Root::Mcp | Root::Model | Root::Ui | Root::Schedules => (req.path().clone(), Match::Prefix),
     })
 }
 
@@ -1670,12 +1660,19 @@ impl Broker {
         // (share) never takes: refused here rather than filing a card no answer could allow
         // (final review M5).
         if args.tool == REQUEST_GRANT {
-            if let Some(req) = reqs.iter().find(|r| !lasting_offered(r)) {
+            if let Some(req) = reqs
+                .iter()
+                .find(|r| !lasting_offered(r) || !always_offered(r))
+            {
+                let why = if always_offered(req) {
+                    "is allowed one use at a time, on its card"
+                } else {
+                    "is asked for on its own card, in its conversation"
+                };
                 return Ok(json!({
                     "verdict": "invalid",
                     "detail": format!(
-                        "{} is allowed one use at a time, on its card: request_grant cannot ask \
-                         for it",
+                        "{} {why}: request_grant cannot ask for it",
                         req.target().family_root()
                     ),
                 }));
@@ -1866,8 +1863,8 @@ mod tests {
         assert!(b.pending().unwrap().is_empty());
     }
 
-    /// A schedule request offers no lasting scope: `request_grant` for it is refused at the
-    /// gate, with no card.
+    /// Scheduling is never allowed everywhere: `request_grant` for it is refused at the gate,
+    /// with no card.
     #[test]
     fn request_grant_schedule_refused() {
         let dir = tempfile::tempdir().unwrap();

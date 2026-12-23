@@ -354,13 +354,24 @@ fn one_hour_expires() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
-    approve(b, "t1", &req, ApprovalAnswer::Allow(GrantScope::OneHour));
+    let answer = ApprovalAnswer::Allow(GrantScope::OneHour);
+    minted(b, "t1", "write", &req, answer);
+    let again = |task: &str| {
+        b.gate(
+            task,
+            Some("42"),
+            Some("42"),
+            "write",
+            std::slice::from_ref(&req),
+            None,
+        )
+        .unwrap()
+    };
     f.clock.advance_ms(59 * MIN);
-    assert_eq!(b.check(&req, None), Mode::Allow);
-    assert!(b.authorize(&req, None, None).is_ok());
-    assert!(b.authorize(&req, None, None).is_ok(), "1 h is not consumed");
+    allowed(again("t2"));
+    allowed(again("t3"));
     f.clock.advance_ms(2 * MIN);
-    assert_eq!(b.check(&req, None), Mode::Ask);
+    assert!(matches!(again("t4"), GateVerdict::Ask { .. }));
 }
 
 #[test]
@@ -1305,7 +1316,7 @@ fn allow_site_mints_origin_grant() {
         b,
         "t1",
         &page("https://a.example/a"),
-        ApprovalAnswer::AllowSite(GrantScope::OneHour),
+        ApprovalAnswer::AllowSite(GrantScope::Always),
     );
     assert!(matches!(
         b.gate(
@@ -1325,7 +1336,7 @@ fn allow_site_mints_origin_grant() {
     assert_eq!(grants[0].path, p("/net/https/example.a/"));
     assert_eq!(grants[0].matching, Match::Prefix);
     assert_eq!(grants[0].mode, Mode::Allow);
-    assert_eq!(grants[0].scope, GrantScope::OneHour);
+    assert_eq!(grants[0].scope, GrantScope::Always);
     // A read grant: a POST to the site still asks.
     let post = Request::net("POST", "https://a.example/b").unwrap();
     assert_eq!(b.check(&post, None), Mode::Ask);
@@ -1499,7 +1510,7 @@ fn allow_subdomains_covers_registrable_domain() {
         b,
         "t1",
         &page("https://duckduckgo.com/?q=a"),
-        ApprovalAnswer::AllowSubdomains(GrantScope::OneHour),
+        ApprovalAnswer::AllowSubdomains(GrantScope::Always),
     );
     for (i, url) in [
         "https://html.duckduckgo.com/x",
@@ -1523,8 +1534,8 @@ fn allow_subdomains_covers_registrable_domain() {
     assert_eq!(grants[0].path, p(DDG_DOMAIN));
     assert_eq!(grants[0].matching, Match::Prefix);
     assert_eq!(grants[0].mode, Mode::Allow);
-    assert_eq!(grants[0].scope, GrantScope::OneHour);
-    assert_eq!(grants[0].scope.as_str(), "1h");
+    assert_eq!(grants[0].scope, GrantScope::Always);
+    assert_eq!(grants[0].scope.as_str(), "always");
     // Never a sibling name that only starts the same.
     assert!(asks(verdict(
         b,
@@ -1836,16 +1847,13 @@ fn schedule_card_in_a_thread_and_whole_text() {
         panic!("a schedule asks");
     };
     let card = b.pending().unwrap().pop().unwrap();
-    assert!(card.once_allowed && !card.conversation_allowed);
+    assert!(card.once_allowed && card.conversation_allowed && !card.always_allowed);
     let rows = pidroid_core::broker::card::card_details(&card.request, None);
     let shown = &rows.iter().find(|(k, _)| k == "Prompt").unwrap().1;
     assert_eq!(shown.chars().count(), 4_000);
     assert!(shown.ends_with("END-OF-PROMPT"));
     assert!(matches!(
-        b.answer(
-            &approval_id,
-            ApprovalAnswer::Allow(GrantScope::Conversation)
-        ),
+        b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Always)),
         Err(BrokerError::InvalidGrant(_))
     ));
     // With no message or prompt the card has no such rows.
@@ -2184,8 +2192,9 @@ fn validate_spec_paths() {
     conv.conversation = None;
     refused(conv.clone());
     let mut hour = spec(Verb::Write, "/fs/files", Prefix, Allow, GrantScope::OneHour);
+    refused(hour.clone());
     hour.conversation = Some("7".into());
-    refused(hour);
+    set(hour).unwrap();
     // The domain form only on a registrable domain's DNS name: no path names another.
     for p in [
         "/net/https/io.github",
@@ -2268,7 +2277,14 @@ fn minted(
 ) -> pidroid_core::broker::Grant {
     let before = b.admin().list().unwrap().len();
     let GateVerdict::Ask { approval_id } = b
-        .gate(task, None, None, tool, std::slice::from_ref(req), None)
+        .gate(
+            task,
+            Some("42"),
+            Some("42"),
+            tool,
+            std::slice::from_ref(req),
+            None,
+        )
         .unwrap()
     else {
         panic!("{req} does not ask");
@@ -2416,13 +2432,13 @@ fn answers_mint() {
             "e2",
             "request_grant",
             &files_write("/files/dir"),
-            allow(OneHour),
+            allow(Always),
         ),
         Verb::Write,
         "/fs/files/dir",
         Prefix,
         None,
-        OneHour,
+        Always,
     );
     // mcp.
     let m = mcp(json!({"q": "x"}));
@@ -2504,7 +2520,7 @@ fn answers_mint() {
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "invalid grant: this card is not part of a conversation: allow it once, for 1 hour or always."
+        "invalid grant: this card is not part of a conversation: allow it once or always."
     );
     // Deny: at the family root; Once is a deny lease.
     check(

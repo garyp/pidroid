@@ -2324,7 +2324,7 @@ async fn subdomain_grant_does_not_cover_local_hop() {
     broker
         .answer(
             &approval_id,
-            ApprovalAnswer::AllowSubdomains(GrantScope::OneHour),
+            ApprovalAnswer::AllowSubdomains(GrantScope::Always),
         )
         .unwrap();
     let hop = hop_request(target);

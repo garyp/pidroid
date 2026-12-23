@@ -682,6 +682,11 @@ async fn share_once_only() {
             .await;
         assert!(res.is_err(), "{scope:?}: {res:?}");
     }
+    let res = agent
+        .approvals()
+        .answer(&id, ApprovalAnswer::Deny(GrantScope::OneHour))
+        .await;
+    assert!(res.is_err(), "{res:?}");
     assert_eq!(agent.approvals().pending().unwrap().len(), 1);
     agent
         .approvals()

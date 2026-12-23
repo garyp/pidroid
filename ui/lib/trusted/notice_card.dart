@@ -20,7 +20,7 @@ String retryFailure(UiError e) => switch (e.code) {
 
 /// An Inbox notice (its text is Rust's) with **Dismiss**. A `CapabilityRequired` notice can
 /// grant its capability, so it is trusted UI: drawn in a [TrustedFrame] with
-/// **Allow for 1 hour** and **Always allow**. A `RunFailed` notice can retry its
+/// **Always allow**. A `RunFailed` notice can retry its
 /// conversation's failed run (**Retry**), in a [TrustedFrame] too, and so can an
 /// `ExtensionFaulted` one turn its extension off (**Turn off `<ext>`**, the name Rust checked
 /// and put in [UiNotice.extension_]), which dismisses it, and a `TasksBlocked` one stop the
@@ -207,15 +207,8 @@ class _NoticeCardState extends State<NoticeCard> {
                       ),
                 child: const Text('Retry'),
               ),
-            if (_grants) ...[
-              OutlinedButton(
-                onPressed: _busy
-                    ? null
-                    : () => _run(
-                        () => gateway.grantFromNotice(id, UiScope.oneHour),
-                      ),
-                child: const Text('Allow for 1 hour'),
-              ),
+            // A notice is of no conversation, so it grants everywhere or not at all.
+            if (_grants)
               FilledButton(
                 onPressed: _busy
                     ? null
@@ -224,7 +217,6 @@ class _NoticeCardState extends State<NoticeCard> {
                       ),
                 child: const Text('Always allow'),
               ),
-            ],
           ],
         ),
       ],
