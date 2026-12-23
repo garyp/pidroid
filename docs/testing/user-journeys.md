@@ -387,12 +387,12 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J18. Export and restore
 
 - **Steps:** Settings → Backup → **Export…**; the system save picker (a folder, Save); passphrase
-  twice; Export. Change something (the instructions). **Restore…** → Restore; the system file
+  twice, **Include API keys and sign-ins** ticked; Export. Change something (the instructions). **Restore…** → Restore; the system file
   picker (the backup); the restore screen: passphrase, **Check backup**, **Replace all
   data**.
 - **Expected:** `Saved: <n> files, <size>` and the file in the folder; the app closes, the restore
   screen runs in `:restore`, and the app comes back running (the key kept) with the backup's data
-  (the old instructions, the renamed conversation).
+  (the old instructions, the renamed conversation). Which keys a restore adds and keeps is desktop `export.rs`.
 - **Crosses:** UI → Android `HostChannel` (`CreateDocument`, `OpenDocument`) → core `export`
   (age) → Android `Restore.begin` (shutdown, process kill) → `RestoreActivity` (`:restore`) → core
   `inspect_archive`/`restore` → relaunch → core init → UI.

@@ -2571,7 +2571,7 @@ object SelfTest {
         call("grantAlways", JSONObject().put("verb", "write").put("path", "/fs$MARKER"))
         writeMarker("before")
         val archive = File(cache, "x.age").apply { delete() }
-        val exported = native("exportTo", Native.exportTo(archive.path, BACKUP_PASS))
+        val exported = native("exportTo", Native.exportTo(archive.path, BACKUP_PASS, false))
         info("export_inspect_restore", "exported $exported")
         check(archive.length() == exported.getLong("bytes")) { "x.age is ${archive.length()} bytes: $exported" }
         writeMarker("after")

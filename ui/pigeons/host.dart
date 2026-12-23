@@ -69,8 +69,9 @@ abstract class PidroidHostApi {
   void discardExportTarget(String uri);
 
   /// Exports an encrypted backup to [uri], the target just picked: `Saved: <n> files, <size>`.
+  /// The user's keys and sign-ins go in it only when [includeKeys].
   @TaskQueue(type: TaskQueueType.serialBackgroundThread)
-  String exportTo(String uri, String passphrase);
+  String exportTo(String uri, String passphrase, bool includeKeys);
 
   /// Shows the system file picker, then hands over to the restore screen.
   @asyncCallback

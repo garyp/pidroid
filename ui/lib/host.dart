@@ -42,8 +42,9 @@ abstract interface class Host {
   Future<void> discardExportTarget(String uri);
 
   /// Exports an encrypted backup to [uri], which must be the target [pickExportTarget] just
-  /// returned (the host refuses any other): `Saved: <n> files, <size>`. Throws [HostError].
-  Future<String> exportTo(String uri, String passphrase);
+  /// returned (the host refuses any other): `Saved: <n> files, <size>`. Keys and sign-ins go in it
+  /// only when [includeKeys]. Throws [HostError].
+  Future<String> exportTo(String uri, String passphrase, bool includeKeys);
 
   /// Shows the system file picker, then hands over to the restore screen (this
   /// process exits). Throws [HostError] (with [HostError.cancelled] when the user backed out).
@@ -181,8 +182,8 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
       _guard(() => _api.discardExportTarget(uri));
 
   @override
-  Future<String> exportTo(String uri, String passphrase) =>
-      _guard(() => _api.exportTo(uri, passphrase));
+  Future<String> exportTo(String uri, String passphrase, bool includeKeys) =>
+      _guard(() => _api.exportTo(uri, passphrase, includeKeys));
 
   @override
   Future<void> restoreBackup() => _guard(_api.restoreBackup);

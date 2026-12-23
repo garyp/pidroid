@@ -24,10 +24,10 @@ object Backup {
      * `{"error","message",…}`); throws [BackupException] when the copy fails, and rethrows
      * anything else.
      */
-    fun export(ctx: Context, uri: Uri, passphrase: String): JSONObject {
+    fun export(ctx: Context, uri: Uri, passphrase: String, includeKeys: Boolean): JSONObject {
         val tmp = File(ctx.cacheDir, "export.age")
         try {
-            val out = JSONObject(Native.exportTo(tmp.path, passphrase))
+            val out = JSONObject(Native.exportTo(tmp.path, passphrase, includeKeys))
             if (out.has("error")) {
                 discard(ctx, uri)
                 return out

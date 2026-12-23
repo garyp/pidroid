@@ -18,6 +18,7 @@ import app.pidroid.RestoreFlutterApi
 import app.pidroid.RestoreHostApi
 import app.pidroid.RestoreView
 import app.pidroid.core.Core
+import app.pidroid.core.HostBridge
 import app.pidroid.core.Native
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -104,11 +105,11 @@ class RestoreViewModel : ViewModel() {
     }
 
     /** Restores the [RestoreState.Checked] archive with its passphrase and digest. */
-    fun restore(dataDir: File, archive: File) {
+    fun restore(host: HostBridge, dataDir: File, archive: File) {
         val checked = _state.value as? RestoreState.Checked ?: return
         _state.value = RestoreState.Restoring
         worker("restore") {
-            val out = JSONObject(Native.restore(dataDir.path, archive.path, checked.passphrase, checked.digest))
+            val out = JSONObject(Native.restore(host, dataDir.path, archive.path, checked.passphrase, checked.digest))
             if (out.has("error")) failed("restore", out) else RestoreState.Done
         }
     }
@@ -149,6 +150,8 @@ class RestoreViewModel : ViewModel() {
             appendLine("Permissions restored (always): ${if (grants.isEmpty()) "none" else ""}")
             grants.forEach { appendLine(it) }
             extensionLines(extensions).forEach { appendLine(it) }
+            val keys = o.optJSONArray("keys")
+            keyLines((0 until (keys?.length() ?: 0)).map { keys!!.getString(it) }).forEach { appendLine(it) }
         }
     }
 }
@@ -166,6 +169,14 @@ internal fun extensionLines(extensions: List<RestoredExtension>): List<String> =
     } else {
         listOf("Extensions restored (their code runs again if on):") +
             extensions.map { "  ${it.name} ${it.version} (${if (it.active) "on" else "off"})" }
+    }
+
+/** The confirmation's key lines: the names of the keys the backup holds, never a value. */
+internal fun keyLines(names: List<String>): List<String> =
+    if (names.isEmpty()) {
+        listOf("Keys in this backup: none")
+    } else {
+        listOf("Keys added (keys already on this device are kept):") + names.map { "  $it" }
     }
 
 /**
@@ -227,7 +238,7 @@ class RestoreActivity : FlutterFragmentActivity(), RestoreHostApi {
 
     override fun check(passphrase: String) = vm.inspect(archive, passphrase)
 
-    override fun replace() = vm.restore(dataDir(), archive)
+    override fun replace() = vm.restore(HostBridge(application), dataDir(), archive)
 
     override fun cancel() {
         if (!current().busy) leave()
@@ -255,7 +266,7 @@ class RestoreActivity : FlutterFragmentActivity(), RestoreHostApi {
     /** Debug build only: the self-test confirms the inspected archive at once and logs the end. */
     private fun auto(s: RestoreState) {
         when (s) {
-            is RestoreState.Checked -> vm.restore(dataDir(), archive)
+            is RestoreState.Checked -> vm.restore(HostBridge(application), dataDir(), archive)
             is RestoreState.Failed -> {
                 DebugHooks.restoreFinished("failed: ${s.message}")
                 leave()

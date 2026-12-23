@@ -186,13 +186,13 @@ class HostChannel(
         if (open(callback, pendingExport) { createExport.launch(EXPORT_NAME) }) pendingExport = callback
     }
 
-    override fun exportTo(uri: String, passphrase: String): String {
+    override fun exportTo(uri: String, passphrase: String, includeKeys: Boolean): String {
         synchronized(lock) {
             if (!Routes.isPickedTarget(uri, exportTarget)) throw failure("Choose where to save the backup with Export… first.")
             // One attempt per pick: a failed export picks again.
             exportTarget = null
         }
-        return host { export(Uri.parse(uri), passphrase) }
+        return host { export(Uri.parse(uri), passphrase, includeKeys) }
     }
 
     override fun exportTargetName(uri: String): String? {
@@ -550,9 +550,9 @@ class HostChannel(
         }
     }
 
-    private fun export(uri: Uri, pass: String): String {
+    private fun export(uri: Uri, pass: String, includeKeys: Boolean): String {
         // Backup.export deletes the target on any failure (the save picker's empty file too).
-        val out = Backup.export(app, uri, pass)
+        val out = Backup.export(app, uri, pass, includeKeys)
         failure(out)?.let { throw HostFailure(it) }
         val n = (out.optJSONArray("databases")?.length() ?: 0) + out.optLong("files")
         return "Saved: $n files, ${Formatter.formatShortFileSize(app, out.optLong("bytes"))}"

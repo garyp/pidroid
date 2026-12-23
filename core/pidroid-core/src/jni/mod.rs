@@ -30,7 +30,7 @@ use crate::app::{App, AppConfig, AppError, AppStatus};
 use crate::broker::SystemClock;
 use crate::export::{self, ExportError, RestoreConfirm, RestoreSummary};
 use crate::runtime_child::ProcessSandbox;
-use crate::secrets::FileKeyCipher;
+use crate::secrets::{FileKeyCipher, SecretCipher};
 use bridge::AndroidBridge;
 
 /// The Keystore alias of the key that wraps the data key (`keys/secret.key`).
@@ -689,11 +689,12 @@ fn restore_json(s: &RestoreSummary) -> String {
         "grants": grants,
         "digest": s.digest,
         "extensions": extensions,
+        "keys": s.keys,
     })
     .to_string()
 }
 
-/// `String exportTo(String path, String passphrase)`: [`App::export`] (the agent must run).
+/// `String exportTo(String path, String passphrase, boolean includeKeys)`: [`App::export_with`] (the agent must run).
 /// `{"databases","files","bytes"}` or `{"error","message","notRunning"?}` (`message`: the
 /// readable text). Blocks.
 #[unsafe(no_mangle)]
@@ -702,12 +703,16 @@ pub extern "system" fn Java_app_pidroid_core_Native_exportTo<'caller>(
     _class: JObject<'caller>,
     path: JString<'caller>,
     passphrase: JString<'caller>,
+    include_keys: ::jni::sys::jboolean,
 ) -> JString<'caller> {
     entry(unowned_env, |env| {
         let path = PathBuf::from(path.try_to_string(env)?);
         let passphrase = Zeroizing::new(passphrase.try_to_string(env)?);
         Ok(with_core(|core| {
-            match core.rt.block_on(core.app.export(&path, &passphrase)) {
+            match core
+                .rt
+                .block_on(core.app.export_with(&path, &passphrase, include_keys))
+            {
                 Ok(s) => export_json(&s),
                 Err(e) => app_error_json(&e),
             }
@@ -753,15 +758,16 @@ pub extern "system" fn Java_app_pidroid_core_Native_inspectArchive<'caller>(
     })
 }
 
-/// `String restore(String dataDir, String archive, String passphrase, String digest)`:
-/// [`export::restore`] (the user confirmed "Replace all data" for the inspection whose
+/// `String restore(HostBridge host, String dataDir, String archive, String passphrase, String digest)`:
+/// [`export::restore_with_keys`] (the user confirmed "Replace all data" for the inspection whose
 /// `digest` this is; a changed archive fails `ArchiveChanged`). Run only in the `:restore` process, after the main
 /// process exited; takes the data dir lock, so it fails `Locked` while an agent runs there.
-/// `keys/` is never touched. [`restore_json`] or `{"error","message"}`. Blocks.
+/// The device cipher (`host` unwraps its key) is opened only for an archive with keys. [`restore_json`] or `{"error","message"}`. Blocks.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_restore<'caller>(
     unowned_env: EnvUnowned<'caller>,
     _class: JObject<'caller>,
+    host: JObject<'caller>,
     data_dir: JString<'caller>,
     archive: JString<'caller>,
     passphrase: JString<'caller>,
@@ -772,8 +778,19 @@ pub extern "system" fn Java_app_pidroid_core_Native_restore<'caller>(
         let archive = PathBuf::from(archive.try_to_string(env)?);
         let passphrase = Zeroizing::new(passphrase.try_to_string(env)?);
         let confirmed = RestoreConfirm::Digest(digest.try_to_string(env)?);
+        let bridge = match AndroidBridge::new(env, host, WRAP_ALIAS) {
+            Ok(b) => Arc::new(b),
+            Err(e) => {
+                env.exception_clear();
+                return Ok(error_json(format!("host bridge: {e}")));
+            }
+        };
+        let cipher = || {
+            let cipher = FileKeyCipher::open_or_create(&data_dir.join("keys"), bridge.as_ref())?;
+            Ok(Arc::new(cipher) as Arc<dyn SecretCipher>)
+        };
         Ok(
-            match export::restore(&data_dir, &archive, &passphrase, confirmed) {
+            match export::restore_with_keys(&data_dir, &archive, &passphrase, confirmed, &cipher) {
                 Ok(s) => {
                     log::info!(
                         "restore: {} databases, {} files, {} grants",

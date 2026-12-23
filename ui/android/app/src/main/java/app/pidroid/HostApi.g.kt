@@ -411,8 +411,11 @@ interface PidroidHostApi {
   fun exportTargetName(uri: String): String?
   /** The user cancelled the export to [uri]: deletes the empty file the picker created. */
   fun discardExportTarget(uri: String)
-  /** Exports an encrypted backup to [uri], the target just picked: `Saved: <n> files, <size>`. */
-  fun exportTo(uri: String, passphrase: String): String
+  /**
+   * Exports an encrypted backup to [uri], the target just picked: `Saved: <n> files, <size>`.
+   * The user's keys and sign-ins go in it only when [includeKeys].
+   */
+  fun exportTo(uri: String, passphrase: String, includeKeys: Boolean): String
   /** Shows the system file picker, then hands over to the restore screen. */
   fun restoreBackup(callback: (Result<Unit>) -> Unit)
   /** Milliseconds since this process started. */
@@ -629,8 +632,9 @@ interface PidroidHostApi {
             val args = message as List<Any?>
             val uriArg = args[0] as String
             val passphraseArg = args[1] as String
+            val includeKeysArg = args[2] as Boolean
             val wrapped: List<Any?> = try {
-              listOf(api.exportTo(uriArg, passphraseArg))
+              listOf(api.exportTo(uriArg, passphraseArg, includeKeysArg))
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)
             }
