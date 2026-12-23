@@ -1,7 +1,7 @@
 ---
 name: GitHub Actions from cloud sessions
 description: Read runs and job logs with gh api; workflow_dispatch needs main; test a workflow with a temporary branch push trigger
-last-checked: 2026-12-22
+last-checked: 2026-12-23
 ---
 
 - `gh api repos/garyp/pidroid/actions/runs?branch=<b>`, `.../runs/<id>/jobs` and `.../actions/jobs/<id>/logs` work,
@@ -16,9 +16,9 @@ last-checked: 2026-12-22
 - Job-level `permissions:` replace the workflow's: list `contents: read` again, or checkout fails.
 - The runner differs from a cloud session: `awk` orders `for (k in a)` differently (mawk in a session), checkouts are shallow, and
   `ANDROID_NDK_HOME` points at the runner's own NDK (`.github/actions/android-toolchain` resets it).
-- The 2-vCPU runner is slow for the Rust tests: in one cold run (2026-12-21) the test binaries compiled in 12 min, but
-  the tests needed about 3.5 h (agent-level tests about 20 s each), hence the quick tier in ci.yml and the four-way
-  split in full.yml. A job that hits `timeout-minutes` is cancelled and rust-cache saves nothing; a step that hits its
+- The 2-vCPU runner is slow for the Rust tests: the test binaries compile in about 12 min cold, and pidroid-core's
+  integration tests need about 70 min of runner time (2026-12-23: median 2.2 s, p90 12 s, a few over 60 s), hence the
+  quick tier in ci.yml and the four-way split in full.yml (each part about 35-47 min). A job that hits `timeout-minutes` is cancelled and rust-cache saves nothing; a step that hits its
   own limit fails, and with `cache-on-failure` the cache is still saved.
 - nexte.st (nextest's docs) is not reachable from a session; `cargo nextest <command> --help` and a small local try
   (`cargo nextest archive -p <small crate>`) answer most questions.
