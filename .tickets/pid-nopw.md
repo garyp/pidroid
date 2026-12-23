@@ -1,6 +1,6 @@
 ---
 id: pid-nopw
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-17T19:19:57Z
@@ -29,3 +29,7 @@ All four packages on the latest release; npm notices regenerated; affected Flutt
 **2026-12-22T16:45:42Z**
 
 2026-12-22: upgraded a2ui_core 0.12.0, a2ui_flutter 0.8.0, @a2ui/agent 0.4.0, web_core 0.18.0. web_core 0.19.0 (needs zod 4) was broken upstream (a2ui-project/a2ui#4941). a2ui_core 0.12 rejects non-UAX#31 component ids, see the follow-up tickets. Emulator journey with surfaces not yet run.
+
+**2026-12-23T16:14:16Z**
+
+2026-12-23: done in #164 (a2ui_core 0.12.0, a2ui_flutter 0.8.0, agent 0.4.0, web_core 0.18.0); the emulator journeys passed. web_core 0.19 is pid-4ny3.
