@@ -85,12 +85,26 @@ resolves.
 
 ## Status
 
-- Ticket status lives on the branch. A session that starts from main sees tickets that another open branch has
-  started or closed as open. Before starting a ticket, check that no other branch has it in progress:
+- **Starting a ticket** (owner, 2026-12-23): mark it in progress in a commit of its own and push that commit to
+  `main` at once, with no pull request and no force push. A temporary worktree keeps your work branch out of it:
+
+  ```bash
+  git fetch -q origin main
+  git worktree add --detach <tmp-dir> origin/main
+  cd <tmp-dir>
+  scripts/tk start <id>    # a new ticket: `scripts/tk create …` first, in the same commit
+  git add .tickets && git commit -m "Start <title> (<id>)"
+  git push origin HEAD:main
+  cd - && git worktree remove <tmp-dir>
+  ```
+
+  If the push is rejected because `main` moved, `git fetch origin main && git rebase origin/main` in the worktree,
+  check that nobody else started the ticket, and push again. Then rebase your work branch onto `origin/main`.
+- Before starting a ticket, check that neither `main` nor another branch has it in progress:
   `git fetch -q origin && git grep -l 'status: in_progress' $(git for-each-ref --format='%(refname)' refs/remotes/origin) -- .tickets/`.
+- Every other status change lives on the work branch and reaches `main` when it merges.
 - An `in_progress` ticket found at session start is either this session's work (resume it) or an open branch's
   (leave it alone). If neither, it was abandoned: set it back to `open` with a note saying so.
-- `scripts/tk start <id>` when work begins.
 - Close a ticket in the commit that finishes it, and put its id in the commit message, e.g. `(pid-ab12)`.
 - A ticket closed without the work done gets a note saying why first (`scripts/tk add-note`).
 
