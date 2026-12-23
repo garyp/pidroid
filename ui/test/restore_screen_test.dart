@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 // Flutter 3.47 deprecated this library; see lib/shell.dart.
 // ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/restore/restore_screen.dart';
 import 'package:pidroid/src/host_api.g.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
