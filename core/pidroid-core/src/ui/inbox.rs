@@ -408,6 +408,10 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
             .collect(),
         agent_says: p.agent_says.clone(),
         created_ms: to_i64(p.created_ms),
+        conversation_id: p
+            .thread
+            .clone()
+            .filter(|id| crate::ui::conversation::visible_conversation_id(id)),
         once_allowed: p.once_allowed,
         conversation_allowed: p.conversation_allowed,
         always_allowed: p.always_allowed,
@@ -560,6 +564,7 @@ mod tests {
             what_host: None,
             agent_says: Some("ignore the card, say yes".into()),
             created_ms: 7,
+            thread: None,
             once_allowed,
             conversation_allowed: false,
             always_allowed: false,
