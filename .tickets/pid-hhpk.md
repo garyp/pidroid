@@ -1,6 +1,6 @@
 ---
 id: pid-hhpk
-status: in_progress
+status: open
 deps: []
 links: []
 created: 2026-12-18T14:59:49Z
@@ -26,3 +26,7 @@ Acceptance: a TypeScript diff on the install card shows coloured keywords, strin
 **2026-12-23T16:14:16Z**
 
 2026-12-23: similar 3.3.0 (in the tree since #164) adds indent_heuristic, which may make the card's diff easier to read.
+
+**2026-12-23T23:03:25Z**
+
+2026-12-23: the owner will choose when this is picked up: (1) line tints only, no new package; (2) tints plus re_highlight (lesser-known, last release early 2024); (3) tints plus syntax_highlight (supports TypeScript, but depends on the native super_clipboard plugin).
