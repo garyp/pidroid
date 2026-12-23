@@ -187,6 +187,39 @@ void main() {
     expect(tester.widget<FilledButton>(allow).onPressed, isNotNull);
   });
 
+  testWidgets('a_late_title_moves_no_button', (tester) async {
+    final gateway = FakeGateway();
+    final opened = <String>[];
+    await pumpInbox(
+      tester,
+      gateway,
+      inboxWith(fsApproval(conversationId: '5')),
+      onOpenConversation: opened.add,
+    );
+    final allow = find.widgetWithText(FilledButton, 'Allow');
+    final before = tester.getTopLeft(allow);
+    // Until the titles arrive the row only holds its space.
+    expect(find.text('From conversation').hitTestable(), findsNothing);
+    await tester.tap(conversationRow, warnIfMissed: false);
+    expect(opened, isEmpty);
+    gateway.conversationsController.add([titled('5', 'Trip planning')]);
+    await tester.pumpAndSettle();
+    expect(find.text('From conversation').hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(allow), before);
+  });
+
+  testWidgets('a_failed_title_list_holds_no_space', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      inboxWith(fsApproval(conversationId: '5')),
+    );
+    gateway.conversationsController.addError(StateError('gone'));
+    await tester.pumpAndSettle();
+    expect(conversationRow, findsNothing);
+  });
+
   testWidgets('long_title_is_one_line', (tester) async {
     final gateway = FakeGateway();
     await pumpInbox(

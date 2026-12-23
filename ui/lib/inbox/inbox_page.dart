@@ -38,8 +38,9 @@ class _InboxPageState extends State<InboxPage> {
   String? _error;
   StreamSubscription<List<UiConversationMeta>>? _titlesSub;
 
-  /// The listed conversations' titles by id, which a card names its own by.
-  Map<String, String> _titles = const {};
+  /// The listed conversations' titles by id, which a card names its own by; null until the
+  /// first list.
+  Map<String, String>? _titles;
   StreamSubscription<UiInbox>? _sub;
 
   @override
@@ -47,7 +48,8 @@ class _InboxPageState extends State<InboxPage> {
     super.initState();
     _titlesSub = widget.gateway.conversations().listen(
       (rows) => setState(() => _titles = {for (final r in rows) r.id: r.title}),
-      onError: (Object _) {},
+      // Without a list no card names its conversation.
+      onError: (Object _) => setState(() => _titles ??= const {}),
     );
     _sub = widget.gateway.inbox().listen(
       (inbox) => setState(() {
@@ -93,10 +95,12 @@ class _InboxPageState extends State<InboxPage> {
               key: ValueKey(a.id),
               approval: a,
               host: widget.host,
-              conversationTitle: _titles[a.conversationId],
+              conversationTitle: _titles?[a.conversationId],
+              // No row for a request with no conversation, or one the list lacks.
               onOpenConversation: switch (a.conversationId) {
-                final id? => () => widget.onOpenConversation(id),
-                null => null,
+                final id? when _titles?.containsKey(id) ?? true =>
+                  () => widget.onOpenConversation(id),
+                _ => null,
               },
               onAnswer: (allow, scope, reach) => gateway.answerApproval(
                 a.id,
