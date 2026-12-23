@@ -949,14 +949,12 @@ fn templated_paths() {
 
 /// An optional property written as `null` reads as absent.
 #[test]
-fn null_optional_properties_read_as_absent() {
-    let mut release = json_of(RELEASE);
-    let source = &mut release["sources"][0];
-    source["androidPermission"] = Value::Null;
-    source["ratePerHour"] = Value::Null;
-    let w: wire::DeviceSources = serde_json::from_value(release).expect("null is accepted");
-    assert!(w.sources[0].android_permission.is_none());
-    assert!(w.sources[0].rate_per_hour.is_none());
+fn null_optional_properties_are_refused() {
+    for field in ["androidPermission", "ratePerHour"] {
+        let mut release = json_of(RELEASE);
+        release["sources"][0][field] = Value::Null;
+        serde_json::from_value::<wire::DeviceSources>(release).expect_err(field);
+    }
 }
 
 #[test]

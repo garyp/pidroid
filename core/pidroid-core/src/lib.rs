@@ -19,13 +19,13 @@ macro_rules! frb_hidden {
 mod generated_serde {
     use serde::{Deserialize, Deserializer};
 
-    /// An optional property that is present: `null` reads as absent.
+    /// An optional property that is present holds a value: `null` is refused unless `T` takes it.
     pub(crate) fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: Deserialize<'de>,
     {
-        Option::deserialize(deserializer)
+        T::deserialize(deserializer).map(Some)
     }
 }
 
