@@ -22139,7 +22139,6 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% foldhash 0.2.0 (crate, Zlib)	159
 %%PIDROID-PACKAGE%% form_urlencoded 1.2.3 (crate, MIT OR Apache-2.0)	27,160
 %%PIDROID-PACKAGE%% formdata-polyfill 4.0.10 (npm, MIT)	161
-%%PIDROID-PACKAGE%% fraction 0.17.1 (crate, MIT OR Apache-2.0)	27,70
 %%PIDROID-PACKAGE%% futures 0.3.34 (crate, MIT OR Apache-2.0)	162,163
 %%PIDROID-PACKAGE%% futures-channel 0.3.34 (crate, MIT OR Apache-2.0)	162,163
 %%PIDROID-PACKAGE%% futures-core 0.3.34 (crate, MIT OR Apache-2.0)	162,163
@@ -22294,14 +22293,14 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% json-escape-simd 3.1.3 (crate, MIT)	139,42,140
 %%PIDROID-PACKAGE%% json-schema-to-ts 3.1.1 (npm, MIT)	213
 %%PIDROID-PACKAGE%% json-strip-comments 3.1.3 (crate, Apache-2.0)	42
-%%PIDROID-PACKAGE%% jsonschema 0.61.2 (crate, MIT)	214
+%%PIDROID-PACKAGE%% jsonschema 0.64.1 (crate, MIT)	214
 %%PIDROID-PACKAGE%% jsonschema 0.67.0 (crate, MIT)	214
 %%PIDROID-PACKAGE%% jsonschema-graph 0.67.0 (crate, MIT)	11
-%%PIDROID-PACKAGE%% jsonschema-macros 0.61.2 (crate, MIT)	11
-%%PIDROID-PACKAGE%% jsonschema-macros-core 0.61.2 (crate, MIT)	11
-%%PIDROID-PACKAGE%% jsonschema-regex 0.61.2 (crate, MIT)	11
+%%PIDROID-PACKAGE%% jsonschema-macros 0.64.1 (crate, MIT)	11
+%%PIDROID-PACKAGE%% jsonschema-macros-core 0.64.1 (crate, MIT)	11
+%%PIDROID-PACKAGE%% jsonschema-regex 0.64.1 (crate, MIT)	11
 %%PIDROID-PACKAGE%% jsonschema-regex 0.67.0 (crate, MIT)	11
-%%PIDROID-PACKAGE%% jsonschema-value 0.61.2 (crate, MIT)	11
+%%PIDROID-PACKAGE%% jsonschema-value 0.64.1 (crate, MIT)	11
 %%PIDROID-PACKAGE%% jsonschema-value 0.67.0 (crate, MIT)	11
 %%PIDROID-PACKAGE%% jwa 2.0.1 (npm, MIT)	215
 %%PIDROID-PACKAGE%% jws 4.0.1 (npm, MIT)	215
@@ -22348,15 +22347,11 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% notify 9.0.1 (crate, CC0-1.0)	247
 %%PIDROID-PACKAGE%% notify-types 2.3.1 (crate, MIT OR Apache-2.0)	248,249
 %%PIDROID-PACKAGE%% nu-ansi-term 0.50.3 (crate, MIT)	250
-%%PIDROID-PACKAGE%% num 0.4.3 (crate, MIT OR Apache-2.0)	27,70
 %%PIDROID-PACKAGE%% num-bigint 0.4.8 (crate, MIT OR Apache-2.0)	27,70
 %%PIDROID-PACKAGE%% num-bigint 0.5.1 (crate, MIT OR Apache-2.0)	27,70
 %%PIDROID-PACKAGE%% num-cmp 0.1.0 (crate, MIT/Apache-2.0)	251
-%%PIDROID-PACKAGE%% num-complex 0.4.6 (crate, MIT OR Apache-2.0)	27,70
 %%PIDROID-PACKAGE%% num-conv 0.2.2 (crate, MIT OR Apache-2.0)	147,252
 %%PIDROID-PACKAGE%% num-integer 0.1.47 (crate, MIT OR Apache-2.0)	27,70
-%%PIDROID-PACKAGE%% num-iter 0.1.46 (crate, MIT OR Apache-2.0)	27,70
-%%PIDROID-PACKAGE%% num-rational 0.4.2 (crate, MIT OR Apache-2.0)	27,70
 %%PIDROID-PACKAGE%% num-traits 0.2.19 (crate, MIT OR Apache-2.0)	27,70
 %%PIDROID-PACKAGE%% num_cpus 1.17.0 (crate, MIT OR Apache-2.0)	27,187
 %%PIDROID-PACKAGE%% object 0.40.0 (crate, Apache-2.0 OR MIT)	27,253
@@ -22450,7 +22445,7 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% rayon-core 1.13.0 (crate, MIT OR Apache-2.0)	27,290
 %%PIDROID-PACKAGE%% ref-cast 1.0.27 (crate, MIT OR Apache-2.0)	43,31
 %%PIDROID-PACKAGE%% ref-cast-impl 1.0.27 (crate, MIT OR Apache-2.0)	43,31
-%%PIDROID-PACKAGE%% referencing 0.61.2 (crate, MIT)	214
+%%PIDROID-PACKAGE%% referencing 0.64.1 (crate, MIT)	214
 %%PIDROID-PACKAGE%% referencing 0.67.0 (crate, MIT)	214
 %%PIDROID-PACKAGE%% regex 1.13.2 (crate, MIT OR Apache-2.0)	27,70
 %%PIDROID-PACKAGE%% regex-automata 0.4.19 (crate, MIT OR Apache-2.0)	27,70
@@ -22607,9 +22602,9 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% typed-path 0.13.0 (crate, MIT OR Apache-2.0)	43,31
 %%PIDROID-PACKAGE%% typedmap 0.6.0 (crate, MIT OR Apache-2.0)	36
 %%PIDROID-PACKAGE%% typenum 1.20.1 (crate, MIT OR Apache-2.0)	359,360,361
-%%PIDROID-PACKAGE%% typespace 0.1.4 (crate, Apache-2.0)	5
-%%PIDROID-PACKAGE%% typify 0.10.1 (crate, Apache-2.0)	5
-%%PIDROID-PACKAGE%% typify-impl 0.10.2 (crate, Apache-2.0)	5
+%%PIDROID-PACKAGE%% typespace 0.2.0 (crate, Apache-2.0)	5
+%%PIDROID-PACKAGE%% typify 0.11.0 (crate, Apache-2.0)	5
+%%PIDROID-PACKAGE%% typify-impl 0.11.0 (crate, Apache-2.0)	5
 %%PIDROID-PACKAGE%% unic-langid 0.9.6 (crate, MIT OR Apache-2.0)	27,31
 %%PIDROID-PACKAGE%% unic-langid-impl 0.9.6 (crate, MIT OR Apache-2.0)	27,31
 %%PIDROID-PACKAGE%% unicase 2.10.0 (crate, MIT OR Apache-2.0)	27,190

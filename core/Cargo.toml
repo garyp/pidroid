@@ -24,7 +24,7 @@ log = "=0.4.35"
 android_logger = "=0.15.1"
 tempfile = "=3.27.0"
 proptest = "=1.12.0"
-typify = { version = "=0.10.1", default-features = false }
+typify = { version = "=0.11.0", default-features = false }
 schemars = "=0.8.22"
 thiserror = "=2.0.21"
 futures = "=0.3.34"

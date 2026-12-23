@@ -947,6 +947,16 @@ fn templated_paths() {
     ));
 }
 
+/// An optional property may be left out, but not written as `null`.
+#[test]
+fn null_optional_properties_are_refused() {
+    for field in ["androidPermission", "ratePerHour"] {
+        let mut release = json_of(RELEASE);
+        release["sources"][0][field] = Value::Null;
+        serde_json::from_value::<wire::DeviceSources>(release).expect_err(field);
+    }
+}
+
 #[test]
 fn schema_round_trip() {
     for text in [RELEASE, TEST] {
