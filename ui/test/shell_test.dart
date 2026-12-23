@@ -252,6 +252,37 @@ void main() {
     );
   });
 
+  testWidgets('inbox_card_row_opens_its_conversation', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await goTo(tester, 'Inbox');
+    gateway.inboxController.add(
+      UiInbox(
+        approvals: [fsApproval(conversationId: '5')],
+        notices: const [],
+        extensions: const [],
+        skills: const [],
+      ),
+    );
+    gateway.conversationsController.add(const [
+      UiConversationMeta(
+        id: '5',
+        title: 'Trip planning',
+        createdMs: 0,
+        updatedMs: 0,
+        pinned: false,
+        waiting: false,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trip planning'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('openConversation(5)'));
+    // Chat takes the Inbox's place.
+    expect(appBarText('Inbox'), findsNothing);
+    expect(find.byTooltip('Send'), findsOneWidget);
+  });
+
   testWidgets('settings_has_no_composer', (tester) async {
     await tester.pumpWidget(
       PidroidApp(gateway: FakeGateway(), host: FakeHost()),
