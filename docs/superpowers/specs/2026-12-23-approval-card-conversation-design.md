@@ -10,7 +10,8 @@ conversation and open it.
 ## Design
 
 - The card shows a row at its top: the conversation's title and an arrow. Tapping it opens that conversation.
-- Where: Inbox cards and the dialog a notification opens. Not cards shown inside their own conversation.
+- Where: Inbox cards, which is where notifications lead. Not cards shown inside their own conversation, nor the
+  link dialog, whose request belongs to no conversation.
 - The conversation is the thread the approval is filed under, so a subagent's request names the main conversation.
 - The title is untrusted text (the agent can influence it): one line, plain, set apart from the card's own wording.
 - An approval with no conversation, or one that is not listed, has no row.

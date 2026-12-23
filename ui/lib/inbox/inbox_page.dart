@@ -16,10 +16,18 @@ import '../trusted/source_card.dart';
 /// proposal's install card (oldest first), then each skill proposal's card (oldest first), then
 /// the notices.
 class InboxPage extends StatefulWidget {
-  const InboxPage({super.key, required this.gateway, required this.host});
+  const InboxPage({
+    super.key,
+    required this.gateway,
+    required this.host,
+    required this.onOpenConversation,
+  });
 
   final Gateway gateway;
   final Host host;
+
+  /// Shows conversation [id] in Chat.
+  final void Function(String id) onOpenConversation;
 
   @override
   State<InboxPage> createState() => _InboxPageState();
@@ -28,11 +36,19 @@ class InboxPage extends StatefulWidget {
 class _InboxPageState extends State<InboxPage> {
   UiInbox? _inbox;
   String? _error;
+  StreamSubscription<List<UiConversationMeta>>? _titlesSub;
+
+  /// The listed conversations' titles by id, which a card names its own by.
+  Map<String, String> _titles = const {};
   StreamSubscription<UiInbox>? _sub;
 
   @override
   void initState() {
     super.initState();
+    _titlesSub = widget.gateway.conversations().listen(
+      (rows) => setState(() => _titles = {for (final r in rows) r.id: r.title}),
+      onError: (Object _) {},
+    );
     _sub = widget.gateway.inbox().listen(
       (inbox) => setState(() {
         _inbox = inbox;
@@ -46,6 +62,7 @@ class _InboxPageState extends State<InboxPage> {
   @override
   void dispose() {
     _sub?.cancel();
+    _titlesSub?.cancel();
     super.dispose();
   }
 
@@ -76,6 +93,11 @@ class _InboxPageState extends State<InboxPage> {
               key: ValueKey(a.id),
               approval: a,
               host: widget.host,
+              conversationTitle: _titles[a.conversationId],
+              onOpenConversation: switch (a.conversationId) {
+                final id? => () => widget.onOpenConversation(id),
+                null => null,
+              },
               onAnswer: (allow, scope, reach) => gateway.answerApproval(
                 a.id,
                 allow: allow,

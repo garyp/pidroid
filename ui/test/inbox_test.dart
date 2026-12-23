@@ -70,15 +70,20 @@ const _turnedOff = UiNotice(
 Future<void> pumpInbox(
   WidgetTester tester,
   FakeGateway gateway,
-  UiInbox inbox,
-) async {
+  UiInbox inbox, {
+  void Function(String id)? onOpenConversation,
+}) async {
   tester.view.physicalSize = const Size(800, 2400);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: InboxPage(gateway: gateway, host: FakeHost()),
+        body: InboxPage(
+          gateway: gateway,
+          host: FakeHost(),
+          onOpenConversation: onOpenConversation ?? (_) {},
+        ),
       ),
     ),
   );
@@ -86,7 +91,103 @@ Future<void> pumpInbox(
   await tester.pumpAndSettle();
 }
 
+UiConversationMeta titled(String id, String title) => UiConversationMeta(
+  id: id,
+  title: title,
+  createdMs: 0,
+  updatedMs: 0,
+  pinned: false,
+  waiting: false,
+);
+
+UiInbox inboxWith(UiApproval approval) => UiInbox(
+  approvals: [approval],
+  notices: const [],
+  extensions: const [],
+  skills: const [],
+);
+
+final conversationRow = find.byKey(const ValueKey('approval-conversation'));
+
 void main() {
+  testWidgets('card_names_its_conversation', (tester) async {
+    final gateway = FakeGateway();
+    final opened = <String>[];
+    await pumpInbox(
+      tester,
+      gateway,
+      inboxWith(fsApproval(conversationId: '5')),
+      onOpenConversation: opened.add,
+    );
+    gateway.conversationsController.add([titled('5', 'Trip planning')]);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: conversationRow,
+        matching: find.text('Trip planning'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(conversationRow);
+    expect(opened, ['5']);
+  });
+
+  testWidgets('card_row_follows_the_list', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      inboxWith(fsApproval(conversationId: '5')),
+    );
+    gateway.conversationsController.add([titled('5', 'Trip planning')]);
+    await tester.pumpAndSettle();
+    gateway.conversationsController.add([titled('5', 'Lisbon')]);
+    await tester.pumpAndSettle();
+    expect(find.text('Lisbon'), findsOneWidget);
+    gateway.conversationsController.add([titled('6', 'Other')]);
+    await tester.pumpAndSettle();
+    expect(conversationRow, findsNothing);
+    gateway.inboxController.add(inboxWith(fsApproval()));
+    gateway.conversationsController.add([titled('5', 'Lisbon')]);
+    await tester.pumpAndSettle();
+    expect(conversationRow, findsNothing);
+  });
+
+  testWidgets('late_title_keeps_the_card_armed', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      inboxWith(fsApproval(conversationId: '5')),
+    );
+    await tester.pump(Arming.delay);
+    await tester.pump();
+    final allow = find.widgetWithText(FilledButton, 'Allow');
+    expect(tester.widget<FilledButton>(allow).onPressed, isNotNull);
+    gateway.conversationsController.add([titled('5', 'Trip planning')]);
+    await tester.pump();
+    expect(conversationRow, findsOneWidget);
+    expect(tester.widget<FilledButton>(allow).onPressed, isNotNull);
+  });
+
+  testWidgets('long_title_is_one_line', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      inboxWith(fsApproval(conversationId: '5')),
+    );
+    tester.view.physicalSize = const Size(320, 2400);
+    final title = 'שלום עולם ' * 20;
+    gateway.conversationsController.add([titled('5', title)]);
+    await tester.pumpAndSettle();
+    final text = tester.widget<Text>(find.text(title));
+    expect(text.maxLines, 1);
+    expect(text.overflow, TextOverflow.ellipsis);
+    expect(text.textDirection, TextDirection.ltr);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('lists_approvals_and_notices', (tester) async {
     final gateway = FakeGateway();
     final older = fsApproval(id: 'apr_old');

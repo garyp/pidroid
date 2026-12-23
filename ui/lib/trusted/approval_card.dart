@@ -32,9 +32,16 @@ class ApprovalCard extends StatefulWidget {
     required this.onAnswer,
     required this.onPick,
     required this.host,
+    this.conversationTitle,
+    this.onOpenConversation,
   });
 
   final UiApproval approval;
+
+  /// The title of the conversation the request belongs to, and what opens it: with both set,
+  /// the card starts with a row that does.
+  final String? conversationTitle;
+  final VoidCallback? onOpenConversation;
 
   /// Holds the overlay shield while the card shows.
   final Host host;
@@ -314,6 +321,13 @@ class _ApprovalCardState extends State<ApprovalCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if ((widget.conversationTitle, widget.onOpenConversation) case (
+            final title?,
+            final openConversation?,
+          )) ...[
+            _ConversationRow(title: title, onTap: openConversation),
+            const Divider(),
+          ],
           // Every text is selectable: the field values on their own, the rest through here.
           SelectionArea(
             child: Column(
@@ -507,4 +521,38 @@ class _ApprovalCardState extends State<ApprovalCard> {
       ),
     );
   }
+}
+
+/// The conversation a card's request belongs to. The title is untrusted text the agent can
+/// influence: one plain line, apart from the card's own words. It opens the conversation
+/// whether or not the card is armed, since it answers nothing.
+class _ConversationRow extends StatelessWidget {
+  const _ConversationRow({required this.title, required this.onTap});
+
+  final String title;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    key: const ValueKey('approval-conversation'),
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textDirection: TextDirection.ltr,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ),
+          const SizedBox(width: 8),
+          const Icon(Icons.arrow_forward, size: 18),
+        ],
+      ),
+    ),
+  );
 }
