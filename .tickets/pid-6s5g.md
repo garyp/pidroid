@@ -1,6 +1,6 @@
 ---
 id: pid-6s5g
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-23T16:14:16Z
