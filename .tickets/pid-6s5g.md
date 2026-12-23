@@ -1,0 +1,14 @@
+---
+id: pid-6s5g
+status: open
+deps: []
+links: []
+created: 2026-12-23T16:14:16Z
+type: feature
+priority: 3
+tags: [a2ui, ui, ux]
+---
+# Show A2UI placeholders for components that cannot render (A2uiFallbacks)
+
+a2ui_flutter 0.7.0 and later have A2uiFallbacks for pending, unknown and cyclic components (in the tree since #164). See whether it beats PiDroid's whole-surface 'can't be shown' (ui/lib/home/surface_view.dart).
+

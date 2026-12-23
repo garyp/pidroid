@@ -20,3 +20,9 @@ Pointer: ui/pubspec.yaml has no highlighting package; check the latest upstream 
 
 Acceptance: a TypeScript diff on the install card shows coloured keywords, strings and comments plus added/removed tints, in both themes, with Show all and the cut-lines Install flow unchanged, and no link or Markdown rendering in the diff.
 
+
+## Notes
+
+**2026-12-23T16:14:16Z**
+
+2026-12-23: similar 3.3.0 (in the tree since #164) adds indent_heuristic, which may make the card's diff easier to read.

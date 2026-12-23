@@ -152,6 +152,7 @@ function progressTo(report: (value: { phase: string; loaded: number; total?: num
 
 const tool = defineTool({
   name: "git",
+  subject: ({ op, dir }) => ({ op, dir }),
   description:
     "Run a git operation with isomorphic-git (https://isomorphic-git.org/docs/en/alphabetic) on the repository in `dir`, a " +
     "folder of the file system (relative paths are from the working directory). `op` is the name of any isomorphic-git " +

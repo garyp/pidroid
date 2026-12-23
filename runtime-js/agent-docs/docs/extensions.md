@@ -367,7 +367,7 @@ Everything is a function of `@earendil-works/pi-durable`:
 | Function | Purpose |
 |---|---|
 | `defineExtension({ name, tools?, sections?, hooks?, wraps?, tasks?, namespace? })` | The extension |
-| `defineTool({ name, description, parameters, execute, replay?, cancel?, callers?, deferred?, outputLimits?, structuredOutputSchema? })` | A tool |
+| `defineTool({ name, description, parameters, execute, replay?, cancel?, callers?, deferred?, outputLimits?, structuredOutputSchema?, subject? })` | A tool |
 | `section(key, render, { tag? })` | A system prompt section, rendered before each request as `<key>…</key>`; `undefined` omits it |
 | `hook(task, handlers)` | Hooks of a built-in task |
 | `hookTask(task, input)` | A task a hook asks for |
@@ -444,6 +444,7 @@ defineTool({
 - **Running output:** `api.output()` streams text, which becomes the result when `execute()` returns no `output`. `api.details()` updates the app's row while the call runs.
 - **Replay:** each call is a durable task whose intent is committed before `execute()` runs. If the app is stopped mid-call, a `replay: "safe"` tool runs again; any other gets an `interrupted` error result. A tool with effects outside the conversation (sharing, sending) stays `"unsafe"`, or memoizes an idempotency key with `api.memo()` first.
 - **Same names:** a later extension's tool with the same name replaces an earlier one; `wrapTool()` decorates whichever won.
+- **Subject:** `subject(args)` returns a small object saying what a call acts on, such as `({ path }) => ({ path })`. The list of a script's calls shows its values; without it, the arguments, cut short. Keep it pure, and under 1,024 characters of JSON (a longer one is dropped).
 - **Limits:** `outputLimits` bounds what the model sees; keep `details` small (the app caps it).
 
 ### Declaring capabilities

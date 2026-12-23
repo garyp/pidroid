@@ -1,6 +1,6 @@
 ---
 id: pid-dnd6
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-23T17:13:32Z

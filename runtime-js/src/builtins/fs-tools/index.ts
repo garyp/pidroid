@@ -37,6 +37,7 @@ function imageRead(): ToolRegistration {
   const read = createReadTool({ images: hostImageProcessor }) as unknown as ToolRegistration;
   return {
     ...read,
+    subject: args => ({ path: (args as { path: string }).path }),
     execute: (args, api, context) => read.execute(args, api.env ? { ...api, env: boundedEnv(api.env) } : api, context),
   };
 }

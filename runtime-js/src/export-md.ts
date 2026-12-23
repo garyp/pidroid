@@ -14,6 +14,9 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { Cut, joinText, shapeEntry, utf8Length } from "./ui-feed.ts";
 import type { FeedEntry, ShapeCaps } from "./ui-feed.ts";
+import { codeSpan, longestRun } from "./markdown.ts";
+
+export { codeSpan };
 
 /** Longest export, in UTF-8 bytes; past it the export stops (Rust re-checks it). */
 export const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
@@ -75,17 +78,6 @@ export function toolSummary(args: unknown): string {
   return oneLine(text);
 }
 
-/** The longest run of `ch` in `s`. */
-function longestRun(s: string, ch: string): number {
-  let best = 0;
-  let run = 0;
-  for (const c of s) {
-    run = c === ch ? run + 1 : 0;
-    if (run > best) best = run;
-  }
-  return best;
-}
-
 /**
  * `content` in a `~~~` code fence one longer than its longest run of `~` (at least 3), so no line of it can close the
  * fence (CommonMark 0.31 §4.5: the closing fence is at least as long as the opening one).
@@ -94,20 +86,6 @@ export function fenced(content: string): string {
   const fence = "~".repeat(Math.max(3, longestRun(content, "~") + 1));
   if (content === "") return `${fence}\n${fence}`;
   return `${fence}\n${content}${content.endsWith("\n") ? "" : "\n"}${fence}`;
-}
-
-/**
- * `text` as a CommonMark code span (§6.1): a backtick run one longer than the longest in `text`, padded with a space on
- * each side when `text` starts or ends with a backtick, or starts and ends with a space (which the parser would strip).
- * Empty `text` gives a span holding one space.
- */
-export function codeSpan(text: string): string {
-  // An empty span would be read as a literal pair of backticks; a lone space is a valid span (§6.1: not stripped).
-  if (text === "") return "` `";
-  const ticks = "`".repeat(longestRun(text, "`") + 1);
-  const pad =
-    text.startsWith("`") || text.endsWith("`") || (text.length > 1 && text.startsWith(" ") && text.endsWith(" ") && text.trim() !== "");
-  return pad ? `${ticks} ${text} ${ticks}` : `${ticks}${text}${ticks}`;
 }
 
 /**

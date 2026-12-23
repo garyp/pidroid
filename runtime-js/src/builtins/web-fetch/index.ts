@@ -201,6 +201,7 @@ const parameters = obj({
 
 const webFetch = defineTool<typeof parameters, JsonValue>({
   name: "web_fetch",
+  subject: ({ url }) => ({ url }),
   description:
     "Fetch a web page or other URL with HTTP GET and return its status line and body as text. " +
     "HTML is converted to plain text; text, JSON and XML are returned as-is; " +

@@ -63,9 +63,11 @@ fn builtin_codemode_view_valid() {
         json!({ "displayName": "Run script", "icon": "code", "summary": "{details.callSummary}",
           "components": [
             { "id": "root", "component": "List", "children": { "componentId": "call", "path": "/details/calls" } },
-            { "id": "call", "component": "Row", "children": ["name", "status"] },
+            { "id": "call", "component": "Column", "children": ["head", "args"] },
+            { "id": "head", "component": "Row", "children": ["name", "status"] },
             { "id": "name", "component": "Text", "text": { "@path": "name" } },
-            { "id": "status", "component": "Text", "text": { "@path": "status" } } ] })
+            { "id": "status", "component": "Text", "text": { "@path": "status" } },
+            { "id": "args", "component": "Text", "text": { "@path": "args" } } ] })
     );
     let views = pidroid_core::a2ui::tool_views();
     let v = views.iter().find(|v| v.tool == "codemode").unwrap();
