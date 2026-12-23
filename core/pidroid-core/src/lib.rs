@@ -15,6 +15,20 @@ macro_rules! frb_hidden {
     };
 }
 
+/// What typify's generated types call by path (`build.rs`).
+mod generated_serde {
+    use serde::{Deserialize, Deserializer};
+
+    /// An optional property that is present: `null` reads as absent.
+    pub(crate) fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        Option::deserialize(deserializer)
+    }
+}
+
 frb_hidden! {
     pub mod a2ui;
     pub mod agent;

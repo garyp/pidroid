@@ -68,7 +68,16 @@ fn typify_schema(schema: &str, out: &str) {
         .unwrap_or_else(|e| panic!("read {}: {e}", schema_path.display()));
     let root: schemars::schema::RootSchema = serde_json::from_str(&text)
         .unwrap_or_else(|e| panic!("{schema} is not a JSON Schema: {e}"));
-    let mut space = typify::TypeSpace::new(&typify::TypeSpaceSettings::default());
+    let mut settings = typify::TypeSpaceSettings::default();
+    // An optional property's `deserialize_with` names `<json_serde>::deserialize_some`, from a
+    // crate PiDroid does not depend on: `crate::generated_serde` (lib.rs) provides it.
+    settings.map_typespace_settings(|s| {
+        s.with_crate_path(
+            typify::typespace::settings::GeneratedCrate::JsonSerde,
+            "crate::generated_serde",
+        )
+    });
+    let mut space = typify::TypeSpace::new(&settings);
     space
         .add_root_schema(root)
         .unwrap_or_else(|e| panic!("typify refuses {schema}: {e}"));
