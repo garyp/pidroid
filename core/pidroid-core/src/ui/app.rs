@@ -2418,6 +2418,20 @@ impl App {
         .map_err(activation_error)
     }
 
+    /// Deletes `version` of extension `name`, or with `None` every version
+    /// ([`Agent::delete_extension`]). Trusted UI only, and audited.
+    pub async fn delete_extension(
+        &self,
+        name: String,
+        version: Option<String>,
+    ) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .delete_extension(&name, version.as_deref())
+            .await
+            .map_err(activation_error)
+    }
+
     /// The installed extensions, by name, each with its versions in install order.
     pub async fn extensions(&self) -> Result<Vec<UiExtension>, AppError> {
         let slot = self.slot().await;

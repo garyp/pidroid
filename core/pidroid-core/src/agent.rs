@@ -2858,12 +2858,72 @@ impl Agent {
         out
     }
 
+    /// Deletes `version` of extension `name`, or with `None` every version. Deleting the active
+    /// version turns the extension off; nothing else is turned on. Deleting the whole extension
+    /// (or its last version) also forgets the reviews of its skills. Trusted UI only.
+    pub async fn delete_extension(
+        &self,
+        name: &str,
+        version: Option<&str>,
+    ) -> Result<(), AgentError> {
+        let out = self.delete_extension_now(name, version).await;
+        self.reapply_providers().await;
+        self.skills_changed().await;
+        out
+    }
+
+    /// [`Agent::delete_extension`] without the skills push.
+    async fn delete_extension_now(
+        &self,
+        name: &str,
+        version: Option<&str>,
+    ) -> Result<(), AgentError> {
+        let _one = self.settings.activation.lock().await;
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
+        let (going, staying): (Vec<_>, Vec<_>) = self
+            .settings
+            .extensions
+            .versions()?
+            .into_iter()
+            .filter(|v| v.name == name)
+            .partition(|v| version.is_none_or(|x| v.version == x));
+        if going.iter().any(|v| v.active) {
+            self.turn_off(name).await?;
+        }
+        self.settings.extensions.delete(name, version)?;
+        {
+            let mut off = self
+                .settings
+                .turned_off
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for v in &going {
+                off.remove(&(v.name.clone(), v.version.clone()));
+            }
+        }
+        if staying.is_empty() {
+            self.settings.skills.forget_extension(name).map_err(|e| {
+                AgentError::Extension(ExtError::Invalid(format!(
+                    "{name} is deleted, but not the reviews of its skills: {e}"
+                )))
+            })?;
+        }
+        Ok(())
+    }
+
     /// [`Agent::deactivate`] without the skills push.
     async fn deactivate_now(&self, name: &str) -> Result<(), AgentError> {
         let _one = self.settings.activation.lock().await;
         if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
             return Err(AgentError::Terminal(reason));
         }
+        self.turn_off(name).await
+    }
+
+    /// Turns `name` off and takes it out of the runtime; the caller holds the `activation` lock.
+    async fn turn_off(&self, name: &str) -> Result<(), AgentError> {
         let parts = self.parts.read().await;
         let generation = parts.generation;
         self.settings.extensions.set_active(name, None)?;

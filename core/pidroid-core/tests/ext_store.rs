@@ -481,3 +481,77 @@ fn provider_on_an_mcp_servers_origin_refused() {
     assert_eq!(err.to_string(), want.replace("ext-p", "ext-q"));
     assert_eq!(f.store.install(&staged).unwrap_err().to_string(), want);
 }
+
+fn install(f: &Fixture, name: &str, version: &str) {
+    let id = f.store.stage(&snapshot(name, version), "{}", "s").unwrap();
+    f.store.install(&id).unwrap();
+}
+
+fn listed(f: &Fixture) -> Vec<String> {
+    f.store
+        .versions()
+        .unwrap()
+        .into_iter()
+        .map(|v| format!("{} {}", v.name, v.version))
+        .collect()
+}
+
+fn installed_path(f: &Fixture, rel: &str) -> PathBuf {
+    f.root.join("vfs/extensions").join(rel)
+}
+
+#[test]
+fn delete_removes_one_version() {
+    let f = fixture();
+    install(&f, "greeter", "1.0.0");
+    install(&f, "greeter", "1.0.1");
+    f.store.delete("greeter", Some("1.0.0")).unwrap();
+    assert_eq!(listed(&f), ["greeter 1.0.1"]);
+    assert!(!installed_path(&f, "greeter/1.0.0").exists());
+    assert!(installed_path(&f, "greeter/1.0.1").exists());
+    assert_eq!(
+        audit_kinds(&f.policy).last().map(String::as_str),
+        Some("ExtensionDeleted")
+    );
+}
+
+#[test]
+fn delete_removes_every_version() {
+    let f = fixture();
+    install(&f, "greeter", "1.0.0");
+    install(&f, "greeter", "1.0.1");
+    install(&f, "other", "1.0.0");
+    f.store.delete("greeter", None).unwrap();
+    assert_eq!(listed(&f), ["other 1.0.0"]);
+    assert!(!installed_path(&f, "greeter").exists());
+}
+
+#[test]
+fn deleting_the_last_version_removes_the_name() {
+    let f = fixture();
+    install(&f, "greeter", "1.0.0");
+    f.store.delete("greeter", Some("1.0.0")).unwrap();
+    assert!(listed(&f).is_empty());
+    assert!(!installed_path(&f, "greeter").exists());
+}
+
+#[test]
+fn delete_of_nothing_is_not_found() {
+    let f = fixture();
+    install(&f, "greeter", "1.0.0");
+    for (name, version) in [("absent", None), ("greeter", Some("9.0.0"))] {
+        let got = f.store.delete(name, version);
+        assert!(matches!(got, Err(ExtError::NotFound(_))), "{got:?}");
+    }
+    assert_eq!(listed(&f), ["greeter 1.0.0"]);
+}
+
+#[test]
+fn a_deleted_version_installs_again() {
+    let f = fixture();
+    install(&f, "greeter", "1.0.0");
+    f.store.delete("greeter", Some("1.0.0")).unwrap();
+    install(&f, "greeter", "1.0.0");
+    let v = f.store.versions().unwrap().remove(0);
+    f.store.verify(&v).unwrap();
+}

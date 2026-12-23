@@ -496,6 +496,12 @@ Future<void> setExtensionActive({required String name, String? version}) =>
       version: version,
     );
 
+/// Deletes `version` of extension `name`, or with `None` every version of it.
+Future<void> deleteExtension({required String name, String? version}) => RustLib
+    .instance
+    .api
+    .crateUiApiDeleteExtension(name: name, version: version);
+
 /// The installed extensions, each with its versions.
 Future<List<UiExtension>> extensions() =>
     RustLib.instance.api.crateUiApiExtensions();

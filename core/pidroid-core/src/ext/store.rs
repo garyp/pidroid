@@ -471,6 +471,46 @@ impl ExtensionStore {
         Ok(())
     }
 
+    /// Removes `version` of `name`, or with `None` every version: the rows first, then their
+    /// files (a removal that fails or a crash leaves files no row names, which the next start
+    /// sweeps). The caller turns an active version off first.
+    pub fn delete(&self, name: &str, version: Option<&str>) -> Result<(), ExtError> {
+        let _w = self.lock();
+        let (removed, left) = self.policy.with_tx(|tx| {
+            let removed = tx.execute(
+                "DELETE FROM extensions WHERE name = ?1 AND (?2 IS NULL OR version = ?2)",
+                params![name, version],
+            )?;
+            let left: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM extensions WHERE name = ?1)",
+                [name],
+                |r| r.get(0),
+            )?;
+            Ok((removed, left))
+        })?;
+        if removed == 0 {
+            return Err(ExtError::NotFound(match version {
+                Some(v) => format!("version {v} of {name}"),
+                None => format!("extension {name}"),
+            }));
+        }
+        // Only a name and version that had a row reach the file system.
+        match version {
+            Some(v) if left => remove_dir(&self.installed_dir(name, v)),
+            _ => remove_dir(&self.dir.vfs_root().join("extensions").join(name)),
+        }
+        remove_dir(&self.dir.ext_js_cache_dir());
+        self.changed();
+        self.audit(
+            name,
+            AuditKind::ExtensionDeleted {
+                name: name.into(),
+                version: version.map(Into::into),
+            },
+        );
+        Ok(())
+    }
+
     /// Sets (or, with `None`, clears) the version's load error, shown in Settings.
     pub fn set_load_error(
         &self,
