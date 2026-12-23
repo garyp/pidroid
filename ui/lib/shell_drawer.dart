@@ -1,8 +1,6 @@
 import 'dart:async';
 
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'conversation/conversation_list_page.dart';
 import 'conversation/model_picker.dart' show newConversationWithPick;

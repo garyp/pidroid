@@ -125,6 +125,12 @@
 - When a site you need is blocked, ask the owner to allow it rather than deciding with incomplete information.
 - The owner declined adding the Android NDK install to the cloud environment's setup script; don't propose it again.
 
+## Maven mirror in cloud sessions (owner, 2026-12-23)
+
+- Cloud sessions hit Maven Central's rate limit (HTTP 429) in Gradle. Before the first Android build in one, add the
+  session-local mirror settings without asking: no owner approval is needed. The script is in
+  `docs/agent-memory/cloud-toolchain.md`. It stays in the container's Gradle home; never commit it to the build files.
+
 ## Agent memory (owner, 2026-12-14)
 
 @docs/agent-memory/MEMORY.md

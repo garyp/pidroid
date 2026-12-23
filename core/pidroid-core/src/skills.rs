@@ -60,7 +60,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io::{Read, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2354,6 +2353,7 @@ impl Skills {
 /// directory is not cached).
 fn stamps(dir: &Path, racy: Duration) -> Option<Vec<Stamp>> {
     let now = SystemTime::now();
+    use walkdir::os::unix::MetadataExt as _;
     let mut out = Vec::new();
     let walk = walkdir::WalkDir::new(dir)
         .min_depth(1)

@@ -84,6 +84,6 @@ fn durable_version_is_pinned() {
     let pin = package["dependencies"]["@earendil-works/pi-durable"]
         .as_str()
         .expect("runtime-js pins @earendil-works/pi-durable");
-    assert_eq!(pin, "1.8.0");
+    assert_eq!(pin, "1.11.0");
     assert_eq!(pidroid_runtime::bundle::DURABLE_VERSION, pin);
 }

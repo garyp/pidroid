@@ -159,7 +159,7 @@ const { pathToFileURL } = require("url");
 (async () => {
   const { treeHash } = await import(pathToFileURL(script).href);
   const files = new Map([["build-config.json", fs.readFileSync(`${dir}/build-config.json`)], ["src/a.ts", fs.readFileSync(`${dir}/src/a.ts`)]]);
-  const manifest = { files: {}, rolldown: "1.5.0", quickjs: "0.14.0", interface_version: 2 };
+  const manifest = { files: {}, rolldown: "1.5.0", quickjs: "0.15.0", interface_version: 2 };
   fs.writeFileSync(`${dir}/manifest.json`, JSON.stringify(manifest));
   if (variant === "loose") fs.writeFileSync(`${dir}/agent.qbc`, "bytecode");
   if (variant === "none") return;
@@ -169,7 +169,7 @@ const { pathToFileURL } = require("url");
     const entry = `${dir}/base-cache/${key}`;
     fs.mkdirSync(`${entry}/chunks`, { recursive: true });
     const tree_hash = variant === "stale" ? "0".repeat(64) : treeHash(files);
-    fs.writeFileSync(`${entry}/index.json`, JSON.stringify({ key: { tree_hash, rolldown: "1.5.0", quickjs: "0.14.0", interface: 2 } }));
+    fs.writeFileSync(`${entry}/index.json`, JSON.stringify({ key: { tree_hash, rolldown: "1.5.0", quickjs: "0.15.0", interface: 2 } }));
     fs.writeFileSync(`${entry}/derived.json`, "{}");
     fs.writeFileSync(`${entry}/entry.qbc`, "entry bytecode");
     if (variant !== "nochunk") fs.writeFileSync(`${entry}/chunks/0000.qbc`, "chunk bytecode");

@@ -3,9 +3,7 @@ import 'dart:convert';
 
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/a2ui_flutter.dart';
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../gateway/gateway.dart';
 import '../home/surface_view.dart';

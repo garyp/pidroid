@@ -281,7 +281,7 @@ kotlin {
 
 dependencies {
     // RestoreActivity: ComponentActivity, OnBackPressedCallback and its ViewModel (J1).
-    implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.activity:activity:1.13.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.1")
     // RestoreActivity is native (the app's Flutter UI does not run in its process), so it draws Material 3 with
     // Material Components.
@@ -289,7 +289,7 @@ dependencies {
     // ApprovalNotifier: whether the app process is in the foreground (ProcessLifecycleOwner, J4).
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     // ApprovalNotifier: NotificationCompat (setSilent). Pinned, not left to what activity pulls in.
-    implementation("androidx.core:core:1.19.1")
+    implementation("androidx.core:core:1.20.0")
     // Provider sign-in: the Custom Tab (HostChannel.openSignIn).
     implementation("androidx.browser:browser:1.10.0")
     // Anytype MCP: the bridge client (AnytypeBridge), from GitHub Packages (settings.gradle.kts;
@@ -303,7 +303,7 @@ dependencies {
     if (!robolectric) {
         // The real org.json for the plain unit tests, whose android.jar `org.json` is a throwing stub (owner approval
         // 2026-12-11, replacing the hand-written JsonText reader). Not on the Robolectric classpath, which has Android's own.
-        testImplementation("org.json:json:20260814")
+        testImplementation("org.json:json:20261213")
     }
     if (robolectric) {
         // Robolectric tests only (owner approval 2026-12-11); 4.18.1 is the newest stable and runs API 24-37.

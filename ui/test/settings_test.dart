@@ -1,10 +1,10 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/conversation/model_picker.dart' show ModelKey;
 import 'package:pidroid/home/home_page.dart';
 import 'package:pidroid/host.dart';
+import 'package:pidroid/settings/activity_page.dart';
 import 'package:pidroid/settings/backup_page.dart';
 import 'package:pidroid/settings/budget_page.dart';
 import 'package:pidroid/settings/device_access_page.dart';
@@ -12,7 +12,6 @@ import 'package:pidroid/settings/diagnostics_page.dart';
 import 'package:pidroid/settings/folders_page.dart';
 import 'package:pidroid/settings/grants_page.dart';
 import 'package:pidroid/settings/instructions_page.dart';
-import 'package:pidroid/settings/activity_page.dart';
 import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/settings/secrets_page.dart';
 import 'package:pidroid/settings/settings_page.dart';

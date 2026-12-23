@@ -488,8 +488,8 @@ mod tests {
     fn key(n: u8) -> CacheKey {
         CacheKey {
             tree_hash: [n; 32],
-            rolldown: "1.5.0".into(),
-            quickjs: "0.14.0".into(),
+            rolldown: "1.5.1".into(),
+            quickjs: "0.15.0".into(),
             interface: 2,
         }
     }
@@ -525,11 +525,11 @@ mod tests {
                 ..base.clone()
             },
             CacheKey {
-                rolldown: "1.5.1".into(),
+                rolldown: "1.5.2".into(),
                 ..base.clone()
             },
             CacheKey {
-                quickjs: "0.14.1".into(),
+                quickjs: "0.15.1".into(),
                 ..base.clone()
             },
             CacheKey {
@@ -546,7 +546,7 @@ mod tests {
         // The same key names the same directory, and a part moved between fields does not.
         assert_eq!(base.dir_name(), key(1).dir_name());
         let shifted = CacheKey {
-            rolldown: "1.5.0.0.14".into(),
+            rolldown: "1.5.1.0.14".into(),
             quickjs: "0".into(),
             ..base.clone()
         };

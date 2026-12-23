@@ -1,8 +1,6 @@
 import 'dart:async';
 
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
@@ -480,7 +478,7 @@ class McpServerDetails extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(
-              '${s.skipped} tools skipped: their names are not supported',
+              '${s.skipped} tools skipped: their names or inputs are not supported',
             ),
           ),
         for (final t in s.tools)

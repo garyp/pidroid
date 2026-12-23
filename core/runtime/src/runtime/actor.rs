@@ -315,7 +315,12 @@ fn actor_main(
 
         // Keeps host futures and timers progressing while no command is running; every command
         // ends with `Engine::settle`, which flushes leftover jobs and re-wakes this future.
-        let drive = tokio::task::spawn_local(engine.drive());
+        let drive = engine.drive();
+        let drive_guard = PoisonOnPanic(poison.trip.clone());
+        let drive = tokio::task::spawn_local(async move {
+            let _guard = drive_guard;
+            drive.await;
+        });
 
         while let Some(cmd) = rx.recv().await {
             let cmd = match cmd {
@@ -409,12 +414,15 @@ impl Poison {
         }
     }
 
-    /// The error for a command that finds the actor poisoned: `CpuBudgetExceeded` for the
-    /// first command to observe a CPU trip nobody has reported yet (one detected outside any
-    /// command's result, e.g. in a timer callback or at a slice start), `Poisoned` otherwise.
+    /// The error for a command that finds the actor poisoned: `CpuBudgetExceeded` or
+    /// `HeapExhausted` for the first command to observe a CPU trip, or a job that ran out of
+    /// memory, nobody has reported yet (one detected outside any command's result, e.g. in a
+    /// timer callback or at a slice start), `Poisoned` otherwise.
     fn poisoned_error(&self) -> RuntimeError {
         if self.trip.cpu_cause() && !self.reported.replace(true) {
             RuntimeError::CpuBudgetExceeded
+        } else if self.trip.oom_in_job() && !self.reported.replace(true) {
+            RuntimeError::HeapExhausted
         } else {
             RuntimeError::Poisoned
         }
@@ -426,8 +434,8 @@ impl Poison {
     /// [`Poison::poisoned_error`]); any other command finishing after the poisoning gets
     /// `Poisoned`.
     ///
-    /// `op` is dropped as soon as the actor is poisoned: JS killed by an uncatchable interrupt
-    /// inside a promise job never settles the promise `op` awaits (rquickjs drops job errors).
+    /// `op` is dropped as soon as the actor is poisoned: JS killed by an uncatchable error
+    /// inside a promise job never settles the promise `op` awaits.
     async fn guard<T>(
         &self,
         engine: &Engine,
@@ -461,7 +469,8 @@ impl Poison {
     }
 }
 
-/// Poisons the actor if a command task unwinds: the engine may be left inconsistent.
+/// Poisons the actor if a command task, or the drive task, unwinds: the engine may be left
+/// inconsistent.
 struct PoisonOnPanic(Arc<Tripwire>);
 
 impl Drop for PoisonOnPanic {

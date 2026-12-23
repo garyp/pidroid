@@ -1,10 +1,10 @@
-// Records pi-coding-agent 1.8.0's skill behaviour over test/fixtures/skills into test/fixtures/skills/pi-1.8.0.json,
+// Records pi-coding-agent 1.11.0's skill behaviour over test/fixtures/skills into test/fixtures/skills/pi-1.11.0.json,
 // which test/skills.test.mjs compares PiDroid's port against (plan 2d Task 1). The package is never a dependency:
 // only this recorded output is committed.
 //
 // Obtain upstream (any scratch directory outside the repository):
-//   npm pack @earendil-works/pi-coding-agent@1.8.0
-//   mkdir up && tar xzf earendil-works-pi-coding-agent-1.8.0.tgz -C up
+//   npm pack @earendil-works/pi-coding-agent@1.11.0
+//   mkdir up && tar xzf earendil-works-pi-coding-agent-1.11.0.tgz -C up
 //   (cd up/package && npm install --omit=dev --ignore-scripts)
 // Then, from runtime-js/:
 //   node scripts/skills-parity.mjs <path to up/package>
@@ -20,12 +20,12 @@ import { pathToFileURL } from "node:url";
 
 const packDir = process.argv[2];
 if (!packDir) {
-  console.error("usage: node scripts/skills-parity.mjs <path to the extracted, installed pi-coding-agent 1.8.0 package>");
+  console.error("usage: node scripts/skills-parity.mjs <path to the extracted, installed pi-coding-agent 1.11.0 package>");
   process.exit(2);
 }
 const pkg = JSON.parse(fs.readFileSync(path.join(packDir, "package.json"), "utf8"));
-if (pkg.name !== "@earendil-works/pi-coding-agent" || pkg.version !== "1.8.0") {
-  console.error(`expected @earendil-works/pi-coding-agent 1.8.0, found ${pkg.name} ${pkg.version}`);
+if (pkg.name !== "@earendil-works/pi-coding-agent" || pkg.version !== "1.11.0") {
+  console.error(`expected @earendil-works/pi-coding-agent 1.11.0, found ${pkg.name} ${pkg.version}`);
   process.exit(2);
 }
 const load = rel => import(pathToFileURL(path.resolve(packDir, rel)).href);
@@ -84,7 +84,7 @@ for (const s of [...skills].sort((a, b) => (a.filePath < b.filePath ? -1 : a.fil
 
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 const out = {
-  upstream: "@earendil-works/pi-coding-agent@1.8.0",
+  upstream: "@earendil-works/pi-coding-agent@1.11.0",
   skills: skills
     .map(s => ({
       name: s.name,
@@ -108,7 +108,7 @@ const out = {
   // `/skill:<name> <args>` as `_expandSkillCommand` expands it; for Task 4's `block_matches_upstream`.
   blocks,
 };
-fs.writeFileSync(path.join(fixtures, "pi-1.8.0.json"), JSON.stringify(out, null, 2) + "\n");
+fs.writeFileSync(path.join(fixtures, "pi-1.11.0.json"), JSON.stringify(out, null, 2) + "\n");
 console.log(
   `recorded ${out.skills.length} skills, ${out.diagnostics.length} diagnostics, ${Object.keys(frontmatter).length} frontmatter cases, ${blocks.length} blocks`,
 );

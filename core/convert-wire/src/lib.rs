@@ -360,7 +360,7 @@ pub fn decode_image(mut bytes: Vec<u8>, max_bytes: usize) -> Result<ImageOutcome
 
 /// The oxc release the converter transpiles with (`core/Cargo.toml`; a pidroid-core test checks
 /// it against `Cargo.lock`). Part of pidroid-core's transpile cache key.
-pub const OXC_VERSION: &str = "0.162.0";
+pub const OXC_VERSION: &str = "0.163.0";
 
 /// What a transpile's output depends on besides oxc: the converter's options and checks
 /// (`pidroid-convert` `transpile`). Part of the cache key; change it whenever they change.

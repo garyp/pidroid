@@ -30,7 +30,11 @@ const SKILL_BODY: string = skillBody;
  */
 export const CHART_EXAMPLE: string = chartExample;
 
-/** The catalog skill's sections, in this order: one file each, then every other section in guidelines.md. */
+/**
+ * The catalog skill's sections, in this order: the properties components share (absent when a catalog has none) and the
+ * component signatures in components.md, the function signatures in functions.md, every other section in guidelines.md.
+ */
+const COMMON = "## Common Component Properties";
 const COMPONENTS = "## Positional Component Signatures";
 const FUNCTIONS = "## Positional Function Signatures";
 
@@ -70,15 +74,16 @@ export function skillFiles(): Record<string, string> {
   };
   const components = take(COMPONENTS);
   const functions = take(FUNCTIONS);
-  if (parts[0] !== components || parts[1] !== functions) {
+  const common = parts[0].startsWith(`${COMMON}\n`) ? 1 : 0;
+  if (parts[common] !== components || parts[common + 1] !== functions) {
     throw new Error("a2ui skill: the catalog skill's sections are not in the expected order");
   }
   return {
     "SKILL.md": `---\nname: ${SKILL_NAME}\ndescription: ${SKILL_DESCRIPTION}\n---\n\n${SKILL_BODY}`,
     "core.md": core,
-    "components.md": components,
+    "components.md": parts.slice(0, common + 1).join(""),
     "functions.md": functions,
-    "guidelines.md": parts.slice(2).join(""),
+    "guidelines.md": parts.slice(common + 2).join(""),
     "charts.md": `# Charts\n\n${charts.trimEnd()}\n\n${CHART_EXAMPLE}`,
   };
 }

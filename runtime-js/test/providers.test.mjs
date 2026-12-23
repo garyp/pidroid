@@ -31,7 +31,7 @@ const { SIGN_IN_ELSEWHERE, installOAuthStubs } = stubs;
 test.after(() => fs.rmSync(work, { recursive: true, force: true }));
 
 const TABLE = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
-const UPSTREAM = JSON.parse(fs.readFileSync("test/fixtures/providers/model-from-json-1.8.0.json", "utf8"));
+const UPSTREAM = JSON.parse(fs.readFileSync("test/fixtures/providers/model-from-json-1.11.0.json", "utf8"));
 
 /** Resolves `provider`'s api-key auth with an env that answers `answers` and records every name asked. */
 async function resolveAuth(provider, answers = {}) {

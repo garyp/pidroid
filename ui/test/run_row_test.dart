@@ -1,8 +1,7 @@
+import 'package:flutter_test/flutter_test.dart';
 // An extension run's row in the chat (spec §5.6 "Approvals in runs"): its headline and status,
 // with the run's approval cards under it, as under a tool call's row.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/overlay.dart';

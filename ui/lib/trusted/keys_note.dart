@@ -1,6 +1,4 @@
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Rust's line naming the saved keys an approval also lets requests use (spec C22), with a
 /// key icon: on the approval card and on a notice that grants `net:` access. The text is

@@ -5,9 +5,7 @@ import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:a2ui_flutter/basic_catalog.dart';
 import 'package:flutter/foundation.dart';
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../app_catalog.dart';
@@ -55,11 +53,11 @@ List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
 /// it is processed, or throws while it builds shows only `This surface can't be shown.`
 /// (with **Remove** when [onRemove] is set); nothing else on the page is affected (Review
 /// Focus 5). A surface its messages delete (`deleteSurface`, upstream's
-/// `SurfaceGroupModel.onSurfaceDeleted`, a2ui_core 0.10.0 `surface_group_model.dart` L36) shows
+/// `SurfaceGroupModel.onSurfaceDeleted`, a2ui_core 0.12.0 `surface_group_model.dart` L36) shows
 /// a short `Removed` line instead of its frame, without [footer].
 ///
 /// What the surface sends the agent takes upstream's renderer→agent path (plan 1d Task 16):
-/// the processor's `outboundListener` with `unifiedOutbound: true` (a2ui_core 0.10.0
+/// the processor's `outboundListener` with `unifiedOutbound: true` (a2ui_core 0.12.0
 /// `processor.dart`) gets each `ActionMessage` and each `ErrorMessage`, and this view sends
 /// its `toJson()` with the host context ([surfaceKey], [conversationId]) through
 /// [Gateway.sendUiMessage]. Actions always go (a refusal shows in a snackbar); renderer

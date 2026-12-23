@@ -126,6 +126,7 @@ async fn env_gated(gate: Arc<tokio::sync::Notify>) -> Env {
 }
 
 fn plain() -> reqwest::Client {
+    #[allow(deprecated)] // ring has no post-quantum key exchange; see rustls 0.23.48
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder().no_proxy().build().unwrap()
 }

@@ -493,6 +493,11 @@ impl Broker {
         }
     }
 
+    /// Whether `req` is allowed now for a host call of no tool call, with no side effect.
+    pub(crate) fn allows(&self, req: &Request) -> bool {
+        self.decide(req, None, None).is_ok()
+    }
+
     /// The decision on host call `req` of tool call `call` (its opened leases count, and the
     /// `conversation` grants of its thread), with no side effect: `Ok` when allowed, else
     /// `Err(None)` when it asks, or `Err(Some(reason))` when it is denied (a deny grant, or the

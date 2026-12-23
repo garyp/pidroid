@@ -30,12 +30,12 @@ build = [
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
-rolldown = { version = "=1.5.0", optional = true }
-rolldown_common = { version = "=1.5.0", optional = true }
-rolldown_fs = { version = "=1.5.0", features = ["memory"], optional = true }
-rolldown_plugin = { version = "=1.5.0", optional = true }
-rolldown_resolver = { version = "=1.5.0", optional = true }
-rolldown_error = { version = "=1.5.0", optional = true }
+rolldown = { version = "=1.5.1", optional = true }
+rolldown_common = { version = "=1.5.1", optional = true }
+rolldown_fs = { version = "=1.5.1", features = ["memory"], optional = true }
+rolldown_plugin = { version = "=1.5.1", optional = true }
+rolldown_resolver = { version = "=1.5.1", optional = true }
+rolldown_error = { version = "=1.5.1", optional = true }
 arcstr = { version = "=1.2.0", optional = true }
 anyhow = { version = "=1.0.105", optional = true }
 regex = { workspace = true, optional = true }

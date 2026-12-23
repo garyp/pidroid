@@ -1,5 +1,5 @@
-//! The workspace carries exactly one copy of oxc, 0.162.0: Rolldown 1.5.0 (the on-device bundler)
-//! depends on oxc 0.162.0, and a second copy would link twice.
+//! The workspace carries exactly one copy of oxc, 0.163.0: Rolldown 1.5.1 (the on-device bundler)
+//! depends on oxc 0.163.0, and a second copy would link twice.
 
 use std::process::Command;
 
@@ -25,5 +25,5 @@ fn one_oxc_in_the_tree() {
         .filter(|p| p["name"] == "oxc")
         .map(|p| p["version"].as_str().expect("version"))
         .collect();
-    assert_eq!(versions, ["0.162.0"], "oxc copies in the tree");
+    assert_eq!(versions, ["0.163.0"], "oxc copies in the tree");
 }

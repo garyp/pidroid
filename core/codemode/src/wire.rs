@@ -1,7 +1,7 @@
 //! What the core and a codemode child process exchange (plan 2c Task 1b), with no QuickJS in
 //! it: pidroid-core links this module alone (`default-features = false`).
 //!
-//! - The VM's message types and limits (Task 1, `protocol.d.ts` of pi-codemode 1.8.0), moved
+//! - The VM's message types and limits (Task 1, `protocol.d.ts` of pi-codemode 1.11.0), moved
 //!   here unchanged from the VM module, which re-exports them.
 //! - The frames on the two pipes: a `u32` little-endian length, then that many bytes of JSON,
 //!   at most [`MAX_FRAME_BYTES`]. The core sends one [`HostFrame::Start`], then
@@ -58,6 +58,10 @@ pub struct VmStart {
     pub code: String,
     pub tools: Vec<VmTool>,
     pub globals: Vec<VmGlobal>,
+    /// Namespaces whose tools may arrive while the script runs: a member under one of them that
+    /// `tools` lacks calls `<namespace>__<member>`.
+    #[serde(default)]
+    pub pending_namespaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_limit_bytes: Option<usize>,
     /// Snapshot for `load()`: key to JSON text.

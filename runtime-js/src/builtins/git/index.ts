@@ -14,7 +14,7 @@ import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
-import { normalizeToolPath, resolveToolPath } from "../../tool-paths.ts";
+import { toolPath } from "../../tool-paths.ts";
 import { createPullRequest } from "./pull-request.ts";
 import { addKeepingSymlinks, envFs } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
@@ -85,7 +85,7 @@ declareToolTraits("git", { untrustedContent: true });
 
 declareCapabilities("git", (args, cwd) => {
   if (typeof args.dir !== "string") return [];
-  const dir = resolveToolPath(args.dir, cwd);
+  const dir = toolPath(args.dir, cwd);
   const requests: Request[] = [...fsRequest("read", dir), ...fsRequest("write", dir)];
   const a = isObject(args.args) ? args.args : {};
   // The remote is known up front only when the call names it; a remote read from the repository's config is reached
@@ -190,7 +190,7 @@ const tool = defineTool({
     let pushesToGitHub = false;
     try {
       // The same folder the approval declaration names.
-      const abs = await env.absolutePath(normalizeToolPath(input.dir), context);
+      const abs = await env.absolutePath(input.dir, context);
       if (!abs.ok) return failure(abs.error.message);
       const dir = abs.value;
       const options: Record<string, any> = { ...raw };

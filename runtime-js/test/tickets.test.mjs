@@ -178,7 +178,7 @@ test("a_folder_without_tickets_is_said_plainly_and_create_makes_it", async () =>
 test("capabilities_name_the_tickets_folder_the_way_the_call_resolves_it", () => {
   const reqs = (tool, input) => m.declarationOf(tool).declare(input, "/files", "c").map(r => `${r.verb} ${r.path}`);
   assert.deepEqual(reqs("ticket_list", { dir: "repo" }), ["read /fs/files/repo/.tickets"]);
-  assert.deepEqual(reqs("ticket_show", { dir: "@repo", id: "x" }), ["read /fs/files/repo/.tickets"]);
+  assert.deepEqual(reqs("ticket_show", { dir: "@repo", id: "x" }), ["read /fs/files/@repo/.tickets"]);
   assert.deepEqual(reqs("ticket_write", { dir: "/files/repo" }), ["read /fs/files/repo/.tickets", "write /fs/files/repo/.tickets"]);
   assert.deepEqual(reqs("ticket_list", { dir: 5 }), []);
 });

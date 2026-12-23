@@ -820,6 +820,7 @@ impl Egress {
     /// If the I/O thread or its runtime cannot be started, or the client cannot be built.
     pub fn new(cfg: EgressConfig) -> Self {
         // Ignore the error: a provider may already be installed (by an earlier Egress).
+        #[allow(deprecated)] // ring has no post-quantum key exchange; see rustls 0.23.48
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let tls = tls_config();
@@ -972,6 +973,7 @@ pub(crate) fn tls_config() -> rustls::ClientConfig {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
+    #[allow(deprecated)] // ring has no post-quantum key exchange; see rustls 0.23.48
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

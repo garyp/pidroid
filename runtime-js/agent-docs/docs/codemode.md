@@ -1,4 +1,4 @@
-> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
+> Adapted from the pi-coding-agent 1.11.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
 
 # Codemode
 
@@ -32,17 +32,15 @@ A skill may ship codemode scripts (`scripts/*.js` using the `tools.*` API); read
 | `return value` | A top-level `return` adds the value like `text()`. |
 | `exit()` | End the script successfully. |
 | `store(key, value)` / `load(key)` | Keep small JSON values across `codemode` calls. See [Store values](#store-values). |
-| `ALL_TOOLS` | Every callable tool as `{ name, description }`, including tools the description does not list. |
-| `searchTools(query, { limit?, namespace? })` | Rank callable tools by relevance (BM25, default limit 8). Resolves to `{ name, description }[]`. |
-| `describeTool(name)` | Resolves to a tool's description and TypeScript declaration, or `undefined`. |
-| `describeNamespace(name)` | Resolves to `{ name, description?, instructions?, tools }` for a namespace such as an MCP server, or `undefined`. |
+| `ALL_TOOLS` | Every callable tool as `{ name, description }`, including tools whose declarations you have not seen. |
+| `api(...names)` | Show APIs as compact TypeScript: a namespace (its signatures, or its tool names when it is large), tools by name (their whole documentation), or `{ query, namespace?, limit? }` to search. |
 | `models` | List and run non-LLM models. See [Models](#models). |
 
 ## Call tools
 
 Every tool the session can call is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. Each method takes one object with the tool's arguments.
 
-The user's MCP servers are reached this way too (see [MCP servers](mcp.md)): call `tools.mcp__<server>__<tool>`, find tools with `searchTools()` and read a server's instructions with `describeNamespace("mcp__<server>")`.
+The user's MCP servers are reached this way too (see [MCP servers](mcp.md)): call `tools.mcp__<server>__<tool>`, and `return await api("mcp__<server>")` shows its tools and instructions.
 
 What a call resolves to depends on the tool:
 
@@ -53,7 +51,7 @@ What a call resolves to depends on the tool:
 
 A call that fails, is blocked, or gets invalid arguments rejects with an `Error` that carries the tool's error text. Use `Promise.allSettled()` to keep the results of the calls that succeed.
 
-The `codemode` section of the system prompt lists the tools scripts can call with their descriptions and TypeScript declarations: tools of no namespace first, then each namespace (for example one MCP server) with its description. Deferred tools are not listed. Listed declarations share a budget of 3000 estimated tokens; when some do not fit, the section says so. Scripts find the other tools with `searchTools()`, `describeTool()`, `describeNamespace()`, or by filtering `ALL_TOOLS`. The tools stay available to the model directly as well.
+The `codemode` section of the system prompt names the tools scripts can call that you are not offered directly: tools of no namespace by name, then each namespace (for example one MCP server) with its description. It shows no declarations: look up what a tool takes and returns with `api()`, asking for everything you need in one call, before you first use it. A namespace's tool is also `tools.<namespace>.<tool>`. The tools you are offered stay available to you directly as well.
 
 A call that needs the user's approval waits for it: the approval card appears in the chat under the codemode call, and the script's await resolves once the user answers. A denied call rejects with an Error whose message starts with CapabilityDenied. While a script waits for the user, PiDroid may stop in the background; the script resumes where it was once the user answers.
 
@@ -233,9 +231,9 @@ for (const block of result.output) {
 
 ## Limits
 
-- A script's VM has 64 MiB of memory. Running out throws `InternalError: out of memory`; filter or aggregate large data instead of accumulating it.
+- A script's VM has 64 MiB of memory. Running out usually ends the script with `InternalError: out of memory`; do not rely on `try`/`catch` or `finally` to handle it. Filter or aggregate large data instead of accumulating it.
 - At most two codemode scripts run at once. At capacity, a new script waits for a free one in arrival order; one that gets none within 60 seconds fails without running.
-- A script waiting for the user's answer on an approval card keeps its slot. If every slot is held that way, a new script fails with "No codemode worker became free": do not retry it; wait for the user's answers or ask the user to answer the pending approvals, and call tools directly meanwhile.
+- A script whose unfinished calls all wait to start (on an approval card, for example) stops and frees its slot; it resumes when one of them ends. A script keeps its slot while a call that already runs waits for the user's answer. If every slot is held that way, a new script fails with "No codemode worker became free": do not retry it; wait for the user's answers or ask the user to answer the pending approvals, and call tools directly meanwhile.
 - A script runs in its own process. Time spent computing (not waiting for tools or for the user) is limited to 10 seconds per script; past it the script is stopped and fails with a timeout.
 - A script that waits on a promise that can never settle (no tool call pending) fails immediately, since there are no timers.
 - Scripts cannot start other `codemode` scripts.

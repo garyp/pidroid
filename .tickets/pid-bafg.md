@@ -1,6 +1,6 @@
 ---
 id: pid-bafg
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-22T12:59:18Z

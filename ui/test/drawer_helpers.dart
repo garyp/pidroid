@@ -1,6 +1,5 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Opens the shell's drawer with the app bar's hamburger (Material's `Open navigation menu`).
 Future<void> openDrawer(WidgetTester tester) async {

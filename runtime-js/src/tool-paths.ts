@@ -1,17 +1,17 @@
-// A port of `@earendil-works/pi-durable` 1.6.1 `dist/tools/path-utils.js` (`normalizeToolPath`, and `resolveToolPath`
-// over the VFS environment's `absolutePath`), which the package does not export. Capability declarations resolve a
-// tool's `path` argument exactly as the upstream `read`, `write` and `edit` tools do, so the approval card and the host
-// call name the same path (spec §7.3 step 4). Keep it identical to upstream; `test/tool-paths.test.mjs` checks parity.
+// How a tool's `path` argument becomes an absolute VFS path, exactly as pi-durable's `read`, `write` and `edit` tools
+// resolve it, so a capability declaration (the approval card) names the path the tool uses (spec §7.3 step 4). The
+// resolution is pi-durable's own `dist/tools/path-utils.js`, which the package does not export, imported by path:
+// - `write` takes the path as written;
+// - `read` and `edit` take the first of its spellings that names a file (Unicode spaces, NFD accents, curly
+//   apostrophes), looked up with `env.exists`, else the path as written.
+// PiDroid's other tools take their paths as written (`toolPath`). `test/tool-paths.test.mjs` checks parity.
+export { resolveReadToolPath, resolveWriteToolPath } from "../node_modules/@earendil-works/pi-durable/dist/tools/path-utils.js";
 import { resolveVfsPath } from "./vfs-env.ts";
 
-const UNICODE_SPACES = /[  -   　]/g;
-
-export function normalizeToolPath(path: string): string {
-  const normalized = path.replace(UNICODE_SPACES, " ");
-  return normalized.startsWith("@") ? normalized.slice(1) : normalized;
-}
-
-/** The absolute VFS path a tool resolves `path` to in an environment at `cwd`. */
-export function resolveToolPath(path: string, cwd: string): string {
-  return resolveVfsPath(normalizeToolPath(path), cwd);
+/**
+ * The absolute VFS path `path`, as written, names in a `VfsExecutionEnv` at `cwd`: what `resolveWriteToolPath`
+ * answers there, for declarations that cannot wait for it.
+ */
+export function toolPath(path: string, cwd: string): string {
+  return resolveVfsPath(path, cwd);
 }

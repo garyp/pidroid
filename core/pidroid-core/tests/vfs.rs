@@ -2017,6 +2017,25 @@ async fn fs_write_asks_then_writes() {
     assert!(f.agent.notices().unwrap().is_empty());
 }
 
+/// A quiet `vfs_exists` (the lookup behind an approval card's path) of a live call that may not
+/// read is refused with no card and no notice; with a read grant it answers.
+#[tokio::test]
+async fn quiet_exists_never_asks() {
+    let s = Shared::new().await;
+    std::fs::write(s.docs.join("a.txt"), b"abc").unwrap();
+    let k = live_call(&s.f.agent, "t1").await;
+    let args = json!({"path": "/shared/docs/a.txt", "call": k, "quiet": true});
+    assert_err(
+        s.f.call("vfs_exists", args.clone()).await,
+        "permission_denied",
+        "CapabilityRequired: read /fs/shared/docs/a.txt",
+    );
+    assert!(s.f.agent.approvals().pending().unwrap().is_empty());
+    assert!(s.f.agent.notices().unwrap().is_empty());
+    s.grant(Verb::Read, "/shared", Mode::Allow);
+    assert_eq!(s.f.call("vfs_exists", args).await.unwrap(), json!(true));
+}
+
 /// Nothing is written while the card waits, and a deny leaves the file as it was.
 #[tokio::test]
 async fn fs_ask_has_no_effect_before_answer() {

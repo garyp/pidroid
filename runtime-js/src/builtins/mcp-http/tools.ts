@@ -11,6 +11,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import {
   createMcpResultSchema,
   createMcpToolName,
+  isMcpInputSchemaDeclarable,
   limitMcpContent,
   normalizeMcpInputSchema,
   toMcpModelContent,
@@ -29,24 +30,28 @@ const TOOL_NAME = /^[A-Za-z0-9._-]{1,128}$/;
 /** Where full outputs and binary resources are saved (the VFS temp dir, `vfs/ops.rs` L21). */
 const SAVED_OUTPUT_DIR = "/workspace/.tmp/mcp";
 
-/** Whether `name` is a tool name PiDroid supports; the others are left out and counted as skipped. */
-export function isSupportedToolName(name: string): boolean {
-  return TOOL_NAME.test(name);
+/**
+ * Whether PiDroid offers `tool`: its name is one PiDroid supports, and every property name of its input schema is one
+ * LLM tool APIs accept (pi-mcp `isMcpInputSchemaDeclarable`: a provider rejects the whole request over another, such as
+ * `$filter`, so one tool would fail every request that declares it). The others are left out and counted as skipped.
+ */
+export function isSupportedTool(tool: Tool): boolean {
+  return TOOL_NAME.test(tool.name) && isMcpInputSchemaDeclarable(normalizeMcpInputSchema(tool.inputSchema));
 }
 
 /**
  * Names `server`'s tools: tool name → `mcp__<server>__<tool>`, pi-mcp's `createMcpToolName`. `taken` maps each name
  * already given to its owner (`<server>\0<tool>`) across servers; it is updated, and a name stays its owner's. Tools
- * with unsupported names are left out, as are repeats of a name and tools past `MAX_MCP_TOOLS`.
+ * PiDroid does not offer (`isSupportedTool`) are left out, as are repeats of a name and tools past `MAX_MCP_TOOLS`.
  *
  * Upstream `registerTools`, pi-coding-agent 1.8.0 `index.js` L292–307: like Codex, all tools whose names sanitize to the
  * same name get the hash suffix, so which one would keep the plain name does not depend on the order of the list.
  */
 export function assignToolNames(server: string, tools: Tool[], taken: Map<string, string>): Map<string, string> {
   const kept: string[] = [];
-  for (const { name } of tools) {
+  for (const tool of tools) {
     if (kept.length === MAX_MCP_TOOLS) break;
-    if (isSupportedToolName(name) && !kept.includes(name)) kept.push(name);
+    if (isSupportedTool(tool) && !kept.includes(tool.name)) kept.push(tool.name);
   }
   const plain = kept.map(tool => createMcpToolName(server, tool));
   const current = new Set<string>();

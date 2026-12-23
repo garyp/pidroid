@@ -4,8 +4,8 @@
 // `tools.<name>`; and the `mcp_servers` system prompt section that lists the servers (section.ts). Ported from
 // pi-coding-agent 1.8.0 `dist/extensions/mcp/index.js`: `registerTools` (L281–330: the namespace, names and
 // definitions), the `tool_call` wait (L1042–1069, `waitForServers` L503–524; `DEFAULT_STARTUP_WAIT_MS` L40) and the
-// section (L1031–1040). Upstream's namespace `aliases` is left out: Durable 1.8.0's `ToolNamespace` has none
-// (`dist/harness/types.d.ts` L431–435).
+// section (L1031–1040). Upstream's namespace `aliases` is left out: Durable 1.11.0's `ToolNamespace` has none
+// (`dist/harness/types.d.ts` L493–498).
 //
 // Rust owns the configuration and every check (plan 2e Tasks 3 and 4): `mcp_config` lists the servers that are on and
 // not waiting for a token or a sign-in, with the token's placeholder in their headers (and `auth: "oauth"` for a server
@@ -27,7 +27,7 @@ import { stampTool, toolOwners } from "../install.ts";
 import { createCallNamingFetch } from "./fetch.ts";
 import { MCP_SERVERS_SECTION, renderServersSection } from "./section.ts";
 import { McpConnection, type McpServerEntry, type UnauthorizedAnswer } from "./servers.ts";
-import { assignToolNames, isSupportedToolName, mcpTool, vfsOutputSaver } from "./tools.ts";
+import { assignToolNames, isSupportedTool, mcpTool, vfsOutputSaver } from "./tools.ts";
 import { reconnectFailed, waitForServers, type WaitTarget } from "./wait.ts";
 import pkg from "./package.json";
 
@@ -50,7 +50,7 @@ type Server = {
   tools: string[];
   /** The tool list and instructions last installed, as JSON; unset before the first install. */
   installed?: string;
-  /** Tools left out because PiDroid does not support their names. */
+  /** Tools left out because PiDroid does not support their names or input schemas. */
   skipped: number;
   /** When the last connect attempt started (`Date.now()`). */
   lastAttempt: number;
@@ -131,7 +131,7 @@ function install(s: Server): void {
   const kept = new Set(registrations.map(r => r.name));
   forgetTools(s, kept);
   s.tools = [...kept];
-  s.skipped = c.tools.filter(t => !isSupportedToolName(t.name)).length;
+  s.skipped = c.tools.filter(t => !isSupportedTool(t)).length;
   for (const r of registrations) {
     const tool = c.tools.find(t => names.get(t.name) === r.name)!.name;
     toolOwners.set(r.name, { ext: MCP_EXT, ver: pkg.version });

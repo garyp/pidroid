@@ -47,7 +47,7 @@ export const Approvals = defineExtension({
         let requests: Request[] = [];
         if (declaration) {
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
-          requests = declaration.declare(call.arguments, cwd, String(api.conversationId));
+          requests = await declaration.declare(call.arguments, cwd, String(api.conversationId));
         }
         // The call's conversation and its thread (design "Conversation attribution"): Rust attributes the call's host
         // calls to the thread, which "This conversation" grants key on.

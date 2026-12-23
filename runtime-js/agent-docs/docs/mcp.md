@@ -1,4 +1,4 @@
-> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
+> Adapted from the pi-coding-agent 1.11.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
 
 # MCP servers
 
@@ -9,7 +9,7 @@ PiDroid connects to [Model Context Protocol](https://modelcontextprotocol.io) se
 Each server's tools are `mcp__<server>__<tool>`. They are deferred: they are not declared to you until you find them.
 
 - Find them with `tool_search`; the tools that match are then offered to you for the next model call.
-- Or call them from [codemode](codemode.md) scripts: `tools.mcp__<server>__<tool>(args)`, `searchTools()`, `describeNamespace("mcp__<server>")`. A script receives the complete MCP `CallToolResult`, including `content`, `structuredContent` and `isError`; a result with `isError` resolves inside a script but is reported as an error for a direct call. `image(result.content[0])` forwards an image block. Server instructions are not part of any tool description; `describeNamespace("mcp__<server>")` returns them with the server's tool names.
+- Or call them from [codemode](codemode.md) scripts: `tools.mcp__<server>__<tool>(args)`, after `return await api("mcp__<server>")` to see them. A script receives the complete MCP `CallToolResult`, including `content`, `structuredContent` and `isError`; a result with `isError` resolves inside a script but is reported as an error for a direct call. `image(result.content[0])` forwards an image block. Server instructions are not part of any tool description; `api("mcp__<server>")` in a script shows them with the server's tools.
 
 Tool names starting `mcp__` are reserved for MCP servers: an extension cannot declare one.
 

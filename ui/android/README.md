@@ -66,13 +66,13 @@ provider; it is the owner's real-key path (paste the key in the app's key field)
 | build-tools | 37.0.0 |
 | NDK | r30, `ndk;30.0.16248370` |
 | cargo-ndk | 4.1.2 (mise.toml) |
-| cargo-nextest | 0.9.152 (mise.toml; `scripts/test.sh` runs the Rust tests with it) |
-| Gradle | 9.9.2 (wrapper committed, distribution SHA-256 pinned) |
-| AGP | 9.5.2 |
+| cargo-nextest | 0.9.154 (mise.toml; `scripts/test.sh` runs the Rust tests with it) |
+| Gradle | 9.9.4 (wrapper committed, distribution SHA-256 pinned) |
+| AGP | 9.5.3 |
 | Kotlin Gradle plugin | 2.4.21 (AGP 9 built-in Kotlin; pinned from the root `build.gradle.kts`) |
 | Node | the version `runtime-js` uses |
 | Flutter | 3.50.1 (Dart 3.14.0), installed by mise (mise.toml; the SHA-256 is in mise.lock) |
-| flutter_rust_bridge_codegen | 2.13.0 (mise.toml; cargo-expand 1.0.127 with it) |
+| flutter_rust_bridge_codegen | 2.13.0 (mise.toml; cargo-expand 1.0.130 with it) |
 
 Install the SDK and NDK with mise. `ANDROID_HOME` is yours to choose: an `ANDROID_HOME` already in your environment
 wins; when it is unset, mise uses the directory its `android-sdk` plugin installs into (mise.toml `[env]`). Nothing in

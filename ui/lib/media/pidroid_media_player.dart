@@ -20,9 +20,7 @@
 import 'dart:async';
 import 'dart:io';
 
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
 
 import '../gateway/gateway.dart';

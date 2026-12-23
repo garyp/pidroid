@@ -151,9 +151,9 @@
       {
         "api": "anthropic-messages",
         "type": "chat",
-        "id": "MiniMax-M2.7",
+        "id": "DeepSeek-Flash",
         "baseUrl": "https://api.minimax.io/anthropic",
-        "images": false
+        "images": true
       }
     ]
   },
@@ -163,9 +163,9 @@
       {
         "api": "anthropic-messages",
         "type": "chat",
-        "id": "MiniMax-M2.7",
+        "id": "DeepSeek-Flash",
         "baseUrl": "https://api.minimaxi.com/anthropic",
-        "images": false
+        "images": true
       }
     ]
   },
@@ -296,7 +296,7 @@
       {
         "api": "openai-completions",
         "type": "chat",
-        "id": "big-pickle",
+        "id": "amazon-ergo-1.0",
         "baseUrl": "https://opencode.ai/inference/openai/v1",
         "images": false
       },
@@ -336,7 +336,7 @@
       {
         "api": "typesafe-system-one",
         "type": "classifier",
-        "id": "~liquid/d1-latest",
+        "id": "~google/gemini-decision-latest",
         "baseUrl": "https://openrouter.ai/api/v1",
         "images": true
       },
@@ -350,7 +350,7 @@
       {
         "api": "openrouter-images",
         "type": "image",
-        "id": "black-forest-labs/flux-3-image",
+        "id": "black-forest-labs/flux-3-1-image",
         "baseUrl": "https://openrouter.ai/api/v1",
         "images": true
       }
@@ -513,7 +513,7 @@
       {
         "api": "openai-completions",
         "type": "chat",
-        "id": "glm-4.7",
+        "id": "glm-5.3",
         "baseUrl": "https://api.z.ai/api/coding/paas/v4",
         "images": false
       }

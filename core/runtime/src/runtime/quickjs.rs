@@ -5,6 +5,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::Future;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,8 +17,8 @@ use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::promise::MaybePromise;
 use rquickjs::{
-    qjs, Array, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, Module,
-    Object, Persistent, Promise, TypedArray, Value,
+    qjs, Array, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, JobError,
+    Module, Object, Persistent, Promise, TypedArray, Value,
 };
 
 use super::cpu::ThreadCpuClock;
@@ -36,6 +38,9 @@ pub(super) struct Tripwire {
     cpu_cause: AtomicBool,
     /// Set with `poisoned` when the heap reached its cap ([`Tripwire::trip_heap`]).
     heap_cause: AtomicBool,
+    /// Set when a job ended out of memory: like a CPU trip, it may belong to no command's
+    /// result, so the actor reports it as `HeapExhausted` to the first command that observes it.
+    oom_in_job: AtomicBool,
     /// Allocations the heap cap refused so far ([`Tripwire::heap_refused`]).
     heap_refusals: AtomicU64,
     /// Woken whenever `poisoned` is set, so commands whose JS was killed without settling the
@@ -82,6 +87,16 @@ impl Tripwire {
         self.set();
     }
 
+    pub(super) fn oom_in_job(&self) -> bool {
+        self.oom_in_job.load(Ordering::Relaxed)
+    }
+
+    /// Poisons the actor because a job ran out of memory.
+    fn trip_heap_in_job(&self) {
+        self.oom_in_job.store(true, Ordering::Relaxed);
+        self.trip_heap();
+    }
+
     /// Called by [`CappedAllocator`] at each allocation it refuses: notes the installed
     /// extension on the JS stack, if any (the latest one wins; a refusal with no extension
     /// code running, such as [`Engine::heap_at_cap`]'s probe, changes nothing).
@@ -113,8 +128,8 @@ impl Tripwire {
     /// The first frame of the JS stack, from the top, whose function was compiled from an
     /// installed extension's module (`ext:<name>@<version>/<path>`), as `<name>@<version>`.
     ///
-    /// Upstream: quickjs-ng's `JS_GetScriptOrModuleName(ctx, n)` (rquickjs-sys 0.14.0
-    /// `quickjs.c` L31710) is the file name of the function `n` frames down, `JS_ATOM_NULL`
+    /// Upstream: quickjs-ng's `JS_GetScriptOrModuleName(ctx, n)` (rquickjs-sys 0.15.0
+    /// `quickjs.c` L32083) is the file name of the function `n` frames down, `JS_ATOM_NULL`
     /// for a native frame or past the stack's end. Module names are the file names of their
     /// functions, and only the loader (`pidroid_core::ext::loader`) names modules `ext:…`; code
     /// compiled by `eval` or `new Function` is `<input>` and is passed over. Allocation-free
@@ -395,14 +410,21 @@ impl SliceClock {
 /// How many jobs [`Engine::flush`] runs between yields to the actor's other tasks.
 const FLUSH_YIELD_EVERY: u32 = 128;
 
-/// A module namespace kept alive across `async_with` scopes.
+/// A JS value kept alive across `with` and `async_with` scopes.
 #[derive(Clone)]
-struct Namespace(Persistent<Object<'static>>);
+struct Held<T>(Persistent<T>);
 
 // SAFETY: a `Persistent` holds a raw runtime pointer and is therefore `!Send`. The `parallel`
-// feature makes `async_with` demand `Send` closures, but every `Namespace` is created, moved
-// and dropped on the single actor thread that owns the runtime; it never crosses threads.
-unsafe impl Send for Namespace {}
+// feature makes `with` and `async_with` demand `Send` closures and results, but every `Held` is
+// created, moved and dropped on the single actor thread that owns the runtime; it never crosses
+// threads.
+unsafe impl<T> Send for Held<T> {}
+
+/// A module namespace.
+type Namespace = Held<Object<'static>>;
+
+/// A value that may be a promise.
+type Pending = Held<Value<'static>>;
 
 pub(super) struct Engine {
     // Field order is drop order: namespaces must go before the context and runtime.
@@ -480,7 +502,8 @@ impl Engine {
             .await;
             res.map_err(|e| js_error(&ctx, e, &init_trip))
         })
-        .await?;
+        .await
+        .map_err(|e| RuntimeError::Js(format!("runtime setup: {e}")))??;
         let engine = Self {
             modules: RefCell::new(HashMap::new()),
             ctx,
@@ -493,8 +516,8 @@ impl Engine {
         Ok(engine)
     }
 
-    /// Runs the jobs (microtasks and settled native futures) left queued after a command, within
-    /// the command's own slice, then wakes the [`Engine::drive`] future.
+    /// Runs the JS jobs left queued after a command, within the command's own slice (native
+    /// futures are left to the drive future), then wakes the [`Engine::drive`] future.
     ///
     /// `WithFuture` stops running jobs once a command's own future is ready, so a call that
     /// returns synchronously would otherwise leave its microtasks queued until the next wake.
@@ -504,10 +527,10 @@ impl Engine {
     /// and host futures keep progressing between commands (their own jobs are run by whichever
     /// future polls the scheduler, right after they settle).
     ///
-    /// Returns `CpuBudgetExceeded` or `HeapExhausted` when a job hits a limit; any other
-    /// uncaught job error is logged. Does nothing once the runtime is poisoned. Yields to the
-    /// other actor tasks every [`FLUSH_YIELD_EVERY`] jobs, so an endless chain of jobs that
-    /// each settle at once (a JS loop over an instant host call) cannot starve them.
+    /// A job that throws is handled as [`job_failed`] says; the error it returns ends the
+    /// flush. Does nothing once the runtime is poisoned. Yields to the other actor tasks every
+    /// [`FLUSH_YIELD_EVERY`] jobs, so an endless chain of jobs that each settle at once (a JS
+    /// loop over an instant host call) cannot starve them.
     pub(super) async fn flush(&self) -> Result<(), RuntimeError> {
         // Poisoned: running jobs is pointless, and nothing needs the drive future re-woken.
         if self.trip.is_set() {
@@ -517,32 +540,77 @@ impl Engine {
         // between), so its jobs share the slice the command started.
         let mut ran = 0u32;
         loop {
-            match self.rt.execute_pending_job().await {
-                Ok(true) => {
-                    ran = ran.wrapping_add(1);
-                    if ran.is_multiple_of(FLUSH_YIELD_EVERY) {
-                        tokio::task::yield_now().await;
-                    }
-                }
-                Ok(false) => break,
-                Err(exc) => {
-                    // `AsyncJobException` is not exported; its context is the job's context.
-                    let trip = self.trip.clone();
-                    let err = exc
-                        .0
-                        .with(move |ctx| js_error(&ctx, rquickjs::Error::Exception, &trip))
-                        .await;
-                    match err {
-                        RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted => {
-                            return Err(err)
-                        }
-                        other => log::error!(target: "pidroid::js", "uncaught in job: {other}"),
-                    }
-                }
+            let trip = self.trip.clone();
+            // One job at a time, so the flush can yield between them.
+            let step = self.ctx.with(move |ctx| run_job(&ctx, &trip)).await?;
+            if !step {
+                break;
+            }
+            ran = ran.wrapping_add(1);
+            if ran.is_multiple_of(FLUSH_YIELD_EVERY) {
+                tokio::task::yield_now().await;
             }
         }
         self.ctx.with(|ctx| ctx.spawn(async {})).await;
         Ok(())
+    }
+
+    /// [`job_failed`] for the error [`AsyncContext::async_with`] and [`AsyncRuntime::drive`]
+    /// report for a job that threw.
+    async fn job_error(&self, error: JobError) -> Result<(), RuntimeError> {
+        let trip = self.trip.clone();
+        self.ctx
+            .with(move |ctx| {
+                match error.into_value(&ctx) {
+                    Ok(exception) => {
+                        let _ = ctx.throw(exception);
+                        job_failed(&ctx, &trip)
+                    }
+                    // Evicted from rquickjs's bounded queue before it was read: what killed the
+                    // job is unknown, so the engine cannot be trusted to settle its promises.
+                    Err(e) => {
+                        log::error!(target: "pidroid::js", "lost the error of a failed job: {e}");
+                        trip.set();
+                        Err(RuntimeError::Poisoned)
+                    }
+                }
+            })
+            .await
+    }
+
+    /// Awaits `pending` (a promise, or any other value) and converts what it settles to with
+    /// `then`, running jobs and spawned futures meanwhile.
+    ///
+    /// rquickjs cancels an [`AsyncContext::async_with`] closure when any job throws, whichever
+    /// command's chain the job belongs to. The JS carries on: the promise is held outside the
+    /// closure and awaited again, so only an error [`job_failed`] reports ends the command.
+    async fn settled<T: Send + 'static>(
+        &self,
+        pending: Pending,
+        then: impl for<'js> FnOnce(&Ctx<'js>, Value<'js>) -> rquickjs::Result<T> + Copy + Send,
+    ) -> Result<T, RuntimeError> {
+        loop {
+            let pending = pending.clone();
+            let trip = self.trip.clone();
+            let res = self
+                .ctx
+                .async_with(async move |ctx| -> Result<T, RuntimeError> {
+                    // Capture the whole `Send` wrapper, not just its `!Send` field.
+                    let pending = pending;
+                    let res: rquickjs::Result<T> = async {
+                        let value = pending.0.restore(&ctx)?;
+                        let value: Value = MaybePromise::from_value(value).into_future().await?;
+                        then(&ctx, value)
+                    }
+                    .await;
+                    res.map_err(|e| js_error(&ctx, e, &trip))
+                })
+                .await;
+            match res {
+                Ok(res) => return res,
+                Err(error) => self.job_error(error).await?,
+            }
+        }
     }
 
     /// Flushes jobs after a command (see [`Engine::flush`]). A limit hit by the flush replaces
@@ -563,9 +631,9 @@ impl Engine {
     }
 
     /// Whether the heap is at or near the cap: QuickJS cannot allocate another 1/16 of it.
-    /// QuickJS's "out of memory" is a catchable `InternalError` and can also be raised inside
-    /// a job run by [`Engine::drive`], so the actor checks this around every command instead
-    /// of relying on the error reaching a command result. The check is a single probe
+    /// An allocation can be refused where no error reaches a command result (a rejection nobody
+    /// awaits, a refusal the engine handles itself), so the actor checks this around every
+    /// command. The check is a single probe
     /// allocation through QuickJS's accounting (O(1)); `memory_usage()` walks the whole heap.
     pub(super) async fn heap_at_cap(&self) -> bool {
         let probe = (self.heap_bytes / 16).max(1);
@@ -586,9 +654,25 @@ impl Engine {
             .await
     }
 
-    /// Future that drives spawned JS futures (host promises, timers) between calls.
-    pub(super) fn drive(&self) -> rquickjs::runtime::DriveFuture {
-        self.rt.drive()
+    /// Future that drives spawned JS futures (host promises, timers) between calls, until the
+    /// runtime is dropped. A job that throws here is handled as [`job_failed`] says: a limit
+    /// it reports poisons the actor, which ends the commands waiting on the engine.
+    pub(super) fn drive(self: &Rc<Self>) -> impl Future<Output = ()> + 'static {
+        // Weak: the engine's owner decides when it goes away.
+        let engine = Rc::downgrade(self);
+        let mut drive = Box::pin(self.rt.drive());
+        async move {
+            // `drive` resolves at each failed job, and continues with the rest when polled again.
+            while let Err(error) = drive.as_mut().await {
+                let Some(engine) = engine.upgrade() else {
+                    return;
+                };
+                // The error poisons the actor where it has to; there is no command to tell.
+                let _ = engine.job_error(error).await;
+                drop(engine);
+                tokio::task::yield_now().await;
+            }
+        }
     }
 
     pub(super) async fn load_module(
@@ -609,22 +693,27 @@ impl Engine {
         }
         let key = name.clone();
         let trip = self.trip.clone();
-        let ns = self
+        let evaluated = self
             .ctx
-            .async_with(async move |ctx| -> Result<Namespace, RuntimeError> {
-                let res: rquickjs::Result<Namespace> = async {
+            .with(move |ctx| -> Result<(Namespace, Pending), RuntimeError> {
+                let res: rquickjs::Result<(Namespace, Pending)> = (|| {
                     let declared = match code {
                         ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source)?,
                         ModuleCode::Bytecode(bytes) => load_bytecode_as(&ctx, &name, bytes)?,
                     };
                     let (module, done) = declared.eval()?;
-                    done.into_future::<Value>().await?;
-                    Ok(Namespace(Persistent::save(&ctx, module.namespace()?)))
-                }
-                .await;
+                    Ok((
+                        Held(Persistent::save(&ctx, module.namespace()?)),
+                        Held(Persistent::save(&ctx, done.into_value())),
+                    ))
+                })();
                 res.map_err(|e| js_error(&ctx, e, &trip))
             })
             .await;
+        let ns = match evaluated {
+            Ok((ns, done)) => self.settled(done, |_, _| Ok(())).await.map(|()| ns),
+            Err(e) => Err(e),
+        };
         if trust == Trust::Bundled {
             self.slice.end_trusted();
         }
@@ -649,11 +738,12 @@ impl Engine {
             return Err(RuntimeError::CpuBudgetExceeded);
         }
         let trip = self.trip.clone();
-        self.ctx
-            .async_with(async move |ctx| -> Result<Message, RuntimeError> {
+        let returned = self
+            .ctx
+            .with(move |ctx| -> Result<Pending, RuntimeError> {
                 // Capture the whole `Send` wrapper, not just its `!Send` field.
                 let ns = ns;
-                let res: rquickjs::Result<Message> = async {
+                let res: rquickjs::Result<Pending> = (|| {
                     let ns = ns.0.restore(&ctx)?;
                     let f: Function = ns.get(export.as_str())?;
                     let args = decode_json(&ctx, &args.json, args.bufs)?;
@@ -662,12 +752,12 @@ impl Engine {
                     })?;
                     let args: Vec<Value> = args.iter().collect::<rquickjs::Result<_>>()?;
                     let ret: Value = f.call((Rest(args),))?;
-                    let ret: Value = MaybePromise::from_value(ret).into_future().await?;
-                    encode_json(&ctx, ret)
-                }
-                .await;
+                    Ok(Held(Persistent::save(&ctx, ret)))
+                })();
                 res.map_err(|e| js_error(&ctx, e, &trip))
             })
+            .await?;
+        self.settled(returned, |ctx, value| encode_json(ctx, value))
             .await
     }
 
@@ -752,7 +842,7 @@ fn load_bytecode_as<'js>(
 /// declares `chunks` (name, source) for the imports QuickJS resolves while compiling (quickjs-ng
 /// `__JS_EvalInternal` calls `js_resolve_module` also for `JS_EVAL_FLAG_COMPILE_ONLY`): upstream's
 /// `BuiltinResolver` (relative names against the importer's directory) and `BuiltinLoader`
-/// (rquickjs 0.14.0 `src/loader/builtin_{resolver,loader}.rs`). Only the module's own function is
+/// (rquickjs 0.15.0 `src/loader/builtin_{resolver,loader}.rs`). Only the module's own function is
 /// written; its imports stay names, resolved again at load.
 ///
 /// Written little-endian, as every target ABI is. `strip_source` keeps the functions' source text
@@ -852,7 +942,7 @@ impl Resolver for SourceResolver {
 
 /// QuickJS's module loader over a [`ModuleSource`], called only for resolved names not loaded
 /// yet: it declares the source under that name, or reads bytecode that passes
-/// [`check_bytecode_header`] and was compiled under that name (as upstream's `loader::Bundle` reads embedded bytecode, rquickjs 0.14.0
+/// [`check_bytecode_header`] and was compiled under that name (as upstream's `loader::Bundle` reads embedded bytecode, rquickjs 0.15.0
 /// `src/loader/bundle.rs`); QuickJS links and evaluates it.
 struct SourceLoader(Arc<dyn ModuleSource>);
 
@@ -1155,19 +1245,58 @@ fn interrupted(ctx: &Ctx<'_>) -> rquickjs::Error {
     ctx.throw(exc)
 }
 
-/// The message of QuickJS's `InternalError` for an allocation over the memory limit.
+/// The message of QuickJS's `InternalError` for an allocation over the memory limit (the
+/// regular-expression engine's own refusal continues it: `out of memory in regexp execution`).
 const OUT_OF_MEMORY: &str = "out of memory";
+
+/// Runs one queued job; `false` when the queue is empty. A job that threw is handled as
+/// [`job_failed`] says.
+fn run_job(ctx: &Ctx<'_>, trip: &Tripwire) -> Result<bool, RuntimeError> {
+    let mut job_ctx = std::mem::MaybeUninit::<*mut qjs::JSContext>::uninit();
+    // SAFETY: `ctx` is live and its runtime locked; `job_ctx` is only an out-parameter.
+    let ran = unsafe {
+        let rt = qjs::JS_GetRuntime(ctx.as_raw().as_ptr());
+        qjs::JS_ExecutePendingJob(rt, job_ctx.as_mut_ptr())
+    };
+    match ran {
+        0 => Ok(false),
+        1 => Ok(true),
+        // The engine has one context, so the job's exception is pending on `ctx`.
+        _ => job_failed(ctx, trip).map(|()| true),
+    }
+}
+
+/// Decides what the exception pending on `ctx`, thrown out of a job, means for the engine.
+///
+/// A promise reaction turns a catchable error into a rejection, so a job throws one only from a
+/// callback with no promise (a `FinalizationRegistry` cleanup): it is logged, and nothing else
+/// is affected. Anything [`js_error`] does not class as `Js` ends the engine.
+fn job_failed(ctx: &Ctx<'_>, trip: &Tripwire) -> Result<(), RuntimeError> {
+    match js_error(ctx, rquickjs::Error::Exception, trip) {
+        e @ (RuntimeError::CpuBudgetExceeded | RuntimeError::Poisoned) => Err(e),
+        RuntimeError::HeapExhausted => {
+            trip.trip_heap_in_job();
+            Err(RuntimeError::HeapExhausted)
+        }
+        e => {
+            log::error!(target: "pidroid::js", "uncaught in job: {e}");
+            Ok(())
+        }
+    }
+}
 
 /// Converts an rquickjs error into a [`RuntimeError`], taking the pending exception if any.
 ///
-/// Limits are classified by state, never by text JS controls: an uncatchable exception (only
-/// an interrupt makes one; JS cannot) or a CPU trip of `trip` is `CpuBudgetExceeded`, except
-/// that an interrupt of a runtime poisoned otherwise (shut down) is `Poisoned`. An
-/// out-of-memory `InternalError` object is `HeapExhausted`; JS could construct a lookalike,
-/// but that only poisons its own runtime, as exhausting the heap itself would. So is a `null`
-/// exception once the heap cap has refused an allocation: QuickJS throws `null` when it cannot
-/// allocate its "out of memory" error (`throw null` after a refusal poisons only its own
-/// runtime too). Everything else is `Js`, with the exception's text.
+/// A CPU limit is classified by state: a CPU trip of `trip` is `CpuBudgetExceeded`. Only an
+/// interrupt raised for a set `trip` is uncatchable and reads `interrupted`, so an uncatchable
+/// exception of a runtime poisoned otherwise (shut down) is `Poisoned`. An out-of-memory
+/// `InternalError` object is `HeapExhausted`; JS could construct a lookalike, but that only
+/// poisons its own runtime, as exhausting the heap itself would. So is a `null` exception once
+/// the heap cap has refused an allocation: QuickJS throws `null` when it cannot allocate its
+/// "out of memory" error (`throw null` after a refusal poisons only its own runtime too).
+/// Any other uncatchable exception (an engine `InternalError`, such as a string too long)
+/// poisons the runtime too: it skipped the `catch` and `finally` blocks of the JS it left, so
+/// that JS's state cannot be trusted. Everything else is `Js`, with the exception's text.
 fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError {
     if matches!(e, rquickjs::Error::Allocation) {
         return RuntimeError::HeapExhausted;
@@ -1176,20 +1305,23 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError 
         return RuntimeError::Js(e.to_string());
     }
     let exc = ctx.catch();
-    // SAFETY: `exc` is a live value of this context; this only reads a flag on the object.
-    let uncatchable = unsafe { qjs::JS_IsUncatchableError(exc.as_raw()) };
+    let uncatchable = exc.is_uncatchable_error();
     // Poisoned by something else than the watchdog (`RuntimeHandle::shutdown`, a heap trip):
     // the interrupt that stopped this JS is no CPU limit.
     if uncatchable && trip.is_set() && !trip.cpu_cause() {
         return RuntimeError::Poisoned;
     }
-    if uncatchable || trip.cpu_cause() {
+    if trip.cpu_cause() {
         return RuntimeError::CpuBudgetExceeded;
     }
     let oom = exc
         .as_object()
         .and_then(|o| Exception::from_object(o.clone()))
-        .is_some_and(|x| x.message().as_deref() == Some(OUT_OF_MEMORY));
+        .is_some_and(|x| {
+            x.get::<_, String>("name")
+                .is_ok_and(|n| n == "InternalError")
+                && x.message().is_some_and(|m| m.starts_with(OUT_OF_MEMORY))
+        });
     if oom || (exc.is_null() && trip.heap_refusals() > 0) {
         return RuntimeError::HeapExhausted;
     }
@@ -1197,6 +1329,11 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError 
         Ok(s) => s.0,
         Err(_) => "<unprintable exception>".to_string(),
     };
+    if uncatchable {
+        log::error!(target: "pidroid::js", "uncatchable error: {text}");
+        trip.set();
+        return RuntimeError::Poisoned;
+    }
     RuntimeError::Js(text)
 }
 

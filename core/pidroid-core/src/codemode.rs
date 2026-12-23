@@ -59,6 +59,10 @@ pub const MAX_CODEMODE_OUTPUT_CHARS: usize = 16_777_216;
 /// Most `text()`, `image()` and `console` calls in one run (prelude L292–309).
 pub const MAX_CODEMODE_OUTPUT_ITEMS: usize = 100_000;
 
+/// Longest name of a pending namespace's tool a script may call: no tool was declared under it
+/// for the core to compare with.
+const MAX_PENDING_TOOL_NAME_BYTES: usize = 256;
+
 /// Why a run failed with `kind: "sandbox"` when its child died without the core killing it
 /// twice, or once with no re-run possible, or when the re-run differed.
 pub const STOPPED_UNEXPECTEDLY: &str = "the script's process stopped unexpectedly";
@@ -169,9 +173,12 @@ struct State {
     call_bytes: usize,
     output_chars: usize,
     output_items: usize,
-    /// The start's tool and global names: the only names a call may carry.
+    /// The start's tool and global names: the only names a call may carry, besides a tool of
+    /// a pending namespace.
     tool_names: HashSet<String>,
     global_names: HashSet<String>,
+    /// The start's pending namespaces: a tool call may also name `<namespace>__<tool>`.
+    pending_namespaces: Vec<String>,
     /// Run once the run has ended and its child is reaped ([`CodemodeProcess::on_end`]).
     on_end: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -231,7 +238,13 @@ impl State {
                     VmCallTarget::Tool => &self.tool_names,
                     VmCallTarget::Global => &self.global_names,
                 };
-                if !names.contains(name) {
+                let pending = *target == VmCallTarget::Tool
+                    && name.len() <= MAX_PENDING_TOOL_NAME_BYTES
+                    && self.pending_namespaces.iter().any(|namespace| {
+                        name.strip_prefix(namespace.as_str())
+                            .is_some_and(|rest| rest.starts_with("__"))
+                    });
+                if !names.contains(name) && !pending {
                     // Not echoed: the name may be huge.
                     return Err(Refused::Breach(format!(
                         "a call to a {target:?} the script was not given ({} bytes)",
@@ -584,6 +597,7 @@ impl CodemodeProcess {
     ) -> Result<Self, String> {
         let tool_names = start.tools.iter().map(|t| t.name.clone()).collect();
         let global_names = start.globals.iter().map(|g| g.name.clone()).collect();
+        let pending_namespaces = start.pending_namespaces.clone();
         let frame = encode_frame(&HostFrame::Start(StartFrame {
             start,
             limits,
@@ -623,6 +637,7 @@ impl CodemodeProcess {
                 output_items: 0,
                 tool_names,
                 global_names,
+                pending_namespaces,
                 on_end: None,
             }),
             changed: Condvar::new(),
@@ -1348,6 +1363,7 @@ mod tests {
             code: "return 1".into(),
             tools: vec![],
             globals: vec![],
+            pending_namespaces: vec![],
             memory_limit_bytes: None,
             store: BTreeMap::new(),
             deterministic: None,

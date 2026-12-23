@@ -1,8 +1,7 @@
 import 'dart:convert';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/conversation/inline_surface.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
@@ -233,7 +232,7 @@ void main() {
     expect(codemodeRenders(createTracker('c1')), isNull);
   });
 
-  // The agent deletes a surface (upstream `onSurfaceDeleted`, a2ui_core 0.10.0
+  // The agent deletes a surface (upstream `onSurfaceDeleted`, a2ui_core 0.12.0
   // `surface_group_model.dart` L36): its row shows a short "Removed" line in place of the
   // frame, with no Pin button. Home's pins are not touched.
   testWidgets('deleted_surface_shows_removed', (tester) async {

@@ -47,7 +47,7 @@ fn no_rolldown_without_build() {
     // Control: the same query sees Rolldown with the feature on.
     let with_build = tree(&["--features", "build"]);
     assert!(
-        with_build.lines().any(|l| l.starts_with("rolldown v1.5.0")),
+        with_build.lines().any(|l| l.starts_with("rolldown v1.5.1")),
         "{with_build}"
     );
 }

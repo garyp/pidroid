@@ -29,9 +29,9 @@ const files = walk(out);
 const ADAPTED = ["README.md", "docs/how-pi-works.md", "docs/extensions.md", "docs/skills.md", "docs/codemode.md"];
 /** PiDroid's own docs: no attribution line, but their links resolve like the adapted docs'. */
 const OWN = ["docs/extension-ui.md", "docs/own-code.md"];
-/** The attribution line of an adapted doc: every adapted doc follows pi-coding-agent 1.8.0. */
+/** The attribution line of an adapted doc: every adapted doc follows pi-coding-agent 1.11.0. */
 const attribution = () =>
-  "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).";
+  "> Adapted from the pi-coding-agent 1.11.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).";
 const read = rel => fs.readFileSync(path.join(out, rel), "utf8");
 
 test("buildResources reports what it wrote", () => {

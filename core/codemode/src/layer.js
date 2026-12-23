@@ -1,8 +1,8 @@
 // The codemode VM's determinism layer (plan 2c Task 1), evaluated before upstream's prelude in
 // deterministic mode. quickjs-wasi gets these semantics from WASI hooks (pi-codemode 1.8.0
 // `dist/runtime/vm.js` L66-92, L132-141); native quickjs-ng reads the process's clock, random
-// seed and timezone instead (rquickjs-sys 0.14.0 `quickjs/quickjs.c` L2884, L49093-49141,
-// L57628, L62959-62970), so they are rebuilt here before the prelude freezes the built-ins:
+// seed and timezone instead (rquickjs-sys 0.15.0 `quickjs/quickjs.c` L2954-2962, L49621-49670,
+// L58224, L63560-63578), so they are rebuilt here before the prelude freezes the built-ins:
 //
 // - Clock: `Date.now()` and `new Date()` read `Math.round(readNow())`, `performance.now()` reads
 //   `Math.round(readNow() - startedAt)` and `performance.timeOrigin` is 0, which is what quickjs
@@ -10,9 +10,9 @@
 //   startedAt) ms; both 0 while the context is created). `readNow` is the run's clock, kept by
 //   Rust; it never goes backwards.
 // - Randomness: `Math.random()` is quickjs-ng's own generator (xorshift64*, quickjs.c
-//   L48976-49003) seeded as upstream's VM seeds it: the realtime clock reads seed + 1
+//   L49509-49530) seeded as upstream's VM seeds it: the realtime clock reads seed + 1
 //   microseconds while the context is created, and the context takes one draw for its hash seed
-//   (quickjs.c L2884-2888). So the values equal upstream's (deterministic.test.ts L407-410).
+//   (quickjs.c L2954-2962). So the values equal upstream's (deterministic.test.ts L407-410).
 // - Timezone: UTC. Every local-time method is the UTC one, `getTimezoneOffset()` is 0, the
 //   `to*String` family formats as quickjs-ng's `get_date_string` does with offset 0 (quickjs.c
 //   L57525-57625), and `Date.parse` is a port of quickjs-ng's parser (quickjs.c L57713-58180)

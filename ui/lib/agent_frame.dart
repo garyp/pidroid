@@ -1,6 +1,4 @@
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The box around everything an agent draws (an A2UI surface, a feed row): clipped, inset
 /// 8 dp, with an `outlineVariant` border. Agent content cannot paint outside it, so it can

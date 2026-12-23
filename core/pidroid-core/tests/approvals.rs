@@ -62,13 +62,18 @@ fn notes(dir: &Path) -> PathBuf {
 
 /// The one pending approval, checked to be the card for writing `/files/notes.md`.
 fn the_card(pending: &[PendingApproval]) -> PendingApproval {
+    card_for(pending, "notes.md")
+}
+
+/// The one pending approval, checked to be the card for writing `/files/<name>`.
+fn card_for(pending: &[PendingApproval], name: &str) -> PendingApproval {
     assert_eq!(pending.len(), 1, "{pending:?}");
     let p = pending[0].clone();
     assert_eq!(p.request.verb(), Verb::Write);
-    assert_eq!(p.request.path().as_str(), "/fs/files/notes.md");
-    assert_eq!(p.request.to_string(), "write /fs/files/notes.md");
+    assert_eq!(p.request.path().as_str(), format!("/fs/files/{name}"));
+    assert_eq!(p.request.to_string(), format!("write /fs/files/{name}"));
     assert!(p.request.args().is_empty());
-    assert_eq!(p.description, "Change files at /files/notes.md");
+    assert_eq!(p.description, format!("Change files at /files/{name}"));
     assert_eq!(p.tool, "write");
     assert!(p.once_allowed);
     p
@@ -481,7 +486,7 @@ async fn declared_path_matches_host_call() {
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
-    let card = the_card(&agent.approvals().pending().unwrap());
+    let card = card_for(&agent.approvals().pending().unwrap(), "@notes.md");
     agent
         .approvals()
         .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
@@ -489,7 +494,8 @@ async fn declared_path_matches_host_call() {
         .unwrap();
     let wake = within("resume", agent.resume()).await.unwrap();
     assert!(!wake.active, "{wake:?}");
-    assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+    let written = dir.path().join("vfs/files/@notes.md");
+    assert_eq!(std::fs::read_to_string(written).unwrap(), "hi");
     let results = tool_results(&agent).await;
     assert!(
         results.iter().any(|t| t.contains("Successfully wrote")),

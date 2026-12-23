@@ -5,12 +5,14 @@
 import type { ConversationId, DocumentReader, Harness, SignalResult, TaskId } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { defineSignal } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { lit, num, obj, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Request, Verb } from "./generated/capabilities";
 import { hostCall } from "./host.ts";
 import { fsPath as fsResourcePath, mcpPath, modelPath, netPath, schedulePath, SURFACES_PATH } from "./paths.ts";
-import { resolveToolPath } from "./tool-paths.ts";
+import { resolveReadToolPath, toolPath } from "./tool-paths.ts";
+import { resolveVfsPath } from "./vfs-env.ts";
 
 export type { Request, Verb };
 
@@ -33,7 +35,7 @@ export const NotificationTapped = defineSignal({
 });
 
 /** What a call of a tool uses, from its arguments, its conversation's cwd and the conversation's id. */
-type Declare = (args: JsonObject, cwd: string, conversationId: string) => Request[];
+type Declare = (args: JsonObject, cwd: string, conversationId: string) => Request[] | Promise<Request[]>;
 /** The agent's explanation for a call, shown on its approval card marked "the agent says". */
 type AgentSays = (args: JsonObject) => string | undefined;
 export type Declaration = { declare: Declare; agentSays?: AgentSays };
@@ -219,7 +221,7 @@ export function resolveTemplate(t: unknown, args: JsonObject, cwd: string): Requ
   switch (targets[0]) {
     case "file": {
       if (filled !== undefined || verb === "call") return undefined;
-      const [r] = fsRequest(verb, resolveToolPath(value, cwd));
+      const [r] = fsRequest(verb, toolPath(value, cwd));
       return r;
     }
     case "url": {
@@ -237,9 +239,35 @@ export function resolveTemplate(t: unknown, args: JsonObject, cwd: string): Requ
   }
 }
 
-/** `<op> /fs…` for the call's `path` argument, resolved as the upstream tool resolves it. */
+/**
+ * The file `read` and `edit` open for `path` at `cwd`: upstream's own lookup (`resolveReadToolPath`) over
+ * `vfs_exists`. The lookup runs before the call's gate, so it asks `quiet`ly: Rust answers only where `read` is allowed
+ * without asking, and files no card or notice elsewhere. Where it cannot answer, the path as written is declared; the
+ * tool's own access to another spelling is then authorized, on its own card if need be, as it is made.
+ */
+async function readToolPath(path: string, cwd: string): Promise<string> {
+  const env = {
+    absolutePath: async (p: string) => ({ ok: true, value: resolveVfsPath(p, cwd) }),
+    exists: async (p: string) => {
+      const res = await hostCall<{ ok: boolean; value?: boolean; error?: { message: string } }>("vfs_exists", { path: p, quiet: true });
+      return res.ok ? res : { ok: false, error: new Error(res.error?.message) };
+    },
+  };
+  try {
+    return (await resolveReadToolPath(env as unknown as ExecutionEnv, path, BACKGROUND_CONTEXT)).absolutePath;
+  } catch {
+    return toolPath(path, cwd);
+  }
+}
+
+/** `<op> /fs…` for the `path` argument of `read` or `edit`, resolved as the upstream tool resolves it. */
+function fsExisting(op: "read" | "write"): Declare {
+  return async (args, cwd) => (typeof args.path === "string" ? fsRequest(op, await readToolPath(args.path, cwd)) : []);
+}
+
+/** `<op> /fs…` for the call's `path` argument, taken as written, as upstream's `write` takes it. */
 function fsPath(op: "read" | "write"): Declare {
-  return (args, cwd) => (typeof args.path === "string" ? fsRequest(op, resolveToolPath(args.path, cwd)) : []);
+  return (args, cwd) => (typeof args.path === "string" ? fsRequest(op, toolPath(args.path, cwd)) : []);
 }
 
 /**
@@ -247,12 +275,12 @@ function fsPath(op: "read" | "write"): Declare {
  * (upstream: `resolveToCwd(path || ".", cwd)`).
  */
 function fsPathOrCwd(op: "read" | "write"): Declare {
-  return (args, cwd) => fsRequest(op, resolveToolPath(typeof args.path === "string" && args.path !== "" ? args.path : ".", cwd));
+  return (args, cwd) => fsRequest(op, toolPath(typeof args.path === "string" && args.path !== "" ? args.path : ".", cwd));
 }
 
-declareCapabilities("read", fsPath("read"));
+declareCapabilities("read", fsExisting("read"));
 declareCapabilities("write", fsPath("write"));
-declareCapabilities("edit", fsPath("write"));
+declareCapabilities("edit", fsExisting("write"));
 // The fs-search built-in (Task 7): reads under `path`, or under the cwd without one.
 declareCapabilities("grep", fsPathOrCwd("read"));
 declareCapabilities("find", fsPathOrCwd("read"));

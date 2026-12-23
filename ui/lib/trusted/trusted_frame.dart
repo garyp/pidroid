@@ -1,6 +1,4 @@
-// Flutter 3.47 deprecated this library; see shell.dart.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The frame around trusted UI (approval cards and the Inbox's grant actions, spec §7.3): a
 /// 2 dp border in the theme's `tertiary` color, a lock badge over the border's top-left edge,

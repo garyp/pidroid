@@ -1,12 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-// Flutter 3.47 deprecated this library for package:material_ui, a separate copy of Material.
-// a2ui_flutter 0.6.0 and flutter_markdown_plus 1.0.12 build on this one, and one Theme must
-// reach both, so the app stays on it.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'catalog.dart' show SurfaceServices;
 import 'composer.dart';
@@ -43,15 +38,15 @@ class PidroidApp extends StatelessWidget {
       theme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.light),
       darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
       themeMode: ThemeMode.system,
+      // The localized strings of Flutter's built-in Material library, for the selection toolbar of
+      // flutter_markdown_plus, which builds on it and shows the toolbar above SafeMarkdown's bridge.
+      // ignore: deprecated_member_use
+      builder: (context, child) => MaterialUiCompatibilityBridge(child: child!),
       // Material, Cupertino and widget strings (the date and time pickers of a surface's
       // DateTimeInput among them) follow the device's language, for every language Material
-      // ships (Flutter docs, "Internationalizing Flutter apps"); the app's own text stays
-      // English. Both are deprecated with this Material library in favour of
-      // package:material_ui, which the app does not use (see the import above).
-      // ignore: deprecated_member_use
+      // ships; the app's own text stays English.
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       supportedLocales: [
-        // ignore: deprecated_member_use
         for (final l in kMaterialSupportedLanguages) Locale(l),
       ],
       // The first start builds PiDroid's JavaScript on the phone: its progress shows over the
