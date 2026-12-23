@@ -947,7 +947,7 @@ fn templated_paths() {
     ));
 }
 
-/// An optional property written as `null` reads as absent.
+/// An optional property may be left out, but not written as `null`.
 #[test]
 fn null_optional_properties_are_refused() {
     for field in ["androidPermission", "ratePerHour"] {
