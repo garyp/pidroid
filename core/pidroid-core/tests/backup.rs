@@ -1021,7 +1021,7 @@ fn format_versions_pinned() {
         (
             "export.age",
             manifest(&Path::new(FIXTURE).join("export.age"), FIXTURE_PASSPHRASE)["format"].clone(),
-            json!(pidroid_core::export::FORMAT),
+            json!(pidroid_core::export::RELEASE_2_0_0),
         ),
     ];
     for (what, stored, constant) in checks {

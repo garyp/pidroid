@@ -848,3 +848,30 @@ async fn conflicting_tag_refused_before_refresh() {
     e.app.shutdown().await.unwrap();
     assert_eq!(refused_places(&e), ["header:x-pidroid-provider"]);
 }
+
+/// A sign-in as a backup carries it has no access token of its own: it is renewed before its
+/// first use, and never reads as expired.
+#[tokio::test(flavor = "multi_thread")]
+async fn restored_sign_in_is_renewed() {
+    let e = env().await;
+    let exported = store(&e).exportable().unwrap();
+    let text = std::str::from_utf8(&exported).unwrap();
+    assert!(!text.contains("mock-access-1"), "{text}");
+    let entries: Vec<Value> = serde_json::from_str(text).unwrap();
+    let entry = entries
+        .into_iter()
+        .find(|v| v["binding"]["name"] == SECRET)
+        .unwrap();
+    store(&e)
+        .debug_put_credential(
+            serde_json::from_value(entry["binding"].clone()).unwrap(),
+            serde_json::from_value(entry["credential"].clone()).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(status_text(&e).await, "Signed in");
+    let answer = turn(&e).await.unwrap();
+    assert!(answer.contains("(auth ok)"), "{answer}");
+    assert_eq!(e.mock.oauth_refreshes(), 1);
+    assert_eq!(e.mock.oauth_bearers(), ["mock-access-2"]);
+    e.app.shutdown().await.unwrap();
+}
