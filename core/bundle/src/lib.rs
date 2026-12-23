@@ -30,7 +30,7 @@ mod plugins;
 mod treefs;
 
 #[cfg(feature = "build")]
-pub use build::{build_agent, build_agent_module, build_node_module};
+pub use build::{build_agent, build_agent_module, build_node_module, runtime};
 
 mod derive;
 pub use derive::derive_static;
@@ -52,6 +52,19 @@ pub const ROLLDOWN_VERSION: &str = "1.5.1";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tree {
     pub files: BTreeMap<String, Vec<u8>>,
+}
+
+/// The error for a tar that could not be read, or the end of the process when the read ran out of
+/// memory. Reads reserve memory fallibly; every other allocation aborts when memory runs out, and so
+/// does this one, so that running out of memory (the converter's cap, say) is never mistaken for a
+/// fault in the tree.
+fn unreadable(e: std::io::Error, size: u64, what: &str) -> BuildError {
+    if e.kind() == std::io::ErrorKind::OutOfMemory {
+        let layout = std::alloc::Layout::array::<u8>(size.max(1) as usize)
+            .unwrap_or(std::alloc::Layout::new::<u8>());
+        std::alloc::handle_alloc_error(layout);
+    }
+    BuildError::Other(format!("{what}: {e}"))
 }
 
 impl Tree {
@@ -90,10 +103,10 @@ impl Tree {
         let mut archive = tar::Archive::new(bytes);
         let entries = archive
             .entries()
-            .map_err(|e| BuildError::Other(format!("the tree archive is unreadable: {e}")))?;
+            .map_err(|e| unreadable(e, 0, "the tree archive is unreadable"))?;
         for entry in entries {
-            let mut entry = entry
-                .map_err(|e| BuildError::Other(format!("the tree archive is unreadable: {e}")))?;
+            let mut entry =
+                entry.map_err(|e| unreadable(e, 0, "the tree archive is unreadable"))?;
             if !entry.header().entry_type().is_file() {
                 continue;
             }
@@ -120,7 +133,11 @@ impl Tree {
                 .take(size)
                 .read_to_end(&mut data)
                 .map_err(|e| {
-                    BuildError::Other(format!("the tree archive entry {path} is unreadable: {e}"))
+                    unreadable(
+                        e,
+                        size,
+                        &format!("the tree archive entry {path} is unreadable"),
+                    )
                 })?;
             if (data.len() as u64) != size {
                 return Err(BuildError::Other(format!(
