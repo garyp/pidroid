@@ -103,7 +103,7 @@ async fn source() -> Source {
     let other =
         ApiPreset::AnthropicMessages.binding("other", vec!["https://other.example.com".into()]);
     agent.secrets().set(other, OTHER_VALUE).unwrap();
-    // Archived spending caps and counts must not come back (only the trusted UI sets caps).
+    // The caps are a setting and come back with it; the counts are this device's.
     agent
         .budget()
         .set_limits(BudgetLimits {
@@ -335,8 +335,8 @@ async fn roundtrip() {
         assert_eq!(
             budget.limits,
             BudgetLimits {
-                daily_requests: Some(300),
-                daily_bytes: Some(104_857_600),
+                daily_requests: None,
+                daily_bytes: None,
             }
         );
         assert_eq!((budget.requests, budget.bytes), (0, 0));
