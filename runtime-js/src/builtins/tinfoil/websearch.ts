@@ -300,6 +300,7 @@ export function webSearchTools(env: WebSearchEnv) {
   declareCapabilities("tinfoil_web_fetch", request, says);
   const search = defineTool({
     name: "web_search",
+    subject: ({ query }) => ({ query }),
     description:
       "Search the web through Tinfoil's confidential search server: the query is sent encrypted to a verified enclave, with " +
       "personal information masked and results screened for injected instructions. The user is asked before each search " +
@@ -350,6 +351,7 @@ export function webSearchTools(env: WebSearchEnv) {
 
   const fetchPages = defineTool({
     name: "tinfoil_web_fetch",
+    subject: ({ urls }) => ({ urls: urls.join(" ") }),
     description:
       "Read the current text of web pages through Tinfoil's confidential server (the URLs are sent encrypted to a verified " +
       `enclave; do not put private values in a URL). Up to ${MAX_FETCH_URLS} URLs a call, each cut to \`max_content_chars\` ` +

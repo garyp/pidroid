@@ -681,3 +681,19 @@ test("codemode_renders_survive_the_details_cap", () => {
   const [shaped] = shapeEntries([entry]);
   assert.deepEqual(shaped.details, { callSummary: "2000 tool calls", renders });
 });
+
+// A call that declared a `subject` (pi-durable `ToolRegistration.subject`) lists it in place of its arguments.
+test("codemode_rows_show_the_subject", () => {
+  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  const calls = [
+    { id: 1, name: "git", args: '{"op":"commit","dir":"/files/r","args":{}}', status: "ok", subject: { op: "commit", dir: "/files/r" } },
+    { id: 2, name: "x", args: "{}", status: "ok", subject: { n: 2, long: "y".repeat(300) } },
+    { id: 3, name: "read", args: '{"path":"/a"}', status: "error", subject: {} },
+  ];
+  const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
+  const [git, long, empty] = done.details.calls;
+  assert.deepEqual(git, { id: 1, name: "git", args: "commit /files/r", status: "ok" });
+  // Kept whole, where arguments are cut (pi-durable README "Nested tool calls").
+  assert.equal(long.args, `2 ${"y".repeat(300)}`);
+  assert.deepEqual(empty, { id: 3, name: "read", args: '{"path":"/a"}', status: "error" });
+});

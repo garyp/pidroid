@@ -123,6 +123,7 @@ function grepLine(file: string, l: GrepFileLine): string {
 
 const grep = defineTool({
   name: "grep",
+  subject: ({ pattern, path = "." }) => ({ pattern, path }),
   description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to ${GREP_DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
   parameters: obj({
     pattern: str({ description: "Search pattern (regex or literal string)" }),
@@ -185,6 +186,7 @@ const grep = defineTool({
 
 const find = defineTool({
   name: "find",
+  subject: ({ pattern, path = "." }) => ({ pattern, path }),
   description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to ${FIND_DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
   parameters: obj({
     pattern: str({
@@ -221,6 +223,7 @@ const find = defineTool({
 
 const ls = defineTool({
   name: "ls",
+  subject: ({ path = "." }) => ({ path }),
   description: `List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to ${LS_DEFAULT_LIMIT} entries or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
   parameters: obj({
     path: opt(str({ description: "Directory to list (default: current directory)" })),

@@ -377,23 +377,35 @@ function wellFormed(s: unknown): unknown {
 }
 
 /**
+ * What a listed call acted on, as its tool's `subject()` says (pi-durable `ToolRegistration.subject`): its values in
+ * order, on one line, whole (the Harness bounds a subject to 1,024 characters). `""` when there is none.
+ */
+function subjectText(subject: unknown): string {
+  if (subject === null || typeof subject !== "object") return "";
+  return Object.values(subject)
+    .map(v => (typeof v === "string" ? v : JSON.stringify(v)))
+    .join(" ");
+}
+
+/**
  * A codemode result's details with `callSummary` added, counting `details.calls` (pi-durable 1.8.0
- * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are. Upstream's
+ * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are. A row's `args` is
+ * what its call acted on where the tool says (`subjectText`), else the arguments. Upstream's
  * `cut` (`codemode.js` L53–56) can end a row's `args` or `error` on half a surrogate pair, which would make `Cut.json`
  * drop the whole details, so lone surrogates in them become U+FFFD.
  */
 function withCallSummary(details: unknown): unknown {
   const calls = (details as { calls?: unknown } | null | undefined)?.calls;
   if (!Array.isArray(calls)) return details;
-  const rows = calls.map(c =>
-    c !== null && typeof c === "object" && !Array.isArray(c)
-      ? {
-          ...c,
-          ...("args" in c ? { args: wellFormed(c.args) } : {}),
-          ...("error" in c ? { error: wellFormed(c.error) } : {}),
-        }
-      : c,
-  );
+  const rows = calls.map(c => {
+    if (c === null || typeof c !== "object" || Array.isArray(c)) return c;
+    const { subject, ...row } = c as Record<string, unknown>;
+    const acted = subjectText(subject);
+    if (acted !== "") row.args = acted;
+    if ("args" in row) row.args = wellFormed(row.args);
+    if ("error" in row) row.error = wellFormed(row.error);
+    return row;
+  });
   return { ...(details as object), calls: rows, callSummary: callSummary(calls.length) };
 }
 

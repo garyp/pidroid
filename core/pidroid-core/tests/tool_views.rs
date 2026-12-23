@@ -63,8 +63,9 @@ fn builtin_codemode_view_valid() {
         json!({ "displayName": "Run script", "icon": "code", "summary": "{details.callSummary}",
           "components": [
             { "id": "root", "component": "List", "children": { "componentId": "call", "path": "/details/calls" } },
-            { "id": "call", "component": "Row", "children": ["name", "status"] },
+            { "id": "call", "component": "Row", "children": ["name", "args", "status"] },
             { "id": "name", "component": "Text", "text": { "@path": "name" } },
+            { "id": "args", "component": "Text", "text": { "@path": "args" }, "weight": 1 },
             { "id": "status", "component": "Text", "text": { "@path": "status" } } ] })
     );
     let views = pidroid_core::a2ui::tool_views();
