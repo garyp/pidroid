@@ -24,10 +24,10 @@ back does not throw away newer work. (The reason is inferred; the owner's words 
 | Part | What it holds |
 |---|---|
 | Conversations | `db/` (conversations, scheduled work, pinned and slot surfaces), attachments (`vfs/inbox`), and the history in `policy.db` (audit log, notices, reports, answered approvals) |
-| Files | `vfs/files` except `vfs/files/skills` and `vfs/files/repos/pidroid` |
-| Extensions | installed extensions (`vfs/extensions` and their records in `policy.db`) and the user's changes to PiDroid itself (`js/overlay`, `js/git` and the source working copy `vfs/files/repos/pidroid`) |
+| Files | `vfs/files` except `vfs/files/skills` (this includes the PiDroid source folder, `repos/pidroid`) |
+| Extensions | installed extensions (`vfs/extensions` and their records in `policy.db`) and the user's changes to PiDroid itself (`js/overlay` with `js/git`) |
 | Skills | `vfs/files/skills` and the user skills' entries in `config/skills.json` |
-| Settings | the instructions, custom providers and MCP servers, and the `settings` and `budget_usage` tables of `policy.db` |
+| Settings | the instructions, custom providers and MCP servers, the default model and the spending limits (the `settings` table of `policy.db`) |
 | Permissions | the "always" grants in `policy.db` |
 | Keys | the backup's keys and sign-ins, when it has any |
 
@@ -52,8 +52,10 @@ that names something absent does nothing.
   ticked: the conversation or the code they belong to may be gone.
 - `config/skills.json` is merged by entry: `user/…` entries come from the Skills side, `ext/…` entries (approvals of
   skills that extensions ship) from the Extensions side.
-- Settings ticked: the `settings` and `budget_usage` rows are cleared, as a restore does today (default model and
-  spending limits go back to their defaults). Unticked: the device's stay.
+- Settings ticked: the default model and spending limits come from the backup, like any other setting. The backup's
+  values are checked like any other input, and the restore screen shows the limits, since a backup from elsewhere
+  could raise them. A restore today resets both instead.
+- The install id and the day's usage counts (`budget_usage`) describe this device: they always stay.
 - Files unticked: `vfs/workspace` stays too. (Ticked: emptied, as today.)
 
 ## The restore screen
@@ -63,7 +65,7 @@ that names something absent does nothing.
 [x] Files              12
 [x] Extensions         weather 1.2.0 (on), your changes to PiDroid
 [x] Skills             none in this backup
-[x] Settings           instructions, 1 provider, 2 MCP servers
+[x] Settings           instructions, 1 provider, 2 MCP servers, daily limit 500 requests
 [x] Permissions        3
 [x] Keys               mcp-notes, provider-openai
 Ticked parts replace what is on this device. Unticked parts stay as they are.
@@ -84,7 +86,7 @@ off. A format 3 backup has no Keys line.
 ## How
 
 - `policy.db` in staging starts from the side that owns Conversations (backup if ticked, device if not), which keeps
-  the append-only audit log whole. The rows of `grants`, `extensions`, `ext_proposals`, `settings` and `budget_usage`
+  the append-only audit log whole. The rows of `grants`, `extensions`, `ext_proposals` and `settings`
   are then taken from the side their part says.
 - Everything from the backup is validated as today, ticked or not.
 - Too little space for the copy fails before the swap with a message saying so; nothing changes.
