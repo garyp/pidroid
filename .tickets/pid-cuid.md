@@ -22,3 +22,7 @@ Both pass in three consecutive full scripts/test.sh runs, or their time budgets 
 **2026-12-21T23:24:33Z**
 
 pid-bund (closed as a duplicate of this ticket) tracked the same bundle_op timeout: it timed out several times during the extension-surfaces work (PR #148) in loaded workspace passes, most recently 2026-12-21 (38 s), and passed each time when rerun alone. Fix idea from it: find what the test waits on (a clock or a fixed timeout) and wait for the event instead, or give the test a CPU-budget test group (docs/agent-memory/test-timing.md).
+
+**2026-12-23T16:22:40Z**
+
+2026-12-23: failed again in full.yml run 51366959504 (part 2 of 4, branch of PR #168) with a third symptom: Err(Refused("cannot start the build runtime: Resource temporarily unavailable (os error 11)")) at tests/bundle_op.rs:99. The tiny tree had just built under the same 512 MiB cap, so the runtime's thread spawn under RLIMIT_AS is near the edge and varies run to run (address-space layout), not only a timing issue.
