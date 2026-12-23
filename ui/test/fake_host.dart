@@ -106,8 +106,12 @@ class FakeHost implements Host {
   }
 
   @override
-  Future<String> exportTo(String uri, String passphrase) async {
-    calls.add('exportTo($uri, $passphrase)');
+  Future<String> exportTo(
+    String uri,
+    String passphrase,
+    bool includeKeys,
+  ) async {
+    calls.add('exportTo($uri, $passphrase, $includeKeys)');
     if (exportError case final e?) throw e;
     return nextExportResult;
   }

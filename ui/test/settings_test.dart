@@ -400,9 +400,43 @@ void main() {
     await tester.enterText(second, 'correct horse');
     await tester.tap(find.widgetWithText(FilledButton, 'Export'));
     await tester.pumpAndSettle();
-    expect(host.calls.last, 'exportTo(content://doc/1, correct horse)');
+    expect(host.calls.last, 'exportTo(content://doc/1, correct horse, false)');
     expect(find.text('Passphrase'), findsNothing);
     expect(find.text('Saved: 3 files, 1.2 kB'), findsOneWidget);
+  });
+
+  testWidgets('keys_go_in_only_when_ticked', (tester) async {
+    final host = FakeHost()..nextExportTarget = 'content://doc/1';
+    await pumpPage(tester, BackupPage(gateway: FakeGateway(), host: host));
+    Future<void> export({required bool tick}) async {
+      await tester.tap(find.text('Export…'));
+      await tester.pumpAndSettle();
+      // Off each time the dialog opens.
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isFalse,
+      );
+      expect(
+        find.text('Anyone who opens the backup can use them.'),
+        findsOneWidget,
+      );
+      if (tick) await tester.tap(find.text('Include API keys and sign-ins'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Passphrase'),
+        'pw',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Repeat passphrase'),
+        'pw',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Export'));
+      await tester.pumpAndSettle();
+    }
+
+    await export(tick: true);
+    expect(host.calls.last, 'exportTo(content://doc/1, pw, true)');
+    await export(tick: false);
+    expect(host.calls.last, 'exportTo(content://doc/1, pw, false)');
   });
 
   testWidgets('export_cancel_discards_target', (tester) async {
@@ -455,7 +489,7 @@ void main() {
     );
     await tester.tap(find.widgetWithText(FilledButton, 'Export'));
     await tester.pumpAndSettle();
-    expect(host.calls.last, 'exportTo(content://x, pw)');
+    expect(host.calls.last, 'exportTo(content://x, pw, false)');
   });
 
   testWidgets('restore_preupdate_copy_only_when_present', (tester) async {

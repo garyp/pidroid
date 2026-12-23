@@ -90,12 +90,12 @@ object Native {
     external fun forgetSharedTree(name: String): String
 
     /**
-     * Exports the running agent's data to [path], encrypted with [passphrase] (`keys/` is never
-     * exported). `{"databases","files","bytes"}` or `{"error","message","notRunning"?}`
+     * Exports the running agent's data to [path], encrypted with [passphrase]; the user's keys and
+     * sign-ins go in only when [includeKeys]. `{"databases","files","bytes"}` or `{"error","message","notRunning"?}`
      * (`message`: the readable text). Blocks.
      */
     @JvmStatic
-    external fun exportTo(path: String, passphrase: String): String
+    external fun exportTo(path: String, passphrase: String, includeKeys: Boolean): String
 
     /**
      * Closes the agent (bounded by the 15 s close timeout) and applies the all-off plan, before
@@ -107,21 +107,28 @@ object Native {
     /**
      * Checks [archive] as a restore would, changing nothing (staged under TMPDIR, the cache
      * dir); needs no core.
-     * `{"databases","files","grants":[{"verb","path","sentence","mode"}],"digest"}` (`digest`: the
+     * `{"databases","files","grants":[{"verb","path","sentence","mode"}],"keys":[name],"digest"}` (`digest`: the
      * archive file's SHA-256, hex) or `{"error","message"}` (`message` is for the user). Blocks.
      */
     @JvmStatic
     external fun inspectArchive(archive: String, passphrase: String): String
 
     /**
-     * Replaces the data in [dataDir] with [archive]'s (`keys/` is kept). Only the `:restore`
+     * Replaces the data in [dataDir] with [archive]'s. The device's keys are kept; the archive's
+     * are added under names the device does not have, sealed with the key [host] unwraps. Only the `:restore`
      * process calls it, after the main process exited: it fails while the data dir is locked.
      * [digest] is the one [inspectArchive] showed the user; if the archive's bytes changed
      * since, it fails ("The backup file changed after it was checked"). Same JSON as
      * [inspectArchive]. Blocks.
      */
     @JvmStatic
-    external fun restore(dataDir: String, archive: String, passphrase: String, digest: String): String
+    external fun restore(
+        host: HostBridge,
+        dataDir: String,
+        archive: String,
+        passphrase: String,
+        digest: String,
+    ): String
 
     /**
      * The Anytype bridge app [pkg] lost its binding (the death watch, `AnytypeHost`): Rust drops

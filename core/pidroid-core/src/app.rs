@@ -1156,8 +1156,21 @@ impl App {
     }
 
     pub async fn export(&self, out: &Path, passphrase: &str) -> Result<ExportSummary, AppError> {
+        self.export_with(out, passphrase, false).await
+    }
+
+    /// [`App::export`], with the user's credentials in the archive when `include_keys`.
+    pub async fn export_with(
+        &self,
+        out: &Path,
+        passphrase: &str,
+        include_keys: bool,
+    ) -> Result<ExportSummary, AppError> {
         let slot = self.slot().await;
-        Ok(self.running(&slot)?.export(out, passphrase).await?)
+        Ok(self
+            .running(&slot)?
+            .export_with(out, passphrase, include_keys)
+            .await?)
     }
 
     /// Closes the agent ([`Agent::close`], bounded by [`AgentConfig::close_timeout`]) once the

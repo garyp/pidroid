@@ -18,16 +18,18 @@
 //! secrets again.
 //!
 //! Nothing in the file detects a rollback to an older copy (an old value or binding). Backup
-//! is what could bring one back, and the app allows none: `android:allowBackup="false"`, and
+//! is what could bring one back, and Android's makes none: `android:allowBackup="false"`, and
 //! its `dataExtractionRules` exclude every domain for both cloud backup and device transfer.
-//! The key is wrapped by a Keystore key that cannot be opened on another device, so a copy
-//! restored elsewhere does not open either.
+//! The key is wrapped by a Keystore key that cannot be opened on another device, so a copy of
+//! this file does not open elsewhere. PiDroid's own export carries credentials only when the
+//! user asks, and a restore never replaces one the device has ([`crate::export`]).
 
 mod cipher;
 mod file;
 mod presets;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -200,10 +202,17 @@ impl Credential {
     }
 }
 
+/// What a backup writes as the access token it leaves out: an empty one reads as "sign in
+/// again" ([`OAuthCredential::expired_shape`]), and this one is renewed before it is used.
+const ACCESS_NOT_BACKED_UP: &str = "pidroid-access-token-not-backed-up";
+
+/// The most a backup's credentials may take.
+pub(crate) const MAX_BACKUP_BYTES: usize = 1 << 20;
+
 /// What one entry seals.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+pub(crate) struct Entry {
     binding: SecretBinding,
     credential: Credential,
 }
@@ -434,6 +443,53 @@ impl SecretStore {
         Ok(out)
     }
 
+    /// Every credential as a backup carries it (a JSON array of `{binding, credential}`): a
+    /// sign-in with a refresh token is written without its access token, which is fetched again.
+    pub fn exportable(&self) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+        let mut out = Vec::new();
+        for (name, entry) in file::read_entries(&self.path)? {
+            let mut e = self.open_entry(&name, &entry)?;
+            if let Credential::Oauth(c) = &mut e.credential {
+                if !c.refresh.is_empty() {
+                    c.access = Zeroizing::new(ACCESS_NOT_BACKED_UP.into());
+                    c.expires_ms = 0;
+                }
+            }
+            out.push(e);
+        }
+        Ok(Zeroizing::new(
+            serde_json::to_vec(&out).expect("entries serialize"),
+        ))
+    }
+
+    /// Writes to `staged` the secrets file with each of `add` whose name it does not hold, and
+    /// returns those names. The live file is not changed; an entry of it that does not open
+    /// is an error.
+    pub(crate) fn write_merged(
+        &self,
+        add: Vec<Entry>,
+        staged: &Path,
+    ) -> Result<Vec<String>, SecretError> {
+        let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = file::read_entries(&self.path)?;
+        for (name, entry) in &entries {
+            self.open_entry(name, entry)?;
+        }
+        let mut added = Vec::new();
+        for e in add {
+            let name = e.binding.name.clone();
+            if entries.contains_key(&name) {
+                continue;
+            }
+            let plain = Zeroizing::new(serde_json::to_vec(&e).expect("entries serialize"));
+            let sealed = self.cipher.seal(&plain, name.as_bytes())?;
+            entries.insert(name.clone(), STANDARD.encode(sealed));
+            added.push(name);
+        }
+        file::replace(staged, &file::encode(entries))?;
+        Ok(added)
+    }
+
     /// Every secret value the store holds, as `(label, value)`: an API key, an OAuth sign-in's
     /// access token and its refresh token (never the empty ones). The label names the secret
     /// (`<name>`, `<name> (refresh token)`), never its value. For the bug report's redaction
@@ -510,9 +566,44 @@ fn check_name(name: &str, binding: &SecretBinding) -> Result<(), SecretError> {
 
 /// Validates `credential` under `binding` and returns the binding with bare origins. The expired
 /// shape (an `oauth` with no tokens) is valid; an empty API key is not.
-fn prepare(
+fn prepare(binding: SecretBinding, credential: &Credential) -> Result<SecretBinding, SecretError> {
+    prepare_for(binding, credential, false)
+}
+
+/// The entries of a backup's credentials ([`SecretStore::exportable`]), each validated as a
+/// saved one is. An API key may have a plain `http` origin, as the user may have saved one for
+/// a server on their local network; a sign-in may not.
+pub(crate) fn parse_backup(bytes: &[u8]) -> Result<Vec<Entry>, SecretError> {
+    let invalid = |m: &str| SecretError::InvalidBinding(format!("the backup's keys: {m}"));
+    let entries: Vec<Entry> =
+        serde_json::from_slice(bytes).map_err(|_| invalid("not a list of credentials"))?;
+    let mut names = std::collections::BTreeSet::new();
+    entries
+        .into_iter()
+        .map(|e| {
+            if !names.insert(e.binding.name.clone()) {
+                return Err(invalid("a name is there twice"));
+            }
+            let local_network = matches!(e.credential, Credential::ApiKey { .. });
+            let binding = prepare_for(e.binding, &e.credential, local_network)?;
+            Ok(Entry {
+                binding,
+                credential: e.credential,
+            })
+        })
+        .collect()
+}
+
+impl Entry {
+    pub(crate) fn name(&self) -> &str {
+        &self.binding.name
+    }
+}
+
+fn prepare_for(
     mut binding: SecretBinding,
     credential: &Credential,
+    local_network: bool,
 ) -> Result<SecretBinding, SecretError> {
     if let Credential::Oauth(c) = credential {
         // The credential's method is the binding's: the registry counts it by the binding.
@@ -534,14 +625,14 @@ fn prepare(
         }
     }
     match credential {
-        Credential::ApiKey { key } => validate(&binding, key, false)?,
+        Credential::ApiKey { key } => validate(&binding, key, local_network)?,
         Credential::Oauth(c)
             if c.access.is_empty() && c.refresh.is_empty() && c.expires_ms == 0 =>
         {
             // Validate the shape of the binding with a stand-in value; no token is stored.
-            validate(&binding, "-", false)?
+            validate(&binding, "-", local_network)?
         }
-        Credential::Oauth(c) => validate(&binding, &c.access, false)?,
+        Credential::Oauth(c) => validate(&binding, &c.access, local_network)?,
     }
     binding.origins = binding
         .origins

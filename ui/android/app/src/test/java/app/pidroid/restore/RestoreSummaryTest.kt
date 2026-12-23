@@ -26,4 +26,13 @@ class RestoreSummaryTest {
     fun saysNoneWithoutExtensions() {
         assertEquals(listOf("Extensions restored: none"), extensionLines(emptyList()))
     }
+
+    @Test
+    fun namesTheKeysABackupHolds() {
+        assertEquals(
+            listOf("Keys in this backup (keys already on this device are kept):", "  mcp-notes", "  provider-openai"),
+            keyLines(listOf("mcp-notes", "provider-openai")),
+        )
+        assertEquals(listOf("Keys in this backup: none"), keyLines(emptyList()))
+    }
 }

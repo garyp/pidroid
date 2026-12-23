@@ -464,14 +464,15 @@ class PidroidHostApi {
   }
 
   /// Exports an encrypted backup to [uri], the target just picked: `Saved: <n> files, <size>`.
-  Future<String> exportTo(String uri, String passphrase) async {
+  /// The user's keys and sign-ins go in it only when [includeKeys].
+  Future<String> exportTo(String uri, String passphrase, bool includeKeys) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.exportTo$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri, passphrase]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri, passphrase, includeKeys]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
         pigeonVar_replyList,

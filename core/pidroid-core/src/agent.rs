@@ -2153,11 +2153,28 @@ impl Agent {
     /// databases are snapshotted with the SQLite backup API, so a turn may keep writing
     /// meanwhile ([`crate::export`]). Recorded as an `Export` audit event.
     pub async fn export(&self, out: &Path, passphrase: &str) -> Result<ExportSummary, ExportError> {
+        self.export_with(out, passphrase, false).await
+    }
+
+    /// [`Agent::export`], with the user's credentials in the archive when `include_keys`.
+    pub async fn export_with(
+        &self,
+        out: &Path,
+        passphrase: &str,
+        include_keys: bool,
+    ) -> Result<ExportSummary, ExportError> {
         let dir = self.settings.data_dir.clone();
         let (out, pass) = (out.to_path_buf(), passphrase.to_owned());
-        let summary = tokio::task::spawn_blocking(move || export::export_locked(&dir, &out, &pass))
-            .await
-            .map_err(|e| ExportError::Io(format!("export task: {e}")))??;
+        let settings = self.settings.clone();
+        let summary = tokio::task::spawn_blocking(move || {
+            let keys = include_keys
+                .then(|| settings.secrets.exportable())
+                .transpose()
+                .map_err(|e| ExportError::ExportKeys(e.to_string()))?;
+            export::export_locked(&dir, &out, &pass, keys.as_ref().map(|k| k.as_slice()))
+        })
+        .await
+        .map_err(|e| ExportError::Io(format!("export task: {e}")))??;
         export::record_export(&self.settings.policy);
         Ok(summary)
     }

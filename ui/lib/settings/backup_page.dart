@@ -30,7 +30,8 @@ const restorePreupdateExplanation =
     'or go back to an older version: PiDroid converts them again when it opens them.';
 
 /// Settings → Backup. **Export…** opens the system save picker first, and only then asks
-/// for the passphrase twice (J3): no passphrase exists while the picker is up. **Restore…**
+/// for the passphrase twice (J3): no passphrase exists while the picker is up. The same
+/// dialog asks whether the backup holds the API keys and sign-ins; it does not by default. **Restore…**
 /// warns, then picks a file and hands over to the restore screen.
 ///
 /// [resumeTarget] is a save target picked before the process died (the `export:<uri>`
@@ -164,19 +165,23 @@ class _BackupPageState extends State<BackupPage> {
       name = null;
     }
     if (!mounted) return;
-    final pass = await showDialog<String>(
+    final choice = await showDialog<_ExportChoice>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _PassphraseDialog(targetName: name),
     );
-    if (pass == null) {
+    if (choice == null) {
       // The save picker already created an empty file there.
       await widget.host.discardExportTarget(target);
       return;
     }
     if (!mounted) return;
     setState(() => _result = 'Exporting…');
-    final result = await widget.host.exportTo(target, pass);
+    final result = await widget.host.exportTo(
+      target,
+      choice.passphrase,
+      choice.includeKeys,
+    );
     if (mounted) setState(() => _result = result);
   }
 
@@ -265,7 +270,10 @@ class _BackupPageState extends State<BackupPage> {
   }
 }
 
-/// Asks for the backup passphrase twice; pops it when both match and are not empty.
+typedef _ExportChoice = ({String passphrase, bool includeKeys});
+
+/// Asks for the backup passphrase twice, and whether keys go in; pops both once the
+/// passphrases match and are not empty.
 class _PassphraseDialog extends StatefulWidget {
   const _PassphraseDialog({required this.targetName});
 
@@ -280,6 +288,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
   final _first = TextEditingController();
   final _second = TextEditingController();
   String? _error;
+  bool _includeKeys = false;
 
   @override
   void dispose() {
@@ -295,7 +304,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
     } else if (pass != _second.text) {
       setState(() => _error = 'The passphrases differ.');
     } else {
-      Navigator.pop(context, pass);
+      Navigator.pop(context, (passphrase: pass, includeKeys: _includeKeys));
     }
   }
 
@@ -311,6 +320,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: const Text('Backup passphrase'),
     content: Column(
       mainAxisSize: MainAxisSize.min,
@@ -325,6 +335,14 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
         _field(_first, 'Passphrase'),
         const SizedBox(height: 8),
         _field(_second, 'Repeat passphrase'),
+        CheckboxListTile(
+          value: _includeKeys,
+          onChanged: (v) => setState(() => _includeKeys = v ?? false),
+          controlAffinity: ListTileControlAffinity.leading,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Include API keys and sign-ins'),
+          subtitle: const Text('Anyone who opens the backup can use them.'),
+        ),
         if (_error case final error?) ErrorLine(error),
       ],
     ),

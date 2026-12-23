@@ -4043,8 +4043,8 @@ describe("$name", () => {
   });
 
   // Plan 2g Task 15 and plan 2h: providers and sign-in (J37, J38, J46, J42, J43, J45). They run
-  // last before the budget and export checks. J38's keyless `lan` stays: the backup leaves the
-  // keys out (`keys/secrets.sealed`), so after the restore `lan` is the usable provider that
+  // last before the budget and export checks. J38's keyless `lan` stays: after the restore it is a
+  // usable provider that
   // lets export_restore's continuation find the core running. J39 (a key removed, the default's
   // provider deleted), J40 (the custom provider form's rules), J41 (custom providers only) and
   // J44 (an expired sign-in) are covered in Rust and widget tests (journey audit 2026-12-07).
@@ -5477,8 +5477,8 @@ describe("$name", () => {
     // then restore that file: the restore screen replaces the data and relaunches the
     // app, and the continuation ([exportRestoreContinued]) finds the old instructions. It sets up
     // what the continuation looks for: the instructions `Be brief.`, a conversation titled
-    // `Garden plans`, and the keyless provider `lan`, the one the backup leaves usable (the keys
-    // stay out of it). It must be the last test of a run: the restore ends the process.
+    // `Garden plans`, and the keyless provider `lan`. The keys go into the backup, and the
+    // device keeps its own. It must be the last test of a run: the restore ends the process.
     await ensureInstructions('Be brief.');
     await ensureLanProvider();
     await startApp(tester);
@@ -5495,6 +5495,8 @@ describe("$name", () => {
     await waitFor(tester, fields, timeout: const Duration(seconds: 10));
     setText(tester, fields.at(0), _backupPass);
     setText(tester, fields.at(1), _backupPass);
+    // With the keys, so that the restore screen opens the device's cipher.
+    await tap(tester, find.text('Include API keys and sign-ins'));
     await tap(tester, find.widgetWithText(FilledButton, 'Export'));
     await waitFor(
       tester,
@@ -5536,7 +5538,7 @@ describe("$name", () => {
 }
 
 /// `export_restore` after the restore relaunched the app: the core runs again (on J38's keyless
-/// custom provider `lan`, which the backup holds; it leaves the keys out), and the data is the
+/// custom provider `lan`, which the backup holds), and the data is the
 /// backup's (the instructions from before the export, the renamed conversation).
 Future<void> exportRestoreContinued(WidgetTester tester) async {
   await startApp(tester);

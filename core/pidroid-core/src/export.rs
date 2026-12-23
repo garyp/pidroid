@@ -3,7 +3,7 @@
 //! An export is an `age` passphrase (scrypt) file around a `tar` archive:
 //!
 //! ```text
-//! manifest.json        {"format":3,"createdMs":…,"pidroidCore":"<crate version>",
+//! manifest.json        {"format":4,"createdMs":…,"pidroidCore":"<crate version>",
 //!                       "durable":"<Pi Durable version that last opened harness.db>",
 //!                       "jsInterface":<u32>,"baseCommit":"<build commit>"}
 //!                      (`durable` optional: absent when the data directory had no stamp;
@@ -37,12 +37,16 @@
 //!                          written again by the restore and at every start
 //!                          ([`crate::jsbuild::repo::own_store`]), because gix runs the merge drivers a
 //!                          repository's `config` names
+//! keys/secrets.json        only when the user asked for keys: every credential, opened from
+//!                          `keys/secrets.sealed` ([`SecretStore::exportable`]); format 4
 //! ```
 //!
-//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
+//! The `keys/` directory itself (the device key and `secrets.sealed`) and `vfs/workspace` are
+//! never exported. A restore adds the archive's credentials under names the device does not
+//! have, sealed with its own key; a name the device has keeps its credential.
 //! Attachments are part of backups (owner 2026-11-28): format 2 added
 //! `vfs/inbox`; format 3 added the overlay generations and the git store (an archive without the store restores
-//! with an empty one). An older archive is
+//! with an empty one); format 4 added the keys. Format 3, which released builds write, restores; an older archive is
 //! refused (`AGENTS.md`, "Data compatibility").
 //!
 //! A restore replaces `js/overlay` and `js/git` as directories, in the same swap as the others, so the
@@ -65,7 +69,7 @@
 //! it committed. Once committed, it empties `ext-staging` (the dropped proposals' files) and
 //! `backups/` (the pre-update copy of the replaced data, [`crate::backup`]). The restored `db/`
 //! gets the archive's Durable stamp and a restored-export marker. `keys/` and `backups/` are
-//! never exported; `keys/` is never touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
+//! never exported; the device's keys are never replaced. [`inspect_archive`] runs the same checks without changing anything, so the trusted
 //! UI can show the grants a restore would bring back before the user confirms. Both hash the
 //! archive file as they read it; [`restore`] goes ahead only if the digest equals the one the
 //! user confirmed ([`RestoreConfirm::Digest`]), so a file replaced or changed since the
@@ -85,6 +89,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
+use zeroize::Zeroizing;
 
 use crate::broker::capability::Defaults;
 use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, SystemClock};
@@ -96,10 +101,15 @@ use crate::datadir::{
 use crate::mcp::config::MAX_CONFIG_BYTES;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 use crate::providers::custom::MAX_CONFIG_BYTES as MAX_PROVIDERS_BYTES;
+use crate::secrets::{self, SecretCipher, SecretError, SecretStore, MAX_BACKUP_BYTES};
 use crate::skills::MAX_RECORD_BYTES;
 
-/// The archive format this build writes and restores.
-pub const FORMAT: u64 = 3;
+/// The archive format this build writes.
+pub const FORMAT: u64 = 4;
+/// The format 2.0.0 writes, the oldest this build restores; it holds no keys.
+pub const RELEASE_2_0_0: u64 = 3;
+/// The user's credentials, in an export that includes them ([`SecretStore::exportable`]).
+const KEYS_MEMBER: &str = "keys/secrets.json";
 const MANIFEST: &str = "manifest.json";
 const POLICY_DB: &str = "policy/policy.db";
 const SURFACES_DB: &str = "db/surfaces.db";
@@ -146,6 +156,8 @@ pub struct RestoreSummary {
     pub grants_restored: Vec<Grant>,
     /// Lowercase hex SHA-256 of every byte of the archive file that was read (all of it).
     pub digest: String,
+    /// The names of the credentials the backup holds, sorted; never a value.
+    pub keys: Vec<String>,
     /// The installed extension versions the restore brings back, by name then install order
     /// (plan 2a ruling M4: the confirmation lists them, so the user sees extension code coming
     /// back). Each row was checked ([`crate::ext::store::check_row`]): name and version are
@@ -183,10 +195,19 @@ pub enum ExportError {
     Corrupt(String),
     #[error("unsafe archive: {0}")]
     UnsafeArchive(String),
-    #[error("archive format {0}, but this build reads only format {FORMAT}")]
+    #[error("archive format {0}, which this build does not read")]
     UnsupportedFormat(u32),
     #[error("io: {0}")]
     Io(String),
+    /// This device's credentials could not be read for an export.
+    #[error("keys: {0}")]
+    ExportKeys(String),
+    /// This device's credentials could not be opened for a restore to add to.
+    #[error("keys: {0}")]
+    RestoreKeys(String),
+    /// The restore committed, and then the credentials could not be moved in.
+    #[error("keys not added: {0}")]
+    KeysNotAdded(String),
     #[error("the archive changed after it was checked")]
     ArchiveChanged,
     /// The archive's `harness.db` was last opened by a newer Pi Durable than this build's.
@@ -211,6 +232,16 @@ impl ExportError {
                 format!("This backup was made by a different version of PiDroid (format {n}).")
             }
             Self::Io(e) => format!("The file could not be read or written ({e})."),
+            Self::ExportKeys(_) => "PiDroid could not read your keys, so no backup was made. \
+                 You can export without them."
+                .into(),
+            Self::RestoreKeys(_) => "PiDroid could not open the keys on this device, so nothing \
+                 was changed. Clear PiDroid's storage (Android Settings → Apps → PiDroid → \
+                 Storage & cache → Clear storage), then restore again."
+                .into(),
+            Self::KeysNotAdded(_) => "Your data was restored, but the keys were not added. \
+                 Restore again to add them."
+                .into(),
             Self::ArchiveChanged => {
                 "The backup file changed after it was checked. Check it again.".into()
             }
@@ -289,7 +320,7 @@ pub fn export_dir(root: &Path, out: &Path, passphrase: &str) -> Result<ExportSum
     // Opening creates policy.db in a fresh directory, so there is always one to export.
     let policy =
         PolicyStore::in_data_dir(dir.clone()).map_err(|e| ExportError::Io(e.to_string()))?;
-    let summary = export_locked(&dir, out, passphrase)?;
+    let summary = export_locked(&dir, out, passphrase, None)?;
     record_export(&policy);
     Ok(summary)
 }
@@ -307,12 +338,13 @@ pub(crate) fn export_locked(
     dir: &DataDir,
     out: &Path,
     passphrase: &str,
+    keys: Option<&[u8]>,
 ) -> Result<ExportSummary, ExportError> {
     // `.export-<random>`, created 0700; removed when `snapshots` drops.
     let snapshots = private_dir(EXPORT_STAGING_PREFIX)
         .tempdir_in(dir.root())
         .map_err(|e| ExportError::Io(format!("creating the export staging directory: {e}")))?;
-    let res = write_archive(dir, snapshots.path(), out, passphrase);
+    let res = write_archive(dir, snapshots.path(), out, passphrase, keys);
     if res.is_err() {
         let _ = std::fs::remove_file(out);
     }
@@ -324,6 +356,7 @@ fn write_archive(
     snapshots: &Path,
     out: &Path,
     passphrase: &str,
+    keys: Option<&[u8]>,
 ) -> Result<ExportSummary, ExportError> {
     let root = dir.root();
     // Snapshot every database first, then write the archive from the snapshots.
@@ -445,6 +478,12 @@ fn write_archive(
     for (rel, bytes) in config {
         let len = bytes.len() as u64;
         append(&mut tar, rel, Some((&bytes[..], len))).map_err(&tar_err)?;
+    }
+    if let Some(keys) = keys {
+        if keys.len() > MAX_BACKUP_BYTES {
+            return Err(ExportError::ExportKeys("too many to back up".into()));
+        }
+        append(&mut tar, KEYS_MEMBER, Some((keys, keys.len() as u64))).map_err(&tar_err)?;
     }
     let stream = tar.into_inner().map_err(&tar_err)?;
     let mut writer = stream.finish().map_err(&tar_err)?;
@@ -767,7 +806,7 @@ pub(crate) fn snapshot_db(src: &Path, dst: &Path) -> Result<(), String> {
 /// data.
 pub fn inspect_archive(archive: &Path, passphrase: &str) -> Result<RestoreSummary, ExportError> {
     let staging = private_staging()?;
-    let (summary, policy) = stage(archive, passphrase, staging.path())?;
+    let (summary, policy, _keys) = stage(archive, passphrase, staging.path())?;
     drop(policy);
     Ok(summary)
 }
@@ -795,15 +834,31 @@ fn private_dir(prefix: &str) -> tempfile::Builder<'_, 'static> {
 
 /// Replaces the data in `root` with `archive`'s, after checking it (see the module docs).
 /// Takes the lock: fails with [`ExportError::Locked`] while an agent runs there. Any failure
-/// leaves the data as it was; `keys/` is never touched. `vfs/inbox` is replaced by the
-/// archive's; `vfs/workspace` is emptied.
+/// leaves the data as it was; `keys/` is not touched. `vfs/inbox` is replaced by the
+/// archive's; `vfs/workspace` is emptied. An archive holding keys is refused
+/// ([`restore_with_keys`] takes those).
 pub fn restore(
     root: &Path,
     archive: &Path,
     passphrase: &str,
     confirm: RestoreConfirm,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, &confirm, None)
+    restore_inner(root, archive, passphrase, &confirm, None, None)
+}
+
+/// Opens the device's cipher; called only for an archive that holds keys.
+pub type OpenCipher<'a> = &'a dyn Fn() -> Result<Arc<dyn SecretCipher>, SecretError>;
+
+/// [`restore`], which also adds the archive's credentials under names the device does not
+/// have, sealed with the cipher `open_cipher` gives.
+pub fn restore_with_keys(
+    root: &Path,
+    archive: &Path,
+    passphrase: &str,
+    confirm: RestoreConfirm,
+    open_cipher: OpenCipher,
+) -> Result<RestoreSummary, ExportError> {
+    restore_inner(root, archive, passphrase, &confirm, Some(open_cipher), None)
 }
 
 /// Test-only: [`restore`] that stops, as a crash would, right after its `moves`-th directory
@@ -816,7 +871,7 @@ pub fn debug_restore_interrupted(
     confirm: RestoreConfirm,
     moves: usize,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, &confirm, Some(moves))
+    restore_inner(root, archive, passphrase, &confirm, None, Some(moves))
 }
 
 fn restore_inner(
@@ -824,14 +879,15 @@ fn restore_inner(
     archive: &Path,
     passphrase: &str,
     confirm: &RestoreConfirm,
+    open_cipher: Option<OpenCipher>,
     stop_after: Option<usize>,
 ) -> Result<RestoreSummary, ExportError> {
     // 1. The lock (opening also rolls back an interrupted restore).
-    let _dir = DataDir::open(root.to_path_buf())?;
+    let dir = DataDir::open(root.to_path_buf())?;
     let staging = root.join(RESTORE_STAGING);
     let mut cleanup = RemoveOnDrop(Some(staging.clone()));
     // 2, 3. Unpack and check.
-    let (summary, policy) = stage(archive, passphrase, &staging)?;
+    let (summary, policy, keys) = stage(archive, passphrase, &staging)?;
     // The bytes just unpacked and checked must be the ones the user saw inspected; on a
     // mismatch `cleanup` removes the staging directory and nothing was moved.
     let RestoreConfirm::Digest(confirmed) = confirm;
@@ -846,6 +902,30 @@ fn restore_inner(
             },
         })
         .map_err(|e| ExportError::Io(format!("recording the restore: {e}")))?;
+    // The secrets file as it will be, written before anything live moves.
+    let staged_keys = staging.join("secrets.sealed");
+    let adds_keys = !keys.is_empty();
+    if adds_keys {
+        let keys_err = |e: SecretError| ExportError::RestoreKeys(e.to_string());
+        let open = open_cipher
+            .ok_or_else(|| ExportError::RestoreKeys("this restore cannot add keys".into()))?;
+        let store = SecretStore::open(
+            dir.secrets_file(),
+            open().map_err(keys_err)?,
+            policy.clone(),
+        );
+        for name in store.write_merged(keys, &staged_keys).map_err(keys_err)? {
+            policy
+                .try_record(&AuditEvent {
+                    ext: None,
+                    kind: AuditKind::SecretChanged {
+                        name,
+                        removed: false,
+                    },
+                })
+                .map_err(|e| ExportError::Io(format!("recording the restore: {e}")))?;
+        }
+    }
     drop(policy);
     // The overlay directory is swapped like the others, so the live one must exist, with its `js/version`: a bare
     // `js/overlay` would read as foreign JS data. This refuses JS data of another version (delete the data
@@ -925,6 +1005,12 @@ fn restore_inner(
     let _ = std::fs::create_dir_all(&ext_staging);
     // The pre-update copy was of the data just replaced: it goes too.
     let _ = std::fs::remove_dir_all(crate::backup::backups_dir(root));
+    // Last, so that a failure here leaves the restore otherwise complete.
+    if adds_keys {
+        std::fs::rename(&staged_keys, dir.secrets_file())
+            .and_then(|()| sync_dir(&dir.keys_dir()))
+            .map_err(|e| ExportError::KeysNotAdded(e.to_string()))?;
+    }
     Ok(summary)
 }
 
@@ -934,7 +1020,7 @@ fn stage(
     archive: &Path,
     passphrase: &str,
     staging: &Path,
-) -> Result<(RestoreSummary, Arc<PolicyStore>), ExportError> {
+) -> Result<(RestoreSummary, Arc<PolicyStore>, Vec<secrets::Entry>), ExportError> {
     std::fs::create_dir_all(staging).map_err(io_err(staging))?;
     let mut hashed = HashingReader {
         file: File::open(archive).map_err(io_err(archive))?,
@@ -949,6 +1035,8 @@ fn stage(
     let mut tar = tar::Archive::new(reader);
     let mut databases = vec![];
     let mut files = 0;
+    // Held in memory: credentials are never written to disk unsealed.
+    let mut keys: Option<Zeroizing<Vec<u8>>> = None;
     for entry in tar.entries().map_err(read_err)? {
         let mut entry = entry.map_err(read_err)?;
         let path = entry.path().map_err(read_err)?.into_owned();
@@ -957,6 +1045,15 @@ fn stage(
         let Some((rel, is_dir)) = check_entry(&path, entry.header(), entry.size())? else {
             continue;
         };
+        if rel == KEYS_MEMBER {
+            if keys.is_some() || entry.size() > MAX_BACKUP_BYTES as u64 {
+                return Err(ExportError::UnsafeArchive(format!("{path:?}: keys")));
+            }
+            let mut bytes = Zeroizing::new(Vec::with_capacity(entry.size() as usize));
+            entry.read_to_end(&mut bytes).map_err(read_err)?;
+            keys = Some(bytes);
+            continue;
+        }
         if !is_dir && rel.starts_with("vfs/") {
             files += 1;
         } else if !is_dir && rel.ends_with(".db") {
@@ -984,11 +1081,22 @@ fn stage(
     let format = manifest["format"]
         .as_u64()
         .ok_or_else(|| corrupt("manifest.json has no format"))?;
-    if format != FORMAT {
+    if !(RELEASE_2_0_0..=FORMAT).contains(&format) {
         return Err(ExportError::UnsupportedFormat(
             u32::try_from(format).unwrap_or(u32::MAX),
         ));
     }
+    if keys.is_some() && format < FORMAT {
+        return Err(ExportError::UnsafeArchive(format!(
+            "{KEYS_MEMBER} in format {format}"
+        )));
+    }
+    let keys = match &keys {
+        Some(bytes) => {
+            secrets::parse_backup(bytes).map_err(|e| corrupt(format!("{KEYS_MEMBER}: {e}")))?
+        }
+        None => Vec::new(),
+    };
     // The Durable version whose `harness.db` this is (optional, untrusted): a malformed one is
     // ignored (the restore then has no stamp, and the next start makes no backup of an archive);
     // a newer one than this build's is refused, since this build's Durable could break it.
@@ -1152,16 +1260,20 @@ fn stage(
         })
         .map_err(|e| corrupt(format!("grant {}: {e}", g.id)))?;
     }
+    let mut names: Vec<String> = keys.iter().map(|e| e.name().to_owned()).collect();
+    names.sort();
     Ok((
         RestoreSummary {
             databases,
             files,
             grants_restored,
             digest,
+            keys: names,
             extensions,
             durable,
         },
         policy,
+        keys,
     ))
 }
 
@@ -1217,6 +1329,7 @@ fn check_entry(
     let rel = parts.join("/");
     let allowed = match parts.as_slice() {
         [MANIFEST] => !is_dir,
+        ["keys", "secrets.json"] => !is_dir,
         ["policy"] => is_dir,
         ["policy", "policy.db"] => !is_dir,
         // A directory named like a database would slip past the database checks.

@@ -78,8 +78,8 @@ class _RestoreScreenState extends State<RestoreScreen>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  "Restore replaces all of PiDroid's data with the backup's. The "
-                  'provider key and other secrets stay as they are.',
+                  "Restore replaces all of PiDroid's data with the backup's. Keys "
+                  'already on this device are kept; keys in the backup are added.',
                 ),
                 const SizedBox(height: 16),
                 TextField(

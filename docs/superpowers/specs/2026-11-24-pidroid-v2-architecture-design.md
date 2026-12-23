@@ -513,7 +513,7 @@ Since Phase 6a its rows carry the path model: `CapabilityRequired` and `Capabili
   Durable's `ExecutionEnv` sits on the VFS. `exec` is unsupported in v1.
 - **Export and restore (v1):**
   - **Export:** a consistent snapshot of every database via the SQLite backup API, plus `/files`, `/extensions` (all versions) and `/inbox` (the attachments, `/inbox/attachments/<conversation id>/…`; owner 2026-11-28, plan 2a Task 0). It is encrypted with a passphrase the user chooses (e.g. `age`) and saved where the user picks.
-  - **Secrets are excluded.** Their wrapping key never leaves the Keystore, so the user re-enters them after a restore.
+  - **Secrets are excluded unless the user asks for them** (`2026-12-23-backup-keys-design.md`). Their wrapping key never leaves the Keystore, so an archive carries the credentials themselves, under its passphrase.
   - **Restore:** a manual import that replaces all data after confirmation, run with the agent runtime stopped. Grants, audit and pins are restored; pins are checked against the restored extension sources.
 - **`storage_failed`:** the Rust core reopens storage with backoff, up to 3 attempts. After that it enters a terminal error state, with an Inbox notice offering export.
 

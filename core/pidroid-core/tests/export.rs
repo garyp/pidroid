@@ -20,7 +20,7 @@ use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::secrets::{
-    ApiPreset, CredentialKind, CredentialState, SecretStore, KEY_FILE, SECRETS_FILE,
+    ApiPreset, Credential, CredentialKind, CredentialState, SecretStore, KEY_FILE, SECRETS_FILE,
 };
 use pidroid_core::surfaces::{self, SurfaceInput, BASIC_CATALOG_V1};
 use std::sync::Arc;
@@ -396,7 +396,7 @@ async fn bad_restores_change_nothing() {
     );
 
     // Format 1 (no `vfs/inbox`), format 2 (no overlay generations) and a later one are refused.
-    for format in [1, 2, 4] {
+    for format in [1, 2, 5] {
         let other = dir.join(format!("format{format}.age"));
         rebuild(
             &src.archive(),
@@ -1781,7 +1781,7 @@ mod overlay_backup {
             err.user_message(),
             "This backup was made by a different version of PiDroid (format 2)."
         );
-        assert_eq!(manifest_of(&archive)["format"], 3);
+        assert_eq!(manifest_of(&archive)["format"], 4);
     }
 
     #[test]
@@ -1810,7 +1810,7 @@ mod overlay_backup {
         assert_eq!(want.len(), 3);
 
         let m = manifest_of(&archive);
-        assert_eq!(m["format"], 3);
+        assert_eq!(m["format"], 4);
         assert_eq!(m["jsInterface"], pidroid_core::agent::INTERFACE_VERSION);
         assert_eq!(m["baseCommit"], manifest.build_commit);
 
@@ -2293,4 +2293,302 @@ mod overlay_backup {
             assert!(snapshot(&dest) == before, "{what}: files changed");
         }
     }
+}
+
+// ---- Keys in backups ----
+
+const KEYS_MEMBER: &str = "keys/secrets.json";
+const KEPT_VALUE: &str = "test-kept-device-value-9d2b";
+
+/// [`source`]'s data, exported again with its keys (`out.age` is left without them).
+async fn source_with_keys() -> (Source, PathBuf) {
+    let src = source().await;
+    let out = src.tmp.path().join("keys.age");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&src.root(), &src._server.origin())),
+    )
+    .await
+    .unwrap();
+    within("export", agent.export_with(&out, PASS, true))
+        .await
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+    (src, out)
+}
+
+/// The secrets of data directory `root`.
+fn secrets_of(root: &Path) -> (SecretStore, DataDir) {
+    let dir = DataDir::open(root.to_path_buf()).unwrap();
+    let policy = PolicyStore::open(&dir.policy_db()).unwrap();
+    let store = SecretStore::open(dir.secrets_file(), test_cipher(root), policy);
+    (store, dir)
+}
+
+/// `<root>/keys`, private to its owner as the cipher requires.
+fn make_keys_dir(root: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root.join("keys"))
+        .unwrap();
+}
+
+fn restore_keys(root: &Path, archive: &Path) -> Result<export::RestoreSummary, ExportError> {
+    export::restore_with_keys(root, archive, PASS, confirmed(archive), &|| {
+        make_keys_dir(root);
+        Ok(test_cipher(root))
+    })
+}
+
+/// `name`'s opened value, as egress would send it.
+fn value_of(store: &SecretStore, name: &str) -> Option<String> {
+    store
+        .bindings_with_values_for_test()
+        .unwrap()
+        .into_iter()
+        .find(|(b, _)| b.name == name)
+        .map(|(_, v)| v)
+}
+
+#[tokio::test]
+async fn keys_are_exported_only_when_asked() {
+    let (src, with_keys) = source_with_keys().await;
+    let has_keys = |archive: &Path| {
+        entries(&decrypt(archive))
+            .iter()
+            .any(|(p, _, _)| p == KEYS_MEMBER)
+    };
+    assert!(!has_keys(&src.archive()));
+    assert!(has_keys(&with_keys));
+    let summary = export::inspect_archive(&with_keys, PASS).unwrap();
+    assert_eq!(summary.keys.len(), 2, "{:?}", summary.keys);
+    assert!(summary.keys.contains(&"other".to_string()));
+    assert!(!format!("{summary:?}").contains(OTHER_VALUE));
+    assert!(export::inspect_archive(&src.archive(), PASS)
+        .unwrap()
+        .keys
+        .is_empty());
+}
+
+#[tokio::test]
+async fn keys_restore_on_a_fresh_directory() {
+    let (src, archive) = source_with_keys().await;
+    let dest = src.tmp.path().join("device");
+    restore_keys(&dest, &archive).unwrap();
+    let (store, _dir) = secrets_of(&dest);
+    assert_eq!(value_of(&store, "other").as_deref(), Some(OTHER_VALUE));
+    assert_eq!(store.list().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_key_the_device_has_is_kept() {
+    let (src, archive) = source_with_keys().await;
+    let dest = src.tmp.path().join("device");
+    {
+        DataDir::open(dest.clone()).unwrap();
+        make_keys_dir(&dest);
+        let (store, _dir) = secrets_of(&dest);
+        let mine =
+            ApiPreset::AnthropicMessages.binding("other", vec!["https://other.example.com".into()]);
+        store.set(mine, KEPT_VALUE).unwrap();
+    }
+    restore_keys(&dest, &archive).unwrap();
+    let (store, _dir) = secrets_of(&dest);
+    assert_eq!(value_of(&store, "other").as_deref(), Some(KEPT_VALUE));
+    assert_eq!(store.list().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn keys_without_the_device_cipher_change_nothing() {
+    let (src, archive) = source_with_keys().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    assert_untouched("no cipher", &root, &before, restore(&root, &archive), |e| {
+        matches!(e, ExportError::RestoreKeys(_))
+    });
+    // A secrets file this device cannot open.
+    let sealed = root.join("keys").join(SECRETS_FILE);
+    std::fs::write(&sealed, b"not a secrets file").unwrap();
+    let before = snapshot(&root);
+    assert_untouched(
+        "unreadable",
+        &root,
+        &before,
+        restore_keys(&root, &archive),
+        |e| matches!(e, ExportError::RestoreKeys(_)),
+    );
+}
+
+#[tokio::test]
+async fn crafted_keys_change_nothing() {
+    let (src, archive) = source_with_keys().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    let entry = |name: &str, origin: &str| {
+        serde_json::json!({
+            "binding": {
+                "name": name, "origins": [origin],
+                "auths": [{"header": "x-api-key", "prefix": ""}], "method": "api_key",
+            },
+            "credential": {"kind": "api_key", "key": "v"},
+        })
+    };
+    let cases: [(&str, Vec<u8>); 4] = [
+        ("not json", b"{".to_vec()),
+        (
+            "duplicate names",
+            serde_json::to_vec(&[
+                entry("a", "https://a.example.com"),
+                entry("a", "https://b.example.com"),
+            ])
+            .unwrap(),
+        ),
+        (
+            "invalid binding",
+            serde_json::to_vec(&[entry("a b", "https://a.example.com")]).unwrap(),
+        ),
+        ("oversize", vec![b' '; (1 << 20) + 1]),
+    ];
+    let out = src.tmp.path().join("crafted.age");
+    for (what, bytes) in cases {
+        rebuild(
+            &archive,
+            &out,
+            |p, d| Some(if p == KEYS_MEMBER { bytes.clone() } else { d }),
+            &[],
+        );
+        assert_untouched(what, &root, &before, restore_keys(&root, &out), |e| {
+            matches!(e, ExportError::Corrupt(_) | ExportError::UnsafeArchive(_))
+        });
+    }
+    let extra = [(
+        raw_header("keys/device.key", tar::EntryType::Regular, 1, None),
+        b"x".to_vec(),
+    )];
+    rebuild(&archive, &out, |_, d| Some(d), &extra);
+    assert_untouched(
+        "another keys entry",
+        &root,
+        &before,
+        restore_keys(&root, &out),
+        |e| matches!(e, ExportError::UnsafeArchive(_)),
+    );
+}
+
+/// A backup a 2.x release made (format 3) restores; one of that format has no keys.
+#[tokio::test]
+async fn format_3_restores() {
+    let (src, archive) = source_with_keys().await;
+    let out = src.tmp.path().join("old.age");
+    let as_3 = |d: Vec<u8>| {
+        let mut m: serde_json::Value = serde_json::from_slice(&d).unwrap();
+        m["format"] = 3.into();
+        serde_json::to_vec(&m).unwrap()
+    };
+    rebuild(
+        &src.archive(),
+        &out,
+        |p, d| Some(if p == "manifest.json" { as_3(d) } else { d }),
+        &[],
+    );
+    restore(&src.tmp.path().join("device"), &out).unwrap();
+    rebuild(
+        &archive,
+        &out,
+        |p, d| Some(if p == "manifest.json" { as_3(d) } else { d }),
+        &[],
+    );
+    let root = src.root();
+    let before = snapshot(&root);
+    assert_untouched(
+        "keys in format 3",
+        &root,
+        &before,
+        restore_keys(&root, &out),
+        |e| matches!(e, ExportError::UnsafeArchive(_)),
+    );
+}
+
+/// Through the archive: a sign-in that can be renewed loses its access token, one that cannot
+/// keeps it, and no value reaches the audit log.
+#[tokio::test]
+async fn sign_ins_keep_what_cannot_be_fetched_again() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = hello_server(0).await;
+    let root = tmp.path().join("data");
+    // Started once to make the data directory and its key, then given the sign-ins.
+    let start = || Agent::start(test_config(&root, &server.origin()));
+    within("close", within("start", start()).await.unwrap().close())
+        .await
+        .unwrap();
+    {
+        let (store, _dir) = secrets_of(&root);
+        for (name, refresh) in [("renewable", "test-refresh-token"), ("fixed", "")] {
+            let mut binding = ApiPreset::AnthropicMessages
+                .binding(name, vec!["https://signin.example.com".into()]);
+            binding.method = "test".into();
+            let credential = serde_json::from_value(serde_json::json!({
+                "kind": "oauth", "method": "test", "access": "test-access-token",
+                "refresh": refresh, "expiresMs": 4_000_000_000_000_u64,
+                "account": null, "scopes": null, "meta": null,
+            }))
+            .unwrap();
+            store.debug_put_credential(binding, credential).unwrap();
+        }
+    }
+    let agent = within("start", start()).await.unwrap();
+    let archive = tmp.path().join("keys.age");
+    within("export", agent.export_with(&archive, PASS, true))
+        .await
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+
+    let dest = tmp.path().join("device");
+    restore_keys(&dest, &archive).unwrap();
+    let (store, dir) = secrets_of(&dest);
+    let tokens = |name: &str| match store.credential_for_test(name).unwrap() {
+        Some((_, Credential::Oauth(c))) => (c.access.to_string(), c.refresh.to_string()),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_ne!(tokens("renewable").0, "test-access-token");
+    assert_eq!(tokens("renewable").1, "test-refresh-token");
+    assert_eq!(tokens("fixed").0, "test-access-token");
+    let audit = PolicyStore::open(&dir.policy_db())
+        .unwrap()
+        .audit_tail(1000)
+        .unwrap();
+    for row in audit {
+        let text = row.detail.to_string();
+        assert!(
+            !text.contains("test-refresh-token") && !text.contains("test-access-token"),
+            "{text}"
+        );
+    }
+}
+
+/// An export whose secrets cannot be opened fails and leaves no file.
+#[tokio::test]
+async fn unreadable_secrets_fail_the_export() {
+    let src = source().await;
+    let agent = within(
+        "start",
+        Agent::start(test_config(&src.root(), &src._server.origin())),
+    )
+    .await
+    .unwrap();
+    std::fs::write(
+        src.root().join("keys").join(SECRETS_FILE),
+        b"not a secrets file",
+    )
+    .unwrap();
+    let out = src.tmp.path().join("none.age");
+    let err = within("export", agent.export_with(&out, PASS, true))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExportError::ExportKeys(_)), "{err:?}");
+    assert!(!out.exists());
+    within("close", agent.close()).await.unwrap();
 }
