@@ -182,10 +182,7 @@ void main() {
     await expand(tester, 'greeter');
     await tester.tap(find.byTooltip('Delete version 1.0.1'));
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining('greeter will be turned off.'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('greeter will be turned off.'), findsOneWidget);
   });
 
   testWidgets('refused_delete_shows_the_error', (tester) async {
@@ -199,10 +196,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('not found: version 1.0.0 of greeter'),
-      findsOneWidget,
-    );
+    expect(find.text('not found: version 1.0.0 of greeter'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
