@@ -390,35 +390,48 @@ impl Derived {
 /// Where the core keeps the build's [`Derived`]: set before extensions load on every boot (from the cache entry on a
 /// hit), read by the reserved-name check, the import map, the API stamp and the tool views. Cloning shares it.
 #[derive(Clone, Default)]
-pub struct DerivedRegistry(Arc<RwLock<Arc<Derived>>>);
+pub struct DerivedRegistry(Arc<RwLock<Option<Arc<Derived>>>>);
 
 impl DerivedRegistry {
     pub fn new(derived: Derived) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(derived))))
+        Self(Arc::new(RwLock::new(Some(Arc::new(derived)))))
     }
 
     /// The derived facts of the build that is running (empty until the first boot sets them: then every name is
     /// reserved, no import resolves and every installed version is stale).
+    ///
+    /// In a test build, the process's [`global`](Self::global) registry read before any boot has set it answers with
+    /// the real base's facts, the ones the first boot would set. They take a base build, a compile and a describe
+    /// (several seconds unoptimized), so only a read pays for them, never a [`set`](Self::set): nextest runs each
+    /// test in a process of its own, and most tests boot an agent, which sets the registry before reading it.
     pub fn current(&self) -> Arc<Derived> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+        if let Some(derived) = self.0.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return derived.clone();
+        }
+        #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
+        if Arc::ptr_eq(&self.0, &Self::global().0) {
+            if let Some(base) = super::test_support::base_derived() {
+                // A boot that set the registry meanwhile wins.
+                return self
+                    .0
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert(base)
+                    .clone();
+            }
+        }
+        static UNSET: OnceLock<Arc<Derived>> = OnceLock::new();
+        UNSET.get_or_init(Default::default).clone()
     }
 
     pub fn set(&self, derived: Arc<Derived>) {
-        *self.0.write().unwrap_or_else(|e| e.into_inner()) = derived;
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(derived);
     }
 
     /// The registry of this process, which the agent sets at every boot. (One per process: the build is the app's.)
     pub fn global() -> &'static DerivedRegistry {
         static GLOBAL: OnceLock<DerivedRegistry> = OnceLock::new();
-        GLOBAL.get_or_init(|| {
-            let registry = DerivedRegistry::default();
-            // Tests that read the registry before any boot get the real base's, the one the first boot would set.
-            #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
-            if let Some(base) = super::test_support::base_derived() {
-                registry.set(base);
-            }
-            registry
-        })
+        GLOBAL.get_or_init(DerivedRegistry::default)
     }
 }
 
