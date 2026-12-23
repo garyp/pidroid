@@ -116,8 +116,10 @@ UiApproval fsApproval({
   bool conversationAllowed = true,
   bool alwaysAllowed = true,
   String tool = 'write',
+  String? conversationId,
 }) => UiApproval(
   id: id,
+  conversationId: conversationId,
   taskId: taskId,
   tool: tool,
   what: 'write wants to write files at /files/notes.md',

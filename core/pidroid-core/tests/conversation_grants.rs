@@ -899,3 +899,20 @@ fn scheduling_can_be_denied_always() {
     assert_eq!(grants.len(), 1, "{grants:?}");
     assert_eq!(grants[0].mode, Mode::Deny);
 }
+
+/// A pending approval carries the thread it is filed under, which the card names.
+#[test]
+fn a_pending_approval_names_its_thread() {
+    let f = fixture();
+    let b = &f.broker;
+    asked(&check(
+        b,
+        "t1",
+        Some("7"),
+        Some("5"),
+        &[write("/files/a.md")],
+    ));
+    asked(&check(b, "t2", None, None, &[write("/files/b.md")]));
+    let threads: Vec<_> = b.pending().unwrap().into_iter().map(|p| p.thread).collect();
+    assert_eq!(threads, [Some("5".to_owned()), None]);
+}

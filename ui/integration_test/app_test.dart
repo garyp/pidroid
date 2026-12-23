@@ -2206,6 +2206,21 @@ void journeys() {
       ),
     );
     await waitFor(tester, inboxCard, timeout: const Duration(seconds: 5));
+    // The card names its conversation, and the row opens it in Chat.
+    final row = find.descendant(
+      of: inboxCard,
+      matching: find.byKey(const ValueKey('approval-conversation')),
+    );
+    await waitFor(tester, row, timeout: const Duration(seconds: 5));
+    await tap(tester, row);
+    await waitUntil(
+      tester,
+      () => find.byType(InboxPage).evaluate().isEmpty,
+      'Chat shown in place of the Inbox',
+    );
+    await cardWith(tester, path);
+    await goTo(tester, 'Inbox');
+    await waitFor(tester, inboxCard, timeout: const Duration(seconds: 5));
     await answerCard(tester, inboxCard.first, 'Allow');
     await waitFor(tester, find.text('Nothing needs you.'));
     await goTo(tester, 'Chat');

@@ -460,6 +460,9 @@ pub struct UiApproval {
     /// The agent's explanation, shown apart under "The agent says".
     pub agent_says: Option<String>,
     pub created_ms: i64,
+    /// The conversation the request belongs to (a decimal Durable conversation id), which the
+    /// card names outside it; `None` when there is none the user can open.
+    pub conversation_id: Option<String>,
     /// Whether "Once" is a duration this card takes.
     pub once_allowed: bool,
     /// Whether "This conversation" and "1 hour" (the same conversation, for an hour) are offered

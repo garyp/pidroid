@@ -149,6 +149,10 @@ class UiApproval {
   final String? agentSays;
   final PlatformInt64 createdMs;
 
+  /// The conversation the request belongs to (a decimal Durable conversation id), which the
+  /// card names outside it; `None` when there is none the user can open.
+  final String? conversationId;
+
   /// Whether "Once" is a duration this card takes.
   final bool onceAllowed;
 
@@ -217,6 +221,7 @@ class UiApproval {
     required this.fields,
     this.agentSays,
     required this.createdMs,
+    this.conversationId,
     required this.onceAllowed,
     required this.conversationAllowed,
     required this.alwaysAllowed,
@@ -245,6 +250,7 @@ class UiApproval {
       fields.hashCode ^
       agentSays.hashCode ^
       createdMs.hashCode ^
+      conversationId.hashCode ^
       onceAllowed.hashCode ^
       conversationAllowed.hashCode ^
       alwaysAllowed.hashCode ^
@@ -275,6 +281,7 @@ class UiApproval {
           fields == other.fields &&
           agentSays == other.agentSays &&
           createdMs == other.createdMs &&
+          conversationId == other.conversationId &&
           onceAllowed == other.onceAllowed &&
           conversationAllowed == other.conversationAllowed &&
           alwaysAllowed == other.alwaysAllowed &&

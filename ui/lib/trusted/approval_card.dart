@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../conversation/conversation_list_page.dart';
 import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
@@ -32,9 +33,17 @@ class ApprovalCard extends StatefulWidget {
     required this.onAnswer,
     required this.onPick,
     required this.host,
+    this.conversationTitle,
+    this.onOpenConversation,
   });
 
   final UiApproval approval;
+
+  /// The title of the conversation the request belongs to, and what opens it. With
+  /// [onOpenConversation] set the card starts with a row for it; while the title is still
+  /// unknown the row only holds its space, so no button moves when it arrives.
+  final String? conversationTitle;
+  final VoidCallback? onOpenConversation;
 
   /// Holds the overlay shield while the card shows.
   final Host host;
@@ -314,6 +323,23 @@ class _ApprovalCardState extends State<ApprovalCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.onOpenConversation case final openConversation?)
+            Visibility(
+              visible: widget.conversationTitle != null,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _ConversationRow(
+                    title: widget.conversationTitle ?? '',
+                    onTap: openConversation,
+                  ),
+                  const Divider(),
+                ],
+              ),
+            ),
           // Every text is selectable: the field values on their own, the rest through here.
           SelectionArea(
             child: Column(
@@ -507,4 +533,50 @@ class _ApprovalCardState extends State<ApprovalCard> {
       ),
     );
   }
+}
+
+/// The conversation a card's request belongs to. The title is untrusted text the agent can
+/// influence, so it shows under Rust's label and in the agent content frame, apart from the
+/// card's own words. The row opens the conversation whether or not the card is armed, since it
+/// answers nothing.
+class _ConversationRow extends StatelessWidget {
+  const _ConversationRow({required this.title, required this.onTap});
+
+  final String title;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    child: InkWell(
+      key: const ValueKey('approval-conversation'),
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: kMinInteractiveDimension),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'From conversation',
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  // Left to right, so a right-to-left title cannot reorder the row.
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: ConversationTitle(title),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Icon(Icons.arrow_forward, size: 18),
+          ],
+        ),
+      ),
+    ),
+  );
 }

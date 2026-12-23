@@ -84,6 +84,8 @@ pub struct PendingApproval {
     /// The agent's explanation, shown marked "the agent says".
     pub agent_says: Option<String>,
     pub created_ms: u64,
+    /// The thread root the call is attributed to: the conversation the user knows it by.
+    pub thread: Option<String>,
     /// Whether `Allow(Once)` is an answer this card takes (false for [`REQUEST_GRANT`]); a UI
     /// hides the option when it is not.
     pub once_allowed: bool,
@@ -1014,7 +1016,7 @@ impl Broker {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
-                 pinned_ip, uses_keys, thread IS NOT NULL, choices, covered FROM approvals \
+                 pinned_ip, uses_keys, thread, choices, covered FROM approvals \
                  WHERE answer IS NULL ORDER BY created_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -1028,7 +1030,7 @@ impl Broker {
                     r.get::<_, bool>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
-                    r.get::<_, bool>(9)?,
+                    r.get::<_, Option<String>>(9)?,
                     r.get::<_, Option<String>>(10)?,
                     r.get::<_, Option<String>>(11)?,
                 ))
@@ -1044,7 +1046,7 @@ impl Broker {
                     local,
                     pinned_ip,
                     keys,
-                    threaded,
+                    thread,
                     choices,
                     covered,
                 ) = row?;
@@ -1078,7 +1080,9 @@ impl Broker {
                 let domain = subdomain_offer(&request, local, pinned)
                     .and_then(|(origin, _)| site::domain_of(&origin));
                 let site = !local && site_allowed(&request);
+                let threaded = thread.is_some();
                 Ok(PendingApproval {
+                    thread,
                     // Not on a `request_grant` card: it asks for hooks and background tasks,
                     // which no `conversation` grant covers (final review M4), as it takes no
                     // Once.

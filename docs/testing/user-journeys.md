@@ -164,8 +164,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Preconditions:** a pending approval.
 - **Steps:** the app bar's hamburger shows a badge with the count (the drawer's Inbox too); the
-  drawer → Inbox; **Allow** the card.
-- **Expected:** the badge shows `1`; the card in the Inbox; after Allow `Nothing needs you.` and
+  drawer → Inbox; tap the conversation row at the top of the card; the drawer → Inbox; **Allow**
+  the card.
+- **Expected:** the badge shows `1`; the card in the Inbox, its first row the conversation's title,
+  which opens Chat on that conversation with the card in it; after Allow `Nothing needs you.` and
   the conversation continues.
 - **Crosses:** UI Inbox → frb `watch_inbox`/`answer_approval` → core broker → JS.
 

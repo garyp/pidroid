@@ -4,7 +4,8 @@ import 'package:material_ui/material_ui.dart';
 /// 2 dp border in the theme's `tertiary` color, a lock badge over the border's top-left edge,
 /// and the title "PiDroid asks". The color proves nothing (S6); trust comes from where the
 /// frame is: never inside an [AgentContentFrame](../agent_frame.dart), whose clip keeps every
-/// agent surface from drawing over this edge. Only Rust-written text goes inside.
+/// agent surface from drawing over this edge. Only Rust-written text goes inside, apart from
+/// text shown as the agent's: under its own label and set off from Rust's words.
 class TrustedFrame extends StatelessWidget {
   const TrustedFrame({super.key, required this.child});
 

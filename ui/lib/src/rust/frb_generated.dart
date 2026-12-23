@@ -4300,8 +4300,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 24)
-      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
+    if (arr.length != 25)
+      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
@@ -4314,19 +4314,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fields: dco_decode_list_ui_field(arr[8]),
       agentSays: dco_decode_opt_String(arr[9]),
       createdMs: dco_decode_i_64(arr[10]),
-      onceAllowed: dco_decode_bool(arr[11]),
-      conversationAllowed: dco_decode_bool(arr[12]),
-      alwaysAllowed: dco_decode_bool(arr[13]),
-      siteAllowed: dco_decode_bool(arr[14]),
-      localNetwork: dco_decode_bool(arr[15]),
-      domain: dco_decode_opt_String(arr[16]),
-      usesKeys: dco_decode_list_String(arr[17]),
-      keysNote: dco_decode_opt_String(arr[18]),
-      lastingNote: dco_decode_opt_String(arr[19]),
-      choicesTitle: dco_decode_opt_String(arr[20]),
-      choices: dco_decode_list_ui_choice(arr[21]),
-      covered: dco_decode_list_ui_covered(arr[22]),
-      maxPick: dco_decode_i_64(arr[23]),
+      conversationId: dco_decode_opt_String(arr[11]),
+      onceAllowed: dco_decode_bool(arr[12]),
+      conversationAllowed: dco_decode_bool(arr[13]),
+      alwaysAllowed: dco_decode_bool(arr[14]),
+      siteAllowed: dco_decode_bool(arr[15]),
+      localNetwork: dco_decode_bool(arr[16]),
+      domain: dco_decode_opt_String(arr[17]),
+      usesKeys: dco_decode_list_String(arr[18]),
+      keysNote: dco_decode_opt_String(arr[19]),
+      lastingNote: dco_decode_opt_String(arr[20]),
+      choicesTitle: dco_decode_opt_String(arr[21]),
+      choices: dco_decode_list_ui_choice(arr[22]),
+      covered: dco_decode_list_ui_covered(arr[23]),
+      maxPick: dco_decode_i_64(arr[24]),
     );
   }
 
@@ -6594,6 +6595,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_fields = sse_decode_list_ui_field(deserializer);
     var var_agentSays = sse_decode_opt_String(deserializer);
     var var_createdMs = sse_decode_i_64(deserializer);
+    var var_conversationId = sse_decode_opt_String(deserializer);
     var var_onceAllowed = sse_decode_bool(deserializer);
     var var_conversationAllowed = sse_decode_bool(deserializer);
     var var_alwaysAllowed = sse_decode_bool(deserializer);
@@ -6619,6 +6621,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fields: var_fields,
       agentSays: var_agentSays,
       createdMs: var_createdMs,
+      conversationId: var_conversationId,
       onceAllowed: var_onceAllowed,
       conversationAllowed: var_conversationAllowed,
       alwaysAllowed: var_alwaysAllowed,
@@ -9145,6 +9148,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_ui_field(self.fields, serializer);
     sse_encode_opt_String(self.agentSays, serializer);
     sse_encode_i_64(self.createdMs, serializer);
+    sse_encode_opt_String(self.conversationId, serializer);
     sse_encode_bool(self.onceAllowed, serializer);
     sse_encode_bool(self.conversationAllowed, serializer);
     sse_encode_bool(self.alwaysAllowed, serializer);
