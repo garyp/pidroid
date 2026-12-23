@@ -13,7 +13,8 @@ conversation and open it.
 - Where: Inbox cards, which is where notifications lead. Not cards shown inside their own conversation, nor the
   link dialog, whose request belongs to no conversation.
 - The conversation is the thread the approval is filed under, so a subagent's request names the main conversation.
-- The title is untrusted text (the agent can influence it): one line, plain, set apart from the card's own wording.
+- The title is untrusted text (the agent can influence it): one line, plain, under a "From conversation" label in
+  the agent content frame.
 - An approval with no conversation, or one that is not listed, has no row.
 
 ## Approaches

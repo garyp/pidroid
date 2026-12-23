@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../conversation/conversation_list_page.dart';
 import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
@@ -524,8 +525,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
 }
 
 /// The conversation a card's request belongs to. The title is untrusted text the agent can
-/// influence: one plain line, apart from the card's own words. It opens the conversation
-/// whether or not the card is armed, since it answers nothing.
+/// influence, so it shows under Rust's label and in the agent content frame, apart from the
+/// card's own words. The row opens the conversation whether or not the card is armed, since it
+/// answers nothing.
 class _ConversationRow extends StatelessWidget {
   const _ConversationRow({required this.title, required this.onTap});
 
@@ -533,25 +535,36 @@ class _ConversationRow extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => InkWell(
-    key: const ValueKey('approval-conversation'),
-    onTap: onTap,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textDirection: TextDirection.ltr,
-              style: Theme.of(context).textTheme.titleSmall,
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    child: InkWell(
+      key: const ValueKey('approval-conversation'),
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: kMinInteractiveDimension),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'From conversation',
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  // Left to right, so a right-to-left title cannot reorder the row.
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: ConversationTitle(title),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          const Icon(Icons.arrow_forward, size: 18),
-        ],
+            const SizedBox(width: 8),
+            const Icon(Icons.arrow_forward, size: 18),
+          ],
+        ),
       ),
     ),
   );

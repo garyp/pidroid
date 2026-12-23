@@ -21,6 +21,9 @@
 
 ## Review Focus
 
+The link dialog's approval belongs to no conversation and notifications open the Inbox, so the row is on Inbox
+cards only: the dialog items below do not apply.
+
 - A very long or right-to-left title: stays on one line and does not reorder the card (Task 2).
 - The conversation is renamed or deleted while its card shows: the row follows, or goes (Task 2).
 - The titles arrive after the card: the row appears without re-arming the card (Task 2).

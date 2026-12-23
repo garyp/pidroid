@@ -128,7 +128,24 @@ void main() {
       ),
       findsOneWidget,
     );
-    await tester.tap(conversationRow);
+    // The title is marked as what it is: under Rust's label, in the agent content frame, so it
+    // cannot pass for the card's own words.
+    expect(
+      find.descendant(
+        of: conversationRow,
+        matching: find.text('From conversation'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(
+        of: find.text('Trip planning'),
+        matching: find.byType(AgentContentFrame),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.getSize(conversationRow).height, greaterThanOrEqualTo(48));
+    await tester.tap(find.text('Trip planning'));
     expect(opened, ['5']);
   });
 
@@ -184,7 +201,10 @@ void main() {
     final text = tester.widget<Text>(find.text(title));
     expect(text.maxLines, 1);
     expect(text.overflow, TextOverflow.ellipsis);
-    expect(text.textDirection, TextDirection.ltr);
+    expect(
+      Directionality.of(tester.element(find.text(title))),
+      TextDirection.ltr,
+    );
     expect(tester.takeException(), isNull);
   });
 
