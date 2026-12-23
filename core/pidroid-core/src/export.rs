@@ -75,6 +75,10 @@
 //! user confirmed ([`RestoreConfirm::Digest`]), so a file replaced or changed since the
 //! inspection is refused.
 
+mod compose;
+
+pub use compose::{Part, Parts};
+
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -894,6 +898,18 @@ fn restore_inner(
     if summary.digest != *confirmed {
         return Err(ExportError::ArchiveChanged);
     }
+    // `policy.db` takes rows from both sides. The device's copy is brought to this build's
+    // schema first.
+    drop(policy);
+    let device_policy = staging.join("device-policy.db");
+    PolicyStore::open(&dir.policy_db()).map_err(|e| ExportError::Io(e.to_string()))?;
+    snapshot_db(&dir.policy_db(), &device_policy).map_err(ExportError::Io)?;
+    compose::policy_db(
+        &staging.join(POLICY_DB),
+        &device_policy,
+        &Part::ALL.into_iter().collect(),
+    )?;
+    let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
     policy
         .try_record(&AuditEvent {
             ext: None,
@@ -1187,9 +1203,12 @@ fn stage(
                 "DELETE FROM approvals WHERE answer IS NULL OR delivered = 0",
                 [],
             )?;
-            // Spending caps change only from the trusted UI: the archive's limits and counts
-            // are reset to a fresh database's (none stored: the defaults apply).
-            tx.execute("DELETE FROM settings", [])?;
+            // Of the settings only the user's own come back; the others, and the usage
+            // counts, are the exporting device's state.
+            tx.execute(
+                "DELETE FROM settings WHERE key NOT IN (?1, ?2)",
+                compose::USER_SETTINGS,
+            )?;
             tx.execute("DELETE FROM budget_usage", [])?;
             // Pending proposals are not restored (their files are in `ext-staging`, which is
             // not exported). Installed versions keep their pins, checked against the restored
@@ -1201,6 +1220,7 @@ fn stage(
             Ok(())
         })
         .map_err(corrupt)?;
+    compose::check_settings(&policy)?;
     // The kept rows name installed directories: each must be a valid, self-consistent version
     // before anything builds a path from it.
     // A `tests_stamp` that is not text (a crafted archive) is refused here rather than failing

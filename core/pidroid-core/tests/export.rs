@@ -332,7 +332,13 @@ async fn roundtrip() {
         assert!(kinds.iter().any(|(k, _)| k == "GrantSet"), "{kinds:?}");
         assert!(kinds.iter().any(|(k, _)| k == "SecretChanged"), "{kinds:?}");
         let budget = ModelBudget::new(policy, Arc::new(SystemClock)).status();
-        assert_eq!(budget.limits, BudgetLimits::default());
+        assert_eq!(
+            budget.limits,
+            BudgetLimits {
+                daily_requests: Some(300),
+                daily_bytes: Some(104_857_600),
+            }
+        );
         assert_eq!((budget.requests, budget.bytes), (0, 0));
     }
 
@@ -2591,4 +2597,67 @@ async fn unreadable_secrets_fail_the_export() {
     assert!(matches!(err, ExportError::ExportKeys(_)), "{err:?}");
     assert!(!out.exists());
     within("close", agent.close()).await.unwrap();
+}
+
+/// Sets `policy.db`'s `settings` row `key` of the data directory `root`.
+fn set_setting(root: &Path, key: &str, value: &str) {
+    rusqlite::Connection::open(root.join("policy").join("policy.db"))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) VALUES (?1, ?2)",
+            [key, value],
+        )
+        .unwrap();
+}
+
+fn setting(root: &Path, key: &str) -> Option<String> {
+    rusqlite::Connection::open(root.join("policy").join("policy.db"))
+        .unwrap()
+        .query_row(
+            "SELECT value_json FROM settings WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+const DEFAULT: &str = r#"{"provider":"anthropic","modelId":"m","thinkingLevel":"off"}"#;
+const LIMITS: &str = r#"{"daily_requests":7,"daily_bytes":null}"#;
+
+/// The default model and the spending limits are settings like any other; the install id is
+/// the device's.
+#[tokio::test]
+async fn settings_restore_from_the_backup() {
+    let src = source().await;
+    set_setting(&src.root(), "agent.default", DEFAULT);
+    set_setting(&src.root(), "budget.limits", LIMITS);
+    set_setting(&src.root(), "install_id", "\"source\"");
+    let archive = src.tmp.path().join("settings.age");
+    export::export_dir(&src.root(), &archive, PASS).unwrap();
+
+    let dest = src.tmp.path().join("device");
+    export::restore(&dest, &src.archive(), PASS, confirmed(&src.archive())).unwrap();
+    set_setting(&dest, "install_id", "\"device\"");
+    export::restore(&dest, &archive, PASS, confirmed(&archive)).unwrap();
+
+    assert_eq!(setting(&dest, "agent.default").as_deref(), Some(DEFAULT));
+    assert_eq!(setting(&dest, "budget.limits").as_deref(), Some(LIMITS));
+    assert_eq!(setting(&dest, "install_id").as_deref(), Some("\"device\""));
+}
+
+/// A setting this build cannot read refuses the archive.
+#[tokio::test]
+async fn bad_settings_are_refused() {
+    let src = source().await;
+    let dest = src.tmp.path().join("device");
+    export::restore(&dest, &src.archive(), PASS, confirmed(&src.archive())).unwrap();
+    for (key, value) in [("budget.limits", "\"lots\""), ("agent.default", "{}")] {
+        set_setting(&src.root(), key, value);
+        let archive = src.tmp.path().join(format!("{key}.age"));
+        export::export_dir(&src.root(), &archive, PASS).unwrap();
+        let before = snapshot(&dest);
+        let err = export::restore(&dest, &archive, PASS, confirmed(&archive)).unwrap_err();
+        assert!(matches!(err, ExportError::Corrupt(_)), "{key}: {err:?}");
+        assert_eq!(snapshot(&dest), before, "{key}");
+    }
 }

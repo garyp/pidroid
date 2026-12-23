@@ -29,7 +29,7 @@ use crate::broker::{local_day, Clock};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
 
 /// The `settings` key holding the limits.
-const LIMITS_KEY: &str = "budget.limits";
+pub(crate) const LIMITS_KEY: &str = "budget.limits";
 
 /// Daily caps; `None` is unlimited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
