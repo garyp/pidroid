@@ -161,6 +161,10 @@
 - Search the existing tickets before creating one, especially for a bug or a failing test: reuse (and add a note to)
   the ticket already filed rather than filing a duplicate. Search main's tickets too (`git fetch` first), since another
   branch may have filed it (owner, 2026-12-15).
+- When you start a ticket, mark it in progress in a commit of its own and push that commit to `main` at once, before
+  the work itself. No pull request and no force push: make the commit on top of the latest `origin/main`, so the push
+  is a clean fast-forward, with nothing from your work branch in it. For a new ticket, the same commit creates it and
+  marks it in progress (owner, 2026-12-23).
 
 ## Epics (owner, 2026-12-14)
 
