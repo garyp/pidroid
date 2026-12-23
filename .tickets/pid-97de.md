@@ -1,8 +1,8 @@
 ---
 id: pid-97de
-status: in_progress
+status: open
 deps: []
-links: []
+links: [pid-wweb]
 created: 2026-12-23T16:14:17Z
 type: feature
 priority: 2
@@ -18,3 +18,7 @@ pi-durable 1.11's Conversation.abort() returns the queued inputs it withdrew; St
 **2026-12-23T16:15:12Z**
 
 2026-12-23: the composer shows only Stop while its own send runs, so a typed message is queued only when sent during a turn the composer did not start (scheduled, extension or surface turn). Design with the owner before building.
+
+**2026-12-23T16:20:21Z**
+
+2026-12-23: the owner prefers letting the user queue messages: Send stays during a reply, the queued message shows as waiting, and Stop returns it to the composer. Bigger feature; skipped for now, to be done with pid-wweb (Stop is global).
