@@ -12,3 +12,9 @@ tags: [a2ui, ui, ux]
 
 a2ui_flutter 0.7.0 and later have A2uiFallbacks for pending, unknown and cyclic components (in the tree since #164). See whether it beats PiDroid's whole-surface 'can't be shown' (ui/lib/home/surface_view.dart).
 
+
+## Notes
+
+**2026-12-23T23:04:39Z**
+
+2026-12-23: probed. An unknown component type or a self-reference fails catalog/graph validation, so SurfaceView shows the whole surface as "This surface can't be shown." and A2uiFallbacks.error is never reached. Only a reference to a component that never arrives renders blank (A2uiFallbacks.pending). Waiting for the owner's choice.
