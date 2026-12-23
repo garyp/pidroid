@@ -23,3 +23,4 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [rustfmt and frb_hidden modules](rustfmt-hidden-modules.md): cargo fmt skips them; run rustfmt on the module files
 - [Prefilled base cache after a dist rebuild](prefilled-base-cache.md): npm run build makes base-cache stale; run pidroid-prefill before Rust tests that count base builds
 - [A refused frb watch is an unhandled Dart error](frb-stream-errors.md): a `watch_*` that returns Err reaches Dart as an unhandled error, not onError; never call one with input it refuses
+- [Threads under RLIMIT_AS](rlimit-as-threads.md): malloc arenas eat an address-space cap and later thread spawns fail with EAGAIN; start threads first

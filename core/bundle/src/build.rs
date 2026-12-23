@@ -133,6 +133,23 @@ struct Generated {
     warnings: Vec<Diag>,
 }
 
+/// The Tokio runtime every build blocks on, built on first use and kept for the life of the
+/// process. A process that caps its memory builds it first, while memory is free (see
+/// `pidroid-convert`'s bundle op): a runtime started later, once reading a large tree has spent
+/// the cap, cannot create its threads, and that failure would read as an error in the tree.
+pub fn runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    if let Some(rt) = RUNTIME.get() {
+        return Ok(rt);
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(crate::BUILD_THREADS)
+        .enable_all()
+        .build()?;
+    // Two threads that race here each build one; the loser's is dropped.
+    Ok(RUNTIME.get_or_init(|| rt))
+}
+
 /// Runs Rolldown over `fs` and collects its chunks. `sink` holds what the plugins refused.
 fn run(
     fs: &TreeFs,
@@ -140,11 +157,8 @@ fn run(
     plugins: Vec<SharedPluginable>,
     sink: &ErrorSink,
 ) -> Result<Generated, BuildError> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(crate::BUILD_THREADS)
-        .enable_all()
-        .build()
-        .map_err(|e| BuildError::Other(format!("cannot start the build runtime: {e}")))?;
+    let rt =
+        runtime().map_err(|e| BuildError::Other(format!("cannot start the build runtime: {e}")))?;
     let result = rt.block_on(async {
         let platform = opts.platform.unwrap_or(Platform::Neutral);
         let raw_resolve = opts.resolve.clone().unwrap_or_default();
@@ -179,7 +193,6 @@ fn run(
             Err(batched) => Err(batched.into_vec().iter().map(diag_of).collect::<Vec<_>>()),
         }
     });
-    drop(rt);
     match result {
         Err(diags) => Err(first_error(sink, &diags)),
         Ok((assets, warnings)) => {

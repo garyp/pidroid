@@ -1,8 +1,8 @@
 ---
 id: pid-cuid
-status: in_progress
+status: closed
 deps: []
-links: [pid-ujws, pid-bund]
+links: [pid-ujws, pid-bund, pid-csvd]
 created: 2026-12-19T16:19:35Z
 type: bug
 priority: 3
@@ -26,3 +26,7 @@ pid-bund (closed as a duplicate of this ticket) tracked the same bundle_op timeo
 **2026-12-23T16:22:40Z**
 
 2026-12-23: failed again in full.yml run 51366959504 (part 2 of 4, branch of PR #168) with a third symptom: Err(Refused("cannot start the build runtime: Resource temporarily unavailable (os error 11)")) at tests/bundle_op.rs:99. The tiny tree had just built under the same 512 MiB cap, so the runtime's thread spawn under RLIMIT_AS is near the edge and varies run to run (address-space layout), not only a timing issue.
+
+**2026-12-23T19:31:39Z**
+
+2026-12-23: root cause of the bundle test's failures found and fixed. The Tokio runtime each build started could not create its threads once reading the real tree on rayon's threads had reserved malloc arenas (64 MiB each) out of the 512 MiB cap, and that failure was reported as a refusal. The converter now builds one runtime before the tree is read and aborts if it cannot (a kill), and every build reuses it. Reproduced locally with the real tree under 256 MiB: refused before, killed after. The dismissed-notice failure is a separate issue, did not reproduce in 24 loaded runs, and moves to pid-csvd.

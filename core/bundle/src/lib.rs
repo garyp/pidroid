@@ -30,7 +30,7 @@ mod plugins;
 mod treefs;
 
 #[cfg(feature = "build")]
-pub use build::{build_agent, build_agent_module, build_node_module};
+pub use build::{build_agent, build_agent_module, build_node_module, runtime};
 
 mod derive;
 pub use derive::derive_static;
