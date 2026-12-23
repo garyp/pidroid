@@ -463,6 +463,56 @@ test("status_reports_an_enclave_it_could_not_reach_as_a_failure", async () => {
   }
 });
 
+test("a_call_ending_does_not_cancel_another_calls_verification", async () => {
+  const mock = await enclave();
+  const web = await webEnclave();
+  try {
+    const built = tinfoilFor(mock, web);
+    const a = new AbortController();
+    const b = new AbortController();
+    // Two calls check the same unverified enclave; the second is cancelled while it waits for the first's check.
+    const first = built.websearch.status(a.signal);
+    const second = built.websearch.status(b.signal);
+    b.abort();
+    const [checked, cancelled] = await Promise.all([first, second]);
+    assert.equal(checked.verified, true, JSON.stringify(checked));
+    assert.equal(cancelled.verified, false, "the cancelled call left without waiting for the first");
+  } finally {
+    mock.close();
+    web.close();
+  }
+});
+
+test("each_overlapping_call_names_its_own_attestation_fetch", async () => {
+  const mock = await enclave();
+  const web = await webEnclave();
+  try {
+    seamKey = () => mock.identity.getPublicKeyHex();
+    seamKeyWeb = () => web.identity.getPublicKeyHex();
+    const seen = [];
+    const record = (input, init) => {
+      if (String(input).startsWith(web.origin) && String(input).includes("attestation")) seen.push(init?.signal);
+      return fetch(input, init);
+    };
+    const built = m.createTinfoil({ origin: mock.origin, websearchOrigin: web.origin, keyStored: () => true, fetch: record });
+    const a = new AbortController();
+    const b = new AbortController();
+    // The first call's verification runs under its own signal; the second call, cancelled, does not abort it.
+    const first = built.websearch.status(a.signal);
+    const second = built.websearch.status(b.signal);
+    b.abort();
+    await Promise.all([first, second]);
+    assert.equal(seen.length, 1, "one attestation fetch");
+    assert.equal(seen[0]?.aborted, false, "the first call's fetch was not cancelled by the second call");
+    // It is named after the first call: aborting that call's signal aborts the fetch's.
+    a.abort();
+    assert.equal(seen[0]?.aborted, true);
+  } finally {
+    mock.close();
+    web.close();
+  }
+});
+
 test("a_cancelled_status_check_is_not_remembered_as_a_failure", async () => {
   const mock = await enclave();
   const web = await webEnclave();
