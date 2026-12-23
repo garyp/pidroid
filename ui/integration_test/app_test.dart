@@ -2490,6 +2490,24 @@ void journeys() {
       final last = _answers().length > before ? _answers().last : '(none)';
       throw TimeoutException('${e.message} (last answer: $last)');
     }
+
+    // Deleting the extension: it has one version, so the only delete icon is the extension's.
+    await openSettings(tester, 'Extensions');
+    final card = find.byKey(const ValueKey('ext:skill-pack'));
+    await waitFor(tester, card, timeout: const Duration(seconds: 10));
+    await tap(tester, find.byTooltip('Delete skill-pack'));
+    await waitFor(
+      tester,
+      find.text('Delete skill-pack?'),
+      timeout: const Duration(seconds: 5),
+    );
+    await tap(tester, find.widgetWithText(FilledButton, 'Delete'));
+    await waitUntil(
+      tester,
+      () => card.evaluate().isEmpty,
+      'the extension deleted',
+      timeout: const Duration(seconds: 30),
+    );
   });
 
   pidroidTest('web_fetch_html', (tester) async {

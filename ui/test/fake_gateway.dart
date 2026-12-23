@@ -807,6 +807,10 @@ class FakeGateway implements Gateway {
       _call('setExtensionActive($name, $version)', null);
 
   @override
+  Future<void> deleteExtension(String name, String? version) =>
+      _call('deleteExtension($name, $version)', null);
+
+  @override
   Future<List<UiExtension>> extensions() => _call('extensions', nextExtensions);
 
   @override

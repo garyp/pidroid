@@ -126,4 +126,80 @@ void main() {
     await pumpPage(tester, []);
     expect(find.text('No extensions installed.'), findsOneWidget);
   });
+
+  List<String> deletes(FakeGateway g) =>
+      g.calls.where((c) => c.startsWith('deleteExtension')).toList();
+
+  UiExtension single() => UiExtension(
+    name: 'greeter',
+    active: '1.0.0',
+    versions: greeter().versions.take(1).toList(),
+  );
+
+  testWidgets('one_version_has_no_version_icon', (tester) async {
+    await pumpPage(tester, [single()]);
+    await expand(tester, 'greeter');
+    expect(find.byTooltip('Delete greeter'), findsOneWidget);
+    expect(find.byTooltip('Delete version 1.0.0'), findsNothing);
+  });
+
+  testWidgets('each_of_two_versions_has_an_icon', (tester) async {
+    await pumpPage(tester, [greeter()]);
+    await expand(tester, 'greeter');
+    expect(find.byTooltip('Delete greeter'), findsOneWidget);
+    for (final v in ['1.0.0', '1.0.1', '1.0.2']) {
+      expect(find.byTooltip('Delete version $v'), findsOneWidget);
+    }
+  });
+
+  testWidgets('delete_confirms_first', (tester) async {
+    final gateway = await pumpPage(tester, [greeter()]);
+    await expand(tester, 'greeter');
+    await tester.tap(find.byTooltip('Delete version 1.0.0'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete greeter 1.0.0?'), findsOneWidget);
+    expect(find.textContaining('This version is removed.'), findsOneWidget);
+    expect(find.textContaining('turned off'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(deletes(gateway), isEmpty);
+    await tester.tap(find.byTooltip('Delete version 1.0.0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(deletes(gateway), ['deleteExtension(greeter, 1.0.0)']);
+    await tester.tap(find.byTooltip('Delete greeter'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete greeter?'), findsOneWidget);
+    expect(find.textContaining('Every version is removed.'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(deletes(gateway).last, 'deleteExtension(greeter, null)');
+  });
+
+  testWidgets('deleting_the_active_version_says_it_turns_off', (tester) async {
+    await pumpPage(tester, [greeter()]);
+    await expand(tester, 'greeter');
+    await tester.tap(find.byTooltip('Delete version 1.0.1'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('It will be turned off.'), findsOneWidget);
+  });
+
+  testWidgets('refused_delete_shows_the_error', (tester) async {
+    final gateway = await pumpPage(tester, [greeter()]);
+    gateway.failOn['deleteExtension'] = const UiError(
+      code: 'invalid',
+      message: 'version 1.0.0 of greeter is not installed',
+    );
+    await expand(tester, 'greeter');
+    await tester.tap(find.byTooltip('Delete version 1.0.0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('version 1.0.0 of greeter is not installed'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

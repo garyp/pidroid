@@ -581,13 +581,16 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `skills/trip-notes/SKILL.md`; text only) to `/workspace/ext-drafts/skill-pack/` (no card: the
   workspace); `pidroid-call:propose_extension {"name": "skill-pack"}`; Inbox →
   `Install skill-pack 1.0.0?` → **Install**. In a new conversation
-  `pidroid-probe:<location>/extensions/skill-pack/1.0.0/skills/trip-notes/SKILL.md`.
+  `pidroid-probe:<location>/extensions/skill-pack/1.0.0/skills/trip-notes/SKILL.md`. Then
+  Settings → Extensions → the delete icon on `skill-pack` → **Delete**.
 - **Expected:** the card lists `trip-notes: Keep notes for a trip…` and `Installing adds these
   skills. Their files are shown above.`; after Install the card is gone and the probe answers
   `Probe found`. Reading the installed files (no card), the refused write (`CapabilityDenied`, no
   card) and the Skills row (`From extension skill-pack 1.0.0`, no Delete) are desktop `ext_skills.rs`
   and `skills_page_test.dart` since the journey audit of 2026-12-07. The mock searches the request as JSON text with `/` written
-  as is, so the needle may hold a path.
+  as is, so the needle may hold a path. After **Delete** the extension's card is gone; what delete
+  removes is desktop `ext_store.rs` and `ext_skills.rs`, the icons and the confirmation
+  `extensions_page_test.dart`.
 - **Crosses:** JS (`propose_extension`) → core `ext_propose` (`pi.skills` or `skills/` by the
   upstream package rules, the card's Skills list, the sandbox test) → UI (`ExtensionCard`) → frb
   `answer_extension_proposal` (install, record each skill shown in full as reviewed, activate,
