@@ -9,7 +9,10 @@ import 'settings_page.dart';
 
 /// Settings → Extensions (spec §7.6; plan 2a Task 9): one row per installed extension with
 /// its active version or **Off**. A row expands to its versions, newest last: **Use this
-/// version** (a rollback or an enable) and, on the active one, **Turn off**. A version's load
+/// version** (a rollback or an enable) and, on the active one, **Turn off**. A delete icon on
+/// the row removes the extension and one on each version removes that version, each after a
+/// confirmation; an extension with one version has only the row's, so that it is clear the
+/// whole extension goes. A version's load
 /// error is Rust's text, shown as plain text. Every value here is the store's (Rust-checked
 /// names and versions), refreshed on each [Gateway.watchExtensions] event; one change runs at
 /// a time.
@@ -54,14 +57,47 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     super.dispose();
   }
 
-  Future<void> _setActive(String name, String? version) async {
+  Future<void> _setActive(String name, String? version) =>
+      _change(() => widget.gateway.setExtensionActive(name, version));
+
+  /// Deletes [version] of [e], or with null all of it, once the user confirms.
+  Future<void> _delete(UiExtension e, String? version) async {
+    final turnsOff = version == null ? e.active != null : e.active == version;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          version == null ? 'Delete ${e.name}?' : 'Delete ${e.name} $version?',
+        ),
+        content: Text(
+          '${version == null ? 'Every version is removed.' : 'This version is removed.'}'
+          '${turnsOff ? ' ${e.name} will be turned off.' : ''}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    await _change(() => widget.gateway.deleteExtension(e.name, version));
+  }
+
+  /// Runs one change, then reads the list again.
+  Future<void> _change(Future<void> Function() change) async {
     if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      await widget.gateway.setExtensionActive(name, version);
+      await change();
       final l = await widget.gateway.extensions();
       if (mounted) _show(l);
     } on UiError catch (e) {
@@ -87,7 +123,16 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
             Card(
               key: ValueKey('ext:${e.name}'),
               child: ExpansionTile(
-                title: Text(e.name),
+                title: Row(
+                  children: [
+                    Expanded(child: Text(e.name)),
+                    IconButton(
+                      tooltip: 'Delete ${e.name}',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: _busy ? null : () => _delete(e, null),
+                    ),
+                  ],
+                ),
                 subtitle: Text(e.active ?? 'Off'),
                 children: [
                   for (final v in e.versions)
@@ -97,11 +142,25 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(
-                            v.version == e.active
-                                ? '${v.version} (active)'
-                                : v.version,
-                            style: theme.textTheme.titleSmall,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  v.version == e.active
+                                      ? '${v.version} (active)'
+                                      : v.version,
+                                  style: theme.textTheme.titleSmall,
+                                ),
+                              ),
+                              if (e.versions.length > 1)
+                                IconButton(
+                                  tooltip: 'Delete version ${v.version}',
+                                  icon: const Icon(Icons.delete_outline),
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _delete(e, v.version),
+                                ),
+                            ],
                           ),
                           Text(
                             'Installed ${formatTime(v.installedMs)} · '

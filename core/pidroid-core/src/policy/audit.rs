@@ -121,6 +121,11 @@ pub enum AuditKind {
     ExtensionDisabled {
         name: String,
     },
+    /// Installed versions were deleted: `version`, or every one with `None`.
+    ExtensionDeleted {
+        name: String,
+        version: Option<String>,
+    },
     /// A provider sign-in ended (Decision 15); `outcome` is a short code, never token text.
     SignIn {
         provider: String,

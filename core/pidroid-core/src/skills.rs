@@ -463,6 +463,16 @@ impl SkillRecord {
         self.commit(next)
     }
 
+    /// Removes every skill of extension `extension`, so a reinstall is reviewed afresh.
+    pub fn forget_extension(&mut self, extension: &str) -> Result<(), SkillsError> {
+        let mut next = self.skills.clone();
+        next.retain(|key, _| !matches!(key, SkillKey::Ext { extension: e, .. } if e == extension));
+        if next.len() == self.skills.len() {
+            return Ok(());
+        }
+        self.commit(next)
+    }
+
     /// Writes `next` atomically (a synced temporary file in the same directory, renamed over
     /// the record, then the directory synced), then keeps it.
     fn commit(&mut self, next: BTreeMap<SkillKey, Entry>) -> Result<(), SkillsError> {
@@ -2019,6 +2029,13 @@ impl Skills {
     /// [`SkillRecord::forget`], then a new generation and view.
     pub fn forget(&self, key: &SkillKey) -> Result<(), SkillsError> {
         lock(&self.record).forget(key)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// [`SkillRecord::forget_extension`], then a new generation and view.
+    pub fn forget_extension(&self, extension: &str) -> Result<(), SkillsError> {
+        lock(&self.record).forget_extension(extension)?;
         self.changed();
         Ok(())
     }

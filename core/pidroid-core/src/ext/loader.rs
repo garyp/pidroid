@@ -73,6 +73,8 @@ fn available(sandbox: bool) -> String {
 struct Version {
     name: String,
     version: String,
+    /// The snapshot's [`digest`](Snapshot::digest).
+    digest: [u8; 32],
     js: BTreeMap<String, String>,
     entries: Vec<String>,
     /// The ids of the model providers the manifest declares: the entries must export exactly these.
@@ -126,6 +128,7 @@ pub fn prepare(
     Ok(Prepared(Version {
         name: m.name.clone(),
         version: m.version.clone(),
+        digest: snap.digest(),
         js,
         entries,
         providers: m.providers.iter().map(|p| p.id.clone()).collect(),
@@ -184,6 +187,19 @@ impl ExtModules {
         let key = format!("{}@{}", p.0.name, p.0.version);
         self.lock().insert(key.clone(), Arc::new(p.0));
         format!("install:{key}")
+    }
+
+    /// Whether `name` `version` was added from files other than those of `digest` (lowercase
+    /// hex): a version deleted and installed again. The engine keeps every module it evaluated,
+    /// by name, so only a new runtime runs the new files.
+    pub fn holds_other(&self, name: &str, version: &str, digest: &str) -> bool {
+        self.version(&format!("{name}@{version}")).is_some_and(|v| {
+            v.digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                != digest
+        })
     }
 
     /// Whether no version was added (no installed extension loaded or loading).
@@ -659,6 +675,7 @@ mod tests {
         let m = ExtModules::new();
         let js = |p: &str| (p.to_string(), String::new());
         m.add(Prepared(Version {
+            digest: [0; 32],
             name: "greeter".into(),
             version: "1.0.0".into(),
             js: [
@@ -814,6 +831,7 @@ mod tests {
         let version = || {
             let js = |p: &str| (p.to_string(), String::new());
             Prepared(Version {
+                digest: [0; 32],
                 name: "greeter".into(),
                 version: "1.0.0".into(),
                 js: [js("index.ts"), js("test.ts")].into_iter().collect(),

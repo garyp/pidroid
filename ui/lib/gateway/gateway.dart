@@ -447,6 +447,10 @@ abstract interface class Gateway {
   /// null turns it off. Throws [UiError] (`failed`: that version did not load).
   Future<void> setExtensionActive(String name, String? version);
 
+  /// Deletes [version] of extension [name], or with null every version of it. Deleting the
+  /// active version turns the extension off.
+  Future<void> deleteExtension(String name, String? version);
+
   /// The installed extensions, each with its versions.
   Future<List<UiExtension>> extensions();
 

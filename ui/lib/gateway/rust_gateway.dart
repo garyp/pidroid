@@ -397,6 +397,10 @@ class RustGateway implements Gateway {
       api.setExtensionActive(name: name, version: version);
 
   @override
+  Future<void> deleteExtension(String name, String? version) =>
+      api.deleteExtension(name: name, version: version);
+
+  @override
   Future<List<UiExtension>> extensions() => api.extensions();
 
   @override

@@ -1,6 +1,6 @@
 ---
 id: pid-uwg2
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-22T10:25:13Z

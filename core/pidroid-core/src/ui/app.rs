@@ -2196,14 +2196,18 @@ impl App {
     }
 
     /// Removes secret `name`; egress stops using it from its next hop. A provider's credential
-    /// (`provider-<id>`) is refused (`provider_key`): only Settings → Providers removes it
-    /// ([`App::remove_provider_credential`]).
+    /// (`provider-<id>`) that Settings → Providers lists is refused (`provider_key`): that page
+    /// removes it ([`App::remove_provider_credential`]). One it does not list (its extension
+    /// was deleted) is removed here.
     pub async fn remove_secret(&self, name: &str) -> Result<(), AppError> {
         if let Some(id) = name
             .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
             .filter(|_| is_provider_secret(name))
         {
-            return Err(crate::ui::providers::provider_key_refusal(id));
+            if self.providers().await?.iter().any(|p| p.id == id) {
+                return Err(crate::ui::providers::provider_key_refusal(id));
+            }
+            return self.remove_provider_credential(id).await;
         }
         {
             let slot = self.slot().await;
@@ -2416,6 +2420,20 @@ impl App {
             None => agent.deactivate(&name).await,
         }
         .map_err(activation_error)
+    }
+
+    /// Deletes `version` of extension `name`, or with `None` every version
+    /// ([`Agent::delete_extension`]). Trusted UI only, and audited.
+    pub async fn delete_extension(
+        &self,
+        name: String,
+        version: Option<String>,
+    ) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .delete_extension(&name, version.as_deref())
+            .await
+            .map_err(activation_error)
     }
 
     /// The installed extensions, by name, each with its versions in install order.

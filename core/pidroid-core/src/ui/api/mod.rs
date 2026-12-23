@@ -969,6 +969,11 @@ pub async fn set_extension_active(name: String, version: Option<String>) -> Resu
     run(move |app| async move { app.set_extension_active(name, version).await }).await
 }
 
+/// Deletes `version` of extension `name`, or with `None` every version of it.
+pub async fn delete_extension(name: String, version: Option<String>) -> Result<(), UiError> {
+    run(move |app| async move { app.delete_extension(name, version).await }).await
+}
+
 /// The installed extensions, each with its versions.
 pub async fn extensions() -> Result<Vec<UiExtension>, UiError> {
     run(|app| async move { app.extensions().await }).await

@@ -1012,3 +1012,56 @@ async fn shipped_skill_pack_listed_after_propose() {
     );
     within("close", agent.close()).await.unwrap();
 }
+
+#[tokio::test]
+async fn deleting_the_active_version_turns_the_extension_off() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent_on(dir.path(), &server).await;
+    let files: &[(&str, &[u8])] = &[("skills/a/SKILL.md", &skill_md("a", "A."))];
+    install(&agent, &ext("gone", "1.0.0", None, files)).await;
+    install(&agent, &ext("gone", "1.0.1", None, files)).await;
+    assert_eq!(listed(&agent, &server, "r1").await.len(), 1);
+    within("delete", agent.delete_extension("gone", Some("1.0.1")))
+        .await
+        .unwrap();
+    let left: Vec<_> = agent
+        .extensions()
+        .versions()
+        .unwrap()
+        .into_iter()
+        .map(|v| (v.version, v.active))
+        .collect();
+    assert_eq!(left, [("1.0.0".to_owned(), false)]);
+    assert!(listed(&agent, &server, "r2").await.is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn deleting_an_extension_forgets_its_skill_reviews() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent_on(dir.path(), &server).await;
+    let files: &[(&str, &[u8])] = &[("skills/a/SKILL.md", &skill_md("a", "A."))];
+    let snap = ext("gone", "1.0.0", None, files);
+    install(&agent, &snap).await;
+    agent
+        .skills()
+        .set_on(&key("gone", "skills/a"), false)
+        .unwrap();
+    within("delete", agent.delete_extension("gone", Some("1.0.0")))
+        .await
+        .unwrap();
+    assert!(listed(&agent, &server, "r1").await.is_empty());
+    settings_until(&agent, "row gone", |l| row(l, "a", "extension").is_none()).await;
+    // Forgotten, not remembered as off: the reinstall's review turns it on as a new skill's.
+    let got = agent.skills().set_on(&key("gone", "skills/a"), true);
+    assert!(matches!(got, Err(SkillsError::NotFound(_))), "{got:?}");
+    install(&agent, &snap).await;
+    assert_eq!(listed(&agent, &server, "r2").await.len(), 1);
+    let gone = within("delete", agent.delete_extension("gone", None)).await;
+    assert!(gone.is_ok(), "{gone:?}");
+    let again = within("delete", agent.delete_extension("gone", None)).await;
+    assert!(matches!(again, Err(AgentError::Extension(_))), "{again:?}");
+    within("close", agent.close()).await.unwrap();
+}
