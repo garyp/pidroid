@@ -48,8 +48,9 @@ pub fn bundle(tar: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
 
 /// Builds the build's threads, rayon's global pool (which Rolldown runs on) and the Tokio runtime
 /// the build blocks on ([`pidroid_bundle::runtime`]), before the tree is read or built. Started
-/// later, they would be created when the memory cap may be nearly spent (reading a large tree
-/// already reserves an allocator arena per thread): thread creation then fails, and rayon panics
+/// later, they would be created when the memory cap may be nearly spent (each thread that has
+/// allocated holds an allocator arena of up to 64 MiB of address space): thread creation then
+/// fails, and rayon panics
 /// or the build reports an error, either of which reads as a fault in the input. Built here, the
 /// threads' stacks are reserved while memory is free, so a build that exhausts the cap later is
 /// stopped by the cap (the allocator aborts) as any other overrun is. Threads that cannot be

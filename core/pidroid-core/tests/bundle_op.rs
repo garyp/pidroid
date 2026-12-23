@@ -99,19 +99,21 @@ fn bundle_killed_by_memory_cap_is_killed_not_refused() {
     assert_eq!(got.map(|_| ()), Err(BundleError::Killed));
 }
 
-/// A cap well under the real tree's build. The converter and its build threads fit in it, but
-/// not alongside the malloc arenas that reading a large tree on several threads reserves.
-const SMALL_CAP: u64 = 256 << 20;
+/// Caps well under the real tree's build, at which the converter and its build threads still
+/// start. Where memory runs out under them (reading the tar, or the build) depends on the host and
+/// on how many allocator arenas its threads have reserved, so the test tries several.
+const SMALL_CAPS: [u64; 4] = [224 << 20, 256 << 20, 288 << 20, 352 << 20];
 
 #[test]
 fn bundle_out_of_memory_before_the_build_is_killed_not_refused() {
     let Some(tree) = real_tree() else { return };
-    // Running out of memory is a kill wherever it happens, the build's start included; a refusal
-    // would read as an error in the tree.
-    let got = runner()
-        .with_memory(SMALL_CAP)
-        .bundle(&tree.to_tar(), BUNDLE_DEADLINE);
-    assert_eq!(got.map(|_| ()), Err(BundleError::Killed));
+    let tar = tree.to_tar();
+    // Running out of memory is a kill wherever it happens, reading the tree and the build's start
+    // included; a refusal would read as an error in the tree.
+    for cap in SMALL_CAPS {
+        let got = runner().with_memory(cap).bundle(&tar, BUNDLE_DEADLINE);
+        assert_eq!(got.map(|_| ()), Err(BundleError::Killed), "cap {cap}");
+    }
 }
 
 #[test]
