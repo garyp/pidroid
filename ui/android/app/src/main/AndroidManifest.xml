@@ -69,7 +69,9 @@
             android:name=".restore.RestoreActivity"
             android:exported="false"
             android:process=":restore"
-            android:theme="@style/Theme.PidroidRestore"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
             android:windowSoftInputMode="adjustResize" />
         <!-- Provider sign-in (plan 2h Task 10): a short foreground service that keeps the process
              alive while the browser is up; started by HostChannel.openSignIn. -->

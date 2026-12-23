@@ -72,7 +72,7 @@ abstract class PidroidHostApi {
   @TaskQueue(type: TaskQueueType.serialBackgroundThread)
   String exportTo(String uri, String passphrase);
 
-  /// Shows the system file picker, then hands over to the native restore screen.
+  /// Shows the system file picker, then hands over to the restore screen.
   @asyncCallback
   void restoreBackup();
 
@@ -157,4 +157,40 @@ abstract class PidroidHostEvents {
   /// A route delivered later (`onNewIntent`, a late save picker answer, a share).
   @asyncCallback
   void route(String route);
+}
+
+/// What the restore screen shows, as Kotlin's `RestoreViewModel` holds it: [message] is the text
+/// in the trusted frame (Rust's description of the backup, or why it cannot be restored), [busy]
+/// is true while a check or a restore runs, and [canReplace] once the backup is checked.
+class RestoreView {
+  RestoreView({
+    required this.message,
+    required this.busy,
+    required this.canReplace,
+  });
+  String message;
+  bool busy;
+  bool canReplace;
+}
+
+/// The restore screen (`RestoreActivity`, the `:restore` process), which draws what Kotlin says
+/// and asks it to act. A call while a check or a restore runs is ignored.
+@HostApi()
+abstract class RestoreHostApi {
+  /// What to show now; later changes arrive on [RestoreFlutterApi.show].
+  RestoreView current();
+
+  /// Checks the backup with [passphrase].
+  void check(String passphrase);
+
+  /// Replaces all data with the checked backup's, then relaunches the app.
+  void replace();
+
+  /// Deletes the archive copy and relaunches the app.
+  void cancel();
+}
+
+@FlutterApi()
+abstract class RestoreFlutterApi {
+  void show(RestoreView view);
 }

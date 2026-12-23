@@ -23,7 +23,7 @@
 // ([drive]) and wait for the effect. While another app or the shade is in front no frame comes,
 // so those waits do not pump ([waitOffscreen]).
 //
-// Two tests end their process: `export_restore` (the restore runs in the native restore screen,
+// Two tests end their process: `export_restore` (the restore runs in the restore screen,
 // which relaunches the app) and `extension_command_dialog` (the driver stops the app and opens it
 // again). Each writes [_pendingFile] first ([handOver]), and the next start runs its continuation
 // (`pidroidTest`'s `resumed`) and then the tests after it, with the counts so far.
@@ -38,6 +38,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/common.dart' show Failure;
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pidroid/main.dart' as app;
 import 'package:pidroid/charts/chart_view.dart';
 import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/conversation_list_page.dart';
@@ -1856,6 +1857,10 @@ const _journeyB = String.fromEnvironment(
   'PIDROID_JOURNEY_B',
   defaultValue: 'baseten',
 );
+
+/// `RestoreActivity`'s entry point: the engine looks for it in this build's root library.
+@pragma('vm:entry-point')
+void restoreMain() => app.restoreMain();
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -5436,7 +5441,7 @@ describe("$name", () => {
 
   pidroidTest('export_restore', (tester) async {
     // Settings → Backup: export to a file in the system save picker, change the instructions,
-    // then restore that file: the native restore screen replaces the data and relaunches the
+    // then restore that file: the restore screen replaces the data and relaunches the
     // app, and the continuation ([exportRestoreContinued]) finds the old instructions. It sets up
     // what the continuation looks for: the instructions `Be brief.`, a conversation titled
     // `Garden plans`, and the keyless provider `lan`, the one the backup leaves usable (the keys

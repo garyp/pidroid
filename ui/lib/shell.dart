@@ -21,6 +21,7 @@ import 'settings/settings_page.dart';
 import 'shell_drawer.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
+import 'theme.dart';
 import 'trusted/approval_card.dart';
 
 /// The app: Material 3, light and dark from the system.
@@ -32,11 +33,10 @@ class PidroidApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const seed = Colors.indigo;
     return MaterialApp(
       title: 'PiDroid',
-      theme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.light),
-      darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
+      theme: pidroidTheme(Brightness.light),
+      darkTheme: pidroidTheme(Brightness.dark),
       themeMode: ThemeMode.system,
       // The localized strings of Flutter's built-in Material library, for the selection toolbar of
       // flutter_markdown_plus, which builds on it and shows the toolbar above SafeMarkdown's bridge.
