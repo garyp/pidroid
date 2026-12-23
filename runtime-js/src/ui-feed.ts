@@ -21,6 +21,7 @@ import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/p
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
 import { EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
+import { codeSpan } from "./markdown.ts";
 
 /** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
 export const MAX_UI_TEXT = 256 * 1024;
@@ -376,10 +377,7 @@ function wellFormed(s: unknown): unknown {
   return typeof s === "string" ? s.replace(LONE_SURROGATE, "\uFFFD") : s;
 }
 
-/**
- * What a listed call acted on, as its tool's `subject()` says (pi-durable `ToolRegistration.subject`): its values in
- * order, on one line, whole (the Harness bounds a subject to 1,024 characters). `""` when there is none.
- */
+/** A tool's `subject` (pi-durable `ToolRegistration.subject`) as its values in order. `""` when there is none. */
 function subjectText(subject: unknown): string {
   if (subject === null || typeof subject !== "object") return "";
   return Object.values(subject)
@@ -388,9 +386,24 @@ function subjectText(subject: unknown): string {
 }
 
 /**
+ * The text of a script's call row, which the codemode view renders as Markdown: `text` on one line, as a code span so
+ * it shows as it is, cut in the middle past `ARGS_PREVIEW_CHARS` so a path keeps its file name. `""` stays `""`.
+ */
+function rowText(text: string): string {
+  let t = text.replace(/\s+/g, " ").trim();
+  if (t === "") return "";
+  if (t.length > ARGS_PREVIEW_CHARS) {
+    const half = (ARGS_PREVIEW_CHARS - 3) >> 1;
+    t = `${t.slice(0, half)}...${t.slice(t.length - (ARGS_PREVIEW_CHARS - 3 - half))}`;
+  }
+  // A cut may split a surrogate pair.
+  return codeSpan(t.replace(LONE_SURROGATE, "\uFFFD"));
+}
+
+/**
  * A codemode result's details with `callSummary` added, counting `details.calls` (pi-durable 1.8.0
  * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are. A row's `args` is
- * what its call acted on where the tool says (`subjectText`), else the arguments. Upstream's
+ * what its call acted on where the tool says (`subjectText`), else the arguments, as `rowText` shows it. Upstream's
  * `cut` (`codemode.js` L53–56) can end a row's `args` or `error` on half a surrogate pair, which would make `Cut.json`
  * drop the whole details, so lone surrogates in them become U+FFFD.
  */
@@ -400,9 +413,8 @@ function withCallSummary(details: unknown): unknown {
   const rows = calls.map(c => {
     if (c === null || typeof c !== "object" || Array.isArray(c)) return c;
     const { subject, ...row } = c as Record<string, unknown>;
-    const acted = subjectText(subject);
-    if (acted !== "") row.args = acted;
-    if ("args" in row) row.args = wellFormed(row.args);
+    const acted = subjectText(subject) || row.args;
+    if (typeof acted === "string") row.args = rowText(acted);
     if ("error" in row) row.error = wellFormed(row.error);
     return row;
   });
@@ -439,7 +451,7 @@ function argsJson(args: unknown): string {
 function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[]; callSummary: string } {
   const calls = children.slice(0, MAX_SLOT_CALLS).map(n => ({
     name: n.name,
-    args: previewArgs(argsJson(n.arguments)),
+    args: rowText(previewArgs(argsJson(n.arguments))),
     status: n.status === "done" ? (n.summary?.isError ? "error" : "ok") : n.status,
   }));
   return { calls, callSummary: callSummary(children.length) };

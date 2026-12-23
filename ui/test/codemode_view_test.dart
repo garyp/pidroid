@@ -18,7 +18,7 @@ void main() {
       File('../runtime-js/src/builtins/codemode/package.json')
           .readAsStringSync(),
     );
-    final path = '/files/repos/${'a-long-folder-name/' * 6}notes.md';
+    final path = '/files/repos/${'a-long-folder-name/' * 6}__init__.py';
     await tester.pumpWidget(
       withSurfaceServices(
         gateway: FakeGateway(),
@@ -42,7 +42,7 @@ void main() {
                 name: 'codemode',
                 detailsJson: jsonEncode({
                   'calls': [
-                    {'name': 'write', 'args': path, 'status': 'ok'},
+                    {'name': 'web_fetch', 'args': '`$path`', 'status': 'ok'},
                   ],
                 }),
                 done: true,
@@ -57,9 +57,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text(path), findsOneWidget);
-    expect(find.text('write'), findsOneWidget);
-    expect(find.text('ok'), findsOneWidget);
+    // The name stays on one line, and the path shows as it is.
+    expect(find.textContaining(path, findRichText: true), findsOneWidget);
+    final name = find.text('web_fetch', findRichText: true);
+    expect(tester.getSize(name).height, lessThan(30));
+    expect(find.text('ok', findRichText: true), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
