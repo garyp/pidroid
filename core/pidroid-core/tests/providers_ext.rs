@@ -14,6 +14,7 @@ use pidroid_core::ext::{ExtKey, ExtOrigin, ExtProviderDecl};
 use pidroid_core::jsbuild::derived::{Derived, DerivedRegistry};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::SecretStore;
+use pidroid_core::ui::api::UiError;
 use pidroid_core::waker::RecordingPlatform;
 
 /// The tests share the process-wide derived facts: one at a time.
@@ -250,6 +251,64 @@ async fn remove_key_while_extension_off() {
     assert_eq!(row.status_text, "Extension off");
     assert!(row.has_key);
     app.remove_provider_credential("ext-off").await.unwrap();
+    app.shutdown().await.unwrap();
+    assert!(stored(dir.path()).is_empty());
+}
+
+#[tokio::test]
+async fn secrets_removes_a_deleted_extensions_key() {
+    let _serial = SERIAL.lock().await;
+    // A stamp and a built-in name, so the store takes an install (with none, every name is
+    // reserved); no built-in declares a provider.
+    DerivedRegistry::global().set(Arc::new(Derived {
+        api_stamp: "test-stamp".into(),
+        builtins: [("alpha".to_owned(), Vec::new())].into(),
+        ..Derived::default()
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    // An installed extension that declares `ext-off`, then turned off.
+    let mut draft = pidroid_core::ext::read_draft(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"),
+    )
+    .unwrap();
+    let pkg = String::from_utf8(draft.files["package.json"].clone())
+        .unwrap()
+        .replace(
+            "\"capabilities\"",
+            "\"providers\": { \"ext-off\": { \"name\": \"Off\", \
+             \"key\": { \"origins\": [\"https://off.example.test\"], \"header\": \"x-api-key\", \"prefix\": \"\" }, \
+             \"origins\": [{ \"origin\": \"https://off.example.test\" }] } },\n    \"capabilities\"",
+        );
+    draft.files.insert("package.json".into(), pkg.into_bytes());
+    let dd = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
+    let decl = {
+        let store = pidroid_core::ext::ExtensionStore::new(dd.clone(), policy.clone()).unwrap();
+        let id = store
+            .stage(&draft, "{}", &pidroid_core::ext::api_stamp())
+            .unwrap();
+        let v = store.install(&id).unwrap();
+        store.set_active("greeter", None).unwrap();
+        v.manifest.providers[0].clone()
+    };
+    SecretStore::open(dd.secrets_file(), test_cipher(dir.path()), policy)
+        .set(decl.binding().unwrap(), TEST_KEY)
+        .unwrap();
+    drop(dd);
+
+    // While the provider is listed, only Providers removes its key.
+    let app = stopped(dir.path());
+    let refused = app.remove_secret("provider-ext-off").await.unwrap_err();
+    assert_eq!(UiError::from(refused).code, "provider_key");
+    app.shutdown().await.unwrap();
+    {
+        let dd = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+        let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
+        let store = pidroid_core::ext::ExtensionStore::new(dd, policy).unwrap();
+        store.delete("greeter", None).unwrap();
+    }
+    let app = stopped(dir.path());
+    app.remove_secret("provider-ext-off").await.unwrap();
     app.shutdown().await.unwrap();
     assert!(stored(dir.path()).is_empty());
 }

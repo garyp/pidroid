@@ -3,7 +3,7 @@
 //! in `<data>/vfs/extensions/<name>/<version>`.
 //!
 //! Only trusted Rust installs: the runtime can stage a proposal (Task 8), and only the user's
-//! answer installs it. A version is immutable once installed, and its pin (the snapshot's
+//! answer installs it. An installed version is never changed (deleting it frees its number), and its pin (the snapshot's
 //! digest) is checked by [`ExtensionStore::verify`] each time it is loaded, after a restore
 //! too.
 //!

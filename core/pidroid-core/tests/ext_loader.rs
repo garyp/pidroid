@@ -950,3 +950,55 @@ async fn manifest_row_differing_from_package_json_turns_off() {
     );
     within("close", agent.close()).await.unwrap();
 }
+
+/// A tool that answers `says`, which its entry imports from a second file.
+fn answering(says: &str) -> Snapshot {
+    let mut snap = inline(
+        "parrot",
+        r#"import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+import { SAYS } from "./says.ts";
+export const E = defineExtension({
+  name: "parrot",
+  tools: [defineTool({ name: "say", description: "x", parameters: obj({}), execute: async () => ({ output: [{ type: "text", text: SAYS }] }) })],
+});
+"#,
+    );
+    snap.files.insert(
+        "says.ts".into(),
+        format!("export const SAYS = \"{says}\";\n").into_bytes(),
+    );
+    snap
+}
+
+/// A version number deleted and installed again with other files runs the new files.
+#[tokio::test]
+async fn a_reinstalled_version_runs_its_new_code() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[answering("first")]);
+    let model = model(&[Some(("say", json!({}))), Some(("say", json!({})))]).await;
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    within("submit", agent.submit("say it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(tool_results(&agent).await.last().unwrap(), "first");
+
+    let old = version(&agent, "parrot");
+    within("delete", agent.delete_extension("parrot", None))
+        .await
+        .unwrap();
+    let store = agent.extensions().clone();
+    let id = store
+        .stage(&answering("second"), "{}", &pidroid_core::ext::api_stamp())
+        .unwrap();
+    let v = store.install(&id).unwrap();
+    assert_eq!(v.version, old.version);
+    within("activate", agent.activate(&v.name, &v.version))
+        .await
+        .unwrap();
+    within("submit", agent.submit("say it", "r2", None))
+        .await
+        .unwrap();
+    assert_eq!(tool_results(&agent).await.last().unwrap(), "second");
+    within("close", agent.close()).await.unwrap();
+}

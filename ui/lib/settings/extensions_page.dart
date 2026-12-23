@@ -71,7 +71,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
         ),
         content: Text(
           '${version == null ? 'Every version is removed.' : 'This version is removed.'}'
-          '${turnsOff ? ' It will be turned off.' : ''}',
+          '${turnsOff ? ' ${e.name} will be turned off.' : ''}',
         ),
         actions: [
           TextButton(

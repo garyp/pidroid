@@ -976,7 +976,7 @@ struct Settings {
     /// The versions this agent turned off, skipped by every later load even if turning them
     /// off in the store failed.
     turned_off: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
-    /// Serializes [`Agent::activate`] and [`Agent::deactivate`].
+    /// Serializes [`Agent::activate`], [`Agent::deactivate`] and [`Agent::delete_extension`].
     activation: tokio::sync::Mutex<()>,
     /// `<name>@<version>` while [`Agent::activate`] loads that (inactive) version: a limit trip
     /// it causes is blamed on it ([`note_trip`]), and the active version stays.
@@ -2827,6 +2827,18 @@ impl Agent {
             }
             record_passed(&self.settings, &v)?;
         }
+        // This runtime holds the modules of other files under the same name: a new one first.
+        let outdated = {
+            let parts = self.parts.read().await;
+            parts
+                .modules
+                .inner()
+                .holds_other(&v.name, &v.version, &v.digest)
+                .then_some(parts.generation)
+        };
+        if let Some(generation) = outdated {
+            restart(self.parts.clone(), self.settings.clone(), generation).await?;
+        }
         // Held until the version is active, so a restart cannot rebuild the runtime in between
         // (it would load the old active version).
         let parts = self.parts.read().await;
@@ -2892,6 +2904,14 @@ impl Agent {
         if going.iter().any(|v| v.active) {
             self.turn_off(name).await?;
         }
+        // Before the rows go: a delete that stops here can be tried again.
+        if staying.is_empty() {
+            self.settings.skills.forget_extension(name).map_err(|e| {
+                AgentError::Extension(ExtError::Invalid(format!(
+                    "{name} was not deleted: the reviews of its skills could not be removed: {e}"
+                )))
+            })?;
+        }
         self.settings.extensions.delete(name, version)?;
         {
             let mut off = self
@@ -2902,13 +2922,6 @@ impl Agent {
             for v in &going {
                 off.remove(&(v.name.clone(), v.version.clone()));
             }
-        }
-        if staying.is_empty() {
-            self.settings.skills.forget_extension(name).map_err(|e| {
-                AgentError::Extension(ExtError::Invalid(format!(
-                    "{name} is deleted, but not the reviews of its skills: {e}"
-                )))
-            })?;
         }
         Ok(())
     }
