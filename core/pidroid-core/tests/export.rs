@@ -20,7 +20,7 @@ use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::secrets::{
-    ApiPreset, CredentialKind, CredentialState, SecretStore, KEY_FILE, SECRETS_FILE,
+    ApiPreset, Credential, CredentialKind, CredentialState, SecretStore, KEY_FILE, SECRETS_FILE,
 };
 use pidroid_core::surfaces::{self, SurfaceInput, BASIC_CATALOG_V1};
 use std::sync::Arc;
@@ -2406,7 +2406,7 @@ async fn keys_without_the_device_cipher_change_nothing() {
     let root = src.root();
     let before = snapshot(&root);
     assert_untouched("no cipher", &root, &before, restore(&root, &archive), |e| {
-        matches!(e, ExportError::Keys(_))
+        matches!(e, ExportError::RestoreKeys(_))
     });
     // A secrets file this device cannot open.
     let sealed = root.join("keys").join(SECRETS_FILE);
@@ -2417,7 +2417,7 @@ async fn keys_without_the_device_cipher_change_nothing() {
         &root,
         &before,
         restore_keys(&root, &archive),
-        |e| matches!(e, ExportError::Keys(_)),
+        |e| matches!(e, ExportError::RestoreKeys(_)),
     );
 }
 
@@ -2460,7 +2460,7 @@ async fn crafted_keys_change_nothing() {
             &[],
         );
         assert_untouched(what, &root, &before, restore_keys(&root, &out), |e| {
-            matches!(e, ExportError::Keys(_) | ExportError::UnsafeArchive(_))
+            matches!(e, ExportError::Corrupt(_) | ExportError::UnsafeArchive(_))
         });
     }
     let extra = [(
@@ -2509,4 +2509,86 @@ async fn format_3_restores() {
         restore_keys(&root, &out),
         |e| matches!(e, ExportError::UnsafeArchive(_)),
     );
+}
+
+/// Through the archive: a sign-in that can be renewed loses its access token, one that cannot
+/// keeps it, and no value reaches the audit log.
+#[tokio::test]
+async fn sign_ins_keep_what_cannot_be_fetched_again() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = hello_server(0).await;
+    let root = tmp.path().join("data");
+    // Started once to make the data directory and its key, then given the sign-ins.
+    let start = || Agent::start(test_config(&root, &server.origin()));
+    within("close", within("start", start()).await.unwrap().close())
+        .await
+        .unwrap();
+    {
+        let (store, _dir) = secrets_of(&root);
+        for (name, refresh) in [("renewable", "test-refresh-token"), ("fixed", "")] {
+            let mut binding = ApiPreset::AnthropicMessages
+                .binding(name, vec!["https://signin.example.com".into()]);
+            binding.method = "test".into();
+            let credential = serde_json::from_value(serde_json::json!({
+                "kind": "oauth", "method": "test", "access": "test-access-token",
+                "refresh": refresh, "expiresMs": 4_000_000_000_000_u64,
+                "account": null, "scopes": null, "meta": null,
+            }))
+            .unwrap();
+            store.debug_put_credential(binding, credential).unwrap();
+        }
+    }
+    let agent = within("start", start()).await.unwrap();
+    let archive = tmp.path().join("keys.age");
+    within("export", agent.export_with(&archive, PASS, true))
+        .await
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+
+    let dest = tmp.path().join("device");
+    restore_keys(&dest, &archive).unwrap();
+    let (store, dir) = secrets_of(&dest);
+    let tokens = |name: &str| match store.credential_for_test(name).unwrap() {
+        Some((_, Credential::Oauth(c))) => (c.access.to_string(), c.refresh.to_string()),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_ne!(tokens("renewable").0, "test-access-token");
+    assert_eq!(tokens("renewable").1, "test-refresh-token");
+    assert_eq!(tokens("fixed").0, "test-access-token");
+    let audit = PolicyStore::open(&dir.policy_db())
+        .unwrap()
+        .audit_tail(1000)
+        .unwrap();
+    for row in audit {
+        let text = row.detail.to_string();
+        assert!(
+            !text.contains("test-refresh-token") && !text.contains("test-access-token"),
+            "{text}"
+        );
+    }
+}
+
+/// An export whose secrets cannot be opened fails and leaves no file.
+#[tokio::test]
+async fn unreadable_secrets_fail_the_export() {
+    let src = source().await;
+    let agent = within(
+        "start",
+        Agent::start(test_config(&src.root(), &src._server.origin())),
+    )
+    .await
+    .unwrap();
+    std::fs::write(
+        src.root().join("keys").join(SECRETS_FILE),
+        b"not a secrets file",
+    )
+    .unwrap();
+    let out = src.tmp.path().join("none.age");
+    let err = within("export", agent.export_with(&out, PASS, true))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExportError::ExportKeys(_)), "{err:?}");
+    assert!(!out.exists());
+    within("close", agent.close()).await.unwrap();
 }

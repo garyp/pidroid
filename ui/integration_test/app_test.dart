@@ -4043,8 +4043,8 @@ describe("$name", () => {
   });
 
   // Plan 2g Task 15 and plan 2h: providers and sign-in (J37, J38, J46, J42, J43, J45). They run
-  // last before the budget and export checks. J38's keyless `lan` stays: the backup leaves the
-  // keys out (`keys/secrets.sealed`), so after the restore `lan` is the usable provider that
+  // last before the budget and export checks. J38's keyless `lan` stays: after the restore it is a
+  // usable provider that
   // lets export_restore's continuation find the core running. J39 (a key removed, the default's
   // provider deleted), J40 (the custom provider form's rules), J41 (custom providers only) and
   // J44 (an expired sign-in) are covered in Rust and widget tests (journey audit 2026-12-07).

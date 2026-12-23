@@ -719,8 +719,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** UI (`CustomProviderPage`, `FetchModelsSheet`) → frb `save_custom_provider`,
   `fetch_provider_models`, `add_provider_models` → core (`providers.json`, the custom route and its local-network
   opening, the budget) → JS (`openai-completions`) → mock (`GET /v1/models`, the turn).
-- **Afterwards:** `lan` stays for the rest of the suite: the backup leaves the keys out, so after the restore `lan`
-  is the usable provider that `export_restore`'s continuation finds running.
+- **Afterwards:** `lan` stays for the rest of the suite: it needs no key, so after the restore `lan`
+  is a usable provider that `export_restore`'s continuation finds running.
 
 ### J39. A provider loses its key: no fallback
 

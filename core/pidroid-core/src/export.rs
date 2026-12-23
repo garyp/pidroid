@@ -69,7 +69,7 @@
 //! it committed. Once committed, it empties `ext-staging` (the dropped proposals' files) and
 //! `backups/` (the pre-update copy of the replaced data, [`crate::backup`]). The restored `db/`
 //! gets the archive's Durable stamp and a restored-export marker. `keys/` and `backups/` are
-//! never exported; `keys/` is never touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
+//! never exported; the device's keys are never replaced. [`inspect_archive`] runs the same checks without changing anything, so the trusted
 //! UI can show the grants a restore would bring back before the user confirms. Both hash the
 //! archive file as they read it; [`restore`] goes ahead only if the digest equals the one the
 //! user confirmed ([`RestoreConfirm::Digest`]), so a file replaced or changed since the
@@ -199,9 +199,15 @@ pub enum ExportError {
     UnsupportedFormat(u32),
     #[error("io: {0}")]
     Io(String),
-    /// The credentials could not be read, validated or saved.
+    /// This device's credentials could not be read for an export.
     #[error("keys: {0}")]
-    Keys(String),
+    ExportKeys(String),
+    /// This device's credentials could not be opened for a restore to add to.
+    #[error("keys: {0}")]
+    RestoreKeys(String),
+    /// The restore committed, and then the credentials could not be moved in.
+    #[error("keys not added: {0}")]
+    KeysNotAdded(String),
     #[error("the archive changed after it was checked")]
     ArchiveChanged,
     /// The archive's `harness.db` was last opened by a newer Pi Durable than this build's.
@@ -226,9 +232,16 @@ impl ExportError {
                 format!("This backup was made by a different version of PiDroid (format {n}).")
             }
             Self::Io(e) => format!("The file could not be read or written ({e})."),
-            Self::Keys(_) => {
-                "PiDroid could not read or save your keys. Nothing was changed.".into()
-            }
+            Self::ExportKeys(_) => "PiDroid could not read your keys, so no backup was made. \
+                 You can export without them."
+                .into(),
+            Self::RestoreKeys(_) => "PiDroid could not open the keys on this device, so nothing \
+                 was changed. Clear PiDroid's storage (Android Settings → Apps → PiDroid → \
+                 Storage & cache → Clear storage), then restore again."
+                .into(),
+            Self::KeysNotAdded(_) => "Your data was restored, but the keys were not added. \
+                 Restore again to add them."
+                .into(),
             Self::ArchiveChanged => {
                 "The backup file changed after it was checked. Check it again.".into()
             }
@@ -468,7 +481,7 @@ fn write_archive(
     }
     if let Some(keys) = keys {
         if keys.len() > MAX_BACKUP_BYTES {
-            return Err(ExportError::Keys("too many to back up".into()));
+            return Err(ExportError::ExportKeys("too many to back up".into()));
         }
         append(&mut tar, KEYS_MEMBER, Some((keys, keys.len() as u64))).map_err(&tar_err)?;
     }
@@ -893,9 +906,9 @@ fn restore_inner(
     let staged_keys = staging.join("secrets.sealed");
     let adds_keys = !keys.is_empty();
     if adds_keys {
-        let keys_err = |e: SecretError| ExportError::Keys(e.to_string());
-        let open =
-            open_cipher.ok_or_else(|| ExportError::Keys("this restore cannot add keys".into()))?;
+        let keys_err = |e: SecretError| ExportError::RestoreKeys(e.to_string());
+        let open = open_cipher
+            .ok_or_else(|| ExportError::RestoreKeys("this restore cannot add keys".into()))?;
         let store = SecretStore::open(
             dir.secrets_file(),
             open().map_err(keys_err)?,
@@ -985,15 +998,6 @@ fn restore_inner(
     std::fs::rename(&replaced, &done).map_err(io_err(&replaced))?;
     sync_dir(root).map_err(io_err(root))?;
     let _ = std::fs::remove_dir_all(&done);
-    if adds_keys {
-        std::fs::rename(&staged_keys, dir.secrets_file())
-            .and_then(|()| sync_dir(&dir.keys_dir()))
-            .map_err(|e| {
-                ExportError::Io(format!(
-                    "the data is restored, but the keys were not added: {e}"
-                ))
-            })?;
-    }
     // The live proposals' rows were replaced by the archive's (none, see `stage`): their
     // staged files go too (P10). Whatever is left, `ExtensionStore::new` removes.
     let ext_staging = root.join(EXT_STAGING);
@@ -1001,6 +1005,12 @@ fn restore_inner(
     let _ = std::fs::create_dir_all(&ext_staging);
     // The pre-update copy was of the data just replaced: it goes too.
     let _ = std::fs::remove_dir_all(crate::backup::backups_dir(root));
+    // Last, so that a failure here leaves the restore otherwise complete.
+    if adds_keys {
+        std::fs::rename(&staged_keys, dir.secrets_file())
+            .and_then(|()| sync_dir(&dir.keys_dir()))
+            .map_err(|e| ExportError::KeysNotAdded(e.to_string()))?;
+    }
     Ok(summary)
 }
 
@@ -1083,7 +1093,7 @@ fn stage(
     }
     let keys = match &keys {
         Some(bytes) => {
-            secrets::parse_backup(bytes).map_err(|e| ExportError::Keys(e.to_string()))?
+            secrets::parse_backup(bytes).map_err(|e| corrupt(format!("{KEYS_MEMBER}: {e}")))?
         }
         None => Vec::new(),
     };

@@ -18,10 +18,11 @@
 //! secrets again.
 //!
 //! Nothing in the file detects a rollback to an older copy (an old value or binding). Backup
-//! is what could bring one back, and the app allows none: `android:allowBackup="false"`, and
+//! is what could bring one back, and Android's makes none: `android:allowBackup="false"`, and
 //! its `dataExtractionRules` exclude every domain for both cloud backup and device transfer.
-//! The key is wrapped by a Keystore key that cannot be opened on another device, so a copy
-//! restored elsewhere does not open either.
+//! The key is wrapped by a Keystore key that cannot be opened on another device, so a copy of
+//! this file does not open elsewhere. PiDroid's own export carries credentials only when the
+//! user asks, and a restore never replaces one the device has ([`crate::export`]).
 
 mod cipher;
 mod file;
@@ -570,8 +571,8 @@ fn prepare(binding: SecretBinding, credential: &Credential) -> Result<SecretBind
 }
 
 /// The entries of a backup's credentials ([`SecretStore::exportable`]), each validated as a
-/// saved one is. Plain `http` origins are allowed, as the user may have saved one for a server
-/// on their local network.
+/// saved one is. An API key may have a plain `http` origin, as the user may have saved one for
+/// a server on their local network; a sign-in may not.
 pub(crate) fn parse_backup(bytes: &[u8]) -> Result<Vec<Entry>, SecretError> {
     let invalid = |m: &str| SecretError::InvalidBinding(format!("the backup's keys: {m}"));
     let entries: Vec<Entry> =
@@ -583,7 +584,8 @@ pub(crate) fn parse_backup(bytes: &[u8]) -> Result<Vec<Entry>, SecretError> {
             if !names.insert(e.binding.name.clone()) {
                 return Err(invalid("a name is there twice"));
             }
-            let binding = prepare_for(e.binding, &e.credential, true)?;
+            let local_network = matches!(e.credential, Credential::ApiKey { .. });
+            let binding = prepare_for(e.binding, &e.credential, local_network)?;
             Ok(Entry {
                 binding,
                 credential: e.credential,

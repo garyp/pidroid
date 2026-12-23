@@ -2170,7 +2170,7 @@ impl Agent {
             let keys = include_keys
                 .then(|| settings.secrets.exportable())
                 .transpose()
-                .map_err(|e| ExportError::Keys(e.to_string()))?;
+                .map_err(|e| ExportError::ExportKeys(e.to_string()))?;
             export::export_locked(&dir, &out, &pass, keys.as_ref().map(|k| k.as_slice()))
         })
         .await

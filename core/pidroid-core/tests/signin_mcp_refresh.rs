@@ -1232,3 +1232,27 @@ async fn insufficient_scope_never_renews() {
     assert_eq!(stored(&e, "s").unwrap().access.as_str(), "mcp-access-1");
     e.app.shutdown().await.unwrap();
 }
+
+/// A sign-in as a backup carries it has no access token of its own: it is renewed before its
+/// first use.
+#[tokio::test(flavor = "multi_thread")]
+async fn restored_mcp_sign_in_is_renewed() {
+    let e = env(&[]).await;
+    let exported = store(&e).exportable().unwrap();
+    let entries: Vec<Value> = serde_json::from_slice(&exported).unwrap();
+    let entry = entries
+        .into_iter()
+        .find(|v| v["binding"]["name"] == "mcp-s")
+        .unwrap();
+    store(&e)
+        .debug_put_credential(
+            serde_json::from_value(entry["binding"].clone()).unwrap(),
+            serde_json::from_value(entry["credential"].clone()).unwrap(),
+        )
+        .unwrap();
+    let sid = init(&e, URL, "s").await;
+    assert_eq!(call(&e, &sid).await.unwrap(), "hi");
+    assert_eq!(refreshes(&e), 1);
+    assert_eq!(stored(&e, "s").unwrap().access.as_str(), "mcp-access-2");
+    e.app.shutdown().await.unwrap();
+}

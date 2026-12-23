@@ -30,7 +30,7 @@ class RestoreSummaryTest {
     @Test
     fun namesTheKeysABackupHolds() {
         assertEquals(
-            listOf("Keys added (keys already on this device are kept):", "  mcp-notes", "  provider-openai"),
+            listOf("Keys in this backup (keys already on this device are kept):", "  mcp-notes", "  provider-openai"),
             keyLines(listOf("mcp-notes", "provider-openai")),
         )
         assertEquals(listOf("Keys in this backup: none"), keyLines(emptyList()))

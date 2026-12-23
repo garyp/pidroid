@@ -176,7 +176,7 @@ internal fun keyLines(names: List<String>): List<String> =
     if (names.isEmpty()) {
         listOf("Keys in this backup: none")
     } else {
-        listOf("Keys added (keys already on this device are kept):") + names.map { "  $it" }
+        listOf("Keys in this backup (keys already on this device are kept):") + names.map { "  $it" }
     }
 
 /**

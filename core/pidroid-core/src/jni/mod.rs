@@ -778,7 +778,7 @@ pub extern "system" fn Java_app_pidroid_core_Native_restore<'caller>(
         let archive = PathBuf::from(archive.try_to_string(env)?);
         let passphrase = Zeroizing::new(passphrase.try_to_string(env)?);
         let confirmed = RestoreConfirm::Digest(digest.try_to_string(env)?);
-        let bridge = match AndroidBridge::new(env, host, WRAP_ALIAS) {
+        let bridge = match AndroidBridge::new(env, &host, WRAP_ALIAS) {
             Ok(b) => Arc::new(b),
             Err(e) => {
                 env.exception_clear();

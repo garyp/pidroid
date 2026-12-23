@@ -555,7 +555,8 @@ Every `/shared` operation is authorized in Rust before `HostBridge.safCall` reac
 
 "Export…" takes the passphrase from its field, asks where to save (`ACTION_CREATE_DOCUMENT`),
 exports with `Native.exportTo` (`App::export`; the agent must run) to `cacheDir/export.age`,
-copies that into the document and deletes it. `keys/` is never exported.
+copies that into the document and deletes it. The `keys/` directory is never exported; the
+credentials in it go into the archive only when the user ticks the box.
 
 "Restore…" (`ACTION_OPEN_DOCUMENT`) copies the picked archive to `cacheDir/restore.age` and calls
 `restore/Restore.begin`: `Native.shutdown()` (`App::shutdown`, bounded by the 15 s close
