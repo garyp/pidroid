@@ -369,7 +369,22 @@ impl Vfs {
         op: FsOp,
         call: Option<&str>,
     ) -> Result<(), FsError> {
-        let req = Request::fs(op.verb(), &r.vfs).map_err(|e| FsError::invalid(e.to_string()))?;
+        self.authorize_path(&r.vfs, op, call)
+    }
+
+    /// `write /fs<folder>/*` for the folder `r`: permission to take away what it holds (a
+    /// recursive remove, a folder move). A grant below the folder or on a folder above covers
+    /// it; an exact grant on the folder's own path does not.
+    pub(crate) fn authorize_contents(
+        &self,
+        r: &Resolved,
+        call: Option<&str>,
+    ) -> Result<(), FsError> {
+        self.authorize_path(&format!("{}/*", r.vfs), FsOp::Write, call)
+    }
+
+    fn authorize_path(&self, vfs: &str, op: FsOp, call: Option<&str>) -> Result<(), FsError> {
+        let req = Request::fs(op.verb(), vfs).map_err(|e| FsError::invalid(e.to_string()))?;
         let key = format!("CapabilityRequired: {req}");
         // Asking, and whether this host call already waited on `req` (it files no second card).
         let asking = ASKING.with_borrow(|a| a.as_ref().map(|asked| !asked.contains(&key)));

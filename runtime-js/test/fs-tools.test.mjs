@@ -67,8 +67,23 @@ test("a refusal is the call's error", async () => {
 
 test("delete and move ask to write each path they change", async () => {
   assert.deepEqual(await declared("delete", { path: "notes/a.md" }), [write("/workspace/notes/a.md")]);
-  assert.deepEqual(await declared("delete", { path: "/files/d", recursive: true }), [write("/files/d")]);
   assert.deepEqual(await declared("move", { from: "a", to: "b" }, "/files"), [write("/files/a"), write("/files/b")]);
+});
+
+// What a folder holds is asked for by name, `<folder>/*`: permission for the folder's own path does not cover it.
+test("deleting or moving a folder asks for its contents", async () => {
+  const lookups = [];
+  useHost({
+    vfs_exists: async (json, bufs) => {
+      const args = decode(json, bufs);
+      lookups.push(args);
+      return encode({ ok: true, value: args.path === "/files/d" });
+    },
+  });
+  assert.deepEqual(await declared("delete", { path: "/files/d", recursive: true }), [write("/files/d/*")]);
+  assert.deepEqual(await declared("move", { from: "/files/d", to: "/files/e" }), [write("/files/d/*"), write("/files/e")]);
+  assert.deepEqual(await declared("delete", { path: "/files/a", recursive: true }), [write("/files/a")]);
+  assert.ok(lookups.length > 0 && lookups.every(a => a.quiet === true && a.directory === true), "the declaration's lookups are quiet");
 });
 
 // Rust refuses these before it authorizes anything, so a card could only ask about something that cannot happen.
@@ -80,6 +95,10 @@ test("a call that cannot happen asks for nothing", async () => {
   }
   assert.deepEqual(await declared("move", { from: "/workspace/a", to: "/files/a" }), []);
   assert.deepEqual(await declared("move", { from: "/shared/t/a", to: "/shared/t/b" }), []);
+  // Onto itself, and a destination that names a folder to put it in.
+  assert.deepEqual(await declared("move", { from: "/files/a", to: "/files/./a" }), []);
+  assert.deepEqual(await declared("move", { from: "/files/a", to: "/files/d/" }), []);
+  await assert.rejects(run("move", { from: "a", to: "d/" }), /name/);
   // Deleting inside a shared tree can happen.
   assert.deepEqual(await declared("delete", { path: "/shared/t/a" }), [write("/shared/t/a")]);
 });

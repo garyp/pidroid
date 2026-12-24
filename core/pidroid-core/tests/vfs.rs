@@ -801,6 +801,75 @@ async fn move_needs_write_on_both_paths() {
     );
 }
 
+/// Permission to write a folder's own path is not permission to take away what is in it: a
+/// recursive remove and a folder move need `write` on `<folder>/*`, which a grant below the
+/// folder covers and an exact grant on it does not.
+#[tokio::test]
+async fn an_exact_folder_grant_does_not_cover_its_contents() {
+    let f = Fixture::new().await;
+    let proj = f.vfs_dir().join("files/proj");
+    std::fs::create_dir_all(proj.join("d")).unwrap();
+    std::fs::write(proj.join("d/a"), b"a").unwrap();
+    for path in ["/files/proj/d", "/files/proj/e"] {
+        f.agent
+            .grants()
+            .set(GrantSpec {
+                matching: Match::Exact,
+                ..fs_grant(Verb::Write, path, Mode::Allow, GrantScope::Always)
+            })
+            .unwrap();
+    }
+    let remove = || {
+        f.call(
+            "vfs_remove",
+            json!({"path": "/files/proj/d", "recursive": true}),
+        )
+    };
+    let mv = || {
+        f.call(
+            "vfs_move",
+            json!({"from": "/files/proj/d", "to": "/files/proj/e"}),
+        )
+    };
+    let refused = "CapabilityRequired: write /fs/files";
+    assert_err(remove().await, "permission_denied", refused);
+    assert_err(mv().await, "permission_denied", refused);
+    assert!(proj.join("d/a").is_file());
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            matching: Match::Exact,
+            ..fs_grant(
+                Verb::Write,
+                "/files/proj/d/*",
+                Mode::Allow,
+                GrantScope::Always,
+            )
+        })
+        .unwrap();
+    mv().await.unwrap();
+    assert!(proj.join("e/a").is_file());
+}
+
+/// A move onto itself, and one through a file, are refused as what they are.
+#[tokio::test]
+async fn move_names_what_is_wrong() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"a").await.unwrap();
+    f.write("/workspace/b", b"b").await.unwrap();
+    let mv = |from: &str, to: &str| f.call("vfs_move", json!({"from": from, "to": to}));
+    assert_err(
+        mv("/workspace/a", "/workspace/./a").await,
+        "invalid",
+        "/workspace/a: already exists",
+    );
+    assert_err(
+        mv("/workspace/a", "/workspace/b/c").await,
+        "not_directory",
+        "",
+    );
+}
+
 /// A lease covers the host calls that name its tool call, and only those (ruling O9).
 #[tokio::test]
 async fn lease_needs_its_call() {
@@ -1376,7 +1445,8 @@ async fn shared_write_mkdir_remove() {
     let s = Shared::new().await;
     s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     let mut k = String::new();
-    for path in ["/shared/docs/d", "/shared/docs/d/b.txt"] {
+    // `d/*` is what a recursive remove of `d` asks for.
+    for path in ["/shared/docs/d", "/shared/docs/d/b.txt", "/shared/docs/d/*"] {
         k = lease(
             &s.f.agent,
             "t1",

@@ -250,8 +250,15 @@ pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             from.vfs
         )));
     }
+    if from.vfs == to.vfs {
+        return Err(FsError::invalid(format!("{}: already exists", to.vfs)));
+    }
     vfs.authorize(&to, FsOp::Write, call)?;
-    vfs.authorize(&from, FsOp::Write, call)?;
+    if is_dir(from_disk) {
+        vfs.authorize_contents(&from, call)?;
+    } else {
+        vfs.authorize(&from, FsOp::Write, call)?;
+    }
     lstat(&from)?;
     // The missing folders above `to`, deepest first.
     let missing: Vec<&Path> = to_disk
@@ -259,6 +266,14 @@ pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         .skip(1)
         .take_while(|p| std::fs::symlink_metadata(p).is_err())
         .collect();
+    if let Some(above) = to_disk.ancestors().nth(missing.len() + 1) {
+        if !is_dir(above) {
+            return Err(FsError::new(
+                "not_directory",
+                format!("{}: a folder on the way is a file", to.vfs),
+            ));
+        }
+    }
     let moved = match to_disk.parent() {
         Some(parent) => std::fs::create_dir_all(parent),
         None => Ok(()),
@@ -324,7 +339,11 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     }
     let disk = r.disk()?;
     refuse_mount_root(&r)?;
-    vfs.authorize(&r, FsOp::Write, call)?;
+    if recursive && is_dir(disk) {
+        vfs.authorize_contents(&r, call)?;
+    } else {
+        vfs.authorize(&r, FsOp::Write, call)?;
+    }
     let meta = match lstat(&r) {
         Ok(meta) => meta,
         Err(e) if force && e.code == "not_found" => return Ok(json!({})),
@@ -371,6 +390,9 @@ struct ExistsArgs {
     /// notice elsewhere: a tool call's declaration looks up its path before its gate.
     #[serde(default)]
     quiet: bool,
+    /// Answer `true` only for a folder.
+    #[serde(default)]
+    directory: bool,
 }
 
 pub(super) fn exists(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
@@ -389,10 +411,13 @@ pub(super) fn exists(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         r => r?,
     };
     if r.shared().is_some() {
+        if a.directory {
+            return Ok(json!(shared::info(vfs, &r)?["kind"] == "directory"));
+        }
         return shared::exists(vfs, &r);
     }
     match lstat(&r) {
-        Ok(_) => Ok(json!(true)),
+        Ok(meta) => Ok(json!(!a.directory || meta.is_dir())),
         Err(e) if e.code == "not_found" => Ok(json!(false)),
         Err(e) => Err(e),
     }

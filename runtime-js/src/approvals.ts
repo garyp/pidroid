@@ -276,21 +276,41 @@ const mountOf = (vfs: string): string => `/${vfs.split("/")[1]}`;
 /** Whether `vfs` is a mount or a shared tree itself, which nothing deletes or moves. */
 const isRoot = (vfs: string): boolean => (MOUNTS as readonly string[]).includes(vfs) || /^\/shared\/[^/]+$/.test(vfs);
 
-// Rust refuses a mount root, and a move across mounts, into itself or on `/shared`, before it authorizes anything: those
-// calls declare nothing, so no card asks about something that cannot happen.
-const fsDelete: Declare = (args, cwd) => {
+/** Whether `vfs` is a folder, asked quietly, as `readToolPath` asks; `false` where Rust will not say. */
+async function isFolder(vfs: string): Promise<boolean> {
+  try {
+    const res = await hostCall<{ ok: boolean; value?: boolean }>("vfs_exists", { path: vfs, quiet: true, directory: true });
+    return res.ok && res.value === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What a call that takes `vfs` away writes: a folder's contents go by their own name, `<folder>/*` (Rust
+ * `authorize_contents`), which permission for the folder's path does not cover. Where the kind is unknown the path is
+ * declared, and Rust asks for the contents itself.
+ */
+const taken = async (vfs: string): Promise<Request[]> => fsRequest("write", (await isFolder(vfs)) ? `${vfs}/*` : vfs);
+
+// Rust refuses a mount root, and a move across mounts, onto or into itself or on `/shared`, before it authorizes
+// anything: those calls declare nothing, so no card asks about something that cannot happen.
+const fsDelete: Declare = async (args, cwd) => {
   if (typeof args.path !== "string") return [];
   const path = toolPath(args.path, cwd);
-  return isRoot(path) ? [] : fsRequest("write", path);
+  if (isRoot(path)) return [];
+  if (args.recursive !== true) return fsRequest("write", path);
+  // Rust asks for the contents of anything removed recursively on `/shared`.
+  return mountOf(path) === "/shared" ? fsRequest("write", `${path}/*`) : taken(path);
 };
 
-const fsMove: Declare = (args, cwd) => {
-  if (typeof args.from !== "string" || typeof args.to !== "string") return [];
+const fsMove: Declare = async (args, cwd) => {
+  if (typeof args.from !== "string" || typeof args.to !== "string" || args.to.endsWith("/")) return [];
   const from = toolPath(args.from, cwd);
   const to = toolPath(args.to, cwd);
   const impossible =
-    isRoot(from) || isRoot(to) || mountOf(from) !== mountOf(to) || mountOf(from) === "/shared" || to.startsWith(`${from}/`);
-  return impossible ? [] : [...fsRequest("write", from), ...fsRequest("write", to)];
+    isRoot(from) || isRoot(to) || mountOf(from) !== mountOf(to) || mountOf(from) === "/shared" || from === to || to.startsWith(`${from}/`);
+  return impossible ? [] : [...(await taken(from)), ...fsRequest("write", to)];
 };
 
 /**

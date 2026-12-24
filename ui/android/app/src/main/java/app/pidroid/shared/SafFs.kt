@@ -184,12 +184,12 @@ object SafFs {
             return JSONObject.NULL
         }
 
-        /** `deleteDocument` (recursive for providers); a non-empty directory needs [recursive]. */
+        /** `deleteDocument` (recursive for providers); a directory needs [recursive]. */
         fun remove(rel: List<String>, recursive: Boolean): Any {
             parent(rel)
             val d = walk(rel)
-            if (d.isDir && !recursive && children(d).isNotEmpty()) {
-                throw SafError("invalid", "$shown: directory not empty (remove it with recursive)")
+            if (d.isDir && !recursive) {
+                throw SafError("is_directory", "$shown: is a directory (remove it with recursive)")
             }
             if (!DocumentsContract.deleteDocument(r, uri(d))) throw SafError("unknown", "$shown: not deleted")
             return JSONObject.NULL

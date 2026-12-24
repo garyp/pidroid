@@ -133,7 +133,10 @@ fn line(
         Root::Fs => {
             let vfs = path.vfs_path().unwrap_or_default();
             match verb {
-                Verb::Write => bold("change files at ", vfs),
+                Verb::Write => match vfs.strip_suffix("/*") {
+                    Some(folder) => bold("delete or move everything in ", folder),
+                    None => bold("change files at ", vfs),
+                },
                 _ => bold("read ", vfs),
             }
         }
@@ -298,6 +301,9 @@ pub fn grant_sentence(g: &Grant) -> String {
         Root::Fs => {
             let x = path.vfs_path().unwrap_or_default();
             match (g.verb, exact) {
+                (Verb::Write, true) if x.ends_with("/*") => {
+                    format!("Delete or move everything in {}", &x[..x.len() - 2])
+                }
                 (Verb::Write, true) => format!("Change {x}"),
                 (Verb::Write, false) => format!("Change files in {x} and below"),
                 (_, true) => format!("Read {x}"),

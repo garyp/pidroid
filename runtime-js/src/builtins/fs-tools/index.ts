@@ -90,6 +90,7 @@ const move = defineTool({
     to: str({ minLength: 1, description: "Its new path, including its name (not just the folder to put it in)" }),
   }),
   execute: async ({ from, to }, api, context) => {
+    if (to.endsWith("/")) throw new Error(`${to}: give the destination's full path, including its name`);
     const env = requireEnv(api);
     if (!("moveFile" in env)) throw new Error("This environment cannot move files");
     return report(await (env as MoveEnv).moveFile(from, to, context), `Moved ${from} to ${to}`);

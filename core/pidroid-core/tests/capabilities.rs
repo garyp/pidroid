@@ -289,6 +289,12 @@ fn card_lines() {
         &[],
     );
     check(
+        req(Verb::Write, "/fs/files/photos/*", None).unwrap(),
+        "delete or move everything in /files/photos",
+        Some("/files/photos"),
+        &[],
+    );
+    check(
         Request::net("GET", "https://www.example.com/a?q=1").unwrap(),
         "open a page on www.example.com",
         Some("www.example.com"),
