@@ -215,9 +215,9 @@ class HostChannel(
 
     override fun processUptimeMs(): Long = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
 
-    /** This build's `versionName` and `versionCode`, as `PackageManager` reports them (Settings → About). */
     override fun takeWhatsNew(): Boolean = WhatsNew.take(app)
 
+    /** This build's `versionName` and `versionCode`, as `PackageManager` reports them (Settings → About). */
     override fun appVersion(): AppVersion {
         val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
         return AppVersion(info.versionName ?: "", info.longVersionCode)

@@ -1,0 +1,14 @@
+---
+id: pid-50eo
+status: open
+deps: []
+links: []
+created: 2026-12-24T10:35:07Z
+type: task
+priority: 3
+tags: [review, ui, tooling]
+---
+# What's new: review minors
+
+Deferred from the final review of pid-nrz8. (1) ui/lib/shell.dart _start: a notification route arriving while takeWhatsNew() is awaited opens the conversation and then What's new is pushed over it. (2) scripts/changelog-section.sh accepts an entry that holds only ### headings. (3) After an update What's new covers FirstBuildScreen, so a failed first build is hidden until Back. (4) No emulator run exercises the page opening after an update: scripts/emulator-release.sh --update builds n and n+1 with one versionName.
+
