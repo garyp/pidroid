@@ -92,7 +92,8 @@ pub struct DiffLine {
     pub text: String,
 }
 
-/// The card of a proposed source change.
+/// The card of a proposed source change. `policy.db` keeps it (`source_proposals.card_json`), so a field added here
+/// needs `#[serde(default)]` to read a released build's row.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceCard {
     /// For `answer_source_proposal`: random, and new for every proposal.

@@ -2,7 +2,7 @@
 //! from Rust's own copy of the repository (never the working copy), checks it against the stored digest and the source
 //! installed now, and puts it back where it was. The candidate build is not stored: an evaluation cut off before its
 //! card showed is run again by [`evaluate_again`], and an approved change is built again ([`build_approved`]) before
-//! its install.
+//! its install. A failure that may not last (a busy disk, a sandbox that did not start) leaves it stored.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use super::proposal::{commit_overlay, load_effective, ProposedCommit, SourceProp
 use super::proposal_store::{Row, State};
 use super::repo::store_dir;
 use super::source::BaseTree;
+use crate::policy::PolicyError;
 
 /// What the user is told when a stored proposal cannot be taken back. Rust's own text.
 const CHANGED: &str = "PiDroid's source changed after a code change was proposed, so that proposal was dropped. Ask the assistant to propose it again.";
@@ -29,35 +30,32 @@ pub(crate) struct Unfinished {
     staged: StagedSource,
 }
 
-/// What [`recover`] leaves to do.
-#[derive(Default)]
-pub(crate) struct Recovered {
-    pub unfinished: Option<Unfinished>,
-    /// Set when the proposal was dropped: what to tell the user.
-    pub dropped: Option<&'static str>,
-}
-
-/// Takes back the proposal stored in `proposals`, if any. Call it after reconciliation, which can change the active
-/// generation a proposal is based on.
-pub(crate) fn recover(root: &Path, proposals: &SourceProposals) -> Recovered {
-    let Some(store) = proposals.store() else {
-        return Recovered::default();
-    };
+/// Takes back the proposal stored in `proposals`, if any, and returns the evaluation left to finish. `dropped` is
+/// told why, before the row goes, when it cannot be taken back. Call it after reconciliation, which can change the
+/// active generation a proposal is based on.
+pub(crate) fn recover(
+    root: &Path,
+    proposals: &SourceProposals,
+    dropped: &dyn Fn(&str),
+) -> Option<Unfinished> {
+    let store = proposals.store()?;
     let drop_stored = |why: Option<&'static str>| {
+        if let Some(why) = why {
+            dropped(why);
+        }
         if let Err(e) = store.remove() {
             log::error!(target: "pidroid::jsbuild", "removing the pending source change: {e}");
         }
-        Recovered {
-            unfinished: None,
-            dropped: why,
-        }
+        None
     };
     let row = match store.load() {
-        Ok(Some(row)) => row,
-        Ok(None) => return Recovered::default(),
+        Ok(row) => row?,
         Err(e) => {
             log::error!(target: "pidroid::jsbuild", "reading the pending source change: {e}");
-            return drop_stored(Some(UNREADABLE));
+            return match e {
+                PolicyError::Corrupt(_) => drop_stored(Some(UNREADABLE)),
+                PolicyError::Sqlite(_) => None,
+            };
         }
     };
     let eff = match load_effective(root) {
@@ -65,7 +63,7 @@ pub(crate) fn recover(root: &Path, proposals: &SourceProposals) -> Recovered {
         // Left stored: the next start may read the installed source.
         Err(e) => {
             log::error!(target: "pidroid::jsbuild", "recovering the pending source change: {e}");
-            return Recovered::default();
+            return None;
         }
     };
     if row.base_commit != eff.manifest.repo_commit || row.based_on != eff.generation {
@@ -77,13 +75,17 @@ pub(crate) fn recover(root: &Path, proposals: &SourceProposals) -> Recovered {
         return drop_stored((!installed).then_some(CHANGED));
     }
     let (state, card) = (row.state, row.card.clone());
-    match read_back(root, row, &eff.manifest.files) {
+    let store_repo = match git::open_isolated(&store_dir(root)) {
+        Ok(r) => r,
+        Err(e) => {
+            log::error!(target: "pidroid::jsbuild", "opening the source store: {e}");
+            return None;
+        }
+    };
+    match read_back(&store_repo, row, &eff.manifest.files) {
         Ok(staged) => {
             let seq = proposals.restore(staged.clone(), card, state);
-            Recovered {
-                unfinished: (state == State::Evaluating).then_some(Unfinished { seq, staged }),
-                dropped: None,
-            }
+            (state == State::Evaluating).then_some(Unfinished { seq, staged })
         }
         Err(e) => {
             log::error!(target: "pidroid::jsbuild", "reading the proposed commit again: {e}");
@@ -94,13 +96,12 @@ pub(crate) fn recover(root: &Path, proposals: &SourceProposals) -> Recovered {
 
 /// `row`'s proposal, its files read from Rust's store and checked against the stored digest.
 fn read_back(
-    root: &Path,
+    store: &gix::Repository,
     row: Row,
     manifest: &std::collections::BTreeMap<String, String>,
 ) -> Result<StagedSource, String> {
     let oid = |hex: &str| ObjectId::from_hex(hex.as_bytes()).map_err(|e| e.to_string());
-    let store = git::open_isolated(&store_dir(root)).map_err(|e| e.to_string())?;
-    let (overlay, _) = commit_overlay(&store, oid(&row.base_commit)?, oid(&row.commit)?, manifest)
+    let (overlay, _) = commit_overlay(store, oid(&row.base_commit)?, oid(&row.commit)?, manifest)
         .map_err(|e| format!("{e:?}"))?;
     let digest = overlay.digest();
     if crate::ext::store::hex(&digest) != row.digest {
@@ -143,62 +144,80 @@ async fn evaluate(
     evaluate_candidate(env, staged, &generations, &staged.base_commit, base).await
 }
 
-/// Finishes an evaluation that was cut off, and shows its card. `Some` is what to tell the user when it was dropped.
+/// How [`evaluate_again`] ended.
+pub(crate) enum Again {
+    /// The card shows, or the proposal is gone: with what to tell the user when it was dropped.
+    Done(Option<&'static str>),
+    /// Try later: it is still stored.
+    Retry(Unfinished),
+}
+
+/// Finishes an evaluation that was cut off, and shows its card.
 pub(crate) async fn evaluate_again(
     env: &CandidateEnv,
     root: &Path,
     proposals: &SourceProposals,
     unfinished: Unfinished,
-) -> Option<&'static str> {
-    let Unfinished { seq, staged } = unfinished;
+) -> Again {
     let (base, effective) = match base_tree(root) {
         Ok(t) => t,
         Err(e) => {
             log::error!(target: "pidroid::jsbuild", "checking the proposed change again: {e}");
-            return None;
+            return Again::Retry(unfinished);
         }
     };
-    let report = evaluate(env, root, &staged, &base).await;
-    let shown = match report.failure_text() {
+    let Unfinished { seq, staged } = &unfinished;
+    let report = evaluate(env, root, staged, &base).await;
+    if report.retryable {
+        return Again::Retry(unfinished);
+    }
+    let built = match report.failure_text() {
         Some(why) => Err(why),
-        None => card(&staged, &effective.tree, &base, &report, &staged.base_commit)
-            .and_then(|built| proposals.publish(seq, built, report)),
+        None => card(staged, &effective.tree, &base, &report, &staged.base_commit),
     };
-    match shown {
-        Ok(_) => None,
+    match built {
+        Ok(built) => match proposals.publish(*seq, built, report) {
+            Ok(_) => Again::Done(None),
+            Err(_) => Again::Retry(unfinished),
+        },
         Err(why) => {
             log::warn!(target: "pidroid::jsbuild", "the proposed change did not pass again: {why}");
-            proposals.abandon(seq);
-            Some(FAILED)
+            proposals.abandon(*seq);
+            Again::Done(Some(FAILED))
         }
     }
 }
 
-/// Builds the approved change again when its candidate was lost with the process. `Err` is why it cannot be installed;
-/// the approval is then used up.
+/// Why [`build_approved`] has no candidate to install.
+pub(crate) enum BuildFailure {
+    /// Try later: the approval is kept.
+    Retry(String),
+    /// The approval is used up.
+    Failed(String),
+}
+
+/// Builds the approved change again when its candidate was lost with the process.
 pub(crate) async fn build_approved(
     env: &CandidateEnv,
     root: &Path,
     proposals: &SourceProposals,
-) -> Result<(), String> {
+) -> Result<(), BuildFailure> {
     let Some((seq, staged)) = proposals.approved_unbuilt() else {
         return Ok(());
     };
-    let why = match base_tree(root) {
-        Ok((base, _)) => {
-            let report = evaluate(env, root, &staged, &base).await;
-            match report.failure_text() {
-                None => {
-                    proposals.built(seq, report);
-                    return Ok(());
-                }
-                Some(why) => why,
-            }
-        }
-        Err(e) => e,
+    let (base, _) = base_tree(root).map_err(BuildFailure::Retry)?;
+    let report = evaluate(env, root, &staged, &base).await;
+    let Some(why) = report.failure_text() else {
+        proposals.built(seq, report);
+        return Ok(());
     };
+    if report.retryable {
+        return Err(BuildFailure::Retry(why));
+    }
     if let Some(approved) = proposals.take_approved() {
         proposals.finish_approved(&approved.id);
     }
-    Err(format!("PiDroid could not build the change again: {why}"))
+    Err(BuildFailure::Failed(format!(
+        "PiDroid could not build the change again: {why}"
+    )))
 }

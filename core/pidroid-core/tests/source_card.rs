@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::jsbuild::{BaseManifest, GenMeta, GenerationStore, Overlay, SmokeResults};
+use pidroid_core::runtime::{Message, SandboxError, SandboxJob, SandboxRuntime};
 use pidroid_core::ui::api::types::{UiInbox, UiSourceProposal};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -313,6 +314,69 @@ async fn a_stored_proposal_that_no_longer_matches_is_dropped_with_a_notice() {
         inbox_until(&app, sql, dropped_notice).await;
         within("shutdown", app.shutdown()).await.unwrap();
     }
+}
+
+/// A sandbox that stands in for a phone's: one that never answers, or one that cannot start.
+struct BrokenSandbox {
+    hangs: bool,
+}
+
+#[async_trait::async_trait]
+impl SandboxRuntime for BrokenSandbox {
+    async fn run(&self, _job: SandboxJob) -> Result<Message, SandboxError> {
+        if self.hangs {
+            std::future::pending::<()>().await;
+        }
+        Err(SandboxError::Start("not ready".into()))
+    }
+}
+
+async fn restart_with_broken_sandbox(dir: &Path, server: &ScriptedServer, hangs: bool) -> Arc<App> {
+    let mut cfg = repo_config(dir, server);
+    cfg.sandbox = Arc::new(BrokenSandbox { hangs });
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+/// Closing the agent while it checks a recovered proposal ends the check and frees the data directory.
+#[tokio::test]
+async fn closing_during_the_check_of_a_recovered_proposal_keeps_it_and_frees_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, server) = shown_then_shut_down(dir.path()).await;
+    edit_stored(
+        dir.path(),
+        "UPDATE source_proposals SET state = 'evaluating', card_id = NULL, card_json = NULL",
+    );
+    let app = restart_with_broken_sandbox(dir.path(), &server, true).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    let app = restart_app(dir.path(), &server).await;
+    assert_eq!(card(&app).await.description, "add a comment");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A sandbox that cannot start says nothing about the change: the approval is kept and installs later.
+#[tokio::test]
+async fn an_approval_survives_a_build_that_could_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, server) = shown_then_shut_down(dir.path()).await;
+    edit_stored(dir.path(), "UPDATE source_proposals SET state = 'approved'");
+    let app = restart_with_broken_sandbox(dir.path(), &server, false).await;
+    inbox_until(&app, "the delay notice", |i| {
+        i.notices
+            .iter()
+            .any(|n| n.title == "A code change was not installed")
+    })
+    .await;
+    assert_eq!(
+        GenerationStore::peek_or_empty(dir.path()).active_generation(),
+        None
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+    let app = restart_app(dir.path(), &server).await;
+    installed(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
 }
 
 /// With no UI attached, PiDroid closes the agent that waits only on the user. A source card shown before that is

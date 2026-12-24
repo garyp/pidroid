@@ -1769,31 +1769,20 @@ impl Agent {
         // The source change the user was asked about, or approved, before the last process ended. After
         // the reconciliation above, which can change what it is based on.
         let source_proposals = Arc::new(crate::jsbuild::SourceProposals::persistent(policy.clone()));
-        let recovered = {
-            let (root, proposals) = (data_dir.root().to_path_buf(), source_proposals.clone());
+        let unfinished_proposal = {
+            let (root, proposals, policy) = (
+                data_dir.root().to_path_buf(),
+                source_proposals.clone(),
+                policy.clone(),
+            );
             tokio::task::spawn_blocking(move || {
-                crate::jsbuild::proposal_recovery::recover(&root, &proposals)
+                crate::jsbuild::proposal_recovery::recover(&root, &proposals, &|why| {
+                    notice_dropped_proposal(&policy, why)
+                })
             })
             .await
             .unwrap_or_default()
         };
-        if let Some(why) = recovered.dropped {
-            notice_dropped_proposal(&policy, why);
-        }
-        if let Some(unfinished) = recovered.unfinished {
-            let (root, proposals, env, policy) = (
-                data_dir.root().to_path_buf(),
-                source_proposals.clone(),
-                candidate_env.clone(),
-                policy.clone(),
-            );
-            tokio::spawn(async move {
-                use crate::jsbuild::proposal_recovery::evaluate_again;
-                if let Some(why) = evaluate_again(&env, &root, &proposals, unfinished).await {
-                    notice_dropped_proposal(&policy, why);
-                }
-            });
-        }
         let settings = Settings {
             tokens,
             mcp: cfg.mcp,
@@ -2047,6 +2036,7 @@ impl Agent {
             Arc::downgrade(&settings),
             Arc::downgrade(&parts),
             turns.clone(),
+            unfinished_proposal,
         ));
         Ok(Self {
             settings,
@@ -4157,40 +4147,78 @@ fn notice_dropped_proposal(policy: &PolicyStore, why: &str) {
     }
 }
 
+/// How long a proposal that could not be built just now waits for its next try.
+const PROPOSAL_RETRY: Duration = Duration::from_secs(60);
+
 /// Installs the source change the user approved, whenever one waits ([`crate::jsbuild::install_snapshot`]); a failure is
-/// an Inbox notice with the reason. Holds the agent only weakly between attempts.
+/// an Inbox notice with the reason. First finishes the evaluation a stopped process left (`unfinished`). Holds the agent
+/// only weakly between attempts.
 async fn install_when_approved(
     settings: Weak<Settings>,
     parts: Weak<RwLock<Parts>>,
     turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
+    mut unfinished: Option<crate::jsbuild::proposal_recovery::Unfinished>,
 ) {
+    use crate::jsbuild::proposal_recovery::{build_approved, evaluate_again, Again, BuildFailure};
     let Some(mut changes) = settings.upgrade().map(|s| s.source_proposals.subscribe()) else {
         return;
     };
+    let mut told_of_delay = false;
     loop {
+        let mut retry = false;
+        if let (Some(settings), Some(u)) = (settings.upgrade(), unfinished.take()) {
+            let again = evaluate_again(
+                &settings.candidate_env,
+                settings.data_dir.root(),
+                &settings.source_proposals,
+                u,
+            )
+            .await;
+            match again {
+                Again::Done(Some(why)) => notice_dropped_proposal(&settings.policy, why),
+                Again::Done(None) => {}
+                Again::Retry(u) => {
+                    unfinished = Some(u);
+                    retry = true;
+                }
+            }
+        }
         {
             let (Some(settings), Some(parts)) = (settings.upgrade(), parts.upgrade()) else {
                 return;
             };
             if let Some(id) = settings.source_proposals.approved_id() {
                 let policy = settings.policy.clone();
-                let built = crate::jsbuild::proposal_recovery::build_approved(
+                let built = build_approved(
                     &settings.candidate_env,
                     settings.data_dir.root(),
                     &settings.source_proposals,
                 )
                 .await;
-                if let Err(reason) = built {
+                let not_installed = |reason: &str| {
                     log::error!(target: "pidroid::agent", "installing the source change: {reason}");
-                    if let Err(n) = policy.add_notice(
-                        NoticeKind::SourceInstallFailed,
-                        json!({ "reason": reason }),
-                    ) {
+                    if let Err(n) = policy
+                        .add_notice(NoticeKind::SourceInstallFailed, json!({ "reason": reason }))
+                    {
                         log::error!(target: "pidroid::agent", "filing the notice: {n}");
                     }
-                    continue;
+                };
+                match built {
+                    Ok(()) => {}
+                    Err(BuildFailure::Failed(reason)) => {
+                        not_installed(&reason);
+                        continue;
+                    }
+                    Err(BuildFailure::Retry(why)) => {
+                        log::warn!(target: "pidroid::agent", "building the approved change: {why}");
+                        if !std::mem::replace(&mut told_of_delay, true) {
+                            not_installed("PiDroid could not build the change you approved just now. It will try again.");
+                        }
+                        retry = true;
+                    }
                 }
-                let env = AgentHost {
+                if !retry || settings.source_proposals.approved_unbuilt().is_none() {
+                                let env = AgentHost {
                     settings,
                     parts,
                     turns: turns.clone(),
@@ -4210,9 +4238,15 @@ async fn install_when_approved(
                         }
                     }
                 }
+                }
             }
         }
-        if changes.changed().await.is_err() {
+        if retry {
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { return },
+                _ = tokio::time::sleep(PROPOSAL_RETRY) => {}
+            }
+        } else if changes.changed().await.is_err() {
             return;
         }
     }

@@ -216,12 +216,13 @@ pub async fn install_snapshot(env: &InstallEnv, proposal_id: &str) -> Result<u64
         .take_approved()
         .ok_or(InstallError::NothingApproved)?;
     if approved.id != proposal_id {
+        env.proposals.finish_approved(&approved.id);
         return Err(InstallError::NotWhatWasShown);
     }
-    let (root, now) = (env.root.clone(), env.clock.now_ms());
+    let (root, now, card) = (env.root.clone(), env.clock.now_ms(), approved.id.clone());
     let written = blocking(move || write_generation(&root, approved, now)).await;
     // Written or refused, the approval is used up. A process that dies before this line tries it again.
-    env.proposals.finish_approved(proposal_id);
+    env.proposals.finish_approved(&card);
     let (id, previous) = written?;
     // From here a crash boots the new generation, once: `active` names it.
     switch_runtime(env, Some(id), previous).await?;

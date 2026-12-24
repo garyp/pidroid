@@ -157,6 +157,8 @@ struct Slot {
     staged: Option<StagedSource>,
     pending: Option<Pending>,
     approved: Option<Approved>,
+    /// Set from [`SourceProposals::take_approved`] to [`SourceProposals::finish_approved`].
+    installing: bool,
 }
 
 /// The staged source proposal, its card and the user's answer. One at a time: a new proposal replaces the old one,
@@ -258,7 +260,7 @@ impl SourceProposals {
     /// never dropped by a later proposal, so the agent waits for the install first.
     pub fn stage(&self, s: StagedSource) -> Result<u64, String> {
         let mut slot = self.lock();
-        if slot.approved.is_some() {
+        if slot.approved.is_some() || slot.installing {
             return Err(APPROVAL_WAITING.into());
         }
         if let Some(store) = &self.store {
@@ -346,7 +348,12 @@ impl SourceProposals {
     /// succeeds or fails: while it stays, [`Self::stage`] refuses every new proposal. It stays stored until
     /// [`Self::finish_approved`], so a process that dies during the install tries it again.
     pub fn take_approved(&self) -> Option<Approved> {
-        let taken = self.lock().approved.take();
+        let taken = {
+            let mut slot = self.lock();
+            let taken = slot.approved.take();
+            slot.installing |= taken.is_some();
+            taken
+        };
         if taken.is_some() {
             self.changed();
         }
@@ -355,6 +362,7 @@ impl SourceProposals {
 
     /// The install of card `id` has ended, one way or the other.
     pub fn finish_approved(&self, id: &str) {
+        self.lock().installing = false;
         if let Some(Err(e)) = self.store.as_ref().map(|s| s.remove_approved(id)) {
             log::error!(target: "pidroid::jsbuild", "removing the installed source change: {e}");
         }
@@ -1165,6 +1173,9 @@ mod tests {
         // The approval is intact, and once taken a new proposal is accepted.
         let a = p.take_approved().expect("the approval survived");
         assert_eq!(a.staged.description, "d");
+        // Refused until the install has ended: the stored approval stays until then.
+        assert_eq!(p.stage(staged_of("B\n")).unwrap_err(), APPROVAL_WAITING);
+        p.finish_approved(&a.id);
         assert!(p.stage(staged_of("B\n")).is_ok());
     }
 
@@ -1176,7 +1187,9 @@ mod tests {
         assert_eq!(p.answer(&id, true, |_| true), Ok(()));
         assert!(p.card().is_none());
         assert_eq!(p.answer(&id, true, |_| true), Err(AnswerError::NotWaiting));
-        assert!(p.take_approved().is_some() && p.take_approved().is_none());
+        let taken = p.take_approved().expect("approved");
+        assert!(p.take_approved().is_none());
+        p.finish_approved(&taken.id);
         // Stale at answer time: refused with plain text, the card is dropped, nothing is approved.
         let (_, id) = show(&p, "B\n");
         let e = p.answer(&id, true, |_| false).unwrap_err();
