@@ -4,13 +4,23 @@
 
 use std::path::Path;
 
-use rusqlite::{params, OptionalExtension as _};
+use rusqlite::{params, Connection, OptionalExtension as _};
 
 use crate::app::{App, AppError, McpKeys};
 use crate::policy::{PolicyError, PolicyStore};
 use crate::ui::api::types::{UiDraft, UiDraftAttachment};
 use crate::ui::attachments::{check_attachments, MAX_ATTACHMENTS};
 use crate::ui::conversation::visible_conversation_id;
+
+/// Removes every draft; a restore takes none from an archive.
+pub(crate) const DELETE_ALL: &str = "DELETE FROM composer_drafts";
+
+/// Removes the drafts from a `policy.db` snapshot, leaving none of their bytes in free pages: a backup holds none.
+pub(crate) fn leave_out(db: &Path) -> rusqlite::Result<()> {
+    let c = Connection::open(db)?;
+    c.execute_batch(&format!("PRAGMA secure_delete = ON; {DELETE_ALL}; VACUUM;"))?;
+    c.close().map_err(|(_, e)| e)
+}
 
 fn check(conversation: &str) -> Result<(), AppError> {
     if visible_conversation_id(conversation) {
@@ -106,5 +116,43 @@ impl App {
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
         Ok(save(keys.policy(), conversation, &draft)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `attachments_json` is a stored format: a row written by an earlier build must keep loading, so a change to
+    /// [`UiDraftAttachment`] that fails here needs a serde default or a migration.
+    #[test]
+    fn a_row_as_stored_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        let attachments =
+            r#"[{"name":"a.txt","vfsPath":"/inbox/attachments/2/s/a.txt","mime":"text/plain"}]"#;
+        policy
+            .with_tx(|tx| {
+                tx.execute(
+                    "INSERT INTO composer_drafts(conversation, text, attachments_json, skill, template, \
+                     template_hint) VALUES ('2', 'hi', ?1, 'review', 'fix', '<file>')",
+                    [attachments],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let loaded = load(&policy, "2").unwrap().expect("the stored row loads");
+        assert_eq!(loaded.text, "hi");
+        assert_eq!(
+            loaded.attachments,
+            [UiDraftAttachment {
+                name: "a.txt".into(),
+                vfs_path: "/inbox/attachments/2/s/a.txt".into(),
+                mime: "text/plain".into(),
+            }]
+        );
+        assert_eq!(loaded.skill.as_deref(), Some("review"));
+        assert_eq!(loaded.template.as_deref(), Some("fix"));
+        assert_eq!(loaded.template_hint.as_deref(), Some("<file>"));
     }
 }

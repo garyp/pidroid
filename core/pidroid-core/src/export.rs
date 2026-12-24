@@ -436,7 +436,7 @@ fn write_archive(
         snapshot_db(&root.join(rel), &dst)
             .map_err(|e| ExportError::Io(format!("snapshot of {rel}: {e}")))?;
         if rel == POLICY_DB {
-            drop_drafts(&dst).map_err(|e| ExportError::Io(format!("leaving out drafts: {e}")))?;
+            crate::ui::drafts::leave_out(&dst).map_err(|e| ExportError::Io(format!("leaving out drafts: {e}")))?;
         }
     }
 
@@ -830,14 +830,6 @@ fn walk_err(dir: &Path, e: walkdir::Error) -> ExportError {
         .into_io_error()
         .unwrap_or_else(|| io::Error::other("filesystem loop"));
     ExportError::Io(format!("{}: {e}", path.display()))
-}
-
-/// Removes the composer drafts from a `policy.db` snapshot, leaving none of their bytes in free pages: a backup holds
-/// no drafts.
-fn drop_drafts(db: &Path) -> rusqlite::Result<()> {
-    let c = Connection::open(db)?;
-    c.execute_batch("PRAGMA secure_delete = ON; DELETE FROM composer_drafts; VACUUM;")?;
-    c.close().map_err(|(_, e)| e)
 }
 
 /// Copies the database at `src` to a new file `dst` in one backup step (a consistent snapshot,
@@ -1339,7 +1331,7 @@ fn stage(
             tx.execute("DELETE FROM skill_proposals", [])?;
             tx.execute("DELETE FROM skill_proposal_files", [])?;
             // Backups hold no drafts: an archive that does is not made by PiDroid.
-            tx.execute("DELETE FROM composer_drafts", [])?;
+            tx.execute(crate::ui::drafts::DELETE_ALL, [])?;
             // Extension runs are bound to the archive's Durable tasks by route tokens this
             // device never issued: a restored run's rerun is refused at its gate and ends.
             tx.execute("DELETE FROM ext_runs", [])?;

@@ -557,23 +557,66 @@ mod tests {
         use Part::*;
         assert_eq!(
             composed(&Part::ALL),
-            row(&["a", "a", "a", "a", "", "a-done", "", "a", "", "", "", "", "", "\"a\"", "\"d\"", "d"]),
+            row(&[
+                "a", "a", "a", "a", "", "a-done", "", "a", "", "", "", "", "", "\"a\"", "\"d\"",
+                "d"
+            ]),
         );
         assert_eq!(
             composed(&[Permissions]),
-            row(&["d", "d", "d", "a", "d", "d-asked,d-done", "d-task", "d", "d", "d", "d", "d", "d", "\"d\"", "\"d\"", "d"]),
+            row(&[
+                "d",
+                "d",
+                "d",
+                "a",
+                "d",
+                "d-asked,d-done",
+                "d-task",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "\"d\"",
+                "\"d\"",
+                "d"
+            ]),
         );
         assert_eq!(
             composed(&[Conversations]),
-            row(&["a", "a", "a", "d", "", "a-done", "", "d", "d", "d", "d", "d", "", "\"d\"", "\"d\"", "d"]),
+            row(&[
+                "a", "a", "a", "d", "", "a-done", "", "d", "d", "d", "d", "d", "", "\"d\"",
+                "\"d\"", "d"
+            ]),
         );
         assert_eq!(
             composed(&[Extensions]),
-            row(&["d", "d", "d", "d", "d", "d-done", "", "a", "", "", "d", "d", "d", "\"d\"", "\"d\"", "d"]),
+            row(&[
+                "d", "d", "d", "d", "d", "d-done", "", "a", "", "", "d", "d", "d", "\"d\"",
+                "\"d\"", "d"
+            ]),
         );
         assert_eq!(
             composed(&[Settings]),
-            row(&["d", "d", "d", "d", "d", "d-asked,d-done", "d-task", "d", "d", "d", "d", "d", "d", "\"a\"", "\"d\"", "d"]),
+            row(&[
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d-asked,d-done",
+                "d-task",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "\"a\"",
+                "\"d\"",
+                "d"
+            ]),
         );
     }
 
