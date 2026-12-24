@@ -324,7 +324,8 @@ pub(super) fn held(staging: &Path, policy: &PolicyStore) -> Result<Held, ExportE
 /// consumes). Neither file may be open.
 pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(), ExportError> {
     use Part::{Conversations, Extensions, Permissions, Settings, Skills};
-    // The append-only audit log is never edited: the database that owns it is the base.
+    // The append-only audit log is never edited: the database that owns it is the base. Composer drafts, which belong
+    // to a conversation of one database, come with the base too.
     let base_is_backup = parts.contains(&Conversations);
     let (base, other) = match base_is_backup {
         true => (staged, device),
@@ -353,14 +354,6 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
             "verb, path, match_kind, args_pin, mode, scope, conversation, label, created_ms, \
              expires_ms, consumed, approval",
             "scope = 'always'",
-        )?;
-    }
-    // A draft belongs to a conversation of the database it was written against.
-    if elsewhere(Conversations) {
-        take(
-            "composer_drafts",
-            "conversation, text, attachments_json, skill, template, template_hint",
-            "true",
         )?;
     }
     if elsewhere(Extensions) {
