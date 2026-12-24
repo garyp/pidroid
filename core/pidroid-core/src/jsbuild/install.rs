@@ -248,13 +248,7 @@ pub async fn install_snapshot(env: &InstallEnv, proposal_id: &str) -> Result<u64
         return Err(InstallError::NotWhatWasShown);
     }
     let (root, now, card) = (env.root.clone(), env.clock.now_ms(), approved.id.clone());
-    let written = blocking(move || {
-        let written = write_generation(&root, approved, now)?;
-        // The new generation is what the user chose: a check an update left to repeat must not undo it.
-        super::reconcile::clear_deferred(&root);
-        Ok(written)
-    })
-    .await;
+    let written = blocking(move || write_generation(&root, approved, now)).await;
     // Written or refused, the approval is used up. A process that dies before this line tries it again.
     env.proposals.finish_approved(&card);
     let (id, previous) = written.map_err(|e| match e {
@@ -262,8 +256,13 @@ pub async fn install_snapshot(env: &InstallEnv, proposal_id: &str) -> Result<u64
         e => e,
     })?;
     // From here a crash boots the new generation, once: `active` names it.
-    switch_runtime(env, Some(id), previous).await?;
-    Ok(id)
+    let switched = switch_runtime(env, Some(id), previous).await;
+    // Once the new generation stays, it is what the user chose, and a check an update left to repeat ([`super::reconcile`])
+    // must not undo it. One that did not start is taken back, so the check still waits.
+    if matches!(switched, Ok(()) | Err(InstallError::Stopped)) {
+        super::reconcile::clear_deferred(&env.root);
+    }
+    switched.map(|()| id)
 }
 
 /// Waits for idle, then restarts onto what is active on disk. When that fails, puts `back` (the generation that ran
@@ -676,6 +675,24 @@ mod tests {
         // It can be turned on again.
         set_generation(&env, Some(1)).await.unwrap();
         assert!(list_generations(dir.path())[0].active);
+    }
+
+    #[tokio::test]
+    async fn an_install_that_does_not_start_keeps_the_waiting_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = write_base(dir.path());
+        let host = fake(dir.path());
+        let env = env(dir.path(), host.clone());
+        let id = approve(&env, &base, staged(edit(&base, "src/a.ts", "x\n"), None));
+        let waiting = dir.path().join("js/overlay/reconcile-deferred.json");
+        std::fs::create_dir_all(waiting.parent().unwrap()).unwrap();
+        std::fs::write(&waiting, r#"{"id":7,"attempts":1}"#).unwrap();
+        host.answers.lock().unwrap().push_back(Err(RestartFailure {
+            reason: "the converter timed out".into(),
+            retryable: true,
+        }));
+        install_snapshot(&env, &id).await.unwrap_err();
+        assert!(waiting.exists());
     }
 
     #[tokio::test]

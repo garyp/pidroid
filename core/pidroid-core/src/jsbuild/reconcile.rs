@@ -713,7 +713,7 @@ fn persist(
             log::warn!(target: "pidroid::jsbuild", "checking generation {old_id} against the updated PiDroid did not run: {why}; the original code boots, and the next start checks again");
             clear_notice_record(root);
             let attempts = read_deferred(root)
-                .filter(|d| d.id == old_id)
+                .filter(|d| d.id == old_id && d.base == repo_commit)
                 .map_or(0, |d| d.attempts)
                 + 1;
             if attempts >= DEFERRED_TRIES {
@@ -730,6 +730,7 @@ fn persist(
             let record = Deferred {
                 id: old_id,
                 attempts,
+                base: repo_commit,
             };
             replace_atomic(
                 &deferred_path(root),
@@ -869,13 +870,20 @@ struct Deferred {
     id: u64,
     /// The starts whose check did not run.
     attempts: u32,
+    /// The shipped commit they checked against: a later update starts the count again.
+    #[serde(default)]
+    base: String,
 }
 
 /// The deferred check on disk, if any. 2.1.0 stored the generation's id alone, after one start.
 fn read_deferred(root: &Path) -> Option<Deferred> {
     let text = std::fs::read_to_string(deferred_path(root)).ok()?;
     match text.trim().parse() {
-        Ok(id) => Some(Deferred { id, attempts: 1 }),
+        Ok(id) => Some(Deferred {
+            id,
+            attempts: 1,
+            base: String::new(),
+        }),
         Err(_) => serde_json::from_str(&text).ok(),
     }
 }
@@ -1968,7 +1976,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_record_from_the_release_before_counts_as_one_try() {
+    async fn a_record_from_the_release_before_resumes_and_the_new_update_counts_afresh() {
         let f = fixture(
             &[("src/a.ts", A0)],
             &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
@@ -1981,7 +1989,30 @@ mod tests {
         assert_eq!(check_waiting(f.dir.path()), Some(f.old_id));
         let env = env_for(&f, Fake::passing().transient(true));
         reconcile_with(&env).await.unwrap();
-        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn a_later_update_starts_the_count_again() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        let mut record = read_deferred(f.dir.path()).unwrap();
+        (record.attempts, record.base) = (DEFERRED_TRIES - 1, "an earlier update".into());
+        std::fs::write(
+            deferred_path(f.dir.path()),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1);
+        assert!(env.store.list()[0].parked.is_none());
     }
 
     #[tokio::test]
