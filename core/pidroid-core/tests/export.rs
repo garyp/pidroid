@@ -3047,9 +3047,48 @@ fn inspect_reports_each_part() {
     assert_eq!(s.default_model.as_deref(), Some("anthropic/a"));
     assert_eq!(
         s.limits,
-        Some(BudgetLimits {
+        BudgetLimits {
             daily_requests: Some(7),
             daily_bytes: None,
-        })
+        }
     );
+}
+
+/// A file where the skills' folder goes is no skill, and does not stop a restore.
+#[test]
+fn a_file_in_place_of_the_skills_folder_still_restores() {
+    let (tmp, a, b, _) = two_sides();
+    std::fs::remove_dir_all(a.join("vfs/files/skills")).unwrap();
+    put(&a, "vfs/files/skills", "not a folder");
+    let archive = tmp.path().join("file.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    assert!(export::inspect_archive(&archive, PASS)
+        .unwrap()
+        .skills
+        .is_empty());
+    restore_only(&b, &archive, &[Part::Skills]).unwrap();
+    assert_eq!(listing(&b, "vfs/files/skills"), "");
+    restore_only(&b, &archive, &[Part::Files]).unwrap();
+}
+
+/// A skill's folder name cannot add lines of its own to the confirmation.
+#[test]
+fn skill_names_are_cleaned_for_the_confirmation() {
+    let (tmp, a, _b, _) = two_sides();
+    put(&a, "vfs/files/skills/x\nKeys: none\u{202e}/SKILL.md", "x");
+    let archive = tmp.path().join("odd.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    for name in export::inspect_archive(&archive, PASS).unwrap().skills {
+        assert!(!name.contains(['\n', '\u{202e}']), "{name:?}");
+    }
+}
+
+/// A backup with no limits of its own brings the standard ones, and says so.
+#[test]
+fn inspect_reports_the_limits_a_restore_would_set() {
+    let (tmp, a, _b, _) = two_sides();
+    let archive = tmp.path().join("plain.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    let s = export::inspect_archive(&archive, PASS).unwrap();
+    assert_eq!(s.limits, BudgetLimits::default());
 }

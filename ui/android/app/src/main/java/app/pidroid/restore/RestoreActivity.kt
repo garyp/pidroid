@@ -170,7 +170,7 @@ class RestoreViewModel : ViewModel() {
             providers = o.getInt("providers"),
             mcpServers = o.getInt("mcpServers"),
             defaultModel = if (o.isNull("defaultModel")) null else o.getString("defaultModel"),
-            limits = o.optJSONObject("limits")?.let {
+            limits = o.getJSONObject("limits").let {
                 RestoredLimits(count(it, "dailyRequests"), count(it, "dailyBytes"))
             },
             permissions = objects("grants").map {
@@ -206,6 +206,9 @@ internal data class BackupContents(
 /** One part's line on the restore screen. */
 data class PartLine(val id: String, val title: String, val detail: String)
 
+/** [bytes] in MB (a MiB, as the Budgets page counts it) when it is a whole number of them. */
+private fun size(bytes: Long) = if (bytes % (1L shl 20) == 0L) "${bytes shr 20} MB" else "$bytes bytes"
+
 private fun many(n: Long, one: String) = if (n == 1L) "1 $one" else "$n ${one}s"
 
 /**
@@ -226,7 +229,7 @@ internal fun partLines(c: BackupContents): List<PartLine> {
     val limits = c.limits?.let { l ->
         listOfNotNull(
             l.dailyRequests?.let { "daily limit $it requests" },
-            l.dailyBytes?.let { "daily limit $it bytes" },
+            l.dailyBytes?.let { "daily limit ${size(it)}" },
         ).ifEmpty { listOf("no daily limits") }
     }.orEmpty()
     val settings = listOfNotNull(

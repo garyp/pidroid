@@ -662,14 +662,14 @@ fn export_error_json(e: &ExportError) -> String {
     json!({ "error": e.to_string(), "message": e.user_message() }).to_string()
 }
 
-/// `{"databases","files","grants":[{"verb","path","sentence","mode"}],"digest"}`: what a restore
-/// brings back (the trusted card's data) and the archive's SHA-256 (hex), which the restore
-/// must be confirmed with.
 fn parse_parts(json: &str) -> Option<export::Parts> {
     let ids: Vec<String> = serde_json::from_str(json).ok()?;
     ids.iter().map(|id| export::Part::parse(id)).collect()
 }
 
+/// `{"databases","files","grants":[{"verb","path","sentence","mode"}],"digest"}`: what a restore
+/// brings back (the trusted card's data) and the archive's SHA-256 (hex), which the restore
+/// must be confirmed with.
 fn restore_json(s: &RestoreSummary) -> String {
     let grants: Vec<Value> = s
         .grants_restored
@@ -703,10 +703,10 @@ fn restore_json(s: &RestoreSummary) -> String {
         "providers": s.providers,
         "mcpServers": s.mcp_servers,
         "defaultModel": s.default_model,
-        "limits": s.limits.map(|l| json!({
-            "dailyRequests": l.daily_requests,
-            "dailyBytes": l.daily_bytes,
-        })),
+        "limits": json!({
+            "dailyRequests": s.limits.daily_requests,
+            "dailyBytes": s.limits.daily_bytes,
+        }),
     })
     .to_string()
 }

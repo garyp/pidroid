@@ -134,8 +134,9 @@ use crate::skills::MAX_RECORD_BYTES;
 pub const FORMAT: u64 = 4;
 /// The format 2.0.0 writes, the oldest this build restores; it holds no keys.
 pub const RELEASE_2_0_0: u64 = 3;
-/// The user's credentials, in an export that includes them ([`SecretStore::exportable`]).
+/// The conversations' database, as an archive names it.
 const HARNESS_DB: &str = "db/harness.db";
+/// The user's credentials, in an export that includes them ([`SecretStore::exportable`]).
 const KEYS_MEMBER: &str = "keys/secrets.json";
 const MANIFEST: &str = "manifest.json";
 const POLICY_DB: &str = "policy/policy.db";
@@ -192,7 +193,8 @@ pub struct RestoreSummary {
     pub mcp_servers: u32,
     /// The default model as `<provider>/<model>`.
     pub default_model: Option<String>,
-    pub limits: Option<BudgetLimits>,
+    /// The spending limits a restore of the backup's settings leaves in force.
+    pub limits: BudgetLimits,
     /// The `always` grants the restore brings back (none under `/fs/shared`); every other
     /// grant is dropped. Pin checks
     /// arrive with pins (Phase 2).
@@ -257,6 +259,11 @@ pub enum ExportError {
     /// The device's data for a part that stays cannot be read.
     #[error("keeping {}: {what}", part.as_str())]
     Keep { part: Part, what: String },
+    /// The device's `policy.db`, which a restore takes rows from, cannot be read.
+    #[error("keeping the records: {0}")]
+    KeepRecords(String),
+    #[error("no space left")]
+    NoSpace,
     #[error("the archive changed after it was checked")]
     ArchiveChanged,
     /// The archive's `harness.db` was last opened by a newer Pi Durable than this build's.
@@ -293,6 +300,12 @@ impl ExportError {
                 "PiDroid could not read this device's {}, so nothing was changed.",
                 part.as_str()
             ),
+            Self::KeepRecords(_) => "PiDroid could not read this device's records, so nothing \
+                 was changed."
+                .into(),
+            Self::NoSpace => "There is not enough free space to restore, so nothing was changed. \
+                 Free some space and restore again."
+                .into(),
             Self::KeysNotAdded(_) => "Your data was restored, but the keys were not added. \
                  Restore again to add them."
                 .into(),
@@ -332,6 +345,7 @@ fn corrupt(e: impl std::fmt::Display) -> ExportError {
 /// else (a full disk, say) is I/O.
 fn read_err(e: io::Error) -> ExportError {
     match e.kind() {
+        io::ErrorKind::StorageFull => ExportError::NoSpace,
         io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => corrupt(e),
         _ => ExportError::Io(e.to_string()),
     }
@@ -986,15 +1000,8 @@ fn restore_inner(
     // database is brought to this build's schema first.
     drop(policy);
     let device_policy = staging.join("device-policy.db");
-    let unread = |what: String| ExportError::Keep {
-        part: DATA_PARTS
-            .into_iter()
-            .find(|p| !has(*p))
-            .unwrap_or(Part::Settings),
-        what,
-    };
-    PolicyStore::open(&dir.policy_db()).map_err(|e| unread(e.to_string()))?;
-    snapshot_db(&dir.policy_db(), &device_policy).map_err(unread)?;
+    PolicyStore::open(&dir.policy_db()).map_err(|e| compose::cannot_read_records(e.to_string()))?;
+    snapshot_db(&dir.policy_db(), &device_policy).map_err(compose::cannot_read_records)?;
     compose::policy_db(&staging.join(POLICY_DB), &device_policy, parts)?;
     compose::files_and_config(root, &staging, parts)?;
     let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
@@ -1096,6 +1103,7 @@ fn restore_inner(
         }
         sync_dir(root)?;
         sync_dir(&root.join("vfs"))?;
+        sync_dir(&root.join("vfs/files"))?;
         sync_dir(&root.join("js"))?;
         Ok(true)
     })();

@@ -15,7 +15,10 @@ use crate::mcp::McpStore;
 use crate::models::{check_choice, AgentChoice, DEFAULT_AGENT_KEY};
 use crate::policy::PolicyStore;
 use crate::providers::custom::CustomStore;
-use crate::skills::merge_records;
+use crate::skills::{clean, merge_records};
+
+/// Most characters of a skill's folder name the confirmation shows.
+const MAX_SHOWN_NAME: usize = 64;
 
 /// A part of the data a restore can take from a backup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,7 +70,29 @@ pub type Parts = BTreeSet<Part>;
 pub(super) const USER_SETTINGS: [&str; 2] = [DEFAULT_AGENT_KEY, LIMITS_KEY];
 
 fn sql(e: rusqlite::Error) -> ExportError {
-    ExportError::Io(format!("putting the restored policy together: {e}"))
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DiskFull) => ExportError::NoSpace,
+        _ => ExportError::Io(format!("putting the restored policy together: {e}")),
+    }
+}
+
+/// Why `part`, which stays the device's, could not be copied.
+fn cannot_keep(part: Part, e: io::Error) -> ExportError {
+    match e.kind() {
+        io::ErrorKind::StorageFull => ExportError::NoSpace,
+        _ => ExportError::Keep {
+            part,
+            what: e.to_string(),
+        },
+    }
+}
+
+/// Why the device's `policy.db` could not be copied (SQLite's words).
+pub(super) fn cannot_read_records(what: String) -> ExportError {
+    match what.contains("disk is full") {
+        true => ExportError::NoSpace,
+        false => ExportError::KeepRecords(what),
+    }
 }
 
 /// The stored spending limits and default model, refusing ones this build cannot read.
@@ -129,13 +154,18 @@ pub(super) fn files_and_config(
     parts: &Parts,
 ) -> Result<(), ExportError> {
     let has = |p: Part| parts.contains(&p);
-    let keep = |part: Part| {
-        move |e: io::Error| ExportError::Keep {
-            part,
-            what: e.to_string(),
-        }
-    };
+    let keep = |part: Part| move |e: io::Error| cannot_keep(part, e);
     let skills = "vfs/files/skills";
+    // Swapped alone, the skills need a folder: a file the backup has there is no skill.
+    if has(Part::Skills) && !has(Part::Files) {
+        let staged = staging.join(skills);
+        if kind(&staged)
+            .map_err(keep(Part::Skills))?
+            .is_some_and(|t| !t.is_dir())
+        {
+            remove(&staged).map_err(keep(Part::Skills))?;
+        }
+    }
     if has(Part::Files) && !has(Part::Skills) {
         let staged = staging.join(skills);
         remove(&staged).map_err(keep(Part::Skills))?;
@@ -239,7 +269,8 @@ pub(super) struct Held {
     pub providers: u32,
     pub mcp_servers: u32,
     pub default_model: Option<String>,
-    pub limits: Option<BudgetLimits>,
+    /// The limits in force after a restore of the backup's settings.
+    pub limits: BudgetLimits,
 }
 
 /// Reads [`Held`] from `staging`, whose files and settings have been checked.
@@ -258,7 +289,12 @@ pub(super) fn held(staging: &Path, policy: &PolicyStore) -> Result<Held, ExportE
                     }
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            // A file where a folder goes holds nothing.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
             Err(e) => return Err(io(e)),
         }
         names.sort();
@@ -269,13 +305,17 @@ pub(super) fn held(staging: &Path, policy: &PolicyStore) -> Result<Held, ExportE
     let mcp = McpStore::open(&staging.join(CONFIG)).map_err(|e| corrupt(e.to_string()))?;
     let (limits, default) = settings(policy)?;
     Ok(Held {
-        skills: folders("vfs/files/skills")?,
+        // Names a person reads on the confirmation: none may add a line or reorder one.
+        skills: folders("vfs/files/skills")?
+            .iter()
+            .map(|name| clean(name, MAX_SHOWN_NAME))
+            .collect(),
         overlay: !folders("js/overlay")?.is_empty(),
         instructions: staging.join(INSTRUCTIONS).is_file(),
         providers: count(providers.providers().len()),
         mcp_servers: count(mcp.servers().len()),
         default_model: default.map(|c| format!("{}/{}", c.provider, c.model_id)),
-        limits,
+        limits: limits.unwrap_or_default(),
     })
 }
 
@@ -529,6 +569,31 @@ mod tests {
                 "d"
             ]),
         );
+    }
+
+    #[test]
+    fn a_full_disk_is_not_reported_as_unreadable_data() {
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        assert!(matches!(
+            cannot_keep(Part::Skills, full),
+            ExportError::NoSpace
+        ));
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(matches!(
+            cannot_keep(Part::Skills, denied),
+            ExportError::Keep {
+                part: Part::Skills,
+                ..
+            }
+        ));
+        assert!(matches!(
+            cannot_read_records("database or disk is full".into()),
+            ExportError::NoSpace
+        ));
+        assert!(matches!(
+            cannot_read_records("file is not a database".into()),
+            ExportError::KeepRecords(_)
+        ));
     }
 
     #[test]

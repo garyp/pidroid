@@ -676,6 +676,7 @@ drive() {
         done
         if [ -z "$done" ]; then
           echo "DRIVE-FAIL $n: the restore screen did not accept the passphrase" | tee -a "$DRIVE_LOG" >&2
+          "$RC" android accessibility-tree "$EMU" 2>/dev/null | grep -v '^ *\(group\|other\) @' | head -80 >&2 || true
           return 1
         fi ;;
       upload) "$RC" android upload-media "$EMU" "$ROOT/$arg" >&2 ;;

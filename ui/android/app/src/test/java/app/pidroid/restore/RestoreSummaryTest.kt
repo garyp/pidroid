@@ -63,6 +63,7 @@ class RestoreSummaryTest {
         fun settings(requests: Long?, bytes: Long?) =
             lines(empty.copy(limits = RestoredLimits(requests, bytes)))["settings"]
         assertEquals("daily limit 500 requests, daily limit 1000 bytes", settings(500, 1000))
+        assertEquals("daily limit 300 requests, daily limit 100 MB", settings(300, 100L shl 20))
         assertEquals("no daily limits", settings(null, null))
     }
 }
