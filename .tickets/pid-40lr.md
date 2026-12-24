@@ -21,10 +21,11 @@ For every child: shown working on a run.cloud emulator, data written by 2.1.0 st
 Each line is one lane; lanes are independent of each other. Within a lane, go left to right. An arrow is a dependency recorded in the tickets; a comma means no dependency, but the same files, so one agent takes them in turn.
 
 - Proposals: pid-prqv -> pid-m6u3 -> pid-cq8t, pid-w41x. pid-gykd is independent and can start at once.
-- Composer: pid-wweb -> pid-pviu (one design, one owner) -> pid-lk8i (drafts across restarts).
+- Composer: pid-wweb -> pid-pviu (one design, one owner) -> pid-lk8i (drafts across restarts), pid-ogbf (keep the text of a refused command).
 - Git and approvals: pid-yh90 -> pid-kdt0. pid-qwqr has no dependency, but it and pid-yh90 both edit runtime-js/src/builtins/git/index.ts, so rebase often.
 - Files: pid-fuhk, pid-omu6.
 - Small UI: pid-tshl, pid-mx7t, pid-78vj.
+- Added on 2026-12-24, each on its own: pid-prs1 (start with a full disk), pid-hmlh (say when an extension's run is refused), pid-cogk (keys in bug reports).
 
 PR #178 is merged, so nothing waits on it.
 
