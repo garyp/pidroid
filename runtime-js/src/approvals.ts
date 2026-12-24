@@ -118,6 +118,14 @@ export function netRequest(method: string, url: string): Request {
   return { verb: READ_METHODS.has(m) ? "read" : "call", path: netPath(href), args: { method: m, url: href } };
 }
 
+/**
+ * `request` (a [`netRequest`]) asked about on its own card every time it is made: no standing grant covers it and its
+ * card offers only this once (Rust `Request::always_ask`).
+ */
+export function alwaysAsk(request: Request): Request {
+  return { ...request, args: { ...request.args, always_ask: true } };
+}
+
 /** `call /mcp/<server>/<tool>` with the call's arguments. */
 export function mcpRequest(server: string, tool: string, args: JsonObject): Request {
   return { verb: "call", path: mcpPath(server, tool), args };

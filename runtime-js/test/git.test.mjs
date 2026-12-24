@@ -204,6 +204,9 @@ test("capabilities_name_the_directory_and_the_remote", () => {
   const forced = declare({ op: "push", dir: "repo", args: { url: gh, force: true } }, "/files", "c");
   const f = forced.find(r => JSON.stringify(r).includes("force-push"));
   assert.ok(f && f.verb === "call", JSON.stringify(forced));
+  // Only the destructive request is marked: the ordinary ones can be granted as usual.
+  assert.deepEqual(forced.filter(r => r.args?.always_ask === true), [f]);
+  assert.ok(!push.some(r => r.args?.always_ask !== undefined));
   const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
   assert.ok(del.some(r => JSON.stringify(r).includes("force-push") && r.verb === "call"), JSON.stringify(del));
   const local = declare({ op: "commit", dir: "/files/repo", args: {} }, "/files", "c");
@@ -212,6 +215,17 @@ test("capabilities_name_the_directory_and_the_remote", () => {
   // The declaration and the call name the same folder: a leading `@` is part of the name to both.
   const at = declare({ op: "commit", dir: "@repo", args: {} }, "/files", "c");
   assert.ok(at.every(r => r.path === "/fs/files/@repo"), JSON.stringify(at));
+});
+
+test("a_force_push_or_delete_says_which_branch_on_its_card", () => {
+  const { agentSays } = m.declarationOf("git");
+  const says = extra => agentSays({ op: "push", dir: "repo", args: { url: "https://github.com/o/r.git", ...extra } });
+  assert.equal(says({ force: true, ref: "a" }), "Force push to branch a");
+  assert.equal(says({ force: true, ref: "a", remoteRef: "refs/heads/b" }), "Force push to branch b");
+  assert.equal(says({ delete: true, ref: "x" }), "Delete remote branch x");
+  assert.equal(says({ force: true }), "Force push to the current branch");
+  assert.equal(says({ ref: "a" }), undefined);
+  assert.equal(agentSays({ op: "commit", dir: "repo", args: { force: true } }), undefined);
 });
 
 test("results_are_declared_untrusted_content", () => {

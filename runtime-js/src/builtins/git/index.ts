@@ -6,14 +6,14 @@
 // The tool is generic: it works on any directory, and the remote's own rules (branch protection, permissions) decide what
 // a push may do. Approvals govern the rest: a call declares `read` and `write` on the directory and the page requests it
 // makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
-// repository does not cover pushing to it. A force push declares one more request (`destructivePushRequest`) so it is
-// asked about on its own.
+// repository does not cover pushing to it. A force push or remote delete declares one more request
+// (`destructivePushRequest`), which is asked about every time, whatever grants there are.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
-import { declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
+import { alwaysAsk, declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
 import { toolPath } from "../../tool-paths.ts";
 import { createPullRequest } from "./pull-request.ts";
 import { addKeepingSymlinks, envFs } from "./fs.ts";
@@ -54,12 +54,20 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 /**
  * The request a force push or a remote branch delete declares besides its ordinary ones: `call` on the remote's address
- * with `/force-push` added. Nothing is ever requested there; the request exists so the gate asks about the call itself. A grant that
- * covers the whole origin (or the repository's path as a prefix) also covers this path, so only a grant narrower than
- * that, or a fresh card, stops it. The ordinary push requests sit beside it (`/git-receive-pack`), not under it.
+ * with `/force-push` added, marked to be asked about every time. Nothing is ever requested there; the request exists so
+ * the gate asks about the call itself. Only the gate enforces it: the push's own requests are the ordinary ones.
  */
 function destructivePushRequest(url: string): Request {
-  return netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`);
+  return alwaysAsk(netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`));
+}
+
+/** The card's account of a force push or remote delete; `undefined` for any other call. */
+function destructiveSays(args: Record<string, unknown>): string | undefined {
+  const a = args.args;
+  if (args.op !== "push" || !isObject(a) || !(a.force || a.delete)) return undefined;
+  const named = a.remoteRef ?? a.ref;
+  const branch = typeof named === "string" ? `branch ${branchName(named)}` : "the current branch";
+  return a.delete ? `Delete remote ${branch}` : `Force push to ${branch}`;
 }
 
 /** The commands that fetch from a remote (in the sense of git's upload-pack service). */
@@ -103,7 +111,7 @@ declareCapabilities("git", (args, cwd) => {
     }
   }
   return requests;
-});
+}, destructiveSays);
 
 /** `owner/name` when `url` is a github.com repository address. */
 function pullRequestTarget(url: string): string | undefined {
@@ -165,8 +173,8 @@ const tool = defineTool({
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. `push` may be forced with `args.force: true` or may delete a remote branch " +
-    "with `args.delete: true`; both need `url` and are asked about on their own, and the remote's branch protection " +
-    "still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
+    "with `args.delete: true`; both need `url`, the user is asked about each such call whatever access they have " +
+    "already given, and the remote's branch protection still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
     "the repository's default branch (github.com remotes only). To rebase: check the new base out on a new branch " +
     "(`fetch` it first only when it is not in the repository yet), `cherryPick` each local commit onto it (oldest " +
     "first), then move the branch there.",
