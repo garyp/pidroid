@@ -83,6 +83,7 @@ class ExtensionCard extends StatefulWidget {
     required this.proposal,
     required this.gateway,
     required this.host,
+    this.held = false,
   });
 
   final UiExtensionProposal proposal;
@@ -90,6 +91,10 @@ class ExtensionCard extends StatefulWidget {
 
   /// Holds the overlay shield while the card shows.
   final Host host;
+
+  /// The card may still move under a finger (a reply is streaming below it in a conversation):
+  /// its buttons stay disabled, and arm again once it ends.
+  final bool held;
 
   @override
   State<ExtensionCard> createState() => _ExtensionCardState();
@@ -183,7 +188,7 @@ class _ExtensionCardState extends State<ExtensionCard>
     ];
     return ArmedButtons(
       shieldHost: widget.host,
-      contentKey: _contentKey(p),
+      contentKey: (widget.held, _contentKey(p)),
       builder: (context, armed) => TrustedFrame(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -365,11 +370,13 @@ class _ExtensionCardState extends State<ExtensionCard>
               runSpacing: 8,
               children: [
                 OutlinedButton(
-                  onPressed: !armed || _busy ? null : () => _answer(false),
+                  onPressed: !armed || widget.held || _busy
+                      ? null
+                      : () => _answer(false),
                   child: const Text('Reject'),
                 ),
                 FilledButton(
-                  onPressed: !armed || _busy
+                  onPressed: !armed || widget.held || _busy
                       ? null
                       : () => tapInstall(
                           cut: truncated > 0,

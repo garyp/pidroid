@@ -22,6 +22,10 @@ import 'thinking_row.dart';
 import 'tool_row.dart';
 import 'ui_slots.dart';
 
+/// Under an install card while a reply is still coming.
+const heldCardLine =
+    'Answer here once the reply is finished, or now in the Inbox.';
+
 /// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
 /// newest at the bottom. A pending approval whose call is on screen shows as its trusted card
 /// under the call's row; a codemode script's nested calls ask under the script's row.
@@ -329,7 +333,13 @@ class _ConversationPageState extends State<ConversationPage> {
           proposal: proposal,
           gateway: _gateway,
           host: widget.host,
+          held: _live.busy,
         ),
+      ),
+    if (row.extensions.isNotEmpty && _live.busy)
+      const Padding(
+        padding: EdgeInsets.only(top: 4),
+        child: Text(heldCardLine),
       ),
   ];
 

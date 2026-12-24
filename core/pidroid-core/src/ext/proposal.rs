@@ -586,9 +586,6 @@ struct ProposeArgs {
     name: String,
 }
 
-/// Longest tool call id an anchor keeps.
-const MAX_CALL_ID_CHARS: usize = 200;
-
 /// How `ext_propose` and `ext_edit` tell who calls: the lease of `call` names the extension
 /// ([`attributed_ext`]), and only [`PROPOSER`] is let through.
 #[derive(Clone)]
@@ -860,9 +857,13 @@ fn read(
         .call_attribution(args.call.as_deref())
         .conversation
         .zip(args.tool_call_id)
-        .map(|(conversation_id, call_id)| ProposalAnchor {
-            conversation_id,
-            call_id: call_id.chars().take(MAX_CALL_ID_CHARS).collect(),
+        .map(|(conversation_id, mut call_id)| {
+            // Cut as the conversation's feed cuts ids, so a long one still matches its row.
+            call_id.truncate(call_id.floor_char_boundary(crate::ui::conversation::MAX_UI_ID));
+            ProposalAnchor {
+                conversation_id,
+                call_id,
+            }
         });
     Ok((snap, anchor))
 }

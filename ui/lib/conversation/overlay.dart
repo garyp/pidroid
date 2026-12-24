@@ -35,6 +35,15 @@ class ChatRow {
   final String? streamingThinking;
 }
 
+/// Whether [tool] made proposal [p]: a `propose_extension` call with its id, or the `codemode`
+/// script whose nested call did (a nested call's id is `<script's call id>/<key>`, pi-durable
+/// `harness/tool.ts`).
+bool _proposed(UiToolCall tool, UiExtensionProposal p) => switch (tool.name) {
+  'propose_extension' => p.callId == tool.callId,
+  'codemode' => p.callId?.startsWith('${tool.callId}/') ?? false,
+  _ => false,
+};
+
 /// The rows of [conv] with [live] laid over them: a not-done tool item takes the slot with
 /// its call id (the newest item with that id); a slot whose call is not among the items is
 /// a row of its own, after the items; pending approvals attach to the row whose slot has
@@ -107,8 +116,7 @@ List<ChatRow> overlay(
         extensions: [
           if (item.tool case final tool? when newest[tool.callId] == i)
             for (final p in extensions)
-              if (p.conversationId == conv.conversationId &&
-                  p.callId == tool.callId)
+              if (p.conversationId == conv.conversationId && _proposed(tool, p))
                 p,
         ],
       ),

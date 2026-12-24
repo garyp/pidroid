@@ -258,6 +258,49 @@ void main() {
     expect(card, findsNothing);
   });
 
+  testWidgets('extension_card_places_and_holds', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        userItem('u1', 'make an extension'),
+        toolItem('c1', name: 'codemode'),
+        toolItem('c2', name: 'bash'),
+      ]),
+    );
+    Future<void> push(String callId) async {
+      gateway.inboxController.add(
+        UiInbox(
+          approvals: const [],
+          notices: const [],
+          extensions: [updateProposal(conversationId: '1', callId: callId)],
+          skills: const [],
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    // Another tool that reuses the id does not take the card.
+    await push('c2');
+    expect(find.byType(ExtensionCard), findsNothing);
+    // A script's nested call shows under the script.
+    await push('c1/k');
+    expect(find.byType(ExtensionCard), findsOneWidget);
+    // While a reply streams the card may move, so its buttons are off.
+    gateway.liveController.add(live(streaming: 'More text'));
+    await tester.pumpAndSettle();
+    await tester.pump(Arming.delay);
+    expect(find.text(heldCardLine), findsOneWidget);
+    await tester.ensureVisible(find.text('Reject'));
+    await tester.tap(find.text('Reject'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.where((c) => c.startsWith('answerExtensionProposal')),
+      isEmpty,
+    );
+  });
+
   testWidgets('agent_text_is_boxed_card_is_not', (tester) async {
     // Tall enough that the list builds every row.
     tester.view.physicalSize = const Size(800, 3000);
