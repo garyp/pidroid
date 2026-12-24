@@ -2701,12 +2701,12 @@ void journeys() {
       'from': '$dir/a.txt',
       'to': '$dir/b.txt',
     });
-    await allow('change files at $dir/a.txt');
-    await allow('change files at $dir/b.txt');
+    await allow('change or delete files at $dir/a.txt');
+    await allow('change or delete files at $dir/b.txt');
     await waitAnswer(tester, before, 'Moved');
 
     before = await callTool(tester, 'delete_file', {'path': '$dir/folder'});
-    await allow('change files at $dir/folder');
+    await allow('change or delete files at $dir/folder');
     await waitToolFailed(tester, before);
 
     const contents = 'delete or move everything in $dir/folder';
@@ -2730,8 +2730,8 @@ void journeys() {
           'await tools.delete_file({ path: "$dir/folder", recursive: true }); '
           'return "tidied";',
     });
-    await allow('change files at $dir/b.txt');
-    await allow('change files at $dir/kept/c.txt');
+    await allow('change or delete files at $dir/b.txt');
+    await allow('change or delete files at $dir/kept/c.txt');
     await allow(contents);
     await waitAnswer(tester, before, 'tidied');
     before = await callTool(tester, 'ls', {'path': dir});

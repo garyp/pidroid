@@ -135,7 +135,7 @@ fn line(
             match verb {
                 Verb::Write => match path.contents_of() {
                     Some(folder) => bold("delete or move everything in ", folder),
-                    None => bold("change files at ", vfs),
+                    None => bold("change or delete files at ", vfs),
                 },
                 _ => bold("read ", vfs),
             }
@@ -424,7 +424,7 @@ pub fn grant_status(g: &Grant, now_ms: u64, offset_secs: i32) -> String {
 pub fn template_line(t: &Template) -> String {
     match &t.target {
         TemplateTarget::File(f) => match t.verb {
-            Verb::Write => format!("change files at {f}"),
+            Verb::Write => format!("change or delete files at {f}"),
             _ => format!("read {f}"),
         },
         TemplateTarget::Url(u) => {

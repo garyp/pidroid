@@ -784,7 +784,7 @@ from a Rust table keyed by family root and verb, and, for device sources, from t
 | Request | Line after "`<tool>` wants to" | Detail fields |
 |---|---|---|
 | `read /fs/…` | read **`<VFS path>`** | — |
-| `write /fs/…` | change files at **`<VFS path>`** | — |
+| `write /fs/…` | change or delete files at **`<VFS path>`** | — |
 | `read /net/…` | open a page on **`<host>`** | url |
 | `call /net/…` | send requests that can change things at **`<host>`** | method, url |
 | `call /mcp/s/t` | call the tool `t` on the MCP server `s` | arguments |
