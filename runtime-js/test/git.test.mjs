@@ -92,7 +92,7 @@ test("refusals", async () => {
     const r = await run(op, dir, {});
     assert.ok(r.isError && r.text.includes("not an isomorphic-git command"), op);
   }
-  for (const key of ["fs", "http", "dir", "gitdir", "onAuth"]) {
+  for (const key of ["corsProxy", "fs", "http", "dir", "gitdir", "onAuth"]) {
     const r = await run("log", dir, { [key]: "x" });
     assert.ok(r.isError && r.text.includes(key), key);
   }
@@ -201,13 +201,16 @@ test("capabilities_name_the_directory_and_the_remote", () => {
     ], op);
   }
   assert.deepEqual(nets(declare({ op: "addRemote", dir: "repo", args: { url: gh, remote: "o" } }, "/files", "c")), []);
-  const forced = declare({ op: "push", dir: "repo", args: { url: gh, force: true } }, "/files", "c");
+  const forced = declare({ op: "push", dir: "repo", args: { url: gh, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
   const f = forced.find(r => JSON.stringify(r).includes("force-push"));
   assert.ok(f && f.verb === "call", JSON.stringify(forced));
   // Only the destructive request is marked: the ordinary ones can be granted as usual.
   assert.deepEqual(forced.filter(r => r.args?.always_ask === true), [f]);
   assert.ok(!push.some(r => r.args?.always_ask !== undefined));
-  const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
+  const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
+  // A call the tool refuses raises no card for it.
+  const unnamed = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
+  assert.ok(!unnamed.some(r => r.args?.always_ask === true), JSON.stringify(unnamed));
   assert.ok(del.some(r => JSON.stringify(r).includes("force-push") && r.verb === "call"), JSON.stringify(del));
   const local = declare({ op: "commit", dir: "/files/repo", args: {} }, "/files", "c");
   assert.deepEqual(local.map(r => r.verb), ["read", "write"]);
@@ -246,6 +249,7 @@ test("a_destructive_push_the_card_could_not_name_is_refused", async () => {
     { url, force: true, ref: "victim" },
     { url, delete: true, remoteRef: "victim" },
     { url, remoteRef: ref, delete: true, corsProxy: server.url },
+    { url, remoteRef: `${ref}\0zzz`, delete: true },
   ]) {
     const r = await run("push", dir, args);
     assert.ok(r.isError, `${JSON.stringify(args)}: ${r.text}`);
@@ -253,6 +257,37 @@ test("a_destructive_push_the_card_could_not_name_is_refused", async () => {
   assert.equal((await server.refs("demo")).get(ref), head);
   assert.equal((await run("push", dir, { url, remoteRef: ref, delete: true })).isError, false);
   assert.equal((await server.refs("demo")).has(ref), false);
+});
+
+// isomorphic-git looks a name the remote lacks up as `refs/heads/<name>` too, so a ref literally named
+// `refs/heads/x` answers for a missing `x`.
+test("a_destructive_push_that_resolves_to_another_ref_is_refused", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "decoy", checkout: true });
+  const odd = "refs/heads/refs/heads/gone";
+  assert.equal((await run("push", dir, { ref: "decoy", url, remoteRef: odd })).isError, false);
+  assert.ok((await server.refs("demo")).has(odd), "the oddly named ref exists");
+  for (const extra of [{ delete: true }, { force: true }]) {
+    const r = await run("push", dir, { ref: "decoy", url, remoteRef: "refs/heads/gone", ...extra });
+    assert.ok(r.isError && r.text.includes("refs/heads/gone"), r.text);
+  }
+  assert.ok((await server.refs("demo")).has(odd));
+});
+
+test("a_pull_request_is_opened_from_the_branch_the_push_lands_on", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "local", checkout: true });
+  await run("setConfig", dir, { path: "branch.local.merge", value: "refs/heads/upstream-name" });
+  await withGitHub(
+    () => [201, { html_url: "https://github.com/o/demo/pull/5" }],
+    async seen => {
+      const r = await run("push", dir, { ref: "local", url: GH, pullRequest: { title: "T" } });
+      assert.equal(r.isError, false, r.text);
+      assert.equal(seen[0].body.head, "upstream-name");
+    },
+  );
 });
 
 test("a_cors_proxy_in_the_repository_config_is_ignored", async () => {
@@ -334,7 +369,7 @@ test("truthy_force_and_delete_values_are_gated_like_true", async () => {
   const { declare } = m.declarationOf("git");
   const u = "https://github.com/o/r.git";
   for (const extra of [{ force: 1 }, { force: "yes" }, { delete: "true" }, { delete: 1 }]) {
-    const reqs = declare({ op: "push", dir: "repo", args: { url: u, ...extra } }, "/files", "c");
+    const reqs = declare({ op: "push", dir: "repo", args: { url: u, remoteRef: "refs/heads/main", ...extra } }, "/files", "c");
     assert.ok(reqs.some(r => JSON.stringify(r).includes("force-push")), JSON.stringify(extra));
     const dir = fresh();
     await run("clone", dir, { url });

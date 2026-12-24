@@ -73,7 +73,10 @@ async fn git_clone_commit_push_in_the_runtime() {
         ),
         (
             "codemode",
-            git("push", json!({"url": url, "ref": "feature", "force": true})),
+            git(
+                "push",
+                json!({"url": url, "ref": "feature", "remoteRef": "refs/heads/feature", "force": true}),
+            ),
         ),
     ];
     let scripts = calls

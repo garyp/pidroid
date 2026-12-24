@@ -90,13 +90,17 @@ function says(args: Record<string, unknown>): string | undefined {
   }
   if (args.op !== "push" || !(a.force || a.delete)) return undefined;
   if (!isFullRef(a.remoteRef)) return undefined;
-  const named = a.remoteRef.startsWith("refs/tags/") ? `tag ${a.remoteRef.slice("refs/tags/".length)}` : `branch ${branchName(a.remoteRef)}`;
+  const tags = "refs/tags/";
+  const named = a.remoteRef.startsWith(tags) ? `tag ${a.remoteRef.slice(tags.length)}` : `branch ${branchName(a.remoteRef)}`;
   return a.delete ? `Delete remote ${named}` : `Force push to ${named}`;
 }
 
-/** Whether `v` is the full name of a branch or tag, which isomorphic-git takes as that ref and no other. */
+/**
+ * Whether `v` is the full name of a branch or tag, with none of the characters git bars from a ref name
+ * (https://git-scm.com/docs/git-check-ref-format).
+ */
 function isFullRef(v: unknown): v is string {
-  return typeof v === "string" && /^refs\/(heads|tags)\/./.test(v);
+  return typeof v === "string" && /^refs\/(heads|tags)\/[^\x00-\x20\x7f~^:?*[\\]+$/.test(v);
 }
 
 /**
@@ -151,7 +155,10 @@ declareCapabilities("git", (args, cwd) => {
   if (typeof a.url === "string") {
     try {
       requests.push(...remoteRequests(args.op, a.url));
-      if (args.op === "push" && (a.force || a.delete)) requests.push(destructivePushRequest(a.url));
+      // A call `execute` refuses raises no card for it.
+      if (args.op === "push" && (a.force || a.delete) && destructiveRefusal(a) === undefined) {
+        requests.push(destructivePushRequest(a.url));
+      }
       const pr = pullRequestTarget(a.url);
       if (args.op === "push" && isObject(a.pullRequest) && pr !== undefined) {
         requests.push(netRequest("POST", `https://api.github.com/repos/${pr}/pulls`));
@@ -217,7 +224,7 @@ const tool = defineTool({
     "command, for example clone, fetch, pull, merge, cherryPick, commit, add, remove, status, statusMatrix, branch, checkout, " +
     "push, log, listBranches, resolveRef, readBlob, init, tag. `args` are that command's options as JSON, for example " +
     "{url, ref} for clone or {message} for commit; options that are functions (`walk`, `filter`, callbacks) cannot be " +
-    "passed. `fs`, `http`, `dir`, `gitdir` and `onAuth` are supplied by the tool and refused if given. The result is the " +
+    "passed. `fs`, `http`, `dir`, `gitdir`, `onAuth` and `corsProxy` are supplied by the tool and refused if given. The result is the " +
     "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. `clone` needs `url`, " +
     "refuses a folder that already has files, and defaults to one branch and depth 1. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
@@ -260,6 +267,13 @@ const tool = defineTool({
       if (op === "push" && (options.force || options.delete)) {
         const why = destructiveRefusal(options);
         if (why !== undefined) return failure(why);
+        // isomorphic-git also looks `remoteRef` up under `refs/`, `refs/heads/` and so on when the remote lacks it, so
+        // the ref it resolves is checked before anything is sent.
+        const named = options.remoteRef;
+        options.onPrePush = ({ remoteRef }: { remoteRef: { ref: string } }) => {
+          if (remoteRef.ref === named) return true;
+          throw new Refused(`The remote has no ${named}; the name matches ${remoteRef.ref}, so nothing was pushed.`);
+        };
       }
       const pullRequest = options.pullRequest;
       delete options.pullRequest;
@@ -321,7 +335,9 @@ const tool = defineTool({
         } catch (e) {
           if (signal.aborted) throw e;
           // GitHub refuses a second pull request for a branch with a validation error that does not name the first.
-          const open = isValidationError(e) ? await openPullRequest(context, plan.target, plan.head, plan.base).catch(() => undefined) : undefined;
+          const open = isValidationError(e)
+            ? await openPullRequest(context, plan.target, plan.head, plan.base).catch(() => undefined)
+            : undefined;
           if (signal.aborted) throw e;
           if (open === undefined) {
             const why = e instanceof Error ? e.message : String(e);
@@ -409,8 +425,7 @@ function branchName(ref: string): string {
 
 /**
  * What a pull request for a push needs, found before the push: the repository, the branch the push puts on the remote
- * (`remoteRef`, else `ref`, else the current branch) and the remote's default branch (its HEAD symref, `main` if it
- * does not say).
+ * and the remote's default branch (its HEAD symref, `main` if it does not say).
  */
 async function planPullRequest(
   http: ReturnType<typeof fetchHttp>,
@@ -422,7 +437,10 @@ async function planPullRequest(
   const url = await remoteUrl(fs, dir, options);
   const target = url === undefined ? undefined : pullRequestTarget(url);
   if (url === undefined || target === undefined) throw new Refused("A pull request can only be opened for a github.com remote (https://github.com/<owner>/<repo>).");
-  const named: string | undefined = options.remoteRef ?? options.ref ?? (await git.currentBranch({ fs, dir, fullname: false })) ?? undefined;
+  const local: string | undefined = options.ref ?? (await git.currentBranch({ fs, dir, fullname: false })) ?? undefined;
+  // As isomorphic-git picks the remote ref: `remoteRef`, else the branch's configured upstream name, else its own.
+  const upstream = local === undefined ? undefined : await git.getConfig({ fs, dir, path: `branch.${branchName(local)}.merge` });
+  const named: string | undefined = options.remoteRef ?? upstream ?? local;
   if (named === undefined) throw new Refused("There is no branch to open a pull request from.");
   const head = branchName(named);
   let base = "main";
