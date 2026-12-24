@@ -22,6 +22,16 @@ use test_support::ScriptedServer;
 const FILE: &str = "src/host.ts";
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 
+/// The config of an app whose model is `server`.
+fn repo_config(dir: &Path, server: &ScriptedServer) -> pidroid_core::agent::AgentConfig {
+    let mut cfg = test_config(dir, &server.origin());
+    // The proposals read PiDroid's repository, which the first start seeds.
+    cfg.debug_skip_source_repo = false;
+    // The close of an agent that waits only on the user is decided at once.
+    cfg.debug_wake_recheck_ms = Some(200);
+    cfg
+}
+
 /// An app whose model makes one tool call per turn, in order.
 async fn start(
     dir: &Path,
@@ -38,9 +48,7 @@ async fn start(
         })
         .collect();
     let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
-    let mut cfg = test_config(dir, &server.origin());
-    // The proposals read PiDroid's repository, which the first start seeds.
-    cfg.debug_skip_source_repo = false;
+    let mut cfg = repo_config(dir, &server);
     if real_converter {
         // The memoized converter answers every tree with the base build; a commit that does not build needs Rolldown.
         cfg.debug_js_pipeline = Some((
@@ -159,6 +167,67 @@ async fn propose_waits_for_the_candidate_then_shows_the_card_and_records_the_ans
     );
 
     // A restart shows no stale card: the slot is memory only.
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A proposal waiting for its answer is on the disk before it shows: the next process finds it and can answer it.
+#[tokio::test]
+async fn a_pending_card_survives_a_restart_and_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, server) = start(dir.path(), vec![propose_call("add a comment")], false).await;
+    commit_tail(dir.path(), "\n// kept\n");
+    step(&app).await;
+    let before = card(&app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+
+    let app = App::new(AppConfig::new(
+        repo_config(dir.path(), &server),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    assert_eq!(card(&app).await, before);
+    within("install", app.answer_source_proposal(before.id.clone(), true))
+        .await
+        .unwrap();
+    inbox_until(&app, "the card gone", |i| i.source.is_none()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// With no UI attached, PiDroid closes the agent that waits only on the user. A source card shown before that is
+/// still in the Inbox when the app is opened again.
+#[tokio::test]
+async fn a_pending_card_survives_the_close_for_waiting_on_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = ("write", json!({"path": "/files/notes.md", "content": "hi"}));
+    let (app, _s) = start(
+        dir.path(),
+        vec![propose_call("add a comment"), write],
+        false,
+    )
+    .await;
+    commit_tail(dir.path(), "\n// kept\n");
+    step(&app).await;
+    let before = card(&app).await;
+    within("submit", app.submit_text("write it", vec![]))
+        .await
+        .unwrap();
+    within("closed", async {
+        while !app.debug_suspended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // Attaching the UI reopens the agent, which publishes the Inbox again.
+    app.set_ui_visible(true);
+    within("reopened", async {
+        while app.debug_suspended() || app.with_agent(async |_| ()).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(app.watch_inbox().borrow().source, Some(before));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
