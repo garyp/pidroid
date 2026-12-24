@@ -24,6 +24,7 @@ Future<FakeGateway> _onChat(
   FakeGateway? gateway,
 }) async {
   final g = gateway ?? FakeGateway();
+  g.current ??= const UiStatus(status: 'running', service: true);
   await tester.pumpWidget(PidroidApp(gateway: g, host: FakeHost()));
   await goTo(tester, 'Chat');
   g.conversationsController.add([_meta('1', title)]);
@@ -52,6 +53,19 @@ const _notice = UiNotice(
   kind: 'BudgetCap',
   title: 'Daily model budget reached',
   body: 'Model requests stop until tomorrow.',
+);
+
+const _skill = UiSkillProposal(
+  id: 'sk_1',
+  name: 'trip',
+  description: 'Plans a trip.',
+  skillMd: '',
+  skillMdMoreBytes: 0,
+  files: [],
+  diffFromCurrent: '',
+  diffTruncated: 0,
+  scripts: 0,
+  replaces: false,
 );
 
 /// The label reading [count] of the badge around [child].
@@ -88,11 +102,7 @@ void main() {
   });
 
   testWidgets('the_menu_renames_too', (tester) async {
-    final gateway = await _onChat(
-      tester,
-      gateway: FakeGateway()
-        ..current = const UiStatus(status: 'running', service: true),
-    );
+    final gateway = await _onChat(tester);
     await tester.tap(find.byTooltip('Conversation options'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Rename'));
@@ -118,6 +128,26 @@ void main() {
     expect(find.text('The title is empty.'), findsOneWidget);
   });
 
+  testWidgets('cancel_renames_nothing', (tester) async {
+    final gateway = await _onChat(tester);
+    await tester.tap(appBarText('Trip'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('no_rename_while_not_running', (tester) async {
+    await _onChat(
+      tester,
+      gateway: FakeGateway()
+        ..current = const UiStatus(status: 'starting', service: false),
+    );
+    await tester.tap(appBarText('Trip'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
   testWidgets('other_tabs_have_no_title_to_rename', (tester) async {
     await _onChat(tester);
     await goTo(tester, 'Inbox');
@@ -134,14 +164,14 @@ void main() {
         approvals: [fsApproval()],
         extensions: [updateProposal()],
         source: sourceProposal(),
-        skills: const [],
+        skills: [_skill],
         notices: const [_notice],
       ),
     );
     await tester.pumpAndSettle();
-    expect(_badge(_hamburger, '3'), findsOneWidget);
+    expect(_badge(_hamburger, '4'), findsOneWidget);
     await openDrawer(tester);
-    expect(inDrawer('3'), findsOneWidget);
+    expect(inDrawer('4'), findsOneWidget);
   });
 
   testWidgets('a_proposal_alone_badges_and_an_empty_inbox_does_not', (

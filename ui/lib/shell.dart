@@ -730,15 +730,26 @@ class _PidroidShellState extends State<PidroidShell> {
       });
     }
     final title = _titleOf(current);
-    return Tooltip(
-      message: 'Rename conversation',
-      child: InkWell(
-        onTap: () => unawaited(_rename(current)),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: title.isEmpty
-              ? const Text('Untitled')
-              : ConversationTitle(title),
+    final text = title.isEmpty
+        ? const Text('Untitled')
+        : ConversationTitle(title);
+    // Rust refuses a rename while the runtime is not running.
+    if (_status.status != 'running') return text;
+    return Semantics(
+      button: true,
+      child: Tooltip(
+        message: 'Rename conversation',
+        child: InkWell(
+          onTap: () => unawaited(_rename(current)),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              widthFactor: 1,
+              heightFactor: 1,
+              child: text,
+            ),
+          ),
         ),
       ),
     );
