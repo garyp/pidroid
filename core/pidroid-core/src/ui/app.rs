@@ -1714,10 +1714,7 @@ fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
             return None;
         }
     };
-    let (conversation_id, call_id) = card
-        .anchor
-        .map(|a| (a.conversation_id, a.call_id))
-        .unzip();
+    let (conversation_id, call_id) = card.anchor.map(|a| (a.conversation_id, a.call_id)).unzip();
     Some(UiExtensionProposal {
         id: id.to_owned(),
         conversation_id,
