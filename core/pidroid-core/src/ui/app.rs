@@ -1823,9 +1823,13 @@ impl App {
     }
 
     /// A watcher of [`App::watch_run_notices`] could not hand `notice` on
-    /// ([`crate::ui_runs::RunNotices::undelivered`]).
-    pub(crate) fn run_notice_undelivered(&self, notice: UiRunNotice) {
-        self.cfg.agent.run_notices.undelivered(notice);
+    /// ([`crate::ui_runs::RunNotices::hand_back`]).
+    pub(crate) fn hand_back_run_notices(
+        &self,
+        notice: UiRunNotice,
+        rx: tokio::sync::broadcast::Receiver<UiRunNotice>,
+    ) {
+        self.cfg.agent.run_notices.hand_back(notice, rx);
     }
 
     /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.

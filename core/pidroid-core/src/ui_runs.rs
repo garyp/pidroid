@@ -537,7 +537,7 @@ fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, Poli
 /// The transient messages of extension runs ([`UiRunNotice`]): one hub per app, shared by every
 /// agent it starts ([`crate::agent::AgentConfig::run_notices`]), so a watcher keeps its stream
 /// across agent restarts. A message sent while nothing subscribes is lost, except a refused run's
-/// and one a watcher could not hand on ([`RunNotices::undelivered`]), which wait for the next.
+/// and one a watcher could not hand on ([`RunNotices::hand_back`]), which wait for the next.
 #[derive(Clone)]
 pub struct RunNotices {
     live: broadcast::Sender<UiRunNotice>,
@@ -579,13 +579,27 @@ impl RunNotices {
         }
     }
 
-    /// A watcher received `notice` and could not hand it on (its UI is gone). Call while that
-    /// watcher still subscribes: with no other one, which would have the message, it is held.
-    pub(crate) fn undelivered(&self, notice: UiRunNotice) {
+    /// A watcher received `notice` on `rx` and could not hand it on (its UI is gone). With no
+    /// other watcher, which would have them, `notice` and all still queued on `rx` are held.
+    /// `rx` is dropped before the lock goes, so no send or subscribe falls in between.
+    pub(crate) fn hand_back(
+        &self,
+        notice: UiRunNotice,
+        mut rx: broadcast::Receiver<UiRunNotice>,
+    ) {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        if self.live.receiver_count() <= 1 {
-            hold(&mut held, notice);
+        if self.live.receiver_count() > 1 {
+            return;
         }
+        hold(&mut held, notice);
+        loop {
+            match rx.try_recv() {
+                Ok(notice) => hold(&mut held, notice),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => break,
+            }
+        }
+        drop(rx);
     }
 }
 
@@ -959,17 +973,35 @@ mod tests {
         let notices = RunNotices::default();
         let mut gone = notices.subscribe();
         notices.send_or_hold(message(1));
-        notices.undelivered(gone.try_recv().unwrap());
-        drop(gone);
-        assert_eq!(drained(&mut notices.subscribe()), [message(1)]);
+        notices.send_or_hold(message(2));
+        notices.hand_back(gone.try_recv().unwrap(), gone);
+        assert_eq!(
+            drained(&mut notices.subscribe()),
+            [message(1), message(2)]
+        );
 
         let mut gone = notices.subscribe();
         let mut live = notices.subscribe();
-        notices.send_or_hold(message(2));
-        notices.undelivered(gone.try_recv().unwrap());
-        drop(gone);
-        assert_eq!(drained(&mut live), [message(2)]);
+        notices.send_or_hold(message(3));
+        notices.hand_back(gone.try_recv().unwrap(), gone);
+        assert_eq!(drained(&mut live), [message(3)]);
         assert!(drained(&mut notices.subscribe()).is_empty());
+    }
+
+    /// A watcher that fell behind still hands back the newest.
+    #[test]
+    fn a_lagged_watcher_hands_back_what_is_still_queued() {
+        let notices = RunNotices::default();
+        let mut gone = notices.subscribe();
+        notices.send_or_hold(message(0));
+        let first = gone.try_recv().unwrap();
+        for n in 1..=RUN_NOTICE_BACKLOG + 1 {
+            notices.send_or_hold(message(n));
+        }
+        notices.hand_back(first, gone);
+        let got = drained(&mut notices.subscribe());
+        assert_eq!(got.last(), Some(&message(RUN_NOTICE_BACKLOG + 1)));
+        assert_eq!(got.len(), RUN_NOTICE_BACKLOG);
     }
 
     /// A name Rust does not know is not shown.
