@@ -606,7 +606,7 @@ fn dedupe_key(kind: NoticeKind, key: &str, local_day: &str) -> String {
     serde_json::to_string(&(kind.as_str(), key, local_day)).expect("strings serialize")
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX)
 }
 

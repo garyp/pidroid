@@ -1680,6 +1680,7 @@ impl Agent {
         // Extension skills (plan 2d Task 7): the skills of the active versions are listed, and
         // an install records the ones its card showed in full.
         skills.attach_extensions(extensions.clone());
+        skills.attach_proposals(policy.clone());
         let transpile = Arc::new(TranspileCache::new(
             data_dir.ext_js_cache_dir(),
             cfg.converter.clone(),

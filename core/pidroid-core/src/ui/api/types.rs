@@ -659,7 +659,7 @@ pub struct UiSmokeStep {
 /// snapshot of its draft. Every string but `id` comes from the skill's files (the agent wrote
 /// them): Rust parsed the name and description itself and replaced card-unsafe characters, and
 /// the UI shows them as untrusted plain text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UiSkillProposal {
     /// For `answer_skill_proposal` (used once).
     pub id: String,
@@ -1305,7 +1305,7 @@ pub struct UiImportResult {
 }
 
 /// One file of a [`UiSkillReview`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UiSkillFile {
     /// Relative to the skill's folder, `/`-separated.
     pub path: String,
