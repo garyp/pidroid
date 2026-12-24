@@ -1,0 +1,18 @@
+---
+id: pid-xnk9
+status: in_progress
+deps: []
+links: []
+created: 2026-12-24T10:16:58Z
+type: chore
+priority: 2
+tags: [tooling, android, ui]
+---
+# Generate the third-party notices at build time
+
+Owner request (2026-12-24): stop checking in ui/assets/notices/third_party.txt; scripts/gen-notices.mjs should generate it as part of the APK build. The known-limits copy stays checked in.
+
+## Acceptance Criteria
+
+third_party.txt is untracked and gitignored; a clean-checkout APK build holds current notices and fails if they cannot be generated; flutter test passes without a generated file.
+
