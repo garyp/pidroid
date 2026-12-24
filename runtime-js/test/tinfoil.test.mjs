@@ -1174,6 +1174,21 @@ async function withSearch(run) {
   }
 }
 
+test("web_search_answer_mode_records_the_models_usage", async () => {
+  await withSearch(async ({ mock, built, call }) => {
+    await modelsWith(built.provider).refresh({ providers: ["ext-tinfoil"] });
+    mock.chatJson = { ...mock.chatJson, usage: { prompt_tokens: 1_000_000, completion_tokens: 2_000_000, prompt_tokens_details: { cached_tokens: 400_000 } } };
+    const price = built.provider.getModels().find(m => m.id === "llama3-3-70b").cost;
+    const { usage } = await call("web_search", { query: "q", mode: "answer", model: "llama3-3-70b" });
+    assert.deepEqual([usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.totalTokens], [600_000, 2_000_000, 400_000, 0, 3_000_000]);
+    assert.ok(price.input > 0 && price.output > 0);
+    assert.equal(usage.cost.total, 0.6 * price.input + 2 * price.output + 0.4 * price.cacheRead);
+    // A reply that reports no usage records none.
+    delete mock.chatJson.usage;
+    assert.equal("usage" in (await call("web_search", { query: "q", mode: "answer" })), false);
+  });
+});
+
 test("web_search_results_goes_sealed_to_the_web_search_enclave", async () => {
   await withSearch(async ({ mock, web, call }) => {
     web.mcp = () => asResult(searchPayload);

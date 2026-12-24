@@ -16,7 +16,7 @@ const bytesPerMb = 1 << 20;
 
 /// Settings → Budgets: the budget line (Rust's `UiBudget.budgetLine`: what the saved limits stop,
 /// and that they are no limit in money), today's model requests and bytes against their limits,
-/// the session's spend per model (from the runtime's `usage_json`: plain text, never trusted),
+/// the session's spend per model and per tool (from the runtime's `usage_json`: plain text, never trusted),
 /// and the two daily limits (empty: unlimited) with **Save**: requests, and whole MB
 /// ([bytesPerMb] bytes each, so the line shows the field's number; preflight F19). Holds the
 /// overlay shield ([CardShield]) on [host] while open (Decision 15, amended): saving raises a
@@ -185,18 +185,20 @@ List<String> usageLines(String json) {
     return const ['Spend is not available.'];
   }
   final models = usage is Map<String, Object?> ? usage['models'] : null;
-  if (models is! Map<String, Object?> || models.isEmpty) {
-    return const ['No model use yet.'];
-  }
+  final tools = usage is Map<String, Object?> ? usage['tools'] : null;
   final n = NumberFormat.decimalPattern();
   String count(Object? v) => v is num ? n.format(v) : '?';
-  return [
-    for (final MapEntry(:key, :value) in models.entries)
-      if (value is Map<String, Object?>)
-        '$key: ${count(value['input'])} in, ${count(value['output'])} out'
-            '${switch (value['cost']) {
-              {'total': final num total} => ', \$${total.toStringAsFixed(4)}',
-              _ => '',
-            }}',
+  final lines = [
+    for (final (spend, suffix) in [(models, ''), (tools, ' (tool)')])
+      if (spend is Map<String, Object?>)
+        for (final MapEntry(:key, :value) in spend.entries)
+          if (value is Map<String, Object?>)
+            '$key$suffix: ${count(value['input'])} in, '
+                '${count(value['output'])} out'
+                '${switch (value['cost']) {
+                  {'total': final num total} => ', \$${total.toStringAsFixed(4)}',
+                  _ => '',
+                }}',
   ];
+  return lines.isEmpty ? const ['No model use yet.'] : lines;
 }

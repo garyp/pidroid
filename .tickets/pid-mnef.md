@@ -1,6 +1,6 @@
 ---
 id: pid-mnef
-status: in_progress
+status: closed
 deps: []
 links: [pid-11ri]
 created: 2026-12-24T14:47:35Z

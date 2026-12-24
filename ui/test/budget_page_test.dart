@@ -7,6 +7,17 @@ import 'fake_gateway.dart';
 import 'settings_test.dart' show pumpPage;
 
 void main() {
+  test('usage_lines_list_tool_spend', () {
+    expect(
+      usageLines(
+        '{"models":{},"tools":{"web_search":{"input":1200,"output":45,'
+        '"cacheRead":300,"cost":{"total":0.5}}}}',
+      ),
+      ['web_search (tool): 1,200 in, 45 out, \$0.5000'],
+    );
+    expect(usageLines('{"models":{},"tools":{}}'), ['No model use yet.']);
+  });
+
   testWidgets('budget_line_shown', (tester) async {
     await pumpPage(
       tester,
