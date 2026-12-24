@@ -703,7 +703,11 @@ mod pipeline_tests {
     }
 
     fn failed_steps(r: &CandidateReport) -> Vec<std::borrow::Cow<'static, str>> {
-        r.smoke.iter().filter(|s| !s.ok).map(|s| s.name.clone()).collect()
+        r.smoke
+            .iter()
+            .filter(|s| !s.ok)
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     fn step<'a>(r: &'a CandidateReport, name: &str) -> &'a SmokeStep {

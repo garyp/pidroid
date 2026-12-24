@@ -29,8 +29,8 @@ impl ProposalStore {
 
     /// Stores a proposal, in place of an earlier one of the same skill.
     pub fn save(&self, stored: &Stored) -> Result<(), PolicyError> {
-        let view = serde_json::to_string(&stored.view)
-            .map_err(|e| PolicyError::Corrupt(e.to_string()))?;
+        let view =
+            serde_json::to_string(&stored.view).map_err(|e| PolicyError::Corrupt(e.to_string()))?;
         let digest = crate::ext::store::hex(&stored.hash);
         self.0.with_tx(|tx| {
             tx.execute(
@@ -38,7 +38,10 @@ impl ProposalStore {
                  (SELECT id FROM skill_proposals WHERE name = ?1)",
                 [&stored.view.name],
             )?;
-            tx.execute("DELETE FROM skill_proposals WHERE name = ?1", [&stored.view.name])?;
+            tx.execute(
+                "DELETE FROM skill_proposals WHERE name = ?1",
+                [&stored.view.name],
+            )?;
             tx.execute(
                 "INSERT INTO skill_proposals(id, name, view_json, digest, replaces, created_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -78,9 +81,8 @@ impl ProposalStore {
                     "SELECT id, view_json, digest, replaces FROM skill_proposals \
                      ORDER BY created_ms, rowid",
                 )?;
-                let mut files = tx.prepare(
-                    "SELECT path, bytes FROM skill_proposal_files WHERE proposal = ?1",
-                )?;
+                let mut files =
+                    tx.prepare("SELECT path, bytes FROM skill_proposal_files WHERE proposal = ?1")?;
                 let rows = proposals
                     .query_map([], |r| {
                         Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -115,5 +117,43 @@ impl ProposalStore {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `view_json` is a stored format: a row written by an earlier build must keep loading, so a change to
+    /// [`UiSkillProposal`] that fails here needs a serde default or a migration.
+    #[test]
+    fn a_row_as_stored_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        let bytes: &[u8] = b"hello";
+        let digest = crate::ext::store::hex(
+            &Snapshot {
+                files: BTreeMap::from([("SKILL.md".to_string(), bytes.to_vec())]),
+            }
+            .digest(),
+        );
+        let view = r#"{"id":"p1","name":"demo","description":"d","skill_md":"hello","skill_md_more_bytes":0,"files":[{"path":"SKILL.md","bytes":5}],"diff_from_current":"+hello","diff_truncated":0,"scripts":0,"replaces":false}"#;
+        policy
+            .with_tx(|tx| {
+                tx.execute(
+                    "INSERT INTO skill_proposals(id, name, view_json, digest, replaces, created_ms) \
+                     VALUES ('p1', 'demo', ?1, ?2, 0, 1)",
+                    params![view, digest],
+                )?;
+                tx.execute(
+                    "INSERT INTO skill_proposal_files(proposal, path, bytes) VALUES ('p1', 'SKILL.md', ?1)",
+                    [bytes],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let loaded = ProposalStore::new(policy).load().unwrap();
+        assert_eq!(loaded.len(), 1, "the stored row loads");
+        assert_eq!(loaded[0].view.files[0].path, "SKILL.md");
     }
 }

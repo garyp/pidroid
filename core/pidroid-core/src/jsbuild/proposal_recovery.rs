@@ -14,7 +14,9 @@ use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
 use super::card::card;
 use super::generations::GenerationStore;
 use super::git;
-use super::proposal::{commit_overlay, load_effective, ProposedCommit, SourceProposals, StagedSource};
+use super::proposal::{
+    commit_overlay, load_effective, ProposedCommit, SourceProposals, StagedSource,
+};
 use super::proposal_store::{Row, State};
 use super::repo::store_dir;
 use super::source::BaseTree;

@@ -1769,7 +1769,8 @@ impl Agent {
         let anytype_hook = Arc::new(AgentAnytypeHook::new(Arc::downgrade(&policy)));
         // The source change the user was asked about, or approved, before the last process ended. After
         // the reconciliation above, which can change what it is based on.
-        let source_proposals = Arc::new(crate::jsbuild::SourceProposals::persistent(policy.clone()));
+        let source_proposals =
+            Arc::new(crate::jsbuild::SourceProposals::persistent(policy.clone()));
         let unfinished_proposal = {
             let (root, proposals, policy) = (
                 data_dir.root().to_path_buf(),
@@ -4183,11 +4184,7 @@ async fn install_when_approved(
                 Again::Done(why) => {
                     tries = 0;
                     if let Some(why) = why {
-                        notice_proposal(
-                            &settings.policy,
-                            NoticeKind::SourceProposalDropped,
-                            why,
-                        );
+                        notice_proposal(&settings.policy, NoticeKind::SourceProposalDropped, why);
                     }
                 }
                 Again::Retry(u) if tries + 1 < PROPOSAL_TRIES => {
@@ -4196,11 +4193,7 @@ async fn install_when_approved(
                 }
                 Again::Retry(u) => {
                     if let Some(why) = u.give_up(&settings.source_proposals) {
-                        notice_proposal(
-                            &settings.policy,
-                            NoticeKind::SourceProposalDropped,
-                            why,
-                        );
+                        notice_proposal(&settings.policy, NoticeKind::SourceProposalDropped, why);
                     }
                 }
             }
