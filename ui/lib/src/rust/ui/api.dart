@@ -151,7 +151,7 @@ Future<void> setConversationMeta({
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
 /// Submits composer text to conversation `conversation_id` (the one on screen when Send was
-/// tapped; an empty or unknown one is `invalid`) with `attachments` (the VFS paths [`import_attachment`] returned, at
+/// tapped; an empty one is `invalid`, an unknown one `failed`) with `attachments` (the VFS paths [`import_attachment`] returned, at
 /// most 8), `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`) and
 /// `template` (a prompt template the picker offered: a [`UiTemplate`]'s name), and waits until
 /// it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no skill named

@@ -22,7 +22,7 @@
 - Button: while this draft's own send is in flight, Stop only (as today). Otherwise Send, with Stop beside it while
   the shown conversation is busy or has live extension runs. A run parked on an approval is busy and takes follow-ups,
   so Send must stay; this is the reading of "Send or Stop follows UiLive.busy" that keeps that.
-- While a switch is in flight, Send, Stop and Attach are off; the composer keeps showing the previous draft.
+- While a switch is in flight, Send and Stop are off and Attach is refused; the composer keeps showing the previous draft.
 - A draft started with no conversation shown moves to the first conversation shown (or the one the first send
   creates).
 

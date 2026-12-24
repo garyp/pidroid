@@ -108,8 +108,9 @@ abstract interface class Gateway {
   Future<bool> loadEarlier();
 
   /// Submits [text] with [attachments] (paths [importAttachment] returned for [conversationId],
-  /// at most 8) to conversation [conversationId], the one on screen when Send was tapped (empty
-  /// or unknown: refused), and waits until it is answered or parks. [UiSubmitStatus.failed]
+  /// at most 8) to conversation [conversationId], the one on screen when Send was tapped, and
+  /// waits until it is answered or parks. An empty id is refused (`invalid`), an unknown one
+  /// too (`failed`). [UiSubmitStatus.failed]
   /// (with [UiSubmitResult.error]): the input was admitted, then its run failed, so there is
   /// nothing to send again. Throws [UiError] when nothing was admitted (`invalid`: an
   /// attachment is not in `/inbox`; `limit`: more than 8; `not_running`; `model_unavailable`:
