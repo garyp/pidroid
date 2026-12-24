@@ -3,14 +3,17 @@
 //! backup's, an unticked one stays the device's.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension};
 
 use super::ExportError;
+use crate::datadir::{INSTRUCTIONS, MCP_CONFIG, PROVIDERS_CONFIG, SKILLS_RECORD, SWAPPED};
 use crate::gateway::{BudgetLimits, LIMITS_KEY};
 use crate::models::{check_choice, AgentChoice, DEFAULT_AGENT_KEY};
 use crate::policy::PolicyStore;
+use crate::skills::merge_records;
 
 /// A part of the data a restore can take from a backup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,6 +92,132 @@ pub(super) fn check_settings(policy: &PolicyStore) -> Result<(), ExportError> {
             serde_json::from_str(&v).map_err(|e| bad(DEFAULT_AGENT_KEY, e.to_string()))?;
         check_choice(&c.provider, &c.model_id, &c.thinking_level)
             .map_err(|e| bad(DEFAULT_AGENT_KEY, e))?;
+    }
+    Ok(())
+}
+
+/// The directories a restore of `parts` swaps in, as `datadir::SWAPPED` names them.
+pub(super) fn swaps(parts: &Parts) -> Vec<(&'static str, &'static str)> {
+    let has = |p: Part| parts.contains(&p);
+    SWAPPED
+        .into_iter()
+        .filter(|(rel, _)| match *rel {
+            "db" | "vfs/inbox" => has(Part::Conversations),
+            "vfs/extensions" | "js/overlay" | "js/git" => has(Part::Extensions),
+            "vfs/files" | "vfs/workspace" => has(Part::Files),
+            "vfs/files/skills" => has(Part::Skills) && !has(Part::Files),
+            // `policy` and `config` hold several parts: composed, then swapped whole.
+            _ => true,
+        })
+        .collect()
+}
+
+/// Puts into `staging` the device's share of the directories that hold several parts and are
+/// swapped whole: `vfs/files` (with the user's skills) and `config`.
+pub(super) fn files_and_config(
+    root: &Path,
+    staging: &Path,
+    parts: &Parts,
+) -> Result<(), ExportError> {
+    let has = |p: Part| parts.contains(&p);
+    let keep = |part: Part| {
+        move |e: io::Error| ExportError::Keep {
+            part,
+            what: e.to_string(),
+        }
+    };
+    let skills = "vfs/files/skills";
+    if has(Part::Files) && !has(Part::Skills) {
+        let staged = staging.join(skills);
+        remove(&staged).map_err(keep(Part::Skills))?;
+        match kind(&root.join(skills)).map_err(keep(Part::Skills))? {
+            None => {}
+            Some(t) if t.is_dir() => {
+                copy_tree(&root.join(skills), &staged).map_err(keep(Part::Skills))?;
+            }
+            Some(_) => {
+                return Err(ExportError::Keep {
+                    part: Part::Skills,
+                    what: format!("{skills} is not a folder"),
+                })
+            }
+        }
+    }
+    if !has(Part::Settings) {
+        for rel in [INSTRUCTIONS, MCP_CONFIG, PROVIDERS_CONFIG] {
+            let bytes = device_file(&root.join(rel)).map_err(keep(Part::Settings))?;
+            set(&staging.join(rel), bytes.as_deref()).map_err(keep(Part::Settings))?;
+        }
+    }
+    let side = |part: Part| -> Result<Option<Vec<u8>>, ExportError> {
+        let from = if has(part) { staging } else { root };
+        device_file(&from.join(SKILLS_RECORD)).map_err(keep(part))
+    };
+    let (user, ext) = (side(Part::Skills)?, side(Part::Extensions)?);
+    let merged = merge_records(user.as_deref(), ext.as_deref()).map_err(|e| ExportError::Keep {
+        part: match has(Part::Skills) {
+            true => Part::Extensions,
+            false => Part::Skills,
+        },
+        what: e.to_string(),
+    })?;
+    let record = staging.join(SKILLS_RECORD);
+    set(&record, merged.as_deref()).map_err(keep(Part::Skills))
+}
+
+/// What is at `path`, not following a link.
+fn kind(path: &Path) -> io::Result<Option<std::fs::FileType>> {
+    match path.symlink_metadata() {
+        Ok(m) => Ok(Some(m.file_type())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match kind(path)? {
+        None => Ok(()),
+        Some(t) if t.is_dir() => std::fs::remove_dir_all(path),
+        Some(_) => std::fs::remove_file(path),
+    }
+}
+
+/// The contents of the device's file `path`, which must be a plain file if it is there.
+fn device_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match kind(path)? {
+        None => Ok(None),
+        Some(t) if t.is_file() => std::fs::read(path).map(Some),
+        Some(_) => Err(io::Error::other(format!(
+            "{} is not a file",
+            path.display()
+        ))),
+    }
+}
+
+/// Makes `path` hold `bytes`, or nothing.
+fn set(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
+    remove(path)?;
+    let Some(bytes) = bytes else { return Ok(()) };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes)
+}
+
+/// Copies the directory `from` to `to`, keeping links as links.
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        let t = entry.file_type()?;
+        if t.is_dir() {
+            copy_tree(&from, &to)?;
+        } else if t.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&from)?, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
     }
     Ok(())
 }

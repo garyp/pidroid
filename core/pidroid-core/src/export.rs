@@ -79,6 +79,21 @@ mod compose;
 
 pub use compose::{Part, Parts};
 
+/// The parts that are not keys.
+const DATA_PARTS: [Part; 6] = [
+    Part::Conversations,
+    Part::Files,
+    Part::Extensions,
+    Part::Skills,
+    Part::Settings,
+    Part::Permissions,
+];
+
+/// Every part.
+pub fn all_parts() -> Parts {
+    Part::ALL.into_iter().collect()
+}
+
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -100,7 +115,7 @@ use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, 
 use crate::datadir::{
     roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX, EXT_STAGING,
     INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, MCP_CONFIG, PROVIDERS_CONFIG, REPLACED, REPLACED_DONE,
-    RESTORE_STAGING, SKILLS_RECORD, SWAPPED,
+    RESTORE_STAGING, SKILLS_RECORD,
 };
 use crate::mcp::config::MAX_CONFIG_BYTES;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
@@ -212,6 +227,12 @@ pub enum ExportError {
     /// The restore committed, and then the credentials could not be moved in.
     #[error("keys not added: {0}")]
     KeysNotAdded(String),
+    /// A restore was asked for no part.
+    #[error("nothing to restore")]
+    NothingSelected,
+    /// The device's data for a part that stays cannot be read.
+    #[error("keeping {}: {what}", part.as_str())]
+    Keep { part: Part, what: String },
     #[error("the archive changed after it was checked")]
     ArchiveChanged,
     /// The archive's `harness.db` was last opened by a newer Pi Durable than this build's.
@@ -243,6 +264,11 @@ impl ExportError {
                  was changed. Clear PiDroid's storage (Android Settings → Apps → PiDroid → \
                  Storage & cache → Clear storage), then restore again."
                 .into(),
+            Self::NothingSelected => "Tick at least one part to restore.".into(),
+            Self::Keep { part, .. } => format!(
+                "PiDroid could not read this device's {}, so nothing was changed.",
+                part.as_str()
+            ),
             Self::KeysNotAdded(_) => "Your data was restored, but the keys were not added. \
                  Restore again to add them."
                 .into(),
@@ -847,7 +873,15 @@ pub fn restore(
     passphrase: &str,
     confirm: RestoreConfirm,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, &confirm, None, None)
+    restore_inner(
+        root,
+        archive,
+        passphrase,
+        &confirm,
+        &all_parts(),
+        None,
+        None,
+    )
 }
 
 /// Opens the device's cipher; called only for an archive that holds keys.
@@ -860,9 +894,18 @@ pub fn restore_with_keys(
     archive: &Path,
     passphrase: &str,
     confirm: RestoreConfirm,
+    parts: &Parts,
     open_cipher: OpenCipher,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, &confirm, Some(open_cipher), None)
+    restore_inner(
+        root,
+        archive,
+        passphrase,
+        &confirm,
+        parts,
+        Some(open_cipher),
+        None,
+    )
 }
 
 /// Test-only: [`restore`] that stops, as a crash would, right after its `moves`-th directory
@@ -873,9 +916,18 @@ pub fn debug_restore_interrupted(
     archive: &Path,
     passphrase: &str,
     confirm: RestoreConfirm,
+    parts: &Parts,
     moves: usize,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, &confirm, None, Some(moves))
+    restore_inner(
+        root,
+        archive,
+        passphrase,
+        &confirm,
+        parts,
+        None,
+        Some(moves),
+    )
 }
 
 fn restore_inner(
@@ -883,38 +935,54 @@ fn restore_inner(
     archive: &Path,
     passphrase: &str,
     confirm: &RestoreConfirm,
+    parts: &Parts,
     open_cipher: Option<OpenCipher>,
     stop_after: Option<usize>,
 ) -> Result<RestoreSummary, ExportError> {
+    if parts.is_empty() {
+        return Err(ExportError::NothingSelected);
+    }
+    let has = |p: Part| parts.contains(&p);
     // 1. The lock (opening also rolls back an interrupted restore).
     let dir = DataDir::open(root.to_path_buf())?;
     let staging = root.join(RESTORE_STAGING);
     let mut cleanup = RemoveOnDrop(Some(staging.clone()));
     // 2, 3. Unpack and check.
-    let (summary, policy, keys) = stage(archive, passphrase, &staging)?;
+    let (summary, policy, mut keys) = stage(archive, passphrase, &staging)?;
+    if !has(Part::Keys) {
+        keys.clear();
+    }
     // The bytes just unpacked and checked must be the ones the user saw inspected; on a
     // mismatch `cleanup` removes the staging directory and nothing was moved.
     let RestoreConfirm::Digest(confirmed) = confirm;
     if summary.digest != *confirmed {
         return Err(ExportError::ArchiveChanged);
     }
-    // `policy.db` takes rows from both sides. The device's copy is brought to this build's
-    // schema first.
+    // `policy.db`, `config` and `vfs/files` take from both sides. The device's policy
+    // database is brought to this build's schema first.
     drop(policy);
     let device_policy = staging.join("device-policy.db");
-    PolicyStore::open(&dir.policy_db()).map_err(|e| ExportError::Io(e.to_string()))?;
-    snapshot_db(&dir.policy_db(), &device_policy).map_err(ExportError::Io)?;
-    compose::policy_db(
-        &staging.join(POLICY_DB),
-        &device_policy,
-        &Part::ALL.into_iter().collect(),
-    )?;
+    let unread = |what: String| ExportError::Keep {
+        part: DATA_PARTS
+            .into_iter()
+            .find(|p| !has(*p))
+            .unwrap_or(Part::Settings),
+        what,
+    };
+    PolicyStore::open(&dir.policy_db()).map_err(|e| unread(e.to_string()))?;
+    snapshot_db(&dir.policy_db(), &device_policy).map_err(unread)?;
+    compose::policy_db(&staging.join(POLICY_DB), &device_policy, parts)?;
+    compose::files_and_config(root, &staging, parts)?;
     let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
     policy
         .try_record(&AuditEvent {
             ext: None,
             kind: AuditKind::Restore {
-                grants_restored: u32::try_from(summary.grants_restored.len()).unwrap_or(u32::MAX),
+                grants_restored: match has(Part::Permissions) {
+                    true => u32::try_from(summary.grants_restored.len()).unwrap_or(u32::MAX),
+                    false => 0,
+                },
+                parts: parts.iter().map(|p| p.as_str().to_string()).collect(),
             },
         })
         .map_err(|e| ExportError::Io(format!("recording the restore: {e}")))?;
@@ -951,26 +1019,37 @@ fn restore_inner(
     // The store is swapped the same way, so the live one must exist; an empty one reads as absent at the next start.
     let live_store = crate::jsbuild::repo::store_dir(root);
     std::fs::create_dir_all(&live_store).map_err(io_err(&live_store))?;
-    for rel in SWAPPED {
+    let swaps = compose::swaps(parts);
+    for (rel, _) in &swaps {
         let d = staging.join(rel);
         std::fs::create_dir_all(&d).map_err(io_err(&d))?;
+    }
+    // The skills alone are swapped inside the live `vfs/files`.
+    if swaps.iter().any(|(rel, _)| *rel == "vfs/files/skills") {
+        let files = root.join("vfs/files");
+        std::fs::create_dir_all(&files).map_err(io_err(&files))?;
+        if files.join("skills").symlink_metadata().is_err() {
+            std::fs::create_dir(files.join("skills")).map_err(io_err(&files))?;
+        }
     }
     // An overlay-less backup leaves an empty directory: the restore replaces this device's generations with none.
     // The restored `harness.db` keeps the exporting install's stamp, marked as restored: the
     // next start backs up nothing (the archive is the copy) and refuses nothing older
     // (crate::backup).
-    let staged_db = staging.join("db");
-    if let Some(durable) = &summary.durable {
-        crate::backup::write_stamp(
-            &staged_db,
-            &crate::backup::OpenedBy {
-                durable: durable.clone(),
-            },
-        )
-        .map_err(io_err(&staged_db))?;
+    if has(Part::Conversations) {
+        let staged_db = staging.join("db");
+        if let Some(durable) = &summary.durable {
+            crate::backup::write_stamp(
+                &staged_db,
+                &crate::backup::OpenedBy {
+                    durable: durable.clone(),
+                },
+            )
+            .map_err(io_err(&staged_db))?;
+        }
+        let marker = staged_db.join(crate::backup::RESTORED_MARKER);
+        File::create(&marker).map_err(io_err(&marker))?;
     }
-    let marker = staged_db.join(crate::backup::RESTORED_MARKER);
-    File::create(&marker).map_err(io_err(&marker))?;
     // Everything staged reaches the disk before the swap points the data directory at it.
     sync_tree(&staging).map_err(io_err(&staging))?;
     // 4. Swap: each live directory to `.replaced`, then the staged one in.
@@ -979,9 +1058,9 @@ fn restore_inner(
     let swapped = (|| -> io::Result<bool> {
         std::fs::create_dir_all(replaced.join("vfs"))?;
         std::fs::create_dir_all(replaced.join("js"))?;
-        for rel in SWAPPED {
+        for (rel, aside) in swaps {
             for (from, to) in [
-                (root.join(rel), replaced.join(rel)),
+                (root.join(rel), replaced.join(aside)),
                 (staging.join(rel), root.join(rel)),
             ] {
                 std::fs::rename(from, to)?;
@@ -1016,11 +1095,15 @@ fn restore_inner(
     let _ = std::fs::remove_dir_all(&done);
     // The live proposals' rows were replaced by the archive's (none, see `stage`): their
     // staged files go too (P10). Whatever is left, `ExtensionStore::new` removes.
-    let ext_staging = root.join(EXT_STAGING);
-    let _ = std::fs::remove_dir_all(&ext_staging);
-    let _ = std::fs::create_dir_all(&ext_staging);
+    if has(Part::Extensions) {
+        let ext_staging = root.join(EXT_STAGING);
+        let _ = std::fs::remove_dir_all(&ext_staging);
+        let _ = std::fs::create_dir_all(&ext_staging);
+    }
     // The pre-update copy was of the data just replaced: it goes too.
-    let _ = std::fs::remove_dir_all(crate::backup::backups_dir(root));
+    if has(Part::Conversations) {
+        let _ = std::fs::remove_dir_all(crate::backup::backups_dir(root));
+    }
     // Last, so that a failure here leaves the restore otherwise complete.
     if adds_keys {
         std::fs::rename(&staged_keys, dir.secrets_file())

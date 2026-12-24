@@ -790,7 +790,14 @@ pub extern "system" fn Java_app_pidroid_core_Native_restore<'caller>(
             Ok(Arc::new(cipher) as Arc<dyn SecretCipher>)
         };
         Ok(
-            match export::restore_with_keys(&data_dir, &archive, &passphrase, confirmed, &cipher) {
+            match export::restore_with_keys(
+                &data_dir,
+                &archive,
+                &passphrase,
+                confirmed,
+                &export::all_parts(),
+                &cipher,
+            ) {
                 Ok(s) => {
                     log::info!(
                         "restore: {} databases, {} files, {} grants",

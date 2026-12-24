@@ -179,6 +179,9 @@ pub enum AuditKind {
     },
     Restore {
         grants_restored: u32,
+        /// The ids of the parts taken from the backup ([`crate::export::Part`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<String>,
     },
 }
 

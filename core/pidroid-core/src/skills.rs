@@ -521,6 +521,28 @@ pub(crate) fn check_record(bytes: &[u8]) -> Result<(), SkillsError> {
     parse_record(bytes).map(|_| ())
 }
 
+/// The record a restore leaves: the user's skills' entries from `user`, the extension skills'
+/// from `ext`. `None` when there is neither.
+pub(crate) fn merge_records(
+    user: Option<&[u8]>,
+    ext: Option<&[u8]>,
+) -> Result<Option<Vec<u8>>, SkillsError> {
+    if user.is_none() && ext.is_none() {
+        return Ok(None);
+    }
+    let mut out = BTreeMap::new();
+    for (bytes, users) in [(user, true), (ext, false)] {
+        if let Some(bytes) = bytes {
+            out.extend(
+                parse_record(bytes)?
+                    .into_iter()
+                    .filter(|(k, _)| matches!(k, SkillKey::User(_)) == users),
+            );
+        }
+    }
+    Ok(Some(serialize(&out)))
+}
+
 /// Parses a record's bytes, checking the version first, then every key, version and hash.
 fn parse_record(bytes: &[u8]) -> Result<BTreeMap<SkillKey, Entry>, SkillsError> {
     let corrupt = |e: String| SkillsError::Corrupt(e);
