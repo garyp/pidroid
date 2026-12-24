@@ -85,16 +85,6 @@ mod compose;
 
 pub use compose::{Part, Parts};
 
-/// The parts that are not keys.
-const DATA_PARTS: [Part; 6] = [
-    Part::Conversations,
-    Part::Files,
-    Part::Extensions,
-    Part::Skills,
-    Part::Settings,
-    Part::Permissions,
-];
-
 /// Every part.
 pub fn all_parts() -> Parts {
     Part::ALL.into_iter().collect()
