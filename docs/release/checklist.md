@@ -22,7 +22,8 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   Pi Durable, pi-mcp, A2UI) to their latest versions within the exact-pin policy. Record the versions for the release
   notes.
 - [ ] **Full suite (release-blocking).** Run the "Full test suite" workflow (`.github/workflows/full.yml`) on the
-  commit to release, with the Android section. It sets `PIDROID_REQUIRE_AUDIT=1` (`cargo deny`, `npm audit`) and checks
+  commit to release, with the Android section. It sets `PIDROID_REQUIRE_AUDIT=1` (`cargo deny`, `npm audit`) and checks,
+  in the built APK,
   the third-party notices (G21; Settings → About → Third-party notices, Decision 27).
 - [ ] **Data compatibility (release-blocking from the second release).** Data written by the last release opens:
   its data-dir fixture (`core/pidroid-core/tests/fixtures/datadir-<version>/`) passes, and every format changed since

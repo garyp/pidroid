@@ -66,12 +66,6 @@ void main() {
     expect(text(entries[1]), contains('Apache text'));
   });
 
-  test('bundled_notices_parse', () {
-    final data = File('assets/notices/third_party.txt').readAsStringSync();
-    final entries = parseNotices(data);
-    expect(entries.length, greaterThan(100));
-  });
-
   // G3: no Settings page opens a web link.
   test('no_settings_page_opens_links', () {
     final calls = RegExp(r'\.openLink\s*\(');

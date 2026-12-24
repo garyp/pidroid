@@ -14,7 +14,7 @@ import 'settings_page.dart';
 /// current).
 const knownLimitsAsset = 'assets/about/known-limits.md';
 
-/// Every third-party license PiDroid ships, written by `scripts/gen-notices.mjs`.
+/// Every third-party license PiDroid ships, written by `scripts/gen-notices.mjs` when the APK is built.
 const noticesAsset = 'assets/notices/third_party.txt';
 
 const _textMark = '%%PIDROID-TEXT%% ';

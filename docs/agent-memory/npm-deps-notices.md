@@ -1,14 +1,12 @@
 ---
 name: Adding an npm dependency to runtime-js
-description: Regenerate the third-party notices; it needs fetched crates and node_modules; test.sh keeps the npm audit ignore list
-last-checked: 2026-12-21
+description: The APK build generates the third-party notices; test.sh keeps the npm audit ignore list
+last-checked: 2026-12-24
 ---
 
-- A new `runtime-js` production dependency changes `ui/assets/notices/third_party.txt`; `scripts/test.sh` runs
-  `node scripts/gen-notices.mjs --check`. Run `node scripts/gen-notices.mjs` and commit the result.
-- `gen-notices.mjs` runs `cargo metadata --offline` and `npm ls`: run `cargo fetch --locked` in `core` and `npm ci` in
-  `runtime-js` first in a fresh session. It reads Android libraries' license files from Gradle's cache, so its output
-  can depend on whether the Gradle build has run; their AARs hold none today.
+- `ui/assets/notices/third_party.txt` is not committed: every APK build writes it (Gradle's `generateNotices` runs
+  `scripts/gen-notices.mjs --notices`), and `scripts/release-check.sh` checks it is in the release APK. Only the
+  known-limits copy is committed; after editing `docs/release/known-limits.md`, run the script and commit the copy.
 - Also run `npm run build` in `runtime-js` before the Rust tests: `core/pidroid-core/build.rs` embeds `dist/base`, and
   `providers::extension` reads the built-in providers from it.
 - A bare `npm audit --omit=dev` lists advisories that `scripts/test.sh` already ignores: its npm-audit section keeps

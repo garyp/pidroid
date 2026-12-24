@@ -21,6 +21,7 @@
 # (or RELEASE_CERT_SHA256 below, once committed) the certificate a signed APK must carry.
 #
 # Fails (exit 1) if, in the release APK:
+#   - the third-party notices are missing or list 100 packages or fewer;
 #   - the manifest is debuggable, names a `pidroid-debug` scheme, SelfTestActivity or
 #     TestDocumentsProvider, has a package other than `app.pidroid`, exports a component other
 #     than `.MainActivity` and `.signin.SignInReturnActivity`, or does not name
@@ -279,6 +280,14 @@ echo "$(wc -l <<<"$libs") libraries, all lib/$ABI"
 # --- the base archive and loose bytecode ---
 check_no_loose_bytecode "$(unzip -Z1 "$APK")"
 check_base_archive "$so"
+
+# --- the third-party notices ---
+# Generated during the build (scripts/gen-notices.mjs), so checked in the APK itself.
+echo "== the third-party notices =="
+unzip -p "$APK" assets/flutter_assets/assets/notices/third_party.txt >"$WORK/notices.txt" || fail "the APK has no third-party notices"
+n="$(grep -c '^%%PIDROID-PACKAGE%% ' "$WORK/notices.txt" || true)"
+[ "$n" -gt 100 ] || fail "the third-party notices list only $n packages"
+echo "$n packages"
 
 # --- the manifest ---
 echo "== the merged release manifest =="
