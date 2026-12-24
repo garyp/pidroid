@@ -38,7 +38,7 @@ class SafeMarkdown extends StatelessWidget {
         onTapLink: (text, href, title) {
           if (open == null || href == null || href.isEmpty) return;
           final url = Uri.tryParse(href);
-          if (url != null) {
+          if (url != null && url.hasScheme) {
             open(url);
             return;
           }

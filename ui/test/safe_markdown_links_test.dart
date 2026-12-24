@@ -96,6 +96,25 @@ void main() {
     expect(recognizers, isEmpty);
   });
 
+  // markdown's autolink syntax encodes a bare URL's `%` a second time.
+  for (final (written, url) in [
+    ('https://a.example/x%20y?q=%C3%A9&r=1', 'https://a.example/x%20y?q=%C3%A9&r=1'),
+    ('www.a.example/x%20y', 'http://www.a.example/x%20y'),
+  ]) {
+    testWidgets('a bare URL opens as written: $written', (tester) async {
+      final opened = await _pump(tester, 'See $written here.');
+      await _tap(tester, written);
+      expect(opened, [url]);
+    });
+  }
+
+  testWidgets('a link with no scheme says so', (tester) async {
+    final opened = await _pump(tester, '[section](#part)');
+    await _tap(tester, 'section');
+    expect(opened, isEmpty);
+    expect(find.text('This link is not a valid address.'), findsOneWidget);
+  });
+
   testWidgets('an address that is no URI says so', (tester) async {
     final opened = await _pump(tester, '[bad](http://a.example:port)');
     await _tap(tester, 'bad');
