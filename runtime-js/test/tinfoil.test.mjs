@@ -243,6 +243,7 @@ async function enclave() {
     } else if (url.pathname === "/v1/chat/completions" && JSON.parse(plaintext).stream === false) {
       decision = true;
       events = [JSON.stringify(state.chatJson)];
+      if (state.usageMetrics !== undefined) extra["x-tinfoil-usage-metrics"] = state.usageMetrics;
     }
     for (const [seq, event] of events.entries()) {
       const sealed = await encryptChunk(keys, seq, enc.encode(event));
@@ -1173,6 +1174,37 @@ async function withSearch(run) {
     m.setKeyLookup(() => undefined);
   }
 }
+
+test("web_search_answer_mode_records_the_models_usage", async () => {
+  await withSearch(async ({ mock, built, call }) => {
+    await modelsWith(built.provider).refresh({ providers: ["ext-tinfoil"] });
+    const reply = mock.chatJson;
+    const usageReply = { prompt_tokens: 1_000_000, completion_tokens: 2_000_000, prompt_tokens_details: { cached_tokens: 400_000 } };
+    mock.chatJson = { ...reply, usage: usageReply };
+    const price = built.provider.getModels().find(m => m.id === "deepseek-v4-1-flash").cost;
+    assert.ok(price.input > 0 && price.output > 0 && price.cacheRead > 0);
+    const tokens = 0.6 * price.input + 2 * price.output + 0.4 * price.cacheRead;
+    const near = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got} is not ${want}`);
+    const run = async () => (await call("web_search", { query: "q", mode: "answer" })).usage;
+    // Without Tinfoil's usage metrics, the cost is the tokens at the list's prices.
+    const usage = await run();
+    assert.deepEqual([usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.totalTokens], [600_000, 2_000_000, 400_000, 0, 3_000_000]);
+    near(usage.cost.total, tokens);
+    assert.equal(mock.chats().at(-1).headers["x-tinfoil-request-usage-metrics"], "true");
+    // With them, the total is Tinfoil's own, which includes the fee when a search ran.
+    mock.usageMetrics = "prompt=1000000,completion=2000000,total=3000000,model=m,web_search_calls=2,cost_usd=3.55";
+    near((await run()).cost.total, 3.55);
+    // Tinfoil leaves the cost out when it does not know a part of it.
+    mock.usageMetrics = "prompt=1000000,completion=2000000,total=3000000,model=m";
+    near((await run()).cost.total, tokens);
+    // If a search ran all the same, the list's per-search fee is added, once.
+    mock.usageMetrics = "prompt=1000000,completion=2000000,total=3000000,model=m,web_search_calls=2";
+    near((await run()).cost.total, tokens + 0.05);
+    // A reply that reports no usage records none.
+    mock.chatJson = reply;
+    assert.equal("usage" in (await call("web_search", { query: "q", mode: "answer" })), false);
+  });
+});
 
 test("web_search_results_goes_sealed_to_the_web_search_enclave", async () => {
   await withSearch(async ({ mock, web, call }) => {

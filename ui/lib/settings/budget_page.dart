@@ -16,7 +16,7 @@ const bytesPerMb = 1 << 20;
 
 /// Settings → Budgets: the budget line (Rust's `UiBudget.budgetLine`: what the saved limits stop,
 /// and that they are no limit in money), today's model requests and bytes against their limits,
-/// the session's spend per model (from the runtime's `usage_json`: plain text, never trusted),
+/// the session's spend per model and per tool (from the runtime's `usage_json`: plain text, never trusted),
 /// and the two daily limits (empty: unlimited) with **Save**: requests, and whole MB
 /// ([bytesPerMb] bytes each, so the line shows the field's number; preflight F19). Holds the
 /// overlay shield ([CardShield]) on [host] while open (Decision 15, amended): saving raises a
@@ -175,8 +175,21 @@ class _BudgetPageState extends State<BudgetPage> {
   }
 }
 
+/// A spend row's name on one line: tools and models name themselves, so control
+/// and direction characters are blanked. Codemode's tools lose their prefix.
+String _name(String key, String suffix) {
+  final name = key.replaceAll(
+    RegExp(r'[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]'),
+    ' ',
+  );
+  const prefix = 'pi.codemode.';
+  return suffix.isNotEmpty && name.startsWith(prefix)
+      ? name.substring(prefix.length)
+      : name;
+}
+
 /// The runtime's usage (`{models: {"<provider>/<model>": {input, output, cost: {total}}}}`)
-/// as one line per model. It is untrusted: unexpected shapes are skipped, not trusted.
+/// as one line per model and per tool. It is untrusted: unexpected shapes are skipped, not trusted.
 List<String> usageLines(String json) {
   Object? usage;
   try {
@@ -185,18 +198,21 @@ List<String> usageLines(String json) {
     return const ['Spend is not available.'];
   }
   final models = usage is Map<String, Object?> ? usage['models'] : null;
-  if (models is! Map<String, Object?> || models.isEmpty) {
-    return const ['No model use yet.'];
-  }
+  final tools = usage is Map<String, Object?> ? usage['tools'] : null;
   final n = NumberFormat.decimalPattern();
   String count(Object? v) => v is num ? n.format(v) : '?';
-  return [
-    for (final MapEntry(:key, :value) in models.entries)
-      if (value is Map<String, Object?>)
-        '$key: ${count(value['input'])} in, ${count(value['output'])} out'
-            '${switch (value['cost']) {
-              {'total': final num total} => ', \$${total.toStringAsFixed(4)}',
-              _ => '',
-            }}',
+  final lines = [
+    for (final (spend, suffix) in [(models, ''), (tools, ' (tool)')])
+      if (spend is Map<String, Object?>)
+        for (final MapEntry(:key, :value) in spend.entries)
+          if (value is Map<String, Object?>)
+            '${_name(key, suffix)}$suffix: '
+                '${count(value['input'])} in, '
+                '${count(value['output'])} out'
+                '${switch (value['cost']) {
+                  {'total': final num total} when total > 0 && total.isFinite => total < 0.0001 ? ', <\$0.0001' : ', \$${total.toStringAsFixed(4)}',
+                  _ => '',
+                }}',
   ];
+  return lines.isEmpty ? const ['No model use yet.'] : lines;
 }

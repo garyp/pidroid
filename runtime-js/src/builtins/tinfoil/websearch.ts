@@ -17,6 +17,8 @@
 // What comes back is text from the open web: both tools declare `untrustedContent`, which has the approvals extension
 // frame it for the model. The server's own prompt-injection screening and PII masking of queries are asked for on every
 // request (`X-Tinfoil-Tool-*` headers). `tinfoil_web_fetch` is capped in pages and characters.
+import { calculateCost } from "@earendil-works/pi-ai";
+import type { Model, Usage } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
 import { McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
@@ -66,8 +68,10 @@ export type WebSearchEnv = {
   websearchOrigin: string;
   /** Whether a Tinfoil key is stored. */
   keyStored: () => boolean;
-  /** The ids of the chat models the last list named (empty before a refresh). */
-  chatModels: () => string[];
+  /** The chat models the last list named (empty before a refresh). */
+  chatModels: () => Model<"openai-completions">[];
+  /** The USD Tinfoil charges for a chat request that searched (zero before a refresh). */
+  searchPrice: () => number;
   /** The `user_cache_secret` chat requests carry (provider.ts `cacheSecretSource`). */
   cacheSecret: () => string;
 };
@@ -200,6 +204,20 @@ function renderFetch(data: Record<string, unknown>): string {
   return out.length === 0 ? "No pages." : out.join("\n\n");
 }
 
+/**
+ * The request's cost in USD from an `X-Tinfoil-Usage-Metrics` value, a comma-separated list of `key=value` pairs
+ * (docs.tinfoil.sh/guides/proxy-server.md, "Usage metrics for billing"): `total` is its `cost_usd`, at published rates.
+ * Tinfoil leaves that out when it does not know a part of it; `fee` is then `searchPrice` if the request searched.
+ */
+function reportedCost(metrics: string | null, searchPrice: number): { total?: number; fee: number } {
+  const values = new Map((metrics ?? "").split(",").map(pair => pair.split("=").map(part => part.trim()) as [string, string]));
+  const number = (key: string) => {
+    const value = Number(values.get(key) || Number.NaN);
+    return Number.isFinite(value) && value >= 0 ? value : undefined;
+  };
+  return { total: number("cost_usd"), fee: (number("web_search_calls") ?? 0) > 0 ? searchPrice : 0 };
+}
+
 /** The model answer and its citations, from a chat completion body. */
 function renderAnswer(body: unknown): string {
   const choices = isRecord(body) && Array.isArray(body.choices) ? body.choices : [];
@@ -221,6 +239,33 @@ function renderAnswer(body: unknown): string {
 }
 
 /**
+ * The usage a chat completion body reports, or `undefined`. Prompt tokens include the cached ones, as pi-ai's chat
+ * completions API reads them. The total cost is `cost.total`, Tinfoil's figure for the request, when it gives one: it
+ * includes the fee for a web search, which pi-ai's per-token prices do not. Otherwise it is `cost.fee` plus the tokens at
+ * the model's prices (zero for a model the list did not name, with no refresh yet).
+ */
+function usageOf(body: unknown, model: Model<"openai-completions"> | undefined, cost: { total?: number; fee: number }): Usage | undefined {
+  const raw = isRecord(body) && isRecord(body.usage) ? body.usage : undefined;
+  if (raw === undefined) return undefined;
+  const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  const prompt = count(raw.prompt_tokens);
+  const details = isRecord(raw.prompt_tokens_details) ? raw.prompt_tokens_details : {};
+  const cacheRead = Math.min(count(details.cached_tokens), prompt);
+  const output = count(raw.completion_tokens);
+  const usage: Usage = {
+    input: prompt - cacheRead,
+    output,
+    cacheRead,
+    cacheWrite: 0,
+    totalTokens: prompt + output,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  if (model !== undefined) calculateCost(model, usage);
+  usage.cost.total = cost.total ?? usage.cost.total + cost.fee;
+  return usage;
+}
+
+/**
  * `answer` mode: the query as a Tinfoil chat model's prompt, with the web search request option.
  *
  * This is a plain request to the inference enclave and not a pi-ai model call because the answer's sources are needed:
@@ -233,11 +278,12 @@ async function answer(
   env: WebSearchEnv,
   args: { query: string; model?: string; allowed_domains?: string[]; category?: string },
   signal: AbortSignal | undefined,
-): Promise<{ text: string; isError?: true }> {
+): Promise<{ text: string; isError?: true; usage?: Usage }> {
   const model = args.model ?? DEFAULT_ANSWER_MODEL;
   const known = env.chatModels();
-  if (known.length > 0 && !known.includes(model)) {
-    return { text: `Unknown model "${model}". Tinfoil chat models: ${known.slice(0, 40).join(", ")}.`, isError: true };
+  const listed = known.find(m => m.id === model);
+  if (known.length > 0 && listed === undefined) {
+    return { text: `Unknown model "${model}". Tinfoil chat models: ${known.slice(0, 40).map(m => m.id).join(", ")}.`, isError: true };
   }
   const filters = {
     ...(args.allowed_domains !== undefined ? { allowed_domains: args.allowed_domains } : {}),
@@ -252,7 +298,7 @@ async function answer(
   });
   const response = await env.inference.fetch(`${env.inferenceOrigin}/v1/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-tinfoil-request-usage-metrics": "true" },
     body,
     ...(signal !== undefined ? { signal } : {}),
   });
@@ -264,7 +310,8 @@ async function answer(
   } catch {
     return { text: "Tinfoil's answer was not JSON.", isError: true };
   }
-  return { text: renderAnswer(parsed) };
+  const usage = usageOf(parsed, listed, reportedCost(response.headers.get("x-tinfoil-usage-metrics"), env.searchPrice()));
+  return { text: renderAnswer(parsed), ...(usage !== undefined ? { usage } : {}) };
 }
 
 /** How a call is shown on the approval card: what is sent, and where. */
@@ -327,7 +374,8 @@ export function webSearchTools(env: WebSearchEnv) {
       try {
         if (args.mode === "answer") {
           const a = await answer(env, args as Parameters<typeof answer>[1], signal);
-          return text(cut(a.text, MAX_OUTPUT_CHARS), a.isError === true);
+          const reply = text(cut(a.text, MAX_OUTPUT_CHARS), a.isError === true);
+          return a.usage === undefined ? reply : { ...reply, usage: a.usage };
         }
         const result = await callServer(
           env,

@@ -55,3 +55,7 @@ Device check 4 (owner): tinfoil_status reported the web-search enclave as not ve
 **2026-12-22T12:57:18Z**
 
 Review of the status/source-nudge change: cancelled or refused status checks now report their reason and are not remembered as failures; the shared call signal across overlapping calls is pid-oafl.
+
+**2026-12-24T15:20:22Z**
+
+2026-12-24: also check that answer mode's reply carries X-Tinfoil-Usage-Metrics with cost_usd through the enclave client on a device, and that Settings → Budgets shows it under web_search (pid-mnef).

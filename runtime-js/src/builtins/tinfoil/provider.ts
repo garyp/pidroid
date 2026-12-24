@@ -113,6 +113,14 @@ function pricesOf(e: Record<string, unknown>): { input: number; output: number; 
   };
 }
 
+/** The USD a `/v1/models` body names for each chat request that searches the web (its `websearch` entry), or zero. */
+export function parseSearchPrice(body: unknown): number {
+  const data = isRecord(body) && Array.isArray(body.data) ? body.data : [];
+  const entry = data.find((e): e is Record<string, unknown> => isRecord(e) && e.id === "websearch");
+  const price = isRecord(entry?.pricing) ? entry.pricing.requestPrice : undefined;
+  return isPrice(price) ? price : 0;
+}
+
 /** The chat models of a `/v1/models` body: the entries with `type: "chat"`. */
 export function parseModels(body: unknown): TinfoilModel[] {
   return listedOf(body, "chat", CHAT_ENDPOINT).map(({ e, id, name, contextWindow }) => {
@@ -324,14 +332,15 @@ export function tinfoilFetch(tagged: typeof fetch = providerFetch(TINFOIL_ID), k
 
 /**
  * The Tinfoil provider and its enclave client. Tests point `env` at a loopback enclave. `fetch` is the tagged fetch every
- * Tinfoil request goes through, and `chatModels()` the ids of the chat models the last model list named (empty before the
- * first refresh).
+ * Tinfoil request goes through, and `chatModels()` the chat models the last model list named (empty before the first
+ * refresh). `searchPrice()` is that list's [`parseSearchPrice`].
  */
 export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = {}): {
   provider: Provider;
   enclave: Enclave;
   fetch: typeof fetch;
-  chatModels: () => string[];
+  chatModels: () => Model<"openai-completions">[];
+  searchPrice: () => number;
   /** The `user_cache_secret` of every chat request. */
   cacheSecret: () => string;
 } {
@@ -345,16 +354,18 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
   // models do; pi-ai keeps the previous list when a refresh throws.
   // The chat models the last list says cannot call tools.
   const toolless = new Set<string>();
-  let chatIds: string[] = [];
+  let chatList: Model<"openai-completions">[] = [];
+  let searchPrice = 0;
   const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<(Model<"openai-completions"> | ClassifierModel<"openai-decisions">)[]> => {
     const response = await plainFetch(`${origin}${MODELS_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
     if (!response.ok) throw new Error(`Tinfoil model list: HTTP ${response.status}`);
     const body: unknown = await response.json();
     const chat = parseModels(body);
     toolless.clear();
-    chatIds = chat.map(m => m.id);
+    chatList = chat.map(m => modelOf(origin, m));
+    searchPrice = parseSearchPrice(body);
     for (const m of chat) if (!m.tools) toolless.add(m.id);
-    return [...chat.map(m => modelOf(origin, m)), ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
+    return [...chatList, ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
   };
   // A decision request carries the conversation's state, so it is sealed to the attested enclave like a chat request.
   const decisions = openAIDecisionsApi();
@@ -370,5 +381,5 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
   });
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
   const provider: Provider = { ...created, refreshModelsAuth: "configured" };
-  return { provider, enclave, fetch: plainFetch, chatModels: () => [...chatIds], cacheSecret };
+  return { provider, enclave, fetch: plainFetch, chatModels: () => [...chatList], searchPrice: () => searchPrice, cacheSecret };
 }
