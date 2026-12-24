@@ -469,11 +469,11 @@ fn grant_sentences() {
     );
     assert_eq!(
         s(Verb::Write, "/fs/files/a.md", Exact),
-        "Change /files/a.md"
+        "Change or delete /files/a.md"
     );
     assert_eq!(
         s(Verb::Write, "/fs/files/notes", Prefix),
-        "Change files in /files/notes and below"
+        "Change or delete files in /files/notes and below"
     );
     // net.
     assert_eq!(

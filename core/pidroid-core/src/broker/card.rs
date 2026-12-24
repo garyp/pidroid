@@ -305,8 +305,8 @@ pub fn grant_sentence(g: &Grant) -> String {
                     let folder = path.contents_of().unwrap_or_default();
                     format!("Delete or move everything in {folder}")
                 }
-                (Verb::Write, true) => format!("Change {x}"),
-                (Verb::Write, false) => format!("Change files in {x} and below"),
+                (Verb::Write, true) => format!("Change or delete {x}"),
+                (Verb::Write, false) => format!("Change or delete files in {x} and below"),
                 (_, true) => format!("Read {x}"),
                 (_, false) if mount_root(x) => format!("Read all of {x}"),
                 (_, false) => format!("Read files in {x} and below"),

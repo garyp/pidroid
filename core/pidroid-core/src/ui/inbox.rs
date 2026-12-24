@@ -970,8 +970,8 @@ mod tests {
         assert_eq!(
             v.body,
             "A request for \"write /fs/files/a.md\" was refused because it could not be asked \
-             in a chat. Allow it here, or dismiss. Allowing it grants: Change files in \
-             /files/a.md and below."
+             in a chat. Allow it here, or dismiss. Allowing it grants: Change or delete \
+             files in /files/a.md and below."
         );
         // The card names what the grant covers.
         assert_eq!(v.request.as_deref(), Some("write /fs/files/a.md"));
