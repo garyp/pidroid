@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Writes the About page's bundled files (Phase 4 Decision 27, Phase 4b Task 2, preflight G3, G21):
 //
-// Neither file is committed: every APK build writes both (ui/android/app/build.gradle.kts `generateNotices`).
+// None of these files is committed: every APK build writes them (ui/android/app/build.gradle.kts `generateNotices`).
 //
 // - ui/assets/notices/third_party.txt: the license files of every third-party package the app ships:
 //   - the resolved non-dev (normal and build) packages of pidroid-core, pidroid-runtime, pidroid-convert and
@@ -13,6 +13,7 @@
 //   `ui/lib/main.dart` adds one `LicenseRegistry` entry per package. The AndroidX, kotlinx and other Gradle libraries'
 //   notices are a release-blocking checklist line (docs/release/checklist.md, G21), not generated here.
 // - ui/assets/about/known-limits.md: a copy of docs/release/known-limits.md, shown in the app (G3).
+// - ui/assets/about/changelog.md: a copy of docs/CHANGELOG.md, the What's new page.
 //
 // Usage: node scripts/gen-notices.mjs
 //   First fetches the crates and, if runtime-js/node_modules is missing, the npm packages.
@@ -31,6 +32,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NOTICES = path.join(ROOT, "ui/assets/notices/third_party.txt");
 const LIMITS_SRC = path.join(ROOT, "docs/release/known-limits.md");
 const LIMITS = path.join(ROOT, "ui/assets/about/known-limits.md");
+const CHANGELOG_SRC = path.join(ROOT, "docs/CHANGELOG.md");
+const CHANGELOG = path.join(ROOT, "ui/assets/about/changelog.md");
 const APP_GRADLE = path.join(ROOT, "ui/android/app/build.gradle.kts");
 // Gradle-built libraries whose license the app must carry. The AndroidX, kotlinx and other Gradle libraries' notices are
 // a checklist line instead (see above).
@@ -192,3 +195,4 @@ function write(file, text) {
 
 write(NOTICES, notices());
 write(LIMITS, fs.readFileSync(LIMITS_SRC, "utf8"));
+write(CHANGELOG, fs.readFileSync(CHANGELOG_SRC, "utf8"));

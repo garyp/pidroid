@@ -344,8 +344,8 @@ val copyDebugAssets = tasks.register<CopyDebugAssets>("copyDebugAssets") {
     dependsOn(buildRustDebug)
 }
 
-// The About page's third-party notices and known limits (scripts/gen-notices.mjs), Flutter assets that are not
-// committed: written before Flutter bundles the assets. The script reads license files from Android libraries' AARs in Gradle's cache,
+// The About page's third-party notices, known limits and changelog (scripts/gen-notices.mjs), Flutter assets that
+// are not committed: written before Flutter bundles the assets. The script reads license files from Android libraries' AARs in Gradle's cache,
 // so the task takes the release classpath's Anytype artifacts as inputs, which downloads them first. Ordered after
 // the Rust builds, which may run `npm ci` too, without depending on them.
 val generateNotices = tasks.register<Exec>("generateNotices") {
@@ -360,7 +360,7 @@ val generateNotices = tasks.register<Exec>("generateNotices") {
     mustRunAfter(buildRustDebug, buildRustRelease)
 }
 
-// A `-Ppidroid.robolectric` build compiles the Dart app but packages nothing: it needs neither file.
+// A `-Ppidroid.robolectric` build compiles the Dart app but packages nothing: it needs none of them.
 if (!robolectric) {
     tasks.matching { it.name.startsWith("compileFlutterBuild") }.configureEach { dependsOn(generateNotices) }
 }

@@ -18,6 +18,7 @@ import 'host_facts.dart';
 import 'inbox/inbox_page.dart';
 import 'settings/backup_page.dart';
 import 'settings/settings_page.dart';
+import 'settings/whats_new_page.dart';
 import 'shell_drawer.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
@@ -192,8 +193,27 @@ class _PidroidShellState extends State<PidroidShell> {
     super.initState();
     _subscribe();
     _lifecycle = AppLifecycleListener(onResume: _resubscribeIfDetached);
-    unawaited(widget.host.takeRoute().then(_route, onError: (Object _) {}));
+    unawaited(_start());
     _routeSub = widget.host.routes().listen(_route);
+  }
+
+  /// Goes where the launch's route says; a launch with none opens What's new after an update.
+  Future<void> _start() async {
+    String? route;
+    try {
+      route = await widget.host.takeRoute();
+    } catch (_) {}
+    if (!mounted) return;
+    if (route != null) return _route(route);
+    try {
+      if (!await widget.host.takeWhatsNew() || !mounted) return;
+    } catch (_) {
+      return;
+    }
+    unawaited(
+      Navigator.of(context)
+          .push(MaterialPageRoute<void>(builder: (_) => const WhatsNewPage())),
+    );
   }
 
   @override

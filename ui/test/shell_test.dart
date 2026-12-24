@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/host.dart' show HostError;
 import 'package:pidroid/settings/providers_page.dart';
+import 'package:pidroid/settings/whats_new_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
@@ -291,6 +292,44 @@ void main() {
     await goTo(tester, 'Settings');
     expect(appBarText('Settings'), findsOneWidget);
     expect(find.byTooltip('Send'), findsNothing);
+  });
+
+  testWidgets('whats_new_opens_after_an_update', (tester) async {
+    final host = FakeHost()..nextWhatsNew = true;
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pumpAndSettle();
+    expect(find.byType(WhatsNewPage), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(WhatsNewPage), findsNothing);
+    expect(find.byType(PidroidShell), findsOneWidget);
+  });
+
+  testWidgets('whats_new_stays_closed_otherwise', (tester) async {
+    final host = FakeHost();
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pumpAndSettle();
+    expect(host.whatsNewAsked, 1);
+    expect(find.byType(WhatsNewPage), findsNothing);
+  });
+
+  // The route is where the user asked to go; the page waits for a plain launch.
+  testWidgets('whats_new_waits_when_the_launch_has_a_route', (tester) async {
+    final host = FakeHost()
+      ..nextWhatsNew = true
+      ..pendingRoute = 'inbox';
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pumpAndSettle();
+    expect(host.whatsNewAsked, 0);
+    expect(find.byType(WhatsNewPage), findsNothing);
+  });
+
+  testWidgets('whats_new_failure_leaves_the_app_usable', (tester) async {
+    final host = FakeHost()..whatsNewError = HostError('broken');
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pumpAndSettle();
+    expect(find.byType(WhatsNewPage), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('inbox_route_selects_inbox', (tester) async {

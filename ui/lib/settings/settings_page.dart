@@ -136,7 +136,7 @@ class SettingsPage extends StatelessWidget {
       (
         Icons.info_outline,
         'About',
-        'Version, known limits and notices',
+        'Version, what\'s new, known limits and notices',
         (_) => AboutPage(host: host, gateway: gateway),
       ),
     ];

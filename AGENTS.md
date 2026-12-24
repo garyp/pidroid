@@ -115,6 +115,11 @@
 - Add or change user-facing text, including error messages, whenever needed, without owner approval. Ask the owner
   only when there is a specific reason their input is needed (e.g. legal, brand or policy wording).
 
+## Changelog (owner, 2026-12-24)
+
+- `docs/CHANGELOG.md` is written only when a release is cut, never with each PR: see "Changelog" in
+  `docs/release/checklist.md`.
+
 ## Git (owner, 2026-12-14)
 
 - To bring a PR branch up to date with main, rebase it onto main; don't merge main into it.

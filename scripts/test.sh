@@ -471,6 +471,8 @@ elif section android; then
     "$ROOT/scripts/release-check.sh" --abi x86_64 "$release_apk"
     # Its certificate rules on small signed and unsigned APKs (throwaway keys, removed on exit).
     "$ROOT/scripts/release-check-test.sh" "$release_apk"
+    # The release notes' extraction from docs/CHANGELOG.md.
+    "$ROOT/scripts/changelog-section-test.sh"
 
     so="$(mktemp)"
     rtl="$(mktemp)"

@@ -1,6 +1,6 @@
 ---
 id: pid-nrz8
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-24T10:11:45Z
