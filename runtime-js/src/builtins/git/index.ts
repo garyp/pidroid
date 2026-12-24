@@ -15,7 +15,7 @@ import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable
 import git from "isomorphic-git";
 import { alwaysAsk, declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
 import { toolPath } from "../../tool-paths.ts";
-import { createPullRequest } from "./pull-request.ts";
+import { createPullRequest, openPullRequest, pullRequestUrl, updatePullRequest } from "./pull-request.ts";
 import { addKeepingSymlinks, envFs } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
 
@@ -38,6 +38,8 @@ const IDENTITY: Record<string, readonly string[]> = {
 /** Arguments the tool supplies itself; a caller may not. */
 const RESERVED = ["fs", "http", "dir", "gitdir", "onAuth"];
 const AGENT = { name: "PiDroid agent", email: "agent@pidroid.invalid" };
+/** The tool's one operation that is not an isomorphic-git command. */
+const UPDATE_PR = "updatePullRequest";
 /** The most result text returned. */
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const GITHUB_REMOTE = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/;
@@ -61,10 +63,32 @@ function destructivePushRequest(url: string): Request {
   return alwaysAsk(netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`));
 }
 
-/** The card's account of a force push or remote delete; `undefined` for any other call. */
-function destructiveSays(args: Record<string, unknown>): string | undefined {
+/**
+ * What `updatePullRequest` uses: the `PATCH` of the pull request when `args.url` names the repository, else the read of
+ * `dir` its address comes from (the `PATCH` is then asked about as it is made). Nothing for arguments the call refuses.
+ */
+function updateRequests(args: unknown, dir: string): Request[] {
+  const a = isObject(args) ? args : {};
+  if (typeof a.url !== "string") return fsRequest("read", dir);
+  const repo = pullRequestTarget(a.url);
+  return repo === undefined || !isNumber(a.number) ? [] : [netRequest("PATCH", pullRequestUrl(repo, a.number))];
+}
+
+/** Whether `v` can be a pull request's number. */
+function isNumber(v: unknown): v is number {
+  return Number.isSafeInteger(v) && (v as number) > 0;
+}
+
+/** The card's account of a force push, a remote delete or a pull request update; `undefined` for any other call. */
+function says(args: Record<string, unknown>): string | undefined {
   const a = args.args;
-  if (args.op !== "push" || !isObject(a) || !(a.force || a.delete)) return undefined;
+  if (!isObject(a)) return undefined;
+  if (args.op === UPDATE_PR) {
+    if (!isNumber(a.number)) return undefined;
+    const repo = typeof a.url === "string" ? pullRequestTarget(a.url) : undefined;
+    return `Update pull request #${a.number}${repo === undefined ? "" : ` of ${repo}`}`;
+  }
+  if (args.op !== "push" || !(a.force || a.delete)) return undefined;
   const named = a.remoteRef ?? a.ref;
   const branch = typeof named === "string" ? `branch ${branchName(named)}` : "the current branch";
   return a.delete ? `Delete remote ${branch}` : `Force push to ${branch}`;
@@ -94,6 +118,7 @@ declareToolTraits("git", { untrustedContent: true });
 declareCapabilities("git", (args, cwd) => {
   if (typeof args.dir !== "string") return [];
   const dir = toolPath(args.dir, cwd);
+  if (args.op === UPDATE_PR) return updateRequests(args.args, dir);
   const requests: Request[] = [...fsRequest("read", dir), ...fsRequest("write", dir)];
   const a = isObject(args.args) ? args.args : {};
   // The remote is known up front only when the call names it; a remote read from the repository's config is reached
@@ -111,7 +136,7 @@ declareCapabilities("git", (args, cwd) => {
     }
   }
   return requests;
-}, destructiveSays);
+}, says);
 
 /** `owner/name` when `url` is a github.com repository address. */
 function pullRequestTarget(url: string): string | undefined {
@@ -175,11 +200,14 @@ const tool = defineTool({
     "user is asked about that host up front. `push` may be forced with `args.force: true` or may delete a remote branch " +
     "with `args.delete: true`; both need `url`, the user is asked about each such call whatever access they have " +
     "already given, and the remote's branch protection still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
-    "the repository's default branch (github.com remotes only). To rebase: check the new base out on a new branch " +
+    "the repository's default branch (github.com remotes only); when the branch already has an open pull request, the " +
+    "push still happens and the result gives its URL. `op: \"updatePullRequest\"` with " +
+    "`args: {number, title?, body?, url?}` changes an open pull request's title or description (`url` is the " +
+    "repository's, `origin`'s when left out). To rebase: check the new base out on a new branch " +
     "(`fetch` it first only when it is not in the repository yet), `cherryPick` each local commit onto it (oldest " +
     "first), then move the branch there.",
   parameters: obj({
-    op: str({ description: "An isomorphic-git command, such as clone, commit or push." }),
+    op: str({ description: "An isomorphic-git command, such as clone, commit or push, or updatePullRequest." }),
     dir: str({ description: "The repository's folder." }),
     args: opt(unknown({ description: "The operation's options, an object." })),
   }),
@@ -187,7 +215,7 @@ const tool = defineTool({
   replay: "unsafe",
   execute: async (input, api, context: Context) => {
     const op = input.op;
-    if (!isCommand(op)) return failure(`${JSON.stringify(op)} is not an isomorphic-git command. Use a function from https://isomorphic-git.org/docs/en/alphabetic.`);
+    if (op !== UPDATE_PR && !isCommand(op)) return failure(`${JSON.stringify(op)} is not an isomorphic-git command. Use a function from https://isomorphic-git.org/docs/en/alphabetic.`);
     const raw: unknown = input.args ?? {};
     if (!isObject(raw)) return failure("args must be an object.");
     for (const key of RESERVED) {
@@ -203,6 +231,7 @@ const tool = defineTool({
       if (!abs.ok) return failure(abs.error.message);
       const dir = abs.value;
       const options: Record<string, any> = { ...raw };
+      if (op === UPDATE_PR) return await updateTitleAndBody(context, envFs(env, context), dir, options);
       if (op === "push" && (options.force || options.delete) && typeof options.url !== "string") {
         return failure("A force push or a remote delete needs args.url, so the user is asked about it first.");
       }
@@ -263,9 +292,16 @@ const tool = defineTool({
           shown = { push: result, pullRequest: { url: String(made.html_url), base: plan.base, head: plan.head } };
         } catch (e) {
           if (signal.aborted) throw e;
-          const why = e instanceof Error ? e.message : String(e);
-          const out = render({ push: result });
-          return failure(`The push succeeded but the pull request was not opened: ${why}\nPush result: ${out.text}`);
+          // GitHub refuses a second pull request for a branch with a validation error that does not name the first.
+          const open = await openPullRequest(context, plan.target, plan.head).catch(() => undefined);
+          if (signal.aborted) throw e;
+          if (open === undefined) {
+            const why = e instanceof Error ? e.message : String(e);
+            const out = render({ push: result });
+            return failure(`The push succeeded but the pull request was not opened: ${why}\nPush result: ${out.text}`);
+          }
+          const url = String(open.html_url);
+          shown = { push: result, pullRequest: { url, number: open.number, alreadyOpen: true, note: ALREADY_OPEN } };
         }
       }
       const out = render(shown);
@@ -277,6 +313,34 @@ const tool = defineTool({
     }
   },
 });
+
+/** What a push that names a pull request says when its branch already has one. */
+const ALREADY_OPEN =
+  "This branch already has an open pull request, so none was opened and its title and description are unchanged. " +
+  "Use updatePullRequest to change them.";
+
+/** The arguments `updatePullRequest` takes. */
+const UPDATE_ARGS = ["url", "remote", "number", "title", "body"];
+
+/** The `updatePullRequest` operation: sets the title, the body or both of an open pull request. */
+async function updateTitleAndBody(context: Context, fs: ReturnType<typeof envFs>, dir: string, options: Record<string, any>) {
+  const unknownArg = Object.keys(options).find(k => !UPDATE_ARGS.includes(k));
+  if (unknownArg !== undefined) return failure(`updatePullRequest takes ${UPDATE_ARGS.join(", ")}, not ${unknownArg}.`);
+  const { number, title, body } = options;
+  if (!isNumber(number)) return failure("updatePullRequest needs args.number, the pull request's number.");
+  if (title === undefined && body === undefined) return failure("updatePullRequest needs args.title or args.body.");
+  if (title !== undefined && (typeof title !== "string" || title.trim() === "")) return failure("A title must be text.");
+  if (body !== undefined && typeof body !== "string") return failure("A body must be text.");
+  const url = await remoteUrl(fs, dir, options);
+  const repo = url === undefined ? undefined : pullRequestTarget(url);
+  if (repo === undefined) return failure("Pull requests are on github.com only (https://github.com/<owner>/<repo>).");
+  const made = await updatePullRequest(context, repo, number, {
+    ...(title === undefined ? {} : { title: title.trim() }),
+    ...(body === undefined ? {} : { body }),
+  });
+  const shown = { pullRequest: { url: String(made.html_url), number: made.number, title: made.title } };
+  return { output: [{ type: "text" as const, text: render(shown).text }], details: jsonSafe(shown) as any };
+}
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =

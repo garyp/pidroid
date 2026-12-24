@@ -1,6 +1,6 @@
 ---
 id: pid-qwqr
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-20T07:42:02Z
