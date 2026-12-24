@@ -9,6 +9,7 @@ import '../gateway/gateway.dart';
 import '../host.dart';
 import '../safe_markdown.dart';
 import 'settings_page.dart';
+import 'whats_new_page.dart';
 
 /// The bundled copy of `docs/release/known-limits.md`, written by `scripts/gen-notices.mjs` when
 /// the APK is built.
@@ -20,9 +21,10 @@ const noticesAsset = 'assets/notices/third_party.txt';
 const _textMark = '%%PIDROID-TEXT%% ';
 const _packageMark = '%%PIDROID-PACKAGE%% ';
 
-/// Settings → About: the app's version, the known limits and the third-party notices.
+/// Settings → About: the app's version, what's new, the known limits and the third-party
+/// notices.
 ///
-/// Nothing here opens a web link: the known limits render through [SafeMarkdown], whose
+/// Nothing here opens a web link: the bundled documents render through [SafeMarkdown], whose
 /// links are inert, and the page never calls `Gateway.openLink`.
 class AboutPage extends StatefulWidget {
   const AboutPage({super.key, required this.host, required this.gateway});
@@ -67,6 +69,15 @@ class _AboutPageState extends State<AboutPage> {
           leading: const Icon(Icons.info_outline),
           title: const Text('Version'),
           subtitle: Text(_error ?? _versionText),
+        ),
+        ListTile(
+          leading: const Icon(Icons.new_releases_outlined),
+          title: const Text("What's new"),
+          subtitle: const Text('Changes in each version'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const WhatsNewPage()),
+          ),
         ),
         ListTile(
           leading: const Icon(Icons.report_outlined),

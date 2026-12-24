@@ -12,18 +12,21 @@ import 'package:pidroid/settings/whats_new_page.dart';
 import 'fake_gateway.dart';
 import 'settings_test.dart' show pumpPage;
 
-/// Serves the source document as the asset the APK build copies it to.
-class _KnownLimitsBundle extends CachingAssetBundle {
+/// Serves a source document as the asset the APK build copies it to.
+class _SourceBundle extends CachingAssetBundle {
+  _SourceBundle(this.asset, this.source);
+
+  final String asset;
+  final String source;
+
   @override
   Future<ByteData> load(String key) =>
       throw UnsupportedError('only loadString is used');
 
   @override
   Future<String> loadString(String key, {bool cache = true}) {
-    expect(key, knownLimitsAsset);
-    return SynchronousFuture(
-      File('../docs/release/known-limits.md').readAsStringSync(),
-    );
+    expect(key, asset);
+    return SynchronousFuture(File(source).readAsStringSync());
   }
 }
 
@@ -47,7 +50,15 @@ void main() {
   });
 
   testWidgets('known_limits_renders_the_document', (tester) async {
-    await pumpPage(tester, KnownLimitsPage(bundle: _KnownLimitsBundle()));
+    await pumpPage(
+      tester,
+      KnownLimitsPage(
+        bundle: _SourceBundle(
+          knownLimitsAsset,
+          '../docs/release/known-limits.md',
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     // Rendered through SafeMarkdown (links inert).
     expect(find.byType(SafeMarkdown), findsOneWidget);
@@ -58,21 +69,24 @@ void main() {
     );
   });
 
-  testWidgets('whats_new_shows_bundled_changelog', (tester) async {
+  testWidgets('whats_new_opens_its_page', (tester) async {
     await pumpPage(tester, AboutPage(host: FakeHost(), gateway: FakeGateway()));
     await tester.tap(find.text("What's new"));
-    await tester.pumpAndSettle();
+    // Not pumpAndSettle: the asset exists only after an APK build, and the page spins until read.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(find.byType(WhatsNewPage), findsOneWidget);
-    expect(find.byType(SafeMarkdown), findsOneWidget);
-    expect(find.textContaining('2.0.0'), findsOneWidget);
   });
 
-  // scripts/gen-notices.mjs copies the changelog; an entry added without rerunning it fails here.
-  test('bundled_changelog_is_current', () {
-    expect(
-      File('assets/about/changelog.md').readAsStringSync(),
-      File('../docs/CHANGELOG.md').readAsStringSync(),
+  testWidgets('whats_new_renders_the_changelog', (tester) async {
+    await pumpPage(
+      tester,
+      WhatsNewPage(
+        bundle: _SourceBundle(changelogAsset, '../docs/CHANGELOG.md'),
+      ),
     );
+    expect(find.byType(SafeMarkdown), findsOneWidget);
+    expect(find.textContaining('2.0.0'), findsOneWidget);
   });
 
   testWidgets('third_party_notices_opens_license_page', (tester) async {
