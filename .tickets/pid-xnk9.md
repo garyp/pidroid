@@ -10,7 +10,7 @@ tags: [tooling, android, ui]
 ---
 # Generate the third-party notices at build time
 
-Owner request (2026-12-24): stop checking in ui/assets/notices/third_party.txt; scripts/gen-notices.mjs should generate it as part of the APK build. The known-limits copy stays checked in.
+Owner request (2026-12-24): stop checking in ui/assets/notices/third_party.txt; scripts/gen-notices.mjs should generate it as part of the APK build. The known-limits copy (ui/assets/about/known-limits.md) is generated the same way, leaving docs/release/known-limits.md as the only committed one.
 
 ## Acceptance Criteria
 

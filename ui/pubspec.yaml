@@ -40,9 +40,8 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    # A directory: third_party.txt is not committed; the APK build writes it (scripts/gen-notices.mjs).
+    # Directories: their files are not committed; the APK build writes them (scripts/gen-notices.mjs).
     - assets/notices/
-    # Copied from docs/release/known-limits.md by scripts/gen-notices.mjs; `--check` keeps it current.
-    - assets/about/known-limits.md
+    - assets/about/
     # A symlink to runtime-js/src/builtins/a2ui/charts/catalog.json (one document, two readers).
     - assets/a2ui/charts-catalog.json

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/host.dart';
@@ -9,6 +10,21 @@ import 'package:pidroid/settings/about_page.dart';
 
 import 'fake_gateway.dart';
 import 'settings_test.dart' show pumpPage;
+
+/// Serves the source document as the asset the APK build copies it to.
+class _KnownLimitsBundle extends CachingAssetBundle {
+  @override
+  Future<ByteData> load(String key) =>
+      throw UnsupportedError('only loadString is used');
+
+  @override
+  Future<String> loadString(String key, {bool cache = true}) {
+    expect(key, knownLimitsAsset);
+    return SynchronousFuture(
+      File('../docs/release/known-limits.md').readAsStringSync(),
+    );
+  }
+}
 
 void main() {
   testWidgets('about_shows_version', (tester) async {
@@ -20,12 +36,19 @@ void main() {
     expect(find.text('2.0.1 (20001)'), findsOneWidget);
   });
 
-  testWidgets('known_limits_shows_bundled_copy', (tester) async {
+  testWidgets('known_limits_opens_its_page', (tester) async {
     await pumpPage(tester, AboutPage(host: FakeHost(), gateway: FakeGateway()));
     await tester.tap(find.text('Known limits'));
-    await tester.pumpAndSettle();
+    // Not pumpAndSettle: the asset exists only after an APK build, and the page spins until read.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(find.byType(KnownLimitsPage), findsOneWidget);
-    // Rendered through SafeMarkdown (links inert), from the bundled asset.
+  });
+
+  testWidgets('known_limits_renders_the_document', (tester) async {
+    await pumpPage(tester, KnownLimitsPage(bundle: _KnownLimitsBundle()));
+    await tester.pumpAndSettle();
+    // Rendered through SafeMarkdown (links inert).
     expect(find.byType(SafeMarkdown), findsOneWidget);
     expect(find.textContaining('PiDroid: known limits'), findsOneWidget);
     expect(

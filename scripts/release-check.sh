@@ -21,7 +21,8 @@
 # (or RELEASE_CERT_SHA256 below, once committed) the certificate a signed APK must carry.
 #
 # Fails (exit 1) if, in the release APK:
-#   - the third-party notices are missing or list 100 packages or fewer;
+#   - the third-party notices are missing or list 100 packages or fewer, or the bundled known limits differ from
+#     docs/release/known-limits.md;
 #   - the manifest is debuggable, names a `pidroid-debug` scheme, SelfTestActivity or
 #     TestDocumentsProvider, has a package other than `app.pidroid`, exports a component other
 #     than `.MainActivity` and `.signin.SignInReturnActivity`, or does not name
@@ -288,6 +289,8 @@ unzip -p "$APK" assets/flutter_assets/assets/notices/third_party.txt >"$WORK/not
 n="$(grep -c '^%%PIDROID-PACKAGE%% ' "$WORK/notices.txt" || true)"
 [ "$n" -gt 100 ] || fail "the third-party notices list only $n packages"
 echo "$n packages"
+unzip -p "$APK" assets/flutter_assets/assets/about/known-limits.md | cmp -s - "$ROOT/docs/release/known-limits.md" ||
+  fail "the APK's known limits are not docs/release/known-limits.md"
 
 # --- the manifest ---
 echo "== the merged release manifest =="
