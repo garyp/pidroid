@@ -437,10 +437,10 @@ async function planPullRequest(
   const url = await remoteUrl(fs, dir, options);
   const target = url === undefined ? undefined : pullRequestTarget(url);
   if (url === undefined || target === undefined) throw new Refused("A pull request can only be opened for a github.com remote (https://github.com/<owner>/<repo>).");
-  const local: string | undefined = options.ref ?? (await git.currentBranch({ fs, dir, fullname: false })) ?? undefined;
+  const local: string | undefined = options.ref || (await git.currentBranch({ fs, dir, fullname: false })) || undefined;
   // As isomorphic-git picks the remote ref: `remoteRef`, else the branch's configured upstream name, else its own.
-  const upstream = local === undefined ? undefined : await git.getConfig({ fs, dir, path: `branch.${branchName(local)}.merge` });
-  const named: string | undefined = options.remoteRef ?? upstream ?? local;
+  const upstream = local === undefined ? undefined : await git.getConfig({ fs, dir, path: `branch.${local}.merge` });
+  const named: string | undefined = options.remoteRef || upstream || local;
   if (named === undefined) throw new Refused("There is no branch to open a pull request from.");
   const head = branchName(named);
   let base = "main";

@@ -286,6 +286,10 @@ test("a_pull_request_is_opened_from_the_branch_the_push_lands_on", async () => {
       const r = await run("push", dir, { ref: "local", url: GH, pullRequest: { title: "T" } });
       assert.equal(r.isError, false, r.text);
       assert.equal(seen[0].body.head, "upstream-name");
+      // The upstream name is looked up under the ref as given, so a full `ref` has none.
+      const full = await run("push", dir, { ref: "refs/heads/local", url: GH, pullRequest: { title: "T" } });
+      assert.equal(full.isError, false, full.text);
+      assert.equal(seen[1].body.head, "local");
     },
   );
 });
