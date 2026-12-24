@@ -834,6 +834,15 @@ async fn an_exact_folder_grant_does_not_cover_its_contents() {
     let refused = "CapabilityRequired: write /fs/files";
     assert_err(remove().await, "permission_denied", refused);
     assert_err(mv().await, "permission_denied", refused);
+    // `vfs_rename` takes the contents along too, also out to a folder that is written freely.
+    for to in ["/files/proj/e", "/workspace/d"] {
+        let args = json!({"from": "/files/proj/d", "to": to});
+        assert_err(
+            f.call("vfs_rename", args).await,
+            "permission_denied",
+            refused,
+        );
+    }
     assert!(proj.join("d/a").is_file());
     f.agent
         .grants()

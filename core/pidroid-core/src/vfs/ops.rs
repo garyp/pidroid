@@ -198,6 +198,20 @@ fn refuse_mount_root(r: &Resolved) -> Result<(), FsError> {
     }
 }
 
+/// Authorizes taking `from` away from where it is: a folder goes with what it holds.
+fn authorize_taken(
+    vfs: &Vfs,
+    from: &Resolved,
+    disk: &Path,
+    call: Option<&str>,
+) -> Result<(), FsError> {
+    if is_dir(disk) {
+        vfs.authorize_contents(from, call)
+    } else {
+        vfs.authorize(from, FsOp::Write, call)
+    }
+}
+
 #[derive(Deserialize)]
 struct RenameArgs {
     from: String,
@@ -216,7 +230,7 @@ pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     refuse_mount_root(&from)?;
     refuse_mount_root(&to)?;
     vfs.authorize(&to, FsOp::Write, call)?;
-    vfs.authorize(&from, FsOp::Write, call)?;
+    authorize_taken(vfs, &from, from_disk, call)?;
     std::fs::rename(from_disk, to_disk).map_err(|e| FsError::io(&from.vfs, &e))?;
     Ok(json!({}))
 }
@@ -254,11 +268,7 @@ pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         return Err(FsError::invalid(format!("{}: already exists", to.vfs)));
     }
     vfs.authorize(&to, FsOp::Write, call)?;
-    if is_dir(from_disk) {
-        vfs.authorize_contents(&from, call)?;
-    } else {
-        vfs.authorize(&from, FsOp::Write, call)?;
-    }
+    authorize_taken(vfs, &from, from_disk, call)?;
     lstat(&from)?;
     // The missing folders above `to`, deepest first.
     let missing: Vec<&Path> = to_disk

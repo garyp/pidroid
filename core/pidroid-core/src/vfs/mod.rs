@@ -21,7 +21,7 @@
 //! | Function | Request |
 //! |---|---|
 //! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_grep_file`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `read /fs/…` |
-//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_flush_dir`, `vfs_rename` and `vfs_move` (both sides), `vfs_mkdir`, `vfs_remove` | `write /fs/…` |
+//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_flush_dir`, `vfs_rename` and `vfs_move` (both sides), `vfs_mkdir`, `vfs_remove` | `write /fs/…`; a folder taken away with what it holds needs `write <folder>/*` |
 //! | `vfs_temp` | `write /fs/workspace/…` |
 //! | `vfs_glob_match` | none (touches no file) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
