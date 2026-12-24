@@ -1,6 +1,6 @@
 ---
 id: pid-cq8t
-status: open
+status: in_progress
 deps: [pid-m6u3]
 links: [pid-78vj]
 created: 2026-12-18T14:54:02Z
