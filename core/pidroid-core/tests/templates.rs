@@ -93,7 +93,7 @@ async fn refused(app: &App, server: &ScriptedServer, text: &str, template: &str)
     let before = server.requests().len();
     let e = within(
         "submit",
-        app.submit_composer(text, vec![], None, Some(template.into())),
+        app.submit_composer("2", text, vec![], None, Some(template.into())),
     )
     .await
     .unwrap_err();
@@ -196,7 +196,7 @@ async fn submit_with_template_expands_and_labels() {
     let app = running(dir.path(), &server).await;
     let out = within(
         "submit",
-        app.submit_composer("\"x y\" z", vec![], None, Some("t".into())),
+        app.submit_composer("2", "\"x y\" z", vec![], None, Some("t".into())),
     )
     .await
     .unwrap();
@@ -252,7 +252,7 @@ async fn template_and_skill_together() {
     .await;
     within(
         "submit",
-        app.submit_composer("a b", vec![], Some("notes".into()), Some("t".into())),
+        app.submit_composer("2", "a b", vec![], Some("notes".into()), Some("t".into())),
     )
     .await
     .unwrap();
@@ -290,7 +290,7 @@ async fn missing_template_refuses_turn() {
     // is refused, while a well-formed name gets as far as the skill check.
     let bad = within(
         "submit",
-        app.submit_composer("go", vec![], Some("nope".into()), Some("a/b".into())),
+        app.submit_composer("2", "go", vec![], Some("nope".into()), Some("a/b".into())),
     )
     .await
     .unwrap_err();
@@ -300,7 +300,7 @@ async fn missing_template_refuses_turn() {
     );
     let fine = within(
         "submit",
-        app.submit_composer("go", vec![], Some("nope".into()), Some("fine".into())),
+        app.submit_composer("2", "go", vec![], Some("nope".into()), Some("fine".into())),
     )
     .await
     .unwrap_err();

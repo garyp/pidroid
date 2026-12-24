@@ -105,10 +105,12 @@ class RustGateway implements Gateway {
   @override
   Future<UiSubmitResult> submit(
     String text, {
+    required String conversationId,
     List<String> attachments = const [],
     String? skill,
     String? template,
   }) => api.submit(
+    conversationId: conversationId,
     text: text,
     attachments: attachments,
     skill: skill,
@@ -292,7 +294,7 @@ class RustGateway implements Gateway {
   Future<void> stopBlockedTasks(int id) => api.stopBlockedTasks(id: id);
 
   @override
-  Future<void> stopTurn({String? conversationId}) =>
+  Future<void> stopTurn({required String conversationId}) =>
       api.stopTurn(conversationId: conversationId);
 
   @override

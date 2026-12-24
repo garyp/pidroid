@@ -6,7 +6,7 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 
 - [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and resuming test.sh with --from
 - [Cloud session toolchain gaps](cloud-toolchain.md): Android SDK missing: `mise run setup-android`; nextest, deny may be missing; add the Maven mirror init script before any Android build
-- [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running; the debug package is app.pidroid.debug
+- [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running; the debug package is app.pidroid.debug; paste composer text
 - [GitHub access](github-access.md): only `gh api` REST works; tag pushes and branch deletes are blocked
 - [GitHub Actions](github-actions.md): read runs and logs with gh api; test workflows with a temporary branch push trigger
 - [Timing tests and load](test-timing.md): warm lazy globals before a clock; wait for events with gate.rs, not sleeps; nextest CPU budgets

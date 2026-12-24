@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'catalog.dart' show SurfaceServices;
 import 'composer.dart';
+import 'composer_drafts.dart';
 import 'conversation/conversation_list_page.dart' show ConversationTitle;
 import 'conversation/conversation_page.dart';
 import 'conversation/ui_slots.dart';
@@ -132,8 +133,13 @@ class _PidroidShellState extends State<PidroidShell> {
   List<UiConversationMeta> _conversations = const [];
   String? _current;
 
-  /// The composer's text and staged files: here, so they survive Settings and tab switches.
-  final _composer = ComposerState();
+  /// Each conversation's composer draft: here, so they survive Settings and tab switches. The
+  /// composer shows [_current]'s.
+  final _drafts = ComposerDrafts();
+
+  /// A conversation switch asked for and not yet shown by Rust: `id` is the one asked for,
+  /// `null` for a new one.
+  ({String? id})? _pending;
   late UiStatus _status;
 
   /// Whether a core is attached; while not, each resume subscribes again.
@@ -156,17 +162,10 @@ class _PidroidShellState extends State<PidroidShell> {
   UiSlots? _slots;
   UiLive? _live;
 
-  /// The conversation Rust shows (`null` before its first value): attachments are imported
-  /// for it, and staged ones are dropped when it changes (they belong to their conversation).
-  String? _shown;
-
   /// Rust's last push showed no conversation (an empty id): with no default model stored, boot
   /// creates none (spec C5), so the first send starts one ([_send]).
   bool _noneShown = false;
 
-  /// **Stop** was asked for the running send's turn: however it then ends (a discarded runtime
-  /// throws, reported as `Stopped.`), it is not reported as a failure.
-  bool _stopAsked = false;
   late final AppLifecycleListener _lifecycle;
 
   Gateway get _gateway => widget.gateway;
@@ -227,7 +226,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _conversationsSub?.cancel();
     _slotsSub?.cancel();
     _liveSub?.cancel();
-    _composer.dispose();
+    _drafts.dispose();
     super.dispose();
   }
 
@@ -278,13 +277,10 @@ class _PidroidShellState extends State<PidroidShell> {
       (n) => _tell(runNoticeText(n)),
       onError: (Object _) {},
     );
+    _pending = null;
     _conversationSub = _gateway.conversation().listen((c) {
-      if (c.conversationId.isNotEmpty && c.conversationId != _current) {
-        setState(() => _current = c.conversationId);
-        _watchSlots();
-      }
       _noneShown = c.conversationId.isEmpty;
-      _showing(c.conversationId);
+      if (c.conversationId.isNotEmpty) _show(c.conversationId);
     }, onError: (Object _) {});
     _conversationsSub = _gateway.conversations().listen(
       (rows) => setState(() => _conversations = rows),
@@ -325,49 +321,36 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// The files [_requesting] took out of the composer, with the conversation they belong to,
-  /// until the request fails ([_requestFailed]) or another conversation is shown.
-  ({String conversation, List<StagedAttachment> files})? _parked;
+  /// Rust shows conversation [id]: the composer shows its draft, and a switch to it is done.
+  void _show(String id) {
+    final arrived = switch (_pending) {
+      (id: null) => id != _current,
+      (id: final wanted?) => id == wanted,
+      null => false,
+    };
+    final changed = id != _current;
+    if (!arrived && !changed) return;
+    setState(() {
+      if (arrived) _pending = null;
+      if (changed) {
+        // What was written before any conversation was shown belongs to the first one.
+        if (_current == null) _drafts.adopt(_drafts.of(null), id);
+        _current = id;
+      }
+    });
+    if (changed) _watchSlots();
+  }
 
-  /// Another conversation ([id]; `null`: a new one) is asked for: files staged for the one shown
-  /// are taken out of the composer at once, before any send can carry them, and nothing is
-  /// imported until Rust shows a conversation again (its push, or the one before when the
-  /// request fails: [_requestFailed]).
+  /// Another conversation ([id]; `null`: a new one) is asked for: Send and Stop are off until
+  /// Rust shows it, so neither can act on the one being left.
   void _requesting(String? id) {
-    if (id != null && id == _shown) return;
-    if (_shown case final shown?) {
-      _parked = (conversation: shown, files: _composer.attachments.value);
-    }
-    _composer.attachments.value = const [];
-    _shown = null;
+    if (id != null && id == _current && _pending == null) return;
+    setState(() => _pending = (id: id));
   }
 
   /// The request failed (`chat:<id>` refused, or no new conversation): Rust still shows the
-  /// conversation before, so its files go back into the composer and attaching works again,
-  /// unless another conversation was shown meanwhile.
-  void _requestFailed() {
-    final parked = _parked;
-    _parked = null;
-    if (parked == null || (_shown != null && _shown != parked.conversation)) {
-      return;
-    }
-    _shown = parked.conversation;
-    final kept = _composer.attachments.value;
-    _composer.attachments.value = [
-      ...parked.files,
-      for (final f in kept)
-        if (!parked.files.any((p) => p.vfsPath == f.vfsPath)) f,
-    ].take(maxAttachments).toList();
-  }
-
-  /// Another conversation is shown: files staged for the one before are dropped (Rust refuses
-  /// them in any other conversation's submission).
-  void _showing(String id) {
-    if (id.isEmpty || id == _shown) return;
-    if (_shown != null) _composer.attachments.value = const [];
-    if (_parked?.conversation != id) _parked = null;
-    _shown = id;
-  }
+  /// conversation before.
+  void _requestFailed() => setState(() => _pending = null);
 
   void _resubscribeIfDetached() {
     if (_attached) return;
@@ -436,55 +419,63 @@ class _PidroidShellState extends State<PidroidShell> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  /// Submits [text], [files], [skill] and [template] (chosen in the composer) to the conversation Rust shows. The turn may run for a long
-  /// time; the conversation feed shows it. A refusal (nothing admitted) is reported here and
-  /// rethrown, so the composer puts the text and files back. A run that failed after its
-  /// input was admitted returns normally (nothing to send again: no duplicate) and is
-  /// reported with fixed text: its reason is runtime text, shown in the feed inside an
-  /// `AgentContentFrame` (as for Retry). A model pi-ai no longer lists asks
-  /// for another for the conversation shown first, then sends again ([withModelPick]). With no
-  /// conversation shown at all (first run, spec C5), the send starts one first, through the
-  /// required picker when no default is stored ([newConversationWithPick]), and goes to it.
+  /// Submits [text], [files], [skill] and [template] (chosen in the composer) to the
+  /// conversation shown when Send was tapped, whatever is shown by the time Rust runs it. The
+  /// turn may run for a long time; the conversation feed shows it. A refusal (nothing admitted)
+  /// is reported here and rethrown, so the composer puts the text and files back. A run that
+  /// failed after its input was admitted returns normally (nothing to send again: no duplicate)
+  /// and is reported with fixed text: its reason is runtime text, shown in the feed inside an
+  /// `AgentContentFrame` (as for Retry). A model pi-ai no longer lists asks for another for
+  /// that conversation first, then sends again ([withModelPick]). With no conversation shown at
+  /// all (first run, spec C5), the send starts one first, through the required picker when no
+  /// default is stored ([newConversationWithPick]), and goes to it.
   Future<void> _send(
     String text,
     List<StagedAttachment> files,
     String? skill,
     String? template,
   ) async {
+    // Read before anything is awaited: the draft and conversation on screen at the tap.
+    var conversation = _current;
+    final draft = _drafts.of(conversation);
+    draft.stopAsked = false;
     setState(() => _tab = ShellTab.chat);
-    _stopAsked = false;
-    var shown = _shown;
     Future<UiSubmitResult> submit() => _gateway.submit(
       text,
+      // Rust refuses an empty id: nothing is shown yet.
+      conversationId: conversation ?? '',
       attachments: [for (final f in files) f.vfsPath],
       skill: skill,
       template: template,
     );
     final UiSubmitResult result;
     try {
-      if (shown == null && _noneShown) {
-        shown = await newConversationWithPick(
+      if (conversation == null && _noneShown) {
+        final created = await newConversationWithPick(
           context,
           _gateway,
           host: widget.host,
         );
-        _showing(shown);
+        conversation = created;
+        _drafts.adopt(draft, created);
         if (!mounted) return;
+        if (_current == null) _show(created);
       }
-      result = shown == null
+      final target = conversation;
+      result = target == null
           ? await submit()
           : await withModelPick(
               context,
               _gateway,
               submit,
-              conversationId: shown,
+              conversationId: target,
               host: widget.host,
             );
     } catch (e) {
       // A stopped turn whose runtime was discarded throws; its input was admitted, and the
       // user ended it: it reads `Stopped.`, and nothing is put back.
-      final stopped = _stopAsked;
-      _stopAsked = false;
+      final stopped = draft.stopAsked;
+      draft.stopAsked = false;
       if (stopped) {
         _tell('Stopped.');
         return;
@@ -493,8 +484,8 @@ class _PidroidShellState extends State<PidroidShell> {
       rethrow;
     }
     // `stopped` (Stop) is no failure: the conversation shows `Stopped.`.
-    final stopped = _stopAsked;
-    _stopAsked = false;
+    final stopped = draft.stopAsked;
+    draft.stopAsked = false;
     if (result.status == UiSubmitStatus.failed && !stopped) {
       _tell('The turn failed; see the conversation.');
     }
@@ -519,17 +510,19 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// **Stop** in the composer or a run's dialog: asks Rust to end the running send's turn
-  /// ([Gateway.stopTurn]: Rust stops the conversation it submitted to, so no id is guessed for
-  /// it) and the extension runs of the conversation shown; the send then completes. A refusal
-  /// is reported, and the send is no longer treated as stopped: a real failure later shows its
-  /// error and puts the text back.
+  /// **Stop** in the composer or a run's dialog: asks Rust to end the work of the conversation
+  /// shown, and no other; a send running there then completes. A refusal is reported, and the
+  /// send is no longer treated as stopped: a real failure later shows its error and puts the
+  /// text back.
   Future<void> _stop() async {
-    _stopAsked = true;
+    final conversation = _current;
+    if (conversation == null || _pending != null) return;
+    final draft = _drafts.of(conversation);
+    draft.stopAsked = true;
     try {
-      await _gateway.stopTurn(conversationId: _current);
+      await _gateway.stopTurn(conversationId: conversation);
     } catch (e) {
-      _stopAsked = false;
+      draft.stopAsked = false;
       _tell(switch (e) {
         UiError(code: 'not_running') => e.message,
         _ => "Couldn't stop the reply; try again.",
@@ -538,10 +531,11 @@ class _PidroidShellState extends State<PidroidShell> {
   }
 
   /// Shows a picker (`Host.pickAttachments`), then imports each picked file into
-  /// `/inbox/attachments/<conversation shown>/` and stages it in the composer. A file Rust
-  /// refuses is reported and left out; the rest are staged.
+  /// `/inbox/attachments/<conversation shown>/` and stages it in that conversation's draft, also
+  /// if another is shown by then. A file Rust refuses is reported and left out; the rest are
+  /// staged.
   Future<void> _attach({required bool media}) async {
-    final conversation = _shown;
+    final conversation = _pending == null ? _current : null;
     if (conversation == null) {
       _tell('Open a conversation first.');
       return;
@@ -553,8 +547,9 @@ class _PidroidShellState extends State<PidroidShell> {
       if (!e.cancelled) _tell(e.message);
       return;
     }
+    final staged = _drafts.of(conversation).attachments;
     for (final f in picked) {
-      if (_composer.attachments.value.length >= maxAttachments) {
+      if (staged.value.length >= maxAttachments) {
         _tell('At most $maxAttachments attachments per message.');
         return;
       }
@@ -565,10 +560,8 @@ class _PidroidShellState extends State<PidroidShell> {
           f.name,
           f.path,
         );
-        // Another conversation was opened meanwhile: this file belongs to the one before.
-        if (_shown != conversation) continue;
-        _composer.attachments.value = [
-          ..._composer.attachments.value,
+        staged.value = [
+          ...staged.value,
           StagedAttachment(
             name: path.substring(path.lastIndexOf('/') + 1),
             vfsPath: path,
@@ -834,12 +827,14 @@ class _PidroidShellState extends State<PidroidShell> {
               // The composer sends to the conversation Rust shows: not from Settings.
               else if (_tab != ShellTab.settings)
                 Composer(
-                  state: _composer,
+                  state: _drafts.of(_current),
                   onSend: _send,
                   onStop: _stop,
-                  runsLive:
-                      _tab == ShellTab.chat &&
-                      (_slots?.liveRuns.isNotEmpty ?? false),
+                  busy:
+                      (_live?.busy ?? false) ||
+                      (_tab == ShellTab.chat &&
+                          (_slots?.liveRuns.isNotEmpty ?? false)),
+                  enabled: _pending == null,
                   onAttach: _attach,
                   skills: _gateway.skills,
                   templates: _gateway.promptTemplates,

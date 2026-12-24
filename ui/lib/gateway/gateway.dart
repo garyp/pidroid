@@ -107,8 +107,10 @@ abstract interface class Gateway {
   Future<void> runCommand(String conversationId, String id, String args);
   Future<bool> loadEarlier();
 
-  /// Submits [text] with [attachments] (paths [importAttachment] returned for the conversation
-  /// shown, at most 8) to the conversation shown, and waits until it is answered or parks. [UiSubmitStatus.failed]
+  /// Submits [text] with [attachments] (paths [importAttachment] returned for [conversationId],
+  /// at most 8) to conversation [conversationId], the one on screen when Send was tapped, and
+  /// waits until it is answered or parks. An empty id is refused (`invalid`), an unknown one
+  /// too (`failed`). [UiSubmitStatus.failed]
   /// (with [UiSubmitResult.error]): the input was admitted, then its run failed, so there is
   /// nothing to send again. Throws [UiError] when nothing was admitted (`invalid`: an
   /// attachment is not in `/inbox`; `limit`: more than 8; `not_running`; `model_unavailable`:
@@ -126,6 +128,7 @@ abstract interface class Gateway {
   /// (`LimitExceeded: the prompt expands to <n> bytes; at most 262144`) and admits nothing then. [skill] and [template] may both be set.
   Future<UiSubmitResult> submit(
     String text, {
+    required String conversationId,
     List<String> attachments = const [],
     String? skill,
     String? template,
@@ -335,13 +338,11 @@ abstract interface class Gateway {
   /// turned-off extension, then dismisses the notice. Throws [UiError] (`invalid`: another kind).
   Future<void> stopBlockedTasks(int id);
 
-  /// **Stop** while a turn or an extension run is live: Rust aborts the work of the
-  /// conversation the running [submit] went to (the one Rust resolved, whatever is shown
-  /// meanwhile) and, when it has live runs, of [conversationId], the conversation shown (its
-  /// runs end and their dialogs go; spec §5.6). It discards the runtime if a turn has not ended
-  /// within about 10 s. The turn's [submit] then returns [UiSubmitStatus.stopped] (or, after a
-  /// discard, throws). Nothing running: no-op.
-  Future<void> stopTurn({String? conversationId});
+  /// **Stop** while a turn or an extension run is live: Rust aborts the work of conversation
+  /// [conversationId] and no other (its runs end and their dialogs go; spec §5.6), and
+  /// discards the runtime if a turn has not ended within about 10 s. A running [submit] there
+  /// then returns [UiSubmitStatus.stopped] (or, after a discard, throws). Idle: no-op.
+  Future<void> stopTurn({required String conversationId});
 
   /// Retries conversation [conversationId]'s failed run (`UiLive.failure`) and waits until it
   /// is answered or parks. Throws [UiError] (`invalid`: busy, or nothing to retry;

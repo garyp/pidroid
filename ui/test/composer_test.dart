@@ -411,7 +411,7 @@ void main() {
     expect(gateway.calls, isEmpty);
   });
 
-  testWidgets('staged_dropped_on_switch', (tester) async {
+  testWidgets('staged_stays_with_its_conversation', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost()
       ..nextAttachments = [
@@ -424,18 +424,20 @@ void main() {
       'importAttachment(attachments, 7, a.txt, /stage/att1)',
     ]);
     expect(find.byType(InputChip), findsOneWidget);
-    // The same conversation again keeps it; another drops it.
+    // The same conversation again keeps it; another does not show it.
     show(gateway, '7');
     await tester.pump();
     expect(find.byType(InputChip), findsOneWidget);
     show(gateway, '8');
     await tester.pump();
     expect(find.byType(InputChip), findsNothing);
+    show(gateway, '7');
+    await tester.pump();
+    expect(find.byType(InputChip), findsOneWidget);
   });
 
-  // Task 0 review: a request for another conversation drops the staged files at once, before
-  // Rust shows it, so a quick send cannot carry them there.
-  testWidgets('staged_dropped_on_request', (tester) async {
+  // While another conversation is asked for, nothing is imported.
+  testWidgets('attach_waits_for_a_switch', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost()
       ..nextAttachments = [
@@ -452,7 +454,6 @@ void main() {
     host.routeController.add('chat:8');
     await tester.pump();
     expect(gateway.calls, contains('openConversation(8)'));
-    expect(find.byType(InputChip), findsNothing);
     // Nothing is imported until Rust shows a conversation again.
     await pickFiles(tester);
     expect(find.text('Open a conversation first.'), findsOneWidget);
@@ -461,9 +462,9 @@ void main() {
       1,
     );
   });
-  // Plan 2a final fix wave (Task 0 ruling): a requested switch that fails leaves Rust on the
-  // conversation shown, so its staged files come back and attaching works again.
-  testWidgets('staged_restored_when_open_fails', (tester) async {
+  // A requested switch that fails leaves Rust on the conversation shown, so attaching works
+  // again.
+  testWidgets('staged_kept_when_open_fails', (tester) async {
     final gateway = FakeGateway()
       ..failOn['openConversation'] = const UiError(
         code: 'invalid',
@@ -492,7 +493,7 @@ void main() {
     );
   });
 
-  testWidgets('staged_restored_when_new_conversation_fails', (tester) async {
+  testWidgets('staged_kept_when_new_conversation_fails', (tester) async {
     final gateway = FakeGateway()
       ..failOn['newConversation'] = const UiError(
         code: 'failed',
@@ -914,6 +915,7 @@ class _TurnGateway extends FakeGateway {
   @override
   Future<UiSubmitResult> submit(
     String text, {
+    required String conversationId,
     List<String> attachments = const [],
     String? skill,
     String? template,

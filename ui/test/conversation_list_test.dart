@@ -218,7 +218,11 @@ void main() {
     await tester.tap(find.text('Trip'));
     await tester.pump();
     expect(gateway.calls.last, 'openConversation(3)');
-    expect(find.byType(InputChip), findsNothing);
+    // Send is off until Rust shows the conversation asked for.
+    final send = find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == 'Send',
+    );
+    expect(tester.widget<IconButton>(send).onPressed, isNull);
     expect(
       find.byType(NavigationDrawer),
       findsOneWidget,

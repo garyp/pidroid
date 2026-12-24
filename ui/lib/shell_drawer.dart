@@ -53,8 +53,8 @@ class ShellDrawer extends StatefulWidget {
   /// Called with a conversation's id once Rust shows it (a row, or New conversation).
   final void Function(String id) onOpen;
 
-  /// Called before Rust is asked to show conversation `id` (`null`: a new one), so what
-  /// belongs to the conversation shown before (the composer's staged files) goes at once.
+  /// Called before Rust is asked to show conversation `id` (`null`: a new one), so nothing
+  /// can act on the conversation being left (the composer's Send and Stop turn off).
   final void Function(String? id)? onRequest;
 
   /// Called when the request [onRequest] announced failed: Rust still shows the conversation

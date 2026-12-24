@@ -150,7 +150,8 @@ Future<void> setConversationMeta({
 /// Loads a page of earlier entries; `false` when nothing was added.
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
-/// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
+/// Submits composer text to conversation `conversation_id` (the one on screen when Send was
+/// tapped; an empty one is `invalid`, an unknown one `failed`) with `attachments` (the VFS paths [`import_attachment`] returned, at
 /// most 8), `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`) and
 /// `template` (a prompt template the picker offered: a [`UiTemplate`]'s name), and waits until
 /// it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no skill named
@@ -158,11 +159,13 @@ Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 /// (`NotFound: no prompt named <name>`), an expansion over 256 KiB `limit`; nothing is admitted
 /// then. An admitted input whose run fails is `Failed` (with the reason), not an error.
 Future<UiSubmitResult> submit({
+  required String conversationId,
   required String text,
   required List<String> attachments,
   String? skill,
   String? template,
 }) => RustLib.instance.api.crateUiApiSubmit(
+  conversationId: conversationId,
   text: text,
   attachments: attachments,
   skill: skill,
@@ -421,14 +424,12 @@ Future<void> retryNotice({required PlatformInt64 id}) =>
 Future<void> stopBlockedTasks({required PlatformInt64 id}) =>
     RustLib.instance.api.crateUiApiStopBlockedTasks(id: id);
 
-/// **Stop** in the composer while a turn or an extension run is live: aborts the work of the
-/// conversation each running [`submit`] went to (the one Rust resolved, whatever the UI shows
-/// meanwhile) and of `conversation_id`, the conversation the UI shows, when it has live runs (its
-/// runs end and their dialogs go), and discards the runtime (as after a crash) if a turn has not
-/// ended within about 10 s. The stopped turn's submit then returns [`UiSubmitStatus::Stopped`]
-/// (or, after a discard, throws). Nothing running: nothing is stopped. `not_running` while
-/// PiDroid starts.
-Future<void> stopTurn({String? conversationId}) =>
+/// **Stop** in the composer or a run's dialog: aborts the work of conversation
+/// `conversation_id` and no other (its extension runs end and their dialogs go), and discards
+/// the runtime (as after a crash) if a turn has not ended within about 10 s. The stopped turn's
+/// [`submit`] then returns [`UiSubmitStatus::Stopped`] (or, after a discard, throws). An idle
+/// conversation is left as it is. `not_running` while PiDroid starts.
+Future<void> stopTurn({required String conversationId}) =>
     RustLib.instance.api.crateUiApiStopTurn(conversationId: conversationId);
 
 /// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it
