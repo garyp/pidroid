@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/safe_markdown.dart';
 import 'package:pidroid/settings/about_page.dart';
+import 'package:pidroid/settings/whats_new_page.dart';
 
 import 'fake_gateway.dart';
 import 'settings_test.dart' show pumpPage;
@@ -54,6 +55,23 @@ void main() {
     expect(
       find.textContaining('The daily budget is not a limit in money.'),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('whats_new_shows_bundled_changelog', (tester) async {
+    await pumpPage(tester, AboutPage(host: FakeHost(), gateway: FakeGateway()));
+    await tester.tap(find.text("What's new"));
+    await tester.pumpAndSettle();
+    expect(find.byType(WhatsNewPage), findsOneWidget);
+    expect(find.byType(SafeMarkdown), findsOneWidget);
+    expect(find.textContaining('2.0.0'), findsOneWidget);
+  });
+
+  // scripts/gen-notices.mjs copies the changelog; an entry added without rerunning it fails here.
+  test('bundled_changelog_is_current', () {
+    expect(
+      File('assets/about/changelog.md').readAsStringSync(),
+      File('../docs/CHANGELOG.md').readAsStringSync(),
     );
   });
 
