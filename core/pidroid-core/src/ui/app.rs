@@ -1082,7 +1082,7 @@ impl App {
         let now_ms = crate::broker::Clock::now_ms(&crate::broker::SystemClock) as i64;
         // The title is the user's first message: it may hold a key, so the file name, the subject
         // and the manifest are built from the redacted one.
-        let title = export_bug::redact_text(&secrets, &title);
+        let title = export_bug::redact_title(&secrets, &title);
         let name = export_bug::bug_report_file_name(&title, &exported_at[..10]);
         let subject = export_bug::bug_report_subject(&title);
         let (path, bytes) = tokio::task::spawn_blocking(move || {
