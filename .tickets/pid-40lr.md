@@ -47,3 +47,9 @@ Compact tool calls (pid-7zpp), conversation list (pid-0ec5), body search (pid-xc
 
 Every P1 child is closed and meets the conditions above.
 
+
+## Notes
+
+**2026-12-24T17:40:29Z**
+
+2.2.0 release notes (PR 187, pid-fuhk, pid-omu6): (1) Permission for a folder alone no longer lets anything delete, move or rename it with its contents: PiDroid asks for the contents too. An empty shared folder needs recursive to be deleted. (2) PiDroid now has delete_file and move_file tools. An installed extension with a tool of either name is turned off at the next start, with a notice saying to rename the tool and install it again; its files stay.

@@ -206,6 +206,14 @@ pub fn fs(vfs: &str) -> Result<ResourcePath, PathError> {
     Ok(ResourcePath(format!("/fs{normalized}")))
 }
 
+/// `fs(vfs)` + `/`: what the folder `vfs` holds, which taking it away (a recursive remove, a
+/// move or a rename of the folder) writes. No file has this path, so it collides with no name.
+/// An exact grant on the folder's path does not cover it; a prefix grant on the folder or
+/// above does.
+pub fn fs_contents(vfs: &str) -> Result<ResourcePath, PathError> {
+    Ok(ResourcePath(format!("{}/", fs(vfs)?.0)))
+}
+
 /// The host of an `http(s)` URL as a path segment: a DNS name lowercased (as `url` gives it,
 /// IDNA included) with its labels reversed; an IP literal, a single-label host and a trailing-dot
 /// host as they are. Refuses other schemes, credentials and empty labels.
@@ -369,7 +377,10 @@ pub fn parse(s: &str) -> Result<ResourcePath, PathError> {
     let (root, tail) = rest.split_once('/').unwrap_or((rest, ""));
     let root = Root::parse(root).ok_or_else(|| bad(format!("{s:?} has no known root")))?;
     let built = match root {
-        Root::Fs => fs(&s["/fs".len()..]),
+        Root::Fs => match s["/fs".len()..].strip_suffix('/') {
+            Some(folder) => fs_contents(folder),
+            None => fs(&s["/fs".len()..]),
+        },
         Root::Net => parse_http("/net", tail, s),
         Root::Mcp => match tail.split('/').collect::<Vec<_>>()[..] {
             [server, tool] => mcp(server, tool),
@@ -486,6 +497,11 @@ impl ResourcePath {
     /// The VFS path of an `fs` path: `/files/a.md` for `/fs/files/a.md`.
     pub fn vfs_path(&self) -> Option<&str> {
         (self.root() == Root::Fs).then(|| &self.0["/fs".len()..])
+    }
+
+    /// The VFS folder whose contents this path names ([`fs_contents`]).
+    pub fn contents_of(&self) -> Option<&str> {
+        self.vfs_path()?.strip_suffix('/')
     }
 
     /// The byte range of the host segment of a `net` or `http(s)` `/device/open` path.

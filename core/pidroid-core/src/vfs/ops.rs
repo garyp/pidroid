@@ -15,7 +15,7 @@ use super::path::{normalize_lexical, DISK_MOUNTS};
 use super::{file_info, is_dir, parse_args, shared, FsError, PathArgs, Resolved, Vfs};
 use crate::boundary::Bufs;
 use crate::broker::capability::{FsOp, Mount};
-use crate::ext::snapshot::rename_no_replace;
+use crate::rename::rename_no_replace;
 use crate::host_args::{lenient, safe_uint};
 
 /// Where `vfs_temp` creates its files and directories.
@@ -235,7 +235,7 @@ pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     Ok(json!({}))
 }
 
-/// `vfs_move`: [`rename`] for the agent's `move` tool. It never replaces what is at `to`, stays
+/// `vfs_move`: [`rename`] for the agent's `move_file` tool. It never replaces what is at `to`, stays
 /// inside one mount, and creates the missing parent folders of `to`, removing them again if the
 /// move fails. `/shared` has no rename.
 pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {

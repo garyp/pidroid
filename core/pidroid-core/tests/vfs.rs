@@ -802,7 +802,7 @@ async fn move_needs_write_on_both_paths() {
 }
 
 /// Permission to write a folder's own path is not permission to take away what is in it: a
-/// recursive remove and a folder move need `write` on `<folder>/*`, which a grant below the
+/// recursive remove and a folder move need `write` on `<folder>/`, which a grant below the
 /// folder covers and an exact grant on it does not.
 #[tokio::test]
 async fn an_exact_folder_grant_does_not_cover_its_contents() {
@@ -850,7 +850,7 @@ async fn an_exact_folder_grant_does_not_cover_its_contents() {
             matching: Match::Exact,
             ..fs_grant(
                 Verb::Write,
-                "/files/proj/d/*",
+                "/files/proj/d/",
                 Mode::Allow,
                 GrantScope::Always,
             )
@@ -858,6 +858,38 @@ async fn an_exact_folder_grant_does_not_cover_its_contents() {
         .unwrap();
     mv().await.unwrap();
     assert!(proj.join("e/a").is_file());
+}
+
+/// `*` is an ordinary file name: permission to write that file is not permission for the
+/// folder's contents.
+#[tokio::test]
+async fn a_file_named_star_is_a_file() {
+    let f = Fixture::new().await;
+    let proj = f.vfs_dir().join("files/proj");
+    std::fs::create_dir_all(proj.join("d")).unwrap();
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            matching: Match::Exact,
+            ..fs_grant(
+                Verb::Write,
+                "/files/proj/d/*",
+                Mode::Allow,
+                GrantScope::Always,
+            )
+        })
+        .unwrap();
+    f.write("/files/proj/d/*", b"x").await.unwrap();
+    assert_err(
+        f.call(
+            "vfs_remove",
+            json!({"path": "/files/proj/d", "recursive": true}),
+        )
+        .await,
+        "permission_denied",
+        "CapabilityRequired",
+    );
+    assert!(proj.join("d/*").is_file());
 }
 
 /// A move onto itself, and one through a file, are refused as what they are.
@@ -1454,8 +1486,8 @@ async fn shared_write_mkdir_remove() {
     let s = Shared::new().await;
     s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     let mut k = String::new();
-    // `d/*` is what a recursive remove of `d` asks for.
-    for path in ["/shared/docs/d", "/shared/docs/d/b.txt", "/shared/docs/d/*"] {
+    // `d/` is what a recursive remove of `d` asks for.
+    for path in ["/shared/docs/d", "/shared/docs/d/b.txt", "/shared/docs/d/"] {
         k = lease(
             &s.f.agent,
             "t1",

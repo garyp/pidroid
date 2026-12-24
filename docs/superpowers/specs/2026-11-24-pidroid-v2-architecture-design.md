@@ -358,6 +358,8 @@ Since Phase 6a every side effect is a **request** `{verb, path, args}`, and ever
 
 **Paths** are absolute and `/`-separated. The first segment is a namespace root: `fs`, `net`, `mcp`, `model`, `ui` or `device`; anything else is refused. Rust owns the grammar: one builder per root (`broker::path`), and a path its builder would not write is **refused, never fixed**. The runtime builds paths with helpers that mirror Rust's (`runtime-js/src/approvals.ts`); both are pinned by the shared vectors `core/schema/path-vectors.json`. Paths are designations: authority is only in Rust's grants.
 
+An `fs` path ending in `/` (`/fs/files/d/`, `broker::path::fs_contents`) names what the folder holds. Taking a folder away (a recursive remove, a folder move or rename) writes it, so an exact grant on the folder's own path does not cover its contents, while a prefix grant on the folder or above does. No file has such a path.
+
 | Path | Verb | Default | Family root (deny and ask granularity) |
 |---|---|---|---|
 | `/fs/workspace/<rest>` | read / write | allow / allow | `read /fs/workspace`, `write /fs/workspace` |

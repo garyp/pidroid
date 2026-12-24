@@ -79,7 +79,7 @@ pub fn user_template_count(files_root: &Path) -> std::io::Result<usize> {
 /// created exclusively), which is then hard-linked to `<name>.md` (`link(2)` fails
 /// [`std::io::ErrorKind::AlreadyExists`] on an existing name) and removed. Where the platform
 /// refuses hard links (`EPERM`/`EACCES`), it is renamed with `RENAME_NOREPLACE` instead
-/// ([`crate::ext::snapshot::rename_no_replace`]), also create-only; a file system with neither
+/// ([`crate::rename::rename_no_replace`]), also create-only; a file system with neither
 /// fails the write rather than risk replacing.
 pub fn write_new_template(files_root: &Path, name: &str, text: &str) -> std::io::Result<()> {
     let invalid = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, m.to_owned());
@@ -108,7 +108,7 @@ pub fn write_new_template(files_root: &Path, name: &str, text: &str) -> std::io:
     tmp.as_file().sync_all()?;
     match std::fs::hard_link(tmp.path(), &target) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            crate::ext::snapshot::rename_no_replace(tmp.path(), &target)?;
+            crate::rename::rename_no_replace(tmp.path(), &target)?;
         }
         r => r?,
     }

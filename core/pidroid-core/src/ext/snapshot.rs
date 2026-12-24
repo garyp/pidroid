@@ -2,6 +2,7 @@
 //! with the snapshot caps, hashed for the card and the pin, and written into place.
 
 use std::collections::BTreeMap;
+use crate::rename::rename_no_replace;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -462,27 +463,6 @@ fn hidden(dir: &Path, what: &str) -> std::io::Result<PathBuf> {
     let mut hidden = std::ffi::OsString::from(format!(".pidroid-{what}-"));
     hidden.push(name);
     Ok(dir.with_file_name(hidden))
-}
-
-/// Renames `from` to `to` only if `to` does not exist: `renameat2(RENAME_NOREPLACE)`, atomic,
-/// failing [`std::io::ErrorKind::AlreadyExists`] (also for a non-empty target). A file system
-/// without that flag (`EINVAL`, `ENOSYS`) fails [`std::io::ErrorKind::Unsupported`]: no
-/// replacing rename is tried here ([`Snapshot::create_at`] decides what to do for a folder).
-pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    use rustix::fs::{renameat_with, RenameFlags, CWD};
-    use rustix::io::Errno;
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(()),
-        Err(Errno::EXIST) | Err(Errno::NOTEMPTY) => Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "already exists",
-        )),
-        Err(Errno::INVAL) | Err(Errno::NOSYS) => Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "the file system cannot rename without replacing",
-        )),
-        Err(e) => Err(e.into()),
-    }
 }
 
 /// Flushes the renames in `dir`'s parent.

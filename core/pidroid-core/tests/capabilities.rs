@@ -290,6 +290,12 @@ fn card_lines() {
     );
     check(
         req(Verb::Write, "/fs/files/photos/*", None).unwrap(),
+        "change files at /files/photos/*",
+        Some("/files/photos/*"),
+        &[],
+    );
+    check(
+        req(Verb::Write, "/fs/files/photos/", None).unwrap(),
         "delete or move everything in /files/photos",
         Some("/files/photos"),
         &[],

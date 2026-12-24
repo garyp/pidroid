@@ -9,22 +9,22 @@ both the latest published on 2026-12-24, ship no delete or move tool. pi-durable
 
 ## Design
 
-- `fs-tools` adds `delete {path, recursive?}` and `move {from, to}`. Codemode reaches both as nested tool calls.
-- `delete` is `env.remove`. A folder, even an empty one, needs `recursive: true`. `/shared` files can be deleted.
-- `move` is a new host function, `vfs_move`, behind `VfsExecutionEnv.moveFile`. It never replaces
+- `fs-tools` adds `delete_file {path, recursive?}` and `move_file {from, to}`. Codemode reaches both as nested tool calls.
+- `delete_file` is `env.remove`. A folder, even an empty one, needs `recursive: true`. `/shared` files can be deleted.
+- `move_file` is a new host function, `vfs_move`, behind `VfsExecutionEnv.moveFile`. It never replaces
   (`rename_no_replace`, so there is no check-then-rename race), stays inside one top-level mount, creates the
   destination's missing parent folders (the agent has no mkdir tool) and removes them again if the move fails.
   It is not offered for `/shared`: the provider has no rename (follow-up ticket).
 - `vfs_rename` keeps replacing: atomic writes depend on it.
-- Declarations (`approvals.ts`): `delete` writes `path`; `move` writes `from` and `to`. A call Rust refuses before
+- Declarations (`approvals.ts`): `delete_file` writes `path`; `move_file` writes `from` and `to`. A call Rust refuses before
   authorizing (a mount or shared-tree root, a move across mounts or on `/shared`) declares nothing, so it shows no
   card for something that cannot happen.
 - Permission for a folder's own path is not permission to take away what is in it: an exact grant on a folder (a
   lasting answer on a card that named it) covers that path only. A recursive `vfs_remove` and a folder `vfs_move`
-  and a folder `vfs_rename` therefore need `write <folder>/*`, which a grant below the folder or on a folder above covers, and its card says
+  and a folder `vfs_rename` therefore need `write` on its contents (`/fs<folder>/`, `broker::path::fs_contents`), which a grant below the folder or on a folder above covers, and its card says
   "delete or move everything in <folder>".
 - On `/shared` a folder, even an empty one, needs `recursive` (`SafFs.remove`).
-- An installed extension with a tool named `delete` or `move` stops loading, with the usual notice: release notes.
+- An installed extension with a tool named `delete_file` or `move_file` stops loading, with the usual notice: release notes.
 - No stored format changes.
 
 ## Tasks

@@ -10,7 +10,7 @@ import { lit, num, obj, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Request, Verb } from "./generated/capabilities";
 import { hostCall } from "./host.ts";
-import { fsPath as fsResourcePath, mcpPath, modelPath, netPath, schedulePath, SURFACES_PATH } from "./paths.ts";
+import { fsContentsPath, fsPath as fsResourcePath, mcpPath, modelPath, netPath, schedulePath, SURFACES_PATH } from "./paths.ts";
 import { resolveReadToolPath, toolPath } from "./tool-paths.ts";
 import { resolveVfsPath } from "./vfs-env.ts";
 
@@ -103,6 +103,17 @@ export function fsRequest(verb: "read" | "write", vfs: string): Request[] {
     return [];
   }
   return path === undefined ? [] : [{ verb, path }];
+}
+
+/** `write` on what the folder `vfs` holds, as `fsRequest`. */
+function contentsRequest(vfs: string): Request[] {
+  let path: string | undefined;
+  try {
+    path = fsContentsPath(vfs);
+  } catch {
+    return [];
+  }
+  return path === undefined ? [] : [{ verb: "write", path }];
 }
 
 /** HTTP methods that only look (Rust `Verb::for_method`): `read`; every other method is `call`. */
@@ -287,11 +298,11 @@ async function isFolder(vfs: string): Promise<boolean> {
 }
 
 /**
- * What a call that takes `vfs` away writes: a folder's contents go by their own name, `<folder>/*` (Rust
- * `authorize_contents`), which permission for the folder's path does not cover. Where the kind is unknown the path is
- * declared, and Rust asks for the contents itself.
+ * What a call that takes `vfs` away writes: a folder goes by its contents (Rust `authorize_contents`), which
+ * permission for the folder's path does not cover. Where the kind is unknown the path is declared, and Rust asks for
+ * the contents itself.
  */
-const taken = async (vfs: string): Promise<Request[]> => fsRequest("write", (await isFolder(vfs)) ? `${vfs}/*` : vfs);
+const taken = async (vfs: string): Promise<Request[]> => ((await isFolder(vfs)) ? contentsRequest(vfs) : fsRequest("write", vfs));
 
 // Rust refuses a mount root, and a move across mounts, onto or into itself or on `/shared`, before it authorizes
 // anything: those calls declare nothing, so no card asks about something that cannot happen.
@@ -301,7 +312,7 @@ const fsDelete: Declare = async (args, cwd) => {
   if (isRoot(path)) return [];
   if (args.recursive !== true) return fsRequest("write", path);
   // Rust asks for the contents of anything removed recursively on `/shared`.
-  return mountOf(path) === "/shared" ? fsRequest("write", `${path}/*`) : taken(path);
+  return mountOf(path) === "/shared" ? contentsRequest(path) : taken(path);
 };
 
 const fsMove: Declare = async (args, cwd) => {
@@ -324,8 +335,8 @@ function fsPathOrCwd(op: "read" | "write"): Declare {
 declareCapabilities("read", fsExisting("read"));
 declareCapabilities("write", fsPath("write"));
 declareCapabilities("edit", fsExisting("write"));
-declareCapabilities("delete", fsDelete);
-declareCapabilities("move", fsMove);
+declareCapabilities("delete_file", fsDelete);
+declareCapabilities("move_file", fsMove);
 // The fs-search built-in (Task 7): reads under `path`, or under the cwd without one.
 declareCapabilities("grep", fsPathOrCwd("read"));
 declareCapabilities("find", fsPathOrCwd("read"));

@@ -393,6 +393,12 @@ impl Request {
         Self::new(verb, path, None)
     }
 
+    /// `<verb>` on what the folder `vfs` holds ([`path::fs_contents`]).
+    pub fn fs_contents(verb: Verb, vfs: &str) -> Result<Self, RequestError> {
+        let path = path::fs_contents(vfs).map_err(|e| bad(e.0))?;
+        Self::new(verb, path, None)
+    }
+
     /// The page request `method url`: `read` for `GET`/`HEAD`, else `call`, on the path of `url`.
     pub fn net(method: &str, url: &str) -> Result<Self, RequestError> {
         let upper = method.to_ascii_uppercase();
