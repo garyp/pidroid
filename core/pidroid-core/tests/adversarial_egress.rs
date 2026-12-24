@@ -608,8 +608,7 @@ async fn probe_fetch(
 }
 
 fn plain() -> reqwest::Client {
-    #[allow(deprecated)] // ring has no post-quantum key exchange; see rustls 0.23.48
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 

@@ -1534,7 +1534,7 @@ async fn p256_natives_refuse_malformed_input_without_panicking() {
            const spkiErrors = junk.map((d) => thrown(() => N.p256PointFromSpki(d)));
            const badPoints = [new Uint8Array(0), point.subarray(0, 64), new Uint8Array(65), new Uint8Array(65).fill(4)]
              .map((p) => thrown(() => N.p256VerifyDer(p, msg, sig)));
-           // Off the curve: ring refuses it at verify time, which is false.
+           // Off the curve: aws-lc-rs refuses it at verify time, which is false.
            const offCurve = new Uint8Array(65).fill(1); offCurve[0] = 4;
            return {{ spkiErrors, badPoints, p384: thrown(() => N.p256PointFromSpki(p384)),
                     offCurve: N.p256VerifyDer(offCurve, msg, sig), args: thrown(() => N.p256VerifyDer("x", msg, sig)) }};"#

@@ -1,4 +1,4 @@
-//! Natives behind `crypto.subtle` (globals.js), over `ring`.
+//! Natives behind `crypto.subtle` (globals.js), over `aws-lc-rs`.
 //!
 //! Key material stays here. JS holds only a `u32` handle per `CryptoKey`, in a table private to
 //! the context; no native returns secret bytes, and the one export is a public key's SPKI.
@@ -6,19 +6,19 @@
 //! Errors reach JS as `Error`s whose message is `<DOMException name>: <text>`, which globals.js
 //! turns into a `DOMException`.
 //!
-//! ring has no SPKI parser, so [`parse_spki`] reads the DER of the few key types the subset
+//! [`parse_spki`] reads the DER of the few key types the subset
 //! takes (EC P-256 and P-384, RSA, Ed25519). It checks structure and the algorithm OIDs, and
-//! leaves the point and the modulus to ring, which rejects bad ones at verify time.
+//! leaves the point and the modulus to aws-lc-rs, which rejects bad ones at verify time.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use ring::{aead, hmac, signature};
+use aws_lc_rs::{aead, hmac, signature};
 use rquickjs::{Ctx, Exception, Function, Object, TypedArray};
 
 use super::natives::bytes_arg;
 
-/// Smallest and largest RSA modulus `ring` verifies.
+/// Smallest and largest RSA modulus `aws-lc-rs` verifies.
 const RSA_MIN_BITS: usize = 2048;
 const RSA_MAX_BITS: usize = 8192;
 
@@ -385,7 +385,7 @@ fn verify(key: &Key, scheme: &str, hash: &str, salt: i64, sig: &[u8], data: &[u8
     let mismatch = || err("InvalidAccessError", "the key does not fit the algorithm");
     match (scheme, key) {
         ("ECDSA", Key::Ec { curve, point }) => {
-            // WebCrypto signatures are IEEE P1363. ring checks that form only for a curve with
+            // WebCrypto signatures are IEEE P1363. aws-lc-rs checks that form only for a curve with
             // its own hash; the other two pairs go through its DER verifiers.
             let (alg, der): (&'static dyn signature::VerificationAlgorithm, bool) =
                 match (curve, hash) {
@@ -420,7 +420,7 @@ fn verify(key: &Key, scheme: &str, hash: &str, salt: i64, sig: &[u8], data: &[u8
                 .is_ok())
         }
         ("RSA-PSS", Key::Rsa { der, .. }) => {
-            // ring verifies PSS with a salt as long as the digest and MGF1 over the same hash.
+            // aws-lc-rs verifies PSS with a salt as long as the digest and MGF1 over the same hash.
             let len = digest_len(hash)?;
             if usize::try_from(salt) != Ok(len) {
                 return Err(err(
