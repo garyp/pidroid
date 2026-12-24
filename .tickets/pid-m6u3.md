@@ -1,8 +1,8 @@
 ---
 id: pid-m6u3
-status: in_progress
+status: closed
 deps: [pid-prqv]
-links: [pid-prqv]
+links: [pid-prqv, pid-fj19]
 created: 2026-12-19T00:00:00Z
 type: bug
 priority: 1

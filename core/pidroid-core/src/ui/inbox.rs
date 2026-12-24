@@ -188,6 +188,13 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
                 .unwrap_or_else(|| "PiDroid could not install the change you approved.".into()),
         ),
+        NoticeKind::SourceProposalDropped => (
+            "A proposed code change was dropped".into(),
+            n.detail["reason"]
+                .as_str()
+                .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
+                .unwrap_or_else(|| "Ask the assistant to propose it again.".into()),
+        ),
         // The generation number is Rust's own (the watchdog stored it).
         NoticeKind::SourceBootFallback => (
             "PiDroid went back to its original code".into(),

@@ -1,6 +1,6 @@
 ---
 id: pid-prqv
-status: in_progress
+status: closed
 deps: []
 links: [pid-m6u3]
 created: 2026-12-19T00:00:00Z
@@ -37,3 +37,7 @@ After propose_source_change succeeds, a source card appears in the Inbox without
 **2026-12-24T15:46:39Z**
 
 Reproduce with a failing test before fixing. The live path looks wired (publish bumps a change counter the Inbox watches); an unconfirmed guess is that the agent owns the store, so closing the agent or losing the process drops the card silently. Persisting proposals (pid-m6u3) could hide a second bug.
+
+**2026-12-24T17:49:10Z**
+
+Cause: the pending source change was held only in memory, and the app closes the agent while it only waits for the user with no UI attached, so the card was lost. Reproduced by tests in core/pidroid-core/tests/source_card.rs; fixed by pid-m6u3's persistence.

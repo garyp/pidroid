@@ -29,3 +29,7 @@ Product decision (2026-12-24): extension proposals only; skill and source propos
 **2026-12-24T15:50:08Z**
 
 Schema: share one policy.db version bump and one migration from 2.1.0 with pid-m6u3 and pid-lk8i.
+
+**2026-12-24T17:51:32Z**
+
+policy.db 14 adds proposal tables in the SINCE_2_1_0 step (PR 188). Architecture review (2026-12-24): a later schema change before 2.2.0 bumps the version while still extending that one step, so dev databases get the clear Clear storage error.

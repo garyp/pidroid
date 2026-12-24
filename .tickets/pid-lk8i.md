@@ -21,3 +21,9 @@ Start now (product, 2026-12-24). It needs two open pull requests: 185 (ui/lib/co
 
 After the app is killed and reopened, each conversation shows the draft it had; a missing attachment file is dropped without an error that blocks the draft; a backup holds no drafts.
 
+
+## Notes
+
+**2026-12-24T17:51:32Z**
+
+policy.db 14 adds proposal tables in the SINCE_2_1_0 step (PR 188). Architecture review (2026-12-24): a later schema change before 2.2.0 bumps the version while still extending that one step, so dev databases get the clear Clear storage error.

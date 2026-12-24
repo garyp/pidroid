@@ -1762,7 +1762,7 @@ fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
             .smoke
             .iter()
             .map(|s| UiSmokeStep {
-                name: s.name.into(),
+                name: s.name.clone().into(),
                 ok: s.ok,
                 detail: s.detail.clone(),
             })

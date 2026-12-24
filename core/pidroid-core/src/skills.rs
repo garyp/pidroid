@@ -49,13 +49,15 @@
 //! - **Proposals** (plan 2d Task 6, owner answer 3): host function `skill_propose` (the
 //!   `skills` built-in's `propose_skill` only, [`SKILLS_EXT`]) snapshots the agent's draft
 //!   `/workspace/skill-drafts/<name>`, read through the VFS under the call's lease, and stages it
-//!   in memory with its Inbox card ([`UiSkillProposal`]): at most [`MAX_PENDING_PROPOSALS`],
+//!   with its Inbox card ([`UiSkillProposal`]): at most [`MAX_PENDING_PROPOSALS`],
 //!   dropped on restart (plan 2d F20). Only the user's answer in the Inbox
 //!   ([`Skills::answer_proposal`]) writes it, through the same write, read-back and record path
 //!   as an imported skill's Turn on.
 //!
 //! JS only discovers and formats; the filter on [`Skills::check`] is UX, not a boundary against
 //! a compromised runtime, which can already read `/files` (plan 2d, Security).
+
+mod proposal_store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -181,7 +183,7 @@ pub const MAX_PROBLEMS: usize = 32;
 /// Where the agent drafts skill `<name>` for `propose_skill`.
 pub const SKILL_DRAFTS: &str = "/workspace/skill-drafts";
 /// Most skill proposals waiting for an answer at once (as extensions', `ext::store`
-/// `MAX_PENDING`); they live in memory only (plan 2d F20).
+/// `MAX_PENDING`).
 pub const MAX_PENDING_PROPOSALS: usize = 8;
 
 const LOG: &str = "pidroid::skills";
@@ -1122,8 +1124,10 @@ pub struct Skills {
     /// the same directory at once.
     writing: Mutex<()>,
     /// Skills the agent proposed and the user has not answered, oldest first
-    /// ([`Skills::propose`]); in memory only, so a restart drops them (plan 2d F20).
+    /// ([`Skills::propose`]).
     proposals: Mutex<Vec<(UiSkillProposal, Staged)>>,
+    /// Where they are kept across restarts ([`Skills::attach_proposals`]); none: in memory only.
+    kept: OnceLock<proposal_store::ProposalStore>,
     /// Moves on every change of `proposals` ([`Skills::proposal_changes`]).
     proposal_changes: watch::Sender<u64>,
     /// Test-only ([`Skills::debug_hold_propose`]): `skill_propose` signals the first and
@@ -1195,12 +1199,66 @@ impl Skills {
             staged: Mutex::new(Vec::new()),
             writing: Mutex::new(()),
             proposals: Mutex::new(Vec::new()),
+            kept: OnceLock::new(),
             proposal_changes: watch::Sender::new(0),
             #[cfg(feature = "test-hooks")]
             hold: Mutex::new(None),
             extensions: OnceLock::new(),
             ext_skills: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// Keeps proposals in `policy` from now on, and takes back the stored ones. A proposal whose skill is already
+    /// written and approved (the process ended right after Add) is removed; one only written is offered as an update.
+    /// Once.
+    pub(crate) fn attach_proposals(&self, policy: Arc<crate::policy::PolicyStore>) {
+        let kept = proposal_store::ProposalStore::new(policy);
+        let stored = match kept.load() {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!(target: LOG, "reading the skill proposals: {e}");
+                Vec::new()
+            }
+        };
+        let mut list = lock(&self.proposals);
+        for proposal_store::Stored {
+            mut view,
+            snapshot,
+            hash,
+            mut replaces,
+        } in stored
+        {
+            let key = SkillKey::User(view.name.clone());
+            let target = self.user_root().join(&view.name);
+            if read_with(&target, &SKILL_RULES).is_ok_and(|s| s.digest() == hash) {
+                if lock(&self.record).state(&key, USER_VERSION, Some(hash)) == SkillState::On {
+                    if let Err(e) = kept.remove(&view.id) {
+                        log::error!(target: LOG, "removing an added skill proposal: {e}");
+                    }
+                    continue;
+                }
+                replaces = true;
+                view.replaces = true;
+            }
+            let staged = Staged {
+                key,
+                version: USER_VERSION.into(),
+                snapshot: Some(snapshot),
+                hash,
+                replaces,
+            };
+            list.push((view, staged));
+        }
+        drop(list);
+        let _ = self.kept.set(kept);
+        self.proposal_changes.send_modify(|n| *n += 1);
+    }
+
+    /// Removes proposal `id` from the store. One that stays comes back at the next start.
+    fn forget_proposal(&self, id: &str) {
+        if let Some(Err(e)) = self.kept.get().map(|k| k.remove(id)) {
+            log::error!(target: LOG, "removing a skill proposal: {e}");
+        }
     }
 
     /// Lists the skills of `store`'s active versions from now on (plan 2d Task 7), and lets the
@@ -1965,13 +2023,26 @@ impl Skills {
         };
         {
             let mut list = lock(&self.proposals);
-            list.retain(|(p, _)| p.name != name);
-            if list.len() >= MAX_PENDING_PROPOSALS {
+            if list.iter().filter(|(p, _)| p.name != name).count() >= MAX_PENDING_PROPOSALS {
                 return Err(format!(
                     "LimitExceeded: at most {MAX_PENDING_PROPOSALS} skill proposals may wait for \
                      an answer; ask the user to answer one first"
                 ));
             }
+            // Stored before it shows, in place of an earlier proposal of the name.
+            if let Some(kept) = self.kept.get() {
+                let stored = proposal_store::Stored {
+                    view: view.clone(),
+                    snapshot: staged.snapshot.clone().unwrap_or_default(),
+                    hash: staged.hash,
+                    replaces: staged.replaces,
+                };
+                kept.save(&stored).map_err(|e| {
+                    log::error!(target: LOG, "saving a skill proposal: {e}");
+                    "PiDroid could not save the proposal. Try again.".to_string()
+                })?;
+            }
+            list.retain(|(p, _)| p.name != name);
             list.push((view.clone(), staged));
         }
         self.proposal_changes.send_modify(|n| *n += 1);
@@ -1994,8 +2065,7 @@ impl Skills {
     /// The user's answer to proposal `id` in the Inbox (trusted UI only; used once): `add`
     /// writes its snapshot, reads it back and records it reviewed and on ([`Skills::write_and_record`],
     /// as Turn on does for an import); otherwise it is dropped and nothing is written.
-    /// [`SkillsError::NotFound`] when it is no longer waiting (answered, replaced, or dropped by
-    /// a restart).
+    /// [`SkillsError::NotFound`] when it is no longer waiting (answered or replaced).
     pub fn answer_proposal(&self, id: &str, add: bool) -> Result<(), SkillsError> {
         let staged = {
             let mut list = lock(&self.proposals);
@@ -2006,8 +2076,11 @@ impl Skills {
         };
         self.proposal_changes.send_modify(|n| *n += 1);
         if add {
-            self.write_and_record(staged)
+            let written = self.write_and_record(staged);
+            self.forget_proposal(id);
+            written
         } else {
+            self.forget_proposal(id);
             Ok(())
         }
     }

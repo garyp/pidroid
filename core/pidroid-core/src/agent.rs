@@ -1680,6 +1680,7 @@ impl Agent {
         // Extension skills (plan 2d Task 7): the skills of the active versions are listed, and
         // an install records the ones its card showed in full.
         skills.attach_extensions(extensions.clone());
+        skills.attach_proposals(policy.clone());
         let transpile = Arc::new(TranspileCache::new(
             data_dir.ext_js_cache_dir(),
             cfg.converter.clone(),
@@ -1766,6 +1767,24 @@ impl Agent {
             cfg.mcp.clone(),
         );
         let anytype_hook = Arc::new(AgentAnytypeHook::new(Arc::downgrade(&policy)));
+        // The source change the user was asked about, or approved, before the last process ended. After
+        // the reconciliation above, which can change what it is based on.
+        let source_proposals =
+            Arc::new(crate::jsbuild::SourceProposals::persistent(policy.clone()));
+        let unfinished_proposal = {
+            let (root, proposals, policy) = (
+                data_dir.root().to_path_buf(),
+                source_proposals.clone(),
+                policy.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                crate::jsbuild::proposal_recovery::recover(&root, &proposals, &|why| {
+                    notice_proposal(&policy, NoticeKind::SourceProposalDropped, why)
+                })
+            })
+            .await
+            .unwrap_or_default()
+        };
         let settings = Settings {
             tokens,
             mcp: cfg.mcp,
@@ -1907,7 +1926,7 @@ impl Agent {
             skills,
             transpile,
             tests,
-            source_proposals: Default::default(),
+            source_proposals,
             candidate_env,
             known: KnownExtensions::default(),
             ext_tools: ExtTools::default(),
@@ -2019,6 +2038,7 @@ impl Agent {
             Arc::downgrade(&settings),
             Arc::downgrade(&parts),
             turns.clone(),
+            unfinished_proposal,
         ));
         Ok(Self {
             settings,
@@ -4122,46 +4142,121 @@ impl crate::jsbuild::InstallHost for AgentHost {
     }
 }
 
+/// The wait before a proposal that could not be built just now is tried again; it doubles after each try.
+const PROPOSAL_RETRY: Duration = Duration::from_secs(60);
+/// Most tries of one build by one agent before its proposal is given up.
+const PROPOSAL_TRIES: u32 = 5;
+
+/// Files notice `kind` with `reason`, Rust's text for the user.
+fn notice_proposal(policy: &PolicyStore, kind: NoticeKind, reason: &str) {
+    log::warn!(target: "pidroid::agent", "a source change was not installed: {reason}");
+    if let Err(e) = policy.add_notice(kind, json!({ "reason": reason })) {
+        log::error!(target: "pidroid::agent", "filing the notice: {e}");
+    }
+}
+
 /// Installs the source change the user approved, whenever one waits ([`crate::jsbuild::install_snapshot`]); a failure is
-/// an Inbox notice with the reason. Holds the agent only weakly between attempts.
+/// an Inbox notice with the reason. First finishes the evaluation a stopped process left (`unfinished`). A build that
+/// cannot run just now is tried [`PROPOSAL_TRIES`] times. Holds the agent only weakly between attempts.
 async fn install_when_approved(
     settings: Weak<Settings>,
     parts: Weak<RwLock<Parts>>,
     turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
+    mut unfinished: Option<crate::jsbuild::proposal_recovery::Unfinished>,
 ) {
+    use crate::jsbuild::proposal_recovery::{build_approved, evaluate_again, Again, BuildFailure};
     let Some(mut changes) = settings.upgrade().map(|s| s.source_proposals.subscribe()) else {
         return;
     };
+    // Failed tries since the last build that ran.
+    let mut tries = 0;
     loop {
-        {
-            let (Some(settings), Some(parts)) = (settings.upgrade(), parts.upgrade()) else {
-                return;
-            };
-            if let Some(id) = settings.source_proposals.approved_id() {
-                let policy = settings.policy.clone();
-                let env = AgentHost {
-                    settings,
-                    parts,
-                    turns: turns.clone(),
-                }
-                .env();
-                match crate::jsbuild::install_snapshot(&env, &id).await {
-                    Ok(generation) => {
-                        log::info!(target: "pidroid::agent", "installed source generation {generation}")
+        let mut retry = false;
+        if let (Some(settings), Some(u)) = (settings.upgrade(), unfinished.take()) {
+            let again = evaluate_again(
+                &settings.candidate_env,
+                settings.data_dir.root(),
+                &settings.source_proposals,
+                u,
+            )
+            .await;
+            match again {
+                Again::Done(why) => {
+                    tries = 0;
+                    if let Some(why) = why {
+                        notice_proposal(&settings.policy, NoticeKind::SourceProposalDropped, why);
                     }
-                    Err(e) => {
-                        log::error!(target: "pidroid::agent", "installing the source change: {e}");
-                        if let Err(n) = policy.add_notice(
-                            NoticeKind::SourceInstallFailed,
-                            json!({ "reason": e.to_string() }),
-                        ) {
-                            log::error!(target: "pidroid::agent", "filing the notice: {n}");
-                        }
+                }
+                Again::Retry(u) if tries + 1 < PROPOSAL_TRIES => {
+                    unfinished = Some(u);
+                    retry = true;
+                }
+                Again::Retry(u) => {
+                    if let Some(why) = u.give_up(&settings.source_proposals) {
+                        notice_proposal(&settings.policy, NoticeKind::SourceProposalDropped, why);
                     }
                 }
             }
         }
-        if changes.changed().await.is_err() {
+        // Scoped so that nothing strong is held while waiting.
+        {
+            let (Some(strong), Some(strong_parts)) = (settings.upgrade(), parts.upgrade()) else {
+                return;
+            };
+            if let Some(id) = strong.source_proposals.approved_id() {
+                let policy = strong.policy.clone();
+                let built = build_approved(
+                    &strong.candidate_env,
+                    strong.data_dir.root(),
+                    &strong.source_proposals,
+                    tries + 1 >= PROPOSAL_TRIES,
+                )
+                .await;
+                match built {
+                    Ok(()) => {
+                        tries = 0;
+                        let env = AgentHost {
+                            settings: strong,
+                            parts: strong_parts,
+                            turns: turns.clone(),
+                        }
+                        .env();
+                        match crate::jsbuild::install_snapshot(&env, &id).await {
+                            Ok(generation) => {
+                                log::info!(target: "pidroid::agent", "installed source generation {generation}")
+                            }
+                            Err(e) => notice_proposal(
+                                &policy,
+                                NoticeKind::SourceInstallFailed,
+                                &e.to_string(),
+                            ),
+                        }
+                    }
+                    Err(BuildFailure::Failed(reason)) => {
+                        tries = 0;
+                        notice_proposal(&policy, NoticeKind::SourceInstallFailed, &reason);
+                    }
+                    Err(BuildFailure::Retry(why)) => {
+                        log::warn!(target: "pidroid::agent", "building the approved change: {why}");
+                        if tries == 0 {
+                            notice_proposal(
+                                &policy,
+                                NoticeKind::SourceInstallFailed,
+                                "PiDroid could not build the change you approved just now. It will try again.",
+                            );
+                        }
+                        retry = true;
+                    }
+                }
+            }
+        }
+        if retry {
+            tries += 1;
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { return },
+                _ = tokio::time::sleep(PROPOSAL_RETRY * 2u32.pow(tries - 1)) => {}
+            }
+        } else if changes.changed().await.is_err() {
             return;
         }
     }

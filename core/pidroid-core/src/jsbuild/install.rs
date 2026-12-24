@@ -125,6 +125,9 @@ fn write_generation(
     now_ms: u64,
 ) -> Result<(u64, Option<u64>), InstallError> {
     let Approved { staged, report, .. } = approved;
+    let Some(report) = report else {
+        return Err(InstallError::NotWhatWasShown);
+    };
     // The report is of this snapshot, the snapshot is the one that was pinned, and the candidate passed.
     let pinned = staged.proposed.digest;
     if report.digest != pinned
@@ -213,10 +216,14 @@ pub async fn install_snapshot(env: &InstallEnv, proposal_id: &str) -> Result<u64
         .take_approved()
         .ok_or(InstallError::NothingApproved)?;
     if approved.id != proposal_id {
+        env.proposals.finish_approved(&approved.id);
         return Err(InstallError::NotWhatWasShown);
     }
-    let (root, now) = (env.root.clone(), env.clock.now_ms());
-    let (id, previous) = blocking(move || write_generation(&root, approved, now)).await?;
+    let (root, now, card) = (env.root.clone(), env.clock.now_ms(), approved.id.clone());
+    let written = blocking(move || write_generation(&root, approved, now)).await;
+    // Written or refused, the approval is used up. A process that dies before this line tries it again.
+    env.proposals.finish_approved(&card);
+    let (id, previous) = written?;
     // From here a crash boots the new generation, once: `active` names it.
     switch_runtime(env, Some(id), previous).await?;
     Ok(id)
@@ -415,7 +422,7 @@ mod tests {
         let report = CandidateReport::for_test_built(&staged);
         let c = make_card(&staged, base, base, &report, COMMIT).unwrap();
         let id = c.id.clone();
-        assert!(env.proposals.publish(seq, c, report));
+        assert!(env.proposals.publish(seq, c, report).unwrap());
         env.proposals.answer(&id, true, |_| true).unwrap();
         id
     }
@@ -565,7 +572,8 @@ mod tests {
         let other = staged(edit(&base, "src/a.ts", "other\n"), None);
         assert!(env
             .proposals
-            .publish(seq, c, CandidateReport::for_test_built(&other)));
+            .publish(seq, c, CandidateReport::for_test_built(&other))
+            .unwrap());
         env.proposals.answer(&id, true, |_| true).unwrap();
         assert_eq!(
             install_snapshot(&env, &id).await,
