@@ -28,6 +28,18 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
 - [ ] **Data compatibility (release-blocking from the second release).** Data written by the last release opens:
   its data-dir fixture (`core/pidroid-core/tests/fixtures/datadir-<version>/`) passes, and every format changed since
   has a migration (`AGENTS.md`, "Data compatibility").
+- [ ] **Changelog (release-blocking).** The agent summarizes everything since the last `v*` tag (`git log
+  <tag>..origin/main` and the merged PRs) as `## <version>` in `docs/CHANGELOG.md`, in the version PR, where the owner
+  reviews it:
+  - `### For you`: changes the user can see or notice.
+  - `### For the agent`: changes PiDroid's own agent can see or use (tools, extension APIs, prompts) that are not
+    already under "For you".
+  - `### Internal`: everything else worth recording, with the bundled versions (pi-ai, Pi Durable, webpki-roots).
+
+  Omit an empty section. Summarize: no list of commits or PRs. Then run `node scripts/gen-notices.mjs` (it copies the
+  file into the app) and `scripts/changelog-section.sh <version>`, which prints the release notes' text. A
+  `versionName` already on `main` but never released gets its entry the same way, followed by a manual "Release" run
+  with `publish`.
 - [ ] **Version.** A PR sets `versionName` in `ui/android/app/build.gradle.kts` to the new version, with no GitHub
   Release yet. `versionCode` follows from it (major * 10000 + minor * 100 + patch), higher than every earlier release.
 
@@ -46,14 +58,14 @@ to one with no `v<versionName>` tag, the "Release" workflow (`.github/workflows/
   committed `RELEASE_CERT_SHA256` (`scripts/release-check.sh`, also in `README.md`);
 - creates the GitHub Release and its tag `v<versionName>` on the merged commit (Obtainium reads it), with
   `pidroid-<version>.apk`, the unstripped native libraries (`pidroid-<version>-symbols.zip`, to symbolicate crash
-  reports) and notes holding the APK's and the certificate's SHA-256, followed by the generated change list.
+  reports) and notes holding the version's `docs/CHANGELOG.md` entry, then the APK's and the certificate's SHA-256.
+  A version to be published with no entry fails the run before the build.
 
 A manual run ("Run workflow", from any branch) builds and checks the same APK as a workflow artifact (kept 7 days),
 with no release. With `publish` set, on `main`, it releases the current `versionName` if it has no release yet: for the
 first release (2.0.0, already the version on `main`) or to retry a failed release run.
 
-- [ ] The run passed; edit the release notes to add the bundled versions (pi-ai, Pi Durable, webpki-roots) and the
-  known limits (`docs/release/known-limits.md`).
+- [ ] The run passed; edit the release notes to add the known limits (`docs/release/known-limits.md`).
 
 ## 3. After the release
 

@@ -92,7 +92,7 @@ rquickjs; Rolldown and oxc; flutter_rust_bridge.
 ## Releases
 
 Signed APKs (arm64) are attached to the GitHub Releases, built by `.github/workflows/release.yml`
-(`docs/release/checklist.md`). The signing certificate's SHA-256, for Obtainium or AppVerifier:
+(`docs/release/checklist.md`), with notes from `docs/CHANGELOG.md`. The signing certificate's SHA-256, for Obtainium or AppVerifier:
 
 ```
 e515cb20c5f944820f74895f14f4dc4b006611c0709014ce7729e6bdb7ef2d62

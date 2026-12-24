@@ -1,5 +1,5 @@
 # The signed release APK (app.pidroid, arm64-v8a). docs/release/checklist.md is the release
-# procedure.
+# procedure. A release's notes are its docs/CHANGELOG.md entry and the APK's checksums.
 # - A push to main that changes versionName (ui/android/app/build.gradle.kts) to one with no
 #   v<versionName> tag builds the APK and publishes it as a GitHub Release, creating the tag. So
 #   merging a version-bump pull request releases.
@@ -78,6 +78,10 @@ jobs:
               fi
               publish=true
             fi
+          fi
+          # A release's notes are its docs/CHANGELOG.md entry: without one, fail before the build.
+          if [ "$publish" = true ]; then
+            scripts/changelog-section.sh "$name" >/dev/null
           fi
           { echo "name=$name"; echo "build=$build"; echo "publish=$publish"; } >>"$GITHUB_OUTPUT"
 
@@ -186,5 +190,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           dir="${{ steps.files.outputs.dir }}"
+          { scripts/changelog-section.sh "$NAME"; echo; cat "$dir/notes.md"; } >"$dir/release-notes.md"
           gh release create "v$NAME" --target "$GITHUB_SHA" --title "PiDroid $NAME" \
-            --notes-file "$dir/notes.md" --generate-notes "$dir"/*.apk "$dir"/*.zip
+            --notes-file "$dir/release-notes.md" "$dir"/*.apk "$dir"/*.zip
