@@ -261,6 +261,36 @@ void main() {
     expect(find.widgetWithText(InputChip, 'a.txt'), findsOneWidget);
   });
 
+  // A follow-up sent while a Stop is in flight would be awaited by that Stop.
+  testWidgets('send_waits_for_a_stop_in_flight', (tester) async {
+    final g = FakeGateway();
+    await _start(tester, g, FakeHost());
+    await _show(tester, g, '7');
+    g.liveController.add(const UiLive(busy: true, slots: []));
+    await tester.pump();
+    g.hold = Completer<void>();
+    await _tap(tester, 'Stop');
+    expect(_button(tester, 'Send').onPressed, isNull);
+    g.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(_button(tester, 'Send').onPressed, isNotNull);
+  });
+
+  testWidgets('a_choice_made_after_a_switch_changes_no_draft', (tester) async {
+    final g = FakeGateway()
+      ..nextTemplates = [const UiTemplate(name: 'review', description: 'd')];
+    await _start(tester, g, FakeHost());
+    await _show(tester, g, '7');
+    await _tap(tester, 'Prompts and skills');
+    await tester.pumpAndSettle();
+    await _show(tester, g, '8');
+    await tester.tap(find.text('review'));
+    await tester.pumpAndSettle();
+    expect(find.byType(InputChip), findsNothing);
+    await _show(tester, g, '7');
+    expect(find.byType(InputChip), findsNothing);
+  });
+
   testWidgets('a_first_send_adopts_the_new_conversation', (tester) async {
     final g = _Turns()..nextConversationId = '9';
     await _start(tester, g, FakeHost());

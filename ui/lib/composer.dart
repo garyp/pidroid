@@ -461,7 +461,11 @@ class _ComposerWidgetState extends State<Composer> {
                   final send = IconButton(
                     tooltip: 'Send',
                     icon: const Icon(Icons.send),
-                    onPressed: widget.enabled ? _send : null,
+                    // A Stop in flight waits for every turn of the conversation to end, a
+                    // follow-up sent meanwhile included.
+                    onPressed: widget.enabled && !_state.stopping.value
+                        ? _send
+                        : null,
                   );
                   if (!widget.busy) return send;
                   return Row(
