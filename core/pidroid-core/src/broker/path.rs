@@ -213,7 +213,9 @@ pub fn fs(vfs: &str) -> Result<ResourcePath, PathError> {
 pub fn fs_contents(vfs: &str) -> Result<ResourcePath, PathError> {
     let folder = fs(vfs)?;
     if folder == folder.family_root() {
-        return Err(bad(format!("{vfs:?} is a mount, which is never taken away")));
+        return Err(bad(format!(
+            "{vfs:?} is a mount, which is never taken away"
+        )));
     }
     Ok(ResourcePath(format!("{}/", folder.0)))
 }
