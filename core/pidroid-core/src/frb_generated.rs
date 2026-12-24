@@ -3122,7 +3122,7 @@ fn wire__crate__ui__api__stop_turn_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_conversation_id = <Option<String>>::sse_decode(&mut deserializer);
+            let api_conversation_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
@@ -3158,6 +3158,7 @@ fn wire__crate__ui__api__submit_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_conversation_id = <String>::sse_decode(&mut deserializer);
             let api_text = <String>::sse_decode(&mut deserializer);
             let api_attachments = <Vec<String>>::sse_decode(&mut deserializer);
             let api_skill = <Option<String>>::sse_decode(&mut deserializer);
@@ -3167,6 +3168,7 @@ fn wire__crate__ui__api__submit_impl(
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
                         let output_ok = crate::ui::api::submit(
+                            api_conversation_id,
                             api_text,
                             api_attachments,
                             api_skill,

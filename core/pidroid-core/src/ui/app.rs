@@ -915,16 +915,24 @@ impl App {
         self.feed.lock().target().cloned()
     }
 
+    /// `id` as a conversation a submission may go to: never root's, never empty.
+    pub(crate) fn visible_target(id: &str) -> Result<String, AppError> {
+        if visible_conversation_id(id) {
+            Ok(id.to_owned())
+        } else {
+            Err(AppError::Invalid("no conversation is shown".into()))
+        }
+    }
+
     /// The conversation a submission goes to, read once (preflight P1): the one asked for or
     /// shown, else the one `agent` shows; never root's (`Invalid`).
     pub(crate) fn resolve_target(&self, agent: &crate::agent::Agent) -> Result<String, AppError> {
-        match self
-            .submit_target()
-            .or_else(|| agent.selected_conversation())
-        {
-            Some(id) if visible_conversation_id(&id) => Ok(id),
-            _ => Err(AppError::Invalid("no conversation is shown".into())),
-        }
+        Self::visible_target(
+            &self
+                .submit_target()
+                .or_else(|| agent.selected_conversation())
+                .unwrap_or_default(),
+        )
     }
 
     /// Submits text from the composer, with `attachments` (VFS paths [`App::import_attachment`]
@@ -936,10 +944,13 @@ impl App {
         text: &str,
         attachments: Vec<String>,
     ) -> Result<SubmitOutcome, AppError> {
-        self.submit_composer(text, attachments, None, None).await
+        let id = request_id()?;
+        self.submit_with(None, text, &id, &attachments, None, None)
+            .await
     }
 
-    /// [`App::submit_text`] with `skill`, the skill chosen in the composer's picker (plan 2d
+    /// Submits to `conversation`, the one the composer showed when Send was tapped, with
+    /// `skill`, the skill chosen in the composer's picker (plan 2d
     /// Task 4, owner answer 6): refused unless it is on now (`NotFound: no skill named <name>
     /// is on`, code `invalid`; over 128 KiB of `SKILL.md`, `LimitExceeded: …`, code `limit`),
     /// before anything is admitted. The turn's user message is upstream's skill block followed
@@ -955,6 +966,7 @@ impl App {
     /// ([`crate::ui::api::types::UiItem::template`]).
     pub async fn submit_composer(
         &self,
+        conversation: &str,
         text: &str,
         attachments: Vec<String>,
         skill: Option<String>,
@@ -962,6 +974,7 @@ impl App {
     ) -> Result<SubmitOutcome, AppError> {
         let id = request_id()?;
         self.submit_with(
+            Some(conversation),
             text,
             &id,
             &attachments,
