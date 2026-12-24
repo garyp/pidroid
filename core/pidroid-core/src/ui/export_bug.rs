@@ -288,18 +288,20 @@ impl Redactor {
     }
 
     /// [`Self::apply`] for a title, which may have been cut inside a secret: what is left of one
-    /// at the end of a cut title is replaced too. A cut title ends with `…` (made from the first
-    /// message) or is about [`MAX_TITLE_BYTES`] long (renamed, or cleaned by the core).
+    /// at the end of a cut title is replaced too. A title made from the first message is cut to
+    /// 60 characters and ends with `…`; the runtime and the core cut others to
+    /// [`MAX_TITLE_BYTES`]. A cut title that ends with the public start of a key (a vendor's
+    /// prefix) is redacted there too: it can't be told from a cut key.
     fn apply_title(&self, title: &str) -> (String, Vec<String>) {
-        let (out, mut hits) = self.apply(title);
-        let (body, ellipsis) = match out.strip_suffix('…') {
+        let (body, ellipsis) = match title.strip_suffix('…') {
             Some(body) => (body, "…"),
-            None => (out.as_str(), ""),
+            None => (title, ""),
         };
         if ellipsis.is_empty() && title.len() + CUT_SLACK_BYTES < MAX_TITLE_BYTES {
-            return (out, hits);
+            return self.apply(title);
         }
-        // The longest start of a search text that `body` ends with.
+        // The longest start of a search text that `body` ends with. It is looked for before any
+        // replacement, so that a secret held inside the cut one does not split it.
         let mut cut: Option<(usize, &String)> = None;
         for (name, needle) in &self.needles {
             let longest = needle.len().min(body.len() + 1).saturating_sub(1);
@@ -313,13 +315,30 @@ impl Redactor {
             }
         }
         let Some((n, name)) = cut else {
-            return (out, hits);
+            return self.apply(title);
         };
-        if !hits.contains(name) {
-            hits.push(name.clone());
+        // A whole secret that runs into the cut piece is redacted with it.
+        let mut start = body.len() - n;
+        let mut hits = vec![name.clone()];
+        for (name, needle) in self.needles.iter() {
+            for (at, _) in body.match_indices(needle.as_str()) {
+                if at < start && at + needle.len() > start {
+                    start = at;
+                    if !hits.contains(name) {
+                        hits.push(name.clone());
+                    }
+                }
+            }
         }
-        let redacted = format!("{}{REDACTED}{ellipsis}", &body[..body.len() - n]);
-        (redacted, hits)
+        let (mut out, head_hits) = self.apply(&body[..start]);
+        for name in head_hits {
+            if !hits.contains(&name) {
+                hits.push(name);
+            }
+        }
+        out.push_str(REDACTED);
+        out.push_str(ellipsis);
+        (out, hits)
     }
 }
 
@@ -1125,9 +1144,9 @@ mod tests {
                     URL_SAFE_NO_PAD.encode(&blob),
                 ] {
                     let out = redact_title(&secrets, &format!("Basic {encoded}"));
-                    let (head, tail) = out.split_once(REDACTED).unwrap_or_else(|| {
-                        panic!("{key_before:?} {after:?}: {out} keeps the key")
-                    });
+                    let (head, tail) = out
+                        .split_once(REDACTED)
+                        .unwrap_or_else(|| panic!("{key_before:?} {after:?}: {out} keeps the key"));
                     // What is left is the neighbours' characters and the ones they share with
                     // the key: at most one 4-character group beyond the neighbours'.
                     let kept = head.len() - "Basic ".len() + tail.len();
@@ -1163,7 +1182,28 @@ mod tests {
         // A cut inside an encoded form.
         let encoded = STANDARD.encode(format!("user:{KEY}"));
         let title = format!("Authorization: Basic {}…", &encoded[..24]);
-        assert!(!redact_title(&secrets, &title).contains(&encoded[8..24]), "{title}");
+        assert_eq!(
+            redact_title(&secrets, &title),
+            "Authorization: Basic dXNlcjp[redacted]…"
+        );
+        // A secret held inside another does not hide what is left of the cut one.
+        let both = vec![
+            ("outer".to_owned(), KEY.to_owned()),
+            ("inner".to_owned(), KEY[10..18].to_owned()),
+        ];
+        assert_eq!(
+            redact_title(&both, &format!("use {}…", &KEY[..22])),
+            "use [redacted]…"
+        );
+        // Without an ellipsis, a title counts as cut from 8 bytes under the limit.
+        for (len, cut) in [(MAX_TITLE_BYTES - 9, false), (MAX_TITLE_BYTES - 8, true)] {
+            let title = format!("{} {}", "z".repeat(len - 11), &KEY[..10]);
+            assert_eq!(
+                redact_title(&secrets, &title).contains(REDACTED),
+                cut,
+                "{len}"
+            );
+        }
         // Unchanged: fewer than 8 characters of a key, a title that was not cut, no key.
         for title in [
             format!("about {}…", &KEY[..7]),

@@ -6,6 +6,7 @@ use crate::common;
 
 use common::{script, test_config, within, TEST_KEY};
 
+use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -160,6 +161,36 @@ async fn no_saved_secret_is_in_the_zip() {
     assert!(manifest["redacted"]
         .as_array()
         .is_some_and(|r| !r.is_empty()));
+
+    // A title cut inside the token: nothing of it in the file name, the subject or the manifest,
+    // which says that the title was redacted.
+    let text = format!("{} {MCP_TOKEN} and more after it to be cut", "a".repeat(40));
+    let cut = turn(&app, &text, &text).await;
+    let file = within("export", app.export_bug_report(&cut, AT, host()))
+        .await
+        .unwrap();
+    let piece = &MCP_TOKEN[..8];
+    for shared in [&file.name, &file.subject] {
+        assert!(!shared.contains(piece), "{shared}");
+    }
+    let mut z = zip::ZipArchive::new(File::open(&file.path).unwrap()).unwrap();
+    let mut s = String::new();
+    z.by_name("manifest.json")
+        .unwrap()
+        .read_to_string(&mut s)
+        .unwrap();
+    let manifest = serde_json::from_str::<serde_json::Value>(&s).unwrap();
+    assert!(!s.contains(piece), "{s}");
+    assert!(
+        manifest["title"].as_str().unwrap().ends_with("[redacted]…"),
+        "{}",
+        manifest["title"]
+    );
+    assert!(manifest["redacted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["file"] == "manifest.json"));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
