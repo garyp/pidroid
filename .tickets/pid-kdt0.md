@@ -1,6 +1,6 @@
 ---
 id: pid-kdt0
-status: open
+status: in_progress
 deps: [pid-yh90]
 links: []
 created: 2026-12-19T16:36:24Z
