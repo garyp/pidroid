@@ -44,7 +44,8 @@ commits or pull requests.
 
 ## Decisions
 
-- `docs/CHANGELOG.md` is the source. `scripts/gen-notices.mjs` copies it to `ui/assets/about/changelog.md`.
+- `docs/CHANGELOG.md` is the source. Every APK build copies it to `ui/assets/about/changelog.md`
+  (`scripts/gen-notices.mjs`); the copy is not committed.
 - One `## <versionName>` heading per release, then `### For you`, `### For the agent`, `### Internal`. It starts with
   a one-line 2.0.0 entry (first release).
 
