@@ -354,9 +354,10 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateUiApiStopBlockedTasks({required PlatformInt64 id});
 
-  Future<void> crateUiApiStopTurn({String? conversationId});
+  Future<void> crateUiApiStopTurn({required String conversationId});
 
   Future<UiSubmitResult> crateUiApiSubmit({
+    required String conversationId,
     required String text,
     required List<String> attachments,
     String? skill,
@@ -2975,12 +2976,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "stop_blocked_tasks", argNames: ["id"]);
 
   @override
-  Future<void> crateUiApiStopTurn({String? conversationId}) {
+  Future<void> crateUiApiStopTurn({required String conversationId}) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_opt_String(conversationId, serializer);
+          sse_encode_String(conversationId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3004,6 +3005,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<UiSubmitResult> crateUiApiSubmit({
+    required String conversationId,
     required String text,
     required List<String> attachments,
     String? skill,
@@ -3013,6 +3015,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(conversationId, serializer);
           sse_encode_String(text, serializer);
           sse_encode_list_String(attachments, serializer);
           sse_encode_opt_String(skill, serializer);
@@ -3029,7 +3032,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiSubmitConstMeta,
-        argValues: [text, attachments, skill, template],
+        argValues: [conversationId, text, attachments, skill, template],
         apiImpl: this,
       ),
     );
@@ -3037,7 +3040,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateUiApiSubmitConstMeta => const TaskConstMeta(
     debugName: "submit",
-    argNames: ["text", "attachments", "skill", "template"],
+    argNames: ["conversationId", "text", "attachments", "skill", "template"],
   );
 
   @override

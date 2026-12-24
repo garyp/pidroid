@@ -234,13 +234,20 @@ class FakeGateway implements Gateway {
   @override
   Future<UiSubmitResult> submit(
     String text, {
+    required String conversationId,
     List<String> attachments = const [],
     String? skill,
     String? template,
-  }) => _call(
-    'submit(${[text, ...attachments, if (skill != null) 'skill: $skill', if (template != null) 'template: $template'].join(', ')})',
-    nextSubmit,
-  );
+  }) {
+    submitTargets.add(conversationId);
+    return _call(
+      'submit(${[text, ...attachments, if (skill != null) 'skill: $skill', if (template != null) 'template: $template'].join(', ')})',
+      nextSubmit,
+    );
+  }
+
+  /// The conversation each [submit] named, in order.
+  final submitTargets = <String>[];
 
   /// What [exportMarkdown] answers.
   UiExportFile nextExportFile = const UiExportFile(
@@ -675,7 +682,7 @@ class FakeGateway implements Gateway {
   Future<void> stopBlockedTasks(int id) => _call('stopBlockedTasks($id)', null);
 
   @override
-  Future<void> stopTurn({String? conversationId}) =>
+  Future<void> stopTurn({required String conversationId}) =>
       _call('stopTurn($conversationId)', null);
 
   @override
