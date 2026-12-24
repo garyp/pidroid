@@ -170,7 +170,7 @@ pub struct ExportSummary {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestoreSummary {
     pub databases: Vec<String>,
-    /// The files and attachments, the skills' own files apart.
+    /// The files under `vfs/files`, the skills' own files apart.
     pub files: u64,
     /// The archive holds conversations (`db/harness.db`).
     pub conversations: bool,
@@ -1169,7 +1169,7 @@ fn stage(
             keys = Some(bytes);
             continue;
         }
-        if !is_dir && rel.starts_with("vfs/") && !rel.starts_with("vfs/files/skills/") {
+        if !is_dir && rel.starts_with("vfs/files/") && !rel.starts_with("vfs/files/skills/") {
             files += 1;
         } else if !is_dir && rel.ends_with(".db") {
             databases.push(rel);
