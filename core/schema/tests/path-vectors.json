@@ -14,6 +14,7 @@
     { "kind": "fsContents", "input": "/shared/tree/x", "path": "/fs/shared/tree/x/" },
     { "kind": "fsContents", "input": "/files/*", "path": "/fs/files/*/" },
     { "kind": "fsContents", "input": "/elsewhere/x", "error": true },
+    { "kind": "fsContents", "input": "/files/", "error": true },
     { "kind": "fs", "input": "/files/d/*", "path": "/fs/files/d/*" },
 
     { "kind": "net", "input": "https://Example.COM/a", "path": "/net/https/com.example/a" },

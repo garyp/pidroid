@@ -1051,7 +1051,8 @@ fn non_normalized_requests_are_refused() {
     for bad in [
         "/fs/files//a",
         "/fs/files/./a",
-        "/fs/files/a/",
+        "/fs/files/a//",
+        "/fs/files/",
         "/net/https/A.example/",
     ] {
         assert!(path::parse(bad).is_err(), "{bad}");

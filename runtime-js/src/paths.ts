@@ -43,10 +43,10 @@ export function fsPath(vfs: string): string | undefined {
   return MOUNTS.includes(mount) ? `/fs${normalized}` : undefined;
 }
 
-/** `fsPath` of a folder + `/`: what it holds, which taking it away writes (Rust `path::fs_contents`). */
+/** `fsPath` of a folder + `/`: what it holds, which taking it away writes (Rust `path::fs_contents`). Not of a mount. */
 export function fsContentsPath(vfs: string): string | undefined {
   const folder = fsPath(vfs);
-  return folder === undefined ? undefined : `${folder}/`;
+  return folder === undefined || MOUNTS.includes(folder.slice("/fs".length)) ? undefined : `${folder}/`;
 }
 
 /** `<scheme>[:<port>]` and the host segment of an `http(s)` URL (Rust `http_parts`). */

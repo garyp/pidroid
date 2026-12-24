@@ -209,9 +209,13 @@ pub fn fs(vfs: &str) -> Result<ResourcePath, PathError> {
 /// `fs(vfs)` + `/`: what the folder `vfs` holds, which taking it away (a recursive remove, a
 /// move or a rename of the folder) writes. No file has this path, so it collides with no name.
 /// An exact grant on the folder's path does not cover it; a prefix grant on the folder or
-/// above does.
+/// above does. A mount is never taken away, so it has no such path.
 pub fn fs_contents(vfs: &str) -> Result<ResourcePath, PathError> {
-    Ok(ResourcePath(format!("{}/", fs(vfs)?.0)))
+    let folder = fs(vfs)?;
+    if folder == folder.family_root() {
+        return Err(bad(format!("{vfs:?} is a mount, which is never taken away")));
+    }
+    Ok(ResourcePath(format!("{}/", folder.0)))
 }
 
 /// The host of an `http(s)` URL as a path segment: a DNS name lowercased (as `url` gives it,

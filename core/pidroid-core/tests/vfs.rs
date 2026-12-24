@@ -848,9 +848,9 @@ async fn an_exact_folder_grant_does_not_cover_its_contents() {
         .grants()
         .set(GrantSpec {
             matching: Match::Exact,
-            ..fs_grant(
+            ..common::spec(
                 Verb::Write,
-                "/files/proj/d/",
+                path::fs_contents("/files/proj/d").unwrap(),
                 Mode::Allow,
                 GrantScope::Always,
             )
