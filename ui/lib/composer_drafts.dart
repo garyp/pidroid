@@ -186,6 +186,8 @@ class _Draft {
       try {
         await _gateway.saveComposerDraft(_id!, value);
       } catch (e) {
+        // Not stored: the next change writes, whatever it is.
+        _stored = '';
         if (kDebugMode) debugPrint('PidroidUi draft write: $e');
       }
     }
