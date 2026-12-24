@@ -1643,3 +1643,26 @@ impl From<&crate::jsbuild::JsStatus> for UiJsBuildStatus {
         }
     }
 }
+
+/// What one conversation's composer holds and has not sent (`crate::ui::drafts`). The default is an empty draft.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiDraft {
+    pub text: String,
+    pub attachments: Vec<UiDraftAttachment>,
+    /// The skill chosen in the picker.
+    pub skill: Option<String>,
+    /// The prompt template chosen in the `/` sheet, and its argument hint.
+    pub template: Option<String>,
+    pub template_hint: Option<String>,
+}
+
+/// A file staged in a draft: its name, the path [`import_attachment`](super::import_attachment) returned and the
+/// picker's type. `policy.db` keeps these (`composer_drafts.attachments_json`), so a new field needs
+/// `#[serde(default)]` to read a released build's row.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiDraftAttachment {
+    pub name: String,
+    pub vfs_path: String,
+    pub mime: String,
+}

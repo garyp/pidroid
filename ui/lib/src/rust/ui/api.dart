@@ -172,6 +172,23 @@ Future<UiSubmitResult> submit({
   template: template,
 );
 
+/// Conversation `conversation_id`'s composer draft as last stored, without the attachments whose files are gone;
+/// `None` when it has none. `invalid`: not a conversation.
+Future<UiDraft?> composerDraft({required String conversationId}) => RustLib
+    .instance
+    .api
+    .crateUiApiComposerDraft(conversationId: conversationId);
+
+/// Stores `draft` as conversation `conversation_id`'s, so it outlives the process; an empty one removes it.
+/// `invalid`: not a conversation.
+Future<void> setComposerDraft({
+  required String conversationId,
+  required UiDraft draft,
+}) => RustLib.instance.api.crateUiApiSetComposerDraft(
+  conversationId: conversationId,
+  draft: draft,
+);
+
 /// The prompt templates in `/files/prompts` for the composer's Prompts section, by name
 /// (untrusted text, capped and cleaned: show it inside `AgentContentFrame`). `not_running`
 /// while PiDroid starts.

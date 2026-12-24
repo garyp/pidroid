@@ -65,7 +65,8 @@ class ComposerState {
 /// opens one sheet: the commands extensions registered (spec
 /// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6), the
 /// prompt templates in `/files/prompts`, then the skills that are on (v1's `/skill:<name>`). A
-/// chosen command runs at once with the field's text as its args, and the field is cleared. A chosen prompt shows as a removable
+/// chosen command runs at once with the field's text as its args, and the field is cleared (the text returns if the
+/// command is refused). A chosen prompt shows as a removable
 /// `Prompt: <name>` chip and its argument hint becomes the field's hint; a chosen skill as a
 /// `Skill: <name>` chip; both may be set, and both are sent with the text.
 ///
@@ -134,7 +135,8 @@ class Composer extends StatefulWidget {
   /// The commands the sheet's Commands section lists, first; null or empty: no section.
   final Future<List<UiCommand>> Function()? commands;
 
-  /// Runs a command chosen in the sheet ([UiCommand.id]) with the field's text as its args.
+  /// Runs a command chosen in the sheet ([UiCommand.id]) with the field's text as its args; it
+  /// throws when the command was refused, and then the text is put back.
   final Future<void> Function(String id, String args)? onCommand;
 
   /// Shows the photo picker ([media]) or the document picker and stages what was picked in
@@ -211,7 +213,13 @@ class _ComposerWidgetState extends State<Composer> {
           final text = _state.text.text;
           final args = slash && text.startsWith('/') ? text.substring(1) : text;
           _state.text.clear();
-          await widget.onCommand?.call(id, args.trim());
+          try {
+            await widget.onCommand?.call(id, args.trim());
+          } catch (_) {
+            // Refused (the caller shows why): the text goes back to the draft it was typed in,
+            // unless something new is there.
+            if (state.text.text.isEmpty) state.text.text = text;
+          }
           return;
         case (_PickKind.prompt, final name, final hint):
           _state.template.value = name;

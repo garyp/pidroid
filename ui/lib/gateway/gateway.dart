@@ -107,6 +107,14 @@ abstract interface class Gateway {
   Future<void> runCommand(String conversationId, String id, String args);
   Future<bool> loadEarlier();
 
+  /// Conversation [conversationId]'s composer draft as last stored, without attachments whose
+  /// files are gone; null when it has none. Throws [UiError] (`invalid`: not a conversation).
+  Future<UiDraft?> composerDraft(String conversationId);
+
+  /// Stores [draft] as conversation [conversationId]'s, so it outlives the process; an empty
+  /// one removes it.
+  Future<void> saveComposerDraft(String conversationId, UiDraft draft);
+
   /// Submits [text] with [attachments] (paths [importAttachment] returned for [conversationId],
   /// at most 8) to conversation [conversationId], the one on screen when Send was tapped, and
   /// waits until it is answered or parks. An empty id is refused (`invalid`), an unknown one

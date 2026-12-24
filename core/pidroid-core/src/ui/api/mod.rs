@@ -33,11 +33,11 @@ use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiCommand, UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo,
-    UiDeviceSource, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult,
-    UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia,
-    UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiRunNotice, UiScope,
-    UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiDeviceSource, UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
+    UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer,
+    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
+    UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSlots,
+    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -584,6 +584,18 @@ pub async fn submit(
         )
     })
     .await
+}
+
+/// Conversation `conversation_id`'s composer draft as last stored, without the attachments whose files are gone;
+/// `None` when it has none. `invalid`: not a conversation.
+pub async fn composer_draft(conversation_id: String) -> Result<Option<UiDraft>, UiError> {
+    run(|app| async move { app.composer_draft(&conversation_id).await }).await
+}
+
+/// Stores `draft` as conversation `conversation_id`'s, so it outlives the process; an empty one removes it.
+/// `invalid`: not a conversation.
+pub async fn set_composer_draft(conversation_id: String, draft: UiDraft) -> Result<(), UiError> {
+    run(|app| async move { app.set_composer_draft(&conversation_id, draft).await }).await
 }
 
 /// The prompt templates in `/files/prompts` for the composer's Prompts section, by name

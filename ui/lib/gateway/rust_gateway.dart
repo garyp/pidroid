@@ -103,6 +103,14 @@ class RustGateway implements Gateway {
   Future<bool> loadEarlier() => api.loadEarlier();
 
   @override
+  Future<UiDraft?> composerDraft(String conversationId) =>
+      api.composerDraft(conversationId: conversationId);
+
+  @override
+  Future<void> saveComposerDraft(String conversationId, UiDraft draft) =>
+      api.setComposerDraft(conversationId: conversationId, draft: draft);
+
+  @override
   Future<UiSubmitResult> submit(
     String text, {
     required String conversationId,

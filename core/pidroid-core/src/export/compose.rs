@@ -355,6 +355,14 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
             "scope = 'always'",
         )?;
     }
+    // A draft belongs to a conversation of the database it was written against.
+    if elsewhere(Conversations) {
+        take(
+            "composer_drafts",
+            "conversation, text, attachments_json, skill, template, template_hint",
+            "true",
+        )?;
+    }
     if elsewhere(Extensions) {
         take(
             "extensions",
@@ -447,6 +455,8 @@ mod tests {
                        VALUES (1, 'waiting', '{who}', 'c', 'd', 'b', '[]', 0);
                      INSERT INTO skill_proposals VALUES ('{who}', '{who}', '{{}}', 'd', 0, 1);
                      INSERT INTO skill_proposal_files VALUES ('{who}', 'SKILL.md', x'00');
+                     INSERT INTO composer_drafts(conversation, text, attachments_json)
+                       VALUES ('2', '{who}', '[]');
                      INSERT INTO settings(key, value_json) VALUES ('agent.default', '\"{who}\"');
                      INSERT INTO settings(key, value_json) VALUES ('install_id', '\"{who}\"');
                      INSERT INTO budget_usage(day, requests, bytes) VALUES ('{who}', 1, 1);"
@@ -474,7 +484,7 @@ mod tests {
                      DELETE FROM settings WHERE key = 'install_id';
                      DELETE FROM budget_usage; DELETE FROM ext_proposals; DELETE FROM ext_runs;
                      DELETE FROM source_proposals; DELETE FROM skill_proposals;
-                     DELETE FROM skill_proposal_files;",
+                     DELETE FROM skill_proposal_files; DELETE FROM composer_drafts;",
                 )?;
                 Ok(())
             })
@@ -509,6 +519,7 @@ mod tests {
             ("source", "SELECT description FROM source_proposals"),
             ("skills", "SELECT name FROM skill_proposals"),
             ("skill files", "SELECT proposal FROM skill_proposal_files"),
+            ("drafts", "SELECT text FROM composer_drafts"),
             (
                 "default",
                 "SELECT value_json FROM settings WHERE key = 'agent.default'",
@@ -524,7 +535,7 @@ mod tests {
         .collect()
     }
 
-    fn row(v: &[&str; 15]) -> Vec<(&'static str, String)> {
+    fn row(v: &[&str; 16]) -> Vec<(&'static str, String)> {
         [
             "audit",
             "notices",
@@ -538,6 +549,7 @@ mod tests {
             "source",
             "skills",
             "skill files",
+            "drafts",
             "default",
             "install",
             "usage",
@@ -552,62 +564,23 @@ mod tests {
         use Part::*;
         assert_eq!(
             composed(&Part::ALL),
-            row(&[
-                "a", "a", "a", "a", "", "a-done", "", "a", "", "", "", "", "\"a\"", "\"d\"", "d"
-            ]),
+            row(&["a", "a", "a", "a", "", "a-done", "", "a", "", "", "", "", "", "\"a\"", "\"d\"", "d"]),
         );
         assert_eq!(
             composed(&[Permissions]),
-            row(&[
-                "d",
-                "d",
-                "d",
-                "a",
-                "d",
-                "d-asked,d-done",
-                "d-task",
-                "d",
-                "d",
-                "d",
-                "d",
-                "d",
-                "\"d\"",
-                "\"d\"",
-                "d"
-            ]),
+            row(&["d", "d", "d", "a", "d", "d-asked,d-done", "d-task", "d", "d", "d", "d", "d", "d", "\"d\"", "\"d\"", "d"]),
         );
         assert_eq!(
             composed(&[Conversations]),
-            row(&[
-                "a", "a", "a", "d", "", "a-done", "", "d", "d", "d", "d", "d", "\"d\"", "\"d\"",
-                "d"
-            ]),
+            row(&["a", "a", "a", "d", "", "a-done", "", "d", "d", "d", "d", "d", "", "\"d\"", "\"d\"", "d"]),
         );
         assert_eq!(
             composed(&[Extensions]),
-            row(&[
-                "d", "d", "d", "d", "d", "d-done", "", "a", "", "", "d", "d", "\"d\"", "\"d\"", "d"
-            ]),
+            row(&["d", "d", "d", "d", "d", "d-done", "", "a", "", "", "d", "d", "d", "\"d\"", "\"d\"", "d"]),
         );
         assert_eq!(
             composed(&[Settings]),
-            row(&[
-                "d",
-                "d",
-                "d",
-                "d",
-                "d",
-                "d-asked,d-done",
-                "d-task",
-                "d",
-                "d",
-                "d",
-                "d",
-                "d",
-                "\"a\"",
-                "\"d\"",
-                "d"
-            ]),
+            row(&["d", "d", "d", "d", "d", "d-asked,d-done", "d-task", "d", "d", "d", "d", "d", "d", "\"a\"", "\"d\"", "d"]),
         );
     }
 
