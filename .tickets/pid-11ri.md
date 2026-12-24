@@ -2,7 +2,7 @@
 id: pid-11ri
 status: open
 deps: [pid-jlkp, pid-h374]
-links: [pid-jlkp, pid-h374, pid-5dqn]
+links: [pid-jlkp, pid-h374, pid-5dqn, pid-mnef]
 created: 2026-12-17T12:35:41Z
 type: feature
 priority: 4
