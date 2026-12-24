@@ -2023,8 +2023,7 @@ impl Skills {
         };
         {
             let mut list = lock(&self.proposals);
-            list.retain(|(p, _)| p.name != name);
-            if list.len() >= MAX_PENDING_PROPOSALS {
+            if list.iter().filter(|(p, _)| p.name != name).count() >= MAX_PENDING_PROPOSALS {
                 return Err(format!(
                     "LimitExceeded: at most {MAX_PENDING_PROPOSALS} skill proposals may wait for \
                      an answer; ask the user to answer one first"
@@ -2043,6 +2042,7 @@ impl Skills {
                     "PiDroid could not save the proposal. Try again.".to_string()
                 })?;
             }
+            list.retain(|(p, _)| p.name != name);
             list.push((view.clone(), staged));
         }
         self.proposal_changes.send_modify(|n| *n += 1);

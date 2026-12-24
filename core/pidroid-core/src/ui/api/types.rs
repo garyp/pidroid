@@ -655,6 +655,9 @@ pub struct UiSmokeStep {
     pub detail: String,
 }
 
+/// `policy.db` keeps this and [`UiSkillFile`] (`skill_proposals.view_json`), so a field added to either needs
+/// `#[serde(default)]` to read a released build's row.
+///
 /// A skill the agent proposed (`propose_skill`), built in Rust from the
 /// snapshot of its draft. Every string but `id` comes from the skill's files (the agent wrote
 /// them): Rust parsed the name and description itself and replaced card-unsafe characters, and

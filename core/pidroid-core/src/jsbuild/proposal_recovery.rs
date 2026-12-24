@@ -144,6 +144,13 @@ async fn evaluate(
     evaluate_candidate(env, staged, &generations, &staged.base_commit, base).await
 }
 
+impl Unfinished {
+    /// Stops trying: drops the proposal. `Some` is what to tell the user, unless a newer one replaced it.
+    pub fn give_up(self, proposals: &SourceProposals) -> Option<&'static str> {
+        proposals.abandon(self.seq).then_some(FAILED)
+    }
+}
+
 /// How [`evaluate_again`] ended.
 pub(crate) enum Again {
     /// The card shows, or the proposal is gone: with what to tell the user when it was dropped.
@@ -159,6 +166,9 @@ pub(crate) async fn evaluate_again(
     proposals: &SourceProposals,
     unfinished: Unfinished,
 ) -> Again {
+    if !proposals.is_latest(unfinished.seq) {
+        return Again::Done(None);
+    }
     let (base, effective) = match base_tree(root) {
         Ok(t) => t,
         Err(e) => {
@@ -182,8 +192,7 @@ pub(crate) async fn evaluate_again(
         },
         Err(why) => {
             log::warn!(target: "pidroid::jsbuild", "the proposed change did not pass again: {why}");
-            proposals.abandon(*seq);
-            Again::Done(Some(FAILED))
+            Again::Done(proposals.abandon(*seq).then_some(FAILED))
         }
     }
 }
@@ -196,22 +205,29 @@ pub(crate) enum BuildFailure {
     Failed(String),
 }
 
-/// Builds the approved change again when its candidate was lost with the process.
+/// Builds the approved change again when its candidate was lost with the process. On the `last` try a failure that
+/// may not last uses the approval up too, so a phone that never builds it does not refuse every later proposal.
 pub(crate) async fn build_approved(
     env: &CandidateEnv,
     root: &Path,
     proposals: &SourceProposals,
+    last: bool,
 ) -> Result<(), BuildFailure> {
     let Some((seq, staged)) = proposals.approved_unbuilt() else {
         return Ok(());
     };
-    let (base, _) = base_tree(root).map_err(BuildFailure::Retry)?;
-    let report = evaluate(env, root, &staged, &base).await;
-    let Some(why) = report.failure_text() else {
-        proposals.built(seq, report);
-        return Ok(());
+    let (why, retryable) = match base_tree(root) {
+        Ok((base, _)) => {
+            let report = evaluate(env, root, &staged, &base).await;
+            let Some(why) = report.failure_text() else {
+                proposals.built(seq, report);
+                return Ok(());
+            };
+            (why, report.retryable)
+        }
+        Err(why) => (why, true),
     };
-    if report.retryable {
+    if retryable && !last {
         return Err(BuildFailure::Retry(why));
     }
     if let Some(approved) = proposals.take_approved() {

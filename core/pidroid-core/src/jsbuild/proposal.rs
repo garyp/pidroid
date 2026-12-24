@@ -304,8 +304,13 @@ impl SourceProposals {
         Ok(true)
     }
 
-    /// Drops proposal `seq` (its candidate failed), unless a newer one replaced it.
-    pub fn abandon(&self, seq: u64) {
+    /// Whether no newer proposal replaced the one of ticket `seq`.
+    pub(crate) fn is_latest(&self, seq: u64) -> bool {
+        self.lock().seq == seq
+    }
+
+    /// Drops proposal `seq` (its candidate failed), unless a newer one replaced it; `true` when it was dropped.
+    pub fn abandon(&self, seq: u64) -> bool {
         let mut slot = self.lock();
         if slot.seq == seq {
             slot.staged = None;
@@ -314,7 +319,9 @@ impl SourceProposals {
             self.forget();
             drop(slot);
             self.changed();
+            return true;
         }
+        false
     }
 
     /// The card the Inbox shows, if one waits.
