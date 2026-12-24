@@ -150,13 +150,13 @@ impl From<UiSurfaceInput> for SurfaceInput {
 }
 
 /// A transient message from an extension run (a tap on its surface, or its command): its
-/// `ctx.ui.notify` text, or why it failed. The app shows it briefly (a snackbar) naming the
-/// extension; it is not stored ([`crate::app::App::watch_run_notices`]).
+/// `ctx.ui.notify` text, or why it failed or did not run. The app shows it briefly (a snackbar)
+/// naming the extension; it is not stored ([`crate::app::App::watch_run_notices`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiRunNotice {
     /// The conversation the run ran in.
     pub conversation_id: String,
-    /// The extension Rust routed the run to.
+    /// The extension Rust routed the run to; empty when a run that did not start names none Rust knows.
     pub ext: String,
     /// `info`, `warning` or `error` (a failure is `error`).
     pub level: String,

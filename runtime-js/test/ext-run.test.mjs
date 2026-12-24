@@ -144,10 +144,12 @@ test("missing_handler_ends_run", async () => {
 
 test("refused_gate_runs_nothing", async () => {
   const calls = host();
+  const refused = [];
   useHost({
     broker_check: async json => (calls.broker_check.push(JSON.parse(json)), [JSON.stringify({ verdict: "invalid", detail: "the run's route is unknown, used or expired" }), []]),
     broker_task_ended: async json => (calls.broker_task_ended.push(JSON.parse(json)), ["0", []]),
     ui_run_notice: async json => (calls.ui_run_notice.push(JSON.parse(json)), ["{}", []]),
+    ui_run_refused: async json => (refused.push(JSON.parse(json)), ["{}", []]),
   });
   let ran = false;
   m.bind("acme").onAction(async () => {
@@ -157,10 +159,11 @@ test("refused_gate_runs_nothing", async () => {
   const error = console.error;
   console.error = line => logged.push(line);
   try {
-    const { settled } = await run(tap("acme", "go"));
+    const { settled, conversationId } = await run(tap("acme", "go"));
     assert.equal(settled.state.outcome.status, "failed", JSON.stringify(settled));
     assert.equal(ran, false);
-    // No lease, so no notice: Rust could not name the extension. The refusal is logged.
+    // No lease, so Rust is told of the refusal by itself, once, and words the message. It is logged too.
+    assert.deepEqual(refused, [{ conversationId, ext: "acme" }]);
     assert.deepEqual(calls.ui_run_notice, []);
     assert.match(logged.join("\n"), /did not start: CapabilityDenied: the run's route is unknown/);
   } finally {

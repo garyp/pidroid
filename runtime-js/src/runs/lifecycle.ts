@@ -12,7 +12,8 @@
 // route to this task and mints the run's lease under the pseudo-tool `run:<ext>/action` (or `run:<ext>/<command>`),
 // which it attributes to the extension (spec §5.7); the token cannot be bound by any other task. The handler's
 // `ctx.signal` is bound to that lease, so a `fetch` made with it names the run, and its gated requests ask on the
-// run's own cards. The run ends its lease (`broker_task_ended`) when it is terminal.
+// run's own cards. The run ends its lease (`broker_task_ended`) when it is terminal. A gate that refuses the run leaves
+// it no lease, so it reports that with `ui_run_refused`, and Rust tells the user it did not run.
 //
 // The run is one phase, `run`. A pass of it runs the handler with a context whose dialogs (dialogs.ts) either return a
 // stored answer or park the pass; a parked pass ends asleep on the dialog's signal key (README "Sleeping and Waking
@@ -57,6 +58,15 @@ type RunState = { phase: "run"; waiting?: number };
 
 /** The signal key of a run's `n`th dialog. */
 const dialogKey = (n: number): string => `ui-${n}`;
+
+/** Tells Rust that the gate refused a run of `ext` in conversation `conversationId`, which the user is then told. */
+async function refused(conversationId: string, ext: string): Promise<void> {
+  try {
+    await hostCall("ui_run_refused", { conversationId, ext });
+  } catch (e) {
+    console.warn(`pidroid: a run's refusal was not reported: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
 
 /** Tells Rust about run `lease`'s message (or, `failed`, why it ended): a transient message naming the extension. */
 async function notice(lease: string, message: string, level: NotifyLevel, failed = false): Promise<void> {
@@ -106,8 +116,10 @@ async function runHandler(
   const { request, conversationId } = input;
   const gate = await gateCall(taskId, conversationId, conversationId, pseudoTool(request), [], undefined, input.routeToken);
   if (gate.kind !== "run") {
+    if (stop.aborted) return { kind: "stopped" };
     const why = gate.kind === "refused" ? gate.text : "the run's gate asked for approval";
     console.error(`pidroid: run ${taskId} of ${request.ext} did not start: ${why}`);
+    await refused(conversationId, request.ext);
     return done(failed(why));
   }
   const lease = gate.lease;

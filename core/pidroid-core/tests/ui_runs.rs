@@ -967,6 +967,84 @@ async fn open_sweeps_runs_whose_task_is_gone() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+// ---- Runs refused at their gate ----
+
+/// What a watcher gets for a run of `ext` whose gate refused it.
+fn did_not_run(ext: &str) -> UiRunNotice {
+    UiRunNotice {
+        conversation_id: FIRST.into(),
+        ext: ext.into(),
+        level: "error".into(),
+        message: "Didn't run. Try again.".into(),
+    }
+}
+
+/// An app on `clock` with `tapper`'s button, its scheduling paused, after a tap on it: the run's
+/// task is stored and has not reached its gate.
+async fn tapped_while_paused(
+    dir: &Path,
+    server: &ScriptedServer,
+    clock: Arc<ManualClock>,
+) -> Arc<App> {
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.clock = clock;
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app.debug_slot_set(SlotName::Status, "tapper", "btn", None, Some(text("go")))
+        .await
+        .unwrap();
+    within("pause", app.debug_awake_pause()).await;
+    let key = "slot:status:tapper:btn";
+    within(
+        "tap",
+        app.submit_ui_message(msg(key, Some(FIRST), &action(key, "go", json!({})))),
+    )
+    .await
+    .unwrap();
+    app
+}
+
+/// The one message `rx` gets, and no `onAction` ran.
+async fn refused_once(dir: &Path, rx: &mut tokio::sync::broadcast::Receiver<UiRunNotice>) {
+    assert_eq!(next_notice(rx).await, did_not_run("tapper"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rx.try_recv().is_err());
+    let entries = read_slots(&dir.join("db"), FIRST, &[]).unwrap();
+    assert!(entries.iter().all(|e| e.key != "tapped"), "{entries:?}");
+}
+
+#[tokio::test]
+async fn expired_route_says_the_run_did_not_run() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[tapper()]);
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let app = tapped_while_paused(dir.path(), &server, clock.clone()).await;
+    let mut rx = app.watch_run_notices();
+    clock.advance_ms(ROUTE_TTL_MS + 1);
+    within("keep going", app.keep_going()).await;
+    refused_once(dir.path(), &mut rx).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The route is in memory, so a run whose process ended before its gate is refused when the next
+/// one starts, which is before the UI watches: the message waits for the first watcher.
+#[tokio::test]
+async fn route_lost_with_the_process_says_the_run_did_not_run() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[tapper()]);
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let app = tapped_while_paused(dir.path(), &server, clock).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    let app = running(dir.path(), &server).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut rx = app.watch_run_notices();
+    refused_once(dir.path(), &mut rx).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 // ---- Commands ----
 
 /// Extension `name` registering `review` (and, for `alpha`, `plan` too): each run records the

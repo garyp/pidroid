@@ -102,8 +102,9 @@ final _tapRoute = RegExp(
 );
 
 /// The snackbar text of an extension run's message: the extension's name, then the run's text
-/// (Rust cleaned and cut it).
-String runNoticeText(UiRunNotice n) => '${n.ext}: ${n.message}';
+/// (Rust cleaned and cut it). The text alone when Rust names no extension.
+String runNoticeText(UiRunNotice n) =>
+    n.ext.isEmpty ? n.message : '${n.ext}: ${n.message}';
 
 /// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
 /// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but

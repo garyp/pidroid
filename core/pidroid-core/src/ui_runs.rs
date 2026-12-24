@@ -17,6 +17,11 @@
 //! function, which sends a transient message naming the run's extension ([`RunNotices`]); the
 //! extension is the route's, found from the call's lease, never the runtime's claim.
 //!
+//! A run its gate refuses (its route expired, was lost with the process or does not match) has no
+//! lease and no record, so the runtime reports it with `ui_run_refused`, and Rust words the
+//! message. It names the extension only if it is a built-in or an installed one. A process that
+//! starts again can refuse a run before the UI watches, so such a message waits for a watcher.
+//!
 //! A run's dialog (`ctx.ui.custom` and the dialogs built on it) is stored in its row
 //! (`ui_custom_show`, [`RunRoutes::show_input`]) while the run sleeps on it, so it outlives
 //! the agent and the process. A conversation shows one at a time, the oldest request first
@@ -32,7 +37,7 @@
 //! each of them in that order (`review:1`, `review:2`), and each listed command's id names its extension, so running
 //! it (`App::run_command`) starts a command run of the extension that registered it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -531,23 +536,48 @@ fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, Poli
 /// agent it starts ([`crate::agent::AgentConfig::run_notices`]), so a watcher keeps its stream
 /// across agent restarts. A message nobody watches when it is sent is lost.
 #[derive(Clone)]
-pub struct RunNotices(broadcast::Sender<UiRunNotice>);
+pub struct RunNotices {
+    live: broadcast::Sender<UiRunNotice>,
+    /// Messages kept for the first watcher ([`RunNotices::send_or_hold`]). Locked around every
+    /// subscribe and held send, so none falls between the two.
+    held: Arc<Mutex<VecDeque<UiRunNotice>>>,
+}
 
 impl Default for RunNotices {
     fn default() -> Self {
-        Self(broadcast::channel(RUN_NOTICE_BACKLOG).0)
+        Self {
+            live: broadcast::channel(RUN_NOTICE_BACKLOG).0,
+            held: Arc::default(),
+        }
     }
 }
 
 impl RunNotices {
-    /// The messages sent from now on.
+    /// The messages sent from now on, after any held for a first watcher.
     pub fn subscribe(&self) -> broadcast::Receiver<UiRunNotice> {
-        self.0.subscribe()
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let rx = self.live.subscribe();
+        for notice in held.drain(..) {
+            self.send(notice);
+        }
+        rx
     }
 
     fn send(&self, notice: UiRunNotice) {
         // No watcher: the message is dropped, as a snackbar nobody sees would be.
-        let _ = self.0.send(notice);
+        let _ = self.live.send(notice);
+    }
+
+    /// Sends `notice`, or, with no watcher, keeps it for the next one (the newest
+    /// [`RUN_NOTICE_BACKLOG`]).
+    fn send_or_hold(&self, notice: UiRunNotice) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(broadcast::error::SendError(notice)) = self.live.send(notice) {
+            if held.len() == RUN_NOTICE_BACKLOG {
+                held.pop_front();
+            }
+            held.push_back(notice);
+        }
     }
 }
 
@@ -594,6 +624,57 @@ pub(crate) fn notice_host_fn(broker: Arc<Broker>, notices: RunNotices) -> HostFn
                 level: level.to_owned(),
                 message: notice_message(&args.message, args.failed),
             });
+            Ok("{}".to_string())
+        }
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RefusedArgs {
+    conversation_id: String,
+    ext: String,
+}
+
+/// The message for a run of `ext` in `conversation` that its gate refused. `known`: whether `ext`
+/// is a built-in or an installed extension; any other name is not shown (`ext` is then empty).
+fn refused_notice(conversation: String, ext: String, known: bool) -> UiRunNotice {
+    let (ext, message) = if known {
+        (ext, "Didn't run. Try again.")
+    } else {
+        (
+            String::new(),
+            "An extension's action didn't run. Try again.",
+        )
+    };
+    UiRunNotice {
+        conversation_id: conversation,
+        ext,
+        level: "error".to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+/// Host function `ui_run_refused` `{conversationId, ext}` -> `{}`: the gate of a run of `ext` in
+/// that conversation refused it. Such a run has no lease, so both are the runtime's claim: `known`
+/// says whether `ext` may be named. Sends the message on `notices`, holding it until a watcher
+/// takes it.
+pub(crate) fn refused_host_fn(
+    notices: RunNotices,
+    known: impl Fn(&str) -> bool + Send + Sync + 'static,
+) -> HostFn {
+    let known = Arc::new(known);
+    json_host_fn(move |json: String| {
+        let notices = notices.clone();
+        let known = known.clone();
+        async move {
+            let args: RefusedArgs = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ui_run_refused arguments: {e}"))?;
+            if !crate::ui::conversation::valid_conversation_id(&args.conversation_id) {
+                return Err("invalid: conversationId is not a conversation id".into());
+            }
+            let known = known(&args.ext);
+            notices.send_or_hold(refused_notice(args.conversation_id, args.ext, known));
             Ok("{}".to_string())
         }
     })
@@ -826,6 +907,22 @@ pub fn read_live_runs(policy_db: &Path, conversation: &str) -> Result<Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name Rust does not know is not shown.
+    #[test]
+    fn refused_notice_names_only_a_known_extension() {
+        let named = refused_notice("2".into(), "acme".into(), true);
+        assert_eq!(
+            (named.ext.as_str(), named.message.as_str()),
+            ("acme", "Didn't run. Try again.")
+        );
+        let unnamed = refused_notice("2".into(), "not one".into(), false);
+        assert_eq!(unnamed.ext, "");
+        assert_eq!(
+            unnamed.message,
+            "An extension's action didn't run. Try again."
+        );
+    }
 
     /// 2.0.0's `policy.db` (the release fixture's) has no runs until the store migrates it.
     #[test]
