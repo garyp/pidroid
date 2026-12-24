@@ -1,6 +1,6 @@
 ---
 id: pid-yh90
-status: open
+status: in_progress
 deps: [pid-ba05]
 links: [pid-ba05]
 created: 2026-12-14T21:21:23Z
