@@ -185,8 +185,7 @@ fn line(
 /// like it) is never the part shown bold. `pinned` is the address egress pinned a hop to a
 /// device on the local network to: the line says so, and names the host `<host> (<pinned IP>)`.
 pub fn card_what(tool: &str, req: &Request, pinned: Option<IpAddr>) -> CardWhat {
-    let op = req.args().get("op").and_then(Value::as_str);
-    let (rest, host) = line(req.verb(), req.path(), req.url(), op, pinned);
+    let (rest, host) = request_line(req, pinned);
     let lead = format!("{tool} wants to ");
     CardWhat {
         text: format!("{lead}{rest}"),
@@ -197,8 +196,26 @@ pub fn card_what(tool: &str, req: &Request, pinned: Option<IpAddr>) -> CardWhat 
 
 /// The request as a sentence (the notification's text): the card's line, capitalized.
 pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
+    capitalize(&request_line(req, pinned).0)
+}
+
+/// [`line`] of request `req`; an always-ask request ([`Request::always_ask`]) says what is
+/// at stake, naming the same host.
+fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
-    capitalize(&line(req.verb(), req.path(), req.url(), op, pinned).0)
+    let (text, host) = line(req.verb(), req.path(), req.url(), op, pinned);
+    match host {
+        Some(host) if req.always_ask() => {
+            let lead = "make a change that may not be reversible at ";
+            let start = lead.len();
+            let len = host.len();
+            (
+                format!("{lead}{}", &text[host.start..]),
+                Some(start..start + len),
+            )
+        }
+        host => (text, host),
+    }
 }
 
 /// A device argument's value as the card shows it: a text cut for the card, anything else its

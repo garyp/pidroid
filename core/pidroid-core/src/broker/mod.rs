@@ -1809,8 +1809,12 @@ fn stored_pin(c: &Connection, task_id: &str, rj: &str) -> Result<StoredPin, Poli
 
 /// Whether refusals of `req` add an Inbox notice that can grant it: not for a device source
 /// approved one use at a time on its card: a Once-only source (share), a templated one (a link
-/// of any scheme, `open`; P19), or one whose items are picked on its card.
+/// of any scheme, `open`; P19), or one whose items are picked on its card. Nor for an always-ask
+/// request, which no grant allows.
 pub(crate) fn noticeable(req: &Request) -> bool {
+    if req.always_ask() {
+        return false;
+    }
     if req.path().root() != Root::Device {
         return true;
     }

@@ -207,7 +207,10 @@ impl DenyReason {
 /// `read` (`GET`, `HEAD`): a site grant covers every page, so a card that can change things
 /// never offers it.
 fn site_allowed(req: &Request) -> bool {
-    req.path().root() == Root::Net && req.verb() == Verb::Read && req.url().is_some()
+    req.path().root() == Root::Net
+        && req.verb() == Verb::Read
+        && req.url().is_some()
+        && !req.always_ask()
 }
 
 /// The one test (preflight P2) for "site and subdomains", shared by [`Broker::pending`] (the
@@ -1324,8 +1327,12 @@ fn picked_specs(
 }
 
 /// Whether a card for `req` may offer a lasting scope at all: not on a device source that is
-/// granted once at a time only (`lasting: false`, share; preflight H17).
+/// granted once at a time only (`lasting: false`, share; preflight H17), and not on an
+/// always-ask request.
 fn lasting_offered(req: &Request) -> bool {
+    if req.always_ask() {
+        return false;
+    }
     let family = req.target().family_root();
     match family.root() {
         Root::Device => crate::device::decl::sources()
@@ -1668,7 +1675,9 @@ impl Broker {
                 .iter()
                 .find(|r| !lasting_offered(r) || !always_offered(r))
             {
-                let why = if always_offered(req) {
+                let why = if req.always_ask() {
+                    "is asked about every time it is made"
+                } else if always_offered(req) {
                     "is allowed one use at a time, on its card"
                 } else {
                     "is asked for on its own card, in its conversation"
@@ -1962,5 +1971,110 @@ mod tests {
         let cards = b.pending().unwrap();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].tool, "pi.codemode.models.classify");
+    }
+
+    fn marked_push() -> Value {
+        json!({"verb": "call", "path": "/net/https/com.github/o/r.git/force-push",
+               "args": {"method": "POST", "url": "https://github.com/o/r.git/force-push",
+                        "always_ask": true}})
+    }
+
+    fn standing(b: &Arc<Broker>, mode: Mode, path: &str) {
+        b.admin()
+            .set(GrantSpec {
+                verb: Verb::Call,
+                path: crate::broker::path::parse(path).unwrap(),
+                matching: Match::Prefix,
+                mode,
+                scope: GrantScope::Always,
+                conversation: None,
+                label: None,
+            })
+            .unwrap();
+    }
+
+    /// A request marked `always_ask` is never covered by a standing grant, however broad or
+    /// narrow; the same request unmarked is.
+    #[test]
+    fn standing_grants_never_cover_an_always_ask_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        standing(&b, Mode::Allow, "/net/https/com.github/");
+        standing(&b, Mode::Allow, "/net/https/com.github/o/r.git/force-push");
+        let mut plain = marked_push();
+        plain["args"].as_object_mut().unwrap().remove("always_ask");
+        assert_eq!(check(&b, "t0", "git", plain)["verdict"], "allow");
+        assert_eq!(check(&b, "t1", "git", marked_push())["verdict"], "ask");
+        let cards = b.pending().unwrap();
+        assert_eq!(cards.len(), 1);
+        let c = &cards[0];
+        assert_eq!(
+            c.what,
+            "git wants to make a change that may not be reversible at github.com"
+        );
+        assert!(c.once_allowed);
+        assert!(!c.always_allowed && !c.conversation_allowed && !c.site_allowed);
+        assert!(c.domain.is_none());
+    }
+
+    /// Its card takes Once or Deny only; a Once answer lets that call run and no other.
+    #[test]
+    fn an_always_ask_answer_covers_its_own_call_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let v = check(&b, "t1", "git", marked_push());
+        let id = ApprovalId(v["approvalId"].as_str().unwrap().to_owned());
+        assert!(b
+            .answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+            .is_err());
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Once))
+            .unwrap();
+        assert_eq!(check(&b, "t1", "git", marked_push())["verdict"], "allow");
+        assert_eq!(check(&b, "t2", "git", marked_push())["verdict"], "ask");
+    }
+
+    /// A lease of the same call that was not minted for the marked request (a broader one,
+    /// with no pin) does not cover it.
+    #[test]
+    fn an_unpinned_lease_does_not_cover_an_always_ask_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let page = json!({"verb": "read", "path": "/net/https/com.github/o",
+                          "args": {"method": "GET", "url": "https://github.com/o"}});
+        let v = check(&b, "t1", "git", page);
+        let id = ApprovalId(v["approvalId"].as_str().unwrap().to_owned());
+        b.answer(&id, ApprovalAnswer::AllowSite(GrantScope::Once))
+            .unwrap();
+        let marked = json!({"verb": "read", "path": "/net/https/com.github/o/x",
+                            "args": {"method": "GET", "url": "https://github.com/o/x",
+                                     "always_ask": true}});
+        assert_eq!(check(&b, "t1", "git", marked)["verdict"], "ask");
+    }
+
+    #[test]
+    fn a_deny_grant_still_refuses_an_always_ask_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        standing(&b, Mode::Deny, "/net/https/com.github/");
+        assert_eq!(check(&b, "t1", "git", marked_push())["verdict"], "deny");
+        assert!(b.pending().unwrap().is_empty());
+    }
+
+    /// `request_grant` asks for a lasting grant, which would never apply: refused, no card.
+    #[test]
+    fn request_grant_for_an_always_ask_request_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let v = check(&b, "t", REQUEST_GRANT, marked_push());
+        assert_eq!(v["verdict"], "invalid", "{v}");
+        assert!(b.pending().unwrap().is_empty());
+    }
+
+    #[test]
+    fn always_ask_must_be_true() {
+        let mut bad = marked_push();
+        bad["args"]["always_ask"] = json!(false);
+        let wire: wire::Request = serde_json::from_value(bad).unwrap();
+        assert!(Request::try_from(wire).is_err());
     }
 }
