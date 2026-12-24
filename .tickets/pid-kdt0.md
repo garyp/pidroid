@@ -34,3 +34,7 @@ A one-time approval lasts at most 10 minutes after its call starts (LEASE_MS, co
 **2026-12-24T22:05:28Z**
 
 A folder request (fs args {folder, op}) and the grant match 'files' (create and change in the folder and below, never removal) give the git tool one card per call; plan docs/superpowers/plans/2026-12-24-folder-approval.md. A once lease for it lasts until the call ends (24 h cap).
+
+**2026-12-24T23:20:43Z**
+
+Review found that a failed clone raised one removal card per file it cleaned up; a call may now remove what it created itself (Broker::note_made/made, in memory, disk mounts only). /shared is not tracked, so a failed clone there still asks to clean up.

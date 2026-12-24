@@ -25,7 +25,7 @@ pub mod request;
 pub mod site;
 pub mod wire;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -226,6 +226,8 @@ pub(crate) enum NoticeGrant {
 }
 
 pub struct Broker {
+    /// The VFS paths each live tool call has created (task id to paths), for [`Broker::made`].
+    made: Mutex<HashMap<String, HashSet<String>>>,
     policy: Arc<PolicyStore>,
     defaults: Defaults,
     clock: Arc<dyn Clock>,
@@ -383,6 +385,7 @@ pub(crate) enum AskPass {
 impl Broker {
     pub fn new(policy: Arc<PolicyStore>, defaults: Defaults, clock: Arc<dyn Clock>) -> Arc<Self> {
         Arc::new(Self {
+            made: Default::default(),
             runs: crate::ui_runs::RunRoutes::new(policy.clone()),
             policy,
             defaults,
@@ -447,6 +450,38 @@ impl Broker {
 
     /// A counter bumped whenever the pending approvals change: an approval is created,
     /// answered or cancelled. The value means nothing; read [`Broker::pending`] on a change.
+    fn lock_made(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashSet<String>>> {
+        self.made.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records that the live call `call` names created `vfs`, so taking it away again is part
+    /// of what the call was allowed to do.
+    pub(crate) fn note_made(&self, call: Option<&str>, vfs: &str) {
+        if let Some(task) = call.and_then(|t| self.lease_task(t)) {
+            self.lock_made()
+                .entry(task)
+                .or_default()
+                .insert(vfs.to_owned());
+        }
+    }
+
+    /// Whether the live call `call` names created `vfs` ([`Broker::note_made`]).
+    pub(crate) fn made(&self, call: Option<&str>, vfs: &str) -> bool {
+        let Some(task) = call.and_then(|t| self.lease_task(t)) else {
+            return false;
+        };
+        self.lock_made().get(&task).is_some_and(|m| m.contains(vfs))
+    }
+
+    /// Forgets that any call created `vfs` or what is below it: it has been removed or moved,
+    /// and whatever takes its place is not theirs.
+    pub(crate) fn unmake(&self, vfs: &str) {
+        let below = format!("{vfs}/");
+        for made in self.lock_made().values_mut() {
+            made.retain(|p| p != vfs && !p.starts_with(&below));
+        }
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }

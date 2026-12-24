@@ -129,6 +129,7 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
     }
     vfs.authorize(&r, FsOp::Write, call)?;
     let disk = r.disk()?;
+    let new = vfs.missing(&r);
     if let Some(parent) = disk.parent() {
         std::fs::create_dir_all(parent).map_err(|e| FsError::io(&r.vfs, &e))?;
     }
@@ -140,6 +141,7 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
         opts.write(true).truncate(true);
     }
     let mut file = open_nofollow(&mut opts, disk, &r.vfs)?;
+    vfs.note_made(call, &new);
     file.write_all(data).map_err(|e| FsError::io(&r.vfs, &e))?;
     Ok(json!({}))
 }
@@ -205,11 +207,7 @@ fn authorize_taken(
     disk: &Path,
     call: Option<&str>,
 ) -> Result<(), FsError> {
-    if is_dir(disk) {
-        vfs.authorize_contents(from, call)
-    } else {
-        vfs.authorize_removal(from, call)
-    }
+    vfs.authorize_taking(from, is_dir(disk), call)
 }
 
 #[derive(Deserialize)]
@@ -232,6 +230,8 @@ pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     vfs.authorize(&to, FsOp::Write, call)?;
     authorize_taken(vfs, &from, from_disk, call)?;
     std::fs::rename(from_disk, to_disk).map_err(|e| FsError::io(&from.vfs, &e))?;
+    vfs.unmake(&from.vfs);
+    vfs.unmake(&to.vfs);
     Ok(json!({}))
 }
 
@@ -300,6 +300,7 @@ pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             FsError::io(&from.vfs, &e)
         }
     })?;
+    vfs.unmake(&from.vfs);
     Ok(json!({}))
 }
 
@@ -327,12 +328,14 @@ pub(super) fn mkdir(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         return Ok(json!({}));
     }
     vfs.authorize(&r, FsOp::Write, call)?;
+    let new = vfs.missing(&r);
     let res = if recursive {
         std::fs::create_dir_all(disk)
     } else {
         std::fs::create_dir(disk)
     };
     res.map_err(|e| FsError::io(&r.vfs, &e))?;
+    vfs.note_made(call, &new);
     Ok(json!({}))
 }
 
@@ -349,11 +352,7 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     }
     let disk = r.disk()?;
     refuse_mount_root(&r)?;
-    if recursive && is_dir(disk) {
-        vfs.authorize_contents(&r, call)?;
-    } else {
-        vfs.authorize_removal(&r, call)?;
-    }
+    vfs.authorize_taking(&r, recursive && is_dir(disk), call)?;
     let meta = match lstat(&r) {
         Ok(meta) => meta,
         Err(e) if force && e.code == "not_found" => return Ok(json!({})),
@@ -370,6 +369,9 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             format!("{}: is a directory (remove it with recursive)", r.vfs),
         ));
     };
+    if res.is_ok() {
+        vfs.unmake(&r.vfs);
+    }
     match res {
         Err(e) if force && e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         res => res.map(|_| json!({})).map_err(|e| FsError::io(&r.vfs, &e)),

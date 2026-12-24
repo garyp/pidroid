@@ -306,3 +306,28 @@ async fn denying_the_folder_stops_the_clone() {
     assert!(!dir.path().join("vfs/files/repos").exists());
     within("close", agent.close()).await.unwrap();
 }
+
+/// A clone that fails after the folder was allowed removes what it made without another card.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_clone_cleans_up_without_asking_again() {
+    let server = GitServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("vfs/files/empty");
+    let clone =
+        |to: &str| json!({"op": "clone", "dir": to, "args": {"url": format!("{REMOTE}/none.git")}});
+    let calls = [clone("/files/repos/demo"), clone("/files/empty")];
+    let (agent, _model) = folder_agent(dir.path(), &server, &calls).await;
+    std::fs::create_dir_all(&empty).unwrap();
+
+    for n in 0..2 {
+        assert_eq!(submit(&agent, n).await, SubmitOutcome::Parked, "{n}");
+        answer_the_card(&agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
+        let pending = agent.approvals().pending().unwrap();
+        assert!(pending.is_empty(), "{n}: {pending:?}");
+        let result = tool_results(&agent).await.pop().unwrap();
+        assert!(!result.contains("could not be removed"), "{result}");
+    }
+    assert!(!dir.path().join("vfs/files/repos/demo").exists());
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    within("close", agent.close()).await.unwrap();
+}
