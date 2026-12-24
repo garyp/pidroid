@@ -306,4 +306,107 @@ void main() {
     // Refused: the text comes back in the conversation the send created.
     expect(_text(tester), 'first');
   });
+
+  // What the app's process leaves behind: a new shell over the same stored drafts.
+  testWidgets('a_draft_is_shown_again_after_a_restart', (tester) async {
+    final g = FakeGateway();
+    await _start(tester, g, _host());
+    await _show(tester, g, '7');
+    await _type(tester, 'half');
+    await _attachFile(tester);
+    await tester.pumpWidget(const SizedBox());
+    final after = FakeGateway()..storedDrafts.addAll(g.storedDrafts);
+    await _start(tester, after, FakeHost());
+    await _show(tester, after, '7');
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'half');
+    expect(find.widgetWithText(InputChip, 'a.txt'), findsOneWidget);
+  });
+
+  testWidgets('a_stored_chip_and_template_are_restored', (tester) async {
+    final g = FakeGateway()
+      ..storedDrafts['7'] = const UiDraft(
+        text: '',
+        attachments: [],
+        skill: 'notes',
+        template: 'review',
+        templateHint: '<file>',
+      );
+    await _start(tester, g, FakeHost());
+    await _show(tester, g, '7');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(InputChip, 'Skill: notes'), findsOneWidget);
+    expect(find.widgetWithText(InputChip, 'Prompt: review'), findsOneWidget);
+    expect(find.text('<file>'), findsOneWidget);
+  });
+
+  testWidgets('a_sent_draft_is_not_stored', (tester) async {
+    final g = FakeGateway();
+    await _start(tester, g, FakeHost());
+    await _show(tester, g, '7');
+    await _type(tester, 'go');
+    expect(g.storedDrafts['7']?.text, 'go');
+    await _tap(tester, 'Send');
+    await tester.pumpAndSettle();
+    expect(g.storedDrafts, isEmpty);
+  });
+
+  testWidgets('a_refused_send_stores_the_draft_again', (tester) async {
+    final g = FakeGateway()
+      ..failOn['submit'] = const UiError(
+        code: 'not_running',
+        message: 'PiDroid is not running.',
+      );
+    await _start(tester, g, FakeHost());
+    await _show(tester, g, '7');
+    await _type(tester, 'go');
+    await _tap(tester, 'Send');
+    await tester.pumpAndSettle();
+    expect(g.storedDrafts['7']?.text, 'go');
+  });
+
+  // Text written without having seen the stored draft is added to it.
+  testWidgets('typing_before_the_stored_draft_arrives_loses_neither', (
+    tester,
+  ) async {
+    final g = FakeGateway()
+      ..storedDrafts['7'] = const UiDraft(text: 'kept', attachments: [])
+      ..holdDraftLoad = Completer<void>();
+    await _start(tester, g, FakeHost());
+    await _show(tester, g, '7');
+    await _type(tester, 'new');
+    expect(g.storedDrafts['7']?.text, 'kept');
+    g.holdDraftLoad!.complete();
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'kept\nnew');
+    expect(g.storedDrafts['7']?.text, 'kept\nnew');
+  });
+
+  testWidgets('text_typed_before_the_first_push_joins_the_stored_draft', (
+    tester,
+  ) async {
+    final g = FakeGateway()
+      ..storedDrafts['7'] = const UiDraft(text: 'kept', attachments: []);
+    await _start(tester, g, FakeHost());
+    await _type(tester, 'early');
+    await _show(tester, g, '7');
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'kept\nearly');
+    expect(g.storedDrafts['7']?.text, 'kept\nearly');
+  });
+
+  testWidgets('a_draft_that_could_not_be_read_is_not_overwritten', (
+    tester,
+  ) async {
+    final g = FakeGateway()
+      ..storedDrafts['7'] = const UiDraft(text: 'kept', attachments: [])
+      ..draftLoadFailures = 1;
+    await _start(tester, g, FakeHost());
+    await _show(tester, g, '7');
+    await tester.pumpAndSettle();
+    await _type(tester, 'new');
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'kept\nnew');
+    expect(g.storedDrafts['7']?.text, 'kept\nnew');
+  });
 }
