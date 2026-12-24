@@ -1,6 +1,6 @@
 # Rename from the title and the Inbox badge (pid-mx7t, pid-78vj)
 
-Based on the composer-per-conversation branch (it changes `shell.dart`). UI only: no Rust, bridge or stored change.
+Builds on composer-per-conversation, which also changes `shell.dart`. UI only: no Rust, bridge or stored change.
 
 ## Rename
 
