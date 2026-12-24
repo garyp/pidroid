@@ -86,7 +86,8 @@ void main() {
       ),
     );
     expect(find.byType(SafeMarkdown), findsOneWidget);
-    expect(find.textContaining('2.0.0'), findsOneWidget);
+    // The first release's heading; later entries may mention the version in their text.
+    expect(find.text('2.0.0', findRichText: true), findsOneWidget);
   });
 
   testWidgets('third_party_notices_opens_license_page', (tester) async {
