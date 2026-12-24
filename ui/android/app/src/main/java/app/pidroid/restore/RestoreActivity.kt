@@ -16,6 +16,7 @@ import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
 import app.pidroid.RestoreFlutterApi
 import app.pidroid.RestoreHostApi
+import app.pidroid.RestorePart
 import app.pidroid.RestoreView
 import app.pidroid.core.Core
 import app.pidroid.core.HostBridge
@@ -23,6 +24,7 @@ import app.pidroid.core.Native
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
@@ -64,11 +66,17 @@ sealed interface RestoreState {
     data object Checking : RestoreState
 
     /**
-     * The archive was inspected: [summary] is what it would restore, [digest] the archive's
-     * SHA-256 the user is shown it for, [passphrase] the one it was inspected with. "Replace
-     * all data" restores with both. Not a data class: `toString` must not print the passphrase.
+     * The archive was inspected: [parts] is what it holds, [ticked] the ids of those the user
+     * takes, [digest] the archive's SHA-256 the user is shown them for, [passphrase] the one it
+     * was inspected with. "Replace ticked parts" restores with all three. Not a data class:
+     * `toString` must not print the passphrase.
      */
-    class Checked(val summary: String, val digest: String, val passphrase: String) : RestoreState {
+    class Checked(
+        val parts: List<PartLine>,
+        val ticked: Set<String>,
+        val digest: String,
+        val passphrase: String,
+    ) : RestoreState {
         override fun toString() = "Checked(digest=$digest)"
     }
 
@@ -78,9 +86,6 @@ sealed interface RestoreState {
     data class Failed(val message: String) : RestoreState
     data object Done : RestoreState
 }
-
-private const val ALL_PARTS =
-    """["conversations","files","extensions","skills","settings","permissions","keys"]"""
 
 /**
  * Runs `Native.inspectArchive` and `Native.restore` on a background thread and posts
@@ -103,16 +108,28 @@ class RestoreViewModel : ViewModel() {
         worker("restore-inspect") {
             val out = JSONObject(Native.inspectArchive(archive.path, passphrase))
             if (out.has("error")) failed("inspect", out)
-            else RestoreState.Checked(describe(out), out.getString("digest"), passphrase)
+            else {
+                val parts = partLines(contents(out))
+                RestoreState.Checked(parts, parts.map { it.id }.toSet(), out.getString("digest"), passphrase)
+            }
         }
     }
 
-    /** Restores the [RestoreState.Checked] archive with its passphrase and digest. */
+    /** Ticks or unticks the part [id] of the [RestoreState.Checked] archive. */
+    fun setPart(id: String, ticked: Boolean) {
+        val c = _state.value as? RestoreState.Checked ?: return
+        val now = if (ticked) c.ticked + id else c.ticked - id
+        _state.value = RestoreState.Checked(c.parts, now, c.digest, c.passphrase)
+    }
+
+    /** Restores the ticked parts of the [RestoreState.Checked] archive with its passphrase and digest. */
     fun restore(host: HostBridge, dataDir: File, archive: File) {
         val checked = _state.value as? RestoreState.Checked ?: return
+        if (checked.ticked.isEmpty()) return
+        val parts = JSONArray(checked.parts.map { it.id }.filter { it in checked.ticked }).toString()
         _state.value = RestoreState.Restoring
         worker("restore") {
-            val out = JSONObject(Native.restore(host, dataDir.path, archive.path, checked.passphrase, checked.digest, ALL_PARTS))
+            val out = JSONObject(Native.restore(host, dataDir.path, archive.path, checked.passphrase, checked.digest, parts))
             if (out.has("error")) failed("restore", out) else RestoreState.Done
         }
     }
@@ -135,59 +152,112 @@ class RestoreViewModel : ViewModel() {
         }
     }
 
-    private fun describe(o: JSONObject): String {
-        val dbs = o.getJSONArray("databases").let { a -> (0 until a.length()).map { a.getString(it) } }
-        val grants = o.getJSONArray("grants").let { a ->
-            (0 until a.length()).map { a.getJSONObject(it) }
-                .map { "  ${it.getString("mode")} ${it.getString("sentence")} (${it.getString("verb")} ${it.getString("path")})" }
-        }
-        val extensions = o.optJSONArray("extensions").let { a ->
-            (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }.map {
+    /** `inspectArchive`'s answer [o] as [BackupContents]. */
+    private fun contents(o: JSONObject): BackupContents {
+        fun strings(name: String) = o.optJSONArray(name).let { a -> (0 until (a?.length() ?: 0)).map { a!!.getString(it) } }
+        fun objects(name: String) = o.optJSONArray(name).let { a -> (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) } }
+        fun count(of: JSONObject, name: String) = if (of.isNull(name)) null else of.getLong(name)
+        return BackupContents(
+            conversations = o.getBoolean("conversations"),
+            attachments = o.getLong("files") - o.getLong("userFiles"),
+            files = o.getLong("userFiles"),
+            extensions = objects("extensions").map {
                 RestoredExtension(it.getString("name"), it.getString("version"), it.getBoolean("active"))
-            }
-        }
-        return buildString {
-            appendLine("Restore replaces all of PiDroid's data with this backup's:")
-            appendLine("Databases: ${dbs.joinToString()}")
-            appendLine("Files: ${o.getLong("files")}")
-            appendLine("Permissions restored (always): ${if (grants.isEmpty()) "none" else ""}")
-            grants.forEach { appendLine(it) }
-            extensionLines(extensions).forEach { appendLine(it) }
-            val keys = o.optJSONArray("keys")
-            keyLines((0 until (keys?.length() ?: 0)).map { keys!!.getString(it) }).forEach { appendLine(it) }
-        }
+            },
+            overlay = o.getBoolean("overlay"),
+            skills = strings("skills"),
+            instructions = o.getBoolean("instructions"),
+            providers = o.getInt("providers"),
+            mcpServers = o.getInt("mcpServers"),
+            defaultModel = if (o.isNull("defaultModel")) null else o.getString("defaultModel"),
+            limits = o.optJSONObject("limits")?.let {
+                RestoredLimits(count(it, "dailyRequests"), count(it, "dailyBytes"))
+            },
+            permissions = objects("grants").map {
+                "${it.getString("mode")} ${it.getString("sentence")} (${it.getString("verb")} ${it.getString("path")})"
+            },
+            keys = strings("keys"),
+        )
     }
 }
 
 /** One installed extension version a backup brings back (`inspectArchive`'s `extensions`; Rust checked each). */
 internal data class RestoredExtension(val name: String, val version: String, val active: Boolean)
 
-/**
- * The confirmation's extension lines (plan 2a ruling M4): every version the restore brings back, with whether it is
- * on, so the user sees extension code coming back before "Replace all data".
- */
-internal fun extensionLines(extensions: List<RestoredExtension>): List<String> =
-    if (extensions.isEmpty()) {
-        listOf("Extensions restored: none")
-    } else {
-        listOf("Extensions restored (their code runs again if on):") +
-            extensions.map { "  ${it.name} ${it.version} (${if (it.active) "on" else "off"})" }
-    }
+internal data class RestoredLimits(val dailyRequests: Long?, val dailyBytes: Long?)
 
-/** The confirmation's key lines: the names of the keys the backup holds, never a value. */
-internal fun keyLines(names: List<String>): List<String> =
-    if (names.isEmpty()) {
-        listOf("Keys in this backup: none")
-    } else {
-        listOf("Keys in this backup (keys already on this device are kept):") + names.map { "  $it" }
+/** What a checked backup holds, as the screen describes it. */
+internal data class BackupContents(
+    val conversations: Boolean = false,
+    val attachments: Long = 0,
+    val files: Long = 0,
+    val extensions: List<RestoredExtension> = emptyList(),
+    val overlay: Boolean = false,
+    val skills: List<String> = emptyList(),
+    val instructions: Boolean = false,
+    val providers: Int = 0,
+    val mcpServers: Int = 0,
+    val defaultModel: String? = null,
+    val limits: RestoredLimits? = null,
+    val permissions: List<String> = emptyList(),
+    val keys: List<String> = emptyList(),
+)
+
+/** One part's line on the restore screen. */
+data class PartLine(val id: String, val title: String, val detail: String)
+
+private fun many(n: Long, one: String) = if (n == 1L) "1 $one" else "$n ${one}s"
+
+/**
+ * The restore screen's parts, in order: every version of an extension with whether it is on,
+ * the spending limits, and keys by name, never a value. A backup without keys has no line for
+ * them.
+ */
+internal fun partLines(c: BackupContents): List<PartLine> {
+    fun line(id: String, title: String, items: List<String>, between: String) =
+        PartLine(id, title, items.joinToString(between).ifEmpty { "none in this backup" })
+    val conversations = when {
+        !c.conversations -> emptyList()
+        c.attachments == 0L -> listOf("included")
+        else -> listOf("included", many(c.attachments, "attachment"))
     }
+    val extensions = c.extensions.map { "${it.name} ${it.version} (${if (it.active) "on" else "off"})" } +
+        listOfNotNull("your changes to PiDroid".takeIf { c.overlay })
+    val limits = c.limits?.let { l ->
+        listOfNotNull(
+            l.dailyRequests?.let { "daily limit $it requests" },
+            l.dailyBytes?.let { "daily limit $it bytes" },
+        ).ifEmpty { listOf("no daily limits") }
+    }.orEmpty()
+    val settings = listOfNotNull(
+        "instructions".takeIf { c.instructions },
+        c.providers.takeIf { it > 0 }?.let { many(it.toLong(), "provider") },
+        c.mcpServers.takeIf { it > 0 }?.let { many(it.toLong(), "MCP server") },
+        c.defaultModel?.let { "default model $it" },
+    ) + limits
+    val lines = listOf(
+        line("conversations", "Conversations", conversations, ", "),
+        line("files", "Files", listOfNotNull(c.files.takeIf { it > 0 }?.let { many(it, "file") }), ", "),
+        line(
+            "extensions",
+            "Extensions",
+            if (c.extensions.isEmpty()) extensions else extensions + "Their code runs again if on.",
+            "\n",
+        ),
+        line("skills", "Skills", c.skills, ", "),
+        line("settings", "Settings", settings, ", "),
+        line("permissions", "Permissions", c.permissions, "\n"),
+    )
+    if (c.keys.isEmpty()) return lines
+    return lines +
+        PartLine("keys", "Keys", "${c.keys.joinToString()}\nKeys already on this device are kept.")
+}
 
 /**
  * Hosts the restore screen (`RestoreScreen` in `ui/lib/restore/restore_screen.dart`, entry point
  * `restoreMain`), which asks for the archive's passphrase, shows what a restore would bring back
- * (`Native.inspectArchive`: the databases, the file count, the `always` grants and the installed
- * extension versions) and confirms it. [replace] runs `Native.restore` with the inspected
- * passphrase and digest (a changed archive is refused), then deletes the archive copy, relaunches
+ * (`Native.inspectArchive`, part by part) and confirms the parts the user ticks. [replace] runs
+ * `Native.restore` with them and the inspected passphrase and digest (a changed archive is refused), then deletes the archive copy, relaunches
  * [MainActivity] and exits; [cancel] deletes the copy and goes back too. The state lives in
  * [RestoreViewModel]: a recreate shows it again and starts nothing.
  */
@@ -241,6 +311,8 @@ class RestoreActivity : FlutterFragmentActivity(), RestoreHostApi {
 
     override fun check(passphrase: String) = vm.inspect(archive, passphrase)
 
+    override fun setPart(id: String, ticked: Boolean) = vm.setPart(id, ticked)
+
     override fun replace() = vm.restore(HostBridge(application), dataDir(), archive)
 
     override fun cancel() {
@@ -258,12 +330,15 @@ class RestoreActivity : FlutterFragmentActivity(), RestoreHostApi {
         message = when (s) {
             RestoreState.Idle -> "Check the backup to see what it restores."
             RestoreState.Checking -> "Checking…"
-            is RestoreState.Checked -> s.summary
+            is RestoreState.Checked -> ""
             RestoreState.Restoring, RestoreState.Done -> "Restoring…"
             is RestoreState.Failed -> "Cannot restore: ${s.message}"
         },
         busy = s is RestoreState.Checking || s is RestoreState.Restoring || s is RestoreState.Done,
-        canReplace = s is RestoreState.Checked,
+        canReplace = s is RestoreState.Checked && s.ticked.isNotEmpty(),
+        parts = (s as? RestoreState.Checked)?.let { c ->
+            c.parts.map { RestorePart(it.id, it.title, it.detail, it.id in c.ticked) }
+        }.orEmpty(),
     )
 
     /** Debug build only: the self-test confirms the inspected archive at once and logs the end. */

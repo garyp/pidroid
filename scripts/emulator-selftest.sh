@@ -67,7 +67,7 @@
 # or role `#<role>`, has the focus), `press <label>` (Tab until that node has the focus, then
 # Enter: for buttons whose neighbour a tap could hit, like a notification's actions),
 # `pick <label>` (a `tap` on a picker's item that must then go away, aimed again if it stays), `passphrase <text>` (the restore screen: types it and
-# checks the backup, retrying until "Replace all data" is enabled), `upload <file>` (a repository file into the gallery),
+# checks the backup, retrying until "Replace ticked parts" is enabled), `upload <file>` (a repository file into the gallery),
 # `open <url>`, `grant <service>` (run.cloud's `permissions grant` for the app, e.g. `calendar`), `sleep <s>` and `memwarn` (`simulate-memory-warning`, suite splitprobe). Before each command that sends input, a system error dialog of
 # another app ("… keeps stopping") is closed first; PiDroid's own crash or ANR dialog fails the
 # drive instead (`close_error_dialog`).
@@ -646,7 +646,7 @@ drive() {
         }
         "$RC" android press-key "$EMU" enter >/dev/null ;;
       passphrase)
-        # The restore screen's passphrase, then Check backup, until Replace all data is
+        # The restore screen's passphrase, then Check backup, until Replace ticked parts is
         # enabled (the keyboard sometimes drops the first characters): at most 3 tries. Each
         # try empties the field with Ctrl+A, Backspace: a field focused by Tab can hold its
         # cursor at the start, where Backspace deletes nothing and the retyped text joined
@@ -665,7 +665,7 @@ drive() {
           if "$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
               const t = JSON.parse(require("fs").readFileSync(0, "utf8"));
               let ok = false;
-              const w = n => { if (n.label === "Replace all data" && n.states?.enabled) ok = true; (n.children ?? []).forEach(w); };
+              const w = n => { if (n.label === "Replace ticked parts" && n.states?.enabled) ok = true; (n.children ?? []).forEach(w); };
               (t.roots ?? []).forEach(w);
               process.exit(ok ? 0 : 1);'; then
             done=1

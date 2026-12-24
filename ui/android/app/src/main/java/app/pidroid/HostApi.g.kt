@@ -297,16 +297,71 @@ data class AppVersion (
 }
 
 /**
+ * One part of a checked backup: what it holds ([detail]) and whether a restore takes it.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class RestorePart (
+  val id: String,
+  val title: String,
+  val detail: String,
+  val ticked: Boolean
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): RestorePart {
+      val id = pigeonVar_list[0] as String
+      val title = pigeonVar_list[1] as String
+      val detail = pigeonVar_list[2] as String
+      val ticked = pigeonVar_list[3] as Boolean
+      return RestorePart(id, title, detail, ticked)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      id,
+      title,
+      detail,
+      ticked,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as RestorePart
+    return HostApiPigeonUtils.deepEquals(this.id, other.id) && HostApiPigeonUtils.deepEquals(this.title, other.title) && HostApiPigeonUtils.deepEquals(this.detail, other.detail) && HostApiPigeonUtils.deepEquals(this.ticked, other.ticked)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.id)
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.title)
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.detail)
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.ticked)
+    return result
+  }
+  override fun toString(): String {
+    return "RestorePart(id=$id, title=$title, detail=$detail, ticked=$ticked)"
+  }
+}
+
+/**
  * What the restore screen shows, as Kotlin's `RestoreViewModel` holds it: [message] is the text
- * in the trusted frame (Rust's description of the backup, or why it cannot be restored), [busy]
- * is true while a check or a restore runs, and [canReplace] once the backup is checked.
+ * in the trusted frame (what is happening, or why the backup cannot be restored), [parts] the
+ * checked backup's (none until then), [busy] is true while a check or a restore runs, and
+ * [canReplace] once the backup is checked and a part is ticked.
  *
  * Generated class from Pigeon that represents data sent in messages.
  */
 data class RestoreView (
   val message: String,
   val busy: Boolean,
-  val canReplace: Boolean
+  val canReplace: Boolean,
+  val parts: List<RestorePart>
 )
  {
   companion object {
@@ -314,7 +369,8 @@ data class RestoreView (
       val message = pigeonVar_list[0] as String
       val busy = pigeonVar_list[1] as Boolean
       val canReplace = pigeonVar_list[2] as Boolean
-      return RestoreView(message, busy, canReplace)
+      val parts = pigeonVar_list[3] as List<RestorePart>
+      return RestoreView(message, busy, canReplace, parts)
     }
   }
   fun toList(): List<Any?> {
@@ -322,6 +378,7 @@ data class RestoreView (
       message,
       busy,
       canReplace,
+      parts,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -332,7 +389,7 @@ data class RestoreView (
       return true
     }
     val other = other as RestoreView
-    return HostApiPigeonUtils.deepEquals(this.message, other.message) && HostApiPigeonUtils.deepEquals(this.busy, other.busy) && HostApiPigeonUtils.deepEquals(this.canReplace, other.canReplace)
+    return HostApiPigeonUtils.deepEquals(this.message, other.message) && HostApiPigeonUtils.deepEquals(this.busy, other.busy) && HostApiPigeonUtils.deepEquals(this.canReplace, other.canReplace) && HostApiPigeonUtils.deepEquals(this.parts, other.parts)
   }
 
   override fun hashCode(): Int {
@@ -340,10 +397,11 @@ data class RestoreView (
     result = 31 * result + HostApiPigeonUtils.deepHash(this.message)
     result = 31 * result + HostApiPigeonUtils.deepHash(this.busy)
     result = 31 * result + HostApiPigeonUtils.deepHash(this.canReplace)
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.parts)
     return result
   }
   override fun toString(): String {
-    return "RestoreView(message=$message, busy=$busy, canReplace=$canReplace)"
+    return "RestoreView(message=$message, busy=$busy, canReplace=$canReplace, parts=$parts)"
   }
 }
 private open class HostApiPigeonCodec : StandardMessageCodec() {
@@ -361,6 +419,11 @@ private open class HostApiPigeonCodec : StandardMessageCodec() {
       }
       131.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
+          RestorePart.fromList(it)
+        }
+      }
+      132.toByte() -> {
+        (readValue(buffer) as? List<Any?>)?.let {
           RestoreView.fromList(it)
         }
       }
@@ -377,8 +440,12 @@ private open class HostApiPigeonCodec : StandardMessageCodec() {
         stream.write(130)
         writeValue(stream, value.toList())
       }
-      is RestoreView -> {
+      is RestorePart -> {
         stream.write(131)
+        writeValue(stream, value.toList())
+      }
+      is RestoreView -> {
+        stream.write(132)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -961,7 +1028,9 @@ interface RestoreHostApi {
   fun current(): RestoreView
   /** Checks the backup with [passphrase]. */
   fun check(passphrase: String)
-  /** Replaces all data with the checked backup's, then relaunches the app. */
+  /** Ticks or unticks the part [id] of the checked backup. */
+  fun setPart(id: String, ticked: Boolean)
+  /** Replaces the ticked parts with the checked backup's, then relaunches the app. */
   fun replace()
   /** Deletes the archive copy and relaunches the app. */
   fun cancel()
@@ -998,6 +1067,25 @@ interface RestoreHostApi {
             val passphraseArg = args[0] as String
             val wrapped: List<Any?> = try {
               api.check(passphraseArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.RestoreHostApi.setPart$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val idArg = args[0] as String
+            val tickedArg = args[1] as Boolean
+            val wrapped: List<Any?> = try {
+              api.setPart(idArg, tickedArg)
               listOf(null)
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)

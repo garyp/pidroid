@@ -5522,7 +5522,7 @@ describe("$name", () => {
     drive(
       // The restore screen by keyboard: its window reports bounds under its action bar.
       'sleep 3 ; tap Show roots ; tap PiDroid test docs ; pick pidroid-backup.age ; sleep 3 ; '
-      'passphrase $_backupPass ; focus Replace all data ; key enter',
+      'passphrase $_backupPass ; focus Replace ticked parts ; key enter',
     );
     await tap(tester, find.text('Backup'));
     await tester.pump(const Duration(milliseconds: 400));

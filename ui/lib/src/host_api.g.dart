@@ -217,14 +217,77 @@ class AppVersion {
   }
 }
 
+/// One part of a checked backup: what it holds ([detail]) and whether a restore takes it.
+class RestorePart {
+  RestorePart({
+    required this.id,
+    required this.title,
+    required this.detail,
+    required this.ticked,
+  });
+
+  String id;
+
+  String title;
+
+  String detail;
+
+  bool ticked;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      id,
+      title,
+      detail,
+      ticked,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static RestorePart decode(Object result) {
+    result as List<Object?>;
+    return RestorePart(
+      id: result[0]! as String,
+      title: result[1]! as String,
+      detail: result[2]! as String,
+      ticked: result[3]! as bool,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! RestorePart || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(id, other.id) && _deepEquals(title, other.title) && _deepEquals(detail, other.detail) && _deepEquals(ticked, other.ticked);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'RestorePart(id: $id, title: $title, detail: $detail, ticked: $ticked)';
+  }
+}
+
 /// What the restore screen shows, as Kotlin's `RestoreViewModel` holds it: [message] is the text
-/// in the trusted frame (Rust's description of the backup, or why it cannot be restored), [busy]
-/// is true while a check or a restore runs, and [canReplace] once the backup is checked.
+/// in the trusted frame (what is happening, or why the backup cannot be restored), [parts] the
+/// checked backup's (none until then), [busy] is true while a check or a restore runs, and
+/// [canReplace] once the backup is checked and a part is ticked.
 class RestoreView {
   RestoreView({
     required this.message,
     required this.busy,
     required this.canReplace,
+    required this.parts,
   });
 
   String message;
@@ -233,11 +296,14 @@ class RestoreView {
 
   bool canReplace;
 
+  List<RestorePart> parts;
+
   List<Object?> _toList() {
     return <Object?>[
       message,
       busy,
       canReplace,
+      parts,
     ];
   }
 
@@ -250,6 +316,7 @@ class RestoreView {
       message: result[0]! as String,
       busy: result[1]! as bool,
       canReplace: result[2]! as bool,
+      parts: (result[3]! as List<Object?>).cast<RestorePart>(),
     );
   }
 
@@ -262,7 +329,7 @@ class RestoreView {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(message, other.message) && _deepEquals(busy, other.busy) && _deepEquals(canReplace, other.canReplace);
+    return _deepEquals(message, other.message) && _deepEquals(busy, other.busy) && _deepEquals(canReplace, other.canReplace) && _deepEquals(parts, other.parts);
   }
 
   @override
@@ -271,7 +338,7 @@ class RestoreView {
 
   @override
   String toString() {
-    return 'RestoreView(message: $message, busy: $busy, canReplace: $canReplace)';
+    return 'RestoreView(message: $message, busy: $busy, canReplace: $canReplace, parts: $parts)';
   }
 }
 
@@ -289,8 +356,11 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is AppVersion) {
       buffer.putUint8(130);
       writeValue(buffer, value.encode());
-    }    else if (value is RestoreView) {
+    }    else if (value is RestorePart) {
       buffer.putUint8(131);
+      writeValue(buffer, value.encode());
+    }    else if (value is RestoreView) {
+      buffer.putUint8(132);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -305,6 +375,8 @@ class _PigeonCodec extends StandardMessageCodec {
       case 130:
         return AppVersion.decode(readValue(buffer)!);
       case 131:
+        return RestorePart.decode(readValue(buffer)!);
+      case 132:
         return RestoreView.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -881,7 +953,25 @@ class RestoreHostApi {
     ;
   }
 
-  /// Replaces all data with the checked backup's, then relaunches the app.
+  /// Ticks or unticks the part [id] of the checked backup.
+  Future<void> setPart(String id, bool ticked) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.setPart$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id, ticked]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Replaces the ticked parts with the checked backup's, then relaunches the app.
   Future<void> replace() async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.replace$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
