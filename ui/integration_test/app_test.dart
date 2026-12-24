@@ -81,6 +81,9 @@ const _filesDir = '/data/user/0/app.pidroid.debug/files';
 /// The tree of the debug documents provider ("PiDroid test docs" in the system pickers).
 const _testdocs = '$_filesDir/testdocs';
 
+/// A file written after `export_restore`'s backup, kept by leaving Files unticked.
+const _afterExport = '$_filesDir/pidroid/vfs/files/after-export.txt';
+
 /// Written before a test ends its process ([handOver]): the counts so far, the test whose
 /// continuation the next start runs, and what that continuation reads.
 final _pendingFile = File('$_filesDir/selftest/ui-pending.json');
@@ -5516,13 +5519,15 @@ describe("$name", () => {
     await tap(tester, find.widgetWithText(FilledButton, 'Save'));
     await waitFor(tester, find.text('Instructions saved.'));
     await back(tester);
+    File(_afterExport).writeAsStringSync('newer than the backup');
     // The process ends in the restore: hand the counts to the next start.
     handOver('export_restore');
     away = _lifecycle.away;
     drive(
       // The restore screen by keyboard: its window reports bounds under its action bar.
       'sleep 3 ; tap Show roots ; tap PiDroid test docs ; pick pidroid-backup.age ; sleep 3 ; '
-      'passphrase $_backupPass ; focus Replace ticked parts ; key enter',
+      'passphrase $_backupPass ; focus Files ; key enter ; '
+      'focus Replace ticked parts ; key enter',
     );
     await tap(tester, find.text('Backup'));
     await tester.pump(const Duration(milliseconds: 400));
@@ -5552,6 +5557,10 @@ Future<void> exportRestoreContinued(WidgetTester tester) async {
   final text = await openInstructions(tester, fromSettings: true);
   if (text.text != 'Be brief.') {
     throw StateError('the restored instructions read "${text.text}"');
+  }
+  // Files was unticked: the device's stayed.
+  if (!File(_afterExport).existsSync()) {
+    throw StateError('the unticked Files part was replaced');
   }
   await back(tester);
   await openDrawer(tester);

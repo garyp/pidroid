@@ -563,11 +563,10 @@ credentials in it go into the archive only when the user ticks the box.
 timeout; it applies the all-off plan), start `RestoreActivity`, kill the process. Restore runs
 only there (O12): `RestoreActivity` is not exported and runs in the `:restore` process, whose
 `PidroidApp` never inits the core. It asks for the passphrase, shows `Native.inspectArchive`
-(the databases, the file count and the `always` grants a restore brings back, never a
-`fs:/shared` one: the picked trees and their URI permissions are this install's, so the user
-picks them again; the 1c trusted card's data), and on "Replace ticked parts" calls `Native.restore(filesDir/pidroid, archive, pass)`,
-deletes the copy, relaunches `MainActivity` and exits. `keys/` is never touched, so the provider
-key survives. Both are free functions (no `App`). `inspect_archive` stages in a private 0700
+(what the backup holds, part by part, each with a tick; never a `fs:/shared` grant: the picked trees and their URI
+permissions are this install's, so the user picks them again; the 1c trusted card's data), and on "Replace ticked
+parts" calls `Native.restore` with the ticked parts, deletes the copy, relaunches `MainActivity` and exits. The keys
+on the device are never replaced; the backup's are added when the Keys part is ticked. Both are free functions (no `App`). `inspect_archive` stages in a private 0700
 directory under `TMPDIR`, which `PidroidApp` sets to `cacheDir` in both processes. The data dir
 lock is the only guard: an alarm that starts the main process meanwhile makes the restore fail
 `Locked`, and the main process reports `Failed` until the next `app_opened`.

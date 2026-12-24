@@ -56,13 +56,19 @@
 //! differs ([`crate::jsbuild::reconcile`]), replaying its commits onto the installed base. A restored
 //! generation starts with no boot count, as `boot.json` is not restored.
 //!
+//! A restore takes the [parts](Part) the user ticks (`compose`): the directories of the others are
+//! not swapped, and `policy.db`, `config/` and `vfs/files`, which hold several parts, are put
+//! together in staging from both sides. The device's keys, install id and usage counts always
+//! stay.
+//!
 //! An archive is untrusted input (the restore threat model of Task 17): it may be crafted or
 //! tampered with. [`restore`] unpacks it into `<root>/.restore-staging` accepting only regular
 //! files and directories under the allowed roots, opens every database read-only in defensive
 //! mode and runs `integrity_check`, requires `policy.db` to have exactly this build's schema
 //! (version and every `sqlite_schema` row; `db/surfaces.db` too, if present, with its rows
 //! within the pin limits), keeps only `always` grants (but none under `/fs/shared`
-//! grant: the trees are install state) and drops pending or
+//! grant: the trees are install state), keeps of the settings only the default model and the spending
+//! limits, and drops pending or
 //! undelivered approvals and pending extension proposals (installed versions keep their pins,
 //! checked against the restored files at each load). Only then does it swap the directories in
 //! through `<root>/.replaced`; [`DataDir::open`] rolls back a swap that was interrupted before

@@ -461,7 +461,8 @@ focus_node() {
         const all = [];
         const w = n => { all.push(n); (n.children ?? []).forEach(w); };
         (t.roots ?? []).forEach(w);
-        const own = n => [n.label, n.value].filter(x => typeof x === "string").map(x => x.trim().toLowerCase()).filter(Boolean);
+        // A list tile is one node, its title on the first line of its label.
+        const own = n => [n.label, n.value].filter(x => typeof x === "string").flatMap(x => [x, x.split("\n")[0]]).map(x => x.trim().toLowerCase()).filter(Boolean);
         const inside = (a, b) => a.x >= b.x && a.y >= b.y && a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
         const hit = all.filter(n => n.states?.focused).some(f => {
           if (want.startsWith("#")) return f.role === want.slice(1);
@@ -627,7 +628,7 @@ drive() {
         fi ;;
       type) "$RC" android type-text "$EMU" "$arg" >/dev/null ;;
       key) "$RC" android press-key "$EMU" $arg >/dev/null ;;
-      focus) focus_node "$arg" || {
+      focus) focus_node "$arg" 30 || {
           echo "DRIVE-FAIL $n: could not focus \"$arg\"" | tee -a "$DRIVE_LOG" >&2
           return 1
         } ;;
