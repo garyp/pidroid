@@ -378,15 +378,18 @@ async fn settings_roundtrip() {
     assert_eq!(detail["id"], json!(id));
     assert_eq!(detail["decision"], json!("deny"));
 
-    // A provider key is changed only through the provider calls, never removed here; so is
-    // any `provider-*` name, stored or not.
-    for name in [key_name.as_str(), "provider-custom-x"] {
-        let res = app.remove_secret(name).await;
-        assert!(
-            matches!(&res, Err(AppError::ProviderKey(m)) if m.ends_with("provider key; remove it in Settings → Providers")),
-            "{name}: {res:?}"
-        );
-    }
+    // A listed provider's key is removed only through the provider calls.
+    let res = app.remove_secret(&key_name).await;
+    assert!(
+        matches!(&res, Err(AppError::ProviderKey(m)) if m.ends_with("provider key; remove it in Settings → Providers")),
+        "{res:?}"
+    );
+    // A `provider-*` name of no provider, with nothing stored, is refused.
+    let res = app.remove_secret("provider-custom-x").await;
+    assert!(
+        matches!(&res, Err(AppError::Invalid(m)) if m == "No provider is named custom-x"),
+        "{res:?}"
+    );
     assert!(app
         .secrets()
         .await
