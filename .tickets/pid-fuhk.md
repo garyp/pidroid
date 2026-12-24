@@ -1,6 +1,6 @@
 ---
 id: pid-fuhk
-status: open
+status: in_progress
 deps: []
 links: [pid-omu6]
 created: 2026-12-19T17:04:00Z
