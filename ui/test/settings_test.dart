@@ -73,7 +73,10 @@ void main() {
   testWidgets('revoke_grant', (tester) async {
     final gateway = FakeGateway()..nextGrants = [_grant];
     await pumpPage(tester, GrantsPage(gateway: gateway, host: FakeHost()));
-    expect(find.text('Change or delete files in /files/notes and below'), findsOneWidget);
+    expect(
+      find.text('Change or delete files in /files/notes and below'),
+      findsOneWidget,
+    );
     expect(find.text('write /fs/files/notes'), findsOneWidget);
     expect(find.text('Allow · 1 hour · until 01:33'), findsOneWidget);
     expect(find.byType(TrustedFrame), findsNothing);

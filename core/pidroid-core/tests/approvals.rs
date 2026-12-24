@@ -73,7 +73,10 @@ fn card_for(pending: &[PendingApproval], name: &str) -> PendingApproval {
     assert_eq!(p.request.path().as_str(), format!("/fs/files/{name}"));
     assert_eq!(p.request.to_string(), format!("write /fs/files/{name}"));
     assert!(p.request.args().is_empty());
-    assert_eq!(p.description, format!("Change or delete files at /files/{name}"));
+    assert_eq!(
+        p.description,
+        format!("Change or delete files at /files/{name}")
+    );
     assert_eq!(p.tool, "write");
     assert!(p.once_allowed);
     p

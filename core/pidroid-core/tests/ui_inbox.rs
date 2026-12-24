@@ -117,7 +117,10 @@ async fn inbox_shows_pending_then_clears() {
     let a = &inbox.approvals[0];
     assert_eq!(a.tool, "write");
     // One line says it all: no detail fields for a file write.
-    assert_eq!(a.what, "write wants to change or delete files at /files/notes.md");
+    assert_eq!(
+        a.what,
+        "write wants to change or delete files at /files/notes.md"
+    );
     assert!(a.fields.is_empty());
     assert!(a.once_allowed);
     assert!(a.id.starts_with("apr_"));
