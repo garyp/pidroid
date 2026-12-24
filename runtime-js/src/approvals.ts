@@ -270,6 +270,29 @@ function fsPath(op: "read" | "write"): Declare {
   return (args, cwd) => (typeof args.path === "string" ? fsRequest(op, toolPath(args.path, cwd)) : []);
 }
 
+/** The top-level folder of the absolute VFS path `vfs`. */
+const mountOf = (vfs: string): string => `/${vfs.split("/")[1]}`;
+
+/** Whether `vfs` is a mount or a shared tree itself, which nothing deletes or moves. */
+const isRoot = (vfs: string): boolean => (MOUNTS as readonly string[]).includes(vfs) || /^\/shared\/[^/]+$/.test(vfs);
+
+// Rust refuses a mount root, and a move across mounts, into itself or on `/shared`, before it authorizes anything: those
+// calls declare nothing, so no card asks about something that cannot happen.
+const fsDelete: Declare = (args, cwd) => {
+  if (typeof args.path !== "string") return [];
+  const path = toolPath(args.path, cwd);
+  return isRoot(path) ? [] : fsRequest("write", path);
+};
+
+const fsMove: Declare = (args, cwd) => {
+  if (typeof args.from !== "string" || typeof args.to !== "string") return [];
+  const from = toolPath(args.from, cwd);
+  const to = toolPath(args.to, cwd);
+  const impossible =
+    isRoot(from) || isRoot(to) || mountOf(from) !== mountOf(to) || mountOf(from) === "/shared" || to.startsWith(`${from}/`);
+  return impossible ? [] : [...fsRequest("write", from), ...fsRequest("write", to)];
+};
+
 /**
  * As `fsPath`, but a missing or empty `path` declares the conversation's cwd: the fs-search tools then search it
  * (upstream: `resolveToCwd(path || ".", cwd)`).
@@ -281,6 +304,8 @@ function fsPathOrCwd(op: "read" | "write"): Declare {
 declareCapabilities("read", fsExisting("read"));
 declareCapabilities("write", fsPath("write"));
 declareCapabilities("edit", fsExisting("write"));
+declareCapabilities("delete", fsDelete);
+declareCapabilities("move", fsMove);
 // The fs-search built-in (Task 7): reads under `path`, or under the cwd without one.
 declareCapabilities("grep", fsPathOrCwd("read"));
 declareCapabilities("find", fsPathOrCwd("read"));

@@ -15,6 +15,7 @@ use super::path::{normalize_lexical, DISK_MOUNTS};
 use super::{file_info, is_dir, parse_args, shared, FsError, PathArgs, Resolved, Vfs};
 use crate::boundary::Bufs;
 use crate::broker::capability::{FsOp, Mount};
+use crate::ext::snapshot::rename_no_replace;
 use crate::host_args::{lenient, safe_uint};
 
 /// Where `vfs_temp` creates its files and directories.
@@ -217,6 +218,63 @@ pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     vfs.authorize(&to, FsOp::Write, call)?;
     vfs.authorize(&from, FsOp::Write, call)?;
     std::fs::rename(from_disk, to_disk).map_err(|e| FsError::io(&from.vfs, &e))?;
+    Ok(json!({}))
+}
+
+/// `vfs_move`: [`rename`] for the agent's `move` tool. It never replaces what is at `to`, stays
+/// inside one mount, and creates the missing parent folders of `to`, removing them again if the
+/// move fails. `/shared` has no rename.
+pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: RenameArgs = parse_args(args)?;
+    let call = a.call.as_deref();
+    // What no grant could permit is refused before anything is authorized, so it files no card.
+    let from = vfs.resolve_unchecked(&a.from)?;
+    let to = vfs.resolve_unchecked(&a.to)?;
+    let (from_disk, to_disk) = (from.disk()?, to.disk()?);
+    refuse_mount_root(&from)?;
+    refuse_mount_root(&to)?;
+    if from.mount != to.mount {
+        return Err(FsError::permission_denied(format!(
+            "{}: cannot be moved to another top-level folder ({})",
+            from.vfs,
+            to.mount.as_str()
+        )));
+    }
+    if to
+        .vfs
+        .strip_prefix(&from.vfs)
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return Err(FsError::invalid(format!(
+            "{}: a folder cannot be moved into itself",
+            from.vfs
+        )));
+    }
+    vfs.authorize(&to, FsOp::Write, call)?;
+    vfs.authorize(&from, FsOp::Write, call)?;
+    lstat(&from)?;
+    // The missing folders above `to`, deepest first.
+    let missing: Vec<&Path> = to_disk
+        .ancestors()
+        .skip(1)
+        .take_while(|p| std::fs::symlink_metadata(p).is_err())
+        .collect();
+    let moved = match to_disk.parent() {
+        Some(parent) => std::fs::create_dir_all(parent),
+        None => Ok(()),
+    }
+    .and_then(|()| rename_no_replace(from_disk, to_disk));
+    moved.map_err(|e| {
+        for dir in &missing {
+            // Only an empty folder goes: whatever else put something there keeps it.
+            let _ = std::fs::remove_dir(dir);
+        }
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            FsError::invalid(format!("{}: already exists", to.vfs))
+        } else {
+            FsError::io(&from.vfs, &e)
+        }
+    })?;
     Ok(json!({}))
 }
 

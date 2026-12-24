@@ -697,6 +697,110 @@ async fn folder_grant_covers_rename_and_remove() {
     assert!(!f.vfs_dir().join("files/proj/e").exists());
 }
 
+/// `vfs_move` moves files and folders, creating the destination's missing parent folders.
+#[tokio::test]
+async fn move_moves_files_and_folders() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"a").await.unwrap();
+    f.write("/workspace/d/sub/b", b"b").await.unwrap();
+    let mv = |from: &str, to: &str| f.call("vfs_move", json!({"from": from, "to": to}));
+    mv("/workspace/a", "/workspace/new/deeper/a").await.unwrap();
+    mv("/workspace/d", "/workspace/e").await.unwrap();
+    let ws = f.vfs_dir().join("workspace");
+    assert_eq!(std::fs::read(ws.join("new/deeper/a")).unwrap(), b"a");
+    assert_eq!(std::fs::read(ws.join("e/sub/b")).unwrap(), b"b");
+    assert!(!ws.join("a").exists() && !ws.join("d").exists());
+}
+
+/// A move never replaces what is at the destination, and a failed one leaves both paths, and the
+/// folder tree, as they were.
+#[tokio::test]
+async fn move_never_overwrites() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"a").await.unwrap();
+    f.write("/workspace/b", b"b").await.unwrap();
+    f.write("/workspace/d/x", b"x").await.unwrap();
+    let ws = f.vfs_dir().join("workspace");
+    std::fs::create_dir(ws.join("empty")).unwrap();
+    let mv = |from: &str, to: &str| f.call("vfs_move", json!({"from": from, "to": to}));
+    for (from, to) in [
+        ("/workspace/a", "/workspace/b"),
+        ("/workspace/a", "/workspace/a"),
+        ("/workspace/a", "/workspace/d"),
+        ("/workspace/d", "/workspace/empty"),
+    ] {
+        assert_err(
+            mv(from, to).await,
+            "invalid",
+            &format!("{to}: already exists"),
+        );
+    }
+    assert_eq!(std::fs::read(ws.join("a")).unwrap(), b"a");
+    assert_eq!(std::fs::read(ws.join("b")).unwrap(), b"b");
+    assert!(ws.join("d/x").is_file() && ws.join("empty").is_dir());
+    assert_err(
+        mv("/workspace/missing", "/workspace/n/m").await,
+        "not_found",
+        "",
+    );
+    assert!(!ws.join("n").exists());
+    assert_err(
+        mv("/workspace/d", "/workspace/d/inner/d").await,
+        "invalid",
+        "/workspace/d: a folder cannot be moved into itself",
+    );
+    assert!(!ws.join("d/inner").exists());
+}
+
+/// Mount roots and moves between mounts are refused before any card or grant counts.
+#[tokio::test]
+async fn move_stays_inside_one_mount() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"a").await.unwrap();
+    let mv = |from: &str, to: &str| f.call("vfs_move", json!({"from": from, "to": to}));
+    assert_err(
+        mv("/workspace/a", "/files/a").await,
+        "permission_denied",
+        "/workspace/a: cannot be moved to another top-level folder (/files)",
+    );
+    for (from, to) in [("/workspace", "/workspace/x"), ("/workspace/a", "/files")] {
+        assert_err(mv(from, to).await, "permission_denied", "");
+    }
+    assert!(f.vfs_dir().join("workspace/a").is_file());
+}
+
+/// A move writes both paths: it needs `write` on each.
+#[tokio::test]
+async fn move_needs_write_on_both_paths() {
+    let f = Fixture::new().await;
+    let files = f.vfs_dir().join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("a"), b"a").unwrap();
+    let mv = || f.call("vfs_move", json!({"from": "/files/a", "to": "/files/b"}));
+    for granted in ["/files/a", "/files/b"] {
+        let id = f
+            .agent
+            .grants()
+            .set(GrantSpec {
+                matching: Match::Exact,
+                ..fs_grant(Verb::Write, granted, Mode::Allow, GrantScope::Always)
+            })
+            .unwrap();
+        assert_err(mv().await, "permission_denied", "CapabilityRequired");
+        f.agent.grants().revoke(id).unwrap();
+    }
+    assert!(files.join("a").is_file() && !files.join("b").exists());
+    assert_err(
+        f.call(
+            "vfs_move",
+            json!({"from": "/extensions/a", "to": "/extensions/b"}),
+        )
+        .await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+}
+
 /// A lease covers the host calls that name its tool call, and only those (ruling O9).
 #[tokio::test]
 async fn lease_needs_its_call() {
@@ -1369,6 +1473,12 @@ async fn shared_refusals_and_ambiguity() {
         )
         .await,
     );
+    for to in ["/shared/docs/b.txt", "/workspace/b.txt"] {
+        not_supported(
+            s.f.call("vfs_move", json!({"from": "/shared/docs/a.txt", "to": to}))
+                .await,
+        );
+    }
     not_supported(
         s.f.call(
             "vfs_truncate",

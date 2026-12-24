@@ -506,6 +506,15 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return this.run("vfs_rename", { from, to: this.resolve(destinationPath) }, context, from);
   }
 
+  /**
+   * The fs-tools built-in's `move`: `renameFile` that never replaces what is at the destination, stays inside one
+   * top-level mount and creates the destination's missing parent folders (Rust `vfs_move`).
+   */
+  async moveFile(sourcePath: string, destinationPath: string, context: Context): Promise<Result<void, FileError>> {
+    const from = this.resolve(sourcePath);
+    return this.run("vfs_move", { from, to: this.resolve(destinationPath) }, context, from);
+  }
+
   async fileInfo(path: string, context: Context): Promise<Result<FileInfo, FileError>> {
     const p = this.resolve(path);
     return this.host<FileInfo>("vfs_info", { path: p }, context, p);
