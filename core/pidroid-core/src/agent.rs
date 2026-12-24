@@ -1766,6 +1766,34 @@ impl Agent {
             cfg.mcp.clone(),
         );
         let anytype_hook = Arc::new(AgentAnytypeHook::new(Arc::downgrade(&policy)));
+        // The source change the user was asked about, or approved, before the last process ended. After
+        // the reconciliation above, which can change what it is based on.
+        let source_proposals = Arc::new(crate::jsbuild::SourceProposals::persistent(policy.clone()));
+        let recovered = {
+            let (root, proposals) = (data_dir.root().to_path_buf(), source_proposals.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::jsbuild::proposal_recovery::recover(&root, &proposals)
+            })
+            .await
+            .unwrap_or_default()
+        };
+        if let Some(why) = recovered.dropped {
+            notice_dropped_proposal(&policy, why);
+        }
+        if let Some(unfinished) = recovered.unfinished {
+            let (root, proposals, env, policy) = (
+                data_dir.root().to_path_buf(),
+                source_proposals.clone(),
+                candidate_env.clone(),
+                policy.clone(),
+            );
+            tokio::spawn(async move {
+                use crate::jsbuild::proposal_recovery::evaluate_again;
+                if let Some(why) = evaluate_again(&env, &root, &proposals, unfinished).await {
+                    notice_dropped_proposal(&policy, why);
+                }
+            });
+        }
         let settings = Settings {
             tokens,
             mcp: cfg.mcp,
@@ -1907,7 +1935,7 @@ impl Agent {
             skills,
             transpile,
             tests,
-            source_proposals: Default::default(),
+            source_proposals,
             candidate_env,
             known: KnownExtensions::default(),
             ext_tools: ExtTools::default(),
@@ -4122,6 +4150,13 @@ impl crate::jsbuild::InstallHost for AgentHost {
     }
 }
 
+/// Tells the user in the Inbox that a proposed source change was dropped.
+fn notice_dropped_proposal(policy: &PolicyStore, why: &str) {
+    if let Err(e) = policy.add_notice(NoticeKind::SourceProposalDropped, json!({ "reason": why })) {
+        log::error!(target: "pidroid::agent", "filing the notice: {e}");
+    }
+}
+
 /// Installs the source change the user approved, whenever one waits ([`crate::jsbuild::install_snapshot`]); a failure is
 /// an Inbox notice with the reason. Holds the agent only weakly between attempts.
 async fn install_when_approved(
@@ -4139,6 +4174,22 @@ async fn install_when_approved(
             };
             if let Some(id) = settings.source_proposals.approved_id() {
                 let policy = settings.policy.clone();
+                let built = crate::jsbuild::proposal_recovery::build_approved(
+                    &settings.candidate_env,
+                    settings.data_dir.root(),
+                    &settings.source_proposals,
+                )
+                .await;
+                if let Err(reason) = built {
+                    log::error!(target: "pidroid::agent", "installing the source change: {reason}");
+                    if let Err(n) = policy.add_notice(
+                        NoticeKind::SourceInstallFailed,
+                        json!({ "reason": reason }),
+                    ) {
+                        log::error!(target: "pidroid::agent", "filing the notice: {n}");
+                    }
+                    continue;
+                }
                 let env = AgentHost {
                     settings,
                     parts,

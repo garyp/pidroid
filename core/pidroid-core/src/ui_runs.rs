@@ -516,7 +516,10 @@ fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, Poli
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match version {
         0 | crate::policy::RELEASE_2_0_0 => Ok(None),
-        v if v == crate::policy::schema_version() => Ok(Some(c)),
+        // 2.1.0's has the runs as this build reads them.
+        v if v == crate::policy::RELEASE_2_1_0 || v == crate::policy::schema_version() => {
+            Ok(Some(c))
+        }
         v => Err(PolicyError::Corrupt(format!(
             "policy.db is version {v}, not {}",
             crate::policy::schema_version()

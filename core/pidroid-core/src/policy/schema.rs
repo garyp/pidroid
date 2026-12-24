@@ -1,9 +1,9 @@
 //! The one current `policy.db` schema, tagged by `PRAGMA user_version`.
 //!
-//! A database at [`VERSION`] is opened as it is; one at [`RELEASE_2_0_0`], the version 2.0.0
-//! shipped, is migrated to [`VERSION`] when the store opens it; any other version is refused with
-//! an error that says to clear PiDroid's storage (`AGENTS.md`, "Data compatibility"). A later
-//! change to the schema adds to the migration from the last release's version.
+//! A database at [`VERSION`] is opened as it is; one at a version a release shipped
+//! ([`RELEASE_2_0_0`], [`RELEASE_2_1_0`]) is migrated to [`VERSION`] when the store opens it; any
+//! other version is refused with an error that says to clear PiDroid's storage (`AGENTS.md`,
+//! "Data compatibility"). A later change to the schema adds to what [`SINCE_2_1_0`] adds.
 
 use rusqlite::Connection;
 
@@ -26,8 +26,12 @@ use super::PolicyError;
 /// `match_kind`, `args_pin`, `conversation` and `label`; `approvals.conversation`, `thread`,
 /// `choices` and `covered` in place of version 9's picker. 11: `ext_runs`, the extension runs
 /// bound to a Durable task (`crate::ui_runs`). 12: the dialog each run shows (`ext_runs.input_*`). 13: the source
-/// update notice is stored under its own name, `SourceUpdate`.
-pub(crate) const VERSION: i64 = 13;
+/// update notice is stored under its own name, `SourceUpdate`. 14: the pending source and skill
+/// proposals (`source_proposals`, `skill_proposals`), so they outlive the process.
+pub(crate) const VERSION: i64 = 14;
+
+/// The version PiDroid 2.1.0 writes: [`SCHEMA`] and [`SINCE_2_0_0`].
+pub const RELEASE_2_1_0: i64 = 13;
 
 /// The version PiDroid 2.0.0 writes: [`SCHEMA`] alone, with source update notices stored as
 /// `SourceEditsParked`.
@@ -36,7 +40,7 @@ pub const RELEASE_2_0_0: i64 = 10;
 /// The schema of [`RELEASE_2_0_0`], exactly as 2.0.0 wrote it: never edit it, not even the
 /// whitespace inside a statement; a change goes in [`SINCE_2_0_0`] and the migration. Secrets are
 /// not here: they live in `keys/secrets.sealed`. A fresh database runs it and then
-/// [`SINCE_2_0_0`], as the migration does, so both store the same schema text (the restore
+/// the later additions, as the migration does, so both store the same schema text (the restore
 /// compares it).
 const SCHEMA: &str = r#"
     -- The append-only audit log, notices and settings.
@@ -163,7 +167,7 @@ const SCHEMA: &str = r#"
     );
 "#;
 
-/// What [`VERSION`] adds to [`RELEASE_2_0_0`]'s schema.
+/// What [`RELEASE_2_1_0`] adds to [`RELEASE_2_0_0`]'s schema: never edit it, as [`SCHEMA`].
 const SINCE_2_0_0: &str = r#"
     -- Extension runs bound to their Durable task (crate::ui_runs), until the run ends: the
     -- extension and version Rust routed the run to, its pseudo-tool, the conversation and thread
@@ -186,56 +190,105 @@ const SINCE_2_0_0: &str = r#"
     );
 "#;
 
-/// Creates the schema in a fresh database (version 0) and migrates one at [`RELEASE_2_0_0`],
+/// What [`VERSION`] adds to [`RELEASE_2_1_0`]'s schema.
+const SINCE_2_1_0: &str = r#"
+    -- The pending source change, at most one (crate::jsbuild::proposal): `evaluating` while its
+    -- candidate is built and tested, `waiting` while its card waits for the user, `approved`
+    -- while the install waits. Its files are not stored: they are read again from Rust's own
+    -- copy of the repository at `commit_id` and checked against `digest` (hex). `card_json`
+    -- and `card_id` are NULL until the card shows.
+    CREATE TABLE source_proposals (
+        slot INTEGER PRIMARY KEY CHECK (slot = 1),
+        state TEXT NOT NULL,
+        description TEXT NOT NULL,
+        commit_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        based_on INTEGER,
+        base_commit TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        outside_src INTEGER NOT NULL,
+        card_id TEXT,
+        card_json TEXT
+    );
+
+    -- Skills the agent proposed and the user has not answered (crate::skills), one per name,
+    -- with the card as shown and the files Add would write. `digest` (hex) is theirs.
+    CREATE TABLE skill_proposals (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        view_json TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        replaces INTEGER NOT NULL,
+        created_ms INTEGER NOT NULL
+    );
+    CREATE TABLE skill_proposal_files (
+        proposal TEXT NOT NULL,
+        path TEXT NOT NULL,
+        bytes BLOB NOT NULL,
+        PRIMARY KEY (proposal, path)
+    );
+"#;
+
+/// The statements that make the schema of `version`, one a release or this build writes.
+fn statements(version: i64) -> Option<&'static [&'static str]> {
+    match version {
+        RELEASE_2_0_0 => Some(&[SCHEMA]),
+        RELEASE_2_1_0 => Some(&[SCHEMA, SINCE_2_0_0]),
+        VERSION => Some(&[SCHEMA, SINCE_2_0_0, SINCE_2_1_0]),
+        _ => None,
+    }
+}
+
+/// Creates the schema in a fresh database (version 0) and migrates one at a release's version,
 /// each in one transaction, and accepts one at [`VERSION`]. Any other version, older or newer, is
 /// refused as corrupt and left untouched.
 pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
     let current: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    match current {
-        VERSION => Ok(()),
-        0 => {
-            let tx = c.transaction()?;
-            tx.execute_batch(SCHEMA)?;
-            tx.execute_batch(SINCE_2_0_0)?;
-            tx.pragma_update(None, "user_version", VERSION)?;
-            tx.commit()?;
-            Ok(())
-        }
-        RELEASE_2_0_0 => {
-            let tx = c.transaction()?;
-            tx.execute_batch(SINCE_2_0_0)?;
-            tx.execute(
-                "UPDATE notices SET kind = 'SourceUpdate' WHERE kind = 'SourceEditsParked'",
-                [],
-            )?;
-            tx.pragma_update(None, "user_version", VERSION)?;
-            tx.commit()?;
-            Ok(())
-        }
-        other => Err(PolicyError::Corrupt(format!(
-            "policy.db has schema version {other}, but this build reads only version {VERSION}; \
-             clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again"
-        ))),
+    if current == VERSION {
+        return Ok(());
     }
+    let have = match current {
+        0 => 0,
+        v => statements(v)
+            .ok_or_else(|| {
+                PolicyError::Corrupt(format!(
+                    "policy.db has schema version {v}, but this build reads only version {VERSION}; \
+                     clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again"
+                ))
+            })?
+            .len(),
+    };
+    let tx = c.transaction()?;
+    for batch in &[SCHEMA, SINCE_2_0_0, SINCE_2_1_0][have..] {
+        tx.execute_batch(batch)?;
+    }
+    if current == RELEASE_2_0_0 {
+        tx.execute(
+            "UPDATE notices SET kind = 'SourceUpdate' WHERE kind = 'SourceEditsParked'",
+            [],
+        )?;
+    }
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()?;
+    Ok(())
 }
 
-/// Checks an untrusted `policy.db` (an archive's): its version must be [`VERSION`] or
-/// [`RELEASE_2_0_0`] (an export made by 2.0.0, migrated when the store first opens it) and its
+/// Checks an untrusted `policy.db` (an archive's): its version must be [`VERSION`] or a release's
+/// (an export made by that release, migrated when the store first opens it) and its
 /// `sqlite_schema` rows exactly those of a fresh database of that version, so it carries no extra
 /// table, index, view or trigger that the trusted [`PolicyStore`](super::PolicyStore) would then
 /// run.
 pub(crate) fn check_schema(c: &Connection) -> Result<(), PolicyError> {
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let Some(batches) = statements(version) else {
+        return Err(PolicyError::Corrupt(format!(
+            "policy.db has schema version {version}, but this build restores only versions \
+             {RELEASE_2_0_0}, {RELEASE_2_1_0} and {VERSION}"
+        )));
+    };
     let fresh = Connection::open_in_memory()?;
-    match version {
-        VERSION => fresh.execute_batch(&format!("{SCHEMA}{SINCE_2_0_0}"))?,
-        RELEASE_2_0_0 => fresh.execute_batch(SCHEMA)?,
-        _ => {
-            return Err(PolicyError::Corrupt(format!(
-                "policy.db has schema version {version}, but this build restores only versions \
-                 {RELEASE_2_0_0} and {VERSION}"
-            )))
-        }
+    for batch in batches {
+        fresh.execute_batch(batch)?;
     }
     if schema_rows(c)? != schema_rows(&fresh)? {
         return Err(PolicyError::Corrupt(
@@ -296,6 +349,30 @@ mod tests {
         check_schema(&c).unwrap();
         c.execute_batch("CREATE TABLE extra (x)").unwrap();
         assert!(matches!(check_schema(&c), Err(PolicyError::Corrupt(_))));
+    }
+
+    #[test]
+    fn release_2_1_0_is_migrated_and_keeps_its_rows() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch(SINCE_2_0_0).unwrap();
+        c.execute(
+            "INSERT INTO ext_proposals VALUES ('i', 'n', '1', 'd', '{}', 's', 1)",
+            [],
+        )
+        .unwrap();
+        c.pragma_update(None, "user_version", RELEASE_2_1_0)
+            .unwrap();
+        check_schema(&c).unwrap();
+        open_schema(&mut c).unwrap();
+        let kept: String = c
+            .query_row("SELECT name FROM ext_proposals", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "n");
+        let mut fresh = Connection::open_in_memory().unwrap();
+        open_schema(&mut fresh).unwrap();
+        assert_eq!(schema_rows(&c).unwrap(), schema_rows(&fresh).unwrap());
+        check_schema(&c).unwrap();
     }
 
     #[test]

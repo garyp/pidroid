@@ -29,6 +29,7 @@ use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
 use super::card::{card, SourceCard};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
+use super::proposal_store::{ProposalStore, State};
 use super::overlay::{Overlay, OverlayEntry, OverlayError};
 use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
@@ -118,8 +119,9 @@ impl StagedSource {
 pub struct Pending {
     pub card: Arc<SourceCard>,
     pub staged: StagedSource,
-    /// The passed candidate (its bundle is what Install caches).
-    pub report: CandidateReport,
+    /// The passed candidate (its bundle is what Install caches). `None` for a proposal read back from the disk, whose
+    /// candidate is built again before its install.
+    pub report: Option<CandidateReport>,
 }
 
 /// A proposal the user answered Install to, waiting for [`super::install::install_snapshot`].
@@ -128,7 +130,8 @@ pub struct Approved {
     /// The card's id: what the install is asked for.
     pub id: String,
     pub staged: StagedSource,
-    pub report: CandidateReport,
+    /// `None` until [`SourceProposals::built`] gives it.
+    pub report: Option<CandidateReport>,
 }
 
 /// What `source_propose` says while the user's approval of an earlier change waits to be installed.
@@ -139,6 +142,8 @@ pub const APPROVAL_WAITING: &str = "An earlier change was approved by the user a
 pub enum AnswerError {
     #[error("That change is no longer waiting for an answer.")]
     NotWaiting,
+    #[error("PiDroid could not save your answer. Try again.")]
+    NotSaved,
     #[error(
         "PiDroid's source changed after this change was prepared, so it was not installed. Ask the assistant to propose it again."
     )]
@@ -154,23 +159,45 @@ struct Slot {
     approved: Option<Approved>,
 }
 
-/// The staged source proposal, its card and the user's answer. One at a time, in memory only (a restart clears it): a
-/// new proposal replaces the old one, whose card goes and whose answer is then refused.
+/// The staged source proposal, its card and the user's answer. One at a time: a new proposal replaces the old one,
+/// whose card goes and whose answer is then refused. With a store ([`Self::persistent`]) each step is on the disk
+/// before it shows, so the next process has it ([`super::proposal_recovery`]).
 pub struct SourceProposals {
     slot: Mutex<Slot>,
     changes: watch::Sender<u64>,
+    store: Option<ProposalStore>,
 }
 
 impl Default for SourceProposals {
+    /// In memory only.
     fn default() -> Self {
         Self {
             slot: Mutex::new(Slot::default()),
             changes: watch::Sender::new(0),
+            store: None,
         }
     }
 }
 
+/// What a step that could not be stored says to the agent.
+fn not_saved(e: crate::policy::PolicyError) -> String {
+    log::error!(target: "pidroid::jsbuild", "saving the pending source change: {e}");
+    "PiDroid could not save the proposed change. Try again.".into()
+}
+
 impl SourceProposals {
+    /// Proposals kept in `policy.db`.
+    pub(crate) fn persistent(policy: Arc<crate::policy::PolicyStore>) -> Self {
+        Self {
+            store: Some(ProposalStore::new(policy)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn store(&self) -> Option<&ProposalStore> {
+        self.store.as_ref()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Slot> {
         self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -184,6 +211,46 @@ impl SourceProposals {
         self.changes.subscribe()
     }
 
+    /// Removes the stored proposal. One that stays is only read again, and refused again, at the next start.
+    fn forget(&self) {
+        if let Some(Err(e)) = self.store.as_ref().map(ProposalStore::remove) {
+            log::error!(target: "pidroid::jsbuild", "removing the pending source change: {e}");
+        }
+    }
+
+    /// Takes back a stored proposal as `state` left it, without writing it again. Returns its ticket.
+    pub(crate) fn restore(
+        &self,
+        staged: StagedSource,
+        card: Option<SourceCard>,
+        state: State,
+    ) -> u64 {
+        let mut slot = self.lock();
+        slot.seq += 1;
+        let seq = slot.seq;
+        match (state, card) {
+            (State::Approved, Some(card)) => {
+                slot.approved = Some(Approved {
+                    id: card.id,
+                    staged,
+                    report: None,
+                });
+            }
+            (State::Waiting, Some(card)) => {
+                slot.staged = Some(staged.clone());
+                slot.pending = Some(Pending {
+                    card: Arc::new(card),
+                    staged,
+                    report: None,
+                });
+            }
+            _ => slot.staged = Some(staged),
+        }
+        drop(slot);
+        self.changed();
+        seq
+    }
+
     /// Stages `s`, replacing everything of an earlier proposal (its card, its answer). Returns the ticket
     /// [`Self::publish`] and [`Self::abandon`] take.
     ///
@@ -193,6 +260,9 @@ impl SourceProposals {
         let mut slot = self.lock();
         if slot.approved.is_some() {
             return Err(APPROVAL_WAITING.into());
+        }
+        if let Some(store) = &self.store {
+            store.stage(&s).map_err(not_saved)?;
         }
         slot.seq += 1;
         slot.staged = Some(s);
@@ -207,21 +277,29 @@ impl SourceProposals {
         self.lock().staged.clone()
     }
 
-    /// Shows `card` for the proposal of ticket `seq`, which passed with `report`. `false` when a newer proposal
-    /// replaced it meanwhile: nothing is shown then.
-    pub fn publish(&self, seq: u64, card: SourceCard, report: CandidateReport) -> bool {
+    /// Shows `card` for the proposal of ticket `seq`, which passed with `report`. `Ok(false)` when a newer proposal
+    /// replaced it meanwhile: nothing is shown then. `Err` when it could not be stored: nothing is shown either.
+    pub fn publish(
+        &self,
+        seq: u64,
+        card: SourceCard,
+        report: CandidateReport,
+    ) -> Result<bool, String> {
         let mut slot = self.lock();
         let Some(staged) = slot.staged.clone().filter(|_| slot.seq == seq) else {
-            return false;
+            return Ok(false);
         };
+        if let Some(store) = &self.store {
+            store.show(&card).map_err(not_saved)?;
+        }
         slot.pending = Some(Pending {
             card: Arc::new(card),
             staged,
-            report,
+            report: Some(report),
         });
         drop(slot);
         self.changed();
-        true
+        Ok(true)
     }
 
     /// Drops proposal `seq` (its candidate failed), unless a newer one replaced it.
@@ -230,6 +308,8 @@ impl SourceProposals {
         if slot.seq == seq {
             slot.staged = None;
             slot.pending = None;
+            slot.approved = None;
+            self.forget();
             drop(slot);
             self.changed();
         }
@@ -245,8 +325,26 @@ impl SourceProposals {
         self.lock().approved.as_ref().map(|a| a.id.clone())
     }
 
+    /// The approved proposal whose candidate has yet to be built again, and its ticket.
+    pub(crate) fn approved_unbuilt(&self) -> Option<(u64, StagedSource)> {
+        let slot = self.lock();
+        let approved = slot.approved.as_ref().filter(|a| a.report.is_none())?;
+        Some((slot.seq, approved.staged.clone()))
+    }
+
+    /// Gives the approved proposal of ticket `seq` its rebuilt candidate.
+    pub(crate) fn built(&self, seq: u64, report: CandidateReport) {
+        let mut slot = self.lock();
+        if slot.seq == seq {
+            if let Some(approved) = slot.approved.as_mut() {
+                approved.report = Some(report);
+            }
+        }
+    }
+
     /// The proposal the user approved and nothing installed yet. Every install attempt takes it, whether it then
-    /// succeeds or fails: while it stays, [`Self::stage`] refuses every new proposal.
+    /// succeeds or fails: while it stays, [`Self::stage`] refuses every new proposal. It stays stored until
+    /// [`Self::finish_approved`], so a process that dies during the install tries it again.
     pub fn take_approved(&self) -> Option<Approved> {
         let taken = self.lock().approved.take();
         if taken.is_some() {
@@ -255,10 +353,17 @@ impl SourceProposals {
         taken
     }
 
+    /// The install of card `id` has ended, one way or the other.
+    pub fn finish_approved(&self, id: &str) {
+        if let Some(Err(e)) = self.store.as_ref().map(|s| s.remove_approved(id)) {
+            log::error!(target: "pidroid::jsbuild", "removing the installed source change: {e}");
+        }
+    }
+
     /// Records the user's answer to the card `id`. Reject drops the proposal. Install checks, once more, that the
     /// installed source is still what the proposal was made on (`current`): when it is not, the proposal is dropped
     /// and the answer refused. Either way the card leaves the Inbox. An `id` that is not the pending card's (an
-    /// answered, replaced or restarted-away one) is refused and changes nothing.
+    /// answered or replaced one) is refused and changes nothing, as is an answer that cannot be stored.
     pub fn answer(
         &self,
         id: &str,
@@ -266,26 +371,37 @@ impl SourceProposals {
         current: impl FnOnce(&StagedSource) -> bool,
     ) -> Result<(), AnswerError> {
         let mut slot = self.lock();
-        if slot.pending.as_ref().map(|p| p.card.id.as_str()) != Some(id) {
+        let Some(p) = slot.pending.as_ref().filter(|p| p.card.id == id) else {
             return Err(AnswerError::NotWaiting);
+        };
+        let stale = install && !current(&p.staged);
+        if let Some(store) = &self.store {
+            let saved = if install && !stale {
+                store.approve()
+            } else {
+                store.remove()
+            };
+            if let Err(e) = saved {
+                log::error!(target: "pidroid::jsbuild", "saving the answer: {e}");
+                return Err(AnswerError::NotSaved);
+            }
         }
         let p = slot.pending.take().expect("checked above");
         slot.staged = None;
-        let out = if install && !current(&p.staged) {
-            Err(AnswerError::Stale)
-        } else {
-            if install {
-                slot.approved = Some(Approved {
-                    id: p.card.id.clone(),
-                    staged: p.staged,
-                    report: p.report,
-                });
-            }
-            Ok(())
-        };
+        if install && !stale {
+            slot.approved = Some(Approved {
+                id: p.card.id.clone(),
+                staged: p.staged,
+                report: p.report,
+            });
+        }
         drop(slot);
         self.changed();
-        out
+        if stale {
+            Err(AnswerError::Stale)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -836,7 +952,7 @@ pub(crate) fn propose_host_fn(
                 .collect();
             let mut out = p.summary;
             out["smoke"] = Value::Array(smoke);
-            if !proposals.publish(p.seq, built, report) {
+            if !proposals.publish(p.seq, built, report)? {
                 return Err("A newer proposal replaced this one before its checks finished, so this one was not shown to the user. Propose again if you still want it.".into());
             }
             Ok(out.to_string())
@@ -1008,7 +1124,7 @@ mod tests {
         let seq = p.stage(s.clone()).unwrap();
         let c = card(&s, &b, &b, &report, "c").unwrap();
         let id = c.id.clone();
-        assert!(p.publish(seq, c, report));
+        assert!(p.publish(seq, c, report).unwrap());
         (seq, id)
     }
 
@@ -1035,7 +1151,7 @@ mod tests {
         let b = base();
         let report = CandidateReport::for_test(&s, true, vec![]);
         let c = card(&s, &b, &b, &report, "c").unwrap();
-        assert!(!p.publish(slow, c, report));
+        assert!(!p.publish(slow, c, report).unwrap());
         assert!(p.card().is_none(), "staging cleared the old card");
     }
 

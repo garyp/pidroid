@@ -14,6 +14,8 @@ pub mod pipeline;
 #[cfg(all(feature = "convert-child", feature = "in-process-runtime"))]
 pub mod prefill;
 pub mod proposal;
+pub(crate) mod proposal_recovery;
+mod proposal_store;
 pub mod reconcile;
 pub mod repo;
 pub mod source;

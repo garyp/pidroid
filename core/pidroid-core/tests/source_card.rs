@@ -187,11 +187,132 @@ async fn a_pending_card_survives_a_restart_and_is_answered() {
     ));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     assert_eq!(card(&app).await, before);
-    within("install", app.answer_source_proposal(before.id.clone(), true))
-        .await
-        .unwrap();
+    within(
+        "install",
+        app.answer_source_proposal(before.id.clone(), true),
+    )
+    .await
+    .unwrap();
     inbox_until(&app, "the card gone", |i| i.source.is_none()).await;
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Proposes one change, shows its card, and ends the process's app.
+async fn shown_then_shut_down(dir: &Path) -> (UiSourceProposal, ScriptedServer) {
+    let (app, server) = start(dir, vec![propose_call("add a comment")], false).await;
+    commit_tail(dir, "\n// kept\n");
+    step(&app).await;
+    let c = card(&app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    (c, server)
+}
+
+/// Starts an app again on `dir`, as the next process does.
+async fn restart_app(dir: &Path, server: &ScriptedServer) -> Arc<App> {
+    let app = App::new(AppConfig::new(
+        repo_config(dir, server),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+/// Changes the stored proposal between two runs, as a process that stopped at another point leaves it.
+fn edit_stored(dir: &Path, sql: &str) {
+    let db = rusqlite::Connection::open(dir.join("policy/policy.db")).unwrap();
+    assert_eq!(db.execute(sql, []).unwrap(), 1, "{sql}");
+}
+
+async fn installed(dir: &Path) {
+    within("installed", async {
+        while GenerationStore::peek_or_empty(dir)
+            .active_generation()
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+fn dropped_notice(i: &UiInbox) -> bool {
+    i.source.is_none()
+        && i.notices
+            .iter()
+            .any(|n| n.title == "A proposed code change was dropped")
+}
+
+/// A process that ends while the candidate is built leaves no card; the next one builds it and shows it.
+#[tokio::test]
+async fn a_proposal_cut_off_while_evaluating_gets_its_card_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (before, server) = shown_then_shut_down(dir.path()).await;
+    edit_stored(
+        dir.path(),
+        "UPDATE source_proposals SET state = 'evaluating', card_id = NULL, card_json = NULL",
+    );
+    let app = restart_app(dir.path(), &server).await;
+    let again = card(&app).await;
+    assert_eq!(
+        (again.commit, again.description, again.files),
+        (before.commit, before.description, before.files)
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A process that ends between the user's Install and the install: the next one builds the change and installs it.
+#[tokio::test]
+async fn an_approved_change_installs_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, server) = shown_then_shut_down(dir.path()).await;
+    edit_stored(dir.path(), "UPDATE source_proposals SET state = 'approved'");
+    let app = restart_app(dir.path(), &server).await;
+    assert!(app.watch_inbox().borrow().source.is_none());
+    installed(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    // Used up: nothing is left to install or to ask.
+    let app = restart_app(dir.path(), &server).await;
+    assert!(app.watch_inbox().borrow().source.is_none());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rejected_change_stays_gone_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, server) = start(dir.path(), vec![propose_call("add a comment")], false).await;
+    commit_tail(dir.path(), "\n// no\n");
+    step(&app).await;
+    let c = card(&app).await;
+    within("reject", app.answer_source_proposal(c.id, false))
+        .await
+        .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    let app = restart_app(dir.path(), &server).await;
+    let inbox = app.watch_inbox().borrow().clone();
+    assert!(
+        inbox.source.is_none() && inbox.notices.is_empty(),
+        "{inbox:?}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The stored digest ties the proposal to the files the card showed, and the stored base to the source it was made
+/// on. A row that matches neither is dropped, and the user told.
+#[tokio::test]
+async fn a_stored_proposal_that_no_longer_matches_is_dropped_with_a_notice() {
+    for sql in [
+        "UPDATE source_proposals SET digest = '00'",
+        "UPDATE source_proposals SET base_commit = '0000000000000000000000000000000000000000'",
+        "UPDATE source_proposals SET card_json = 'not a card'",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, server) = shown_then_shut_down(dir.path()).await;
+        edit_stored(dir.path(), sql);
+        let app = restart_app(dir.path(), &server).await;
+        inbox_until(&app, sql, dropped_notice).await;
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
 }
 
 /// With no UI attached, PiDroid closes the agent that waits only on the user. A source card shown before that is
