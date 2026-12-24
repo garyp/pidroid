@@ -3701,6 +3701,58 @@ describe("$name", () => {
     if (File('$_testdocs/meadow/new.txt').existsSync()) {
       throw StateError('the denied write happened');
     }
+    // `delete` here: a denied one leaves the file, a folder (even an empty one) goes only with
+    // `recursive`, and `move` is refused without a card.
+    const notes = '/shared/testdocs/meadow/notes.txt';
+    const spare = '$_testdocs/meadow/spare.txt';
+    File(spare).writeAsStringSync('x');
+    Directory('$_testdocs/meadow/hollow').createSync();
+    Future<int> remove(
+      String path,
+      String card,
+      String answer, {
+      bool recursive = false,
+    }) async {
+      final before = await callTool(tester, 'delete', {
+        'path': path,
+        if (recursive) 'recursive': true,
+      });
+      await answerCard(tester, await cardWith(tester, card), answer);
+      return before;
+    }
+
+    const file = '/shared/testdocs/meadow/spare.txt';
+    before = await remove(file, file, 'Deny');
+    await waitToolFailed(tester, before);
+    if (!File(spare).existsSync()) throw StateError('a denied delete ran');
+    before = await remove(file, file, 'Allow');
+    await waitAnswer(tester, before, 'Deleted');
+    if (File(spare).existsSync()) throw StateError('the file is still there');
+
+    const hollow = '/shared/testdocs/meadow/hollow';
+    before = await remove(hollow, hollow, 'Allow');
+    await waitToolFailed(tester, before);
+    if (!Directory('$_testdocs/meadow/hollow').existsSync()) {
+      throw StateError('an empty folder went without recursive');
+    }
+
+    const meadow = '/shared/testdocs/meadow';
+    const contents = 'delete or move everything in $meadow';
+    before = await remove(meadow, contents, 'Deny', recursive: true);
+    await waitToolFailed(tester, before);
+    if (!File('$_testdocs/meadow/notes.txt').existsSync()) {
+      throw StateError('a denied folder delete ran');
+    }
+    before = await callTool(tester, 'move', {
+      'from': notes,
+      'to': '/shared/testdocs/meadow/moved.txt',
+    });
+    await answerWithoutCard(tester, before, 'not supported');
+    before = await remove(meadow, contents, 'Allow', recursive: true);
+    await waitAnswer(tester, before, 'Deleted');
+    if (Directory('$_testdocs/meadow').existsSync()) {
+      throw StateError('the folder is still there');
+    }
     await openSettings(tester, 'Folders');
     await waitFor(tester, find.text('/shared/testdocs'));
     await tap(tester, find.text('Forget'));
