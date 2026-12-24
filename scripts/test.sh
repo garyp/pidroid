@@ -434,12 +434,6 @@ elif section android; then
     cd "$ROOT/ui/android"
     ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
       :app:testDebugUnitTest :app:assembleRelease
-    # The About page's bundled files are current: the third-party notices (Rust, npm, and the Android library license
-    # files that Gradle's cache holds, so after the build) and the copy of docs/release/known-limits.md (G3, G21).
-    echo "== android: the About page's notices and known limits are current =="
-    # The notices read the crates of every Android target offline; a build fetches only its own target's.
-    (cd "$ROOT/core" && cargo fetch --locked)
-    node "$ROOT/scripts/gen-notices.mjs" --check
     # The second kind of unit test (ui/android/TESTING.md): src/testRobolectric, run on its own so the plain tests
     # above never have Robolectric on their classpath. It builds no APK.
     echo "== android: Robolectric unit tests =="

@@ -10,11 +10,11 @@ import '../host.dart';
 import '../safe_markdown.dart';
 import 'settings_page.dart';
 
-/// The bundled copy of `docs/release/known-limits.md` (`scripts/gen-notices.mjs` keeps it
-/// current).
+/// The bundled copy of `docs/release/known-limits.md`, written by `scripts/gen-notices.mjs` when
+/// the APK is built.
 const knownLimitsAsset = 'assets/about/known-limits.md';
 
-/// Every third-party license PiDroid ships, written by `scripts/gen-notices.mjs`.
+/// Every third-party license PiDroid ships, written by `scripts/gen-notices.mjs` when the APK is built.
 const noticesAsset = 'assets/notices/third_party.txt';
 
 const _textMark = '%%PIDROID-TEXT%% ';

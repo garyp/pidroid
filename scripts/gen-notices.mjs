@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Writes the About page's bundled files (Phase 4 Decision 27, Phase 4b Task 2, preflight G3, G21):
 //
+// Neither file is committed: every APK build writes both (ui/android/app/build.gradle.kts `generateNotices`).
+//
 // - ui/assets/notices/third_party.txt: the license files of every third-party package the app ships:
 //   - the resolved non-dev (normal and build) packages of pidroid-core, pidroid-runtime, pidroid-convert and
 //     pidroid-codemode for the release target (`cargo metadata --filter-platform aarch64-linux-android`);
@@ -12,9 +14,8 @@
 //   notices are a release-blocking checklist line (docs/release/checklist.md, G21), not generated here.
 // - ui/assets/about/known-limits.md: a copy of docs/release/known-limits.md, shown in the app (G3).
 //
-// Usage: node scripts/gen-notices.mjs [--check]
-//   --check  writes nothing; fails if either file is not what this script would write (scripts/test.sh, in its Android
-//            section, after the Gradle build has filled Gradle's cache).
+// Usage: node scripts/gen-notices.mjs
+//   First fetches the crates and, if runtime-js/node_modules is missing, the npm packages.
 //
 // Format of third_party.txt (parsed by `parseNotices` in ui/lib/settings/about_page.dart): after the header, each
 // license text once, opened by a line `%%PIDROID-TEXT%% <n>`; then one line per package,
@@ -40,7 +41,6 @@ const TARGET = "aarch64-linux-android";
 // (LICENSE-MIT, LICENSE.txt, license.md, COPYRIGHT…), at the package's root.
 const LICENSE_FILE = /^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$/i;
 
-const check = process.argv.includes("--check");
 const fail = (msg) => {
   console.error(`FAIL: gen-notices: ${msg}`);
   process.exit(1);
@@ -181,19 +181,14 @@ function notices() {
   ].join("\n");
 }
 
-const outputs = [
-  [NOTICES, notices()],
-  [LIMITS, fs.readFileSync(LIMITS_SRC, "utf8")],
-];
-for (const [file, want] of outputs) {
-  const rel = path.relative(ROOT, file);
-  if (check) {
-    const have = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
-    if (have !== want) fail(`${rel} is not current: run node scripts/gen-notices.mjs and commit it`);
-    console.log(`${rel} is current`);
-  } else {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, want);
-    console.log(`wrote ${rel} (${want.length} bytes)`);
-  }
+run("cargo", ["fetch", "--locked", "--target", TARGET], path.join(ROOT, "core"));
+if (!fs.existsSync(path.join(ROOT, "runtime-js/node_modules"))) run("npm", ["ci"], path.join(ROOT, "runtime-js"));
+
+function write(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  console.log(`wrote ${path.relative(ROOT, file)} (${text.length} bytes)`);
 }
+
+write(NOTICES, notices());
+write(LIMITS, fs.readFileSync(LIMITS_SRC, "utf8"));
