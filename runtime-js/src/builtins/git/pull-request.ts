@@ -19,7 +19,17 @@ const NO_TOKEN =
   "requests, read and write, on the repository. Then try again.";
 
 /** A refusal or failure the agent reads (and can pass to the user). */
-class Refused extends Error {}
+class Refused extends Error {
+  /** The HTTP status, when GitHub answered. */
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
+
+/** Whether GitHub refused a request as invalid (422), as it does a second pull request for a branch. */
+export function isValidationError(e: unknown): boolean {
+  return e instanceof Refused && e.status === 422;
+}
 
 /** `text` cut to `max` characters. */
 function cut(text: string, max: number): string {
@@ -102,7 +112,7 @@ function answered(method: string, path: string, res: { status: number; json: any
     res.status === 401 || res.status === 403
       ? " Check the GitHub token in Settings → Secrets: it needs Contents and Pull requests, read and write, on the repository."
       : "";
-  return new Refused(`GitHub answered ${res.status} to ${method} ${path.split("?")[0]}${said}.${hint}`);
+  return new Refused(`GitHub answered ${res.status} to ${method} ${path.split("?")[0]}${said}.${hint}`, res.status);
 }
 
 /** `api`, where anything but a 2xx is a refusal that says what GitHub said. */
@@ -121,10 +131,10 @@ export function createPullRequest(
   return ok(context, "POST", `/repos/${repo}/pulls`, fields);
 }
 
-/** The open pull request of `repo`'s own branch `head`, or `undefined` when there is none. */
-export async function openPullRequest(context: Context, repo: string, head: string): Promise<any> {
+/** The open pull request of `repo`'s own branch `head` into `base`, or `undefined` when there is none. */
+export async function openPullRequest(context: Context, repo: string, head: string, base: string): Promise<any> {
   const owner = repo.slice(0, repo.indexOf("/"));
-  const query = new URLSearchParams({ head: `${owner}:${head}`, state: "open" });
+  const query = new URLSearchParams({ head: `${owner}:${head}`, base, state: "open" });
   const found = await ok(context, "GET", `/repos/${repo}/pulls?${query}`);
   return Array.isArray(found) ? found[0] : undefined;
 }

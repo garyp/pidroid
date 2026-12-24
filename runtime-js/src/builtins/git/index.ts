@@ -15,7 +15,7 @@ import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable
 import git from "isomorphic-git";
 import { alwaysAsk, declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
 import { toolPath } from "../../tool-paths.ts";
-import { createPullRequest, openPullRequest, pullRequestUrl, updatePullRequest } from "./pull-request.ts";
+import { createPullRequest, isValidationError, openPullRequest, pullRequestUrl, updatePullRequest } from "./pull-request.ts";
 import { addKeepingSymlinks, envFs } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
 
@@ -36,7 +36,7 @@ const IDENTITY: Record<string, readonly string[]> = {
   annotatedTag: ["tagger"],
 };
 /** Arguments the tool supplies itself; a caller may not. */
-const RESERVED = ["fs", "http", "dir", "gitdir", "onAuth"];
+const RESERVED = ["fs", "http", "dir", "gitdir", "onAuth", "corsProxy"];
 const AGENT = { name: "PiDroid agent", email: "agent@pidroid.invalid" };
 /** The tool's one operation that is not an isomorphic-git command. */
 const UPDATE_PR = "updatePullRequest";
@@ -89,9 +89,34 @@ function says(args: Record<string, unknown>): string | undefined {
     return `Update pull request #${a.number}${repo === undefined ? "" : ` of ${repo}`}`;
   }
   if (args.op !== "push" || !(a.force || a.delete)) return undefined;
-  const named = a.remoteRef ?? a.ref;
-  const branch = typeof named === "string" ? `branch ${branchName(named)}` : "the current branch";
-  return a.delete ? `Delete remote ${branch}` : `Force push to ${branch}`;
+  if (!isFullRef(a.remoteRef)) return undefined;
+  const named = a.remoteRef.startsWith("refs/tags/") ? `tag ${a.remoteRef.slice("refs/tags/".length)}` : `branch ${branchName(a.remoteRef)}`;
+  return a.delete ? `Delete remote ${named}` : `Force push to ${named}`;
+}
+
+/** Whether `v` is the full name of a branch or tag, which isomorphic-git takes as that ref and no other. */
+function isFullRef(v: unknown): v is string {
+  return typeof v === "string" && /^refs\/(heads|tags)\/./.test(v);
+}
+
+/**
+ * Why a force push or remote delete with `options` is refused; `undefined` when what its card shows is what it does.
+ * Left to itself, isomorphic-git takes a missing or empty `url` or `remoteRef` from the repository's config, and drops
+ * credentials written in a `url`, so the card could name another remote or branch, or not be raised at all.
+ */
+function destructiveRefusal(options: Record<string, unknown>): string | undefined {
+  const { url, remoteRef } = options;
+  let shown = typeof url === "string" && /^https?:\/\//i.test(url);
+  if (shown) {
+    try {
+      destructivePushRequest(url as string);
+    } catch {
+      shown = false;
+    }
+  }
+  if (!shown) return "A force push or a remote delete needs args.url, an http(s) address with no user name or password, so the user is asked about it first.";
+  if (!isFullRef(remoteRef)) return "A force push or a remote delete needs args.remoteRef, the full name of the remote branch or tag (refs/heads/<name>), so the card names it.";
+  return undefined;
 }
 
 /** The commands that fetch from a remote (in the sense of git's upload-pack service). */
@@ -198,8 +223,8 @@ const tool = defineTool({
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. `push` may be forced with `args.force: true` or may delete a remote branch " +
-    "with `args.delete: true`; both need `url`, the user is asked about each such call whatever access they have " +
-    "already given, and the remote's branch protection still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
+    "with `args.delete: true`; both need `url` and `remoteRef` (the full name, refs/heads/<branch>), the user is " +
+    "asked about each such call whatever access they have already given, and the remote's branch protection still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
     "the repository's default branch (github.com remotes only); when the branch already has an open pull request, the " +
     "push still happens and the result gives its URL. `op: \"updatePullRequest\"` with " +
     "`args: {number, title?, body?, url?}` changes an open pull request's title or description (`url` is the " +
@@ -232,8 +257,9 @@ const tool = defineTool({
       const dir = abs.value;
       const options: Record<string, any> = { ...raw };
       if (op === UPDATE_PR) return await updateTitleAndBody(context, envFs(env, context), dir, options);
-      if (op === "push" && (options.force || options.delete) && typeof options.url !== "string") {
-        return failure("A force push or a remote delete needs args.url, so the user is asked about it first.");
+      if (op === "push" && (options.force || options.delete)) {
+        const why = destructiveRefusal(options);
+        if (why !== undefined) return failure(why);
       }
       const pullRequest = options.pullRequest;
       delete options.pullRequest;
@@ -244,7 +270,9 @@ const tool = defineTool({
       const fs = envFs(env, context);
       const http = fetchHttp(signal);
       const report = progressTo(v => api.details(v, context));
-      const base = { fs, http, dir, cache: {}, onProgress: report };
+      // An empty `corsProxy` also stops isomorphic-git reading `http.corsProxy` from the repository's config, which would
+      // send the requests to a host no card names.
+      const base = { fs, http, dir, cache: {}, onProgress: report, corsProxy: "" };
       const identity = IDENTITY[op] ?? [];
       const author = options.author ?? AGENT;
       for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;
@@ -293,7 +321,7 @@ const tool = defineTool({
         } catch (e) {
           if (signal.aborted) throw e;
           // GitHub refuses a second pull request for a branch with a validation error that does not name the first.
-          const open = await openPullRequest(context, plan.target, plan.head).catch(() => undefined);
+          const open = isValidationError(e) ? await openPullRequest(context, plan.target, plan.head, plan.base).catch(() => undefined) : undefined;
           if (signal.aborted) throw e;
           if (open === undefined) {
             const why = e instanceof Error ? e.message : String(e);
