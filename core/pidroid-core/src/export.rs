@@ -170,8 +170,10 @@ pub struct ExportSummary {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestoreSummary {
     pub databases: Vec<String>,
-    /// The files under `vfs/files`, the skills' own files apart.
+    /// The files of the virtual file system, the skills' own files apart.
     pub files: u64,
+    /// Those of [`Self::files`] that are attachments, which belong to the conversations.
+    pub attachments: u64,
     /// The archive holds conversations (`db/harness.db`).
     pub conversations: bool,
     /// The user's skills' directory names, sorted.
@@ -1150,6 +1152,7 @@ fn stage(
     let mut tar = tar::Archive::new(reader);
     let mut databases = vec![];
     let mut files = 0;
+    let mut attachments = 0;
     // Held in memory: credentials are never written to disk unsealed.
     let mut keys: Option<Zeroizing<Vec<u8>>> = None;
     for entry in tar.entries().map_err(read_err)? {
@@ -1169,8 +1172,9 @@ fn stage(
             keys = Some(bytes);
             continue;
         }
-        if !is_dir && rel.starts_with("vfs/files/") && !rel.starts_with("vfs/files/skills/") {
+        if !is_dir && rel.starts_with("vfs/") && !rel.starts_with("vfs/files/skills/") {
             files += 1;
+            attachments += u64::from(rel.starts_with("vfs/inbox/"));
         } else if !is_dir && rel.ends_with(".db") {
             databases.push(rel);
         }
@@ -1384,6 +1388,7 @@ fn stage(
     let held = compose::held(staging, &policy)?;
     Ok((
         RestoreSummary {
+            attachments,
             conversations: databases.iter().any(|d| d == HARNESS_DB),
             skills: held.skills,
             overlay: held.overlay,
