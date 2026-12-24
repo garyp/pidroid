@@ -26,3 +26,4 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Threads under RLIMIT_AS](rlimit-as-threads.md): malloc arenas eat an address-space cap and later thread spawns fail with EAGAIN; start threads first
 - [Testing real network traffic](real-network-apk.md): the debug APK talks to a mock; use the dev variant and a dummy key
 - [Typing into a run.cloud emulator](runcloud-typing.md): type_text drops text at a colon; set the clipboard and paste with Control+V instead
+- [An arm64 APK crashes at startup on run.cloud](arm64-on-runcloud.md): a translation artifact (JNI jboolean upper bits), not an app bug; test x86_64
