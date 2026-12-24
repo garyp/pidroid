@@ -14,6 +14,7 @@ import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
+import 'package:pidroid/trusted/extension_card.dart';
 
 import 'chat_fixtures.dart';
 import 'drawer_helpers.dart';
@@ -213,6 +214,48 @@ void main() {
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['answerApproval(apr_9, allow: true, scope: once)']);
+  });
+
+  testWidgets('extension_card_under_the_call_that_proposed_it', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        userItem('u1', 'make an extension'),
+        toolItem('c1', name: 'propose_extension'),
+        assistantItem('a1', 'Proposed.'),
+      ]),
+    );
+    void push(List<UiExtensionProposal> proposals) =>
+        gateway.inboxController.add(
+          UiInbox(
+            approvals: const [],
+            notices: const [],
+            extensions: proposals,
+            skills: const [],
+          ),
+        );
+    // One from another conversation, then this one's.
+    push([updateProposal(conversationId: '2', callId: 'c1')]);
+    await tester.pumpAndSettle();
+    expect(find.byType(ExtensionCard), findsNothing);
+    push([updateProposal(conversationId: '1', callId: 'c1')]);
+    await tester.pumpAndSettle();
+    final card = find.byType(ExtensionCard);
+    expect(card, findsOneWidget);
+    expect(
+      tester.getTopLeft(card).dy,
+      greaterThan(tester.getTopLeft(find.byType(ToolRow)).dy),
+    );
+    expect(
+      tester.getTopLeft(card).dy,
+      lessThan(tester.getTopLeft(find.text('Proposed.')).dy),
+    );
+    // Answered (here or in the Inbox): Rust's next push has no proposal.
+    push(const []);
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
   });
 
   testWidgets('agent_text_is_boxed_card_is_not', (tester) async {

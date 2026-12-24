@@ -4838,23 +4838,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 14)
-      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return UiExtensionProposal(
       id: dco_decode_String(arr[0]),
-      name: dco_decode_String(arr[1]),
-      version: dco_decode_String(arr[2]),
-      previous: dco_decode_opt_String(arr[3]),
-      description: dco_decode_opt_String(arr[4]),
-      digest12: dco_decode_String(arr[5]),
-      capabilities: dco_decode_list_ui_capability_change(arr[6]),
-      providers: dco_decode_list_ui_provider_card(arr[7]),
-      files: dco_decode_list_ui_extension_file(arr[8]),
-      diff: dco_decode_String(arr[9]),
-      diffTruncated: dco_decode_i_64(arr[10]),
-      tests: dco_decode_String(arr[11]),
-      skills: dco_decode_list_ui_extension_skill(arr[12]),
-      skillNotes: dco_decode_list_String(arr[13]),
+      conversationId: dco_decode_opt_String(arr[1]),
+      callId: dco_decode_opt_String(arr[2]),
+      name: dco_decode_String(arr[3]),
+      version: dco_decode_String(arr[4]),
+      previous: dco_decode_opt_String(arr[5]),
+      description: dco_decode_opt_String(arr[6]),
+      digest12: dco_decode_String(arr[7]),
+      capabilities: dco_decode_list_ui_capability_change(arr[8]),
+      providers: dco_decode_list_ui_provider_card(arr[9]),
+      files: dco_decode_list_ui_extension_file(arr[10]),
+      diff: dco_decode_String(arr[11]),
+      diffTruncated: dco_decode_i_64(arr[12]),
+      tests: dco_decode_String(arr[13]),
+      skills: dco_decode_list_ui_extension_skill(arr[14]),
+      skillNotes: dco_decode_list_String(arr[15]),
     );
   }
 
@@ -7228,6 +7230,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
+    var var_conversationId = sse_decode_opt_String(deserializer);
+    var var_callId = sse_decode_opt_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_version = sse_decode_String(deserializer);
     var var_previous = sse_decode_opt_String(deserializer);
@@ -7243,6 +7247,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_skillNotes = sse_decode_list_String(deserializer);
     return UiExtensionProposal(
       id: var_id,
+      conversationId: var_conversationId,
+      callId: var_callId,
       name: var_name,
       version: var_version,
       previous: var_previous,
@@ -9711,6 +9717,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
+    sse_encode_opt_String(self.conversationId, serializer);
+    sse_encode_opt_String(self.callId, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.version, serializer);
     sse_encode_opt_String(self.previous, serializer);

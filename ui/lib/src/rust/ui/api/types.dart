@@ -1174,6 +1174,12 @@ class UiExtensionFile {
 class UiExtensionProposal {
   /// The proposal's id, for `answer_extension_proposal`.
   final String id;
+
+  /// The conversation it was proposed in, when a tool call of one did: its card also shows there, under the call.
+  final String? conversationId;
+
+  /// That call's id, as the runtime reported it.
+  final String? callId;
   final String name;
   final String version;
 
@@ -1214,6 +1220,8 @@ class UiExtensionProposal {
 
   const UiExtensionProposal({
     required this.id,
+    this.conversationId,
+    this.callId,
     required this.name,
     required this.version,
     this.previous,
@@ -1232,6 +1240,8 @@ class UiExtensionProposal {
   @override
   int get hashCode =>
       id.hashCode ^
+      conversationId.hashCode ^
+      callId.hashCode ^
       name.hashCode ^
       version.hashCode ^
       previous.hashCode ^
@@ -1252,6 +1262,8 @@ class UiExtensionProposal {
       other is UiExtensionProposal &&
           runtimeType == other.runtimeType &&
           id == other.id &&
+          conversationId == other.conversationId &&
+          callId == other.callId &&
           name == other.name &&
           version == other.version &&
           previous == other.previous &&

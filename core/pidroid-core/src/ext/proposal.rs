@@ -110,6 +110,18 @@ pub struct ProposalCard {
     /// Skills left out (a name clash inside the extension, no description), each
     /// `<path>: <why>`, cleaned.
     pub skill_notes: Vec<String>,
+    /// Where it was proposed, when a tool call of a conversation did.
+    #[serde(default)]
+    pub anchor: Option<ProposalAnchor>,
+}
+
+/// The tool call a proposal came from: the card also shows under it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalAnchor {
+    /// The conversation, from the call's lease.
+    pub conversation_id: String,
+    /// The call's id, as the runtime reported it: it only places the card.
+    pub call_id: String,
 }
 
 /// One model provider on an install card ([`provider_entries`]).
@@ -157,9 +169,11 @@ pub fn propose(
     store: &ExtensionStore,
     snap: &Snapshot,
     report: &TestReport,
+    anchor: Option<ProposalAnchor>,
 ) -> Result<(String, ProposalCard), String> {
     let mut card = card(store, snap)?;
     card.tests = report.card_text();
+    card.anchor = anchor;
     let json = serde_json::to_string(&card).map_err(|e| e.to_string())?;
     let id = store
         .stage(snap, &json, &super::api_stamp())
@@ -248,6 +262,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         diff_truncated,
         tests: String::new(),
         skills: card_skills,
+        anchor: None,
         skill_notes: skills
             .diagnostics
             .iter()
@@ -562,8 +577,17 @@ struct ProposeArgs {
     ext: Option<String>,
     #[serde(default, deserialize_with = "crate::host_args::lenient")]
     call: Option<String>,
+    #[serde(
+        default,
+        rename = "toolCallId",
+        deserialize_with = "crate::host_args::lenient"
+    )]
+    tool_call_id: Option<String>,
     name: String,
 }
+
+/// Longest tool call id an anchor keeps.
+const MAX_CALL_ID_CHARS: usize = 200;
 
 /// How `ext_propose` and `ext_edit` tell who calls: the lease of `call` names the extension
 /// ([`attributed_ext`]), and only [`PROPOSER`] is let through.
@@ -611,7 +635,7 @@ pub(crate) fn host_fn(
         let caller = caller.clone();
         async move {
             let check = store.clone();
-            let snap = blocking(move || read(&vfs, &check, &caller, &json)).await?;
+            let (snap, anchor) = blocking(move || read(&vfs, &check, &caller, &json)).await?;
             let report = tests.run(&snap).await.map_err(|e| match e {
                 TestError::Failed(r) | TestError::ConverterFailed(r) => {
                     format!("The tests could not run, so nothing was proposed: {r}")
@@ -623,7 +647,7 @@ pub(crate) fn host_fn(
             if !report.ok() {
                 return Err(failures(&report));
             }
-            let (id, card) = blocking(move || propose(&store, &snap, &report)).await?;
+            let (id, card) = blocking(move || propose(&store, &snap, &report, anchor)).await?;
             Ok(
                 json!({"proposalId": id, "version": card.version, "digest": card.digest12})
                     .to_string(),
@@ -801,7 +825,7 @@ fn read(
     store: &ExtensionStore,
     caller: &Caller,
     json: &str,
-) -> Result<Snapshot, String> {
+) -> Result<(Snapshot, Option<ProposalAnchor>), String> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| format!("BadHandle: bad ext_propose arguments: {e}"))?;
     let args: ProposeArgs = crate::host_args::parse(&v)
@@ -831,7 +855,16 @@ fn read(
         .check_stage(&m.name, &m.version)
         .map_err(|e| e.to_string())?;
     crate::providers::extension::check_provider_clash(store, &m.name, &m.providers)?;
-    Ok(snap)
+    let anchor = caller
+        .broker
+        .call_attribution(args.call.as_deref())
+        .conversation
+        .zip(args.tool_call_id)
+        .map(|(conversation_id, call_id)| ProposalAnchor {
+            conversation_id,
+            call_id: call_id.chars().take(MAX_CALL_ID_CHARS).collect(),
+        });
+    Ok((snap, anchor))
 }
 
 #[cfg(test)]
