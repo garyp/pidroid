@@ -1346,7 +1346,15 @@ fn always_offered(req: &Request) -> bool {
 fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), String> {
     let target = req.target();
     if asked {
-        return Ok((target.clone(), Match::Prefix));
+        // What a folder holds is granted as asked: by prefix it would also cover changing
+        // every file under the folder.
+        let contents = req.verb() == path::Verb::Write && target.contents_of().is_some();
+        let matching = if contents {
+            Match::Exact
+        } else {
+            Match::Prefix
+        };
+        return Ok((target.clone(), matching));
     }
     Ok(match target.root() {
         Root::Fs | Root::Net => (target.clone(), Match::Exact),
@@ -1820,6 +1828,16 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grant asked for on what a folder holds is exact: by prefix it would also let every
+    /// file under the folder be changed, which the card does not say.
+    #[test]
+    fn asked_write_of_folder_contents_is_exact() {
+        let req = Request::fs_contents(path::Verb::Write, "/files/photos").unwrap();
+        let (path, matching) = lasting_grant(&req, true).unwrap();
+        assert_eq!(path.as_str(), "/fs/files/photos/");
+        assert_eq!(matching, Match::Exact);
+    }
     use crate::broker::capability::Defaults;
     use crate::broker::{wire, SystemClock};
     use crate::policy::PolicyStore;
