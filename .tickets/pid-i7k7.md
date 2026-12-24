@@ -18,3 +18,7 @@ Not adopted in the 1.11.0 upgrade: ToolNamespace.pending and Extension.namespace
 **2026-12-23T17:13:35Z**
 
 2026-12-23: owner skipped pending namespaces: mcp-http's wait has to stay, since a script's api() cannot list a connecting server's tools, so adopting it simplifies nothing.
+
+**2026-12-24T14:47:36Z**
+
+2026-12-24: reviewed with the owner, who deferred the other leftovers. No current use found: onRunEnd (no run-end feature), recordUsage (no spend outside entries and tool results), discoveryCatalog (no subagent tool yet; belongs with the sub-agents design), pi-mcp fetch option (sign-in runs in Rust).
