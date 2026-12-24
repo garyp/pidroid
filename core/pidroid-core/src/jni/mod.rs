@@ -695,7 +695,7 @@ fn restore_json(s: &RestoreSummary) -> String {
         "digest": s.digest,
         "extensions": extensions,
         "keys": s.keys,
-        "attachments": s.attachments,
+        "userFiles": s.user_files,
         "conversations": s.conversations,
         "skills": s.skills,
         "overlay": s.overlay,

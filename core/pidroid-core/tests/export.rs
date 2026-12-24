@@ -3038,8 +3038,8 @@ fn inspect_reports_each_part() {
     export::export_dir(&a, &archive, PASS).unwrap();
     let s = export::inspect_archive(&archive, PASS).unwrap();
     assert!(s.conversations);
-    // The note and the attachment; the skill's file is the Skills part's.
-    assert_eq!((s.files, s.attachments), (2, 1));
+    // The note: the skill's file is the Skills part's, the attachment Conversations'.
+    assert_eq!(s.user_files, 1);
     assert_eq!(s.skills, ["a-skill"]);
     assert!(!s.overlay);
     assert!(s.instructions);
