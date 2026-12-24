@@ -15,6 +15,14 @@ void main() {
       ),
       ['web_search (tool): 1,200 in, 45 out, \$0.5000'],
     );
+    // A code script's model calls, and a cost that is not known.
+    expect(
+      usageLines(
+        '{"models":{},"tools":{"pi.codemode.models.classify":'
+        '{"input":10,"output":2,"cost":{"total":0}}}}',
+      ),
+      ['models.classify (tool): 10 in, 2 out'],
+    );
     expect(usageLines('{"models":{},"tools":{}}'), ['No model use yet.']);
   });
 

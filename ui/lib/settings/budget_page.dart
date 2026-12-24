@@ -193,10 +193,11 @@ List<String> usageLines(String json) {
       if (spend is Map<String, Object?>)
         for (final MapEntry(:key, :value) in spend.entries)
           if (value is Map<String, Object?>)
-            '$key$suffix: ${count(value['input'])} in, '
+            '${key.replaceFirst('pi.codemode.', '')}$suffix: '
+                '${count(value['input'])} in, '
                 '${count(value['output'])} out'
                 '${switch (value['cost']) {
-                  {'total': final num total} => ', \$${total.toStringAsFixed(4)}',
+                  {'total': final num total} when total > 0 => ', \$${total.toStringAsFixed(4)}',
                   _ => '',
                 }}',
   ];

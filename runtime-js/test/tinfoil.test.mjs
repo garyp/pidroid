@@ -1177,14 +1177,24 @@ async function withSearch(run) {
 test("web_search_answer_mode_records_the_models_usage", async () => {
   await withSearch(async ({ mock, built, call }) => {
     await modelsWith(built.provider).refresh({ providers: ["ext-tinfoil"] });
-    mock.chatJson = { ...mock.chatJson, usage: { prompt_tokens: 1_000_000, completion_tokens: 2_000_000, prompt_tokens_details: { cached_tokens: 400_000 } } };
-    const price = built.provider.getModels().find(m => m.id === "llama3-3-70b").cost;
-    const { usage } = await call("web_search", { query: "q", mode: "answer", model: "llama3-3-70b" });
+    const reply = mock.chatJson;
+    const usageReply = { prompt_tokens: 1_000_000, completion_tokens: 2_000_000, prompt_tokens_details: { cached_tokens: 400_000 } };
+    mock.chatJson = { ...reply, usage: usageReply };
+    const price = built.provider.getModels().find(m => m.id === "deepseek-v4-1-flash").cost;
+    assert.ok(price.input > 0 && price.output > 0 && price.cacheRead > 0);
+    const tokens = 0.6 * price.input + 2 * price.output + 0.4 * price.cacheRead;
+    const near = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got} is not ${want}`);
+    const run = async () => (await call("web_search", { query: "q", mode: "answer" })).usage;
+    // An answer without sources ran no search: tokens only.
+    const usage = await run();
     assert.deepEqual([usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.totalTokens], [600_000, 2_000_000, 400_000, 0, 3_000_000]);
-    assert.ok(price.input > 0 && price.output > 0);
-    assert.equal(usage.cost.total, 0.6 * price.input + 2 * price.output + 0.4 * price.cacheRead);
+    near(usage.cost.total, tokens);
+    // One with sources also pays the list's per-search fee.
+    const message = { role: "assistant", content: "A.", annotations: [{ type: "url_citation", url_citation: { url: "https://a.example", title: "A" } }] };
+    mock.chatJson = { choices: [{ index: 0, message, finish_reason: "stop" }], usage: usageReply };
+    near((await run()).cost.total, tokens + 0.05);
     // A reply that reports no usage records none.
-    delete mock.chatJson.usage;
+    mock.chatJson = reply;
     assert.equal("usage" in (await call("web_search", { query: "q", mode: "answer" })), false);
   });
 });

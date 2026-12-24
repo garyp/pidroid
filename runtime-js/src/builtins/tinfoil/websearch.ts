@@ -70,6 +70,8 @@ export type WebSearchEnv = {
   keyStored: () => boolean;
   /** The chat models the last list named (empty before a refresh). */
   chatModels: () => Model<"openai-completions">[];
+  /** The USD Tinfoil charges for a chat request that searched (zero before a refresh). */
+  searchPrice: () => number;
   /** The `user_cache_secret` chat requests carry (provider.ts `cacheSecretSource`). */
   cacheSecret: () => string;
 };
@@ -202,6 +204,14 @@ function renderFetch(data: Record<string, unknown>): string {
   return out.length === 0 ? "No pages." : out.join("\n\n");
 }
 
+/** Whether a chat completion body cites a web page, which shows that its request searched. */
+function searched(body: unknown): boolean {
+  const choices = isRecord(body) && Array.isArray(body.choices) ? body.choices : [];
+  const message = isRecord(choices[0]) && isRecord(choices[0].message) ? choices[0].message : undefined;
+  const annotations = Array.isArray(message?.annotations) ? message.annotations : [];
+  return annotations.some(a => isRecord(a) && isRecord(a.url_citation));
+}
+
 /** The model answer and its citations, from a chat completion body. */
 function renderAnswer(body: unknown): string {
   const choices = isRecord(body) && Array.isArray(body.choices) ? body.choices : [];
@@ -224,12 +234,13 @@ function renderAnswer(body: unknown): string {
 
 /**
  * The usage a chat completion body reports, or `undefined`. Prompt tokens include the cached ones, as pi-ai's chat
- * completions API reads them. A model the list did not name (no refresh yet) has tokens and no cost.
+ * completions API reads them. A model the list did not name (no refresh yet) has tokens and no cost. `fee` is added to
+ * the total only: pi-ai's cost has no field for a per-request price.
  */
-function usageOf(body: unknown, model: Model<"openai-completions"> | undefined): Usage | undefined {
+function usageOf(body: unknown, model: Model<"openai-completions"> | undefined, fee: number): Usage | undefined {
   const raw = isRecord(body) && isRecord(body.usage) ? body.usage : undefined;
   if (raw === undefined) return undefined;
-  const count = (v: unknown) => (typeof v === "number" && v > 0 ? v : 0);
+  const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
   const prompt = count(raw.prompt_tokens);
   const details = isRecord(raw.prompt_tokens_details) ? raw.prompt_tokens_details : {};
   const cacheRead = Math.min(count(details.cached_tokens), prompt);
@@ -243,6 +254,7 @@ function usageOf(body: unknown, model: Model<"openai-completions"> | undefined):
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
   if (model !== undefined) calculateCost(model, usage);
+  usage.cost.total += fee;
   return usage;
 }
 
@@ -291,7 +303,7 @@ async function answer(
   } catch {
     return { text: "Tinfoil's answer was not JSON.", isError: true };
   }
-  const usage = usageOf(parsed, listed);
+  const usage = usageOf(parsed, listed, searched(parsed) ? env.searchPrice() : 0);
   return { text: renderAnswer(parsed), ...(usage !== undefined ? { usage } : {}) };
 }
 
