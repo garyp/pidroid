@@ -18,3 +18,41 @@ Seen once on the debug APK of PR 185 on 2026-12-24: after a Back press with the 
 **2026-12-24T17:57:28Z**
 
 Reproduced 2026-12-24 with a temporary main-thread watchdog in the debug build. Froze on 1 of 5 run.cloud emulator runs of main (6c893c82) and 5 of 9 of PR #185. Logged cases on both: main thread waits in HardwareRenderer.nSyncAndDrawFrame while Android's RenderThread and Flutter's 1.raster thread are runnable and accumulate only kernel CPU time, for over 10 s. Looks like the emulator's graphics stack rather than app code; not tried on a real phone. Repro: debug APK, park a run on an approval (pidroid-tool-write), then repeatedly paste into the composer, press Back with the keyboard up, open the drawer, press Back.
+
+## Trace and counts, 2026-12-24
+
+Same steps on every build, one fresh run.cloud emulator per run (model "pixel", API 36), six cycles.
+
+| Build | Runs that froze |
+| --- | --- |
+| PR #185, Impeller (the default) | 5 of 9 |
+| main 6c893c82 | 1 of 5 |
+| v2.0.0, debug build of the tag | 0 of 4 |
+| PR #185, Impeller off (EnableImpeller=false) | 0 of 4 |
+
+One further Impeller-off run is not counted: its taps landed in a Google sign-in screen. The last two rows ran about an
+hour after the first two, with no default PR build beside them, so a change on run.cloud's side is not ruled out.
+2.0.0 has no Stop button beside Send, so its composer differs from the PR's.
+
+Trace from a frozen main run (watchdog in the debug build; CPU times in clock ticks, dumps about 5 s apart):
+
+```
+main blocked, dump 1
+    at android.graphics.HardwareRenderer.nSyncAndDrawFrame(Native Method)
+    at android.graphics.HardwareRenderer.syncAndDrawFrame(HardwareRenderer.java:487)
+task 5941 p.pidroid.debug state=S utime=963 stime=43 wchan=futex_wait_queue
+task 5968 RenderThread state=R utime=14 stime=333 wchan=0
+task 5975 1.raster state=R utime=138 stime=407 wchan=0
+main blocked, dump 2
+    at android.graphics.HardwareRenderer.nSyncAndDrawFrame(Native Method)
+    at android.graphics.HardwareRenderer.syncAndDrawFrame(HardwareRenderer.java:487)
+task 5941 p.pidroid.debug state=S utime=963 stime=43 wchan=futex_wait_queue
+task 5968 RenderThread state=R utime=30 stime=861 wchan=0
+task 5975 1.raster state=R utime=147 stime=944 wchan=0
+main blocked, dump 3
+    at android.graphics.HardwareRenderer.nSyncAndDrawFrame(Native Method)
+    at android.graphics.HardwareRenderer.syncAndDrawFrame(HardwareRenderer.java:487)
+task 5941 p.pidroid.debug state=S utime=963 stime=43 wchan=futex_wait_queue
+task 5968 RenderThread state=R utime=41 stime=1400 wchan=0
+task 5975 1.raster state=R utime=159 stime=1481 wchan=0
+```
