@@ -2401,3 +2401,52 @@ async fn a_call_removes_only_what_it_made_without_asking_again() {
     asks(&f, remove("/files/proj/two", true)).await;
     assert!(proj.join("two/a").is_file());
 }
+
+/// Once another call changes a file, the call that created it no longer removes it unasked,
+/// and a deny on a folder's contents holds for a folder the call created.
+#[tokio::test]
+async fn what_another_call_changed_or_a_deny_covers_is_not_taken_back() {
+    let f = Fixture::new().await;
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            matching: Match::Files,
+            ..files_write_grant("/files/proj", Mode::Allow, GrantScope::Always)
+        })
+        .unwrap();
+    let other = json!({"verb": "write", "path": "/fs/files/other"});
+    let first = lease(&f.agent, "t1", other.clone()).await;
+    let second = lease(&f.agent, "t2", other).await;
+    let write = |path: &'static str, call: &str| {
+        let args = json!({"path": path, "data": {"$buf": 0}, "call": call});
+        f.call_bufs("vfs_write", args, vec![b"x".to_vec()])
+    };
+    write("/files/proj/a", &first).await.unwrap();
+    write("/files/proj/d/b", &first).await.unwrap();
+    write("/files/proj/a", &second).await.unwrap();
+
+    let remove = |path: &'static str, recursive: bool| {
+        let args = json!({"path": path, "recursive": recursive, "force": false, "call": first});
+        f.call("vfs_remove", args)
+    };
+    asks(&f, remove("/files/proj/a", false)).await;
+
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            verb: Verb::Write,
+            path: path::fs("/files").unwrap(),
+            matching: Match::Prefix,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+            conversation: None,
+            label: None,
+        })
+        .unwrap();
+    assert_err(
+        remove("/files/proj/d", true).await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+    assert!(f.vfs_dir().join("files/proj/d/b").is_file());
+}

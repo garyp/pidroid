@@ -25,7 +25,7 @@ pub mod request;
 pub mod site;
 pub mod wire;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -227,7 +227,7 @@ pub(crate) enum NoticeGrant {
 
 pub struct Broker {
     /// The VFS paths each live tool call has created (task id to paths), for [`Broker::made`].
-    made: Mutex<HashMap<String, HashSet<String>>>,
+    made: Mutex<HashMap<String, BTreeSet<String>>>,
     policy: Arc<PolicyStore>,
     defaults: Defaults,
     clock: Arc<dyn Clock>,
@@ -448,20 +448,17 @@ impl Broker {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A counter bumped whenever the pending approvals change: an approval is created,
-    /// answered or cancelled. The value means nothing; read [`Broker::pending`] on a change.
-    fn lock_made(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashSet<String>>> {
+    fn lock_made(&self) -> std::sync::MutexGuard<'_, HashMap<String, BTreeSet<String>>> {
         self.made.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Records that the live call `call` names created `vfs`, so taking it away again is part
     /// of what the call was allowed to do.
     pub(crate) fn note_made(&self, call: Option<&str>, vfs: &str) {
+        // Held across the lookup: a call that ends meanwhile forgets after this records.
+        let mut made = self.lock_made();
         if let Some(task) = call.and_then(|t| self.lease_task(t)) {
-            self.lock_made()
-                .entry(task)
-                .or_default()
-                .insert(vfs.to_owned());
+            made.entry(task).or_default().insert(vfs.to_owned());
         }
     }
 
@@ -476,12 +473,29 @@ impl Broker {
     /// Forgets that any call created `vfs` or what is below it: it has been removed or moved,
     /// and whatever takes its place is not theirs.
     pub(crate) fn unmake(&self, vfs: &str) {
-        let below = format!("{vfs}/");
+        // `0` follows `/`, so the range is every path below `vfs`.
+        let (from, to) = (format!("{vfs}/"), format!("{vfs}0"));
         for made in self.lock_made().values_mut() {
-            made.retain(|p| p != vfs && !p.starts_with(&below));
+            made.remove(vfs);
+            let below: Vec<String> = made.range(from.clone()..to.clone()).cloned().collect();
+            for path in below {
+                made.remove(&path);
+            }
         }
     }
 
+    /// Forgets that any call but `call`'s created the file `vfs`: it changed its content.
+    pub(crate) fn disown(&self, call: Option<&str>, vfs: &str) {
+        let mine = call.and_then(|t| self.lease_task(t));
+        for (task, made) in self.lock_made().iter_mut() {
+            if Some(task) != mine.as_ref() {
+                made.remove(vfs);
+            }
+        }
+    }
+
+    /// A counter bumped whenever the pending approvals change: an approval is created,
+    /// answered or cancelled. The value means nothing; read [`Broker::pending`] on a change.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }

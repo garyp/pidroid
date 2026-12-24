@@ -26,6 +26,9 @@
 //! | `vfs_glob_match` | none (touches no file) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
+//! Removing, or moving away, what the call itself created on a disk mount is a plain `write`,
+//! so cleaning up after itself asks for nothing more than creating did ([`Broker::made`]).
+//!
 //! `vfs_exists` with `quiet` never asks: a request that is not already allowed is refused with no
 //! card, notice or audit row.
 //!
@@ -51,7 +54,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::boundary::Bufs;
-use crate::broker::capability::{FsOp, Mount};
+use crate::broker::capability::{FsOp, Mode, Mount};
 use crate::broker::Request;
 use crate::broker::{ApprovalId, AskPass, Broker, CardExtras, ABORTED_BEFORE_ANSWER};
 use crate::datadir::DataDir;
@@ -382,7 +385,11 @@ impl Vfs {
         contents: bool,
         call: Option<&str>,
     ) -> Result<(), FsError> {
-        if self.made_all(r, contents, call) {
+        // A deny on the folder's contents holds whoever created them.
+        let denied = contents
+            && Request::fs_contents(FsOp::Write.verb(), &r.vfs)
+                .is_ok_and(|req| self.broker.check(&req, call) == Mode::Deny);
+        if !denied && self.made_all(r, contents, call) {
             return self.authorize(r, FsOp::Write, call);
         }
         if contents {
@@ -420,7 +427,10 @@ impl Vfs {
                 if !self.broker.made(call, &child) {
                     return false;
                 }
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let Ok(kind) = entry.file_type() else {
+                    return false;
+                };
+                if kind.is_dir() {
                     folders.push((entry.path(), child));
                 }
             }
@@ -428,35 +438,44 @@ impl Vfs {
         true
     }
 
-    /// The paths that creating `r` would create: its own and its missing folders'. Read before
-    /// the write; [`Vfs::note_made`] records them once it succeeds. None on `/shared`.
-    pub(crate) fn missing(&self, r: &Resolved) -> Vec<String> {
-        let Ok(disk) = r.disk() else {
-            return Vec::new();
-        };
-        let mut vfs = r.vfs.as_str();
-        let mut out = Vec::new();
+    /// Creates the folder `disk` (VFS path `vfs`) and its missing parents, recording for the
+    /// call each one it creates, one at a time so that none made by another is claimed. An
+    /// existing `disk` is left to the caller's next step.
+    pub(crate) fn make_folders(
+        &self,
+        disk: &Path,
+        vfs: &str,
+        call: Option<&str>,
+    ) -> std::io::Result<()> {
+        let mut missing = Vec::new();
+        let mut at = vfs;
         for path in disk.ancestors() {
             if std::fs::symlink_metadata(path).is_ok() {
                 break;
             }
-            out.push(vfs.to_owned());
-            let Some((parent, _)) = vfs.rsplit_once('/') else {
-                break;
-            };
-            vfs = parent;
+            missing.push((path, at));
+            at = at.rsplit_once('/').map_or("", |(parent, _)| parent);
         }
-        out
+        for (path, at) in missing.into_iter().rev() {
+            match std::fs::create_dir(path) {
+                Ok(()) => self.broker.note_made(call, at),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn note_made(&self, call: Option<&str>, vfs: &str) {
+        self.broker.note_made(call, vfs);
+    }
+
+    pub(crate) fn disown(&self, call: Option<&str>, vfs: &str) {
+        self.broker.disown(call, vfs);
     }
 
     pub(crate) fn unmake(&self, vfs: &str) {
         self.broker.unmake(vfs);
-    }
-
-    pub(crate) fn note_made(&self, call: Option<&str>, paths: &[String]) {
-        for path in paths {
-            self.broker.note_made(call, path);
-        }
     }
 
     /// [`Vfs::authorize`] of a `write` that removes what `r` names, which permission to write
