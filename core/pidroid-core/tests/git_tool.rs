@@ -13,7 +13,7 @@ use std::time::Instant;
 use pidroid_core::agent::{Agent, SubmitOutcome};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Verb};
-use pidroid_core::broker::GrantScope;
+use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use serde_json::{json, Value};
 use test_support::ScriptedServer;
 
@@ -217,5 +217,92 @@ async fn tool_search_loads_git_with_no_mcp_server() {
     assert!(extensions.contains_key("tool-search"), "{extensions:?}");
     let found = step(&agent, 0).await;
     assert!(found.contains("- git:"), "{found}");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A git agent whose model loads the deferred `git` tool and then calls it once per entry of `calls`. Only the
+/// remote is granted: writing under `/files` asks.
+async fn folder_agent(
+    dir: &std::path::Path,
+    server: &GitServer,
+    calls: &[Value],
+) -> (Agent, ScriptedServer) {
+    let mut scripts = vec![script(&tool_call_sse(
+        "tool_search",
+        &json!({"query": "isomorphic-git"}),
+    ))];
+    for call in calls {
+        scripts.push(script(&tool_call_sse("git", call)));
+        scripts.push(script(HELLO));
+    }
+    let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+    let mut cfg = test_config(dir, &model.origin());
+    cfg.origin_rewrites
+        .push((REMOTE.into(), server.url.clone()));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    common::set_origin(&agent.grants(), REMOTE, Mode::Allow, GrantScope::Always).unwrap();
+    (agent, model)
+}
+
+async fn submit(agent: &Agent, n: usize) -> SubmitOutcome {
+    within("submit", agent.submit("go", &format!("r{n}"), None))
+        .await
+        .unwrap()
+}
+
+async fn answer_the_card(agent: &Agent, answer: ApprovalAnswer) -> String {
+    let pending = agent.approvals().pending().unwrap();
+    let [card] = pending.as_slice() else {
+        panic!("one card expected: {pending:?}");
+    };
+    let what = card.description.clone();
+    within("answer", agent.approvals().answer(&card.id, answer))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    what
+}
+
+/// A clone writes hundreds of files and asks once, for its folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_asks_once_for_its_folder() {
+    let server = GitServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = "/files/repos/demo";
+    let calls =
+        [json!({"op": "clone", "dir": repo, "args": {"url": format!("{REMOTE}/demo.git")}})];
+    let (agent, _model) = folder_agent(dir.path(), &server, &calls).await;
+
+    assert_eq!(submit(&agent, 0).await, SubmitOutcome::Parked);
+    let what = answer_the_card(&agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
+    assert_eq!(what, format!("Create and change files in {repo}"));
+
+    let pending = agent.approvals().pending().unwrap();
+    assert!(pending.is_empty(), "{pending:?}");
+    let result = tool_results(&agent).await.pop().unwrap();
+    assert!(!result.contains("rror"), "{result}");
+    assert!(dir
+        .path()
+        .join("vfs/files/repos/demo/src/module-14/file-299.ts")
+        .exists());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Denying the folder card stops the clone with nothing written and no further card.
+#[tokio::test(flavor = "multi_thread")]
+async fn denying_the_folder_stops_the_clone() {
+    let server = GitServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let calls = [
+        json!({"op": "clone", "dir": "/files/repos/demo", "args": {"url": format!("{REMOTE}/demo.git")}}),
+    ];
+    let (agent, _model) = folder_agent(dir.path(), &server, &calls).await;
+
+    assert_eq!(submit(&agent, 0).await, SubmitOutcome::Parked);
+    answer_the_card(&agent, ApprovalAnswer::Deny(GrantScope::Once)).await;
+
+    let pending = agent.approvals().pending().unwrap();
+    assert!(pending.is_empty(), "{pending:?}");
+    assert!(!dir.path().join("vfs/files/repos").exists());
     within("close", agent.close()).await.unwrap();
 }

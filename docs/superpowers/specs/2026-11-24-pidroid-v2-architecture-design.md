@@ -360,6 +360,8 @@ Since Phase 6a every side effect is a **request** `{verb, path, args}`, and ever
 
 An `fs` path ending in `/` (`/fs/files/d/`, `broker::path::fs_contents`) names what the folder holds. Taking a folder away (a recursive remove, a folder move or rename) writes it, so an exact grant on the folder's own path does not cover its contents, while a prefix grant on the folder or above does. No file has such a path. A lasting write grant asked for on it is exact, so it never also covers changing the files inside.
 
+An `fs` request with args `{"folder": true, "op"?}` (`Request::fs_folder`) asks for the files in a folder and below, so a tool that writes many of them (the git tool) is asked about once. Answering it mints a grant with match `files`, which covers creating and changing there, never a removal (Rust marks removals of single files; folder removals write the contents path above) and never a contents path. A one-time `files` lease lasts until its call ends, at most 24 hours, where other leases last 10 minutes. An `exact` grant never covers a folder request.
+
 | Path | Verb | Default | Family root (deny and ask granularity) |
 |---|---|---|---|
 | `/fs/workspace/<rest>` | read / write | allow / allow | `read /fs/workspace`, `write /fs/workspace` |

@@ -373,6 +373,18 @@ impl Vfs {
         self.authorize_request(req, call)
     }
 
+    /// [`Vfs::authorize`] of a `write` that removes what `r` names, which permission to write
+    /// the files of a folder does not give ([`Request::removing`]).
+    pub(crate) fn authorize_removal(
+        &self,
+        r: &Resolved,
+        call: Option<&str>,
+    ) -> Result<(), FsError> {
+        let req =
+            Request::fs(FsOp::Write.verb(), &r.vfs).map_err(|e| FsError::invalid(e.to_string()))?;
+        self.authorize_request(req.removing(), call)
+    }
+
     /// `write` on what the folder `r` holds ([`Request::fs_contents`]): permission to take it
     /// away (a recursive remove, a folder move or rename).
     pub(crate) fn authorize_contents(

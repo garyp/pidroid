@@ -354,7 +354,7 @@ pub(super) fn remove(
     if recursive {
         vfs.authorize_contents(r, call)?;
     } else {
-        vfs.authorize(r, FsOp::Write, call)?;
+        vfs.authorize_removal(r, call)?;
     }
     let SharedAt::In { tree, rel } = at else {
         unreachable!("refused above")

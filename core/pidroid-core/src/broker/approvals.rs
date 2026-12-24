@@ -16,7 +16,7 @@ use super::path::{self, Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use super::{
     item_path, items_request, site, Attribution, Broker, BrokerError, CardExtras, Covered,
-    GrantScope, GrantSpec, HopPin, LiveCall, Picker, StoredPin, LEASE_MS,
+    GrantScope, GrantSpec, HopPin, LiveCall, Picker, StoredPin, FOLDER_LEASE_MS, LEASE_MS,
 };
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
@@ -249,10 +249,14 @@ pub enum GateVerdict {
 /// [`LEASE_MS`] start at `now`.
 fn open_task_leases(tx: &Connection, task_id: &str, now: u64) -> Result<(), PolicyError> {
     tx.execute(
-        "UPDATE grants SET expires_ms = ?2 WHERE scope = 'once' \
-         AND expires_ms IS NULL AND consumed = 0 \
+        "UPDATE grants SET expires_ms = CASE match_kind WHEN 'files' THEN ?3 ELSE ?2 END \
+         WHERE scope = 'once' AND expires_ms IS NULL AND consumed = 0 \
          AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
-        params![task_id, (now + LEASE_MS) as i64],
+        params![
+            task_id,
+            (now + LEASE_MS) as i64,
+            (now + FOLDER_LEASE_MS) as i64
+        ],
     )?;
     Ok(())
 }
@@ -951,6 +955,8 @@ impl Broker {
                 }
             } else if site {
                 (target.family_root(), Match::Prefix)
+            } else if request.is_folder() {
+                (target.clone(), Match::Files)
             } else if scope == GrantScope::Once {
                 (target.clone(), Match::Exact)
             } else {
@@ -979,7 +985,9 @@ impl Broker {
                 }
             }
             // Only an exact Once allow is pinned to the card's arguments (B1).
-            let pin = (allow && !site && scope == GrantScope::Once).then(|| request.args_text());
+            // A folder lease answers for the files below, whose requests have no arguments.
+            let pin = (allow && !site && scope == GrantScope::Once && !request.is_folder())
+                .then(|| request.args_text());
             tx.execute(
                 "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
                 params![id.0, decision, scope.as_str(), now as i64],
@@ -1345,6 +1353,9 @@ fn always_offered(req: &Request) -> bool {
 /// [`Broker::answer`]. `asked`: a [`REQUEST_GRANT`] card, whose request is the grant asked for.
 fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), String> {
     let target = req.target();
+    if req.is_folder() {
+        return Ok((target.clone(), Match::Files));
+    }
     if asked {
         // What a folder holds is granted as asked: by prefix it would also cover changing
         // every file under the folder.

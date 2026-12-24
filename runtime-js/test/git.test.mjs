@@ -214,6 +214,18 @@ test("capabilities_name_the_directory_and_the_remote", () => {
   assert.ok(at.every(r => r.path === "/fs/files/@repo"), JSON.stringify(at));
 });
 
+test("asks_for_the_folder_so_one_answer_covers_every_file_it_writes", () => {
+  const { declare } = m.declarationOf("git");
+  const reqs = declare({ op: "clone", dir: "repo", args: {} }, "/files", "c");
+  assert.deepEqual(reqs, [
+    { verb: "read", path: "/fs/files/repo", args: { folder: true, op: "clone" } },
+    { verb: "write", path: "/fs/files/repo", args: { folder: true, op: "clone" } },
+  ]);
+  // An op that is not a command is not shown on the card.
+  const odd = declare({ op: "rm -rf", dir: "repo" }, "/files", "c");
+  assert.deepEqual(odd.map(r => r.args), [{ folder: true }, { folder: true }]);
+});
+
 test("results_are_declared_untrusted_content", () => {
   assert.equal(m.toolTraits("git").untrustedContent, true);
 });

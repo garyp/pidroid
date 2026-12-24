@@ -128,6 +128,7 @@ fn line(
     url: Option<&str>,
     op: Option<&str>,
     pinned: Option<IpAddr>,
+    folder: bool,
 ) -> (String, Option<Range<usize>>) {
     match path.root() {
         Root::Fs => {
@@ -135,8 +136,10 @@ fn line(
             match verb {
                 Verb::Write => match path.contents_of() {
                     Some(folder) => bold("delete or move everything in ", folder),
+                    None if folder => bold("create and change files in ", vfs),
                     None => bold("change or delete files at ", vfs),
                 },
+                _ if folder => bold("read the files in ", vfs),
                 _ => bold("read ", vfs),
             }
         }
@@ -189,7 +192,8 @@ fn line(
 /// device on the local network to: the line says so, and names the host `<host> (<pinned IP>)`.
 pub fn card_what(tool: &str, req: &Request, pinned: Option<IpAddr>) -> CardWhat {
     let op = req.args().get("op").and_then(Value::as_str);
-    let (rest, host) = line(req.verb(), req.path(), req.url(), op, pinned);
+    let folder = req.is_folder();
+    let (rest, host) = line(req.verb(), req.path(), req.url(), op, pinned, folder);
     let lead = format!("{tool} wants to ");
     CardWhat {
         text: format!("{lead}{rest}"),
@@ -201,7 +205,8 @@ pub fn card_what(tool: &str, req: &Request, pinned: Option<IpAddr>) -> CardWhat 
 /// The request as a sentence (the notification's text): the card's line, capitalized.
 pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
     let op = req.args().get("op").and_then(Value::as_str);
-    capitalize(&line(req.verb(), req.path(), req.url(), op, pinned).0)
+    let folder = req.is_folder();
+    capitalize(&line(req.verb(), req.path(), req.url(), op, pinned, folder).0)
 }
 
 /// A device argument's value as the card shows it: a text cut for the card, anything else its
@@ -236,6 +241,12 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
         }
         Root::Mcp => vec![("arguments".into(), card_arguments(req.args_text()))],
         Root::Schedules => schedule_details(req.args()),
+        Root::Fs => req
+            .args()
+            .get("op")
+            .and_then(Value::as_str)
+            .map(|op| vec![("operation".into(), op.to_owned())])
+            .unwrap_or_default(),
         Root::Device => {
             let args = req.args();
             let op = args.get("op").and_then(Value::as_str);
@@ -304,6 +315,9 @@ pub fn grant_sentence(g: &Grant) -> String {
                 (Verb::Write, true) if path.contents_of().is_some() => {
                     let folder = path.contents_of().unwrap_or_default();
                     format!("Delete or move everything in {folder}")
+                }
+                (Verb::Write, _) if g.matching == Match::Files => {
+                    format!("Create and change files in {x} and below")
                 }
                 (Verb::Write, true) => format!("Change or delete {x}"),
                 (Verb::Write, false) => format!("Change or delete files in {x} and below"),
@@ -441,7 +455,8 @@ pub fn template_line(t: &Template) -> String {
                     .as_ref()
                     .and_then(|a: &Map<String, Value>| a.get("op"))
                     .and_then(Value::as_str);
-                line(t.verb, &path, None, op, None).0
+                let folder = t.args.as_ref().is_some_and(|a| a.contains_key("folder"));
+                line(t.verb, &path, None, op, None, folder).0
             }
             Err(_) => format!("{} {p}", t.verb.as_str()),
         },

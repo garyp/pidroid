@@ -105,6 +105,15 @@ export function fsRequest(verb: "read" | "write", vfs: string): Request[] {
   return path === undefined ? [] : [{ verb, path }];
 }
 
+/**
+ * `<verb>` on the files in the folder `vfs` and below, for operation `op` (Rust `Request::fs_folder`): what a tool
+ * that writes many of them declares, so one card asks for all of them. It covers creating and changing, never
+ * removing. As `fsRequest` otherwise.
+ */
+export function fsFolderRequest(verb: "read" | "write", vfs: string, op?: string): Request[] {
+  return fsRequest(verb, vfs).map(r => ({ ...r, args: { folder: true, ...(op === undefined ? {} : { op }) } }));
+}
+
 /** `write` on what the folder `vfs` holds, as `fsRequest`. */
 function contentsRequest(vfs: string): Request[] {
   let path: string | undefined;

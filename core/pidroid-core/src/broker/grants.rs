@@ -111,6 +111,13 @@ impl Grant {
         if self.verb != req.verb() {
             return false;
         }
+        // An exact grant is one path, not the files in it.
+        if self.matching == Match::Exact && req.is_folder() {
+            return false;
+        }
+        if self.matching == Match::Files && req.removes() {
+            return false;
+        }
         if pinned && self.matching == Match::Prefix && self.path.is_domain_form() {
             return false;
         }
@@ -471,6 +478,9 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
             ));
         }
         return check_device_family(&family, verb).map(|_| ());
+    }
+    if spec.matching == Match::Files && (root != Root::Fs || p.contents_of().is_some()) {
+        return Err(format!("{what} does not cover the files of a folder"));
     }
     if p.is_domain_form() && spec.matching != Match::Prefix {
         return Err(format!("{what} covers subdomains only by prefix"));

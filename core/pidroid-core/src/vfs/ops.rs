@@ -208,7 +208,7 @@ fn authorize_taken(
     if is_dir(disk) {
         vfs.authorize_contents(from, call)
     } else {
-        vfs.authorize(from, FsOp::Write, call)
+        vfs.authorize_removal(from, call)
     }
 }
 
@@ -352,7 +352,7 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     if recursive && is_dir(disk) {
         vfs.authorize_contents(&r, call)?;
     } else {
-        vfs.authorize(&r, FsOp::Write, call)?;
+        vfs.authorize_removal(&r, call)?;
     }
     let meta = match lstat(&r) {
         Ok(meta) => meta,

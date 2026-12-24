@@ -76,6 +76,10 @@ pub enum Match {
     Prefix,
     /// The path only.
     Exact,
+    /// The files in an `fs` folder: the path and what is below it, for creating and changing
+    /// but not removing ([`Request::removing`](super::Request::removing)). Never a
+    /// [contents path](fs_contents). An answer to a folder request mints it.
+    Files,
 }
 
 impl Match {
@@ -83,11 +87,12 @@ impl Match {
         match self {
             Self::Prefix => "prefix",
             Self::Exact => "exact",
+            Self::Files => "files",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Self::Prefix, Self::Exact]
+        [Self::Prefix, Self::Exact, Self::Files]
             .into_iter()
             .find(|m| m.as_str() == s)
     }
@@ -600,6 +605,9 @@ pub fn covers(grant: &ResourcePath, m: Match, req: &ResourcePath) -> bool {
     let (g, p) = (grant.as_str(), req.as_str());
     if g == p {
         return true;
+    }
+    if m == Match::Files && req.contents_of().is_some() {
+        return false;
     }
     if m == Match::Exact || !p.starts_with(g) {
         return false;
