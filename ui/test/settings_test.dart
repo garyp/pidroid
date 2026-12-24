@@ -569,7 +569,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        "Restore replaces all of PiDroid's data. PiDroid will close and reopen.",
+        "Restore replaces the parts you choose of PiDroid's data. PiDroid will "
+        'close and reopen.',
       ),
       findsOneWidget,
     );

@@ -22,8 +22,8 @@ class RestoreApp extends StatelessWidget {
   );
 }
 
-/// Asks for the backup's passphrase, shows what restoring it would bring back and, in a trusted
-/// frame with it, **Replace all data**. Kotlin holds the state; while a check or a restore runs
+/// Asks for the backup's passphrase, shows what the backup holds part by part, each with a
+/// tick, and, in a trusted frame with them, **Replace ticked parts**. Kotlin holds the state; while a check or a restore runs
 /// every control is off, and Back does what **Cancel** does.
 class RestoreScreen extends StatefulWidget {
   const RestoreScreen({super.key, required this.host});
@@ -78,8 +78,8 @@ class _RestoreScreenState extends State<RestoreScreen>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  "Restore replaces all of PiDroid's data with the backup's. Keys "
-                  'already on this device are kept; keys in the backup are added.',
+                  'Ticked parts replace what is on this device. Unticked parts '
+                  'stay as they are.',
                 ),
                 const SizedBox(height: 16),
                 TextField(
@@ -116,13 +116,31 @@ class _RestoreScreenState extends State<RestoreScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      SelectableText(view?.message ?? ''),
+                      if (view?.message case final message?
+                          when message.isNotEmpty)
+                        SelectableText(message),
+                      for (final part in view?.parts ?? const <RestorePart>[])
+                        // Its ink is drawn over the frame's background.
+                        Material(
+                          type: MaterialType.transparency,
+                          child: CheckboxListTile(
+                            value: part.ticked,
+                            onChanged: idle
+                                ? (v) =>
+                                      widget.host.setPart(part.id, v ?? false)
+                                : null,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(part.title),
+                            subtitle: Text(part.detail),
+                          ),
+                        ),
                       const SizedBox(height: 8),
                       FilledButton(
                         onPressed: idle && view.canReplace
                             ? widget.host.replace
                             : null,
-                        child: const Text('Replace all data'),
+                        child: const Text('Replace ticked parts'),
                       ),
                     ],
                   ),

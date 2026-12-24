@@ -102,16 +102,19 @@ pub(crate) const REPLACED_DONE: &str = ".replaced-done";
 /// Prefix of an export's snapshot directory (`.export-<random>`).
 pub(crate) const EXPORT_STAGING_PREFIX: &str = ".export-";
 /// The directories a restore replaces, relative to the root; `keys/` is never among them.
-pub(crate) const SWAPPED: [&str; 9] = [
-    "db",
-    "policy",
-    "config",
-    "vfs/files",
-    "vfs/extensions",
-    "vfs/workspace",
-    "vfs/inbox",
-    "js/overlay",
-    "js/git",
+pub(crate) const SWAPPED: [(&str, &str); 10] = [
+    ("db", "db"),
+    ("policy", "policy"),
+    ("config", "config"),
+    ("vfs/files", "vfs/files"),
+    ("vfs/extensions", "vfs/extensions"),
+    ("vfs/workspace", "vfs/workspace"),
+    ("vfs/inbox", "vfs/inbox"),
+    ("js/overlay", "js/overlay"),
+    ("js/git", "js/git"),
+    // The skills alone, kept aside outside `vfs/files`, which a rollback would otherwise take
+    // for the whole tree. After `vfs/files`, which holds them when it is moved itself.
+    ("vfs/files/skills", "vfs/skills"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -305,12 +308,15 @@ pub fn write_instructions(root: &Path, text: &str) -> io::Result<()> {
 pub(crate) fn roll_back_restore(root: &Path) -> std::io::Result<()> {
     let replaced = root.join(REPLACED);
     if replaced.exists() {
-        for rel in SWAPPED {
-            let old = replaced.join(rel);
-            if old.exists() {
+        for (rel, aside) in SWAPPED {
+            let old = replaced.join(aside);
+            if old.symlink_metadata().is_ok() {
                 let live = root.join(rel);
-                if live.exists() {
-                    std::fs::remove_dir_all(&live)?;
+                match live.symlink_metadata() {
+                    Ok(m) if m.is_dir() => std::fs::remove_dir_all(&live)?,
+                    Ok(_) => std::fs::remove_file(&live)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
                 }
                 std::fs::rename(&old, &live)?;
             }

@@ -160,18 +160,35 @@ abstract class PidroidHostEvents {
   void route(String route);
 }
 
+/// One part of a checked backup: what it holds ([detail]) and whether a restore takes it.
+class RestorePart {
+  RestorePart({
+    required this.id,
+    required this.title,
+    required this.detail,
+    required this.ticked,
+  });
+  String id;
+  String title;
+  String detail;
+  bool ticked;
+}
+
 /// What the restore screen shows, as Kotlin's `RestoreViewModel` holds it: [message] is the text
-/// in the trusted frame (Rust's description of the backup, or why it cannot be restored), [busy]
-/// is true while a check or a restore runs, and [canReplace] once the backup is checked.
+/// in the trusted frame (what is happening, or why the backup cannot be restored), [parts] the
+/// checked backup's (none until then), [busy] is true while a check or a restore runs, and
+/// [canReplace] once the backup is checked and a part is ticked.
 class RestoreView {
   RestoreView({
     required this.message,
     required this.busy,
     required this.canReplace,
+    required this.parts,
   });
   String message;
   bool busy;
   bool canReplace;
+  List<RestorePart> parts;
 }
 
 /// The restore screen (`RestoreActivity`, the `:restore` process), which draws what Kotlin says
@@ -184,7 +201,10 @@ abstract class RestoreHostApi {
   /// Checks the backup with [passphrase].
   void check(String passphrase);
 
-  /// Replaces all data with the checked backup's, then relaunches the app.
+  /// Ticks or unticks the part [id] of the checked backup.
+  void setPart(String id, bool ticked);
+
+  /// Replaces the ticked parts with the checked backup's, then relaunches the app.
   void replace();
 
   /// Deletes the archive copy and relaunches the app.

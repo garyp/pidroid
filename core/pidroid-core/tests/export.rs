@@ -103,7 +103,7 @@ async fn source() -> Source {
     let other =
         ApiPreset::AnthropicMessages.binding("other", vec!["https://other.example.com".into()]);
     agent.secrets().set(other, OTHER_VALUE).unwrap();
-    // Archived spending caps and counts must not come back (only the trusted UI sets caps).
+    // The caps are a setting and come back with it; the counts are this device's.
     agent
         .budget()
         .set_limits(BudgetLimits {
@@ -326,13 +326,22 @@ async fn roundtrip() {
             kinds[0],
             (
                 "Restore".to_string(),
-                serde_json::json!({"grants_restored": 1})
+                serde_json::json!({
+                    "grants_restored": 1,
+                    "parts": Part::ALL.map(Part::as_str),
+                })
             )
         );
         assert!(kinds.iter().any(|(k, _)| k == "GrantSet"), "{kinds:?}");
         assert!(kinds.iter().any(|(k, _)| k == "SecretChanged"), "{kinds:?}");
         let budget = ModelBudget::new(policy, Arc::new(SystemClock)).status();
-        assert_eq!(budget.limits, BudgetLimits::default());
+        assert_eq!(
+            budget.limits,
+            BudgetLimits {
+                daily_requests: None,
+                daily_bytes: None,
+            }
+        );
         assert_eq!((budget.requests, budget.bytes), (0, 0));
     }
 
@@ -563,6 +572,7 @@ async fn interrupted_restore_rolled_back() {
             &src.archive(),
             PASS,
             confirmed(&src.archive()),
+            &DATA.into_iter().collect(),
             moves,
         );
         assert!(res.is_err());
@@ -594,6 +604,7 @@ async fn interrupted_restore_keeps_the_old_git_store() {
             &src.archive(),
             PASS,
             confirmed(&src.archive()),
+            &DATA.into_iter().collect(),
             moves,
         );
         assert!(res.is_err());
@@ -2336,7 +2347,8 @@ fn make_keys_dir(root: &Path) {
 }
 
 fn restore_keys(root: &Path, archive: &Path) -> Result<export::RestoreSummary, ExportError> {
-    export::restore_with_keys(root, archive, PASS, confirmed(archive), &|| {
+    let all = Part::ALL.into_iter().collect();
+    export::restore_with_keys(root, archive, PASS, confirmed(archive), &all, &|| {
         make_keys_dir(root);
         Ok(test_cipher(root))
     })
@@ -2591,4 +2603,492 @@ async fn unreadable_secrets_fail_the_export() {
     assert!(matches!(err, ExportError::ExportKeys(_)), "{err:?}");
     assert!(!out.exists());
     within("close", agent.close()).await.unwrap();
+}
+
+/// Sets `policy.db`'s `settings` row `key` of the data directory `root`.
+fn set_setting(root: &Path, key: &str, value: &str) {
+    rusqlite::Connection::open(root.join("policy").join("policy.db"))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) VALUES (?1, ?2)",
+            [key, value],
+        )
+        .unwrap();
+}
+
+fn setting(root: &Path, key: &str) -> Option<String> {
+    rusqlite::Connection::open(root.join("policy").join("policy.db"))
+        .unwrap()
+        .query_row(
+            "SELECT value_json FROM settings WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
+const DEFAULT: &str = r#"{"provider":"anthropic","modelId":"m","thinkingLevel":"off"}"#;
+const LIMITS: &str = r#"{"daily_requests":7,"daily_bytes":null}"#;
+
+/// The default model and the spending limits are settings like any other; the install id is
+/// the device's.
+#[tokio::test]
+async fn settings_restore_from_the_backup() {
+    let src = source().await;
+    set_setting(&src.root(), "agent.default", DEFAULT);
+    set_setting(&src.root(), "budget.limits", LIMITS);
+    set_setting(&src.root(), "install_id", "\"source\"");
+    let archive = src.tmp.path().join("settings.age");
+    export::export_dir(&src.root(), &archive, PASS).unwrap();
+
+    let dest = src.tmp.path().join("device");
+    export::restore(&dest, &src.archive(), PASS, confirmed(&src.archive())).unwrap();
+    set_setting(&dest, "install_id", "\"device\"");
+    export::restore(&dest, &archive, PASS, confirmed(&archive)).unwrap();
+
+    assert_eq!(setting(&dest, "agent.default").as_deref(), Some(DEFAULT));
+    assert_eq!(setting(&dest, "budget.limits").as_deref(), Some(LIMITS));
+    assert_eq!(setting(&dest, "install_id").as_deref(), Some("\"device\""));
+}
+
+/// A setting this build cannot read refuses the archive.
+#[tokio::test]
+async fn bad_settings_are_refused() {
+    let src = source().await;
+    let dest = src.tmp.path().join("device");
+    export::restore(&dest, &src.archive(), PASS, confirmed(&src.archive())).unwrap();
+    for (key, value) in [("budget.limits", "\"lots\""), ("agent.default", "{}")] {
+        set_setting(&src.root(), key, value);
+        let archive = src.tmp.path().join(format!("{key}.age"));
+        export::export_dir(&src.root(), &archive, PASS).unwrap();
+        let before = snapshot(&dest);
+        let err = export::restore(&dest, &archive, PASS, confirmed(&archive)).unwrap_err();
+        assert!(matches!(err, ExportError::Corrupt(_)), "{key}: {err:?}");
+        assert_eq!(snapshot(&dest), before, "{key}");
+    }
+}
+
+// ---- restoring only some parts ----
+
+use pidroid_core::export::{Part, Parts};
+
+fn put(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// Every file under `dir` as `path=contents`, `""` when there is none.
+fn listing(root: &Path, dir: &str) -> String {
+    let dir = root.join(dir);
+    if !dir.exists() {
+        return String::new();
+    }
+    snapshot(&dir)
+        .into_iter()
+        .map(|(p, b)| format!("{}={};", p.display(), String::from_utf8_lossy(&b)))
+        .collect()
+}
+
+fn column(db: &Path, sql: &str) -> String {
+    let c = rusqlite::Connection::open(db).unwrap();
+    let mut s = c.prepare(sql).unwrap();
+    let rows: Vec<String> = s
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    rows.join(",")
+}
+
+/// A data directory whose every part is marked `who`.
+fn side(root: &Path, who: &str) {
+    use pidroid_core::ext::{read_draft, ExtensionStore};
+    let dir = Arc::new(DataDir::open(root.to_path_buf()).unwrap());
+    // Lays out `js/`, as a start does.
+    pidroid_core::jsbuild::GenerationStore::open(root).unwrap();
+    let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+    let store = ExtensionStore::new(dir, policy).unwrap();
+    let mut ext =
+        read_draft(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"))
+            .unwrap();
+    let manifest = String::from_utf8(ext.files["package.json"].clone())
+        .unwrap()
+        .replace("\"greeter\"", &format!("\"{who}ext\""));
+    ext.files
+        .insert("package.json".into(), manifest.into_bytes());
+    let id = store
+        .stage(&ext, "{}", &pidroid_core::ext::api_stamp())
+        .unwrap();
+    store.install(&id).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("db/harness.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('{who}');"
+    ))
+    .unwrap();
+    drop(db);
+    let db = rusqlite::Connection::open(root.join("policy/policy.db")).unwrap();
+    db.execute_batch(&format!(
+        "INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms)
+           VALUES ('read', '/net/https/com.example.{who}/', 'prefix', 'allow', 'always', 1);
+         INSERT INTO grants(verb, path, match_kind, mode, scope, conversation, created_ms)
+           VALUES ('read', '/net/https/com.example.{who}-scoped/', 'prefix', 'allow',
+                   'conversation', '1', 1);"
+    ))
+    .unwrap();
+    drop(db);
+    set_setting(
+        root,
+        "agent.default",
+        &DEFAULT.replace("\"m\"", &format!("\"{who}\"")),
+    );
+    put(root, "vfs/inbox/attachments/1/in.txt", who);
+    put(root, "vfs/files/note.txt", who);
+    put(root, "vfs/workspace/scratch.txt", who);
+    put(root, &format!("vfs/files/skills/{who}-skill/SKILL.md"), who);
+    put(root, "js/git/objects/pack/marker", who);
+    put(root, "config/instructions.md", who);
+    let hash = "0".repeat(64);
+    put(
+        root,
+        "config/skills.json",
+        &format!(
+            r#"{{"version":1,"skills":{{
+                "user/{who}-skill":{{"hashes":{{"user":"{hash}"}},"on":true}},
+                "ext/{who}ext/s":{{"hashes":{{"1.0.0":"{hash}"}},"on":true}}}}}}"#
+        ),
+    );
+}
+
+/// What `root` holds of `part`.
+fn holds(root: &Path, part: Part) -> String {
+    let policy = root.join("policy/policy.db");
+    let record = |prefix: &str| {
+        let bytes = std::fs::read(root.join("config/skills.json")).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let mut keys: Vec<String> = v["skills"]
+            .as_object()
+            .map(|m| {
+                m.keys()
+                    .filter(|k| k.starts_with(prefix))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        keys.sort();
+        keys.join(",")
+    };
+    match part {
+        Part::Conversations => format!(
+            "{}|{}|{}",
+            column(&root.join("db/harness.db"), "SELECT v FROM t"),
+            listing(root, "vfs/inbox"),
+            column(&policy, "SELECT path FROM grants WHERE scope <> 'always'"),
+        ),
+        Part::Files => format!(
+            "{}|{}",
+            std::fs::read_to_string(root.join("vfs/files/note.txt")).unwrap_or_default(),
+            listing(root, "vfs/workspace"),
+        ),
+        Part::Extensions => format!(
+            "{}|{}|{}|{}",
+            column(&policy, "SELECT name FROM extensions"),
+            listing(root, "vfs/extensions"),
+            listing(root, "js/git/objects"),
+            record("ext/"),
+        ),
+        Part::Skills => format!("{}|{}", listing(root, "vfs/files/skills"), record("user/")),
+        Part::Settings => format!(
+            "{}|{}",
+            std::fs::read_to_string(root.join("config/instructions.md")).unwrap_or_default(),
+            setting(root, "agent.default").unwrap_or_default(),
+        ),
+        Part::Permissions => column(&policy, "SELECT path FROM grants WHERE scope = 'always'"),
+        Part::Keys => String::new(),
+    }
+}
+
+/// `side(a)` exported, and `side(b)` to restore it onto.
+fn two_sides() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    side(&a, "a");
+    let archive = tmp.path().join("a.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    side(&b, "b");
+    (tmp, a, b, archive)
+}
+
+fn parts(list: &[Part]) -> Parts {
+    list.iter().copied().collect()
+}
+
+fn restore_only(
+    root: &Path,
+    archive: &Path,
+    chosen: &[Part],
+) -> Result<export::RestoreSummary, ExportError> {
+    export::restore_with_keys(
+        root,
+        archive,
+        PASS,
+        confirmed(archive),
+        &parts(chosen),
+        &|| panic!("the cipher is opened only for keys"),
+    )
+}
+
+/// What the restore of `chosen` leaves of `part`: the backup's when chosen, else the
+/// device's, with the ties between parts.
+fn expected(part: Part, chosen: &[Part], a: &Path, before: &str) -> String {
+    if !chosen.contains(&part) {
+        return before.to_string();
+    }
+    let backup = holds(a, part);
+    match part {
+        // A backup carries no "this conversation" grant and no workspace.
+        Part::Conversations => format!("{}|", backup.rsplit_once('|').unwrap().0),
+        Part::Files => format!("{}|", backup.split_once('|').unwrap().0),
+        _ => backup,
+    }
+}
+
+const DATA: [Part; 6] = [
+    Part::Conversations,
+    Part::Files,
+    Part::Extensions,
+    Part::Skills,
+    Part::Settings,
+    Part::Permissions,
+];
+
+#[test]
+fn each_part_alone_and_all_but_one() {
+    let mut choices: Vec<Vec<Part>> = DATA.iter().map(|p| vec![*p]).collect();
+    choices.extend(DATA.iter().map(|out| {
+        DATA.iter()
+            .copied()
+            .filter(|p| p != out)
+            .collect::<Vec<_>>()
+    }));
+    choices.push(DATA.to_vec());
+    for chosen in choices {
+        let (_tmp, a, b, archive) = two_sides();
+        let before: Vec<String> = DATA.iter().map(|p| holds(&b, *p)).collect();
+        restore_only(&b, &archive, &chosen).unwrap();
+        for (part, before) in DATA.iter().zip(&before) {
+            assert_eq!(
+                holds(&b, *part),
+                expected(*part, &chosen, &a, before),
+                "{part:?} after restoring {chosen:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nothing_ticked_changes_nothing() {
+    let (_tmp, _a, b, archive) = two_sides();
+    let before = snapshot(&b);
+    let err = restore_only(&b, &archive, &[]).unwrap_err();
+    assert!(matches!(err, ExportError::NothingSelected), "{err:?}");
+    assert_eq!(snapshot(&b), before);
+}
+
+#[test]
+fn keys_unticked_adds_none() {
+    let (tmp, _a, b, _) = two_sides();
+    let a = tmp.path().join("a");
+    make_keys_dir(&a);
+    let (store, dir) = secrets_of(&a);
+    let binding =
+        ApiPreset::AnthropicMessages.binding("other", vec!["https://other.example.com".into()]);
+    store.set(binding, OTHER_VALUE).unwrap();
+    drop((store, dir));
+    let archive = tmp.path().join("keys.age");
+    export_with_keys(&a, &archive);
+    restore_only(&b, &archive, &[Part::Files]).unwrap();
+    assert!(!b.join("keys").join(SECRETS_FILE).exists());
+}
+
+#[test]
+fn an_interrupted_partial_restore_rolls_back() {
+    for chosen in [vec![Part::Skills], vec![Part::Files, Part::Settings]] {
+        let (_tmp, _a, b, archive) = two_sides();
+        let before = DATA.map(|p| holds(&b, p));
+        let mut moves = 1;
+        loop {
+            let stopped = export::debug_restore_interrupted(
+                &b,
+                &archive,
+                PASS,
+                confirmed(&archive),
+                &parts(&chosen),
+                moves,
+            );
+            if stopped.is_ok() {
+                break;
+            }
+            drop(DataDir::open(b.clone()).unwrap());
+            assert_eq!(DATA.map(|p| holds(&b, p)), before, "{chosen:?} at {moves}");
+            moves += 1;
+        }
+        assert!(moves > 4, "{chosen:?}: {moves}");
+    }
+}
+
+#[test]
+fn a_partial_restore_onto_a_fresh_directory() {
+    let (tmp, a, _b, archive) = two_sides();
+    let fresh = tmp.path().join("fresh");
+    restore_only(&fresh, &archive, &[Part::Skills]).unwrap();
+    assert_eq!(holds(&fresh, Part::Skills), holds(&a, Part::Skills));
+    assert_eq!(holds(&fresh, Part::Permissions), "");
+    assert!(!fresh.join("db/harness.db").exists());
+}
+
+#[test]
+fn a_linked_skills_directory_is_not_followed() {
+    let (tmp, _a, b, archive) = two_sides();
+    let elsewhere = tmp.path().join("elsewhere");
+    put(&elsewhere, "kept.txt", "kept");
+    std::fs::remove_dir_all(b.join("vfs/files/skills")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, b.join("vfs/files/skills")).unwrap();
+    let before = snapshot(&b);
+    let err = restore_only(&b, &archive, &[Part::Files]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ExportError::Keep {
+                part: Part::Skills,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(snapshot(&b), before);
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("kept.txt")).unwrap(),
+        "kept"
+    );
+}
+
+#[test]
+fn the_restore_audit_names_the_parts() {
+    let (_tmp, _a, b, archive) = two_sides();
+    restore_only(&b, &archive, &[Part::Files, Part::Conversations]).unwrap();
+    assert_eq!(
+        column(
+            &b.join("policy/policy.db"),
+            "SELECT detail_json FROM audit WHERE kind = 'Restore'"
+        ),
+        r#"{"grants_restored":0,"parts":["conversations","files"]}"#
+    );
+}
+
+/// A default whose provider this device does not have is reported as stored; the app starts.
+#[tokio::test]
+async fn a_restored_default_without_its_provider_starts() {
+    let src = source().await;
+    set_setting(
+        &src.root(),
+        "agent.default",
+        &DEFAULT.replace("anthropic", "ext-gone"),
+    );
+    let archive = src.tmp.path().join("gone.age");
+    export::export_dir(&src.root(), &archive, PASS).unwrap();
+    let dest = src.tmp.path().join("device");
+    export::restore(&dest, &src.archive(), PASS, confirmed(&src.archive())).unwrap();
+    restore_only(&dest, &archive, &[Part::Settings]).unwrap();
+    let agent = within(
+        "start",
+        Agent::start(test_config(&dest, &src._server.origin())),
+    )
+    .await
+    .unwrap();
+    within("close", agent.close()).await.unwrap();
+    assert!(setting(&dest, "agent.default")
+        .unwrap()
+        .contains("ext-gone"));
+}
+
+fn export_with_keys(root: &Path, archive: &Path) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let server = hello_server(0).await;
+        let agent = within("start", Agent::start(test_config(root, &server.origin())))
+            .await
+            .unwrap();
+        within("export", agent.export_with(archive, PASS, true))
+            .await
+            .unwrap();
+        within("close", agent.close()).await.unwrap();
+    });
+}
+
+/// Inspecting says what the backup holds of each part.
+#[test]
+fn inspect_reports_each_part() {
+    let (tmp, a, _b, _) = two_sides();
+    set_setting(&a, "budget.limits", LIMITS);
+    put(&a, "config/mcp.json", r#"{"version":4,"servers":[]}"#);
+    let archive = tmp.path().join("more.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    let s = export::inspect_archive(&archive, PASS).unwrap();
+    assert!(s.conversations);
+    // The note: the skill's file is the Skills part's, the attachment Conversations'.
+    assert_eq!(s.user_files, 1);
+    assert_eq!(s.skills, ["a-skill"]);
+    assert!(!s.overlay);
+    assert!(s.instructions);
+    assert_eq!((s.providers, s.mcp_servers), (0, 0));
+    assert_eq!(s.default_model.as_deref(), Some("anthropic/a"));
+    assert_eq!(
+        s.limits,
+        BudgetLimits {
+            daily_requests: Some(7),
+            daily_bytes: None,
+        }
+    );
+}
+
+/// A file where the skills' folder goes is no skill, and does not stop a restore.
+#[test]
+fn a_file_in_place_of_the_skills_folder_still_restores() {
+    let (tmp, a, b, _) = two_sides();
+    std::fs::remove_dir_all(a.join("vfs/files/skills")).unwrap();
+    put(&a, "vfs/files/skills", "not a folder");
+    let archive = tmp.path().join("file.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    assert!(export::inspect_archive(&archive, PASS)
+        .unwrap()
+        .skills
+        .is_empty());
+    restore_only(&b, &archive, &[Part::Skills]).unwrap();
+    assert_eq!(listing(&b, "vfs/files/skills"), "");
+    restore_only(&b, &archive, &[Part::Files]).unwrap();
+}
+
+/// A skill's folder name cannot add lines of its own to the confirmation.
+#[test]
+fn skill_names_are_cleaned_for_the_confirmation() {
+    let (tmp, a, _b, _) = two_sides();
+    put(&a, "vfs/files/skills/x\nKeys: none\u{202e}/SKILL.md", "x");
+    let archive = tmp.path().join("odd.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    for name in export::inspect_archive(&archive, PASS).unwrap().skills {
+        assert!(!name.contains(['\n', '\u{202e}']), "{name:?}");
+    }
+}
+
+/// A backup with no limits of its own brings the standard ones, and says so.
+#[test]
+fn inspect_reports_the_limits_a_restore_would_set() {
+    let (tmp, a, _b, _) = two_sides();
+    let archive = tmp.path().join("plain.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    let s = export::inspect_archive(&archive, PASS).unwrap();
+    assert_eq!(s.limits, BudgetLimits::default());
 }

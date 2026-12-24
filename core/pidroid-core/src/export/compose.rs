@@ -1,0 +1,606 @@
+//! Puts a restore together from the backup and the device, part by part
+//! (`docs/superpowers/specs/2026-12-23-selective-restore-design.md`): a ticked part is the
+//! backup's, an unticked one stays the device's.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension};
+
+use super::ExportError;
+use crate::datadir::{CONFIG, INSTRUCTIONS, MCP_CONFIG, PROVIDERS_CONFIG, SKILLS_RECORD, SWAPPED};
+use crate::gateway::{BudgetLimits, LIMITS_KEY};
+use crate::mcp::McpStore;
+use crate::models::{check_choice, AgentChoice, DEFAULT_AGENT_KEY};
+use crate::policy::PolicyStore;
+use crate::providers::custom::CustomStore;
+use crate::skills::{clean, merge_records};
+
+/// Most characters of a skill's folder name the confirmation shows.
+const MAX_SHOWN_NAME: usize = 64;
+
+/// A part of the data a restore can take from a backup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Part {
+    Conversations,
+    Files,
+    Extensions,
+    Skills,
+    Settings,
+    Permissions,
+    Keys,
+}
+
+impl Part {
+    /// Every part, in the order the restore screen lists them.
+    pub const ALL: [Part; 7] = [
+        Part::Conversations,
+        Part::Files,
+        Part::Extensions,
+        Part::Skills,
+        Part::Settings,
+        Part::Permissions,
+        Part::Keys,
+    ];
+
+    /// The part's id, as the restore screen names it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Part::Conversations => "conversations",
+            Part::Files => "files",
+            Part::Extensions => "extensions",
+            Part::Skills => "skills",
+            Part::Settings => "settings",
+            Part::Permissions => "permissions",
+            Part::Keys => "keys",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Part> {
+        Part::ALL.into_iter().find(|p| p.as_str() == s)
+    }
+}
+
+/// The parts a restore takes from the backup.
+pub type Parts = BTreeSet<Part>;
+
+/// The `settings` rows of the backup's that the user's settings are; every other row is this
+/// device's state.
+pub(super) const USER_SETTINGS: [&str; 2] = [DEFAULT_AGENT_KEY, LIMITS_KEY];
+
+fn sql(e: rusqlite::Error) -> ExportError {
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DiskFull) => ExportError::NoSpace,
+        _ => ExportError::Io(format!("putting the restored policy together: {e}")),
+    }
+}
+
+/// Why `part`, which stays the device's, could not be copied.
+fn cannot_keep(part: Part, e: io::Error) -> ExportError {
+    match e.kind() {
+        io::ErrorKind::StorageFull => ExportError::NoSpace,
+        _ => ExportError::Keep {
+            part,
+            what: e.to_string(),
+        },
+    }
+}
+
+/// Why the device's `policy.db` could not be copied (SQLite's words).
+pub(super) fn cannot_read_records(what: String) -> ExportError {
+    match what.contains("disk is full") {
+        true => ExportError::NoSpace,
+        false => ExportError::KeepRecords(what),
+    }
+}
+
+/// The stored spending limits and default model, refusing ones this build cannot read.
+pub(super) fn settings(
+    policy: &PolicyStore,
+) -> Result<(Option<BudgetLimits>, Option<AgentChoice>), ExportError> {
+    let bad = |key: &str, e: String| ExportError::Corrupt(format!("{key}: {e}"));
+    let stored = |key: &str| -> Result<Option<String>, ExportError> {
+        policy
+            .with_tx(|tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT value_json FROM settings WHERE key = ?1",
+                        [key],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })
+            .map_err(|e| bad(key, e.to_string()))
+    };
+    let limits = stored(LIMITS_KEY)?
+        .map(|v| {
+            serde_json::from_str::<BudgetLimits>(&v).map_err(|e| bad(LIMITS_KEY, e.to_string()))
+        })
+        .transpose()?;
+    let default = stored(DEFAULT_AGENT_KEY)?
+        .map(|v| {
+            let c: AgentChoice =
+                serde_json::from_str(&v).map_err(|e| bad(DEFAULT_AGENT_KEY, e.to_string()))?;
+            check_choice(&c.provider, &c.model_id, &c.thinking_level)
+                .map_err(|e| bad(DEFAULT_AGENT_KEY, e))?;
+            Ok::<_, ExportError>(c)
+        })
+        .transpose()?;
+    Ok((limits, default))
+}
+
+/// The directories a restore of `parts` swaps in, as `datadir::SWAPPED` names them.
+pub(super) fn swaps(parts: &Parts) -> Vec<(&'static str, &'static str)> {
+    let has = |p: Part| parts.contains(&p);
+    SWAPPED
+        .into_iter()
+        .filter(|(rel, _)| match *rel {
+            "db" | "vfs/inbox" => has(Part::Conversations),
+            "vfs/extensions" | "js/overlay" | "js/git" => has(Part::Extensions),
+            "vfs/files" | "vfs/workspace" => has(Part::Files),
+            "vfs/files/skills" => has(Part::Skills) && !has(Part::Files),
+            // `policy` and `config` hold several parts: composed, then swapped whole.
+            _ => true,
+        })
+        .collect()
+}
+
+/// Puts into `staging` the device's share of the directories that hold several parts and are
+/// swapped whole: `vfs/files` (with the user's skills) and `config`.
+pub(super) fn files_and_config(
+    root: &Path,
+    staging: &Path,
+    parts: &Parts,
+) -> Result<(), ExportError> {
+    let has = |p: Part| parts.contains(&p);
+    let keep = |part: Part| move |e: io::Error| cannot_keep(part, e);
+    let skills = "vfs/files/skills";
+    // Swapped alone, the skills need a folder: a file the backup has there is no skill.
+    if has(Part::Skills) && !has(Part::Files) {
+        let staged = staging.join(skills);
+        if kind(&staged)
+            .map_err(keep(Part::Skills))?
+            .is_some_and(|t| !t.is_dir())
+        {
+            remove(&staged).map_err(keep(Part::Skills))?;
+        }
+    }
+    if has(Part::Files) && !has(Part::Skills) {
+        let staged = staging.join(skills);
+        remove(&staged).map_err(keep(Part::Skills))?;
+        match kind(&root.join(skills)).map_err(keep(Part::Skills))? {
+            None => {}
+            Some(t) if t.is_dir() => {
+                copy_tree(&root.join(skills), &staged).map_err(keep(Part::Skills))?;
+            }
+            Some(_) => {
+                return Err(ExportError::Keep {
+                    part: Part::Skills,
+                    what: format!("{skills} is not a folder"),
+                })
+            }
+        }
+    }
+    if !has(Part::Settings) {
+        for rel in [INSTRUCTIONS, MCP_CONFIG, PROVIDERS_CONFIG] {
+            let bytes = device_file(&root.join(rel)).map_err(keep(Part::Settings))?;
+            set(&staging.join(rel), bytes.as_deref()).map_err(keep(Part::Settings))?;
+        }
+    }
+    let side = |part: Part| -> Result<Option<Vec<u8>>, ExportError> {
+        let from = if has(part) { staging } else { root };
+        device_file(&from.join(SKILLS_RECORD)).map_err(keep(part))
+    };
+    let (user, ext) = (side(Part::Skills)?, side(Part::Extensions)?);
+    let merged = merge_records(user.as_deref(), ext.as_deref()).map_err(|e| ExportError::Keep {
+        part: match has(Part::Skills) {
+            true => Part::Extensions,
+            false => Part::Skills,
+        },
+        what: e.to_string(),
+    })?;
+    let record = staging.join(SKILLS_RECORD);
+    set(&record, merged.as_deref()).map_err(keep(Part::Skills))
+}
+
+/// What is at `path`, not following a link.
+fn kind(path: &Path) -> io::Result<Option<std::fs::FileType>> {
+    match path.symlink_metadata() {
+        Ok(m) => Ok(Some(m.file_type())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match kind(path)? {
+        None => Ok(()),
+        Some(t) if t.is_dir() => std::fs::remove_dir_all(path),
+        Some(_) => std::fs::remove_file(path),
+    }
+}
+
+/// The contents of the device's file `path`, which must be a plain file if it is there.
+fn device_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match kind(path)? {
+        None => Ok(None),
+        Some(t) if t.is_file() => std::fs::read(path).map(Some),
+        Some(_) => Err(io::Error::other(format!(
+            "{} is not a file",
+            path.display()
+        ))),
+    }
+}
+
+/// Makes `path` hold `bytes`, or nothing.
+fn set(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
+    remove(path)?;
+    let Some(bytes) = bytes else { return Ok(()) };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes)
+}
+
+/// Copies the directory `from` to `to`, keeping links as links.
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        let t = entry.file_type()?;
+        if t.is_dir() {
+            copy_tree(&from, &to)?;
+        } else if t.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&from)?, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// What the unpacked backup holds of the parts that are not counted as it is unpacked.
+pub(super) struct Held {
+    pub skills: Vec<String>,
+    pub overlay: bool,
+    pub instructions: bool,
+    pub providers: u32,
+    pub mcp_servers: u32,
+    pub default_model: Option<String>,
+    /// The limits in force after a restore of the backup's settings.
+    pub limits: BudgetLimits,
+}
+
+/// Reads [`Held`] from `staging`, whose files and settings have been checked.
+pub(super) fn held(staging: &Path, policy: &PolicyStore) -> Result<Held, ExportError> {
+    let io = |e: io::Error| ExportError::Io(e.to_string());
+    let corrupt = |e: String| ExportError::Corrupt(e);
+    // The names of the directories in `rel`, sorted.
+    let folders = |rel: &str| -> Result<Vec<String>, ExportError> {
+        let mut names = Vec::new();
+        match std::fs::read_dir(staging.join(rel)) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(io)?;
+                    if entry.file_type().map_err(io)?.is_dir() {
+                        names.push(entry.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+            // A file where a folder goes holds nothing.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => return Err(io(e)),
+        }
+        names.sort();
+        Ok(names)
+    };
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let providers = CustomStore::open(&staging.join(CONFIG)).map_err(|e| corrupt(e.to_string()))?;
+    let mcp = McpStore::open(&staging.join(CONFIG)).map_err(|e| corrupt(e.to_string()))?;
+    let (limits, default) = settings(policy)?;
+    Ok(Held {
+        // Names a person reads on the confirmation: none may add a line or reorder one.
+        skills: folders("vfs/files/skills")?
+            .iter()
+            .map(|name| clean(name, MAX_SHOWN_NAME))
+            .collect(),
+        overlay: !folders("js/overlay")?.is_empty(),
+        instructions: staging.join(INSTRUCTIONS).is_file(),
+        providers: count(providers.providers().len()),
+        mcp_servers: count(mcp.servers().len()),
+        default_model: default.map(|c| format!("{}/{}", c.provider, c.model_id)),
+        limits: limits.unwrap_or_default(),
+    })
+}
+
+/// Writes `staged`, the filtered `policy.db` of the backup, as the restore of `parts` leaves
+/// it, with the rows of the other parts from `device`, a copy of the live one (which this
+/// consumes). Neither file may be open.
+pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(), ExportError> {
+    use Part::{Conversations, Extensions, Permissions, Settings};
+    // The append-only audit log is never edited: the database that owns it is the base.
+    let base_is_backup = parts.contains(&Conversations);
+    let (base, other) = match base_is_backup {
+        true => (staged, device),
+        false => (device, staged),
+    };
+    let other = other
+        .to_str()
+        .ok_or_else(|| ExportError::Io("a data path is not UTF-8".into()))?;
+    let mut c = Connection::open(base).map_err(sql)?;
+    c.execute("ATTACH DATABASE ?1 AS other", [other])
+        .map_err(sql)?;
+    let tx = c.transaction().map_err(sql)?;
+    let run = |statement: &str| tx.execute_batch(statement).map_err(sql);
+    // Takes `table`'s rows matching `filter` from the other side.
+    let take = |table: &str, columns: &str, filter: &str| {
+        run(&format!(
+            "DELETE FROM main.{table} WHERE {filter};
+             INSERT INTO main.{table}({columns}) SELECT {columns} FROM other.{table} WHERE {filter};"
+        ))
+    };
+    // Whether a part's rows are in the other database rather than the base.
+    let elsewhere = |part: Part| parts.contains(&part) != base_is_backup;
+    if elsewhere(Permissions) {
+        take(
+            "grants",
+            "verb, path, match_kind, args_pin, mode, scope, conversation, label, created_ms, \
+             expires_ms, consumed, approval",
+            "scope = 'always'",
+        )?;
+    }
+    if elsewhere(Extensions) {
+        take(
+            "extensions",
+            "name, version, digest, manifest_json, installed_ms, seq, active, load_error, \
+             tests_stamp",
+            "true",
+        )?;
+        take(
+            "ext_proposals",
+            "id, name, version, digest, card_json, tests_stamp, created_ms",
+            "true",
+        )?;
+    }
+    if elsewhere(Settings) {
+        take("settings", "key, value_json", "key <> 'install_id'")?;
+    }
+    if base_is_backup {
+        // The install and its usage are the device's, whatever is restored.
+        take("settings", "key, value_json", "key = 'install_id'")?;
+        take("budget_usage", "day, requests, bytes", "true")?;
+    } else if parts.contains(&Extensions) {
+        // A run of an extension that is replaced, and what it was asking, end.
+        run(
+            "DELETE FROM main.approvals WHERE (answer IS NULL OR delivered = 0)
+               AND task_id IN (SELECT task_id FROM main.ext_runs);
+             DELETE FROM main.ext_runs;",
+        )?;
+    }
+    tx.commit().map_err(sql)?;
+    c.execute_batch("DETACH DATABASE other").map_err(sql)?;
+    c.close().map_err(|(_, e)| sql(e))?;
+    if !base_is_backup {
+        for suffix in ["-wal", "-shm"] {
+            let mut name = staged.as_os_str().to_owned();
+            name.push(suffix);
+            let _ = std::fs::remove_file(name);
+        }
+        std::fs::rename(device, staged)
+            .map_err(|e| ExportError::Io(format!("{}: {e}", staged.display())))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `policy.db` with one row per table (and per kind of grant), each marked `who`.
+    fn database(path: &Path, who: &str) {
+        let store = PolicyStore::open(path).unwrap();
+        store
+            .with_tx(|tx| {
+                tx.execute_batch(&format!(
+                    "INSERT INTO audit(at_ms, kind, detail_json) VALUES (1, '{who}', '{{}}');
+                     INSERT INTO notices(at_ms, kind, detail_json) VALUES (1, '{who}', '{{}}');
+                     INSERT INTO reports(at_ms, kind, json) VALUES (1, '{who}', '{{}}');
+                     INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms)
+                       VALUES ('read', '/fs/{who}', 'exact', 'allow', 'always', 1);
+                     INSERT INTO grants(verb, path, match_kind, mode, scope, conversation, created_ms)
+                       VALUES ('read', '/fs/{who}', 'exact', 'allow', 'conversation', '1', 1);
+                     INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms)
+                       VALUES ('{who}-asked', '{who}-task', 't', '{{}}', 1, 1);
+                     INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms,
+                         answer, delivered)
+                       VALUES ('{who}-done', '{who}-other', 't', '{{}}', 1, 1, 'allow', 1);
+                     INSERT INTO ext_runs(task_id, ext, version, tool, conversation, thread,
+                         token_hash, created_ms)
+                       VALUES ('{who}-task', 'e', '1', 't', '1', '1', 'h', 1);
+                     INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq)
+                       VALUES ('{who}', '1', 'd', '{{}}', 1, 1);
+                     INSERT INTO ext_proposals(id, name, version, digest, card_json, tests_stamp,
+                         created_ms)
+                       VALUES ('{who}', '{who}', '1', 'd', '{{}}', 's', 1);
+                     INSERT INTO settings(key, value_json) VALUES ('agent.default', '\"{who}\"');
+                     INSERT INTO settings(key, value_json) VALUES ('install_id', '\"{who}\"');
+                     INSERT INTO budget_usage(day, requests, bytes) VALUES ('{who}', 1, 1);"
+                ))?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Whose rows each query finds after composing `parts`: "a" (the archive's), "d" (the
+    /// device's), both or neither.
+    fn composed(parts: &[Part]) -> Vec<(&'static str, String)> {
+        let tmp = tempfile::tempdir().unwrap();
+        let (archive, device) = (tmp.path().join("a.db"), tmp.path().join("d.db"));
+        database(&archive, "a");
+        database(&device, "d");
+        // As `stage` leaves the archive's: only its "always" grants and answered approvals, no
+        // usage, install id, proposals or runs.
+        PolicyStore::open(&archive)
+            .unwrap()
+            .with_tx(|tx| {
+                tx.execute_batch(
+                    "DELETE FROM grants WHERE scope <> 'always';
+                     DELETE FROM approvals WHERE answer IS NULL;
+                     DELETE FROM settings WHERE key = 'install_id';
+                     DELETE FROM budget_usage; DELETE FROM ext_proposals; DELETE FROM ext_runs;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        policy_db(&archive, &device, &parts.iter().copied().collect()).unwrap();
+        let c = Connection::open(&archive).unwrap();
+        let rows = |sql: &str| {
+            let mut s = c.prepare(sql).unwrap();
+            let v: Vec<String> = s
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            v.join(",")
+        };
+        [
+            ("audit", "SELECT kind FROM audit"),
+            ("notices", "SELECT kind FROM notices"),
+            ("reports", "SELECT kind FROM reports"),
+            (
+                "always",
+                "SELECT substr(path, 5) FROM grants WHERE scope = 'always' ORDER BY 1",
+            ),
+            (
+                "scoped",
+                "SELECT substr(path, 5) FROM grants WHERE scope <> 'always' ORDER BY 1",
+            ),
+            ("approvals", "SELECT id FROM approvals ORDER BY 1"),
+            ("runs", "SELECT task_id FROM ext_runs"),
+            ("extensions", "SELECT name FROM extensions"),
+            ("proposals", "SELECT id FROM ext_proposals"),
+            (
+                "default",
+                "SELECT value_json FROM settings WHERE key = 'agent.default'",
+            ),
+            (
+                "install",
+                "SELECT value_json FROM settings WHERE key = 'install_id'",
+            ),
+            ("usage", "SELECT day FROM budget_usage"),
+        ]
+        .into_iter()
+        .map(|(name, sql)| (name, rows(sql)))
+        .collect()
+    }
+
+    fn row(v: &[&str; 12]) -> Vec<(&'static str, String)> {
+        [
+            "audit",
+            "notices",
+            "reports",
+            "always",
+            "scoped",
+            "approvals",
+            "runs",
+            "extensions",
+            "proposals",
+            "default",
+            "install",
+            "usage",
+        ]
+        .into_iter()
+        .zip(v.iter().map(|s| s.to_string()))
+        .collect()
+    }
+
+    #[test]
+    fn each_table_follows_its_part() {
+        use Part::*;
+        assert_eq!(
+            composed(&Part::ALL),
+            row(&["a", "a", "a", "a", "", "a-done", "", "a", "", "\"a\"", "\"d\"", "d"]),
+        );
+        assert_eq!(
+            composed(&[Permissions]),
+            row(&[
+                "d",
+                "d",
+                "d",
+                "a",
+                "d",
+                "d-asked,d-done",
+                "d-task",
+                "d",
+                "d",
+                "\"d\"",
+                "\"d\"",
+                "d"
+            ]),
+        );
+        assert_eq!(
+            composed(&[Conversations]),
+            row(&["a", "a", "a", "d", "", "a-done", "", "d", "d", "\"d\"", "\"d\"", "d"]),
+        );
+        assert_eq!(
+            composed(&[Extensions]),
+            row(&["d", "d", "d", "d", "d", "d-done", "", "a", "", "\"d\"", "\"d\"", "d"]),
+        );
+        assert_eq!(
+            composed(&[Settings]),
+            row(&[
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d-asked,d-done",
+                "d-task",
+                "d",
+                "d",
+                "\"a\"",
+                "\"d\"",
+                "d"
+            ]),
+        );
+    }
+
+    #[test]
+    fn a_full_disk_is_not_reported_as_unreadable_data() {
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        assert!(matches!(
+            cannot_keep(Part::Skills, full),
+            ExportError::NoSpace
+        ));
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(matches!(
+            cannot_keep(Part::Skills, denied),
+            ExportError::Keep {
+                part: Part::Skills,
+                ..
+            }
+        ));
+        assert!(matches!(
+            cannot_read_records("database or disk is full".into()),
+            ExportError::NoSpace
+        ));
+        assert!(matches!(
+            cannot_read_records("file is not a database".into()),
+            ExportError::KeepRecords(_)
+        ));
+    }
+
+    #[test]
+    fn parts_are_named() {
+        for p in Part::ALL {
+            assert_eq!(Part::parse(p.as_str()), Some(p));
+        }
+        assert_eq!(Part::parse("everything"), None);
+    }
+}

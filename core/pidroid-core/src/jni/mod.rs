@@ -662,6 +662,11 @@ fn export_error_json(e: &ExportError) -> String {
     json!({ "error": e.to_string(), "message": e.user_message() }).to_string()
 }
 
+fn parse_parts(json: &str) -> Option<export::Parts> {
+    let ids: Vec<String> = serde_json::from_str(json).ok()?;
+    ids.iter().map(|id| export::Part::parse(id)).collect()
+}
+
 /// `{"databases","files","grants":[{"verb","path","sentence","mode"}],"digest"}`: what a restore
 /// brings back (the trusted card's data) and the archive's SHA-256 (hex), which the restore
 /// must be confirmed with.
@@ -690,6 +695,18 @@ fn restore_json(s: &RestoreSummary) -> String {
         "digest": s.digest,
         "extensions": extensions,
         "keys": s.keys,
+        "userFiles": s.user_files,
+        "conversations": s.conversations,
+        "skills": s.skills,
+        "overlay": s.overlay,
+        "instructions": s.instructions,
+        "providers": s.providers,
+        "mcpServers": s.mcp_servers,
+        "defaultModel": s.default_model,
+        "limits": json!({
+            "dailyRequests": s.limits.daily_requests,
+            "dailyBytes": s.limits.daily_bytes,
+        }),
     })
     .to_string()
 }
@@ -758,7 +775,8 @@ pub extern "system" fn Java_app_pidroid_core_Native_inspectArchive<'caller>(
     })
 }
 
-/// `String restore(HostBridge host, String dataDir, String archive, String passphrase, String digest)`:
+/// `String restore(HostBridge host, String dataDir, String archive, String passphrase, String digest,
+/// String parts)` (`parts`: a JSON array of [`export::Part`] ids):
 /// [`export::restore_with_keys`] (the user confirmed "Replace all data" for the inspection whose
 /// `digest` this is; a changed archive fails `ArchiveChanged`). Run only in the `:restore` process, after the main
 /// process exited; takes the data dir lock, so it fails `Locked` while an agent runs there.
@@ -772,12 +790,16 @@ pub extern "system" fn Java_app_pidroid_core_Native_restore<'caller>(
     archive: JString<'caller>,
     passphrase: JString<'caller>,
     digest: JString<'caller>,
+    parts: JString<'caller>,
 ) -> JString<'caller> {
     entry(unowned_env, |env| {
         let data_dir = PathBuf::from(data_dir.try_to_string(env)?);
         let archive = PathBuf::from(archive.try_to_string(env)?);
         let passphrase = Zeroizing::new(passphrase.try_to_string(env)?);
         let confirmed = RestoreConfirm::Digest(digest.try_to_string(env)?);
+        let Some(parts) = parse_parts(&parts.try_to_string(env)?) else {
+            return Ok(error_json("unknown restore part"));
+        };
         let bridge = match AndroidBridge::new(env, &host, WRAP_ALIAS) {
             Ok(b) => Arc::new(b),
             Err(e) => {
@@ -790,7 +812,14 @@ pub extern "system" fn Java_app_pidroid_core_Native_restore<'caller>(
             Ok(Arc::new(cipher) as Arc<dyn SecretCipher>)
         };
         Ok(
-            match export::restore_with_keys(&data_dir, &archive, &passphrase, confirmed, &cipher) {
+            match export::restore_with_keys(
+                &data_dir,
+                &archive,
+                &passphrase,
+                confirmed,
+                &parts,
+                &cipher,
+            ) {
                 Ok(s) => {
                     log::info!(
                         "restore: {} databases, {} files, {} grants",

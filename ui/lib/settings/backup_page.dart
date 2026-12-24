@@ -8,7 +8,8 @@ import 'settings_page.dart';
 /// The plain pre-dialog before a restore (M11): the trusted confirmation is the native
 /// restore screen.
 const restoreWarning =
-    "Restore replaces all of PiDroid's data. PiDroid will close and reopen.";
+    "Restore replaces the parts you choose of PiDroid's data. PiDroid will "
+    'close and reopen.';
 
 /// The action that puts back the copy of the conversations PiDroid made before an update
 /// changed how they are stored (R3); shown only when such a copy exists.
@@ -233,8 +234,8 @@ class _BackupPageState extends State<BackupPage> {
           Text('Restore', style: theme.textTheme.titleMedium),
           const SizedBox(height: 4),
           const Text(
-            'Replaces all of PiDroid\'s data with a backup. You check what it '
-            'contains before anything changes.',
+            'Replaces the parts of PiDroid\'s data you choose with a backup\'s. '
+            'You see what it holds before anything changes.',
           ),
           const SizedBox(height: 8),
           Align(

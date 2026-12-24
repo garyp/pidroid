@@ -278,7 +278,7 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    grant, and that it survives a reboot. "Forget" releases it (gone from that list).
 7. **Export and restore:** in the device build, type a backup passphrase, "Export…" to a file in
    Download, change something (say, send a turn), then "Restore…" that file: check the restore
-   screen lists the databases and grants, "Replace all data" brings the app back with the old
+   screen lists the databases and grants, "Replace ticked parts" brings the app back with the old
    data and the provider key still set.
 8. **Real-key turn:** on the device build, paste a real provider key in the key field and send a
    turn; it is answered (no real key is used anywhere else, tests included).
@@ -297,10 +297,10 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
 12. **Init time:** cold-start the device build a few times; `adb logcat -s Pidroid | grep
     'core init:'` gives `Native.init`'s time (the Keystore unwrap included), once per process.
     Record it next to the boot medians.
-13. **Rotate during a restore:** on the restore screen (item 7), tap "Replace all data" and
+13. **Rotate during a restore:** on the restore screen (item 7), tap "Replace ticked parts" and
     rotate the device while it runs. The screen stays busy (buttons disabled, Back ignored),
     no second restore starts, and the restore finishes and brings the app back. The summary
-    and "Replace all data" sit inside the trusted frame (accent border, lock badge,
+    and "Replace ticked parts" sit inside the trusted frame (accent border, lock badge,
     "PiDroid asks").
 
 ### Owner's Pixel checklist, Flutter shell (plan 1c)
@@ -563,11 +563,10 @@ credentials in it go into the archive only when the user ticks the box.
 timeout; it applies the all-off plan), start `RestoreActivity`, kill the process. Restore runs
 only there (O12): `RestoreActivity` is not exported and runs in the `:restore` process, whose
 `PidroidApp` never inits the core. It asks for the passphrase, shows `Native.inspectArchive`
-(the databases, the file count and the `always` grants a restore brings back, never a
-`fs:/shared` one: the picked trees and their URI permissions are this install's, so the user
-picks them again; the 1c trusted card's data), and on "Replace all data" calls `Native.restore(filesDir/pidroid, archive, pass)`,
-deletes the copy, relaunches `MainActivity` and exits. `keys/` is never touched, so the provider
-key survives. Both are free functions (no `App`). `inspect_archive` stages in a private 0700
+(what the backup holds, part by part, each with a tick; never a `fs:/shared` grant: the picked trees and their URI
+permissions are this install's, so the user picks them again; the 1c trusted card's data), and on "Replace ticked
+parts" calls `Native.restore` with the ticked parts, deletes the copy, relaunches `MainActivity` and exits. The keys
+on the device are never replaced; the backup's are added when the Keys part is ticked. Both are free functions (no `App`). `inspect_archive` stages in a private 0700
 directory under `TMPDIR`, which `PidroidApp` sets to `cacheDir` in both processes. The data dir
 lock is the only guard: an alarm that starts the main process meanwhile makes the restore fail
 `Locked`, and the main process reports `Failed` until the next `app_opened`.

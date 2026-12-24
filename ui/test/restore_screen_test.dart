@@ -23,10 +23,32 @@ class FakeRestore extends RestoreHostApi {
 
   @override
   Future<void> cancel() async => calls.add('cancel');
+
+  @override
+  Future<void> setPart(String id, bool ticked) async =>
+      calls.add('setPart $id $ticked');
 }
 
-RestoreView view({bool busy = false, bool canReplace = false}) =>
-    RestoreView(message: 'Files: 3', busy: busy, canReplace: canReplace);
+RestoreView view({
+  bool busy = false,
+  bool canReplace = false,
+  List<RestorePart>? parts,
+}) => RestoreView(
+  message: 'Files: 3',
+  busy: busy,
+  canReplace: canReplace,
+  parts: parts ?? [],
+);
+
+List<RestorePart> twoParts() => [
+  RestorePart(id: 'files', title: 'Files', detail: '12 files', ticked: true),
+  RestorePart(
+    id: 'skills',
+    title: 'Skills',
+    detail: 'none in this backup',
+    ticked: false,
+  ),
+];
 
 bool enabled(WidgetTester tester, String label) =>
     tester
@@ -46,7 +68,7 @@ void main() {
     final host = FakeRestore(view());
     await tester.pumpWidget(RestoreApp(host: host));
     await tester.pumpAndSettle();
-    expect(enabled(tester, 'Replace all data'), isFalse);
+    expect(enabled(tester, 'Replace ticked parts'), isFalse);
     await tester.enterText(find.byType(TextField), 'secret');
     await tester.tap(find.text('Check backup'));
     expect(host.calls, ['check secret']);
@@ -56,7 +78,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(RestoreApp(host: host));
     await tester.pumpAndSettle();
-    for (final text in ['Files: 3', 'Replace all data']) {
+    for (final text in ['Files: 3', 'Replace ticked parts']) {
       expect(
         find.descendant(
           of: find.byType(TrustedFrame),
@@ -65,7 +87,7 @@ void main() {
         findsOneWidget,
       );
     }
-    await tester.tap(find.text('Replace all data'));
+    await tester.tap(find.text('Replace ticked parts'));
     expect(host.calls.last, 'replace');
   });
 
@@ -75,7 +97,7 @@ void main() {
     final host = FakeRestore(view(busy: true));
     await tester.pumpWidget(RestoreApp(host: host));
     await tester.pumpAndSettle();
-    for (final label in ['Check backup', 'Replace all data', 'Cancel']) {
+    for (final label in ['Check backup', 'Replace ticked parts', 'Cancel']) {
       expect(enabled(tester, label), isFalse, reason: label);
     }
     await tester.binding.handlePopRoute();
@@ -112,6 +134,48 @@ void main() {
     expect(enabled(tester, 'Cancel'), isFalse);
     screen.show(view(canReplace: true));
     await tester.pump();
-    expect(enabled(tester, 'Replace all data'), isTrue);
+    expect(enabled(tester, 'Replace ticked parts'), isTrue);
+  });
+
+  testWidgets('a part is ticked and unticked in the trusted frame', (
+    tester,
+  ) async {
+    final host = FakeRestore(view(canReplace: true, parts: twoParts()));
+    await tester.pumpWidget(RestoreApp(host: host));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(TrustedFrame),
+        matching: find.byType(CheckboxListTile),
+      ),
+      findsNWidgets(2),
+    );
+    bool ticked(String title) => tester
+        .widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, title))
+        .value!;
+    expect((ticked('Files'), ticked('Skills')), (true, false));
+    expect(find.text('none in this backup'), findsOneWidget);
+    expect(
+      find.text(
+        'Ticked parts replace what is on this device. Unticked parts stay '
+        'as they are.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Files'));
+    await tester.tap(find.text('Skills'));
+    expect(host.calls, ['setPart files false', 'setPart skills true']);
+  });
+
+  testWidgets('the ticks are off while a job runs', (tester) async {
+    await tester.pumpWidget(
+      RestoreApp(host: FakeRestore(view(busy: true, parts: twoParts()))),
+    );
+    await tester.pumpAndSettle();
+    for (final tile in tester.widgetList<CheckboxListTile>(
+      find.byType(CheckboxListTile),
+    )) {
+      expect(tile.onChanged, isNull);
+    }
   });
 }

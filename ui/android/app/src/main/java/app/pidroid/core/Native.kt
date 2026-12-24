@@ -107,14 +107,15 @@ object Native {
     /**
      * Checks [archive] as a restore would, changing nothing (staged under TMPDIR, the cache
      * dir); needs no core.
-     * `{"databases","files","grants":[{"verb","path","sentence","mode"}],"keys":[name],"digest"}` (`digest`: the
+     * `{"databases","files","grants":[{"verb","path","sentence","mode"}],"keys":[name],"userFiles","conversations","skills":[name],"overlay","instructions","providers","mcpServers","defaultModel","limits","digest"}` (`digest`: the
      * archive file's SHA-256, hex) or `{"error","message"}` (`message` is for the user). Blocks.
      */
     @JvmStatic
     external fun inspectArchive(archive: String, passphrase: String): String
 
     /**
-     * Replaces the data in [dataDir] with [archive]'s. The device's keys are kept; the archive's
+     * Replaces the parts [parts] (a JSON array of part ids) of the data in [dataDir] with
+     * [archive]'s. The device's keys are kept; the archive's
      * are added under names the device does not have, sealed with the key [host] unwraps. Only the `:restore`
      * process calls it, after the main process exited: it fails while the data dir is locked.
      * [digest] is the one [inspectArchive] showed the user; if the archive's bytes changed
@@ -128,6 +129,7 @@ object Native {
         archive: String,
         passphrase: String,
         digest: String,
+        parts: String,
     ): String
 
     /**

@@ -56,13 +56,19 @@
 //! differs ([`crate::jsbuild::reconcile`]), replaying its commits onto the installed base. A restored
 //! generation starts with no boot count, as `boot.json` is not restored.
 //!
+//! A restore takes the [parts](Part) the user ticks (`compose`): the directories of the others are
+//! not swapped, and `policy.db`, `config/` and `vfs/files`, which hold several parts, are put
+//! together in staging from both sides. The device's keys, install id and usage counts always
+//! stay.
+//!
 //! An archive is untrusted input (the restore threat model of Task 17): it may be crafted or
 //! tampered with. [`restore`] unpacks it into `<root>/.restore-staging` accepting only regular
 //! files and directories under the allowed roots, opens every database read-only in defensive
 //! mode and runs `integrity_check`, requires `policy.db` to have exactly this build's schema
 //! (version and every `sqlite_schema` row; `db/surfaces.db` too, if present, with its rows
 //! within the pin limits), keeps only `always` grants (but none under `/fs/shared`
-//! grant: the trees are install state) and drops pending or
+//! grant: the trees are install state), keeps of the settings only the default model and the spending
+//! limits, and drops pending or
 //! undelivered approvals and pending extension proposals (installed versions keep their pins,
 //! checked against the restored files at each load). Only then does it swap the directories in
 //! through `<root>/.replaced`; [`DataDir::open`] rolls back a swap that was interrupted before
@@ -74,6 +80,15 @@
 //! archive file as they read it; [`restore`] goes ahead only if the digest equals the one the
 //! user confirmed ([`RestoreConfirm::Digest`]), so a file replaced or changed since the
 //! inspection is refused.
+
+mod compose;
+
+pub use compose::{Part, Parts};
+
+/// Every part.
+pub fn all_parts() -> Parts {
+    Part::ALL.into_iter().collect()
+}
 
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -96,8 +111,9 @@ use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, 
 use crate::datadir::{
     roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX, EXT_STAGING,
     INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, MCP_CONFIG, PROVIDERS_CONFIG, REPLACED, REPLACED_DONE,
-    RESTORE_STAGING, SKILLS_RECORD, SWAPPED,
+    RESTORE_STAGING, SKILLS_RECORD,
 };
+use crate::gateway::BudgetLimits;
 use crate::mcp::config::MAX_CONFIG_BYTES;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 use crate::providers::custom::MAX_CONFIG_BYTES as MAX_PROVIDERS_BYTES;
@@ -108,6 +124,8 @@ use crate::skills::MAX_RECORD_BYTES;
 pub const FORMAT: u64 = 4;
 /// The format 2.0.0 writes, the oldest this build restores; it holds no keys.
 pub const RELEASE_2_0_0: u64 = 3;
+/// The conversations' database, as an archive names it.
+const HARNESS_DB: &str = "db/harness.db";
 /// The user's credentials, in an export that includes them ([`SecretStore::exportable`]).
 const KEYS_MEMBER: &str = "keys/secrets.json";
 const MANIFEST: &str = "manifest.json";
@@ -149,7 +167,24 @@ pub struct ExportSummary {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestoreSummary {
     pub databases: Vec<String>,
+    /// The files of the virtual file system.
     pub files: u64,
+    /// Those of them in `vfs/files`, the skills' own apart: what the Files part brings back.
+    pub user_files: u64,
+    /// The archive holds conversations (`db/harness.db`).
+    pub conversations: bool,
+    /// The user's skills' directory names, sorted.
+    pub skills: Vec<String>,
+    /// The archive holds changes to PiDroid itself (overlay generations).
+    pub overlay: bool,
+    pub instructions: bool,
+    /// Custom providers and MCP servers.
+    pub providers: u32,
+    pub mcp_servers: u32,
+    /// The default model as `<provider>/<model>`.
+    pub default_model: Option<String>,
+    /// The spending limits a restore of the backup's settings leaves in force.
+    pub limits: BudgetLimits,
     /// The `always` grants the restore brings back (none under `/fs/shared`); every other
     /// grant is dropped. Pin checks
     /// arrive with pins (Phase 2).
@@ -208,6 +243,17 @@ pub enum ExportError {
     /// The restore committed, and then the credentials could not be moved in.
     #[error("keys not added: {0}")]
     KeysNotAdded(String),
+    /// A restore was asked for no part.
+    #[error("nothing to restore")]
+    NothingSelected,
+    /// The device's data for a part that stays cannot be read.
+    #[error("keeping {}: {what}", part.as_str())]
+    Keep { part: Part, what: String },
+    /// The device's `policy.db`, which a restore takes rows from, cannot be read.
+    #[error("keeping the records: {0}")]
+    KeepRecords(String),
+    #[error("no space left")]
+    NoSpace,
     #[error("the archive changed after it was checked")]
     ArchiveChanged,
     /// The archive's `harness.db` was last opened by a newer Pi Durable than this build's.
@@ -238,6 +284,17 @@ impl ExportError {
             Self::RestoreKeys(_) => "PiDroid could not open the keys on this device, so nothing \
                  was changed. Clear PiDroid's storage (Android Settings → Apps → PiDroid → \
                  Storage & cache → Clear storage), then restore again."
+                .into(),
+            Self::NothingSelected => "Tick at least one part to restore.".into(),
+            Self::Keep { part, .. } => format!(
+                "PiDroid could not read this device's {}, so nothing was changed.",
+                part.as_str()
+            ),
+            Self::KeepRecords(_) => "PiDroid could not read this device's records, so nothing \
+                 was changed."
+                .into(),
+            Self::NoSpace => "There is not enough free space to restore, so nothing was changed. \
+                 Free some space and restore again."
                 .into(),
             Self::KeysNotAdded(_) => "Your data was restored, but the keys were not added. \
                  Restore again to add them."
@@ -278,6 +335,7 @@ fn corrupt(e: impl std::fmt::Display) -> ExportError {
 /// else (a full disk, say) is I/O.
 fn read_err(e: io::Error) -> ExportError {
     match e.kind() {
+        io::ErrorKind::StorageFull => ExportError::NoSpace,
         io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => corrupt(e),
         _ => ExportError::Io(e.to_string()),
     }
@@ -843,7 +901,15 @@ pub fn restore(
     passphrase: &str,
     confirm: RestoreConfirm,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, &confirm, None, None)
+    restore_inner(
+        root,
+        archive,
+        passphrase,
+        &confirm,
+        &all_parts(),
+        None,
+        None,
+    )
 }
 
 /// Opens the device's cipher; called only for an archive that holds keys.
@@ -856,9 +922,18 @@ pub fn restore_with_keys(
     archive: &Path,
     passphrase: &str,
     confirm: RestoreConfirm,
+    parts: &Parts,
     open_cipher: OpenCipher,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, &confirm, Some(open_cipher), None)
+    restore_inner(
+        root,
+        archive,
+        passphrase,
+        &confirm,
+        parts,
+        Some(open_cipher),
+        None,
+    )
 }
 
 /// Test-only: [`restore`] that stops, as a crash would, right after its `moves`-th directory
@@ -869,9 +944,18 @@ pub fn debug_restore_interrupted(
     archive: &Path,
     passphrase: &str,
     confirm: RestoreConfirm,
+    parts: &Parts,
     moves: usize,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, &confirm, None, Some(moves))
+    restore_inner(
+        root,
+        archive,
+        passphrase,
+        &confirm,
+        parts,
+        None,
+        Some(moves),
+    )
 }
 
 fn restore_inner(
@@ -879,26 +963,47 @@ fn restore_inner(
     archive: &Path,
     passphrase: &str,
     confirm: &RestoreConfirm,
+    parts: &Parts,
     open_cipher: Option<OpenCipher>,
     stop_after: Option<usize>,
 ) -> Result<RestoreSummary, ExportError> {
+    if parts.is_empty() {
+        return Err(ExportError::NothingSelected);
+    }
+    let has = |p: Part| parts.contains(&p);
     // 1. The lock (opening also rolls back an interrupted restore).
     let dir = DataDir::open(root.to_path_buf())?;
     let staging = root.join(RESTORE_STAGING);
     let mut cleanup = RemoveOnDrop(Some(staging.clone()));
     // 2, 3. Unpack and check.
-    let (summary, policy, keys) = stage(archive, passphrase, &staging)?;
+    let (summary, policy, mut keys) = stage(archive, passphrase, &staging)?;
+    if !has(Part::Keys) {
+        keys.clear();
+    }
     // The bytes just unpacked and checked must be the ones the user saw inspected; on a
     // mismatch `cleanup` removes the staging directory and nothing was moved.
     let RestoreConfirm::Digest(confirmed) = confirm;
     if summary.digest != *confirmed {
         return Err(ExportError::ArchiveChanged);
     }
+    // `policy.db`, `config` and `vfs/files` take from both sides. The device's policy
+    // database is brought to this build's schema first.
+    drop(policy);
+    let device_policy = staging.join("device-policy.db");
+    PolicyStore::open(&dir.policy_db()).map_err(|e| compose::cannot_read_records(e.to_string()))?;
+    snapshot_db(&dir.policy_db(), &device_policy).map_err(compose::cannot_read_records)?;
+    compose::policy_db(&staging.join(POLICY_DB), &device_policy, parts)?;
+    compose::files_and_config(root, &staging, parts)?;
+    let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
     policy
         .try_record(&AuditEvent {
             ext: None,
             kind: AuditKind::Restore {
-                grants_restored: u32::try_from(summary.grants_restored.len()).unwrap_or(u32::MAX),
+                grants_restored: match has(Part::Permissions) {
+                    true => u32::try_from(summary.grants_restored.len()).unwrap_or(u32::MAX),
+                    false => 0,
+                },
+                parts: parts.iter().map(|p| p.as_str().to_string()).collect(),
             },
         })
         .map_err(|e| ExportError::Io(format!("recording the restore: {e}")))?;
@@ -935,26 +1040,37 @@ fn restore_inner(
     // The store is swapped the same way, so the live one must exist; an empty one reads as absent at the next start.
     let live_store = crate::jsbuild::repo::store_dir(root);
     std::fs::create_dir_all(&live_store).map_err(io_err(&live_store))?;
-    for rel in SWAPPED {
+    let swaps = compose::swaps(parts);
+    for (rel, _) in &swaps {
         let d = staging.join(rel);
         std::fs::create_dir_all(&d).map_err(io_err(&d))?;
+    }
+    // The skills alone are swapped inside the live `vfs/files`.
+    if swaps.iter().any(|(rel, _)| *rel == "vfs/files/skills") {
+        let files = root.join("vfs/files");
+        std::fs::create_dir_all(&files).map_err(io_err(&files))?;
+        if files.join("skills").symlink_metadata().is_err() {
+            std::fs::create_dir(files.join("skills")).map_err(io_err(&files))?;
+        }
     }
     // An overlay-less backup leaves an empty directory: the restore replaces this device's generations with none.
     // The restored `harness.db` keeps the exporting install's stamp, marked as restored: the
     // next start backs up nothing (the archive is the copy) and refuses nothing older
     // (crate::backup).
-    let staged_db = staging.join("db");
-    if let Some(durable) = &summary.durable {
-        crate::backup::write_stamp(
-            &staged_db,
-            &crate::backup::OpenedBy {
-                durable: durable.clone(),
-            },
-        )
-        .map_err(io_err(&staged_db))?;
+    if has(Part::Conversations) {
+        let staged_db = staging.join("db");
+        if let Some(durable) = &summary.durable {
+            crate::backup::write_stamp(
+                &staged_db,
+                &crate::backup::OpenedBy {
+                    durable: durable.clone(),
+                },
+            )
+            .map_err(io_err(&staged_db))?;
+        }
+        let marker = staged_db.join(crate::backup::RESTORED_MARKER);
+        File::create(&marker).map_err(io_err(&marker))?;
     }
-    let marker = staged_db.join(crate::backup::RESTORED_MARKER);
-    File::create(&marker).map_err(io_err(&marker))?;
     // Everything staged reaches the disk before the swap points the data directory at it.
     sync_tree(&staging).map_err(io_err(&staging))?;
     // 4. Swap: each live directory to `.replaced`, then the staged one in.
@@ -963,9 +1079,9 @@ fn restore_inner(
     let swapped = (|| -> io::Result<bool> {
         std::fs::create_dir_all(replaced.join("vfs"))?;
         std::fs::create_dir_all(replaced.join("js"))?;
-        for rel in SWAPPED {
+        for (rel, aside) in swaps {
             for (from, to) in [
-                (root.join(rel), replaced.join(rel)),
+                (root.join(rel), replaced.join(aside)),
                 (staging.join(rel), root.join(rel)),
             ] {
                 std::fs::rename(from, to)?;
@@ -977,6 +1093,7 @@ fn restore_inner(
         }
         sync_dir(root)?;
         sync_dir(&root.join("vfs"))?;
+        sync_dir(&root.join("vfs/files"))?;
         sync_dir(&root.join("js"))?;
         Ok(true)
     })();
@@ -1000,11 +1117,15 @@ fn restore_inner(
     let _ = std::fs::remove_dir_all(&done);
     // The live proposals' rows were replaced by the archive's (none, see `stage`): their
     // staged files go too (P10). Whatever is left, `ExtensionStore::new` removes.
-    let ext_staging = root.join(EXT_STAGING);
-    let _ = std::fs::remove_dir_all(&ext_staging);
-    let _ = std::fs::create_dir_all(&ext_staging);
+    if has(Part::Extensions) {
+        let ext_staging = root.join(EXT_STAGING);
+        let _ = std::fs::remove_dir_all(&ext_staging);
+        let _ = std::fs::create_dir_all(&ext_staging);
+    }
     // The pre-update copy was of the data just replaced: it goes too.
-    let _ = std::fs::remove_dir_all(crate::backup::backups_dir(root));
+    if has(Part::Conversations) {
+        let _ = std::fs::remove_dir_all(crate::backup::backups_dir(root));
+    }
     // Last, so that a failure here leaves the restore otherwise complete.
     if adds_keys {
         std::fs::rename(&staged_keys, dir.secrets_file())
@@ -1035,6 +1156,7 @@ fn stage(
     let mut tar = tar::Archive::new(reader);
     let mut databases = vec![];
     let mut files = 0;
+    let mut user_files = 0;
     // Held in memory: credentials are never written to disk unsealed.
     let mut keys: Option<Zeroizing<Vec<u8>>> = None;
     for entry in tar.entries().map_err(read_err)? {
@@ -1056,6 +1178,8 @@ fn stage(
         }
         if !is_dir && rel.starts_with("vfs/") {
             files += 1;
+            user_files +=
+                u64::from(rel.starts_with("vfs/files/") && !rel.starts_with("vfs/files/skills/"));
         } else if !is_dir && rel.ends_with(".db") {
             databases.push(rel);
         }
@@ -1187,9 +1311,12 @@ fn stage(
                 "DELETE FROM approvals WHERE answer IS NULL OR delivered = 0",
                 [],
             )?;
-            // Spending caps change only from the trusted UI: the archive's limits and counts
-            // are reset to a fresh database's (none stored: the defaults apply).
-            tx.execute("DELETE FROM settings", [])?;
+            // Of the settings only the user's own come back; the others, and the usage
+            // counts, are the exporting device's state.
+            tx.execute(
+                "DELETE FROM settings WHERE key NOT IN (?1, ?2)",
+                compose::USER_SETTINGS,
+            )?;
             tx.execute("DELETE FROM budget_usage", [])?;
             // Pending proposals are not restored (their files are in `ext-staging`, which is
             // not exported). Installed versions keep their pins, checked against the restored
@@ -1201,6 +1328,7 @@ fn stage(
             Ok(())
         })
         .map_err(corrupt)?;
+    compose::settings(&policy)?;
     // The kept rows name installed directories: each must be a valid, self-consistent version
     // before anything builds a path from it.
     // A `tests_stamp` that is not text (a crafted archive) is refused here rather than failing
@@ -1262,8 +1390,18 @@ fn stage(
     }
     let mut names: Vec<String> = keys.iter().map(|e| e.name().to_owned()).collect();
     names.sort();
+    let held = compose::held(staging, &policy)?;
     Ok((
         RestoreSummary {
+            user_files,
+            conversations: databases.iter().any(|d| d == HARNESS_DB),
+            skills: held.skills,
+            overlay: held.overlay,
+            instructions: held.instructions,
+            providers: held.providers,
+            mcp_servers: held.mcp_servers,
+            default_model: held.default_model,
+            limits: held.limits,
             databases,
             files,
             grants_restored,

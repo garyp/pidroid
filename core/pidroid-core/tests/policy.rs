@@ -46,7 +46,10 @@ fn audit_tail_newest_first_and_limited() {
     });
     store.record(AuditEvent {
         ext: None,
-        kind: AuditKind::Restore { grants_restored: 3 },
+        kind: AuditKind::Restore {
+            grants_restored: 3,
+            parts: vec![],
+        },
     });
     let tail = store.audit_tail(1).unwrap();
     assert_eq!(tail.len(), 1);
