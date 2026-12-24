@@ -436,7 +436,8 @@ fn write_archive(
         snapshot_db(&root.join(rel), &dst)
             .map_err(|e| ExportError::Io(format!("snapshot of {rel}: {e}")))?;
         if rel == POLICY_DB {
-            crate::ui::drafts::leave_out(&dst).map_err(|e| ExportError::Io(format!("leaving out drafts: {e}")))?;
+            crate::ui::drafts::leave_out(&dst)
+                .map_err(|e| ExportError::Io(format!("leaving out drafts: {e}")))?;
         }
     }
 
