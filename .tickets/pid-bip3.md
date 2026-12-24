@@ -17,3 +17,9 @@ A trusted card taller than the screen only arms its buttons when it fills the wh
 
 A widget test: a card taller than the Inbox, scrolled to the end, arms.
 
+
+## Notes
+
+**2026-12-24T19:02:06Z**
+
+Also affects the install card shown inline in a conversation (pid-cq8t): a tall card arrives with its buttons disabled until the user scrolls it slightly (seen on an emulator, 2026-12-24).
