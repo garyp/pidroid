@@ -33,8 +33,9 @@
 //! valid single-line JSON, else as a string. Nothing is truncated or reformatted. The one
 //! change is a secret: every value the sealed store holds (API keys, OAuth access and refresh
 //! tokens, MCP tokens) is replaced by `[redacted]` wherever a row's text holds it, and each
-//! place is listed in the manifest's `redacted` (the secret's name, never its value). The
-//! sealed file, `config/` and the VFS are never opened.
+//! place is listed in the manifest's `redacted` (the secret's name, never its value). A title
+//! may be cut inside a secret, so [`redact_title`] also replaces what is left of one at its
+//! end. The sealed file, `config/` and the VFS are never opened.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -43,6 +44,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use super::conversation::MAX_TITLE_BYTES;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use rusqlite::types::ValueRef;
@@ -63,6 +65,13 @@ pub const REDACTED: &str = "[redacted]";
 
 /// The shortest secret that is searched for: a shorter one would match ordinary text.
 const MIN_SECRET_BYTES: usize = 6;
+
+/// The shortest start of a secret that is redacted at the end of a cut title.
+const MIN_CUT_PIECE_CHARS: usize = 8;
+
+/// How far under [`MAX_TITLE_BYTES`] a title cut to it can end: a character that did not fit,
+/// then trimmed spaces.
+const CUT_SLACK_BYTES: usize = 8;
 
 /// How many times a secret is JSON-escaped when searched for (0 through this).
 const JSON_ESCAPE_DEPTH: usize = 3;
@@ -123,10 +132,10 @@ pub fn bug_report_file_name(title: &str, date: &str) -> String {
     )
 }
 
-/// `text` with every saved secret's value replaced by `[redacted]` (for what leaves the zip's
-/// rows: the title in a file name or a share subject).
-pub fn redact_text(secrets: &[(String, String)], text: &str) -> String {
-    Redactor::new(secrets).apply(text).0
+/// A conversation title with every saved secret's value replaced by `[redacted]`, also the start
+/// of a value at the end of a cut title (for the manifest, the file name and the share subject).
+pub fn redact_title(secrets: &[(String, String)], title: &str) -> String {
+    Redactor::new(secrets).apply_title(title).0
 }
 
 /// The share sheet's subject.
@@ -195,9 +204,29 @@ fn percent_encode(s: &str, upper: bool) -> String {
     out
 }
 
+/// The base64 characters that `value` alone decides when it sits inside a longer encoded value,
+/// for each place it can start in a 3-byte group, in both alphabets. The characters it shares
+/// with the bytes around it (under one byte of it at each end) are not among them.
+fn embedded_base64(value: &str) -> Vec<String> {
+    use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    let mut out = Vec::with_capacity(6);
+    for offset in 0..3 {
+        let mut bytes = vec![0; offset];
+        bytes.extend_from_slice(value.as_bytes());
+        // Character `i` holds bits `6i..6i + 6`; the value's bits are `8 * offset..8 * len`.
+        let (first, end) = ((offset * 8).div_ceil(6), bytes.len() * 8 / 6);
+        for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
+            if let Some(core) = engine.encode(&bytes).get(first..end) {
+                out.push(core.to_owned());
+            }
+        }
+    }
+    out
+}
+
 /// Every form of secret `value` that stored text may hold: as is, percent-encoded, and base64
-/// (standard and URL-safe, padded and not), each also JSON-escaped one to three times (a value
-/// inside a string inside a string inside a string).
+/// (standard and URL-safe, padded and not, alone or inside a longer value), each also
+/// JSON-escaped one to three times (a value inside a string inside a string inside a string).
 fn forms(value: &str) -> BTreeSet<String> {
     use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     let mut base = vec![
@@ -209,6 +238,7 @@ fn forms(value: &str) -> BTreeSet<String> {
         URL_SAFE.encode(value),
         URL_SAFE_NO_PAD.encode(value),
     ];
+    base.extend(embedded_base64(value));
     let mut all = BTreeSet::new();
     for form in base.drain(..) {
         let mut text = form;
@@ -236,7 +266,8 @@ impl Redactor {
                 needles.push((name.clone(), form));
             }
         }
-        needles.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+        // Longest first; equal texts side by side, so that each is searched for once.
+        needles.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.1.cmp(&b.1)));
         needles.dedup_by(|a, b| a.1 == b.1);
         Self { needles, too_short }
     }
@@ -254,6 +285,41 @@ impl Redactor {
             }
         }
         (out, hits)
+    }
+
+    /// [`Self::apply`] for a title, which may have been cut inside a secret: what is left of one
+    /// at the end of a cut title is replaced too. A cut title ends with `…` (made from the first
+    /// message) or is about [`MAX_TITLE_BYTES`] long (renamed, or cleaned by the core).
+    fn apply_title(&self, title: &str) -> (String, Vec<String>) {
+        let (out, mut hits) = self.apply(title);
+        let (body, ellipsis) = match out.strip_suffix('…') {
+            Some(body) => (body, "…"),
+            None => (out.as_str(), ""),
+        };
+        if ellipsis.is_empty() && title.len() + CUT_SLACK_BYTES < MAX_TITLE_BYTES {
+            return (out, hits);
+        }
+        // The longest start of a search text that `body` ends with.
+        let mut cut: Option<(usize, &String)> = None;
+        for (name, needle) in &self.needles {
+            let longest = needle.len().min(body.len() + 1).saturating_sub(1);
+            let found = (cut.map_or(0, |(n, _)| n) + 1..=longest).rev().find(|&n| {
+                needle.is_char_boundary(n)
+                    && needle[..n].chars().count() >= MIN_CUT_PIECE_CHARS
+                    && body.ends_with(&needle[..n])
+            });
+            if let Some(n) = found {
+                cut = Some((n, name));
+            }
+        }
+        let Some((n, name)) = cut else {
+            return (out, hits);
+        };
+        if !hits.contains(name) {
+            hits.push(name.clone());
+        }
+        let redacted = format!("{}{REDACTED}{ellipsis}", &body[..body.len() - n]);
+        (redacted, hits)
     }
 }
 
@@ -517,6 +583,12 @@ fn fill(
     }
 
     let conversations: Vec<String> = scope.conversations.iter().map(|c| c.to_string()).collect();
+    let (title, title_hits) = redactor.apply_title(r.title);
+    for name in title_hits {
+        written
+            .redacted
+            .push(json!({"file": "manifest.json", "secret": name}));
+    }
     let manifest = json!({
         "format": "pidroid-bug-report",
         "formatVersion": FORMAT_VERSION,
@@ -524,7 +596,7 @@ fn fill(
         "exportedAt": r.exported_at,
         "exportedAtMs": r.exported_at_ms,
         "threadId": r.conversation,
-        "title": r.title,
+        "title": title,
         "conversationIds": conversations,
         "files": written.files,
         "redacted": written.redacted,
@@ -541,7 +613,7 @@ fn fill(
         ],
     });
     let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-    // A secret could sit in the title too.
+    // What the host says of the build is text too.
     let (text, _) = redactor.apply(&text);
     start(zip, "manifest.json")?;
     zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
@@ -1034,6 +1106,110 @@ mod tests {
             json!([{"secret": "tiny", "reason": "too short"}])
         );
         assert!(m["notes"].to_string().contains("changed or removed"));
+    }
+
+    /// A key inside a longer base64 value (a Basic header's `user:key`) is redacted wherever it
+    /// starts in the 3-byte groups, in both alphabets; other base64 text is left as it is.
+    #[test]
+    fn a_key_inside_longer_base64_is_redacted_at_every_alignment() {
+        use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+        // Bytes that make the two alphabets differ.
+        const WIDE: &str = "k>>>???~~~0123456789";
+        let secrets = vec![("provider-key".to_owned(), WIDE.to_owned())];
+        for key_before in ["", "u", "us", "usr"] {
+            for after in ["", ":", ":x", ":xy"] {
+                let blob = format!("{key_before}{WIDE}{after}");
+                for encoded in [
+                    STANDARD.encode(&blob),
+                    STANDARD_NO_PAD.encode(&blob),
+                    URL_SAFE_NO_PAD.encode(&blob),
+                ] {
+                    let out = redact_title(&secrets, &format!("Basic {encoded}"));
+                    let (head, tail) = out.split_once(REDACTED).unwrap_or_else(|| {
+                        panic!("{key_before:?} {after:?}: {out} keeps the key")
+                    });
+                    // What is left is the neighbours' characters and the ones they share with
+                    // the key: at most one 4-character group beyond the neighbours'.
+                    let kept = head.len() - "Basic ".len() + tail.len();
+                    assert!(
+                        kept <= (key_before.len() + after.len()) * 4 / 3 + 5,
+                        "{key_before:?} {after:?}: {out}"
+                    );
+                }
+            }
+        }
+        let other = format!("Basic {}", STANDARD.encode("user:not a saved key at all"));
+        assert_eq!(redact_title(&secrets, &other), other);
+    }
+
+    /// A title cut inside a key keeps no part of it of 8 characters or more, however it was cut.
+    #[test]
+    fn a_key_cut_off_at_the_end_of_a_title_is_redacted() {
+        let secrets = secrets();
+        // The automatic title: the first line cut to 59 characters, then an ellipsis.
+        for kept in 8..KEY.len() {
+            let lead = "x".repeat(58 - kept);
+            let title = format!("{lead} {}…", &KEY[..kept]);
+            assert_eq!(
+                redact_title(&secrets, &title),
+                format!("{lead} [redacted]…"),
+                "{title}"
+            );
+        }
+        // A renamed or reported title: cut to 200 bytes, no ellipsis.
+        let lead = "y".repeat(MAX_TITLE_BYTES - 12);
+        let title = format!("{lead} {}", &KEY[..11]);
+        assert_eq!(redact_title(&secrets, &title), format!("{lead} [redacted]"));
+        // A cut inside an encoded form.
+        let encoded = STANDARD.encode(format!("user:{KEY}"));
+        let title = format!("Authorization: Basic {}…", &encoded[..24]);
+        assert!(!redact_title(&secrets, &title).contains(&encoded[8..24]), "{title}");
+        // Unchanged: fewer than 8 characters of a key, a title that was not cut, no key.
+        for title in [
+            format!("about {}…", &KEY[..7]),
+            format!("about {}", &KEY[..12]),
+            "A long title with no key in it at all…".to_owned(),
+        ] {
+            assert_eq!(redact_title(&secrets, &title), title);
+        }
+    }
+
+    /// The cut title reaches neither the manifest nor, through [`redact_title`], the file name
+    /// and the share subject.
+    #[test]
+    fn a_cut_title_is_redacted_in_the_manifest_file_name_and_subject() {
+        let f = fixture();
+        let secrets = secrets();
+        let title = format!("use {}…", &KEY[..14]);
+        let redacted = redact_title(&secrets, &title);
+        for text in [
+            bug_report_file_name(&redacted, "2026-12-11"),
+            bug_report_subject(&redacted),
+        ] {
+            assert!(!text.contains(&KEY[..8]), "{text}");
+        }
+        let out = f.dir.path().join("report.zip");
+        write(
+            &BugReport {
+                root: f.dir.path(),
+                conversation: "2",
+                title: &title,
+                context: &host(),
+                exported_at: "2026-12-11 09:30",
+                exported_at_ms: 1_765_000_000_000,
+                secrets: &secrets,
+                max_bytes: MAX_BUG_REPORT_BYTES,
+            },
+            &out,
+        )
+        .unwrap();
+        let m: Value = serde_json::from_str(&read_zip(&out)["manifest.json"]).unwrap();
+        assert_eq!(m["title"], "use [redacted]…");
+        assert!(m["redacted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["file"] == "manifest.json" && r["secret"] == "provider-key"));
     }
 
     #[test]
