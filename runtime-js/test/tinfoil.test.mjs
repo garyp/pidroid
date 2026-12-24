@@ -243,6 +243,7 @@ async function enclave() {
     } else if (url.pathname === "/v1/chat/completions" && JSON.parse(plaintext).stream === false) {
       decision = true;
       events = [JSON.stringify(state.chatJson)];
+      if (state.usageMetrics !== undefined) extra["x-tinfoil-usage-metrics"] = state.usageMetrics;
     }
     for (const [seq, event] of events.entries()) {
       const sealed = await encryptChunk(keys, seq, enc.encode(event));
@@ -1185,14 +1186,17 @@ test("web_search_answer_mode_records_the_models_usage", async () => {
     const tokens = 0.6 * price.input + 2 * price.output + 0.4 * price.cacheRead;
     const near = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got} is not ${want}`);
     const run = async () => (await call("web_search", { query: "q", mode: "answer" })).usage;
-    // An answer without sources ran no search: tokens only.
+    // Without Tinfoil's usage metrics, the cost is the tokens at the list's prices.
     const usage = await run();
     assert.deepEqual([usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.totalTokens], [600_000, 2_000_000, 400_000, 0, 3_000_000]);
     near(usage.cost.total, tokens);
-    // One with sources also pays the list's per-search fee.
-    const message = { role: "assistant", content: "A.", annotations: [{ type: "url_citation", url_citation: { url: "https://a.example", title: "A" } }] };
-    mock.chatJson = { choices: [{ index: 0, message, finish_reason: "stop" }], usage: usageReply };
-    near((await run()).cost.total, tokens + 0.05);
+    assert.equal(mock.chats().at(-1).headers["x-tinfoil-request-usage-metrics"], "true");
+    // With them, the total is Tinfoil's own, which includes the fee when a search ran.
+    mock.usageMetrics = "prompt=1000000,completion=2000000,total=3000000,model=m,web_search_calls=2,cost_usd=3.55";
+    near((await run()).cost.total, 3.55);
+    // Tinfoil leaves the cost out when it does not know a part of it.
+    mock.usageMetrics = "prompt=1000000,completion=2000000,total=3000000,model=m";
+    near((await run()).cost.total, tokens);
     // A reply that reports no usage records none.
     mock.chatJson = reply;
     assert.equal("usage" in (await call("web_search", { query: "q", mode: "answer" })), false);

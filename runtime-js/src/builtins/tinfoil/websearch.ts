@@ -70,8 +70,6 @@ export type WebSearchEnv = {
   keyStored: () => boolean;
   /** The chat models the last list named (empty before a refresh). */
   chatModels: () => Model<"openai-completions">[];
-  /** The USD Tinfoil charges for a chat request that searched (zero before a refresh). */
-  searchPrice: () => number;
   /** The `user_cache_secret` chat requests carry (provider.ts `cacheSecretSource`). */
   cacheSecret: () => string;
 };
@@ -204,12 +202,18 @@ function renderFetch(data: Record<string, unknown>): string {
   return out.length === 0 ? "No pages." : out.join("\n\n");
 }
 
-/** Whether a chat completion body cites a web page, which shows that its request searched. */
-function searched(body: unknown): boolean {
-  const choices = isRecord(body) && Array.isArray(body.choices) ? body.choices : [];
-  const message = isRecord(choices[0]) && isRecord(choices[0].message) ? choices[0].message : undefined;
-  const annotations = Array.isArray(message?.annotations) ? message.annotations : [];
-  return annotations.some(a => isRecord(a) && isRecord(a.url_citation));
+/**
+ * The request's cost in USD from an `X-Tinfoil-Usage-Metrics` value, a comma-separated list of `key=value` pairs
+ * (docs.tinfoil.sh/guides/proxy-server.md, "Usage metrics for billing"), or `undefined` when it names none.
+ */
+function billedCost(metrics: string | null): number | undefined {
+  for (const pair of (metrics ?? "").split(",")) {
+    const [key, value] = pair.split("=");
+    if (key?.trim() !== "cost_usd" || value === undefined || value.trim() === "") continue;
+    const cost = Number(value);
+    return Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+  }
+  return undefined;
 }
 
 /** The model answer and its citations, from a chat completion body. */
@@ -234,10 +238,11 @@ function renderAnswer(body: unknown): string {
 
 /**
  * The usage a chat completion body reports, or `undefined`. Prompt tokens include the cached ones, as pi-ai's chat
- * completions API reads them. A model the list did not name (no refresh yet) has tokens and no cost. `fee` is added to
- * the total only: pi-ai's cost has no field for a per-request price.
+ * completions API reads them. The total cost is `billed`, Tinfoil's figure for the request, when it gives one: it
+ * includes the fee for a web search, which pi-ai's per-token prices do not. Otherwise it is the tokens at the model's
+ * prices, or zero for a model the list did not name (no refresh yet).
  */
-function usageOf(body: unknown, model: Model<"openai-completions"> | undefined, fee: number): Usage | undefined {
+function usageOf(body: unknown, model: Model<"openai-completions"> | undefined, billed: number | undefined): Usage | undefined {
   const raw = isRecord(body) && isRecord(body.usage) ? body.usage : undefined;
   if (raw === undefined) return undefined;
   const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -254,7 +259,7 @@ function usageOf(body: unknown, model: Model<"openai-completions"> | undefined, 
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
   if (model !== undefined) calculateCost(model, usage);
-  usage.cost.total += fee;
+  if (billed !== undefined) usage.cost.total = billed;
   return usage;
 }
 
@@ -291,7 +296,7 @@ async function answer(
   });
   const response = await env.inference.fetch(`${env.inferenceOrigin}/v1/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-tinfoil-request-usage-metrics": "true" },
     body,
     ...(signal !== undefined ? { signal } : {}),
   });
@@ -303,7 +308,7 @@ async function answer(
   } catch {
     return { text: "Tinfoil's answer was not JSON.", isError: true };
   }
-  const usage = usageOf(parsed, listed, searched(parsed) ? env.searchPrice() : 0);
+  const usage = usageOf(parsed, listed, billedCost(response.headers.get("x-tinfoil-usage-metrics")));
   return { text: renderAnswer(parsed), ...(usage !== undefined ? { usage } : {}) };
 }
 

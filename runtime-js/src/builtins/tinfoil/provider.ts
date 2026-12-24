@@ -102,7 +102,7 @@ function listedOf(body: unknown, type: string, endpoint: string): Listed[] {
 
 /**
  * `e`'s prices in USD per million tokens; a field that is missing or not a number reads as zero. pi-ai's cost has no
- * per-request price, so a model's `requestPrice` is not part of the cost pi-ai reports.
+ * per-request price, so `requestPrice` is not part of the cost it reports.
  */
 function pricesOf(e: Record<string, unknown>): { input: number; output: number; cacheRead?: number } {
   const pricing = (e.pricing ?? {}) as Record<string, unknown>;
@@ -111,14 +111,6 @@ function pricesOf(e: Record<string, unknown>): { input: number; output: number; 
     output: isPrice(pricing.outputTokenPricePer1M) ? pricing.outputTokenPricePer1M : 0,
     ...(isPrice(pricing.cachedInputTokenPricePer1M) ? { cacheRead: pricing.cachedInputTokenPricePer1M } : {}),
   };
-}
-
-/** The USD a `/v1/models` body names for each chat request that searches the web (its `websearch` entry), or zero. */
-export function parseSearchPrice(body: unknown): number {
-  const data = isRecord(body) && Array.isArray(body.data) ? body.data : [];
-  const entry = data.find((e): e is Record<string, unknown> => isRecord(e) && e.id === "websearch");
-  const price = isRecord(entry?.pricing) ? entry.pricing.requestPrice : undefined;
-  return isPrice(price) ? price : 0;
 }
 
 /** The chat models of a `/v1/models` body: the entries with `type: "chat"`. */
@@ -333,14 +325,13 @@ export function tinfoilFetch(tagged: typeof fetch = providerFetch(TINFOIL_ID), k
 /**
  * The Tinfoil provider and its enclave client. Tests point `env` at a loopback enclave. `fetch` is the tagged fetch every
  * Tinfoil request goes through, and `chatModels()` the chat models the last model list named (empty before the first
- * refresh). `searchPrice()` is that list's [`parseSearchPrice`].
+ * refresh).
  */
 export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = {}): {
   provider: Provider;
   enclave: Enclave;
   fetch: typeof fetch;
   chatModels: () => Model<"openai-completions">[];
-  searchPrice: () => number;
   /** The `user_cache_secret` of every chat request. */
   cacheSecret: () => string;
 } {
@@ -355,7 +346,6 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
   // The chat models the last list says cannot call tools.
   const toolless = new Set<string>();
   let chatList: Model<"openai-completions">[] = [];
-  let searchPrice = 0;
   const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<(Model<"openai-completions"> | ClassifierModel<"openai-decisions">)[]> => {
     const response = await plainFetch(`${origin}${MODELS_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
     if (!response.ok) throw new Error(`Tinfoil model list: HTTP ${response.status}`);
@@ -363,7 +353,6 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
     const chat = parseModels(body);
     toolless.clear();
     chatList = chat.map(m => modelOf(origin, m));
-    searchPrice = parseSearchPrice(body);
     for (const m of chat) if (!m.tools) toolless.add(m.id);
     return [...chatList, ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
   };
@@ -381,5 +370,5 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
   });
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
   const provider: Provider = { ...created, refreshModelsAuth: "configured" };
-  return { provider, enclave, fetch: plainFetch, chatModels: () => [...chatList], searchPrice: () => searchPrice, cacheSecret };
+  return { provider, enclave, fetch: plainFetch, chatModels: () => [...chatList], cacheSecret };
 }
