@@ -4205,52 +4205,55 @@ async fn install_when_approved(
                 }
             }
         }
-        let (Some(strong), Some(strong_parts)) = (settings.upgrade(), parts.upgrade()) else {
-            return;
-        };
-        if let Some(id) = strong.source_proposals.approved_id() {
-            let policy = strong.policy.clone();
-            let built = build_approved(
-                &strong.candidate_env,
-                strong.data_dir.root(),
-                &strong.source_proposals,
-                tries + 1 >= PROPOSAL_TRIES,
-            )
-            .await;
-            match built {
-                Ok(()) => {
-                    tries = 0;
-                    let env = AgentHost {
-                        settings: strong,
-                        parts: strong_parts,
-                        turns: turns.clone(),
-                    }
-                    .env();
-                    match crate::jsbuild::install_snapshot(&env, &id).await {
-                        Ok(generation) => {
-                            log::info!(target: "pidroid::agent", "installed source generation {generation}")
+        // Scoped so that nothing strong is held while waiting.
+        {
+            let (Some(strong), Some(strong_parts)) = (settings.upgrade(), parts.upgrade()) else {
+                return;
+            };
+            if let Some(id) = strong.source_proposals.approved_id() {
+                let policy = strong.policy.clone();
+                let built = build_approved(
+                    &strong.candidate_env,
+                    strong.data_dir.root(),
+                    &strong.source_proposals,
+                    tries + 1 >= PROPOSAL_TRIES,
+                )
+                .await;
+                match built {
+                    Ok(()) => {
+                        tries = 0;
+                        let env = AgentHost {
+                            settings: strong,
+                            parts: strong_parts,
+                            turns: turns.clone(),
                         }
-                        Err(e) => notice_proposal(
-                            &policy,
-                            NoticeKind::SourceInstallFailed,
-                            &e.to_string(),
-                        ),
+                        .env();
+                        match crate::jsbuild::install_snapshot(&env, &id).await {
+                            Ok(generation) => {
+                                log::info!(target: "pidroid::agent", "installed source generation {generation}")
+                            }
+                            Err(e) => notice_proposal(
+                                &policy,
+                                NoticeKind::SourceInstallFailed,
+                                &e.to_string(),
+                            ),
+                        }
                     }
-                }
-                Err(BuildFailure::Failed(reason)) => {
-                    tries = 0;
-                    notice_proposal(&policy, NoticeKind::SourceInstallFailed, &reason);
-                }
-                Err(BuildFailure::Retry(why)) => {
-                    log::warn!(target: "pidroid::agent", "building the approved change: {why}");
-                    if tries == 0 {
-                        notice_proposal(
-                            &policy,
-                            NoticeKind::SourceInstallFailed,
-                            "PiDroid could not build the change you approved just now. It will try again.",
-                        );
+                    Err(BuildFailure::Failed(reason)) => {
+                        tries = 0;
+                        notice_proposal(&policy, NoticeKind::SourceInstallFailed, &reason);
                     }
-                    retry = true;
+                    Err(BuildFailure::Retry(why)) => {
+                        log::warn!(target: "pidroid::agent", "building the approved change: {why}");
+                        if tries == 0 {
+                            notice_proposal(
+                                &policy,
+                                NoticeKind::SourceInstallFailed,
+                                "PiDroid could not build the change you approved just now. It will try again.",
+                            );
+                        }
+                        retry = true;
+                    }
                 }
             }
         }

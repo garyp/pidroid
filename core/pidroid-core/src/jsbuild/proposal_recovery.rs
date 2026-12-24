@@ -2,7 +2,8 @@
 //! from Rust's own copy of the repository (never the working copy), checks it against the stored digest and the source
 //! installed now, and puts it back where it was. The candidate build is not stored: an evaluation cut off before its
 //! card showed is run again by [`evaluate_again`], and an approved change is built again ([`build_approved`]) before
-//! its install. A failure that may not last (a busy disk, a sandbox that did not start) leaves it stored.
+//! its install. A failure that may not last (a busy disk, a sandbox that did not start) leaves it stored for another try, up to the
+//! agent's limit.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::policy::PolicyError;
 const CHANGED: &str = "PiDroid's source changed after a code change was proposed, so that proposal was dropped. Ask the assistant to propose it again.";
 const UNREADABLE: &str = "A proposed code change could not be read back after PiDroid restarted, so it was dropped. Ask the assistant to propose it again.";
 const FAILED: &str = "A proposed code change did not pass its checks when PiDroid ran them again, so it was dropped. Ask the assistant to propose it again.";
+const GAVE_UP: &str = "PiDroid could not check a proposed code change after several tries, so it was dropped. Ask the assistant to propose it again.";
 
 /// An evaluation that was cut off, for [`evaluate_again`].
 pub(crate) struct Unfinished {
@@ -147,7 +149,7 @@ async fn evaluate(
 impl Unfinished {
     /// Stops trying: drops the proposal. `Some` is what to tell the user, unless a newer one replaced it.
     pub fn give_up(self, proposals: &SourceProposals) -> Option<&'static str> {
-        proposals.abandon(self.seq).then_some(FAILED)
+        proposals.abandon(self.seq).then_some(GAVE_UP)
     }
 }
 
