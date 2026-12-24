@@ -1,6 +1,6 @@
 ---
 id: pid-mx7t
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-19T13:58:14Z
