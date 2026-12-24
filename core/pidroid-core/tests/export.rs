@@ -3027,3 +3027,29 @@ fn export_with_keys(root: &Path, archive: &Path) {
         within("close", agent.close()).await.unwrap();
     });
 }
+
+/// Inspecting says what the backup holds of each part.
+#[test]
+fn inspect_reports_each_part() {
+    let (tmp, a, _b, _) = two_sides();
+    set_setting(&a, "budget.limits", LIMITS);
+    put(&a, "config/mcp.json", r#"{"version":4,"servers":[]}"#);
+    let archive = tmp.path().join("more.age");
+    export::export_dir(&a, &archive, PASS).unwrap();
+    let s = export::inspect_archive(&archive, PASS).unwrap();
+    assert!(s.conversations);
+    // The note and the attachment; the skill's file is the Skills part's.
+    assert_eq!(s.files, 2);
+    assert_eq!(s.skills, ["a-skill"]);
+    assert!(!s.overlay);
+    assert!(s.instructions);
+    assert_eq!((s.providers, s.mcp_servers), (0, 0));
+    assert_eq!(s.default_model.as_deref(), Some("anthropic/a"));
+    assert_eq!(
+        s.limits,
+        Some(BudgetLimits {
+            daily_requests: Some(7),
+            daily_bytes: None,
+        })
+    );
+}

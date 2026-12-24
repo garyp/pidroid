@@ -79,6 +79,9 @@ sealed interface RestoreState {
     data object Done : RestoreState
 }
 
+private const val ALL_PARTS =
+    """["conversations","files","extensions","skills","settings","permissions","keys"]"""
+
 /**
  * Runs `Native.inspectArchive` and `Native.restore` on a background thread and posts
  * [RestoreState]. It survives a recreate (rotation), so a running job keeps going and its
@@ -109,7 +112,7 @@ class RestoreViewModel : ViewModel() {
         val checked = _state.value as? RestoreState.Checked ?: return
         _state.value = RestoreState.Restoring
         worker("restore") {
-            val out = JSONObject(Native.restore(host, dataDir.path, archive.path, checked.passphrase, checked.digest))
+            val out = JSONObject(Native.restore(host, dataDir.path, archive.path, checked.passphrase, checked.digest, ALL_PARTS))
             if (out.has("error")) failed("restore", out) else RestoreState.Done
         }
     }

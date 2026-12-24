@@ -117,6 +117,7 @@ use crate::datadir::{
     INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, MCP_CONFIG, PROVIDERS_CONFIG, REPLACED, REPLACED_DONE,
     RESTORE_STAGING, SKILLS_RECORD,
 };
+use crate::gateway::BudgetLimits;
 use crate::mcp::config::MAX_CONFIG_BYTES;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 use crate::providers::custom::MAX_CONFIG_BYTES as MAX_PROVIDERS_BYTES;
@@ -128,6 +129,7 @@ pub const FORMAT: u64 = 4;
 /// The format 2.0.0 writes, the oldest this build restores; it holds no keys.
 pub const RELEASE_2_0_0: u64 = 3;
 /// The user's credentials, in an export that includes them ([`SecretStore::exportable`]).
+const HARNESS_DB: &str = "db/harness.db";
 const KEYS_MEMBER: &str = "keys/secrets.json";
 const MANIFEST: &str = "manifest.json";
 const POLICY_DB: &str = "policy/policy.db";
@@ -168,7 +170,21 @@ pub struct ExportSummary {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestoreSummary {
     pub databases: Vec<String>,
+    /// The files and attachments, the skills' own files apart.
     pub files: u64,
+    /// The archive holds conversations (`db/harness.db`).
+    pub conversations: bool,
+    /// The user's skills' directory names, sorted.
+    pub skills: Vec<String>,
+    /// The archive holds changes to PiDroid itself (overlay generations).
+    pub overlay: bool,
+    pub instructions: bool,
+    /// Custom providers and MCP servers.
+    pub providers: u32,
+    pub mcp_servers: u32,
+    /// The default model as `<provider>/<model>`.
+    pub default_model: Option<String>,
+    pub limits: Option<BudgetLimits>,
     /// The `always` grants the restore brings back (none under `/fs/shared`); every other
     /// grant is dropped. Pin checks
     /// arrive with pins (Phase 2).
@@ -1153,7 +1169,7 @@ fn stage(
             keys = Some(bytes);
             continue;
         }
-        if !is_dir && rel.starts_with("vfs/") {
+        if !is_dir && rel.starts_with("vfs/") && !rel.starts_with("vfs/files/skills/") {
             files += 1;
         } else if !is_dir && rel.ends_with(".db") {
             databases.push(rel);
@@ -1303,7 +1319,7 @@ fn stage(
             Ok(())
         })
         .map_err(corrupt)?;
-    compose::check_settings(&policy)?;
+    compose::settings(&policy)?;
     // The kept rows name installed directories: each must be a valid, self-consistent version
     // before anything builds a path from it.
     // A `tests_stamp` that is not text (a crafted archive) is refused here rather than failing
@@ -1365,8 +1381,17 @@ fn stage(
     }
     let mut names: Vec<String> = keys.iter().map(|e| e.name().to_owned()).collect();
     names.sort();
+    let held = compose::held(staging, &policy)?;
     Ok((
         RestoreSummary {
+            conversations: databases.iter().any(|d| d == HARNESS_DB),
+            skills: held.skills,
+            overlay: held.overlay,
+            instructions: held.instructions,
+            providers: held.providers,
+            mcp_servers: held.mcp_servers,
+            default_model: held.default_model,
+            limits: held.limits,
             databases,
             files,
             grants_restored,

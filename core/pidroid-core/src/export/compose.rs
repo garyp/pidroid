@@ -9,10 +9,12 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::ExportError;
-use crate::datadir::{INSTRUCTIONS, MCP_CONFIG, PROVIDERS_CONFIG, SKILLS_RECORD, SWAPPED};
+use crate::datadir::{CONFIG, INSTRUCTIONS, MCP_CONFIG, PROVIDERS_CONFIG, SKILLS_RECORD, SWAPPED};
 use crate::gateway::{BudgetLimits, LIMITS_KEY};
+use crate::mcp::McpStore;
 use crate::models::{check_choice, AgentChoice, DEFAULT_AGENT_KEY};
 use crate::policy::PolicyStore;
+use crate::providers::custom::CustomStore;
 use crate::skills::merge_records;
 
 /// A part of the data a restore can take from a backup.
@@ -68,8 +70,10 @@ fn sql(e: rusqlite::Error) -> ExportError {
     ExportError::Io(format!("putting the restored policy together: {e}"))
 }
 
-/// Refuses a backup whose settings this build cannot read.
-pub(super) fn check_settings(policy: &PolicyStore) -> Result<(), ExportError> {
+/// The stored spending limits and default model, refusing ones this build cannot read.
+pub(super) fn settings(
+    policy: &PolicyStore,
+) -> Result<(Option<BudgetLimits>, Option<AgentChoice>), ExportError> {
     let bad = |key: &str, e: String| ExportError::Corrupt(format!("{key}: {e}"));
     let stored = |key: &str| -> Result<Option<String>, ExportError> {
         policy
@@ -84,16 +88,21 @@ pub(super) fn check_settings(policy: &PolicyStore) -> Result<(), ExportError> {
             })
             .map_err(|e| bad(key, e.to_string()))
     };
-    if let Some(v) = stored(LIMITS_KEY)? {
-        serde_json::from_str::<BudgetLimits>(&v).map_err(|e| bad(LIMITS_KEY, e.to_string()))?;
-    }
-    if let Some(v) = stored(DEFAULT_AGENT_KEY)? {
-        let c: AgentChoice =
-            serde_json::from_str(&v).map_err(|e| bad(DEFAULT_AGENT_KEY, e.to_string()))?;
-        check_choice(&c.provider, &c.model_id, &c.thinking_level)
-            .map_err(|e| bad(DEFAULT_AGENT_KEY, e))?;
-    }
-    Ok(())
+    let limits = stored(LIMITS_KEY)?
+        .map(|v| {
+            serde_json::from_str::<BudgetLimits>(&v).map_err(|e| bad(LIMITS_KEY, e.to_string()))
+        })
+        .transpose()?;
+    let default = stored(DEFAULT_AGENT_KEY)?
+        .map(|v| {
+            let c: AgentChoice =
+                serde_json::from_str(&v).map_err(|e| bad(DEFAULT_AGENT_KEY, e.to_string()))?;
+            check_choice(&c.provider, &c.model_id, &c.thinking_level)
+                .map_err(|e| bad(DEFAULT_AGENT_KEY, e))?;
+            Ok::<_, ExportError>(c)
+        })
+        .transpose()?;
+    Ok((limits, default))
 }
 
 /// The directories a restore of `parts` swaps in, as `datadir::SWAPPED` names them.
@@ -220,6 +229,54 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What the unpacked backup holds of the parts that are not counted as it is unpacked.
+pub(super) struct Held {
+    pub skills: Vec<String>,
+    pub overlay: bool,
+    pub instructions: bool,
+    pub providers: u32,
+    pub mcp_servers: u32,
+    pub default_model: Option<String>,
+    pub limits: Option<BudgetLimits>,
+}
+
+/// Reads [`Held`] from `staging`, whose files and settings have been checked.
+pub(super) fn held(staging: &Path, policy: &PolicyStore) -> Result<Held, ExportError> {
+    let io = |e: io::Error| ExportError::Io(e.to_string());
+    let corrupt = |e: String| ExportError::Corrupt(e);
+    // The names of the directories in `rel`, sorted.
+    let folders = |rel: &str| -> Result<Vec<String>, ExportError> {
+        let mut names = Vec::new();
+        match std::fs::read_dir(staging.join(rel)) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(io)?;
+                    if entry.file_type().map_err(io)?.is_dir() {
+                        names.push(entry.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+        }
+        names.sort();
+        Ok(names)
+    };
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let providers = CustomStore::open(&staging.join(CONFIG)).map_err(|e| corrupt(e.to_string()))?;
+    let mcp = McpStore::open(&staging.join(CONFIG)).map_err(|e| corrupt(e.to_string()))?;
+    let (limits, default) = settings(policy)?;
+    Ok(Held {
+        skills: folders("vfs/files/skills")?,
+        overlay: !folders("js/overlay")?.is_empty(),
+        instructions: staging.join(INSTRUCTIONS).is_file(),
+        providers: count(providers.providers().len()),
+        mcp_servers: count(mcp.servers().len()),
+        default_model: default.map(|c| format!("{}/{}", c.provider, c.model_id)),
+        limits,
+    })
 }
 
 /// Writes `staged`, the filtered `policy.db` of the backup, as the restore of `parts` leaves
