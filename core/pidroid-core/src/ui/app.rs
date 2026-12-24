@@ -1976,10 +1976,11 @@ impl App {
     }
 
     /// Opens `url` (any absolute URI of at most 8 KiB, card-safe; G2) from a surface's
-    /// `openUrl` or a tapped message link, in its [`normal_form`], through `call /device/open` with no lease: `opened` when a grant allows it
-    /// (the device opened it), `denied` when one denies it, otherwise `ask` with a pending
-    /// approval (task `ui-open:<16 hex>`, tool `openUrl`) that the shell shows at once. One is
-    /// outstanding at most: a new ask cancels the old one. [`App::answer_approval`] opens it.
+    /// `openUrl` or a tapped message link, in its [`normal_form`], through `call /device/open`
+    /// with no lease: `opened` when a grant allows it (the device opened it), `denied` when one
+    /// denies it, otherwise `ask` with a pending approval (task `ui-open:<16 hex>`, tool
+    /// `openUrl`) that the shell shows at once. One is outstanding at most: a new ask cancels the
+    /// old one. [`App::answer_approval`] opens it.
     pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
         let req = Request::device(
             "/device/open",
