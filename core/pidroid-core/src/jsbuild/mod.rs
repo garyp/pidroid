@@ -50,8 +50,8 @@ pub use pipeline::{
 };
 pub use proposal::{ProposedCommit, SourceProposals, StagedSource};
 pub use reconcile::{
-    clear_deferred, clear_notice_record, reconcile, reconcile_on_start, reconcile_with, Evaluate,
-    Outcome, ReconcileEnv, Reconciled, StartReport, UpdateNotice,
+    check_waiting, clear_deferred, clear_notice_record, reconcile, reconcile_on_start,
+    reconcile_with, Evaluate, Outcome, ReconcileEnv, Reconciled, StartReport, UpdateNotice,
 };
 pub use source::{
     install_base, install_base_unseeded, open_js_dir, BaseManifest, BaseTree, JsDirError,

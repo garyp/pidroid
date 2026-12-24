@@ -41,7 +41,9 @@
 //! A check that could not run (the converter timed out or was killed, the disk is full, the sandbox could not start:
 //! [`CandidateReport::retryable`]; the store could not be read from disk) says nothing about the code, so it parks
 //! nothing and files no item: the original code boots for this start (`active` is cleared, and a record names the
-//! generation, [`DEFERRED_FILE`]), and the next start puts the generation back and checks again.
+//! generation, [`DEFERRED_FILE`]), and the next start puts the generation back and checks again. After
+//! [`DEFERRED_TRIES`] starts the check is given up: the generation is parked and the Inbox says so
+//! ([`UpdateNotice::Unchecked`]), so a phone that can never run it does not build a candidate at every start.
 //!
 //! Reconciliation is not a boot: it never counts for the boot watchdog ([`super::watchdog`]) and files no watchdog
 //! notice. A failed evaluation sets the generation aside by itself, so the watchdog meets the base (or a new generation,
@@ -76,6 +78,8 @@ const NOTICE_PATHS: usize = 20;
 const NOTICE_FILE: &str = "reconcile-notice.json";
 /// The generation whose check could not run, to be checked again at the next start.
 const DEFERRED_FILE: &str = "reconcile-deferred.json";
+/// The starts that try a check before it is given up.
+const DEFERRED_TRIES: u32 = 3;
 /// Most commits replayed.
 const MAX_COMMITS: usize = 1000;
 
@@ -453,6 +457,12 @@ pub enum UpdateNotice {
         subject: String,
         paths: Vec<String>,
     },
+    /// The check could not run at any of [`DEFERRED_TRIES`] starts, so it was given up; the base runs alone.
+    Unchecked {
+        base: String,
+        /// The files the installed changes edit.
+        paths: Vec<String>,
+    },
     /// The carried-over code did not work, or could not be made, for `reason`; the base runs alone.
     Failed {
         base: String,
@@ -502,6 +512,12 @@ impl StartReport {
                 "result": "conflict",
                 "base": short(base),
                 "subject": subject,
+                "files": files(paths),
+                "count": paths.len(),
+            }),
+            UpdateNotice::Unchecked { base, paths } => serde_json::json!({
+                "result": "unchecked",
+                "base": short(base),
                 "files": files(paths),
                 "count": paths.len(),
             }),
@@ -615,6 +631,8 @@ async fn reconcile_inner(env: &ReconcileEnv, seed: bool) -> std::io::Result<Opti
         base,
     } = prep
     else {
+        // What runs fits the base: no check is waiting any more.
+        clear_deferred(&env.root);
         return Ok(read_notice_record(&env.root));
     };
     let mut rec = reconcile(env, &meta, &overlay, &base).await;
@@ -683,6 +701,10 @@ fn persist(
         store.park(old_id, &cut_chars(&why, 200))?;
         Ok(report)
     };
+    if !matches!(rec.outcome, Outcome::Deferred(_)) {
+        // The check came to an end. The generation is active until a step below changes that, so a cut checks again.
+        clear_deferred(root);
+    }
     let replayed = match rec.outcome {
         Outcome::Deferred(why) => {
             // The check could not run: nothing is set aside or reported, and an item a cut-off run owed is withdrawn.
@@ -690,7 +712,29 @@ fn persist(
             // steps loses nothing (the generation is still active).
             log::warn!(target: "pidroid::jsbuild", "checking generation {old_id} against the updated PiDroid did not run: {why}; the original code boots, and the next start checks again");
             clear_notice_record(root);
-            replace_atomic(&deferred_path(root), old_id.to_string().as_bytes())?;
+            let attempts = read_deferred(root)
+                .filter(|d| d.id == old_id)
+                .map_or(0, |d| d.attempts)
+                + 1;
+            if attempts >= DEFERRED_TRIES {
+                let report = set_aside(
+                    UpdateNotice::Unchecked {
+                        base: repo_commit,
+                        paths: rec.edited,
+                    },
+                    "PiDroid could not check it against the updated version".into(),
+                )?;
+                clear_deferred(root);
+                return Ok(report);
+            }
+            let record = Deferred {
+                id: old_id,
+                attempts,
+            };
+            replace_atomic(
+                &deferred_path(root),
+                &serde_json::to_vec(&record).map_err(std::io::Error::other)?,
+            )?;
             store.activate(None)?;
             return Ok(StartReport::default());
         }
@@ -819,6 +863,28 @@ fn deferred_path(root: &Path) -> PathBuf {
     root.join("js").join("overlay").join(DEFERRED_FILE)
 }
 
+/// [`DEFERRED_FILE`]'s content.
+#[derive(Serialize, Deserialize)]
+struct Deferred {
+    id: u64,
+    /// The starts whose check did not run.
+    attempts: u32,
+}
+
+/// The deferred check on disk, if any. 2.1.0 stored the generation's id alone, after one start.
+fn read_deferred(root: &Path) -> Option<Deferred> {
+    let text = std::fs::read_to_string(deferred_path(root)).ok()?;
+    match text.trim().parse() {
+        Ok(id) => Some(Deferred { id, attempts: 1 }),
+        Err(_) => serde_json::from_str(&text).ok(),
+    }
+}
+
+/// The generation whose check against the updated PiDroid is still to be run, while the original code runs instead.
+pub fn check_waiting(root: &Path) -> Option<u64> {
+    read_deferred(root).map(|d| d.id)
+}
+
 /// Forgets a deferred check: the user chose what runs (Settings), so the next start must not undo it.
 pub fn clear_deferred(root: &Path) {
     match std::fs::remove_file(deferred_path(root)) {
@@ -831,23 +897,24 @@ pub fn clear_deferred(root: &Path) {
 }
 
 /// A check that could not run at the last start is run again: its generation, when nothing else was chosen since, is made
-/// the active one again. Anything else (another generation active, the generation gone or parked) forgets the record.
+/// the active one again. The record stays, with its count, until the check comes to an end. Anything else (another
+/// generation active, the generation gone or parked) forgets the record.
 fn resume_deferred(root: &Path, store: &GenerationStore) -> std::io::Result<()> {
-    let Ok(text) = std::fs::read_to_string(deferred_path(root)) else {
+    if !deferred_path(root).exists() {
         return Ok(());
-    };
-    let id: Option<u64> = text.trim().parse().ok();
-    let open = id.filter(|id| {
-        store.active_generation().is_none()
+    }
+    let waiting = read_deferred(root).map(|d| d.id).filter(|id| {
+        store.active_generation().is_none_or(|active| active == *id)
             && store
                 .list()
                 .iter()
                 .any(|g| g.id == *id && g.parked.is_none())
     });
-    if let Some(id) = open {
-        store.activate(Some(id))?;
+    match waiting {
+        Some(id) if store.active_generation().is_none() => store.activate(Some(id))?,
+        Some(_) => {}
+        None => clear_deferred(root),
     }
-    clear_deferred(root);
     Ok(())
 }
 
@@ -1866,6 +1933,73 @@ mod tests {
             f.old_base,
             "the earlier ref is not overwritten"
         );
+    }
+
+    #[tokio::test]
+    async fn a_check_that_never_runs_is_given_up_after_three_starts() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        for start in 1..DEFERRED_TRIES {
+            let env = env_for(&f, Fake::passing().transient(true));
+            let report = reconcile_with(&env).await.unwrap().unwrap();
+            assert!(!report.notice_needed(), "start {start} says nothing");
+            assert!(env.store.list()[0].parked.is_none(), "start {start}");
+            assert!(check_waiting(f.dir.path()).is_some(), "start {start}");
+        }
+        let env = env_for(&f, Fake::passing().transient(true));
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert!(matches!(
+            report.notice,
+            Some(UpdateNotice::Unchecked { .. })
+        ));
+        assert_eq!(report.notice_detail().unwrap()["result"], "unchecked");
+        assert_eq!(env.store.active_generation(), None);
+        assert!(env.store.list()[0].parked.is_some(), "set aside, and kept");
+        assert!(check_waiting(f.dir.path()).is_none());
+        clear_notice_record(f.dir.path());
+        let ev = Fake::passing();
+        let env = env_for(&f, ev.clone());
+        assert_eq!(reconcile_with(&env).await.unwrap(), None);
+        assert_eq!(ev.calls(), 0, "nothing is built again");
+    }
+
+    #[tokio::test]
+    async fn a_record_from_the_release_before_counts_as_one_try() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let env = env_for(&f, Fake::passing());
+        env.store.activate(None).unwrap();
+        std::fs::write(deferred_path(f.dir.path()), f.old_id.to_string()).unwrap();
+        assert_eq!(check_waiting(f.dir.path()), Some(f.old_id));
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn a_start_cut_off_after_resuming_keeps_the_count() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        // The next start made the generation active again and was killed during the check.
+        resume_deferred(f.dir.path(), &env.store).unwrap();
+        assert_eq!(env.store.active_generation(), Some(f.old_id));
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
     }
 
     #[tokio::test]

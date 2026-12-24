@@ -248,7 +248,13 @@ pub async fn install_snapshot(env: &InstallEnv, proposal_id: &str) -> Result<u64
         return Err(InstallError::NotWhatWasShown);
     }
     let (root, now, card) = (env.root.clone(), env.clock.now_ms(), approved.id.clone());
-    let written = blocking(move || write_generation(&root, approved, now)).await;
+    let written = blocking(move || {
+        let written = write_generation(&root, approved, now)?;
+        // The new generation is what the user chose: a check an update left to repeat must not undo it.
+        super::reconcile::clear_deferred(&root);
+        Ok(written)
+    })
+    .await;
     // Written or refused, the approval is used up. A process that dies before this line tries it again.
     env.proposals.finish_approved(&card);
     let (id, previous) = written.map_err(|e| match e {
@@ -490,7 +496,12 @@ mod tests {
         let env = env(dir.path(), host.clone());
         let overlay = edit(&base, "src/a.ts", "a changed\n");
         let id = approve(&env, &base, staged(overlay.clone(), None));
+        // A check an update left to repeat: the install is the user's newer choice, so it goes.
+        let waiting = dir.path().join("js/overlay/reconcile-deferred.json");
+        std::fs::create_dir_all(waiting.parent().unwrap()).unwrap();
+        std::fs::write(&waiting, r#"{"id":7,"attempts":1}"#).unwrap();
         let generation = install_snapshot(&env, &id).await.unwrap();
+        assert!(!waiting.exists());
         assert_eq!(generation, 1);
         let (active, installed, meta) =
             GenerationStore::peek(dir.path()).unwrap().active().unwrap();

@@ -1381,11 +1381,16 @@ async fn seed_source_repository(data_dir: &DataDir) {
 /// generation active, and the load that follows reports what is wrong with it (the next start tries again).
 async fn reconcile_after_update(
     data_dir: &DataDir,
-    evaluator: Arc<crate::jsbuild::CandidateEnv>,
+    candidate_env: Arc<crate::jsbuild::CandidateEnv>,
+    status: crate::jsbuild::JsStatusHub,
     policy: &PolicyStore,
     disk: &crate::disk_space::DiskSpace,
 ) {
     let root = data_dir.root().to_path_buf();
+    let evaluator = Arc::new(ShowingCheck {
+        env: candidate_env,
+        status,
+    });
     let report = match crate::jsbuild::reconcile_on_start(
         &root,
         evaluator,
@@ -1411,6 +1416,28 @@ async fn reconcile_after_update(
                 tokio::task::spawn_blocking(move || crate::jsbuild::clear_notice_record(&at)).await;
         }
         Err(e) => log::error!(target: "pidroid::agent", "filing the notice: {e}"),
+    }
+}
+
+/// The check of carried-over edits, shown on the progress screen: it builds and tries them, which takes a while.
+struct ShowingCheck {
+    env: Arc<crate::jsbuild::CandidateEnv>,
+    status: crate::jsbuild::JsStatusHub,
+}
+
+#[async_trait::async_trait]
+impl crate::jsbuild::Evaluate for ShowingCheck {
+    async fn evaluate(
+        &self,
+        staged: &crate::jsbuild::StagedSource,
+        store: &crate::jsbuild::GenerationStore,
+        base_commit: &str,
+        base: &pidroid_bundle::Tree,
+    ) -> crate::jsbuild::CandidateReport {
+        self.status.set(crate::jsbuild::JsStatus::Building(
+            crate::jsbuild::Phase::CheckingEdits,
+        ));
+        self.env.evaluate(staged, store, base_commit, base).await
     }
 }
 
@@ -1680,7 +1707,14 @@ impl Agent {
         // The source repository (the store and the working copy) is seeded first: it comes from the base's shipped
         // pack, and the reconciliation reads the store.
         seed_source_repository(&data_dir).await;
-        reconcile_after_update(&data_dir, candidate_env.clone(), &policy, &cfg.disk).await;
+        reconcile_after_update(
+            &data_dir,
+            candidate_env.clone(),
+            cfg.js_status.clone(),
+            &policy,
+            &cfg.disk,
+        )
+        .await;
         let mut counted = watchdog_begin(&data_dir, &policy, &cfg.disk).await;
         let (js_code, derived, build_key, cached_base) =
             match load_js(js_inputs.clone(), &data_dir).await {

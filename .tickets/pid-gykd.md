@@ -1,6 +1,6 @@
 ---
 id: pid-gykd
-status: in_progress
+status: closed
 deps: [pid-xefg]
 links: [pid-dk3l]
 created: 2026-12-13T15:15:41Z

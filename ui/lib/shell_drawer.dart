@@ -32,6 +32,7 @@ class ShellDrawer extends StatefulWidget {
     required this.host,
     required this.selected,
     required this.waiting,
+    this.editsWaiting = false,
     required this.shownId,
     required this.onDestination,
     required this.onOpen,
@@ -45,6 +46,9 @@ class ShellDrawer extends StatefulWidget {
 
   /// What waits in the Inbox for an answer: the badge on Inbox.
   final int waiting;
+
+  /// A change to PiDroid's own code waits to be checked: Settings carries a badge.
+  final bool editsWaiting;
 
   /// The conversation Rust shows: its row is `selected`.
   final String? shownId;
@@ -160,10 +164,18 @@ class _ShellDrawerState extends State<ShellDrawer> {
           selectedIcon: Icon(Icons.chat_bubble),
           label: Text('Chat'),
         ),
-        const NavigationDrawerDestination(
-          icon: Icon(Icons.settings_outlined),
-          selectedIcon: Icon(Icons.settings),
-          label: Text('Settings'),
+        NavigationDrawerDestination(
+          icon: Badge(
+            key: const ValueKey('settings-badge'),
+            isLabelVisible: widget.editsWaiting,
+            child: const Icon(Icons.settings_outlined),
+          ),
+          selectedIcon: Badge(
+            key: const ValueKey('settings-badge'),
+            isLabelVisible: widget.editsWaiting,
+            child: const Icon(Icons.settings),
+          ),
+          label: const Text('Settings'),
         ),
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: 28, vertical: 8),

@@ -15,6 +15,7 @@ void main() {
           createdMs: 1760000000000,
           description: 'Add a search tool',
           active: true,
+          waiting: false,
         ),
         UiJsGeneration(
           id: 2,
@@ -22,12 +23,14 @@ void main() {
           description: 'Change the greeting',
           parked: 'It stopped PiDroid from starting.',
           active: false,
+          waiting: false,
         ),
         UiJsGeneration(
           id: 1,
           createdMs: 1740000000000,
           description: 'First change',
           active: false,
+          waiting: false,
         ),
       ];
     await pumpPage(tester, SourcePage(gateway: gateway, host: FakeHost()));
@@ -61,6 +64,21 @@ void main() {
     expect(gateway.calls, contains('setJsGeneration(null)'));
   });
 
+  testWidgets('source_page_says_a_version_waits_to_be_checked', (tester) async {
+    final gateway = FakeGateway()
+      ..nextJsGenerations = const [
+        UiJsGeneration(
+          id: 1,
+          createdMs: 1740000000000,
+          description: 'First change',
+          active: false,
+          waiting: true,
+        ),
+      ];
+    await pumpPage(tester, SourcePage(gateway: gateway, host: FakeHost()));
+    expect(find.textContaining('Waiting to be checked'), findsOneWidget);
+  });
+
   testWidgets('source_page_shows_a_refusal', (tester) async {
     final gateway = FakeGateway()
       ..nextJsGenerations = const [
@@ -69,6 +87,7 @@ void main() {
           createdMs: 1740000000000,
           description: 'First change',
           active: false,
+          waiting: false,
         ),
       ]
       ..failOn['setJsGeneration'] = const UiError(
