@@ -25,3 +25,4 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [A refused frb watch is an unhandled Dart error](frb-stream-errors.md): a `watch_*` that returns Err reaches Dart as an unhandled error, not onError; never call one with input it refuses
 - [Threads under RLIMIT_AS](rlimit-as-threads.md): malloc arenas eat an address-space cap and later thread spawns fail with EAGAIN; start threads first
 - [Testing real network traffic](real-network-apk.md): the debug APK talks to a mock; use the dev variant and a dummy key
+- [Typing into a run.cloud emulator](runcloud-typing.md): type_text drops text at a colon; set the clipboard and paste with Control+V instead
