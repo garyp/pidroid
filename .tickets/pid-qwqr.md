@@ -5,8 +5,9 @@ deps: []
 links: []
 created: 2026-12-20T07:42:02Z
 type: bug
-priority: 2
-tags: [runtime-js, tooling, owner-observations]
+priority: 1
+parent: pid-40lr
+tags: [runtime-js, tooling, owner-observations, daily-reliability]
 ---
 # An existing pull request cannot be updated
 
@@ -19,3 +20,9 @@ Open questions: whether an update should be its own tool/argument or happen on a
 Pointers: the git built-in's pull request code is runtime-js/src/builtins/git/pull-request.ts, called from index.ts; it opens a PR and has no update path. Check the current GitHub REST docs and whether pi-coding-agent or another upstream tool already covers updating.
 
 Acceptance: after changing a PR's contents, the agent can set a new title and body and reading the PR shows them; no duplicate PR is created; a push that names a pull request for a branch that already has one reports the existing PR's URL; the operation uses the saved GitHub token and asks for approval as opening one does.
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Product decision (2026-12-24): updating a pull request is an explicit action; a push that names a pull request for a branch that already has one reports the existing URL.

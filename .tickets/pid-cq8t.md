@@ -1,12 +1,13 @@
 ---
 id: pid-cq8t
 status: open
-deps: []
+deps: [pid-m6u3]
 links: [pid-78vj]
 created: 2026-12-18T14:54:02Z
 type: feature
-priority: 3
-tags: [ui, ux, core, owner-observations]
+priority: 1
+parent: pid-40lr
+tags: [ui, ux, core, owner-observations, daily-reliability]
 ---
 # Show a pending extension proposal inline in its conversation, as well as the Inbox
 
@@ -18,3 +19,9 @@ Wanted: a pending proposal card appears in the conversation where it was propose
 
 Acceptance: the install card appears under the proposing turn in its conversation and in the Inbox; installing or dismissing it in either place clears it in both; an unanswered one survives a restart.
 
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Product decision (2026-12-24): extension proposals only; skill and source proposals are out of scope. Extension proposals already survive a restart (ext_proposals in policy.db). The dependency on pid-m6u3 is there because it reworks the shared proposal lifecycle and the same schema and Inbox code. This ticket also needs to record the proposing conversation and call.

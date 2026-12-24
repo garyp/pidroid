@@ -1,12 +1,13 @@
 ---
 id: pid-m6u3
 status: open
-deps: []
+deps: [pid-prqv]
 links: [pid-prqv]
 created: 2026-12-19T00:00:00Z
 type: bug
 priority: 1
-tags: [git-source, core, owner-observations]
+parent: pid-40lr
+tags: [git-source, core, owner-observations, daily-reliability]
 ---
 # Persist pending proposals across restarts instead of holding them in memory
 
@@ -27,3 +28,9 @@ What to persist:
 ## Acceptance Criteria
 
 After a process death, a pending source proposal is still in the Inbox and can be answered; an approved proposal still installs when the agent next becomes idle; no duplicate proposal is required. Tests cover recovery at each state (staged/evaluating, card pending, approved waiting to install).
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Design guidance (architecture review, 2026-12-24): keep pending proposals in Rust's policy.db, following the ext_proposals table, never harness.db. Persist the pinned commit, digest, base generation, card, build report and state (evaluating, waiting, approved); keep large build output in files and verify its digest on load; never re-read the working copy. On boot, re-run an unfinished evaluation from the pinned commit; if the base changed, drop the proposal and file a notice. Never put proposals in a backup. Share only the lifecycle (stage, publish, answer, recover), not a generic framework. Scope: source, extension and skill proposals survive; skill proposals were kept in memory on purpose (plan 2d F20), which this changes. Extension proposals are already stored (ext_proposals), so check their recovery rather than rebuild it.

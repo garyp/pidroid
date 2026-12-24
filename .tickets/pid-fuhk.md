@@ -6,7 +6,8 @@ links: [pid-omu6]
 created: 2026-12-19T17:04:00Z
 type: bug
 priority: 2
-tags: [runtime-js, core, security, owner-observations]
+parent: pid-40lr
+tags: [runtime-js, core, security, owner-observations, daily-reliability]
 ---
 # The agent cannot delete files
 

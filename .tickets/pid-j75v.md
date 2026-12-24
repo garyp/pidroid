@@ -16,4 +16,10 @@ tags: [phase-8, review, core, ui, ux]
 
 ## Acceptance Criteria
 
-A run whose handler throws shows "Failed" in its row, and an aborted run shows "Stopped" (a widget test for each status). A change to the stored format follows AGENTS.md "Data compatibility": no release has shipped yet, so bump the format version with no migration.
+A run whose handler throws shows "Failed" in its row, and an aborted run shows "Stopped" (a widget test for each status). A change to the stored format follows AGENTS.md "Data compatibility": migrate run rows written by 2.1.0.
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+2.0.0 is released and run rows ship in 2.1.0, so the acceptance criteria ask for a migration from 2.1.0.

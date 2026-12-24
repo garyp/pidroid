@@ -1,12 +1,13 @@
 ---
 id: pid-pviu
 status: open
-deps: []
+deps: [pid-wweb]
 links: [pid-wweb]
 created: 2026-12-18T15:11:31Z
 type: bug
 priority: 1
-tags: [ui, ux, owner-observations]
+parent: pid-40lr
+tags: [ui, ux, owner-observations, daily-reliability]
 ---
 # Composer drafts are global: text follows the user between conversations
 
@@ -20,3 +21,9 @@ Wanted: a draft per conversation — text, staged attachments, chosen skill and 
 
 Acceptance: typing in A and switching to B shows B's own draft (empty if none); returning to A shows exactly what was left there; sending in A clears only A; nothing leaks between conversations, including through Home and Inbox.
 
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Product decisions (2026-12-24): each conversation's draft survives a restart; under Home and Inbox the composer shows the last shown conversation's draft. Design guidance: a ui/lib/composer_drafts.dart mapping conversation id to text, attachments, skill and template, replacing _parked, _requesting and _showing in the shell; a failed send restores into the draft it came from. The architecture review suggested leaving restart survival out because it adds a stored format owned by Rust; the product decision is to include it, after the per-conversation drafts work.

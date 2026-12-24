@@ -6,7 +6,8 @@ links: [pid-fuhk]
 created: 2026-12-19T19:53:20Z
 type: feature
 priority: 2
-tags: [runtime-js, core, security, owner-observations]
+parent: pid-40lr
+tags: [runtime-js, core, security, owner-observations, daily-reliability]
 ---
 # Add a rename/move tool
 
@@ -19,3 +20,9 @@ Wanted: the agent can rename or move a file or directory within the permitted pa
 Open questions: overwrite policy when the destination exists; whether moving across mounts is supported or refused clearly; whether directories are allowed and with what recursion; one tool (from/to) rather than separate rename and move tools.
 
 Acceptance: the agent renames or moves a file within permitted paths and the move asks for approval like a write and is audited; a mount root and paths outside the permitted set are refused; a failed move leaves both paths unchanged; codemode can do it through the tool relay.
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Product decisions (2026-12-24): one tool (from, to) for files and directories; it never overwrites an existing destination; a move between top-level mounts is refused with a clear error.

@@ -1,12 +1,13 @@
 ---
 id: pid-w41x
 status: open
-deps: []
+deps: [pid-m6u3]
 links: []
 created: 2026-12-20T10:00:34Z
 type: feature
 priority: 2
-tags: [ui, ux, core, owner-observations]
+parent: pid-40lr
+tags: [ui, ux, core, owner-observations, daily-reliability]
 ---
 # Show timestamps on Inbox entries
 
@@ -19,3 +20,9 @@ Wanted: each Inbox entry shows when it arrived, consistently across the differen
 Open questions: whether a notice's time is when it was created or last updated; whether the ordering changes; and how entries from before the feature show (no time rather than a guessed one).
 
 Acceptance: an approval, an extension or skill or source proposal, and a notice each show an arrival time; the ages update without reopening the Inbox; formatting follows the locale and time zone; an entry without a recorded time shows none.
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Product decisions (2026-12-24): a notice shows the time it was created; ordering is unchanged; an entry with no recorded time shows none. Depends on pid-m6u3 for where proposal times are stored.

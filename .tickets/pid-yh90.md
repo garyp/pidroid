@@ -5,8 +5,9 @@ deps: [pid-ba05]
 links: [pid-ba05]
 created: 2026-12-14T21:21:23Z
 type: feature
-priority: 2
-tags: [core, runtime-js, security]
+priority: 1
+parent: pid-40lr
+tags: [core, runtime-js, security, daily-reliability]
 ---
 # Add an always-ask approval request that standing grants never cover
 

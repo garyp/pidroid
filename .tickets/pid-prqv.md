@@ -6,7 +6,8 @@ links: [pid-m6u3]
 created: 2026-12-19T00:00:00Z
 type: bug
 priority: 1
-tags: [git-source, ui, owner-observations]
+parent: pid-40lr
+tags: [git-source, ui, owner-observations, daily-reliability]
 ---
 # Source-change card never appears in the Inbox after propose_source_change succeeds
 
@@ -30,3 +31,9 @@ Open question: whether the card was never published, was published and then lost
 ## Acceptance Criteria
 
 After propose_source_change succeeds, a source card appears in the Inbox without reopening the app, shows the proposed commit and build/smoke result, and remains until answered. A regression test covers the full propose -> Inbox card -> answer path.
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Reproduce with a failing test before fixing. The live path looks wired (publish bumps a change counter the Inbox watches); an unconfirmed guess is that the agent owns the store, so closing the agent or losing the process drops the card silently. Persisting proposals (pid-m6u3) could hide a second bug.

@@ -6,7 +6,8 @@ links: []
 created: 2026-12-19T01:41:52Z
 type: feature
 priority: 1
-tags: [ui, ux, owner-observations]
+parent: pid-40lr
+tags: [ui, ux, owner-observations, daily-reliability]
 ---
 # Make URLs in conversation text tappable
 

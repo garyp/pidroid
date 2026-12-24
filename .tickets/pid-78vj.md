@@ -6,7 +6,8 @@ links: [pid-cq8t]
 created: 2026-12-18T14:54:02Z
 type: feature
 priority: 2
-tags: [ui, ux, owner-observations]
+parent: pid-40lr
+tags: [ui, ux, owner-observations, daily-reliability]
 ---
 # Inbox badge counts only approvals, not everything waiting
 
@@ -20,3 +21,9 @@ Open questions: what counts (only items that need an answer, or also notices, wh
 
 Acceptance: with a proposal and a notice waiting but no approval, both badges show a number and update without opening the drawer; an empty Inbox shows none.
 
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Product decision (2026-12-24): the badge counts what needs an answer (approvals and proposals), not notices.
