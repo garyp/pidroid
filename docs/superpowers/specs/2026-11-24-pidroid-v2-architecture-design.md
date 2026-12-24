@@ -278,7 +278,7 @@ These are guidelines, revisable during implementation (OD-18).
   - `URL`;
   - `AbortController`;
   - timers;
-  - `crypto.getRandomValues` / `randomUUID`, and a `crypto.subtle` subset over `ring`: `digest`, public-key `importKey`
+  - `crypto.getRandomValues` / `randomUUID`, and a `crypto.subtle` subset over `aws-lc-rs`: `digest`, public-key `importKey`
     and `verify` (ECDSA P-256/P-384, RSASSA-PKCS1-v1_5, RSA-PSS, Ed25519), HMAC and AES-GCM, `exportKey("spki")`. Key
     bytes stay in Rust behind handles; private-key import and key generation are refused
     ([extension providers design](2026-12-14-pidroid-v2-extension-providers-design.md), "WebCrypto subset and shim gaps");
@@ -287,7 +287,7 @@ These are guidelines, revisable during implementation (OD-18).
 
   `llrt_modules` may supply some of these, but its own networking is excluded: `fetch` is always backed by the broker. PiDroid's own Rust shims are the fallback.
 - **No Node built-ins.** Pi packages are pre-bundled at build time, and Node imports are aliased to small shims there.
-  The `node:crypto` shim includes a synchronous ECDSA P-256 `verify` over `ring`, for libraries with a synchronous API.
+  The `node:crypto` shim includes a synchronous ECDSA P-256 `verify` over `aws-lc-rs`, for libraries with a synchronous API.
 - **`pidroid:*` host modules** expose capabilities to JS: `pidroid:device`, `pidroid:surface`, `pidroid:db`, `pidroid:model` (whose `providerFetch(id)` tags an extension provider's requests and `providerKey(id)` gives its key placeholder while the key is stored; a `pidroid:secrets` module, for extensions' own third-party credentials, comes when the first extension needs one). The module loader gives each extension its **own instance**, tagged with the extension's name ([§7.7](#77-extensions-and-skills)).
 - **On-device TypeScript.**
   - `oxc_transformer` strips types.

@@ -385,8 +385,8 @@ fn verify(key: &Key, scheme: &str, hash: &str, salt: i64, sig: &[u8], data: &[u8
     let mismatch = || err("InvalidAccessError", "the key does not fit the algorithm");
     match (scheme, key) {
         ("ECDSA", Key::Ec { curve, point }) => {
-            // WebCrypto signatures are IEEE P1363. aws-lc-rs checks that form only for a curve with
-            // its own hash; the other two pairs go through its DER verifiers.
+            // WebCrypto signatures are IEEE P1363. The fixed-form constants used here pair a
+            // curve with its own hash; the other two pairs go through the DER ones.
             let (alg, der): (&'static dyn signature::VerificationAlgorithm, bool) =
                 match (curve, hash) {
                     (Curve::P256, "SHA-256") => (&signature::ECDSA_P256_SHA256_FIXED, false),

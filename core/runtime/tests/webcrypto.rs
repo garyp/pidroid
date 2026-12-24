@@ -97,7 +97,7 @@ async fn ecdsa_p384_sha384_p1363() {
 async fn ecdsa_cross_hash_pairs() {
     ecdsa_case("ecdsa_p256_sha384", "P-256", "SHA-384").await;
     ecdsa_case("ecdsa_p384_sha256", "P-384", "SHA-256").await;
-    // aws-lc-rs has no verifier for SHA-512 on either curve.
+    // SHA-512 is outside the subset on either curve.
     let v = run(r#"const t = V.ecdsa_p256_sha256;
                    const k = await crypto.subtle.importKey("spki", unhex(t.spki), ecdsa("P-256"), true, ["verify"]);
                    return await err(crypto.subtle.verify({ name: "ECDSA", hash: "SHA-512" }, k, unhex(t.valid.sig), unhex(t.valid.msg)));"#)
@@ -567,4 +567,15 @@ async fn signatures_a_lenient_verifier_would_take_are_refused() {
     )
     .await;
     assert_eq!(v, json!([false, false]));
+}
+
+#[tokio::test]
+async fn ed25519_non_canonical_low_order_key_is_refused() {
+    let v = run(
+        r#"const pk = unhex("01" + "00".repeat(30) + "80");
+           const k = await crypto.subtle.importKey("raw", pk, "Ed25519", true, ["verify"]);
+           return await crypto.subtle.verify("Ed25519", k, unhex("01" + "00".repeat(63)), new Uint8Array([1]));"#,
+    )
+    .await;
+    assert_eq!(v, json!(false));
 }

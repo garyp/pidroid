@@ -1567,7 +1567,7 @@ async fn p256_natives_refuse_malformed_input_without_panicking() {
 }
 
 /// The `node:crypto` shim as the device runs it: bundled with the agent's Node shims and loaded into QuickJS, where
-/// `verify` reaches the real `ring` natives. Vectors are those of `P256_VECTOR`.
+/// `verify` reaches the real `aws-lc-rs` natives. Vectors are those of `P256_VECTOR`.
 #[tokio::test]
 async fn bundled_node_crypto_verifies_in_quickjs() {
     let source = r#"

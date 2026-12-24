@@ -238,10 +238,10 @@ both lines use the styling Settings uses for extension-supplied names today. Sta
 ### WebCrypto subset and shim gaps (runtime)
 
 The spikes (`docs/superpowers/plans/2026-12-14-pidroid-v2-extension-providers-spike-results.md`) list what Tinfoil's
-verifier, `ehbp` and NEAR's SDK call. The runtime shim gains a WebCrypto subset backed by Rust natives over `ring`
+verifier, `ehbp` and NEAR's SDK call. The runtime shim gains a WebCrypto subset backed by Rust natives over `aws-lc-rs`
 (already in `Cargo.lock` via rustls; owner, 2026-12-14). No ready-made WebCrypto fits: AWS LLRT's `llrt_crypto` targets
 rquickjs 0.11 and is a beta, `@peculiar/webcrypto` needs Node, and `webcrypto-liner` only fills gaps in a native
-WebCrypto. `ring` gives native speed, which matters for AMD's RSA-4096 chain.
+WebCrypto. `aws-lc-rs` gives native speed, which matters for AMD's RSA-4096 chain.
 
 - `digest`: SHA-256, SHA-384, SHA-512.
 - `importKey`: public keys as `spki` (ECDSA P-256 and P-384, Ed25519, RSASSA-PKCS1-v1_5 and RSA-PSS), `raw` (ECDSA
@@ -251,7 +251,7 @@ WebCrypto. `ring` gives native speed, which matters for AMD's RSA-4096 chain.
 - `verify` for those public-key algorithms (ECDSA with SHA-256/384, RSASSA-PKCS1-v1_5 and RSA-PSS with SHA-256/384/512,
   Ed25519) and HMAC; `sign` for HMAC only; `encrypt`/`decrypt` for AES-GCM (12-byte IV, 128-bit tag, additional data).
 - No private-key import, `generateKey`, `deriveKey`/`deriveBits` or `wrapKey`. Anything else rejects with
-  `NotSupportedError`. P-521, which a static path of the verifier names, is not supported by `ring` and rejects.
+  `NotSupportedError`. P-521, which a static path of the verifier names, is outside the subset and rejects.
 
 Tinfoil's `ehbp` derives and seals with HMAC and AES-GCM through WebCrypto, so the subset is not verify-only. It stays
 generic runtime capability, not provider code, and also serves any extension that checks a signature.
@@ -264,7 +264,7 @@ an alias of `globalThis`, as in workers. No new JS dependency.
 NEAR's quote verifier, `@phala/dcap-qvl`, is synchronous and never uses WebCrypto; on this runtime it falls back to
 pure-JS `elliptic`, which takes about 15 s per report on a desktop. So the `node:crypto` shim gains a synchronous
 one-shot `verify("sha256", data, key, signature)` for ECDSA P-256 with DER signatures (Node's API, a subset), backed by
-`ring`, with `createPublicKey` for the key forms it needs. The NEAR built-in redirects `dcap-qvl`'s ECDSA check to it
+`aws-lc-rs`, with `createPublicKey` for the key forms it needs. The NEAR built-in redirects `dcap-qvl`'s ECDSA check to it
 (see below).
 
 ### The Tinfoil extension
@@ -401,7 +401,7 @@ changes with the install card's lines.
 2. **Spikes gate only their extension.** Build steps 1–3 and 7 are generic and go ahead regardless. Step 4 (WebCrypto)
    is built only if spike 1 passes. A failed spike parks that extension in a ticket with the findings for the owner.
 3. **Spike gates (2026-12-15).** Both pass with additions. The gate "at most the verify subset" is relaxed to the
-   subset and shim gaps above: they are generic, small and over `ring`, with no new dependency. NEAR's S2 passes only
+   subset and shim gaps above: they are generic, small and over `aws-lc-rs`, with no new dependency. NEAR's S2 passes only
    with `dcap-qvl`'s ECDSA redirected to a native (0.8–2.0 s of JS per report against the 2 s gate); with the result
    cached per model key, the cost is paid once per runtime, not per request.
 4. **`dcap-qvl` redirect through `node:crypto`.** A synchronous native is needed because `dcap-qvl`'s API is
