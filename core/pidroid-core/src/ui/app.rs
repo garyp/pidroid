@@ -1822,6 +1822,12 @@ impl App {
         self.cfg.agent.run_notices.subscribe()
     }
 
+    /// A watcher of [`App::watch_run_notices`] could not hand `notice` on
+    /// ([`crate::ui_runs::RunNotices::undelivered`]).
+    pub(crate) fn run_notice_undelivered(&self, notice: UiRunNotice) {
+        self.cfg.agent.run_notices.undelivered(notice);
+    }
+
     /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.
     /// A second answer to the same approval is [`crate::broker::BrokerError::AlreadyAnswered`]
     /// (the UI treats it as done).

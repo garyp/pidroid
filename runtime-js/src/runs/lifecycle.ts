@@ -32,6 +32,7 @@ import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, opt, unknown } from "@earendil-works/pi-schema";
 import { bindCall, bindSignal, gateCall } from "../approvals.ts";
+import type { GateOutcome } from "../approvals.ts";
 import { hostCall } from "../host.ts";
 import type { NotifyLevel, RunContext } from "../pidroid/ui.ts";
 import { conversationCalls } from "./conversation.ts";
@@ -114,7 +115,10 @@ async function runHandler(
   context: Context,
 ): Promise<Pass> {
   const { request, conversationId } = input;
-  const gate = await gateCall(taskId, conversationId, conversationId, pseudoTool(request), [], undefined, input.routeToken);
+  // A gate Rust could not answer refused the run too.
+  const gate = await gateCall(taskId, conversationId, conversationId, pseudoTool(request), [], undefined, input.routeToken).catch(
+    (e): GateOutcome => ({ kind: "refused", text: e instanceof Error ? e.message : String(e) }),
+  );
   if (gate.kind !== "run") {
     if (stop.aborted) return { kind: "stopped" };
     const why = gate.kind === "refused" ? gate.text : "the run's gate asked for approval";

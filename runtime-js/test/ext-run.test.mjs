@@ -172,6 +172,26 @@ test("refused_gate_runs_nothing", async () => {
   }
 });
 
+test("failed_gate_call_is_a_refusal", async () => {
+  const refused = [];
+  useHost({
+    broker_check: async () => {
+      throw new Error("CapabilityDenied: database is locked");
+    },
+    broker_task_ended: async () => ["0", []],
+    ui_run_refused: async json => (refused.push(JSON.parse(json)), ["{}", []]),
+  });
+  const error = console.error;
+  console.error = () => {};
+  try {
+    const { settled, conversationId } = await run(tap("acme", "go"));
+    assert.equal(settled.state.outcome.status, "failed", JSON.stringify(settled));
+    assert.deepEqual(refused, [{ conversationId, ext: "acme" }]);
+  } finally {
+    console.error = error;
+  }
+});
+
 test("command_without_handler_ends_run", async () => {
   const calls = host();
   const { settled, entries } = await run({ kind: "command", ext: "acme", version: "1.0.0", command: "review", args: "now" });

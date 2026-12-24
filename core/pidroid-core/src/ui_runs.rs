@@ -534,12 +534,13 @@ fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, Poli
 
 /// The transient messages of extension runs ([`UiRunNotice`]): one hub per app, shared by every
 /// agent it starts ([`crate::agent::AgentConfig::run_notices`]), so a watcher keeps its stream
-/// across agent restarts. A message nobody watches when it is sent is lost.
+/// across agent restarts. A message sent while nothing subscribes is lost, except a refused run's
+/// and one a watcher could not hand on ([`RunNotices::undelivered`]), which wait for the next.
 #[derive(Clone)]
 pub struct RunNotices {
     live: broadcast::Sender<UiRunNotice>,
-    /// Messages kept for the first watcher ([`RunNotices::send_or_hold`]). Locked around every
-    /// subscribe and held send, so none falls between the two.
+    /// Messages kept for the next watcher. Locked around every subscribe and hold, so none falls
+    /// between the two.
     held: Arc<Mutex<VecDeque<UiRunNotice>>>,
 }
 
@@ -553,7 +554,7 @@ impl Default for RunNotices {
 }
 
 impl RunNotices {
-    /// The messages sent from now on, after any held for a first watcher.
+    /// The messages sent from now on, after any held ones.
     pub fn subscribe(&self) -> broadcast::Receiver<UiRunNotice> {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         let rx = self.live.subscribe();
@@ -568,20 +569,34 @@ impl RunNotices {
         let _ = self.live.send(notice);
     }
 
-    /// Sends `notice`, or, with no watcher, keeps it for the next one (the newest
-    /// [`RUN_NOTICE_BACKLOG`]).
+    /// Sends `notice`, or, with no watcher, keeps it for the next one.
     fn send_or_hold(&self, notice: UiRunNotice) {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(broadcast::error::SendError(notice)) = self.live.send(notice) {
-            if held.len() == RUN_NOTICE_BACKLOG {
-                held.pop_front();
-            }
-            held.push_back(notice);
+            hold(&mut held, notice);
+        }
+    }
+
+    /// A watcher received `notice` and could not hand it on (its UI is gone). Call while that
+    /// watcher still subscribes: with no other one, which would have the message, it is held.
+    pub(crate) fn undelivered(&self, notice: UiRunNotice) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if self.live.receiver_count() <= 1 {
+            hold(&mut held, notice);
         }
     }
 }
 
-/// How many run messages a slow watcher may fall behind before it loses the oldest.
+/// Keeps `notice` for the next watcher, the newest [`RUN_NOTICE_BACKLOG`] of them.
+fn hold(held: &mut VecDeque<UiRunNotice>, notice: UiRunNotice) {
+    if held.len() == RUN_NOTICE_BACKLOG {
+        held.pop_front();
+    }
+    held.push_back(notice);
+}
+
+/// How many run messages a slow watcher may fall behind before it loses the oldest, and how many
+/// are held while none watches.
 const RUN_NOTICE_BACKLOG: usize = 16;
 
 #[derive(serde::Deserialize)]
@@ -907,6 +922,46 @@ pub fn read_live_runs(policy_db: &Path, conversation: &str) -> Result<Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn message(n: usize) -> UiRunNotice {
+        refused_notice("2".into(), format!("ext{n}"), true)
+    }
+
+    fn drained(rx: &mut broadcast::Receiver<UiRunNotice>) -> Vec<UiRunNotice> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn a_held_message_goes_once_to_the_next_watcher() {
+        let notices = RunNotices::default();
+        for n in 0..=RUN_NOTICE_BACKLOG {
+            notices.send_or_hold(message(n));
+        }
+        // The newest are kept.
+        let got = drained(&mut notices.subscribe());
+        assert_eq!(got.len(), RUN_NOTICE_BACKLOG);
+        assert_eq!(got[0], message(1));
+        assert!(drained(&mut notices.subscribe()).is_empty());
+    }
+
+    /// A watcher whose UI is gone still subscribes until a message reaches it.
+    #[test]
+    fn an_undelivered_message_is_held_unless_another_watcher_has_it() {
+        let notices = RunNotices::default();
+        let mut gone = notices.subscribe();
+        notices.send_or_hold(message(1));
+        notices.undelivered(gone.try_recv().unwrap());
+        drop(gone);
+        assert_eq!(drained(&mut notices.subscribe()), [message(1)]);
+
+        let mut gone = notices.subscribe();
+        let mut live = notices.subscribe();
+        notices.send_or_hold(message(2));
+        notices.undelivered(gone.try_recv().unwrap());
+        drop(gone);
+        assert_eq!(drained(&mut live), [message(2)]);
+        assert!(drained(&mut notices.subscribe()).is_empty());
+    }
 
     /// A name Rust does not know is not shown.
     #[test]
