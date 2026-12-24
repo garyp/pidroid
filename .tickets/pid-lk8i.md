@@ -1,6 +1,6 @@
 ---
 id: pid-lk8i
-status: in_progress
+status: closed
 deps: [pid-pviu]
 links: [pid-pviu]
 created: 2026-12-24T15:50:08Z

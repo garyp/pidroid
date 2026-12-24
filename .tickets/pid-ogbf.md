@@ -1,6 +1,6 @@
 ---
 id: pid-ogbf
-status: in_progress
+status: closed
 deps: [pid-3q46, pid-pviu]
 links: []
 created: 2026-12-19T00:00:00Z
