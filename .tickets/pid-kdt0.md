@@ -26,3 +26,7 @@ Acceptance: cloning a repository asks at most once to allow writing the target f
 **2026-12-24T15:46:39Z**
 
 Product decision (2026-12-24): the folder approval covers the one operation unless the user picks a longer choice on the card. Depends on pid-yh90: both change how the broker matches grants.
+
+**2026-12-24T15:50:08Z**
+
+A one-time approval lasts at most 10 minutes after its call starts (LEASE_MS, core/pidroid-core/src/broker/mod.rs), so a long clone would ask again. The design has to account for that.

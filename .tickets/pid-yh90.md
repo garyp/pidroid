@@ -21,3 +21,9 @@ Add a marker on a declared request (or a verb or path convention) that the Rust 
 
 A force push or remote delete through the git tool shows an approval card every call, even with a standing grant on the origin; a Rust test pins that standing grants never cover the marked request.
 
+
+## Notes
+
+**2026-12-24T15:50:08Z**
+
+The always-ask marker is set by JavaScript, so it gates the agent's git tool, not extension code.

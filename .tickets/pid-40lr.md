@@ -21,12 +21,23 @@ For every child: shown working on a run.cloud emulator, data written by 2.1.0 st
 Each line is one lane; lanes are independent of each other. Within a lane, go left to right. An arrow is a dependency recorded in the tickets; a comma means no dependency, but the same files, so one agent takes them in turn.
 
 - Proposals: pid-prqv -> pid-m6u3 -> pid-cq8t, pid-w41x. pid-gykd is independent and can start at once.
-- Composer: pid-wweb -> pid-pviu (one design, one owner).
+- Composer: pid-wweb -> pid-pviu (one design, one owner) -> pid-lk8i (drafts across restarts).
 - Git and approvals: pid-yh90 -> pid-kdt0. pid-qwqr has no dependency, but it and pid-yh90 both edit runtime-js/src/builtins/git/index.ts, so rebase often.
 - Files: pid-fuhk, pid-omu6.
 - Small UI: pid-tshl, pid-mx7t, pid-78vj.
 
-pid-wweb, pid-pviu, pid-mx7t and pid-78vj all edit ui/lib/shell.dart: keep those edits small and rebase often. PR #178 is merged, so nothing waits on it.
+PR #178 is merged, so nothing waits on it.
+
+Expected collisions across lanes (keep edits small and rebase often):
+
+- ui/lib/shell.dart: pid-wweb, pid-pviu, pid-mx7t, pid-78vj.
+- ui/lib/conversation/conversation_page.dart: pid-tshl, pid-cq8t.
+- Rust UI API and generated bridge (regenerate, never hand-merge): pid-wweb, pid-pviu, pid-lk8i, pid-m6u3, pid-cq8t, pid-w41x, possibly pid-gykd.
+- Startup, install and notices code: pid-m6u3, pid-gykd (reconcile runs before proposals are recovered).
+- Git tool index.ts: pid-yh90, pid-qwqr.
+- File tools and approvals.ts: pid-fuhk, pid-omu6.
+
+policy.db: pid-m6u3, pid-cq8t and pid-lk8i share one schema version bump and one migration from 2.1.0.
 
 ## Deferred
 

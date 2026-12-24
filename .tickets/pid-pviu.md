@@ -2,7 +2,7 @@
 id: pid-pviu
 status: open
 deps: [pid-wweb]
-links: [pid-wweb]
+links: [pid-wweb, pid-lk8i]
 created: 2026-12-18T15:11:31Z
 type: bug
 priority: 1
@@ -26,4 +26,4 @@ Acceptance: typing in A and switching to B shows B's own draft (empty if none); 
 
 **2026-12-24T15:46:39Z**
 
-Product decisions (2026-12-24): each conversation's draft survives a restart; under Home and Inbox the composer shows the last shown conversation's draft. Design guidance: a ui/lib/composer_drafts.dart mapping conversation id to text, attachments, skill and template, replacing _parked, _requesting and _showing in the shell; a failed send restores into the draft it came from. The architecture review suggested leaving restart survival out because it adds a stored format owned by Rust; the product decision is to include it, after the per-conversation drafts work.
+Product decisions (2026-12-24): drafts are kept for the session; surviving a restart is a separate ticket, so this fix needs no stored format. Under Home and Inbox the composer shows the last shown conversation's draft. Design guidance: a ui/lib/composer_drafts.dart mapping conversation id to text, attachments, skill and template, replacing _parked, _requesting and _showing in the shell; a failed send restores into the draft it came from.

@@ -21,3 +21,7 @@ Fix (final review): cap at 3, then park with a notice; a Settings badge; a 'Chec
 **2026-12-24T15:46:39Z**
 
 Part of the 2.2.0 proposals work: an update to 2.2.0 reconciles the user's own edits.
+
+**2026-12-24T15:50:08Z**
+
+Reconcile has to run before pending proposals are recovered (pid-m6u3).

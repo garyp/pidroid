@@ -25,3 +25,7 @@ Acceptance: the install card appears under the proposing turn in its conversatio
 **2026-12-24T15:46:39Z**
 
 Product decision (2026-12-24): extension proposals only; skill and source proposals are out of scope. Extension proposals already survive a restart (ext_proposals in policy.db). The dependency on pid-m6u3 is there because it reworks the shared proposal lifecycle and the same schema and Inbox code. This ticket also needs to record the proposing conversation and call.
+
+**2026-12-24T15:50:08Z**
+
+Schema: share one policy.db version bump and one migration from 2.1.0 with pid-m6u3 and pid-lk8i.
