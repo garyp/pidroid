@@ -15,6 +15,8 @@
 - Approval cards in the Inbox name their conversation and open it. (pid-j5rv, #170)
 - A script's result shows what each of its calls acted on. (pid-dnd6, #172)
 - Tinfoil: web answers cite their sources, and the status check verifies the web search enclave. (pid-tfxo, #159)
+- Settings → Budgets lists spend by tool as well as by model, and counts what a Tinfoil web answer costs.
+  (pid-mnef, #181)
 - Security: an updated JavaScript engine fixes a memory safety flaw in 2.0.0, and network connections now offer
   post-quantum key exchange. (pid-4ekq, #164, #180)
 - Some older models are gone from the list (including OpenAI's gpt-5 and o3); a conversation that used one asks you
