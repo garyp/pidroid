@@ -1081,10 +1081,11 @@ impl App {
         let exported_at = exported_at.to_owned();
         let now_ms = crate::broker::Clock::now_ms(&crate::broker::SystemClock) as i64;
         // The title is the user's first message: it may hold a key, so the file name, the subject
-        // and the manifest are built from the redacted one.
-        let title = export_bug::redact_title(&secrets, &title);
-        let name = export_bug::bug_report_file_name(&title, &exported_at[..10]);
-        let subject = export_bug::bug_report_subject(&title);
+        // and the subject are built from the redacted one ([`export_bug::write`] redacts the
+        // manifest's).
+        let shared = export_bug::redact_title(&secrets, &title);
+        let name = export_bug::bug_report_file_name(&shared, &exported_at[..10]);
+        let subject = export_bug::bug_report_subject(&shared);
         let (path, bytes) = tokio::task::spawn_blocking(move || {
             export_md::clear_staging(&staging)?;
             let path = staging.join(&name);
