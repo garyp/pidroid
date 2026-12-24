@@ -23,6 +23,20 @@ void main() {
       ),
       ['models.classify (tool): 10 in, 2 out'],
     );
+    // Names cannot add lines, only a tool's prefix is dropped, and a tiny or
+    // unbounded cost is not shown as a figure it is not.
+    expect(
+      usageLines(
+        '{"models":{"a/pi.codemode.x":{"input":1,"output":1,'
+        '"cost":{"total":0.00001}}},'
+        '"tools":{"t\\nfake: 9 in\\u202e":{"input":1,"output":1,'
+        '"cost":{"total":1e999}}}}',
+      ),
+      [
+        'a/pi.codemode.x: 1 in, 1 out, <\$0.0001',
+        't fake: 9 in  (tool): 1 in, 1 out',
+      ],
+    );
     expect(usageLines('{"models":{},"tools":{}}'), ['No model use yet.']);
   });
 

@@ -70,6 +70,8 @@ export type WebSearchEnv = {
   keyStored: () => boolean;
   /** The chat models the last list named (empty before a refresh). */
   chatModels: () => Model<"openai-completions">[];
+  /** The USD Tinfoil charges for a chat request that searched (zero before a refresh). */
+  searchPrice: () => number;
   /** The `user_cache_secret` chat requests carry (provider.ts `cacheSecretSource`). */
   cacheSecret: () => string;
 };
@@ -204,16 +206,16 @@ function renderFetch(data: Record<string, unknown>): string {
 
 /**
  * The request's cost in USD from an `X-Tinfoil-Usage-Metrics` value, a comma-separated list of `key=value` pairs
- * (docs.tinfoil.sh/guides/proxy-server.md, "Usage metrics for billing"), or `undefined` when it names none.
+ * (docs.tinfoil.sh/guides/proxy-server.md, "Usage metrics for billing"): `total` is its `cost_usd`, at published rates.
+ * Tinfoil leaves that out when it does not know a part of it; `fee` is then `searchPrice` if the request searched.
  */
-function billedCost(metrics: string | null): number | undefined {
-  for (const pair of (metrics ?? "").split(",")) {
-    const [key, value] = pair.split("=");
-    if (key?.trim() !== "cost_usd" || value === undefined || value.trim() === "") continue;
-    const cost = Number(value);
-    return Number.isFinite(cost) && cost >= 0 ? cost : undefined;
-  }
-  return undefined;
+function reportedCost(metrics: string | null, searchPrice: number): { total?: number; fee: number } {
+  const values = new Map((metrics ?? "").split(",").map(pair => pair.split("=").map(part => part.trim()) as [string, string]));
+  const number = (key: string) => {
+    const value = Number(values.get(key) || Number.NaN);
+    return Number.isFinite(value) && value >= 0 ? value : undefined;
+  };
+  return { total: number("cost_usd"), fee: (number("web_search_calls") ?? 0) > 0 ? searchPrice : 0 };
 }
 
 /** The model answer and its citations, from a chat completion body. */
@@ -238,11 +240,11 @@ function renderAnswer(body: unknown): string {
 
 /**
  * The usage a chat completion body reports, or `undefined`. Prompt tokens include the cached ones, as pi-ai's chat
- * completions API reads them. The total cost is `billed`, Tinfoil's figure for the request, when it gives one: it
- * includes the fee for a web search, which pi-ai's per-token prices do not. Otherwise it is the tokens at the model's
- * prices, or zero for a model the list did not name (no refresh yet).
+ * completions API reads them. The total cost is `cost.total`, Tinfoil's figure for the request, when it gives one: it
+ * includes the fee for a web search, which pi-ai's per-token prices do not. Otherwise it is `cost.fee` plus the tokens at
+ * the model's prices (zero for a model the list did not name, with no refresh yet).
  */
-function usageOf(body: unknown, model: Model<"openai-completions"> | undefined, billed: number | undefined): Usage | undefined {
+function usageOf(body: unknown, model: Model<"openai-completions"> | undefined, cost: { total?: number; fee: number }): Usage | undefined {
   const raw = isRecord(body) && isRecord(body.usage) ? body.usage : undefined;
   if (raw === undefined) return undefined;
   const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -259,7 +261,7 @@ function usageOf(body: unknown, model: Model<"openai-completions"> | undefined, 
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
   if (model !== undefined) calculateCost(model, usage);
-  if (billed !== undefined) usage.cost.total = billed;
+  usage.cost.total = cost.total ?? usage.cost.total + cost.fee;
   return usage;
 }
 
@@ -308,7 +310,7 @@ async function answer(
   } catch {
     return { text: "Tinfoil's answer was not JSON.", isError: true };
   }
-  const usage = usageOf(parsed, listed, billedCost(response.headers.get("x-tinfoil-usage-metrics")));
+  const usage = usageOf(parsed, listed, reportedCost(response.headers.get("x-tinfoil-usage-metrics"), env.searchPrice()));
   return { text: renderAnswer(parsed), ...(usage !== undefined ? { usage } : {}) };
 }
 

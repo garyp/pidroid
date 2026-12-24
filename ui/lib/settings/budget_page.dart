@@ -175,8 +175,21 @@ class _BudgetPageState extends State<BudgetPage> {
   }
 }
 
+/// A spend row's name on one line: tools and models name themselves, so control
+/// and direction characters are blanked. Codemode's tools lose their prefix.
+String _name(String key, String suffix) {
+  final name = key.replaceAll(
+    RegExp(r'[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]'),
+    ' ',
+  );
+  const prefix = 'pi.codemode.';
+  return suffix.isNotEmpty && name.startsWith(prefix)
+      ? name.substring(prefix.length)
+      : name;
+}
+
 /// The runtime's usage (`{models: {"<provider>/<model>": {input, output, cost: {total}}}}`)
-/// as one line per model. It is untrusted: unexpected shapes are skipped, not trusted.
+/// as one line per model and per tool. It is untrusted: unexpected shapes are skipped, not trusted.
 List<String> usageLines(String json) {
   Object? usage;
   try {
@@ -193,11 +206,11 @@ List<String> usageLines(String json) {
       if (spend is Map<String, Object?>)
         for (final MapEntry(:key, :value) in spend.entries)
           if (value is Map<String, Object?>)
-            '${key.replaceFirst('pi.codemode.', '')}$suffix: '
+            '${_name(key, suffix)}$suffix: '
                 '${count(value['input'])} in, '
                 '${count(value['output'])} out'
                 '${switch (value['cost']) {
-                  {'total': final num total} when total > 0 => ', \$${total.toStringAsFixed(4)}',
+                  {'total': final num total} when total > 0 && total.isFinite => total < 0.0001 ? ', <\$0.0001' : ', \$${total.toStringAsFixed(4)}',
                   _ => '',
                 }}',
   ];

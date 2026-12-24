@@ -1197,6 +1197,9 @@ test("web_search_answer_mode_records_the_models_usage", async () => {
     // Tinfoil leaves the cost out when it does not know a part of it.
     mock.usageMetrics = "prompt=1000000,completion=2000000,total=3000000,model=m";
     near((await run()).cost.total, tokens);
+    // If a search ran all the same, the list's per-search fee is added, once.
+    mock.usageMetrics = "prompt=1000000,completion=2000000,total=3000000,model=m,web_search_calls=2";
+    near((await run()).cost.total, tokens + 0.05);
     // A reply that reports no usage records none.
     mock.chatJson = reply;
     assert.equal("usage" in (await call("web_search", { query: "q", mode: "answer" })), false);
