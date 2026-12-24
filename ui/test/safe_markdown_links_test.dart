@@ -98,7 +98,10 @@ void main() {
 
   // markdown's autolink syntax encodes a bare URL's `%` a second time.
   for (final (written, url) in [
-    ('https://a.example/x%20y?q=%C3%A9&r=1', 'https://a.example/x%20y?q=%C3%A9&r=1'),
+    (
+      'https://a.example/x%20y?q=%C3%A9&r=1',
+      'https://a.example/x%20y?q=%C3%A9&r=1',
+    ),
     ('www.a.example/x%20y', 'http://www.a.example/x%20y'),
   ]) {
     testWidgets('a bare URL opens as written: $written', (tester) async {
