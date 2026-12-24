@@ -1,12 +1,13 @@
 ---
 id: pid-kdt0
 status: open
-deps: []
+deps: [pid-yh90]
 links: []
 created: 2026-12-19T16:36:24Z
 type: bug
 priority: 2
-tags: [core, ui, ux, security, owner-observations]
+parent: pid-40lr
+tags: [core, ui, ux, security, owner-observations, daily-reliability]
 ---
 # A tool writing many files asks for each file instead of once for the folder
 
@@ -19,3 +20,13 @@ Wanted: one approval for the folder an operation writes into, covering the files
 Pointers: approvals and grants live in core/pidroid-core/src/broker (path.rs, grants.rs, approvals.rs); the git tool's filesystem declarations are in runtime-js/src/builtins/git/fs.ts.
 
 Acceptance: cloning a repository asks at most once to allow writing the target folder and never prompts per file; denying stops the clone without an approval per file; the grant does not authorize writes outside that folder.
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Product decision (2026-12-24): the folder approval covers the one operation unless the user picks a longer choice on the card. Depends on pid-yh90: both change how the broker matches grants.
+
+**2026-12-24T15:50:08Z**
+
+A one-time approval lasts at most 10 minutes after its call starts (LEASE_MS, core/pidroid-core/src/broker/mod.rs), so a long clone would ask again. The design has to account for that.

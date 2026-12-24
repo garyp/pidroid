@@ -6,7 +6,8 @@ links: []
 created: 2026-12-19T13:58:14Z
 type: bug
 priority: 2
-tags: [ui, ux, owner-observations]
+parent: pid-40lr
+tags: [ui, ux, owner-observations, daily-reliability]
 ---
 # Rename is hidden behind a long press; tapping the conversation title does nothing
 

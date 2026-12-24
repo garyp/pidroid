@@ -6,7 +6,8 @@ links: [pid-pviu, pid-97de]
 created: 2026-12-18T15:05:50Z
 type: bug
 priority: 1
-tags: [ui, ux, core, owner-observations]
+parent: pid-40lr
+tags: [ui, ux, core, owner-observations, daily-reliability]
 ---
 # Composer Stop is global: a running turn in one conversation blocks sending in every other
 
@@ -20,3 +21,9 @@ Wanted: Send/Stop reflect the conversation being looked at. A turn in A leaves B
 
 Acceptance: with A running, B shows Send and can send while A continues; Stop in B with B idle does nothing to A; Stop in the running conversation stops only it; switching back to A shows Stop while it runs; a send cannot land in another conversation.
 
+
+## Notes
+
+**2026-12-24T15:46:39Z**
+
+Design guidance (architecture review, 2026-12-24), one design with pid-pviu, core change first: submit takes a required conversation id from the UI; stopTurn takes one and stops only that conversation's turn and extension runs (Rust has stop_turn(conversation); stop_composer_turn stops every composer turn). A first send creates the conversation, then submits to its id; Send is disabled while a switch is in flight. Send or Stop follows the shown conversation's UiLive.busy plus a per-draft flag between tap and first update. Test switching conversations between tap and submit. The description's pointers are partly stale: stopTurn accepts a conversation id, used only for extension runs.
