@@ -36,9 +36,11 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
     already under "For you".
   - `### Internal`: everything else worth recording, with the bundled versions (pi-ai, Pi Durable, webpki-roots).
 
-  Omit an empty section. Summarize: no list of commits or PRs. `scripts/changelog-section.sh
-  <version>` prints the release notes' text. A `versionName` already on `main` but never released gets its entry the
-  same way, followed by a manual "Release" run with `publish`.
+  Omit an empty section. Summarize: no list of commits or PRs. End each entry with the tickets and PRs it comes
+  from, as `(pid-ab12, #123)`: those that apply, one or both.
+
+  `scripts/changelog-section.sh <version>` prints the release notes' text. A `versionName` already on `main` but never
+  released gets its entry the same way, followed by a manual "Release" run with `publish`.
 - [ ] **Version.** A PR sets `versionName` in `ui/android/app/build.gradle.kts` to the new version, with no GitHub
   Release yet. `versionCode` follows from it (major * 10000 + minor * 100 + patch), higher than every earlier release.
 
