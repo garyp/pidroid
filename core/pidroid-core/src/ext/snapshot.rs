@@ -1,8 +1,8 @@
 //! An extension's files as one immutable value (spec §7.10; plan 2a Task 5): read from a draft
 //! with the snapshot caps, hashed for the card and the pin, and written into place.
 
-use std::collections::BTreeMap;
 use crate::rename::rename_no_replace;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};

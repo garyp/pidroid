@@ -15,8 +15,8 @@ use super::path::{normalize_lexical, DISK_MOUNTS};
 use super::{file_info, is_dir, parse_args, shared, FsError, PathArgs, Resolved, Vfs};
 use crate::boundary::Bufs;
 use crate::broker::capability::{FsOp, Mount};
-use crate::rename::rename_no_replace;
 use crate::host_args::{lenient, safe_uint};
+use crate::rename::rename_no_replace;
 
 /// Where `vfs_temp` creates its files and directories.
 const TEMP_DIR: &str = "/workspace/.tmp";
