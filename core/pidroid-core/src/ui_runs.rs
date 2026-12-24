@@ -582,11 +582,7 @@ impl RunNotices {
     /// A watcher received `notice` on `rx` and could not hand it on (its UI is gone). With no
     /// other watcher, which would have them, `notice` and all still queued on `rx` are held.
     /// `rx` is dropped before the lock goes, so no send or subscribe falls in between.
-    pub(crate) fn hand_back(
-        &self,
-        notice: UiRunNotice,
-        mut rx: broadcast::Receiver<UiRunNotice>,
-    ) {
+    pub(crate) fn hand_back(&self, notice: UiRunNotice, mut rx: broadcast::Receiver<UiRunNotice>) {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if self.live.receiver_count() > 1 {
             return;
@@ -680,9 +676,7 @@ fn refused_notice(conversation: String, ext: String, known: bool, unanswered: bo
         (false, true) => "Didn't run. Try again.",
         (false, false) => "An extension's action didn't run. Try again.",
         (true, true) => "May not have finished. Check before trying again.",
-        (true, false) => {
-            "An extension's action may not have finished. Check before trying again."
-        }
+        (true, false) => "An extension's action may not have finished. Check before trying again.",
     };
     UiRunNotice {
         conversation_id: conversation,
@@ -712,7 +706,12 @@ pub(crate) fn refused_host_fn(
                 return Err("invalid: conversationId is not a conversation id".into());
             }
             let known = known(&args.ext);
-            notices.send_or_hold(refused_notice(args.conversation_id, args.ext, known, args.unanswered));
+            notices.send_or_hold(refused_notice(
+                args.conversation_id,
+                args.ext,
+                known,
+                args.unanswered,
+            ));
             Ok("{}".to_string())
         }
     })
@@ -975,10 +974,7 @@ mod tests {
         notices.send_or_hold(message(1));
         notices.send_or_hold(message(2));
         notices.hand_back(gone.try_recv().unwrap(), gone);
-        assert_eq!(
-            drained(&mut notices.subscribe()),
-            [message(1), message(2)]
-        );
+        assert_eq!(drained(&mut notices.subscribe()), [message(1), message(2)]);
 
         let mut gone = notices.subscribe();
         let mut live = notices.subscribe();
