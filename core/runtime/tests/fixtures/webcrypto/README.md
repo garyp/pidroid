@@ -13,3 +13,6 @@
 - `ecdsa_p256_sha384`, `ecdsa_p384_sha256`: generated locally with Node 22's WebCrypto (`subtle.generateKey`,
   `subtle.sign`), because Wycheproof has no P1363 file for a curve with the other curve's hash. The invalid
   case is the signature with its last bit flipped.
+- `rsa_pss_sha256_signed_with_salt20`: a throwaway key and `openssl dgst` with `rsa_pss_saltlen:20`, a valid
+  signature whose salt is not the digest's length.
+- `ed25519_non_canonical_s`: the RFC 8032 signature with the group order added to `S`.

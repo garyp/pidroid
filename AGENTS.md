@@ -74,6 +74,8 @@
 
 ## Testing cadence (owner, 2026-12-04)
 
+- Run tests and emulator runs in the session itself rather than triggering CI jobs by hand: it is much faster and
+  costs no CI minutes (owner, 2026-12-24).
 - A task runs only the tests relevant to its change (focused `cargo nextest` targets, `npm test`, the affected
   Flutter tests). The full `scripts/test.sh` and the emulator journeys run at the end of each phase, and at
   intermediate milestones in bigger phases.

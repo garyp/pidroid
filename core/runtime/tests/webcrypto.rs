@@ -1,5 +1,5 @@
 //! `crypto.subtle` in the runtime: digest, `importKey`/`exportKey` for public keys, `verify`,
-//! HMAC `sign` and AES-GCM, over `ring`. The vectors are in `fixtures/webcrypto/` (see its README).
+//! HMAC `sign` and AES-GCM, over `aws-lc-rs`. The vectors are in `fixtures/webcrypto/` (see its README).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -97,7 +97,7 @@ async fn ecdsa_p384_sha384_p1363() {
 async fn ecdsa_cross_hash_pairs() {
     ecdsa_case("ecdsa_p256_sha384", "P-256", "SHA-384").await;
     ecdsa_case("ecdsa_p384_sha256", "P-384", "SHA-256").await;
-    // ring has no verifier for SHA-512 on either curve.
+    // SHA-512 is outside the subset on either curve.
     let v = run(r#"const t = V.ecdsa_p256_sha256;
                    const k = await crypto.subtle.importKey("spki", unhex(t.spki), ecdsa("P-256"), true, ["verify"]);
                    return await err(crypto.subtle.verify({ name: "ECDSA", hash: "SHA-512" }, k, unhex(t.valid.sig), unhex(t.valid.msg)));"#)
@@ -553,4 +553,29 @@ async fn p521_spki_is_a_data_error_for_another_curve() {
                            await err(crypto.subtle.importKey("spki", spki, ecdsa("P-521"), true, ["verify"]))];"#)
     .await;
     assert_eq!(v, json!(["DataError", "NotSupportedError"]));
+}
+
+#[tokio::test]
+async fn signatures_a_lenient_verifier_would_take_are_refused() {
+    let v = run(
+        r#"const p = V.rsa_pss_sha256_signed_with_salt20;
+           const k = await crypto.subtle.importKey("spki", unhex(p.spki), { name: "RSA-PSS", hash: "SHA-256" }, true, ["verify"]);
+           const r = V.ed25519_rfc8032_test1;
+           const e = await crypto.subtle.importKey("raw", unhex(r.pk), "Ed25519", true, ["verify"]);
+           return [await crypto.subtle.verify({ name: "RSA-PSS", saltLength: 32 }, k, unhex(p.sig), unhex(p.msg)),
+                   await crypto.subtle.verify("Ed25519", e, unhex(V.ed25519_non_canonical_s.sig), unhex(r.msg))];"#,
+    )
+    .await;
+    assert_eq!(v, json!([false, false]));
+}
+
+#[tokio::test]
+async fn ed25519_non_canonical_low_order_key_is_refused() {
+    let v = run(
+        r#"const pk = unhex("01" + "00".repeat(30) + "80");
+           const k = await crypto.subtle.importKey("raw", pk, "Ed25519", true, ["verify"]);
+           return await crypto.subtle.verify("Ed25519", k, unhex("01" + "00".repeat(63)), new Uint8Array([1]));"#,
+    )
+    .await;
+    assert_eq!(v, json!(false));
 }

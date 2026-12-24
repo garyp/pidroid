@@ -162,19 +162,7 @@ async fn core_only_refused() {
 async fn grants_set_list_revoke() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
-    let out = cli(
-        data,
-        &[
-            "grants",
-            "set",
-            "write",
-            "/fs/files/proj",
-            "allow",
-            "--scope",
-            "1h",
-        ],
-    )
-    .await;
+    let out = cli(data, &["grants", "set", "write", "/fs/files/proj", "allow"]).await;
     ok(&out);
     let id = lines(&out.stdout)[0]["id"].as_i64().unwrap();
     ok(&cli(
@@ -194,6 +182,16 @@ async fn grants_set_list_revoke() {
             "allow",
             "--scope",
             "once",
+        ][..],
+        // A 1 hour grant comes only from an approval.
+        &[
+            "grants",
+            "set",
+            "write",
+            "/fs/files",
+            "allow",
+            "--scope",
+            "1h",
         ][..],
         // `write /fs/inbox` is a final deny by default.
         &["grants", "set", "write", "/fs/inbox/x", "allow"][..],
@@ -233,8 +231,8 @@ async fn grants_set_list_revoke() {
     assert_eq!(grants[0]["path"], "/fs/files/proj");
     assert_eq!(grants[0]["match"], "prefix");
     assert_eq!(grants[0]["mode"], "allow");
-    assert_eq!(grants[0]["scope"], "1h");
-    assert!(grants[0]["expiresMs"].is_u64());
+    assert_eq!(grants[0]["scope"], "always");
+    assert!(grants[0]["expiresMs"].is_null());
     assert_eq!(grants[1]["verb"], "read");
     assert_eq!(grants[1]["path"], "/net/https/example.a/");
     assert_eq!(grants[1]["mode"], "deny");

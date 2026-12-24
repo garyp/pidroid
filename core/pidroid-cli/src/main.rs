@@ -72,8 +72,8 @@
 //!   verb is `read`, `write` or `call`, the path a canonical resource path (`/fs/files/proj`,
 //!   `/net/https/com.example/`, `/mcp/<server>/<tool>`, …; anything else is refused, never
 //!   fixed), matched by prefix unless `--exact`. `ask` and `deny` grants are only at a family
-//!   root, by prefix. Its scope is `1h` or `always` (default): only an approval mints a `once`
-//!   lease or a `conversation` grant.
+//!   root, by prefix. Its scope is `always` (default): only an approval mints a `once`
+//!   lease, a `conversation` grant or a `1h` grant.
 //! - `secrets list`: each binding, `{"name", "origins", "auths": [{"header", "prefix"}],
 //!   "method", "kind"}`, never a value. `secrets set` reads the value from stdin (one trailing
 //!   newline dropped; a prompt without echo on a terminal), never from the command line, and
@@ -192,8 +192,8 @@ struct Cli {
     /// `restore`: replace the data after checking the archive.
     #[arg(long, global = true, overrides_with = "yes")]
     yes: bool,
-    /// `approvals answer` (once|conversation|1h|always, default once), `grants set` (1h|always,
-    /// default always).
+    /// `approvals answer` (once|conversation|1h|always, default once), `grants set` (always
+    /// only).
     #[arg(long, global = true)]
     scope: Option<String>,
     /// `grants set`: the grant covers its path only, not what is below it.

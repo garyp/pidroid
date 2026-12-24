@@ -609,7 +609,7 @@
   };
   define("crypto", crypto);
 
-  // ---- crypto.subtle: a subset over ring (shims/webcrypto.rs) ----
+  // ---- crypto.subtle: a subset over aws-lc-rs (shims/webcrypto.rs) ----
   //
   // Public keys (ECDSA P-256/P-384, RSASSA-PKCS1-v1_5, RSA-PSS, Ed25519) verify; HMAC and AES-GCM
   // keys sign, verify, encrypt and decrypt. Key bytes live in Rust behind a numeric handle that

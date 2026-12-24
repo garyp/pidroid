@@ -813,15 +813,14 @@ pub struct Egress {
 }
 
 impl Egress {
-    /// Builds the client (ring + webpki roots, no proxy, no automatic redirects) and starts
+    /// Builds the client (aws-lc-rs + webpki roots, no proxy, no automatic redirects) and starts
     /// the I/O thread.
     ///
     /// # Panics
     /// If the I/O thread or its runtime cannot be started, or the client cannot be built.
     pub fn new(cfg: EgressConfig) -> Self {
         // Ignore the error: a provider may already be installed (by an earlier Egress).
-        #[allow(deprecated)] // ring has no post-quantum key exchange; see rustls 0.23.48
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let tls = tls_config();
 
@@ -968,24 +967,23 @@ fn fills_slot(req: &PreparedRequest, b: &SecretBinding, origin: &str) -> bool {
             .any(|o| o == origin)
 }
 
-/// The TLS client config every egress client shares: ring + webpki roots, `h2` and `http/1.1`.
+/// The TLS client config every egress client shares: aws-lc-rs + webpki roots, `h2` and `http/1.1`.
 pub(crate) fn tls_config() -> rustls::ClientConfig {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    #[allow(deprecated)] // ring has no post-quantum key exchange; see rustls 0.23.48
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
-    .expect("ring supports the default TLS versions")
+    .expect("aws-lc-rs supports the default TLS versions")
     .with_root_certificates(roots)
     .with_no_client_auth();
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     tls
 }
 
-/// The HTTP client (ring + webpki roots, no proxy, no automatic redirects) over `resolver`.
+/// The HTTP client (aws-lc-rs + webpki roots, no proxy, no automatic redirects) over `resolver`.
 /// `pin`: `host` connects to that address only, never resolved (a local-network hop).
 pub(crate) fn client(
     tls: &rustls::ClientConfig,
@@ -2638,6 +2636,13 @@ impl Drop for PendingGuard {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tls_offers_post_quantum_key_exchange_first() {
+        let tls = super::tls_config();
+        let first = tls.crypto_provider().kx_groups[0].name();
+        assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
+    }
+
     use super::*;
 
     fn req(url: &str) -> PreparedRequest {
