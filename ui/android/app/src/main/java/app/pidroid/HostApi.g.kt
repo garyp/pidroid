@@ -490,6 +490,11 @@ interface PidroidHostApi {
   /** This build's `versionName` and `versionCode` (Settings → About). */
   fun appVersion(): AppVersion
   /**
+   * True on the first launch of a new `versionName` that arrived by an update (What's new opens
+   * then); the installed version counts as seen from this call on.
+   */
+  fun takeWhatsNew(): Boolean
+  /**
    * Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
    * picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);
    * empty when the user backed out.
@@ -749,6 +754,21 @@ interface PidroidHostApi {
           channel.setMessageHandler { _, reply ->
             val wrapped: List<Any?> = try {
               listOf(api.appVersion())
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.takeWhatsNew$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.takeWhatsNew())
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)
             }

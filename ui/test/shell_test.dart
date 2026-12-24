@@ -309,7 +309,7 @@ void main() {
     final host = FakeHost();
     await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
     await tester.pumpAndSettle();
-    expect(host.calls, contains('takeWhatsNew'));
+    expect(host.whatsNewAsked, 1);
     expect(find.byType(WhatsNewPage), findsNothing);
   });
 
@@ -320,7 +320,7 @@ void main() {
       ..pendingRoute = 'inbox';
     await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
     await tester.pumpAndSettle();
-    expect(host.calls, isNot(contains('takeWhatsNew')));
+    expect(host.whatsNewAsked, 0);
     expect(find.byType(WhatsNewPage), findsNothing);
   });
 

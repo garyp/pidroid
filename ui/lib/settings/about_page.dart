@@ -75,9 +75,9 @@ class _AboutPageState extends State<AboutPage> {
           title: const Text("What's new"),
           subtitle: const Text('Changes in each version'),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const WhatsNewPage()),
-          ),
+          onTap: () => Navigator.of(
+            context,
+          ).push(MaterialPageRoute<void>(builder: (_) => const WhatsNewPage())),
         ),
         ListTile(
           leading: const Icon(Icons.report_outlined),

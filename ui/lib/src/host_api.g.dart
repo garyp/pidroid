@@ -611,6 +611,26 @@ class PidroidHostApi {
     return pigeonVar_replyValue! as AppVersion;
   }
 
+  /// True on the first launch of a new `versionName` that arrived by an update (What's new opens
+  /// then); the installed version counts as seen from this call on.
+  Future<bool> takeWhatsNew() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.takeWhatsNew$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
+  }
+
   /// Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
   /// picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);
   /// empty when the user backed out.

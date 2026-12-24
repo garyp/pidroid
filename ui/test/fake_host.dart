@@ -23,6 +23,20 @@ class FakeHost implements Host {
   AppVersion nextVersion = AppVersion(name: '2.0.0', code: 20000);
   List<StagedFile> nextAttachments = [];
 
+  /// What [takeWhatsNew] answers; [whatsNewError] is thrown instead.
+  bool nextWhatsNew = false;
+  HostError? whatsNewError;
+
+  /// How often it was asked. Not in [calls], which holds what a user's actions did.
+  int whatsNewAsked = 0;
+
+  @override
+  Future<bool> takeWhatsNew() async {
+    whatsNewAsked++;
+    if (whatsNewError case final e?) throw e;
+    return nextWhatsNew;
+  }
+
   /// What [pickSaveTarget] answers (`null`: the user cancelled).
   String? nextSaveTarget;
   HostError? copyError;

@@ -83,6 +83,10 @@ abstract class PidroidHostApi {
   /// This build's `versionName` and `versionCode` (Settings → About).
   AppVersion appVersion();
 
+  /// True on the first launch of a new `versionName` that arrived by an update (What's new opens
+  /// then); the installed version counts as seen from this call on.
+  bool takeWhatsNew();
+
   /// Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
   /// picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);
   /// empty when the user backed out.

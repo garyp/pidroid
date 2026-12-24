@@ -56,6 +56,9 @@ abstract interface class Host {
   /// This build's `versionName` and `versionCode` (Settings → About).
   Future<pigeon.AppVersion> appVersion();
 
+  /// True once, on the first launch of a new version that arrived by an update.
+  Future<bool> takeWhatsNew();
+
   /// Shows the photo picker ([media]) or the document picker and stages what the user picked
   /// (at most 8 files) in the host's staging directory; empty when the user backed out. Each
   /// file still needs `Gateway.importAttachment('attachments', conversationId, …)`. Throws [HostError].
@@ -193,6 +196,9 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
 
   @override
   Future<pigeon.AppVersion> appVersion() => _guard(_api.appVersion);
+
+  @override
+  Future<bool> takeWhatsNew() => _guard(_api.takeWhatsNew);
 
   @override
   Future<List<pigeon.StagedFile>> pickAttachments({required bool media}) =>
