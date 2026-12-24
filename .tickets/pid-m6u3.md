@@ -1,6 +1,6 @@
 ---
 id: pid-m6u3
-status: open
+status: in_progress
 deps: [pid-prqv]
 links: [pid-prqv]
 created: 2026-12-19T00:00:00Z
