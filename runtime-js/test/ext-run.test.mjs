@@ -186,7 +186,7 @@ test("failed_gate_call_is_a_refusal", async () => {
   try {
     const { settled, conversationId } = await run(tap("acme", "go"));
     assert.equal(settled.state.outcome.status, "failed", JSON.stringify(settled));
-    assert.deepEqual(refused, [{ conversationId, ext: "acme" }]);
+    assert.deepEqual(refused, [{ conversationId, ext: "acme", unanswered: true }]);
   } finally {
     console.error = error;
   }

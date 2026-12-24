@@ -60,10 +60,13 @@ type RunState = { phase: "run"; waiting?: number };
 /** The signal key of a run's `n`th dialog. */
 const dialogKey = (n: number): string => `ui-${n}`;
 
-/** Tells Rust that the gate refused a run of `ext` in conversation `conversationId`, which the user is then told. */
-async function refused(conversationId: string, ext: string): Promise<void> {
+/**
+ * Tells Rust that the gate refused a run of `ext` in conversation `conversationId`, or, `unanswered`, that the gate call
+ * failed. The user is then told.
+ */
+async function refused(conversationId: string, ext: string, unanswered: boolean): Promise<void> {
   try {
-    await hostCall("ui_run_refused", { conversationId, ext });
+    await hostCall("ui_run_refused", { conversationId, ext, ...(unanswered ? { unanswered } : {}) });
   } catch (e) {
     console.warn(`pidroid: a run's refusal was not reported: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -115,15 +118,19 @@ async function runHandler(
   context: Context,
 ): Promise<Pass> {
   const { request, conversationId } = input;
-  // A gate Rust could not answer refused the run too.
+  // A gate call that fails ends the run as a refusal does, but Rust gave no verdict.
+  let unanswered = false;
   const gate = await gateCall(taskId, conversationId, conversationId, pseudoTool(request), [], undefined, input.routeToken).catch(
-    (e): GateOutcome => ({ kind: "refused", text: e instanceof Error ? e.message : String(e) }),
+    (e): GateOutcome => {
+      unanswered = true;
+      return { kind: "refused", text: e instanceof Error ? e.message : String(e) };
+    },
   );
   if (gate.kind !== "run") {
     if (stop.aborted) return { kind: "stopped" };
     const why = gate.kind === "refused" ? gate.text : "the run's gate asked for approval";
     console.error(`pidroid: run ${taskId} of ${request.ext} did not start: ${why}`);
-    await refused(conversationId, request.ext);
+    await refused(conversationId, request.ext, unanswered);
     return done(failed(why));
   }
   const lease = gate.lease;

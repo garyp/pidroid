@@ -428,8 +428,11 @@ pub fn watch_run_notices(sink: StreamSink<UiRunNotice>) -> Result<(), UiError> {
             match rx.recv().await {
                 Ok(n) => {
                     if sink.add(n.clone()).is_err() {
-                        // The engine that watched is gone.
+                        // The engine that watched is gone: what it has not taken waits for the next.
                         app.run_notice_undelivered(n);
+                        while let Ok(n) = rx.try_recv() {
+                            app.run_notice_undelivered(n);
+                        }
                         return;
                     }
                 }

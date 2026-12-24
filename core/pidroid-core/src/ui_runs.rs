@@ -19,7 +19,9 @@
 //!
 //! A run its gate refuses (its route expired, was lost with the process or does not match) has no
 //! lease and no record, so the runtime reports it with `ui_run_refused`, and Rust words the
-//! message. It names the extension only if it is a built-in or an installed one. A process that
+//! message. It names the extension only if it is a built-in or an installed one. A gate call that
+//! fails, which can be a rerun's after the handler did some of its work, gets words that leave
+//! open what ran. A process that
 //! starts again can refuse a run before the UI watches, so such a message waits for a watcher.
 //!
 //! A run's dialog (`ctx.ui.custom` and the dialogs built on it) is stored in its row
@@ -649,18 +651,24 @@ pub(crate) fn notice_host_fn(broker: Arc<Broker>, notices: RunNotices) -> HostFn
 struct RefusedArgs {
     conversation_id: String,
     ext: String,
+    /// The gate call failed, so Rust gave no verdict.
+    #[serde(default)]
+    unanswered: bool,
 }
 
-/// The message for a run of `ext` in `conversation` that its gate refused. `known`: whether `ext`
-/// is a built-in or an installed extension; any other name is not shown (`ext` is then empty).
-fn refused_notice(conversation: String, ext: String, known: bool) -> UiRunNotice {
-    let (ext, message) = if known {
-        (ext, "Didn't run. Try again.")
-    } else {
-        (
-            String::new(),
-            "An extension's action didn't run. Try again.",
-        )
+/// The message for a run of `ext` in `conversation` whose gate did not let it go on. `known`:
+/// whether `ext` is a built-in or an installed extension; any other name is not shown (`ext` is
+/// then empty). `unanswered`: the gate call failed rather than refused the run, which may be a
+/// rerun whose handler already acted, so the words do not say that nothing ran.
+fn refused_notice(conversation: String, ext: String, known: bool, unanswered: bool) -> UiRunNotice {
+    let ext = if known { ext } else { String::new() };
+    let message = match (unanswered, known) {
+        (false, true) => "Didn't run. Try again.",
+        (false, false) => "An extension's action didn't run. Try again.",
+        (true, true) => "May not have finished. Check before trying again.",
+        (true, false) => {
+            "An extension's action may not have finished. Check before trying again."
+        }
     };
     UiRunNotice {
         conversation_id: conversation,
@@ -670,8 +678,9 @@ fn refused_notice(conversation: String, ext: String, known: bool) -> UiRunNotice
     }
 }
 
-/// Host function `ui_run_refused` `{conversationId, ext}` -> `{}`: the gate of a run of `ext` in
-/// that conversation refused it. Such a run has no lease, so both are the runtime's claim: `known`
+/// Host function `ui_run_refused` `{conversationId, ext, unanswered?}` -> `{}`: the gate of a run
+/// of `ext` in that conversation refused it, or, `unanswered`, its call failed. Such a run has no
+/// lease, so all are the runtime's claim: `known`
 /// says whether `ext` may be named. Sends the message on `notices`, holding it until a watcher
 /// takes it.
 pub(crate) fn refused_host_fn(
@@ -689,7 +698,7 @@ pub(crate) fn refused_host_fn(
                 return Err("invalid: conversationId is not a conversation id".into());
             }
             let known = known(&args.ext);
-            notices.send_or_hold(refused_notice(args.conversation_id, args.ext, known));
+            notices.send_or_hold(refused_notice(args.conversation_id, args.ext, known, args.unanswered));
             Ok("{}".to_string())
         }
     })
@@ -924,7 +933,7 @@ mod tests {
     use super::*;
 
     fn message(n: usize) -> UiRunNotice {
-        refused_notice("2".into(), format!("ext{n}"), true)
+        refused_notice("2".into(), format!("ext{n}"), true, false)
     }
 
     fn drained(rx: &mut broadcast::Receiver<UiRunNotice>) -> Vec<UiRunNotice> {
@@ -966,16 +975,28 @@ mod tests {
     /// A name Rust does not know is not shown.
     #[test]
     fn refused_notice_names_only_a_known_extension() {
-        let named = refused_notice("2".into(), "acme".into(), true);
+        let named = refused_notice("2".into(), "acme".into(), true, false);
         assert_eq!(
             (named.ext.as_str(), named.message.as_str()),
             ("acme", "Didn't run. Try again.")
         );
-        let unnamed = refused_notice("2".into(), "not one".into(), false);
+        let unnamed = refused_notice("2".into(), "not one".into(), false, false);
         assert_eq!(unnamed.ext, "");
         assert_eq!(
             unnamed.message,
             "An extension's action didn't run. Try again."
+        );
+        // A failed gate call claims neither way.
+        let named = refused_notice("2".into(), "acme".into(), true, true);
+        assert_eq!(
+            (named.ext.as_str(), named.message.as_str()),
+            ("acme", "May not have finished. Check before trying again.")
+        );
+        let unnamed = refused_notice("2".into(), "not one".into(), false, true);
+        assert_eq!(unnamed.ext, "");
+        assert_eq!(
+            unnamed.message,
+            "An extension's action may not have finished. Check before trying again."
         );
     }
 
