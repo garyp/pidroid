@@ -27,3 +27,7 @@ Both emulator checks done, the datadir-2.1.0 fixture committed with a test that 
 **2026-12-24T18:31:31Z**
 
 Also (product review of PR 189): install a change to PiDroid's own code on 2.1.0, update to the 2.2.0 build, and check it is carried over and still runs.
+
+**2026-12-24T23:42:22Z**
+
+Also (product review of PR 197): on the updated release build, leave a draft with text and an attachment, kill the app, reopen it, and check that both are there.

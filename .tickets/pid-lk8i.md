@@ -27,3 +27,7 @@ After the app is killed and reopened, each conversation shows the draft it had; 
 **2026-12-24T17:51:32Z**
 
 policy.db 14 adds proposal tables in the SINCE_2_1_0 step (PR 188). Architecture review (2026-12-24): a later schema change before 2.2.0 bumps the version while still extending that one step, so dev databases get the clear Clear storage error.
+
+**2026-12-24T23:42:22Z**
+
+Product dropped "text typed before any conversation exists is kept too" for 2.2.0 (2026-12-24): it only affects a new install before its first send.
