@@ -2716,6 +2716,7 @@ void journeys() {
     });
     final card = await cardWith(tester, contents);
     await waitArmed(tester, card);
+    // Holds the card on screen long enough to take a screenshot of it after this line.
     _log('INFO delete_and_move_files: the folder card is shown');
     await Future<void>.delayed(const Duration(seconds: 12));
     await answerCard(tester, card, 'Deny');
