@@ -9,7 +9,10 @@
 //!
 //! A move stages everything it may place, both the new and the old content, in `<data>/js/follow.tmp` and syncs it,
 //! records itself in `<data>/js/working-copy.json`, and then only renames and deletes in the folder. The branch ref
-//! goes last. A step that fails, or a start that finds a move cut off, finishes it or puts the old content back.
+//! goes last. A step that fails, or a start that finds a move cut off, finishes it or puts the old content back, using
+//! what was staged: that needs no free space. The record of a move goes once the move is over, by deleting it when it
+//! cannot be rewritten, and a move is dropped without touching the folder once `HEAD` has left its branch or the branch
+//! holds another commit: what is there then is the user's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -27,9 +30,6 @@ use super::repo;
 
 #[cfg(test)]
 mod tests;
-
-/// The record in `<data>/js` of what was done for which shipped commit.
-const RECORD: &str = "working-copy.json";
 
 /// The folder in `<data>/js` a move is staged in: on the same file system as the source folder.
 const STAGE: &str = "follow.tmp";
@@ -113,7 +113,14 @@ struct Record {
 }
 
 /// Called before each write, so a test can make any one of them fail.
-type Step<'a> = dyn FnMut() -> io::Result<()> + 'a;
+type Step<'a> = dyn FnMut(Op) -> io::Result<()> + 'a;
+
+/// What a step is about to do: write new data, which needs free space, or only move and delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Alloc,
+    Change,
+}
 
 /// Moves the source folder to the shipped commit `repo_commit`, or records why not. Call it once the repositories are
 /// seeded ([`repo::seed`]) and before anything else uses the folder. An error leaves the folder as it was (or, after
@@ -124,7 +131,7 @@ pub fn follow(root: &Path, vfs_files: &Path, repo_commit: &str) -> io::Result<()
         vfs_files,
         repo_commit,
         &crate::backup::free_bytes,
-        &mut || Ok(()),
+        &mut |_| Ok(()),
     )
 }
 
@@ -145,25 +152,35 @@ pub fn owed_notice(root: &Path) -> Option<serde_json::Value> {
 pub fn clear_notice(root: &Path) {
     let mut record = read_record(root);
     if record.behind.take().is_some() {
-        if let Err(e) = write_record(root, &record, &mut || Ok(())) {
+        if let Err(e) = write_record(root, &record, &mut |_| Ok(())) {
             log::warn!(target: "pidroid::jsbuild", "recording that the source folder's item was filed: {e}");
         }
     }
 }
 
-/// Forgets everything recorded, after the folder was replaced (a restore): the next start looks at it again.
-pub fn forget(root: &Path) {
-    match fs::remove_file(record_path(root)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => {
-            log::warn!(target: "pidroid::jsbuild", "removing the source folder's record: {e}")
-        }
-    }
+/// Whether the source folder's `HEAD` is or descends from the shipped commit `repo_commit`.
+pub fn is_current(vfs_files: &Path, repo_commit: &str) -> bool {
+    let (Ok(to), Some(repository)) = (parse(repo_commit), open_copy(&work_dir(vfs_files))) else {
+        return false;
+    };
+    descends(&repository, to)
 }
 
+/// Whether `HEAD` is or descends from `to`.
+fn descends(repository: &gix::Repository, to: ObjectId) -> bool {
+    // Any failure to walk down to the shipped commit, a history over the limit included, means "not in it".
+    repository.head_id().is_ok_and(|id| {
+        let id = id.detach();
+        id == to || git::is_ancestor(repository, to, id, MAX_ANCESTRY).unwrap_or(false)
+    })
+}
+
+/// The record's path below the data directory. A restore of files sets it aside with what it replaces, so the restored
+/// folder is looked at again.
+pub(crate) const RECORD_PATH: &str = "js/working-copy.json";
+
 fn record_path(root: &Path) -> PathBuf {
-    root.join("js").join(RECORD)
+    root.join(RECORD_PATH)
 }
 
 /// The record; a missing or unreadable one is empty.
@@ -179,8 +196,20 @@ fn read_record(root: &Path) -> Record {
 }
 
 fn write_record(root: &Path, record: &Record, step: &mut Step) -> io::Result<()> {
-    step()?;
+    step(Op::Alloc)?;
     repo::write_atomic(&record_path(root), &serde_json::to_vec(record)?)
+}
+
+/// Records that no move is under way any more. When that cannot be written (a full disk), the whole record is deleted
+/// instead: a journal left behind would be carried out again over whatever the folder holds by then.
+fn close_journal(root: &Path, record: &mut Record, step: &mut Step) {
+    record.moving = None;
+    if let Err(e) = write_record(root, record, step) {
+        log::warn!(target: "pidroid::jsbuild", "recording that the source folder's move is over: {e}");
+        if let Err(e) = fs::remove_file(record_path(root)) {
+            log::error!(target: "pidroid::jsbuild", "removing the source folder's record: {e}");
+        }
+    }
 }
 
 fn other(e: GitError) -> io::Error {
@@ -208,12 +237,17 @@ fn follow_with(
 ) -> io::Result<()> {
     let to = parse(repo_commit)?;
     let work = work_dir(vfs_files);
-    repo::remove_any(&root.join("js").join(STAGE))?;
+    let stage = root.join("js").join(STAGE);
     let mut record = read_record(root);
-    if record.moving.is_some() {
+    if record.moving.is_none() {
+        repo::remove_any(&stage)?;
+    } else {
         if let Err(e) = recover(root, &work, &mut record, step) {
             note_failure(root, &mut record, repo_commit);
             return Err(e);
+        }
+        if record.moving.is_none() {
+            let _ = repo::remove_any(&stage);
         }
     }
     if record.done.as_deref() == Some(repo_commit) {
@@ -274,7 +308,7 @@ fn note_failure(root: &Path, record: &mut Record, repo_commit: &str) {
     }
     record.failed = Some(repo_commit.into());
     record.behind = Some(behind(repo_commit, &Why::Failed));
-    if let Err(e) = write_record(root, record, &mut || Ok(())) {
+    if let Err(e) = write_record(root, record, &mut |_| Ok(())) {
         log::warn!(target: "pidroid::jsbuild", "recording that the source folder could not be moved: {e}");
     }
 }
@@ -345,12 +379,8 @@ fn evaluate(root: &Path, work: &Path, to: ObjectId) -> io::Result<Plan> {
     let value = name.as_deref().and_then(|n| branch_value(work, n));
     let unborn = name.is_some() && value.is_none();
     let branch = name.zip(value.and_then(|v| ObjectId::from_hex(v.as_bytes()).ok()));
-    if let Ok(id) = repository.head_id() {
-        let id = id.detach();
-        // Any failure to walk down to the shipped commit, a history over the limit included, means "not in it".
-        if id == to || git::is_ancestor(&repository, to, id, MAX_ANCESTRY).unwrap_or(false) {
-            return Ok(Plan::Current);
-        }
+    if descends(&repository, to) {
+        return Ok(Plan::Current);
     }
     if busy(&repository, work, branch.as_ref().map(|b| b.0.as_str())) {
         return Ok(Plan::Behind(Why::Busy));
@@ -393,7 +423,12 @@ fn read_index(path: &Path) -> Option<gix::index::File> {
 /// An entry may say "regular file" where the tree has a symlink or an executable: the file system here has neither,
 /// and isomorphic-git's `status` records a symlink so when it refreshes the index.
 fn index_matches(work: &Path, tree: &Listing) -> bool {
-    let Some(index) = read_index(&work.join(".git").join("index")) else {
+    index_holds(&work.join(".git").join("index"), tree)
+}
+
+/// [`index_matches`] for the index at `path`.
+fn index_holds(path: &Path, tree: &Listing) -> bool {
+    let Some(index) = read_index(path) else {
         return false;
     };
     let set_aside =
@@ -559,7 +594,17 @@ enum Direction {
     Back,
 }
 
-/// A move with everything it may place staged in [`STAGE`].
+/// What of a move has to be staged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// Everything either direction may place: before a move begins.
+    Both,
+    /// What going one way from where the folder stands still places. What a cut-off move staged and has not used is
+    /// reused, so this usually writes nothing.
+    Only(Direction),
+}
+
+/// A move, and what it places, staged in [`STAGE`].
 struct Staged<'a> {
     work: &'a Path,
     dir: PathBuf,
@@ -571,17 +616,24 @@ struct Staged<'a> {
     changes: Vec<String>,
 }
 
-/// Writes a staged file; [`Staged::stage`] syncs them together.
+/// Whether the regular file at `path` is the blob `id`.
+fn is_blob(path: &Path, id: ObjectId) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && fs::read(path).is_ok_and(|bytes| {
+            gix::objs::compute_hash(id.kind(), Kind::Blob, &bytes).is_ok_and(|have| have == id)
+        })
+}
+
+/// Writes a staged file; [`Staged::prepare`] syncs them together.
 fn stage_file(path: &Path, bytes: &[u8], step: &mut Step) -> io::Result<()> {
-    step()?;
+    step(Op::Alloc)?;
     repo::create_new_file(path)?.write_all(bytes)
 }
 
 impl<'a> Staged<'a> {
-    fn stage(root: &Path, work: &'a Path, moving: &Moving, step: &mut Step) -> io::Result<Self> {
+    /// Reads what the move changes. Writes nothing.
+    fn load(root: &Path, work: &'a Path, moving: &Moving) -> io::Result<Self> {
         let dir = root.join("js").join(STAGE);
-        repo::remove_any(&dir)?;
-        fs::create_dir(&dir)?;
         let store = git::open_isolated(&repo::store_dir(root)).map_err(other)?;
         let (from, to) = (parse(&moving.from)?, parse(&moving.to)?);
         let old = git::tree_listing(&store, from).map_err(other)?;
@@ -592,15 +644,7 @@ impl<'a> Staged<'a> {
             .filter(|p| blob(&old, p) != blob(&new, p))
             .cloned()
             .collect();
-        for (i, path) in changes.iter().enumerate() {
-            for (side, tree) in [("old", &old), ("new", &new)] {
-                if let Some(id) = blob(tree, path) {
-                    let bytes = git::read_blob(&store, id).map_err(other)?;
-                    stage_file(&dir.join(format!("{side}-{i}")), &bytes, step)?;
-                }
-            }
-        }
-        let staged = Staged {
+        Ok(Staged {
             work,
             dir,
             store,
@@ -608,23 +652,84 @@ impl<'a> Staged<'a> {
             old,
             new,
             changes,
-        };
-        staged.stage_indexes(step)?;
-        stage_file(&staged.dir.join("ref"), format!("{to}\n").as_bytes(), step)?;
-        stage_file(
-            &staged.dir.join("tag"),
-            format!("{from}\n").as_bytes(),
-            step,
-        )?;
-        step()?;
-        crate::export::sync_tree(&staged.dir)?;
-        Ok(staged)
+        })
     }
 
-    /// `index-new` and `index-old`. An entry whose content stays keeps the file's recorded `stat`; a changed one takes
+    /// Stages what `need` names and is not there already, and syncs it.
+    fn prepare(&self, need: Need, step: &mut Step) -> io::Result<()> {
+        if !repo::ensure_real_dir(&self.dir)? {
+            repo::remove_any(&self.dir)?;
+            fs::create_dir(&self.dir)?;
+        }
+        let mut wrote = false;
+        let sides = [
+            (Direction::Forward, "new", &self.new),
+            (Direction::Back, "old", &self.old),
+        ];
+        for (direction, side, tree) in sides {
+            if need != Need::Both && need != Need::Only(direction) {
+                continue;
+            }
+            for (i, path) in self.changes.iter().enumerate() {
+                let Some(id) = blob(tree, path) else {
+                    continue;
+                };
+                if need != Need::Both && holds(self.work, &self.store, path, Some(id))? {
+                    continue;
+                }
+                let file = self.dir.join(format!("{side}-{i}"));
+                if !is_blob(&file, id) {
+                    let bytes = git::read_blob(&self.store, id).map_err(other)?;
+                    stage_file(&file, &bytes, step)?;
+                    wrote = true;
+                }
+            }
+        }
+        for (direction, side, tree) in sides {
+            let placed = match need {
+                Need::Both => true,
+                Need::Only(d) if d != direction => false,
+                // Where `place` replaces the index.
+                Need::Only(Direction::Forward) => !index_matches(self.work, &self.new),
+                Need::Only(Direction::Back) => index_matches(self.work, &self.new),
+            };
+            let to = self.dir.join(format!("index-{side}"));
+            if placed && !index_holds(&to, tree) {
+                self.stage_index(side, tree, step)?;
+                wrote = true;
+            }
+        }
+        if need != Need::Only(Direction::Back) {
+            let (from, to) = (&self.moving.from, &self.moving.to);
+            let tags = self.work.join(".git");
+            let tagged = repo::ref_exists_in(&tags, &["tags"], &repo::base_tag(from));
+            for (name, id, needed) in [("ref", to, true), ("tag", from, !tagged)] {
+                let file = self.dir.join(name);
+                let text = format!("{id}\n");
+                if needed && fs::read(&file).ok().as_deref() != Some(text.as_bytes()) {
+                    stage_file(&file, text.as_bytes(), step)?;
+                    wrote = true;
+                }
+            }
+        }
+        if wrote {
+            step(Op::Change)?;
+            crate::export::sync_tree(&self.dir)?;
+        }
+        Ok(())
+    }
+
+    /// `index-new` or `index-old`. An entry whose content stays keeps the file's recorded `stat`; a changed one takes
     /// the staged file's, which a rename keeps. The old index is the user's own bytes while it still holds the old tree.
-    fn stage_indexes(&self, step: &mut Step) -> io::Result<()> {
+    fn stage_index(&self, side: &str, tree: &Listing, step: &mut Step) -> io::Result<()> {
         let live = self.work.join(".git").join("index");
+        let to = self.dir.join(format!("index-{side}"));
+        step(Op::Alloc)?;
+        repo::remove_any(&to)?;
+        if side == "old" && index_matches(self.work, &self.old) {
+            fs::copy(&live, &to)?;
+            return Ok(());
+        }
         let current = read_index(&live);
         let stats: BTreeMap<Vec<u8>, (ObjectId, Stat)> = current
             .iter()
@@ -635,49 +740,46 @@ impl<'a> Staged<'a> {
                     .map(|e| (e.path(index).to_vec(), (e.id, e.stat)))
             })
             .collect();
-        for (name, tree, side) in [
-            ("index-new", &self.new, "new"),
-            ("index-old", &self.old, "old"),
-        ] {
-            let to = self.dir.join(name);
-            step()?;
-            if side == "old" && index_matches(self.work, &self.old) {
-                fs::copy(&live, &to)?;
+        let commit = parse(if side == "old" {
+            &self.moving.from
+        } else {
+            &self.moving.to
+        })?;
+        let tree_id = git::read_commit(&self.store, commit).map_err(other)?.tree;
+        let mut index = self
+            .store
+            .index_from_tree(&tree_id)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        for (entry, path) in index.entries_mut_with_paths() {
+            if let Some((id, stat)) = stats.get(&path.to_vec()) {
+                if *id == entry.id {
+                    entry.stat = *stat;
+                    continue;
+                }
+            }
+            let Some(path) = std::str::from_utf8(path)
+                .ok()
+                .filter(|p| tree.contains_key(*p))
+            else {
                 continue;
-            }
-            let commit = parse(if side == "old" {
-                &self.moving.from
+            };
+            let Ok(i) = self.changes.binary_search_by(|c| c.as_str().cmp(path)) else {
+                continue;
+            };
+            // A file already in the folder is no longer staged.
+            let staged = self.dir.join(format!("{side}-{i}"));
+            let file = if repo::exists(&staged) {
+                staged
             } else {
-                &self.moving.to
-            })?;
-            let tree_id = git::read_commit(&self.store, commit).map_err(other)?.tree;
-            let mut index = self
-                .store
-                .index_from_tree(&tree_id)
-                .map_err(|e| io::Error::other(e.to_string()))?;
-            for (entry, path) in index.entries_mut_with_paths() {
-                if let Some((id, stat)) = stats.get(&path.to_vec()) {
-                    if *id == entry.id {
-                        entry.stat = *stat;
-                        continue;
-                    }
-                }
-                let changed = std::str::from_utf8(path)
-                    .ok()
-                    .filter(|p| tree.contains_key(*p))
-                    .and_then(|p| self.changes.binary_search_by(|c| c.as_str().cmp(p)).ok());
-                if let Some(i) = changed {
-                    let file = self.dir.join(format!("{side}-{i}"));
-                    let meta = gix::index::fs::Metadata::from_path_no_follow(&file)?;
-                    entry.stat = Stat::from_fs(&meta).map_err(io::Error::other)?;
-                }
-            }
-            index.set_path(&to);
-            index
-                .write(Default::default(), gix::fs::SharedPermissions::default())
-                .map_err(|e| io::Error::other(e.to_string()))?;
+                self.work.join(path)
+            };
+            let meta = gix::index::fs::Metadata::from_path_no_follow(&file)?;
+            entry.stat = Stat::from_fs(&meta).map_err(io::Error::other)?;
         }
-        Ok(())
+        index.set_path(&to);
+        index
+            .write(Default::default(), gix::fs::SharedPermissions::default())
+            .map_err(|e| io::Error::other(e.to_string()))
     }
 
     /// Puts the changed paths, then the index, to one side. Only what holds the other side's content is replaced: a
@@ -696,7 +798,7 @@ impl<'a> Staged<'a> {
             if blob(target, path).is_some() || !holds(self.work, &self.store, path, Some(id))? {
                 continue;
             }
-            step()?;
+            step(Op::Change)?;
             let at = self.work.join(path);
             fs::remove_file(&at)?;
             let mut parent = at.parent();
@@ -715,7 +817,7 @@ impl<'a> Staged<'a> {
             // Deepest first: a path sorts after its parent.
             for dir in made.difference(&kept).collect::<Vec<_>>().into_iter().rev() {
                 if metadata(self.work, dir)?.is_some_and(|m| m.is_dir()) {
-                    step()?;
+                    step(Op::Change)?;
                     if fs::remove_dir(self.work.join(dir)).is_ok() {
                         touched.extend(self.work.join(dir).parent().map(Path::to_path_buf));
                     }
@@ -740,7 +842,7 @@ impl<'a> Staged<'a> {
             for part in parts {
                 dir.push(part);
                 if !repo::exists(&dir) {
-                    step()?;
+                    step(Op::Change)?;
                 }
                 if !repo::ensure_real_dir(&dir)? {
                     // Something of the user's is where a directory has to be: the file is not restored.
@@ -753,7 +855,7 @@ impl<'a> Staged<'a> {
             }
             if repo::is_real_dir(&at) {
                 // An empty directory gives way; one with something of the user's stays, and the file is not restored.
-                step()?;
+                step(Op::Change)?;
                 if let Err(e) = fs::remove_dir(&at) {
                     if direction == Direction::Back {
                         continue;
@@ -761,7 +863,7 @@ impl<'a> Staged<'a> {
                     return Err(e);
                 }
             }
-            step()?;
+            step(Op::Change)?;
             fs::rename(self.dir.join(format!("{side}-{i}")), &at)?;
             touched.extend(at.parent().map(Path::to_path_buf));
         }
@@ -772,11 +874,11 @@ impl<'a> Staged<'a> {
         }
         let dot_git = self.work.join(".git");
         let replace = match direction {
-            Direction::Forward => true,
+            Direction::Forward => !index_matches(self.work, &self.new),
             Direction::Back => index_matches(self.work, &self.new),
         };
         if replace {
-            step()?;
+            step(Op::Change)?;
             fs::rename(
                 self.dir.join(format!("index-{side}")),
                 dot_git.join("index"),
@@ -797,7 +899,7 @@ impl<'a> Staged<'a> {
         if !repo::ensure_real_dir(&tags)? {
             return Err(io::Error::other("refs/tags is not a directory"));
         }
-        step()?;
+        step(Op::Change)?;
         match repo::link_new(&self.dir.join("tag"), &tags.join(name)) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
             _ => crate::datadir::sync_dir(&tags),
@@ -819,7 +921,7 @@ impl<'a> Staged<'a> {
         if branch_value(self.work, &self.moving.branch).as_deref() != Some(&self.moving.from) {
             return Err(io::Error::other("the branch moved meanwhile"));
         }
-        step()?;
+        step(Op::Change)?;
         fs::rename(self.dir.join("ref"), dir.join(name))?;
         crate::datadir::sync_dir(&dir)
     }
@@ -831,14 +933,11 @@ impl<'a> Staged<'a> {
     }
 
     /// Whether a cut-off move can be finished: nothing but its own steps happened since.
-    fn can_continue(&self) -> io::Result<bool> {
-        let Some(repository) = open_copy(self.work) else {
-            return Ok(false);
-        };
+    fn can_continue(&self, repository: &gix::Repository) -> io::Result<bool> {
         let on_branch = head_branch(self.work).as_deref() == Some(&self.moving.branch);
         if !on_branch
             || branch_value(self.work, &self.moving.branch).as_deref() != Some(&self.moving.from)
-            || busy(&repository, self.work, Some(&self.moving.branch))
+            || busy(repository, self.work, Some(&self.moving.branch))
             || !(index_matches(self.work, &self.old) || index_matches(self.work, &self.new))
         {
             return Ok(false);
@@ -871,16 +970,25 @@ fn do_move(
     moving: Moving,
     step: &mut Step,
 ) -> io::Result<()> {
-    let staged = Staged::stage(root, work, &moving, step)?;
+    repo::remove_any(&root.join("js").join(STAGE))?;
+    let staged = Staged::load(root, work, &moving)?;
+    staged.prepare(Need::Both, step)?;
     record.moving = Some(moving.clone());
-    write_record(root, record, step)?;
+    if let Err(e) = write_record(root, record, step) {
+        // Nothing in the folder has changed, and no journal may say otherwise: the write may have landed.
+        record.moving = None;
+        let _ = fs::remove_file(record_path(root));
+        return Err(e);
+    }
     if let Err(e) = staged.forward(step) {
         return Err(undo(root, &staged, record, step, e));
     }
-    finish(root, record, step)
+    finish(root, record, step);
+    Ok(())
 }
 
-/// After `error` in a move: rolls back unless the branch already moved. Returns the error.
+/// After `error` in a move: rolls back unless the branch already moved. Returns the error. A rollback that fails leaves
+/// the journal for the next start.
 fn undo(
     root: &Path,
     staged: &Staged,
@@ -891,53 +999,86 @@ fn undo(
     let moved =
         branch_value(staged.work, &staged.moving.branch).as_deref() == Some(&staged.moving.to);
     if moved {
-        // Only the sync after the rename failed. The next start finishes the record.
-        record.done = Some(staged.moving.to.clone());
+        // Only the sync after the rename failed.
+        finish(root, record, step);
         return error;
     }
-    let undone = staged.place(Direction::Back, step).and_then(|()| {
-        record.moving = None;
-        write_record(root, record, step)
-    });
-    if let Err(e) = undone {
-        log::error!(target: "pidroid::jsbuild", "putting the source folder back: {e}");
-        record.moving = Some(staged.moving.clone());
+    match roll_back(staged, step) {
+        Ok(()) => close_journal(root, record, step),
+        Err(e) => {
+            log::error!(target: "pidroid::jsbuild", "putting the source folder back: {e}")
+        }
     }
     error
 }
 
+fn roll_back(staged: &Staged, step: &mut Step) -> io::Result<()> {
+    staged.prepare(Need::Only(Direction::Back), step)?;
+    staged.place(Direction::Back, step)
+}
+
 /// Records a finished move.
-fn finish(root: &Path, record: &mut Record, step: &mut Step) -> io::Result<()> {
+fn finish(root: &Path, record: &mut Record, step: &mut Step) {
     record.done = record.moving.take().map(|m| m.to);
     record.behind = None;
     record.failed = None;
-    write_record(root, record, step)
+    close_journal(root, record, step);
 }
 
-/// Finishes or rolls back the move a start found recorded.
+/// Fails if a file that says where `HEAD` and `branch` point is there but cannot be read, so that a passing error is
+/// not taken for the branch having gone elsewhere.
+fn refs_readable(work: &Path, branch: &str) -> io::Result<()> {
+    let dot_git = work.join(".git");
+    for name in ["HEAD", "packed-refs", branch] {
+        match fs::read(dot_git.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Finishes or rolls back the move a start found recorded, or drops it when the folder is no longer where the move left
+/// it. An error, and a repository that cannot be opened, leave the journal for a later start.
 fn recover(root: &Path, work: &Path, record: &mut Record, step: &mut Step) -> io::Result<()> {
     let Some(moving) = record.moving.clone() else {
         return Ok(());
     };
+    if !moving.branch.starts_with("refs/heads/") {
+        close_journal(root, record, step);
+        return Ok(());
+    }
+    let Some(repository) = open_copy(work) else {
+        return Ok(());
+    };
+    refs_readable(work, &moving.branch)?;
+    let value = branch_value(work, &moving.branch);
+    if value.as_deref() == Some(&moving.to) {
+        finish(root, record, step);
+        return Ok(());
+    }
     let store = git::open_isolated(&repo::store_dir(root)).map_err(other)?;
-    let known = [&moving.from, &moving.to]
-        .iter()
-        .all(|hex| parse(hex).is_ok_and(|id| shipped(root, &store, id).unwrap_or(false)));
-    if !known || open_copy(work).is_none() || !moving.branch.starts_with("refs/heads/") {
-        record.moving = None;
-        return write_record(root, record, step);
+    let mut known = head_branch(work).as_deref() == Some(&moving.branch)
+        && value.as_deref() == Some(&moving.from);
+    for hex in [&moving.from, &moving.to] {
+        known = known && shipped(root, &store, parse(hex)?)?;
     }
-    if branch_value(work, &moving.branch).as_deref() == Some(&moving.to) {
-        return finish(root, record, step);
+    if !known {
+        close_journal(root, record, step);
+        return Ok(());
     }
-    let staged = Staged::stage(root, work, &moving, step)?;
-    if !staged.can_continue()? {
-        staged.place(Direction::Back, step)?;
-        record.moving = None;
-        return write_record(root, record, step);
+    let staged = Staged::load(root, work, &moving)?;
+    if !staged.can_continue(&repository)? {
+        roll_back(&staged, step)?;
+        close_journal(root, record, step);
+        return Ok(());
     }
-    if let Err(e) = staged.forward(step) {
+    let forward = staged
+        .prepare(Need::Only(Direction::Forward), step)
+        .and_then(|()| staged.forward(step));
+    if let Err(e) = forward {
         return Err(undo(root, &staged, record, step, e));
     }
-    finish(root, record, step)
+    finish(root, record, step);
+    Ok(())
 }

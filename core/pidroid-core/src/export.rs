@@ -1115,14 +1115,28 @@ fn restore_inner(
         }
     }
     // 5. Commit (one rename), then delete what was replaced.
+    // The restored source folder has not been looked at: the record goes with what is replaced, in the same commit.
+    if has(Part::Files) {
+        let record = crate::jsbuild::follow::RECORD_PATH;
+        match std::fs::rename(root.join(record), replaced.join(record)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                let rollback = roll_back_restore(root);
+                return Err(ExportError::Io(format!(
+                    "setting the source folder's record aside: {e} (rollback: {rollback:?})"
+                )));
+            }
+            _ => {}
+        }
+    }
     let done = root.join(REPLACED_DONE);
     std::fs::rename(&replaced, &done).map_err(io_err(&replaced))?;
+    moves += 1;
+    if stop_after == Some(moves) {
+        cleanup.0 = None;
+        return Err(ExportError::Io("restore stopped by test hook".into()));
+    }
     sync_dir(root).map_err(io_err(root))?;
     let _ = std::fs::remove_dir_all(&done);
-    // The restored source folder has not been looked at.
-    if has(Part::Files) {
-        crate::jsbuild::follow::forget(root);
-    }
     // The live proposals' rows were replaced by the archive's (none, see `stage`): their
     // staged files go too (P10). Whatever is left, `ExtensionStore::new` removes.
     if has(Part::Extensions) {

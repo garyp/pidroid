@@ -249,19 +249,6 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
     if more > 0 {
         list.push_str(&format!(" and {more} more"));
     }
-    // The ref's name: 12 hex digits, or two groups of them joined by a dash.
-    let rebased: String = detail["rebased"]
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| c.is_ascii_hexdigit() || *c == '-')
-        .take(25)
-        .collect();
-    let rebased = if rebased.is_empty() {
-        base.clone()
-    } else {
-        rebased
-    };
     let rebase =
         format!("Ask the assistant to rebase your branch onto the tag pidroid-base-{base}.");
     match detail["result"].as_str() {
@@ -283,13 +270,19 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
                 ),
             )
         }
-        Some("applied") => (
-            "Your code changes were carried over".into(),
-            format!(
-                "PiDroid was updated, and your changes to its own code were carried over to the new version (ref \
-                 pidroid/rebased/{rebased}). Move your branch there before your next change."
-            ),
-        ),
+        Some("applied") => {
+            let mut body = String::from(
+                "PiDroid was updated, and your changes to its own code were carried over to the new version.",
+            );
+            // `current`: whether the source folder is at the new version (`crate::jsbuild::follow`).
+            if detail["current"] != true {
+                body.push_str(
+                    " Your source folder (/files/repos/pidroid) doesn't have them on the new version yet; ask the \
+                     assistant to bring it up to date. Your work will be kept.",
+                );
+            }
+            ("Your code changes were carried over".into(), body)
+        }
         Some("unchecked") => (
             "Your code changes were set aside".into(),
             format!(
@@ -952,22 +945,23 @@ mod tests {
 
     #[test]
     fn source_update_texts() {
-        let (title, body) = notice_text(&notice(
-            NoticeKind::SourceUpdate,
-            json!({"result": "applied", "base": "0123456789ab", "rebased": "0123456789ab"}),
-        ));
+        let applied = |current: bool| {
+            notice_text(&notice(
+                NoticeKind::SourceUpdate,
+                json!({"result": "applied", "base": "0123456789ab", "rebased": "0123456789ab", "current": current}),
+            ))
+        };
+        let (title, body) = applied(true);
         assert_eq!(title, "Your code changes were carried over");
         assert_eq!(
             body,
-            "PiDroid was updated, and your changes to its own code were carried over to the new version (ref pidroid/rebased/0123456789ab). Move your branch there before your next change."
+            "PiDroid was updated, and your changes to its own code were carried over to the new version."
         );
-        let (_, body) = notice_text(&notice(
-            NoticeKind::SourceUpdate,
-            json!({"result": "applied", "base": "0123456789ab", "rebased": "0123456789ab-fedcba987654"}),
-        ));
-        assert!(
-            body.contains("(ref pidroid/rebased/0123456789ab-fedcba987654)"),
-            "{body}"
+        let (title, body) = applied(false);
+        assert_eq!(title, "Your code changes were carried over");
+        assert_eq!(
+            body,
+            "PiDroid was updated, and your changes to its own code were carried over to the new version. Your source folder (/files/repos/pidroid) doesn't have them on the new version yet; ask the assistant to bring it up to date. Your work will be kept."
         );
         let (title, body) = notice_text(&notice(
             NoticeKind::SourceUpdate,

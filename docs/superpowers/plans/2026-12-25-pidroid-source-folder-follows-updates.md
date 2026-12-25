@@ -36,7 +36,11 @@ These are part of the plan; the sections below follow them.
    injected error at each step leaves the folder all old or all new.
 2. **"In a store pack" means "shipped"** only while nothing else writes packs there. `repo.rs`'s module comment states
    the rule, a comment and a test hold it, and `pid-nbhj` (store pruning) notes that it could repack users' commits.
-3. The `applied` Inbox text is unchanged.
+3. The `applied` Inbox item asks for no git step by hand. When the source folder is current after `follow`: "PiDroid
+   was updated, and your changes to its own code were carried over to the new version." Otherwise it goes on: "Your
+   source folder (/files/repos/pidroid) doesn't have them on the new version yet; ask the assistant to bring it up to
+   date. Your work will be kept." `own-code.md` tells the agent where the carried-over commits are
+   (`refs/pidroid/rebased/<new>`), in "Change the code" and "After a PiDroid update".
 4. Only a `HEAD` under `refs/heads/` moves; any other symbolic `HEAD` is detached. `is_ancestor` returning `TooLarge`
    (or any error) means "not an ancestor": the folder is behind (`commits`), never an error.
 5. `Why::Failed` is a failed write: retried at each start, at most one Inbox item per version, reason "PiDroid could
@@ -51,7 +55,7 @@ These are part of the plan; the sections below follow them.
    read `own-code.md` "After a PiDroid update" first. The steps are only in `own-code.md`, including: if
    `pidroid/rebased/<new>` exists, start there instead of cherry-picking again.
 
-Also: `agent.rs` and `export.rs` use only `follow`, `owed_notice`, `clear_notice` and `forget` (`Plan`, `Why` and
+Also: `agent.rs` and `export.rs` use only `follow`, `is_current`, `owed_notice`, `clear_notice` and `RECORD_PATH` (`Plan`, `Why` and
 `evaluate` are private, tested in `follow/tests.rs`); the gix-level helpers are in `git.rs` beside `files_under`;
 `iso-fs.ts` takes only `envFs`, its types and `FsError` (`addKeepingSymlinks` stays, no re-export);
 `pidroid-source.json` is a general fact about the app; no code comment relies on what an interface bump does to edits.
@@ -180,7 +184,8 @@ struct Record {                       // <data>/js/working-copy.json
 pub fn follow(root: &Path, vfs_files: &Path, to: ObjectId) -> io::Result<()>;
 pub fn owed_notice(root: &Path) -> Option<serde_json::Value>;   // the SourceUpdate detail
 pub fn clear_notice(root: &Path);
-pub fn forget(root: &Path);                                     // restore
+pub fn is_current(vfs_files: &Path, to: &str) -> bool;          // for the `applied` item
+pub(crate) const RECORD_PATH: &str;                             // restore sets the record aside
 ```
 
 - [ ] **Step 1: failing tests.**
@@ -200,8 +205,8 @@ pub fn forget(root: &Path);                                     // restore
   - `cut_then_another_update`: cut moving v1 to v2, start with v3: ends at v3.
 - [ ] **Step 2:** run Task 1's command and `cargo nextest run -p pidroid-core --lib jsbuild::follow`: FAIL.
 - [ ] **Step 3: implement.** `follow`:
-  1. `remove_any(<data>/js/follow.tmp)` and recreate it (same file system as `/files`; no temp file ever appears in
-     the work tree).
+  1. With no `moving`, remove `<data>/js/follow.tmp` (it is on the same file system as `/files`; no temp file ever
+     appears in the work tree). With one, keep it: recovery reuses what was staged and so needs no free space.
   2. If `moving` is set, recover (below). If `done == to`, return.
   3. `evaluate`. `Skip`: return without recording. `Current`: `done = to`, `behind = None`. `Behind(why)`:
      `done = to`, `behind = Some`. `Move`: write `moving`, then apply.
@@ -211,13 +216,17 @@ pub fn forget(root: &Path);                                     // restore
   index (`index_from_tree(to)`, stats from the written files, written under `follow.tmp`, renamed over
   `.git/index`); write `.git/refs/heads/<branch>` after re-reading that it still names `from`; record
   `done = to`, `moving = None`.
-  Recovery (`moving = {branch, from, to}`; `from` and `to` must be shipped): if the branch is `to`, finish the
-  record. Else it may continue only if `HEAD` names `branch`, the branch is `from`, no operation is in progress, the
-  index equals the tree of `from` or `to`, and each differing path holds the old or new content (absent counts for
-  added and deleted paths). Then apply again. Otherwise roll back: each path holding the **new** content gets the old
-  (added ones are removed), the index is restored if it equals `to`'s tree, then `moving = None`.
+  Recovery (`moving = {branch, from, to}`): a repository that cannot be opened, or any read that fails, keeps the
+  journal for a later start. If the branch is `to`, finish the record. Unless `HEAD` names `branch`, the branch is
+  `from`, and `from` and `to` are shipped, drop the journal without touching the folder: what is there is the user's.
+  Else it may continue only if no operation is in progress, the index equals the tree of `from` or `to`, and each
+  differing path holds the old or new content (absent counts for added and deleted paths). Then apply again, staging
+  only what is still to be placed and reusing staged files whose hash matches. Otherwise roll back: each path holding
+  the **new** content gets the old (added ones are removed), the index is restored if it equals `to`'s tree, then
+  `moving = None`.
   An `io::Error` after `moving` is recorded rolls back at once, unless the branch already names `to`; a rollback that
-  fails leaves the journal for the next start. A bad record file is deleted.
+  fails leaves the journal for the next start. When the record of a finished or rolled-back move cannot be written,
+  the record file is deleted, so the move is never carried out again over later work. A bad record file is deleted.
 - [ ] **Step 4:** both commands PASS. **Step 5:** commit `Move an untouched source folder to the new version (pid-rl03)`.
 
 ## Task 3: Start wiring, the Inbox item, restore
@@ -237,8 +246,9 @@ pub fn forget(root: &Path);                                     // restore
     fail the start). `reconcile_after_update` returns whether it filed an item. If not, file
     `NoticeKind::SourceUpdate` with `follow::owed_notice`. Call `clear_notice` after filing, or when reconciliation
     filed its own (it already says how to catch up).
-  - `export.rs`: after the restore's commit rename, when files were restored, `follow::forget(root)`, so the restored
-    folder is evaluated. The record is not in the export allowlist.
+  - `export.rs`: just before the restore's commit rename, when files are restored, the record moves into
+    `.replaced/`, so the restored folder is evaluated; a restore rolled back puts it back (`datadir.rs`). The record is
+    not in the export allowlist.
   - `inbox.rs`, `source_update_text`, new arm `Some("behind")`.
     Title: **Your PiDroid source folder is behind**. Body:
     "PiDroid itself is up to date, but your source folder (/files/repos/pidroid) still has the older version because
@@ -264,7 +274,7 @@ pub fn forget(root: &Path);                                     // restore
   - `source-edit`: `sections: [section("pidroid_source", render)]`, `render(input, context)` as the `tickets`
     section does (Pi Durable README "System Prompt"). Read the resource, `git.resolveRef("HEAD")`; equal: nothing;
     else `git.isDescendent({oid: head, ancestor: base, depth: 1000})` (it is false for equal ids); a thrown error
-    counts as not descending. Memoize by `head + base`, so the shipped pack is read once, not on every request. Any
+    counts as not descending and is not remembered. Memoize by `head + base`, so the shipped pack is read once, not on every request. Any
     other failure renders nothing.
   - Section text:
     > The PiDroid source in /files/repos/pidroid is older than the installed app, so files there may be outdated. To

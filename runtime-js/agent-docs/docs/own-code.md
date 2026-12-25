@@ -13,7 +13,9 @@ files under `runtime-js/src/` are.
    example `runtime-js/src/builtins/fs-search/index.ts`. Edit the files with the file tools, add files by creating them
    and delete files with `git rm`. A built-in's `package.json` is editable, but its `name` must equal its directory.
 2. Commit with the `git` tool, on any branch. The commit must be based on the version of PiDroid that is installed:
-   after an update, rebase onto the newest `pidroid-base-*` tag.
+   after an update, rebase onto the newest `pidroid-base-*` tag. If the update carried installed changes over
+   (`refs/pidroid/rebased/<12 hex digits>` of the new version exists) and your branch lacks them, start from that ref,
+   or your change would drop them.
 3. Call `propose_source_change` with a short description (at most 300 characters) and, if the commit is not `HEAD`,
    a `ref`: a branch, a tag or a 40-digit commit id. PiDroid takes the commit's `runtime-js/src`, builds it, and runs a
    smoke test in a sandbox: boot, one turn, one tool call, one A2UI render, the tool views and the built-in names. A

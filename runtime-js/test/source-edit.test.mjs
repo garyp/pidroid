@@ -187,6 +187,18 @@ test("the_note_when_head_lacks_the_installed_version_and_gone_after_checkout", a
   assert.equal(await r.note(), undefined);
 });
 
+test("a_walk_that_failed_is_tried_again", async () => {
+  const r = await repository();
+  const base = await r.commit("shipped", []);
+  r.info(base);
+  const head = await r.commit("mine");
+  const object = r.real(`${m.REPOSITORY}/.git/objects/${head.slice(0, 2)}/${head.slice(2)}`);
+  fs.renameSync(object, `${object}.away`);
+  assert.match(await r.note(), /older than the installed app/);
+  fs.renameSync(`${object}.away`, object);
+  assert.equal(await r.note(), undefined);
+});
+
 test("no_note_without_the_source_info_or_the_repository", async () => {
   const r = await repository();
   await r.commit("old", []);

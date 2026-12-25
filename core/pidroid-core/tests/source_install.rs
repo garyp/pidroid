@@ -1063,6 +1063,7 @@ async fn update_with_a_clean_change_carries_it_over() {
             "result": "applied",
             "base": &u.base.repo_commit[..12],
             "rebased": &u.base.repo_commit[..12],
+            "current": true,
         })]
     );
     assert!(agent
@@ -2020,6 +2021,8 @@ async fn the_reconcile_item_replaces_the_behind_item() {
     let notices = update_notices(&agent);
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert_eq!(notices[0]["result"], "applied");
+    // The folder holds the change on the old version, so the item says it is not on the new one there.
+    assert_eq!(notices[0]["current"], false);
     assert_eq!(git_env(&work, &["rev-parse", "HEAD"], &[]), u.tip());
     within("close", agent.close()).await.unwrap();
     let agent = restart(dir.path(), cfg).await;

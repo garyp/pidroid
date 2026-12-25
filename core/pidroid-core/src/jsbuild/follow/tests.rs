@@ -618,17 +618,6 @@ fn behind_is_recorded_once_and_again_after_the_next_update() {
 }
 
 #[test]
-fn forget_looks_again() {
-    let env = Env::new();
-    env.seed(V1);
-    let v2 = env.seed(V2);
-    env.follow(&v2);
-    forget(env.root());
-    assert_eq!(env.record(), Record::default());
-    forget(env.root());
-}
-
-#[test]
 fn a_bad_record_is_dropped() {
     let env = Env::new();
     env.seed(V1);
@@ -644,7 +633,7 @@ fn low_storage_begins_no_move_and_records_nothing() {
     env.seed(V1);
     let v2 = env.seed(V2);
     let before = snapshot(&env.work());
-    follow_with(env.root(), &env.files(), &v2, &|_| Ok(0), &mut || Ok(())).unwrap();
+    follow_with(env.root(), &env.files(), &v2, &|_| Ok(0), &mut |_| Ok(())).unwrap();
     assert_eq!(snapshot(&env.work()), before);
     assert_eq!(env.record(), Record::default());
     env.follow(&v2);
@@ -669,7 +658,7 @@ fn uncut() -> (usize, BTreeMap<String, Vec<u8>>, String) {
         &env.files(),
         &v2,
         &|_| Ok(u64::MAX),
-        &mut || {
+        &mut |_| {
             steps += 1;
             Ok(())
         },
@@ -698,7 +687,7 @@ fn cut_at_every_step_then_restart() {
                 &env.files(),
                 &v2,
                 &|_| Ok(u64::MAX),
-                &mut || {
+                &mut |_| {
                     at += 1;
                     assert!(at != n, "cut");
                     Ok(())
@@ -736,7 +725,7 @@ fn an_error_at_every_step_leaves_the_folder_whole() {
             &env.files(),
             &v2,
             &|_| Ok(u64::MAX),
-            &mut || {
+            &mut |_| {
                 at += 1;
                 if at == n {
                     Err(io::Error::other("no space"))
@@ -745,7 +734,8 @@ fn an_error_at_every_step_leaves_the_folder_whole() {
                 }
             },
         );
-        assert!(result.is_err(), "step {n}");
+        // The last step, recording a move that is done, is the only one whose failure is not the move's.
+        assert!(result.is_err() || n == steps, "step {n}");
         if env.git(&["rev-parse", "main"]) == v1 {
             rolled_back += 1;
             assert_eq!(snapshot(&env.work()), before, "step {n}");
@@ -782,7 +772,7 @@ fn a_write_that_keeps_failing_gets_one_item_and_is_tried_each_start() {
             &env.files(),
             &v2,
             &|_| Ok(u64::MAX),
-            &mut || {
+            &mut |_| {
                 at += 1;
                 if at == 3 {
                     Err(io::Error::other("no space"))
@@ -810,7 +800,7 @@ fn a_write_that_keeps_failing_gets_one_item_and_is_tried_each_start() {
 fn cut_midway(env: &Env, to: &str) {
     let a = env.work().join("a.txt");
     let cut = catch_unwind(AssertUnwindSafe(|| {
-        follow_with(env.root(), &env.files(), to, &|_| Ok(u64::MAX), &mut || {
+        follow_with(env.root(), &env.files(), to, &|_| Ok(u64::MAX), &mut |_| {
             assert!(std::fs::read_to_string(&a).unwrap() == "one\n", "cut");
             Ok(())
         })
@@ -846,4 +836,168 @@ fn cut_then_another_update() {
     assert_eq!(env.git(&["rev-parse", "main"]), v3);
     assert_eq!(env.git(&["status", "--porcelain"]), "?? notes.txt");
     assert_eq!(env.why(), None);
+}
+
+/// `follow` with the steps `fail` picks failing.
+fn follow_failing(env: &Env, to: &str, mut fail: impl FnMut(usize, Op) -> bool) -> io::Result<()> {
+    let mut at = 0;
+    follow_with(env.root(), &env.files(), to, &|_| Ok(u64::MAX), &mut |op| {
+        at += 1;
+        if fail(at, op) {
+            Err(io::Error::other("no space"))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// Only the last write, the record of the finished move, fails; then the user commits.
+#[test]
+fn a_finished_move_that_could_not_be_recorded_is_not_redone_over_later_work() {
+    let (steps, ..) = uncut();
+    let (env, v2) = ready();
+    follow_failing(&env, &v2, |n, _| n == steps).ok();
+    assert_eq!(env.git(&["rev-parse", "main"]), v2);
+    env.write("a.txt", "mine\n");
+    env.git(&["add", "a.txt"]);
+    env.git(&["commit", "-q", "-m", "mine"]);
+    let mine = state(&env);
+    env.follow(&v2);
+    assert_eq!(state(&env), mine);
+}
+
+/// A move step fails, the rollback succeeds and only its record's write fails.
+fn rolled_back_without_a_record() -> (Env, String) {
+    let (env, v2) = ready();
+    let a = env.work().join("a.txt");
+    let (mut failed, mut recorded) = (false, false);
+    let result = follow_failing(&env, &v2, |_, op| {
+        let moved = std::fs::read_to_string(&a).is_ok_and(|t| t == "two\n");
+        if !failed {
+            failed = moved;
+            return failed;
+        }
+        // The first write that needs space after the failure is the rollback's record.
+        let now = op == Op::Alloc && !recorded;
+        recorded |= now;
+        now
+    });
+    assert!(result.is_err() && recorded);
+    assert_eq!(env.read("a.txt"), "one\n");
+    (env, v2)
+}
+
+#[test]
+fn a_rolled_back_move_leaves_a_branch_made_at_the_new_version_alone() {
+    let (env, v2) = rolled_back_without_a_record();
+    env.git(&["checkout", "-q", "-b", "new", &v2]);
+    let user = state(&env);
+    env.follow(&v2);
+    assert_eq!(state(&env), user);
+}
+
+/// The branch is still where the move started: what the user wrote there is not undone, even where it is what the new
+/// version holds.
+#[test]
+fn a_rolled_back_move_is_not_rolled_back_again_over_an_edit() {
+    let (env, v2) = rolled_back_without_a_record();
+    env.write("a.txt", "two\n");
+    env.write("gone.txt", "edited\n");
+    env.follow(&v2);
+    assert_eq!(env.read("a.txt"), "two\n");
+    assert_eq!(env.read("gone.txt"), "edited\n");
+}
+
+#[test]
+fn a_rolled_back_move_leaves_a_commit_on_the_branch_alone() {
+    let (env, v2) = rolled_back_without_a_record();
+    env.write("a.txt", "two\n");
+    env.git(&["add", "a.txt"]);
+    env.git(&["commit", "-q", "-m", "mine"]);
+    let user = state(&env);
+    env.follow(&v2);
+    assert_eq!(state(&env), user);
+}
+
+/// A move cut midway, after which the user went elsewhere: the folder is theirs.
+#[test]
+fn a_cut_move_is_dropped_once_head_left_the_branch_or_the_branch_moved() {
+    for leave in [
+        &["checkout", "-q", "--orphan", "new"][..],
+        &["commit", "-q", "--allow-empty", "-m", "mine"],
+    ] {
+        let (env, v2) = ready();
+        cut_midway(&env, &v2);
+        env.git(leave);
+        let user = state(&env);
+        env.follow(&v2);
+        assert_eq!(state(&env), user, "{leave:?}");
+        assert_eq!(env.record().moving, None, "{leave:?}");
+    }
+}
+
+/// A full disk after a cut: what the cut move staged is enough to finish it.
+#[test]
+fn a_cut_move_finishes_with_no_space_to_write_in() {
+    let (steps, files, index) = uncut();
+    for n in 1..=steps {
+        let (env, v2) = ready();
+        let cut = catch_unwind(AssertUnwindSafe(|| {
+            follow_failing(&env, &v2, |at, _| {
+                assert!(at != n, "cut");
+                false
+            })
+        }));
+        assert!(cut.is_err(), "step {n}");
+        if env.record().moving.is_none() {
+            continue;
+        }
+        follow_failing(&env, &v2, |_, op| op == Op::Alloc).unwrap();
+        let (mut have, have_index) = state(&env);
+        normalize(&mut have);
+        assert_eq!((&have, &have_index), (&files, &index), "step {n}");
+        assert_eq!(env.git(&["rev-parse", "main"]), v2, "step {n}");
+        // The journal could not be rewritten, so it is gone: nothing is redone later.
+        assert_eq!(env.record().moving, None, "step {n}");
+    }
+}
+
+/// Reading the store or the repository fails for a while: the move is kept, and finished once they can be read.
+#[test]
+fn a_passing_error_keeps_the_journal() {
+    let break_store = |env: &Env| {
+        let packs = repo::store_dir(env.root()).join("objects").join("pack");
+        let idx: Vec<PathBuf> = std::fs::read_dir(&packs)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "idx"))
+            .collect();
+        for path in &idx {
+            std::fs::rename(path, path.with_extension("away")).unwrap();
+            std::fs::create_dir(path).unwrap();
+        }
+        Box::new(move || {
+            for path in &idx {
+                std::fs::remove_dir(path).unwrap();
+                std::fs::rename(path.with_extension("away"), path).unwrap();
+            }
+        }) as Box<dyn Fn()>
+    };
+    let break_copy = |env: &Env| {
+        let config = env.work().join(".git/config");
+        let text = std::fs::read(&config).unwrap();
+        std::fs::write(&config, "[").unwrap();
+        Box::new(move || std::fs::write(&config, &text).unwrap()) as Box<dyn Fn()>
+    };
+    for broken in [&break_store as &dyn Fn(&Env) -> Box<dyn Fn()>, &break_copy] {
+        let (env, v2) = ready();
+        cut_midway(&env, &v2);
+        let mend = broken(&env);
+        let _ = follow(env.root(), &env.files(), &v2);
+        assert!(env.record().moving.is_some());
+        mend();
+        env.follow(&v2);
+        assert_eq!(env.git(&["rev-parse", "main"]), v2);
+        assert_eq!(env.git(&["status", "--porcelain"]), "?? notes.txt");
+    }
 }

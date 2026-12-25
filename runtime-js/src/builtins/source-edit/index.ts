@@ -35,8 +35,14 @@ async function lacks(fs: ReturnType<typeof envFs>, head: string, base: string): 
   const key = `${head} ${base}`;
   const known = lacking.get(key);
   if (known !== undefined) return known;
-  // A walk that fails (a history cut short, an object missing) did not find the installed version's commit.
-  const found = await git.isDescendent({ fs, dir: REPOSITORY, oid: head, ancestor: base, depth: 1000 }).catch(() => false);
+  let found: boolean;
+  try {
+    found = await git.isDescendent({ fs, dir: REPOSITORY, oid: head, ancestor: base, depth: 1000 });
+  } catch {
+    // A walk that fails (a history cut short, an object missing) did not find the installed version's commit. It may
+    // fail only for now, so it is not remembered.
+    return true;
+  }
   lacking.set(key, !found);
   return !found;
 }

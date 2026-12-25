@@ -168,7 +168,8 @@ based on `B1`):
 3. **No conflict:** the result is a new commit chain on `B2`, stored under the ref `pidroid/rebased/<new>`. Rust builds
    and smoke-tests its `runtime-js/src` exactly as a proposal, and if it passes, installs it as a new generation with no
    new approval (owner, 2026-12-16: "Install without asking after a clean rebase") and boots it. The Inbox says the
-   edits were carried over and names the ref. If the build or
+   edits were carried over and, when the source folder is not at `B2`, to ask the assistant to bring it up to date
+   (`own-code.md` tells the agent about the ref). If the build or
    smoke test fails, the base runs alone and the Inbox says why, as a conflict would.
 4. **Conflict:** the new base boots alone, the edits are kept on their old commits, and the Inbox item names the
    conflicting commit and files. From that item, the agent rebases the branch itself with isomorphic-git
@@ -178,7 +179,9 @@ based on `B1`):
    index and tracked files equal it, nothing is where the new version adds a file, and no git operation is under way.
    `jsbuild/follow.rs` does it, before step 2, once per shipped version: it stages the old and new blobs from Rust's
    store, records the move, and then only renames and deletes in the work tree, without gix checkout or filters (the
-   folder's configuration is the agent's to write); a failed or cut-off move is finished or put back. A commit is a
+   folder's configuration is the agent's to write); a failed or cut-off move is finished or put back from what was
+   staged, and a journal is dropped without touching the folder once `HEAD` has left its branch or the branch holds
+   another commit. A commit is a
    shipped one when it is in one of the store's packs, which only seeding writes. Otherwise the folder stays, the Inbox
    says why (one item per update: the replay's, when there is one), and the agent's prompt says the folder is behind
    (`source-edit`, comparing `HEAD` with `/resources/pidroid-source.json`). Commits the user made are never moved; a

@@ -1405,6 +1405,7 @@ async fn follow_source_folder(data_dir: &DataDir, repo_commit: String) {
 /// follows reports what is wrong with it (the next start tries again).
 async fn reconcile_after_update(
     data_dir: &DataDir,
+    repo_commit: Option<&str>,
     candidate_env: Arc<crate::jsbuild::CandidateEnv>,
     status: crate::jsbuild::JsStatusHub,
     policy: &PolicyStore,
@@ -1429,7 +1430,18 @@ async fn reconcile_after_update(
             None
         }
     };
-    if let Some(detail) = report.and_then(|r| r.notice_detail()) {
+    if let Some(mut detail) = report.and_then(|r| r.notice_detail()) {
+        // The item for changes carried over says more when the source folder is not at the new version.
+        if detail["result"] == "applied" {
+            let vfs_files = data_dir.vfs_root().join("files");
+            let repo_commit = repo_commit.map(str::to_string);
+            let current = tokio::task::spawn_blocking(move || {
+                repo_commit.is_some_and(|c| crate::jsbuild::follow::is_current(&vfs_files, &c))
+            })
+            .await
+            .unwrap_or(false);
+            detail["current"] = current.into();
+        }
         match policy.add_notice(NoticeKind::SourceUpdate, detail) {
             Ok(_) => {
                 // Filed: the record that it was owed goes. A cut between the two files it again, once more. The item
@@ -1749,11 +1761,13 @@ impl Agent {
         // watchdog does not see it.
         // The source repository (the store and the working copy) is seeded first: it comes from the base's shipped
         // pack, and the reconciliation reads the store.
-        if let Some(repo_commit) = seed_source_repository(&data_dir).await {
-            follow_source_folder(&data_dir, repo_commit, &cfg.disk).await;
+        let repo_commit = seed_source_repository(&data_dir).await;
+        if let Some(repo_commit) = &repo_commit {
+            follow_source_folder(&data_dir, repo_commit.clone(), &cfg.disk).await;
         }
         reconcile_after_update(
             &data_dir,
+            repo_commit.as_deref(),
             candidate_env.clone(),
             cfg.js_status.clone(),
             &policy,
