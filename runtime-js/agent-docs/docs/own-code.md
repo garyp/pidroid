@@ -71,7 +71,7 @@ To bring the folder up to date, ask the user first unless they asked you to, and
 3. If the ref `refs/pidroid/rebased/<12 hex digits>` exists for the new version, PiDroid has already carried the
    installed commits over: create your branch at it, `checkout` it, and `cherryPick` onto it only the commits it lacks.
 4. Otherwise create a branch at the tag (`branch` with `object` set to the tag), `checkout` it, and `cherryPick` each of
-   the user's commits onto it, oldest first.
+   the user's commits onto it, oldest first. Do not pass `checkout` to `branch`: that moves `HEAD` without the files.
 
 `merge` and `pull` cannot do this: the versions share no history on the phone.
 

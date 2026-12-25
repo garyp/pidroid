@@ -82,6 +82,25 @@ function toStats(info: FileInfo): Stats {
   };
 }
 
+/** The most files read at once, by every `envFs` together: the file system allows a limited number of open readers
+ * (256, shared with watches), and isomorphic-git reads all the files it compares at once. */
+const MAX_READS = 64;
+let reading = 0;
+const waiting: (() => void)[] = [];
+
+async function bounded<T>(read: () => Promise<T>): Promise<T> {
+  if (reading >= MAX_READS) await new Promise<void>(resolve => waiting.push(resolve));
+  else reading++;
+  try {
+    return await read();
+  } finally {
+    // The slot passes to the next in line, if any.
+    const next = waiting.shift();
+    if (next) next();
+    else reading--;
+  }
+}
+
 export interface IsoGitFsPromises {
   readFile(path: string, options?: string | { encoding?: string }): Promise<Uint8Array | string>;
   writeFile(path: string, data: string | Uint8Array, options?: unknown): Promise<void>;
@@ -102,8 +121,10 @@ export function envFs(env: ExecutionEnv, context: Context): { promises: IsoGitFs
   const promises: IsoGitFsPromises = {
     async readFile(path, options) {
       const encoding = typeof options === "string" ? options : options?.encoding;
-      if (encoding === "utf8" || encoding === "utf-8") return value(await env.readTextFile(path, context), path);
-      return value(await env.readBinaryFile(path, context), path);
+      if (encoding === "utf8" || encoding === "utf-8") {
+        return value(await bounded(() => env.readTextFile(path, context)), path);
+      }
+      return value(await bounded(() => env.readBinaryFile(path, context)), path);
     },
     async writeFile(path, data) {
       value(await env.writeFile(path, data, context), path);
