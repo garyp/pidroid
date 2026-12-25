@@ -22,3 +22,7 @@ Lessons from v1's local-model work, for spec §7.5 (survey of unmerged v1 branch
 **2026-12-25T12:07:29Z**
 
 Research report (pid-8w56, 2026-12-25): docs/superpowers/references/2026-12-25-local-models-research.md. Recommendations, owner decisions (section 2) and suggested next steps (section 10).
+
+**2026-12-25T12:45:57Z**
+
+Owner decisions (2026-12-25) on the research report (section 2): build Tensor NPU support in, public releases included, behind a user disclaimer while the licensing question (LiteRT #13409) is open; engines run in a separate :engine process; LiteRT-LM and llama.cpp libraries (with the litert GPU/NPU runtime libraries) approved as dependencies; the owner's Pixel 11 Pro XL has 16 GB; first version text only, designed so image input is an easy follow-up (report section 7.1); audio and speculative decoding deferred. Not ruled on: UIDT vs DownloadManager, copying Ensu code, allowing the blocked doc sites. The NPU disclaimer wording needs owner approval.
