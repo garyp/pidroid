@@ -4782,8 +4782,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             .await
             .inspect_err(|_| refused_flag.store(true, std::sync::atomic::Ordering::SeqCst))?;
         boot_phase("load");
-        // The JavaScript must speak the core's interface (this refuses an edited overlay built for
-        // another one) before anything else of it runs.
+        // The JavaScript must speak the core's interface (an edit can change the number it gives) before
+        // anything else of it runs.
         check_interface_version(rt.as_ref(), MODULE).await?;
         rt.load_module(HOST_CHECK.0, HOST_CHECK.1.into(), Trust::Bundled)
             .await?;

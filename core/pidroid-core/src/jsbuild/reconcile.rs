@@ -13,7 +13,8 @@
 //!   commit and its files ([`Outcome::Conflict`]);
 //! - a replayed change that names a host function this version has lost ([`super::host_compat`]) is a failure.
 //!
-//! A change of the interface version between the two bases does not by itself stop a replay: the check decides.
+//! A newer interface version on the new base does not by itself stop a replay: the check decides. An older one (a
+//! backup restored under an older PiDroid) is a failure, since nothing lists what that version lacks.
 //!
 //! A clean replay's last commit gives the **candidate tree** (its `runtime-js/src` against the new shipped commit's,
 //! [`super::proposal::commit_overlay`]), which is built, compiled and smoke tested ([`evaluate_candidate`]) before it
@@ -238,6 +239,9 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[
     };
     if chain.is_empty() {
         return Replay::Nothing;
+    }
+    if old.interface > manifest.interface_version {
+        return Replay::Failed("they were made on a newer version of PiDroid".into());
     }
     let mut at = onto;
     let mut commits = Vec::new();
@@ -1523,6 +1527,24 @@ mod tests {
         assert_eq!(r.outcome, Outcome::Applied);
         assert_eq!(r.replayed.len(), 1);
         assert_eq!(ev.calls(), 1, "the candidate is evaluated");
+    }
+
+    #[tokio::test]
+    async fn an_edit_from_a_newer_interface_is_set_aside_without_a_replay() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV - 1,
+        );
+        let ev = Fake::passing();
+        let r = run(&f, &ev).await;
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(why) if why.contains("newer version")),
+            "{:?}",
+            r.outcome
+        );
+        assert_eq!(ev.calls(), 0);
     }
 
     #[test]

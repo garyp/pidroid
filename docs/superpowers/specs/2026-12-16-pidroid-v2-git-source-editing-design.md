@@ -183,7 +183,8 @@ has (the smoke suite answers host calls with stand-ins, so it does not notice on
 `RETIRED_HOST_FUNCTIONS` (`core/pidroid-core/src/jsbuild/host_compat.rs`), which `tests/interface_pin.rs` keeps
 complete against `tests/host_functions.txt`, every name a release has had. A function whose arguments or reply change
 keeps passing this check, so give an incompatible one a new name. As in any update, an edited feature can pass the
-check and still fail when used.
+check and still fail when used. Edits made for a newer interface version than the app's (a backup restored under an
+older PiDroid) are set aside without a replay.
 
 The rest of today's setup step stays as it is: the write order that lets a start cut off anywhere rerun cleanly, a
 check that could not run (converter timeout, full disk) deferring to the next start without parking anything, and
