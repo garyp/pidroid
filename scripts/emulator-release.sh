@@ -430,7 +430,11 @@ save_release() {
   echo "saved the APKs of $version to $dir" >&2
 }
 
-git -C "$ROOT" fetch -q --tags origin 2>/dev/null || echo "WARNING: could not fetch tags; using the local ones" >&2
+# Stale local tags could pick the wrong last release; --from names it.
+if ! git -C "$ROOT" fetch -q --tags origin; then
+  [ -n "$FROM" ] || fail "could not fetch tags from origin (or name the old release with --from)"
+  echo "WARNING: could not fetch tags; using the local ones" >&2
+fi
 if [ "$MODE" = save ]; then
   save_release "$SAVE"
   exit 0

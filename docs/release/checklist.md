@@ -90,17 +90,26 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
   with `UPGRADE TEST PASSED`: after a stop for a hand install, `--verify` checks the stopped step alone, so do the
   steps it lists as not run too, and record them.
 - [ ] **Known limits.** The "Release" run passed; add `docs/release/known-limits.md` to the draft's notes.
-- [ ] **Publish (release-blocking: the draft is of the tested commit).** A later run replaces the draft, so read its
-  id and commit just before publishing:
+- [ ] **Publish (release-blocking: the draft is whole and of the tested commit).** A later run replaces the draft, so
+  just before publishing check that no "Release" run is unfinished (this prints nothing):
+
+  ```sh
+  gh api repos/garyp/pidroid/actions/workflows/release.yml/runs \
+    --jq '.workflow_runs[] | select(.status != "completed") | "\(.status) \(.html_url)"'
+  ```
+
+  Then read the draft's id, commit and files:
 
   ```sh
   gh api repos/garyp/pidroid/releases \
-    --jq '.[] | select(.draft and .tag_name == "v<version>") | "\(.id) \(.target_commitish)"'
+    --jq '.[] | select(.draft and .tag_name == "v<version>")
+      | "\(.id) \(.target_commitish)", (.assets[] | "\(.name) \(.state)")'
   ```
 
-  The second value must equal the full SHA of the commit the upgrade test ran on (`git rev-parse HEAD` there). If it
-  differs, do not publish: test that commit, or build a new draft. Then publish, which creates the tag `v<version>`
-  (Obtainium then sees the release): the owner taps "Publish release", or the agent runs
+  The commit must equal the full SHA of the commit the upgrade test ran on (`git rev-parse HEAD` there). If it
+  differs, do not publish: test that commit, or build a new draft. The files must include `pidroid-<version>.apk` and
+  `pidroid-<version>-symbols.zip`, both `uploaded`; otherwise build a new draft. Then publish, which creates the tag
+  `v<version>` (Obtainium then sees the release): the owner taps "Publish release", or the agent runs
   `gh api -X PATCH repos/garyp/pidroid/releases/<id> -F draft=false`.
 
 ## 4. After the release

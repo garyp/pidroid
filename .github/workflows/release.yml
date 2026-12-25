@@ -209,6 +209,20 @@ jobs:
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
             echo "replaced the earlier draft of v$NAME (release $id)" >>"$GITHUB_STEP_SUMMARY"
           done
+          created=0
           gh release create "v$NAME" --draft --target "$GITHUB_SHA" --title "PiDroid $NAME" \
-            --notes-file "$dir/release-notes.md" "$dir"/*.apk "$dir"/*.zip
+            --notes-file "$dir/release-notes.md" "$dir"/*.apk "$dir"/*.zip || created=$?
+          if [ "$created" != 0 ]; then
+            # A failed upload leaves a draft behind that lacks files: delete this run's, so that
+            # nobody publishes it.
+            partial="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq ".[] | select(.draft and .tag_name == \"v$NAME\" and .target_commitish == \"$GITHUB_SHA\") | .id")" ||
+              echo "::warning::cannot list the releases: delete any draft of v$NAME by hand"
+            for id in $partial; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" ||
+                echo "::warning::cannot delete the partial draft of v$NAME (release $id): delete it by hand"
+            done
+            echo "::error::gh release create failed (exit $created)"
+            exit "$created"
+          fi
           echo "draft of v$NAME saved: publish it once the tests pass (docs/release/checklist.md)" >>"$GITHUB_STEP_SUMMARY"
