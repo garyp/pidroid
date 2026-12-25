@@ -1,4 +1,4 @@
-// The isomorphic-git `fs` adapter (`src/builtins/git/fs.ts`) over a Node-backed `ExecutionEnv` in a temp directory,
+// The isomorphic-git `fs` adapter (`src/iso-fs.ts`) over a Node-backed `ExecutionEnv` in a temp directory,
 // then isomorphic-git itself over it.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -17,7 +17,8 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const bundled = path.join(tmp, "git-fs.mjs");
 await bundleNode({
   contents: [
-    'export { addKeepingSymlinks, envFs } from "./src/builtins/git/fs.ts";',
+    'export { addKeepingSymlinks } from "./src/builtins/git/fs.ts";',
+    'export { envFs } from "./src/iso-fs.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',

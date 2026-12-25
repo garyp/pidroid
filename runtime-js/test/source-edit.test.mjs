@@ -16,6 +16,10 @@ await bundleNode({
   contents: [
     'export { SourceEdit, REPOSITORY } from "./src/builtins/source-edit/index.ts";',
     'export { describeDerived } from "./src/derived.ts";',
+    'export { envFs } from "./src/iso-fs.ts";',
+    'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
+    'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
+    'export { default as git } from "isomorphic-git";',
   ].join("\n"),
   out,
 });
@@ -43,6 +47,7 @@ test("the_description_explains_the_git_workflow", () => {
   assert.match(d, /`git` tool/);
   assert.match(d, /`name` must equal its directory/);
   assert.match(d, /`pidroid-base-\*` tag/);
+  assert.match(d, /`pidroid_source` note/);
   assert.match(d, /`HEAD`/);
   assert.doesNotMatch(d, /draft|edit_source/);
 });
@@ -117,4 +122,76 @@ test("a_host_refusal_is_the_tool_error", async () => {
   } finally {
     useHost({});
   }
+});
+
+// The `pidroid_source` section: a real repository, its files mapped to a temp directory.
+function sourceEnv() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "source-note-"));
+  const inner = new m.NodeExecutionEnv({ cwd: root });
+  const real = p => path.join(root, p);
+  const env = new Proxy(inner, {
+    get(target, name) {
+      const value = target[name];
+      if (typeof value !== "function") return value;
+      return (p, ...rest) => value.call(target, typeof p === "string" ? real(p) : p, ...rest);
+    },
+  });
+  return { root, env, real };
+}
+
+async function repository() {
+  const s = sourceEnv();
+  const gitFs = m.envFs(s.env, m.BACKGROUND_CONTEXT);
+  const o = { fs: gitFs, dir: m.REPOSITORY };
+  fs.mkdirSync(s.real(m.REPOSITORY), { recursive: true });
+  await m.git.init({ ...o, defaultBranch: "main" });
+  const author = { name: "a", email: "a@b.invalid" };
+  const commit = async (text, parent) => {
+    fs.writeFileSync(s.real(`${m.REPOSITORY}/a.txt`), text);
+    await m.git.add({ ...o, filepath: "a.txt" });
+    return m.git.commit({ ...o, message: text, author, ...(parent === undefined ? {} : { parent }) });
+  };
+  const info = base => {
+    fs.mkdirSync(s.real("/resources"), { recursive: true });
+    fs.writeFileSync(s.real("/resources/pidroid-source.json"), JSON.stringify({ base }));
+  };
+  const note = () => m.SourceEdit.sections.find(x => x.key === "pidroid_source").render({ env: s.env }, m.BACKGROUND_CONTEXT);
+  return { ...s, o, commit, info, note };
+}
+
+test("no_note_when_head_is_or_descends_from_the_installed_version", async () => {
+  const r = await repository();
+  const base = await r.commit("shipped", []);
+  r.info(base);
+  assert.equal(await r.note(), undefined);
+  await r.commit("mine");
+  assert.equal(await r.note(), undefined);
+});
+
+test("the_note_when_head_lacks_the_installed_version_and_gone_after_checkout", async () => {
+  const r = await repository();
+  const old = await r.commit("old", []);
+  // Shipped versions have no parents on the phone.
+  const base = await r.commit("new", []);
+  r.info(base);
+  await m.git.writeRef({ ...r.o, ref: "refs/heads/main", value: old, force: true });
+  const text = await r.note();
+  assert.match(text, /older than the installed app, so files there may be outdated/);
+  assert.match(text, new RegExp(`tag pidroid-base-${base.slice(0, 12)} without touching the folder`));
+  assert.match(text, /Ask the user before changing the folder unless they asked you to\./);
+  assert.match(text, /"After a PiDroid update" in \/resources\/docs\/own-code\.md/);
+  assert.equal(text.split(/\. (?=[A-Z])/).length, 4, "at most four sentences");
+  await m.git.writeRef({ ...r.o, ref: "HEAD", value: old, force: true });
+  assert.match(await r.note(), /older than the installed app/, "detached");
+  await m.git.writeRef({ ...r.o, ref: "HEAD", value: base, force: true });
+  assert.equal(await r.note(), undefined);
+});
+
+test("no_note_without_the_source_info_or_the_repository", async () => {
+  const r = await repository();
+  await r.commit("old", []);
+  assert.equal(await r.note(), undefined);
+  r.info("0".repeat(40));
+  fs.rmSync(r.real(m.REPOSITORY), { recursive: true });
+  assert.equal(await r.note(), undefined);
 });
