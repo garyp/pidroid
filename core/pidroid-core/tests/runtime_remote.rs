@@ -6,18 +6,19 @@
 //! Needs the child binary built with test hooks (its hostile modes):
 //! `cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks`.
 
-use crate::common;
+use crate::{approvals, common};
 
 use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use pidroid_core::agent::{Agent, AgentError};
+use pidroid_core::broker::{ApprovalAnswer, ApprovalChannel, GrantScope};
 use pidroid_core::runtime::{
     json_host_fn, AgentRuntime, HostTable, Message, ModuleCode, ModuleSource, NoModules,
     QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits, Trust,
@@ -741,6 +742,91 @@ async fn child_death_idle_restarts_promptly() {
     );
     let third = factory.last_pid().unwrap();
     assert_ne!(third, second, "a fresh child");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Spawns through the wrapped factory, holding every spawn while the gate is shut.
+struct Gated {
+    shut: Mutex<bool>,
+    opened: Condvar,
+    inner: Arc<RemoteFactory>,
+}
+
+impl Gated {
+    fn set_shut(&self, shut: bool) {
+        *self.shut.lock().unwrap() = shut;
+        self.opened.notify_all();
+    }
+}
+
+impl RuntimeFactory for Gated {
+    fn chunks_in_core(&self) -> bool {
+        self.inner.chunks_in_core()
+    }
+
+    fn spawn(
+        &self,
+        limits: RuntimeLimits,
+        host: HostTable,
+        modules: Arc<dyn ModuleSource>,
+    ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
+        drop(
+            self.opened
+                .wait_while(self.shut.lock().unwrap(), |shut| *shut)
+                .unwrap(),
+        );
+        self.inner.spawn(limits, host, modules)
+    }
+}
+
+/// The runtime alone dies while a call's fetch waits on its card (the broker, with the call's
+/// token and input, lives on), and the card is allowed once before another runtime is up. The
+/// rerun's gate pass leaves the lease unopened; its identical fetch opens it and runs, with no
+/// second card.
+#[tokio::test(flavor = "multi_thread")]
+async fn rerun_after_runtime_death_runs_on_the_answer_given_while_down() {
+    let dir = tempfile::tempdir().unwrap();
+    common::install(dir.path(), &[approvals::fetcher("safe")]);
+    let (model, pages) = approvals::fetcher_servers().await;
+    let factory = remote();
+    let gated = Arc::new(Gated {
+        shut: Mutex::new(false),
+        opened: Condvar::new(),
+        inner: factory.clone(),
+    });
+    let mut cfg = approvals::fetcher_config(dir.path(), &model, &pages);
+    cfg.runtime_factory = gated.clone();
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    let card = approvals::submit_parks_on_card(&agent).await;
+
+    gated.set_shut(true);
+    let first = factory.last_pid().unwrap();
+    assert!(factory.kill_runtime_child());
+    gone(first).await;
+    ApprovalChannel::offline(approvals::offline_broker(dir.path()))
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    assert!(pages.requests().is_empty());
+    gated.set_shut(false);
+
+    // The first call may be the one that finds the runtime dead.
+    within("resume", async {
+        loop {
+            match agent.resume().await {
+                Err(AgentError::RuntimeRestarted) => {}
+                Ok(wake) if !wake.active && !wake.waiting_on_user => break,
+                Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(e) => panic!("resume: {e}"),
+            }
+        }
+    })
+    .await;
+    assert_eq!(pages.requests().len(), 1);
+    let results = tool_results(&agent).await;
+    assert!(results.iter().any(|t| t == "200 hello page"), "{results:?}");
+    assert_eq!(approvals::approval_rows(dir.path()), 1, "no second card");
+    assert!(agent.approvals().pending().unwrap().is_empty());
     within("close", agent.close()).await.unwrap();
 }
 

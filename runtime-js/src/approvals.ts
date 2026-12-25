@@ -445,9 +445,14 @@ export function leaseOf(taskId: string): string | undefined {
  * The gate pass of one run of tool call `taskId` (of `tool`), with nothing declared and the `input` the run is about to
  * get: Rust refuses one that differs from what the call is bound to. It also binds `context` to the call's lease token
  * when nothing bound it: a rerun after a restart (pi-durable 1.8.0 `dist/harness/tool.js`, the `execute` recovery
- * phase) and a wake from a tool park run `execute()` without `beforeTool`, and this pass opens the call's leases, among
- * them one an answer given while PiDroid was stopped minted, so the rerun's identical request proceeds on it. Rust
- * still authorizes every host call. The pass reports the call's conversation and thread, as the gate does, so the
+ * phase) and a wake from a tool park run `execute()` without `beforeTool`.
+ *
+ * The rerun's identical request proceeds on an answer given while the runtime was down. When the whole app restarted,
+ * the broker knows nothing of the call, and this pass opens its leases, among them the one that answer minted. When
+ * only the runtime restarted, the broker still holds the call's token and input, so this pass returns that token and
+ * opens nothing; the lease opens when the rerun's request reaches `Broker::file_approval`, which files no second card.
+ *
+ * Rust still authorizes every host call. The pass reports the call's conversation and thread, as the gate does, so the
  * rerun's host calls are attributed to the same thread and its `conversation` grants cover them (design
  * "Conversation attribution" step 3). A gate that fails or does not let the call run throws (logged).
  */
