@@ -17,3 +17,9 @@ Since 2.2.0 (pid-tv97) an installed extension's wrap of a tool it does not defin
 
 A wrapper around another extension's tool can time, retry, cache and change output; the original never runs with other input; the wrapper's own code cannot use the call's approval; tests cover each.
 
+
+## Notes
+
+**2026-12-25T22:15:29Z**
+
+Planned for the release after 2.2.0, not part of pid-40lr: no code, app doc or spec change merges before 2.2.0 is released. The plan is on branch claude/project-thread-1ua7fg until then.
