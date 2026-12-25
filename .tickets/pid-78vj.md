@@ -1,6 +1,6 @@
 ---
 id: pid-78vj
-status: in_progress
+status: closed
 deps: []
 links: [pid-cq8t, pid-fj19]
 created: 2026-12-18T14:54:02Z

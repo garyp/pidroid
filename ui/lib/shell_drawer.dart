@@ -13,8 +13,8 @@ import 'src/rust/ui/api/types.dart';
 enum ShellTab { home, inbox, chat, settings }
 
 /// The shell's navigation drawer (Material 3 [NavigationDrawer] in [Scaffold.drawer], as in
-/// Flutter 3.50.1's `navigation_drawer.dart` example): the header, Home, Inbox (with the
-/// approvals badge), Chat and Settings, then **New conversation**, a search field that filters
+/// Flutter 3.50.1's `navigation_drawer.dart` example): the header, Home, Inbox (with a
+/// badge counting what waits in it), Chat and Settings, then **New conversation**, a search field that filters
 /// the titles here case-insensitively, and one row per conversation, pinned first (then Rust's
 /// order, the most recently updated first), with its title, its relative updated time and a
 /// pin icon, and a waiting icon while an extension's dialog for it is showing or queued. A long
@@ -31,7 +31,7 @@ class ShellDrawer extends StatefulWidget {
     required this.gateway,
     required this.host,
     required this.selected,
-    required this.approvals,
+    required this.waiting,
     required this.shownId,
     required this.onDestination,
     required this.onOpen,
@@ -43,8 +43,8 @@ class ShellDrawer extends StatefulWidget {
   final Host host;
   final ShellTab selected;
 
-  /// Pending approvals: the badge on Inbox.
-  final int approvals;
+  /// What waits in the Inbox for an answer: the badge on Inbox.
+  final int waiting;
 
   /// The conversation Rust shows: its row is `selected`.
   final String? shownId;
@@ -128,7 +128,7 @@ class _ShellDrawerState extends State<ShellDrawer> {
           if (r.pinned == pinned && r.title.toLowerCase().contains(query)) r,
     ];
     final now = DateTime.now();
-    final approvals = widget.approvals;
+    final waiting = widget.waiting;
     return NavigationDrawer(
       selectedIndex: widget.selected.index,
       onDestinationSelected: _destination,
@@ -143,14 +143,14 @@ class _ShellDrawerState extends State<ShellDrawer> {
           label: Text('Home'),
         ),
         NavigationDrawerDestination(
-          icon: Badge(
-            isLabelVisible: approvals > 0,
-            label: Text('$approvals'),
+          icon: Badge.count(
+            count: waiting,
+            isLabelVisible: waiting > 0,
             child: const Icon(Icons.inbox_outlined),
           ),
-          selectedIcon: Badge(
-            isLabelVisible: approvals > 0,
-            label: Text('$approvals'),
+          selectedIcon: Badge.count(
+            count: waiting,
+            isLabelVisible: waiting > 0,
             child: const Icon(Icons.inbox),
           ),
           label: const Text('Inbox'),
