@@ -1,6 +1,6 @@
 ---
 id: pid-ntj9
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T14:46:05Z
@@ -21,3 +21,9 @@ Keep what those changes fixed: a broader grant (web search, an ordinary push, th
 
 On both cards the user can pick a lasting Allow whose text says what it covers; after it, the same kind of request runs without a card, and a search grant, an ordinary push grant or a site-wide grant alone still asks. Grants from 2.1.0 still do not cover either. The grant shows in Settings and can be removed. Shown on a run.cloud emulator, with a release-note line.
 
+
+## Notes
+
+**2026-12-25T17:24:59Z**
+
+Built on claude/project-thread-829zad. Both cards offer Once, This conversation, 1 hour and Always; the journey web_search_asks_first passed on a run.cloud emulator (x86_64, mock model, 2/2) and both cards were pictured there. Release note: 'The page fetch and force push cards can now be allowed for a conversation, an hour or always. The card says what that covers, and you can remove it in Settings.'

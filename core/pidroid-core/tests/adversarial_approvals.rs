@@ -7,6 +7,7 @@
 //! Phase 6b (Task 11) a calendar named like a button and invented or mismatched calendars.
 
 use crate::common;
+use pidroid_core::broker::GrantKind;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -970,6 +971,7 @@ async fn forged_thread_from_js() {
             verb: Verb::Call,
             path: path::parse("/device/open/https/example.a/").unwrap(),
             matching: Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Conversation,
             conversation: Some("7".into()),

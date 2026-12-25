@@ -7,7 +7,7 @@
 use crate::broker::capability::Mode;
 use crate::broker::card::{card_details, grant_sentence, grant_status};
 use crate::broker::path::{Match, Root, Verb};
-use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
+use crate::broker::{ApprovalAnswer, Grant, GrantKind, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice};
@@ -337,6 +337,7 @@ fn notice_grant(req: &Request) -> Grant {
         verb: req.verb(),
         path: crate::broker::notice_grant_path(req),
         matching: Match::Prefix,
+        kind: GrantKind::Plain,
         args_pin: None,
         mode: Mode::Allow,
         scope: GrantScope::Always,
@@ -426,9 +427,40 @@ const LASTING_FOLDER_WRITE_NOTE: &str =
 const LASTING_FOLDER_READ_NOTE: &str =
     "Allow covers any tool that reads files in this folder, not only this operation.";
 
+/// What a lasting allow of an always-ask request ([`Request::always_ask`]) covers, and its
+/// risk.
+fn always_ask_note(req: &Request) -> String {
+    let url = req.url().unwrap_or_default();
+    let note = if req.pages().is_empty() {
+        format!(
+            "Allow covers every change of this kind that any tool asks to make at {url}, not \
+             only this one, without asking. Such changes cannot be undone. You can remove this \
+             permission in Settings."
+        )
+    } else {
+        format!(
+            "Allow lets any tool that says it reads pages through {url} send requests there \
+             without asking. PiDroid does not check which pages or what is sent, and the \
+             service may follow redirects. You can remove this permission in Settings."
+        )
+    };
+    match req.covers() {
+        Some(covers) => format!("{note}\nThe tool says: \u{201c}{covers}\u{201d}"),
+        None => note,
+    }
+}
+
 /// What the card says while a lasting scope is picked, when the grant reaches further than the
 /// card's line.
-fn lasting_note(p: &PendingApproval) -> Option<&'static str> {
+fn lasting_note(p: &PendingApproval) -> Option<String> {
+    if p.request.always_ask() {
+        return Some(always_ask_note(&p.request));
+    }
+    fixed_lasting_note(p).map(str::to_owned)
+}
+
+/// [`lasting_note`] of a request that may be allowed by a prefix or exact grant.
+fn fixed_lasting_note(p: &PendingApproval) -> Option<&'static str> {
     if p.request.is_folder() {
         return Some(match p.request.verb() {
             Verb::Read => LASTING_FOLDER_READ_NOTE,
@@ -475,7 +507,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         domain: p.domain.clone(),
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
-        lasting_note: lasting_note(p).map(str::to_owned),
+        lasting_note: lasting_note(p),
         choices_title: p.picker.as_ref().map(|k| k.title.clone()),
         choices: p.picker.as_ref().map_or_else(Vec::new, |k| {
             let ticked = k.ticked();
@@ -585,7 +617,7 @@ pub(crate) fn grant_view(
         id: g.id,
         verb: g.verb.as_str().into(),
         path: g.path.to_string(),
-        matching: g.matching.as_str().into(),
+        matching: g.match_text().into(),
         sentence: grant_sentence(g),
         status: grant_status(g, now_ms, offset_secs),
         mode: crate::broker::mode_str(g.mode).into(),
@@ -767,6 +799,7 @@ mod tests {
             verb,
             path: path::parse(p).unwrap(),
             matching,
+            kind: GrantKind::Plain,
             args_pin: None,
             mode,
             scope: GrantScope::Always,

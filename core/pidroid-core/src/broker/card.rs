@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
 use super::capability::{card_arguments, Mode};
-use super::grants::{Grant, GrantScope};
+use super::grants::{Grant, GrantKind, GrantScope};
 use super::path::{Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use crate::device::decl;
@@ -389,6 +389,18 @@ pub fn grant_sentence(g: &Grant) -> String {
         Root::Net => {
             let host = path_host(path).unwrap_or_else(|| path.to_string());
             let url = || path_url(path).unwrap_or_else(|| path.to_string());
+            match g.kind {
+                GrantKind::Pages => {
+                    return format!(
+                        "Send requests to {} from any tool that says it reads pages there",
+                        url()
+                    )
+                }
+                GrantKind::Marked => {
+                    return format!("Make changes that cannot be undone at {}", url())
+                }
+                GrantKind::Plain => {}
+            }
             // A prefix grant at the site root (`/net/<scheme>/<host>/`) covers the whole host;
             // one below it covers its path and the paths below, never the whole host (final
             // review M1).

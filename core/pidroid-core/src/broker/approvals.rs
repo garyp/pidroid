@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::capability::{card_unsafe, Mode};
 use super::card::{card_description, card_what};
-use super::grants::{insert_grant, validate_spec, Leases};
+use super::grants::{insert_grant, validate_spec, GrantKind, Leases};
 use super::input::{self, Binding, InputDigest};
 use super::path::{self, Match, ResourcePath, Root, Verb};
 use super::request::Request;
@@ -587,6 +587,7 @@ impl Broker {
         Ok(match outcome {
             Outcome::Runs => {
                 self.release_input(task_id);
+                self.remember_marked(task_id, reqs);
                 GateVerdict::Allow {
                     lease: self.lease_token(task_id, tool, &at)?,
                 }
@@ -1034,6 +1035,12 @@ impl Broker {
                 verb: request.verb(),
                 path,
                 matching,
+                // A `once` lease is bound by its pin; only a lasting grant has a kind.
+                kind: if allow && scope != GrantScope::Once {
+                    GrantKind::of(&request)
+                } else {
+                    GrantKind::Plain
+                },
                 mode: if allow { Mode::Allow } else { Mode::Deny },
                 scope,
                 conversation: scope.in_conversation().then(|| thread.clone()).flatten(),
@@ -1378,6 +1385,7 @@ fn picked_specs(
             verb: req.verb(),
             path,
             matching: Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope,
             conversation: scope.in_conversation().then(|| thread.clone()).flatten(),
@@ -1392,12 +1400,8 @@ fn picked_specs(
 }
 
 /// Whether a card for `req` may offer a lasting scope at all: not on a device source that is
-/// granted once at a time only (`lasting: false`, share; preflight H17), and not on an
-/// always-ask request.
+/// granted once at a time only (`lasting: false`, share; preflight H17).
 fn lasting_offered(req: &Request) -> bool {
-    if req.always_ask() {
-        return false;
-    }
     let family = req.target().family_root();
     match family.root() {
         Root::Device => crate::device::decl::sources()
@@ -1419,6 +1423,9 @@ fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), St
     let target = req.target();
     if req.is_folder() {
         return Ok((target.clone(), Match::Files));
+    }
+    if req.always_ask() {
+        return Ok((target.clone(), Match::Exact));
     }
     if asked {
         // What a folder holds is granted as asked: by prefix it would also cover changing
@@ -1635,6 +1642,10 @@ impl Broker {
         }
         self.end_waiters(|w| w.task == task_id);
         self.made.forget(task_id);
+        self.marked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
         let now = self.clock.now_ms();
         let (ended, cancelled) = self.policy.with_tx(|tx| {
             let ended = crate::ui_runs::RunRoutes::end_in(tx, task_id)?;
@@ -1759,7 +1770,7 @@ impl Broker {
         if args.tool == REQUEST_GRANT {
             if let Some(req) = reqs
                 .iter()
-                .find(|r| !lasting_offered(r) || !always_offered(r))
+                .find(|r| r.always_ask() || !lasting_offered(r) || !always_offered(r))
             {
                 let why = if req.always_ask() {
                     "is asked about every time it is made"
@@ -2085,6 +2096,7 @@ mod tests {
                 verb: Verb::Call,
                 path: crate::broker::path::parse(path).unwrap(),
                 matching: Match::Prefix,
+                kind: GrantKind::Plain,
                 mode,
                 scope: GrantScope::Always,
                 conversation: None,
@@ -2112,25 +2124,178 @@ mod tests {
             c.what,
             "git wants to make a change that may not be reversible at github.com"
         );
-        assert!(c.once_allowed);
-        assert!(!c.always_allowed && !c.conversation_allowed && !c.site_allowed);
+        assert!(c.once_allowed && c.always_allowed);
+        assert!(!c.site_allowed);
         assert!(c.domain.is_none());
     }
 
-    /// Its card takes Once or Deny only; a Once answer lets that call run and no other.
+    /// A Once answer lets that call run and no other.
     #[test]
-    fn an_always_ask_answer_covers_its_own_call_only() {
+    fn a_once_answer_to_an_always_ask_request_covers_its_own_call_only() {
         let dir = tempfile::tempdir().unwrap();
         let b = broker(dir.path());
-        let v = check(&b, "t1", "git", marked_push());
-        let id = ApprovalId(v["approvalId"].as_str().unwrap().to_owned());
-        assert!(b
-            .answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
-            .is_err());
+        let id = ask_card(&b, "t1", marked_push());
         b.answer(&id, ApprovalAnswer::Allow(GrantScope::Once))
             .unwrap();
         assert_eq!(check(&b, "t1", "git", marked_push())["verdict"], "allow");
         assert_eq!(check(&b, "t2", "git", marked_push())["verdict"], "ask");
+    }
+
+    fn ask_card(b: &Broker, task: &str, request: Value) -> ApprovalId {
+        let v = check(b, task, "tool", request);
+        assert_eq!(v["verdict"], "ask", "{v}");
+        ApprovalId(v["approvalId"].as_str().unwrap().to_owned())
+    }
+
+    const SEARCH_URL: &str = "https://search.test/mcp";
+
+    /// The plain `POST` a search declares, and a page fetch makes.
+    fn search() -> Value {
+        json!({"verb": "call", "path": "/net/https/test.search/mcp",
+               "args": {"method": "POST", "url": SEARCH_URL}})
+    }
+
+    /// The marked request a page fetch declares.
+    fn fetch(page: &str) -> Value {
+        json!({"verb": "call", "path": "/net/https/test.search/mcp",
+               "args": {"method": "POST", "url": SEARCH_URL, "always_ask": true,
+                        "pages": [page]}})
+    }
+
+    /// The same address marked, naming no pages.
+    fn marked_search() -> Value {
+        let mut r = search();
+        r["args"]["always_ask"] = json!(true);
+        r
+    }
+
+    fn parsed(v: Value) -> Request {
+        Request::try_from(serde_json::from_value::<wire::Request>(v).unwrap()).unwrap()
+    }
+
+    fn lease_of(b: &Broker, task: &str, request: Value) -> String {
+        let v = check(b, task, "tool", request);
+        assert_eq!(v["verdict"], "allow", "{v}");
+        v["lease"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_lasting_allow_on_a_fetch_card_covers_later_fetches_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let id = ask_card(&b, "t1", fetch("https://a.test/"));
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+            .unwrap();
+        // Any page, from a later call, and the plain POST that call then makes.
+        let lease = lease_of(&b, "t2", fetch("https://b.test/"));
+        b.authorize(&parsed(search()), None, Some(&lease)).unwrap();
+        // Neither a search, nor a change that names no pages, nor a path below.
+        assert_eq!(check(&b, "t3", "tool", search())["verdict"], "ask");
+        assert_eq!(check(&b, "t4", "tool", marked_search())["verdict"], "ask");
+        let mut below = fetch("https://a.test/");
+        below["path"] = json!("/net/https/test.search/mcp/x");
+        below["args"]["url"] = json!("https://search.test/mcp/x");
+        assert_eq!(check(&b, "t5", "tool", below)["verdict"], "ask");
+        // The POST is for the fetching call only, and only while it lives.
+        assert!(b.authorize(&parsed(search()), None, None).is_err());
+        b.cancel_task("t2").unwrap();
+        assert!(b.authorize(&parsed(search()), None, Some(&lease)).is_err());
+    }
+
+    #[test]
+    fn a_once_answer_to_a_fetch_card_covers_the_call_s_post() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let id = ask_card(&b, "t1", fetch("https://a.test/"));
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Once))
+            .unwrap();
+        let lease = lease_of(&b, "t1", fetch("https://a.test/"));
+        b.authorize(&parsed(search()), None, Some(&lease)).unwrap();
+        assert_eq!(check(&b, "t2", "tool", search())["verdict"], "ask");
+    }
+
+    #[test]
+    fn a_revoked_lasting_allow_no_longer_covers_the_call_or_its_post() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let id = ask_card(&b, "t1", fetch("https://a.test/"));
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+            .unwrap();
+        let lease = lease_of(&b, "t2", fetch("https://a.test/"));
+        let grants = b.admin().list().unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].kind, GrantKind::Pages);
+        b.admin().revoke(grants[0].id).unwrap();
+        assert!(b.authorize(&parsed(search()), None, Some(&lease)).is_err());
+        assert_eq!(
+            check(&b, "t3", "tool", fetch("https://a.test/"))["verdict"],
+            "ask"
+        );
+    }
+
+    #[test]
+    fn a_lasting_allow_of_a_change_covers_no_fetch_or_plain_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let id = ask_card(&b, "t1", marked_search());
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+            .unwrap();
+        assert_eq!(check(&b, "t2", "tool", marked_search())["verdict"], "allow");
+        assert_eq!(
+            check(&b, "t3", "tool", fetch("https://a.test/"))["verdict"],
+            "ask"
+        );
+        assert_eq!(check(&b, "t4", "tool", search())["verdict"], "ask");
+    }
+
+    #[test]
+    fn a_search_grant_and_a_site_grant_cover_no_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        standing(&b, Mode::Allow, "/net/https/test.search/mcp");
+        standing(&b, Mode::Allow, "/net/https/test.search/");
+        assert_eq!(check(&b, "t1", "tool", search())["verdict"], "allow");
+        assert_eq!(
+            check(&b, "t2", "tool", fetch("https://a.test/"))["verdict"],
+            "ask"
+        );
+    }
+
+    #[test]
+    fn a_deny_grant_beats_a_lasting_allow() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let id = ask_card(&b, "t1", marked_push());
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+            .unwrap();
+        standing(&b, Mode::Deny, "/net/https/com.github/");
+        assert_eq!(check(&b, "t2", "git", marked_push())["verdict"], "deny");
+    }
+
+    #[test]
+    fn settings_cannot_add_a_grant_for_always_ask_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        for kind in [GrantKind::Marked, GrantKind::Pages] {
+            let spec = GrantSpec {
+                verb: Verb::Call,
+                path: crate::broker::path::parse("/net/https/test.search/mcp").unwrap(),
+                matching: Match::Exact,
+                kind,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+                conversation: None,
+                label: None,
+            };
+            validate_spec(&spec).unwrap();
+            assert!(b.admin().set(spec.clone()).is_err());
+            assert!(validate_spec(&GrantSpec {
+                mode: Mode::Deny,
+                matching: Match::Prefix,
+                ..spec
+            })
+            .is_err());
+        }
     }
 
     /// A lease of the same call that was not minted for the marked request (a broader one,
@@ -2160,7 +2325,7 @@ mod tests {
         assert!(b.pending().unwrap().is_empty());
     }
 
-    /// `request_grant` asks for a lasting grant, which would never apply: refused, no card.
+    /// Only the request's own card grants a lasting allow of it: refused, no card.
     #[test]
     fn request_grant_for_an_always_ask_request_is_refused() {
         let dir = tempfile::tempdir().unwrap();

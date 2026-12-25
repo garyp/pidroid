@@ -2658,6 +2658,7 @@ mod tests {
     fn granted(origins: &[&str]) -> Arc<Broker> {
         use crate::broker::capability::{Defaults, Mode};
         use crate::broker::path::{Match, Verb};
+        use crate::broker::GrantKind;
         use crate::broker::{GrantScope, GrantSpec, SystemClock};
         let dir = tempfile::tempdir().unwrap().keep();
         let policy = crate::policy::PolicyStore::open(&dir.join("policy.db")).unwrap();
@@ -2669,6 +2670,7 @@ mod tests {
                     verb: Verb::Read,
                     path: crate::broker::path::net_origin(&url::Url::parse(o).unwrap()).unwrap(),
                     matching: Match::Prefix,
+                    kind: GrantKind::Plain,
                     mode: Mode::Allow,
                     scope: GrantScope::Always,
                     conversation: None,

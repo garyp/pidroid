@@ -302,7 +302,7 @@ async fn an_allowed_search_reaches_the_enclave_through_egress() {
 }
 
 /// A lasting permission given on a search card (`call POST /mcp`, the grant released versions also wrote for a fetch)
-/// covers no fetch: the fetch asks on a card of its own, which shows each address in full and offers no lasting allow.
+/// covers no fetch: the fetch asks on a card of its own, which shows each address in full.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_grant_never_covers_a_fetch() {
     let dir = tempfile::tempdir().unwrap();
@@ -333,7 +333,7 @@ async fn a_search_grant_never_covers_a_fetch() {
     let pending = agent.approvals().pending().unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].tool, "tinfoil_web_fetch");
-    assert!(!pending[0].always_allowed && !pending[0].conversation_allowed);
+    assert!(pending[0].always_allowed && pending[0].conversation_allowed);
     assert_eq!(
         pidroid_core::broker::card::card_details(&pending[0].request, None),
         [
@@ -354,6 +354,49 @@ async fn a_search_grant_never_covers_a_fetch() {
     let result = tool_results(&agent).await.pop().unwrap();
     assert!(result.contains("CapabilityDenied"), "{result}");
     assert_eq!(web.requests().len(), sent, "nothing went out for the fetch");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Always on a fetch's own card: the next fetch raises no card of its own (the attestation document, already allowed,
+/// is fetched at once).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lasting_fetch_allow_covers_the_next_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = refusing_enclave().await;
+    let agent = agent_calling_all(
+        dir.path(),
+        vec![
+            (
+                "tinfoil_web_fetch",
+                json!({"urls": ["https://a.example/p"]}),
+            ),
+            (
+                "tinfoil_web_fetch",
+                json!({"urls": ["https://b.example/q"]}),
+            ),
+        ],
+        &web,
+    )
+    .await;
+    let outcome = within("submit", agent.submit("go", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    // The first fetch's card, then the attestation fetch's: both given Always.
+    let mut cards = vec![];
+    for _ in 0..2 {
+        cards.extend(allow_all(&agent, GrantScope::Always).await);
+        within("resume", agent.resume()).await.unwrap();
+    }
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    // The second fetch ran: it ends as the first did, with the enclave's refusal.
+    let results = tool_results(&agent).await;
+    let last = results.last().expect("a tool result");
+    assert!(
+        last.contains("503") || last.contains("attest"),
+        "{results:#?}"
+    );
     within("close", agent.close()).await.unwrap();
 }
 

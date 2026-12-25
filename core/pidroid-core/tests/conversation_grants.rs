@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::path::{self, Match, Verb};
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalId, Broker, BrokerError, CapabilityError, GrantScope, GrantSpec,
     ManualClock, Request,
@@ -108,6 +109,7 @@ fn conversation_spec(verb: Verb, p: &str, mode: Mode, thread: &str) -> GrantSpec
         verb,
         path: path::parse(p).unwrap(),
         matching: Match::Prefix,
+        kind: GrantKind::Plain,
         mode,
         scope: GrantScope::Conversation,
         conversation: Some(thread.into()),
@@ -371,6 +373,7 @@ fn global_scopes_cover_every_thread_and_none() {
             verb: Verb::Write,
             path: path::parse("/fs/files").unwrap(),
             matching: Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,
@@ -384,6 +387,7 @@ fn global_scopes_cover_every_thread_and_none() {
             verb: Verb::Read,
             path: path::parse("/net/https/com.example/").unwrap(),
             matching: Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,
@@ -550,6 +554,7 @@ fn revoke_thread_grants_only_that_thread() {
             verb: Verb::Write,
             path: path::parse("/fs/files/b").unwrap(),
             matching: Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,
@@ -680,6 +685,7 @@ fn net_grant(b: &Arc<Broker>, p: &str, mode: Mode, scope: GrantScope, thread: Op
             verb: Verb::Read,
             path: path::parse(p).unwrap(),
             matching: Match::Prefix,
+            kind: GrantKind::Plain,
             mode,
             scope,
             conversation: thread.map(Into::into),

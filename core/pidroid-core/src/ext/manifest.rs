@@ -514,12 +514,15 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
         }
         TemplateTarget::Path(p) => {
             if is_placeholder(p) {
-                // The path may fill to a network one, whose `pages` argument the card shows as
-                // what the tool says it reads: not an extension template's to write.
-                if t.args.as_ref().is_some_and(|a| a.contains_key("pages")) {
+                // The path may fill to a network one, whose `pages` and `covers` arguments the
+                // card shows as the tool's statements: not an extension template's to write.
+                if let Some(k) = ["pages", "covers"]
+                    .into_iter()
+                    .find(|k| t.args.as_ref().is_some_and(|a| a.contains_key(*k)))
+                {
                     return Err(bad(
                         "args",
-                        "a request with a placeholder path cannot name pages".into(),
+                        format!("a request with a placeholder path cannot name {k}"),
                     ));
                 }
                 return Ok(());

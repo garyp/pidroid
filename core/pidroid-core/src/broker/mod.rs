@@ -47,7 +47,7 @@ pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
 use grants::Leases;
 pub(crate) use grants::{mode_str, validate_spec};
-pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec};
+pub use grants::{Grant, GrantAdmin, GrantKind, GrantScope, GrantSpec};
 use path::{Match, Root};
 pub use request::{Request, RequestError};
 
@@ -238,6 +238,9 @@ pub struct Broker {
     /// The live lease tokens ([`GateVerdict::Allow`]), in memory only: a token names its task
     /// until [`Broker::cancel_task`].
     leases: Mutex<LeaseTokens>,
+    /// The always-ask requests of each live tool call that its gate let run, in memory only:
+    /// see [`Broker::marked_allows`].
+    marked: Mutex<HashMap<String, Vec<Request>>>,
     /// Host calls waiting on a card ([`Broker::ask`]), in memory only.
     waiters: Mutex<Waiters>,
     /// The tasks of [`Broker::waiters`], sorted ([`Broker::waiting_tasks`]).
@@ -397,6 +400,7 @@ impl Broker {
             clock,
             changes: watch::Sender::new(0),
             leases: Mutex::default(),
+            marked: Mutex::default(),
             waiters: Mutex::default(),
             waiting: watch::Sender::new(Vec::new()),
             aborts: Mutex::default(),
@@ -483,7 +487,14 @@ impl Broker {
             .map_or(Leases::None, |c| Leases::Opened(&c.task));
         let thread = live.as_ref().and_then(|c| c.thread.as_deref());
         self.policy
-            .with_tx(|tx| Ok(self.evaluate(tx, req, leases, thread, false)?.0))
+            .with_tx(|tx| {
+                let (mode, _) = self.evaluate(tx, req, leases, thread, false)?;
+                let marked = match (&live, mode) {
+                    (Some(c), Mode::Ask) => self.marked_allows(tx, req, &c.task, thread, false)?,
+                    _ => None,
+                };
+                Ok(marked.map_or(mode, |g| g.mode))
+            })
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "check failed closed: {e}");
                 Mode::Deny
@@ -539,7 +550,12 @@ impl Broker {
         let decided = self.policy.with_tx(|tx| {
             if !local {
                 let leases = task.map_or(Leases::None, Leases::Opened);
-                let (mode, grant) = self.evaluate(tx, req, leases, thread, pinned)?;
+                let (mut mode, mut grant) = self.evaluate(tx, req, leases, thread, pinned)?;
+                if let (Mode::Ask, Some(task)) = (mode, task) {
+                    if let Some(g) = self.marked_allows(tx, req, task, thread, pinned)? {
+                        (mode, grant) = (g.mode, Some(g));
+                    }
+                }
                 return Ok((mode, grant.map(|g| (g.id, g.is_lease()))));
             }
             if let (Mode::Deny, grant) = self.evaluate(tx, req, Leases::None, thread, true)? {
@@ -578,6 +594,51 @@ impl Broker {
                 Err(Some(DenyReason::Default))
             }
         }
+    }
+
+    /// Keeps the always-ask requests among `reqs`, which the gate of tool call `task` let run.
+    fn remember_marked(&self, task: &str, reqs: &[Request]) {
+        let marked: Vec<Request> = reqs.iter().filter(|r| r.always_ask()).cloned().collect();
+        if marked.is_empty() {
+            return;
+        }
+        self.marked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task.to_owned(), marked);
+    }
+
+    /// The lasting grant under which tool call `task` makes the plain request `req`: one that
+    /// still allows an always-ask request of the call's that stands for it
+    /// ([`Request::covered_by_pin`]). A card's `once` answer mints a lease instead, which
+    /// [`Broker::evaluate`] counts itself.
+    fn marked_allows(
+        &self,
+        c: &Connection,
+        req: &Request,
+        task: &str,
+        thread: Option<&str>,
+        pinned: bool,
+    ) -> Result<Option<Grant>, PolicyError> {
+        let marked: Vec<Request> = self
+            .marked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task)
+            .cloned()
+            .unwrap_or_default();
+        for m in marked {
+            if m.verb() != req.verb()
+                || m.path() != req.path()
+                || !req.covered_by_pin(m.args_text())
+            {
+                continue;
+            }
+            if let (Mode::Allow, Some(g)) = self.evaluate(c, &m, Leases::None, thread, pinned)? {
+                return Ok(Some(g));
+            }
+        }
+        Ok(None)
     }
 
     /// [`Broker::authorize`] that asks (owner answer 4): a host call of the tool call lease
@@ -1777,6 +1838,7 @@ impl Broker {
                 verb: request.verb(),
                 path: notice_grant_path(&request),
                 matching: Match::Prefix,
+                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope,
                 conversation: None,
@@ -2173,6 +2235,7 @@ mod tests {
                 verb: path::Verb::Write,
                 path: path::fs("/files/repo").unwrap(),
                 matching: Match::Exact,
+                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,

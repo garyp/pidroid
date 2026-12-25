@@ -126,12 +126,16 @@ async fn git_clone_commit_push_in_the_runtime() {
     let cards = approvals.pending().unwrap();
     assert_eq!(cards.len(), 1, "{cards:?}");
     let card = &cards[0];
-    assert!(!card.always_allowed && card.once_allowed, "{card:?}");
+    assert!(card.always_allowed && card.once_allowed, "{card:?}");
     assert_eq!(
         card.agent_says.as_deref(),
         Some("Force push to branch feature")
     );
     assert!(card.what.contains("may not be reversible"), "{}", card.what);
+    assert_eq!(
+        card.request.covers(),
+        Some("force push to, or delete, any branch or tag in this repository")
+    );
     approvals
         .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
         .await

@@ -8,6 +8,7 @@ use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::card::{card_description, card_details, card_what};
 use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
 use pidroid_core::broker::site::{domain_of, subdomain_origin};
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
     CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, HopPin, ManualClock,
@@ -75,6 +76,7 @@ fn spec(verb: Verb, path: &str, matching: Match, mode: Mode, scope: GrantScope) 
         verb,
         path: p(path),
         matching,
+        kind: GrantKind::Plain,
         mode,
         scope,
         conversation: None,
@@ -2844,12 +2846,9 @@ fn a_transport_grant_does_not_cover_a_pages_request() {
             panic!("expected Ask with a {scope:?} grant");
         };
         let card = b.pending().unwrap().pop().unwrap();
-        assert!(!card.always_allowed && !card.conversation_allowed && !card.site_allowed);
+        assert!(card.always_allowed && card.conversation_allowed && !card.site_allowed);
         assert!(card.domain.is_none());
-        assert!(matches!(
-            b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Always)),
-            Err(BrokerError::InvalidGrant(_))
-        ));
+        assert_eq!(card.id, approval_id);
     }
 }
 

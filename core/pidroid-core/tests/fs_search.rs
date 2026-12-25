@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use common::{test_config, tool_details};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::vfs::DirSharedFs;
 use serde_json::{json, Value};
@@ -161,6 +162,7 @@ async fn shared_listing_asks() {
             verb: pidroid_core::broker::path::Verb::Read,
             path: pidroid_core::broker::path::parse("/fs/shared/t").unwrap(),
             matching: pidroid_core::broker::path::Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,

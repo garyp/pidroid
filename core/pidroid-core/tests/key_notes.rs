@@ -16,6 +16,7 @@ use common::{gate, test_config, within};
 use pidroid_core::agent::Agent;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
@@ -312,6 +313,7 @@ async fn grant_any_lists_every_non_provider_key() {
                 verb: pidroid_core::broker::path::Verb::Write,
                 path: pidroid_core::broker::path::surfaces(),
                 matching: pidroid_core::broker::path::Match::Prefix,
+                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,

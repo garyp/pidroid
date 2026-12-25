@@ -7,7 +7,8 @@
 // a push may do. Approvals govern the rest: a call declares `read` and `write` on the files in the directory and the page requests it
 // makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
 // repository does not cover pushing to it. A force push or remote delete declares one more request
-// (`destructivePushRequest`), which is asked about every time, whatever grants there are.
+// (`destructivePushRequest`), which no other grant covers: the user is asked, unless they chose on that card to allow
+// such pushes to the remote.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
@@ -63,13 +64,16 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+/** What a lasting allow of [`destructivePushRequest`] reaches, as its card says it. */
+const DESTRUCTIVE_COVERS = "force push to, or delete, any branch or tag in this repository";
+
 /**
  * The request a force push or a remote branch delete declares besides its ordinary ones: `call` on the remote's address
- * with `/force-push` added, marked to be asked about every time. Nothing is ever requested there; the request exists so
+ * with `/force-push` added, marked always asked. Nothing is ever requested there; the request exists so
  * the gate asks about the call itself. Only the gate enforces it: the push's own requests are the ordinary ones.
  */
 function destructivePushRequest(url: string): Request {
-  return alwaysAsk(netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`));
+  return alwaysAsk(netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`), DESTRUCTIVE_COVERS);
 }
 
 /**
@@ -242,7 +246,7 @@ const tool = defineTool({
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. `push` may be forced with `args.force: true` or may delete a remote branch " +
     "with `args.delete: true`; both need `url` and `remoteRef` (the full name, refs/heads/<branch>), the user is " +
-    "asked about each such call whatever access they have already given, and the remote's branch protection still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
+    "asked about such a call whatever other access they have given, unless they allowed these for that repository, and the remote's branch protection still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
     "the repository's default branch (github.com remotes only); when the branch already has an open pull request, the " +
     "push still happens and the result gives its URL. `op: \"updatePullRequest\"` with " +
     "`args: {number, title?, body?, url?}` changes an open pull request's title or description (`url` is the " +

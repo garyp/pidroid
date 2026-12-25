@@ -2617,6 +2617,37 @@ void journeys() {
     final grantsBefore = {for (final grant in await g.grants()) grant.id};
     await g.setProviderKey('ext-tinfoil', 'throwaway-key');
     try {
+      // Denies each attestation card until the call started after [before] answers has ended,
+      // so nothing leaves the device.
+      Future<void> denyAttestations(int before, Set<String> answered) async {
+        final end = DateTime.now().add(const Duration(seconds: 90));
+        while (_answers().length == before) {
+          if (DateTime.now().isAfter(end)) {
+            throw TimeoutException('the call did not end');
+          }
+          await tester.pump(const Duration(milliseconds: 200));
+          final next = tester
+              .widgetList<ApprovalCard>(find.byType(ApprovalCard))
+              .where((c) => !answered.contains(c.approval.id))
+              .firstOrNull;
+          if (next == null) continue;
+          final id = next.approval.id;
+          if (!next.approval.fields.any(
+            (f) => f.value.contains('/.well-known/tinfoil-attestation'),
+          )) {
+            throw StateError('an unexpected card: ${next.approval.what}');
+          }
+          answered.add(id);
+          await answerCard(
+            tester,
+            find.byWidgetPredicate(
+              (w) => w is ApprovalCard && w.approval.id == id,
+            ),
+            'Deny',
+          );
+        }
+      }
+
       await startApp(tester);
       await openNewConversation(tester);
       // The tool is deferred: the model loads it with tool_search first.
@@ -2654,32 +2685,7 @@ void journeys() {
         tester.widget<ApprovalCard>(allowed).approval.id,
       };
       await answerCard(tester, allowed, 'Allow', scope: 'Always');
-      final end = DateTime.now().add(const Duration(seconds: 90));
-      while (_answers().length == before) {
-        if (DateTime.now().isAfter(end)) {
-          throw TimeoutException('the search did not end');
-        }
-        await tester.pump(const Duration(milliseconds: 200));
-        final next = tester
-            .widgetList<ApprovalCard>(find.byType(ApprovalCard))
-            .where((c) => !answered.contains(c.approval.id))
-            .firstOrNull;
-        if (next == null) continue;
-        final id = next.approval.id;
-        if (!next.approval.fields.any(
-          (f) => f.value.contains('/.well-known/tinfoil-attestation'),
-        )) {
-          throw StateError('an unexpected card: ${next.approval.what}');
-        }
-        answered.add(id);
-        await answerCard(
-          tester,
-          find.byWidgetPredicate(
-            (w) => w is ApprovalCard && w.approval.id == id,
-          ),
-          'Deny',
-        );
-      }
+      await denyAttestations(before, answered);
 
       // The fetch still asks, on a card that shows both addresses whole.
       before = await callTool(tester, 'tool_search', {
@@ -2706,20 +2712,26 @@ void journeys() {
           find.descendant(of: fetch, matching: find.text(page)),
         );
       }
-      for (final key in ['scope-1h', 'scope-conversation']) {
-        if (find.byKey(ValueKey(key)).evaluate().isNotEmpty) {
-          throw StateError('a fetch card offers a lasting allow: $key');
-        }
-      }
+      // Always on this card: its note says what that covers, and the next fetch asks only for
+      // the attestation document.
+      answered.add(tester.widget<ApprovalCard>(fetch).approval.id);
+      await waitArmed(tester, fetch);
+      await tap(
+        tester,
+        find.descendant(of: fetch, matching: find.text('Always')),
+      );
       await waitFor(
         tester,
         find.descendant(
           of: fetch,
-          matching: find.widgetWithText(FilledButton, 'Allow once'),
+          matching: find.textContaining('does not check which pages'),
         ),
       );
-      await answerCard(tester, fetch, 'Deny');
-      await waitAnswer(tester, before, 'CapabilityDenied');
+      await answerCard(tester, fetch, 'Allow');
+      await denyAttestations(before, answered);
+      before = await callTool(tester, 'tinfoil_web_fetch', {'urls': pages});
+      // Throws on any card but an attestation one, a pages card included.
+      await denyAttestations(before, answered);
     } finally {
       for (final grant in await g.grants()) {
         if (!grantsBefore.contains(grant.id)) await g.revokeGrant(grant.id);

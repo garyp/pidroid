@@ -11,6 +11,7 @@ use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::boundary::Bufs;
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Match, Verb};
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval};
 use pidroid_core::runtime::{Message, MAX_CALL_BYTES};
 use pidroid_core::vfs::{
@@ -987,6 +988,7 @@ async fn list_files_needs_read_and_a_mount() {
             verb: pidroid_core::broker::path::Verb::Read,
             path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
             matching: pidroid_core::broker::path::Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Deny,
             scope: GrantScope::Always,
             conversation: None,
@@ -2437,6 +2439,7 @@ async fn what_another_call_changed_or_a_deny_covers_is_not_taken_back() {
             verb: Verb::Write,
             path: path::fs("/files").unwrap(),
             matching: Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Deny,
             scope: GrantScope::Always,
             conversation: None,
