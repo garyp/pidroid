@@ -52,8 +52,8 @@
 //! bumps its constant and migrates data written by the last release (`AGENTS.md`, "Data
 //! compatibility"): `policy.db` and `surfaces.db` migrate 2.0.0's versions
 //! ([`crate::policy::RELEASE_2_0_0`], [`crate::surfaces::RELEASE_2_0_0`]). The test
-//! `format_versions_pinned` (`tests/backup.rs`) pins each to the 2.0.0 release fixture
-//! (`tests/fixtures/datadir-2.0.0/`), so a bump without a migration fails a test instead of
+//! `format_versions_pinned` (`tests/backup.rs`) pins each to the release fixtures
+//! (`tests/fixtures/datadir-<version>/`), so a bump without a migration fails a test instead of
 //! refusing a user's data. A new file or a new audit kind is not a bump.
 //!
 //! | Format | Where | Version constant |
