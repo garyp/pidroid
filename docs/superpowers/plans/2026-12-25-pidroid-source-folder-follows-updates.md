@@ -26,6 +26,39 @@ host function, so `INTERFACE_VERSION` stays 7.
   the agent, and a configured filter runs a command. Blobs come from Rust's store and are written as raw bytes.
 - Comments follow AGENTS.md "Code comments". No `docs/CHANGELOG.md` edit (release time only).
 
+## Review changes (architecture and product review, 2026-12-25)
+
+These are part of the plan; the sections below follow them.
+
+1. **Stage before touching.** Every blob the move or its rollback places, the new and the old index and the branch ref
+   are written to `follow.tmp` and synced before `moving` is recorded, so the live folder only sees renames and
+   deletes (and the directories they need). A step that returns an error is rolled back in the same start; an
+   injected error at each step leaves the folder all old or all new.
+2. **"In a store pack" means "shipped"** only while nothing else writes packs there. `repo.rs`'s module comment states
+   the rule, a comment and a test hold it, and `pid-nbhj` (store pruning) notes that it could repack users' commits.
+3. The `applied` Inbox text is unchanged.
+4. Only a `HEAD` under `refs/heads/` moves; any other symbolic `HEAD` is detached. `is_ancestor` returning `TooLarge`
+   (or any error) means "not an ancestor": the folder is behind (`commits`), never an error.
+5. `Why::Failed` is a failed write: retried at each start, at most one Inbox item per version, reason "PiDroid could
+   not write to it". No move begins while storage is low (below `pid-wsio`'s 8 MiB, read with `backup::free_bytes`
+   until `disk_space` is on main): retried later, nothing recorded. A start never fails because of `follow`.
+6. The `behind` body, without a tag name: "PiDroid itself is up to date, but your source folder
+   (/files/repos/pidroid) still has the older version because {reason}. Ask the assistant to bring it up to date. Your
+   work will be kept."
+7. While reconciliation is deferred, the `behind` item is held: one update gives one item.
+8. The prompt section is at most four short sentences: files there may be outdated; to only read, read from the
+   `pidroid-base-*` tag without touching the folder; ask the user before changing the folder unless they asked for it;
+   read `own-code.md` "After a PiDroid update" first. The steps are only in `own-code.md`, including: if
+   `pidroid/rebased/<new>` exists, start there instead of cherry-picking again.
+
+Also: `agent.rs` and `export.rs` use only `follow`, `owed_notice`, `clear_notice` and `forget` (`Plan`, `Why` and
+`evaluate` are private, tested in `follow/tests.rs`); the gix-level helpers are in `git.rs` beside `files_under`;
+`iso-fs.ts` takes only `envFs`, its types and `FsError` (`addKeepingSymlinks` stays, no re-export);
+`pidroid-source.json` is a general fact about the app; no code comment relies on what an interface bump does to edits.
+
+An index entry isomorphic-git rewrote is not a staged change: its `status` records the symlinks the repository ships
+(`CLAUDE.md`, `.claude/skills/*`) as 100644 with the same content.
+
 ## Upstream, checked 2026-12-25
 
 - gix 0.91.0 is the latest release (`https://crates.io/api/v1/crates/gix`). Its
@@ -57,6 +90,9 @@ host function, so `INTERFACE_VERSION` stays 7.
 | Detached `HEAD` | behind: `detached` |
 | Merge, rebase, cherry-pick, revert or bisect in progress, or a `*.lock` file | behind: `busy` |
 | Unborn branch | behind: `commits` |
+| Symbolic `HEAD` outside `refs/heads/` | behind: `detached` |
+| A write of the move fails | rolled back; behind: `failed`; retried at each start |
+| Storage is low | nothing recorded; next start tries again |
 | Not a repository Rust may write to | nothing (as today) |
 | Store or working copy lacks the new commit (cut-off seed, full disk) | nothing; next start tries again |
 
@@ -66,13 +102,14 @@ Only the current branch ever moves. Untracked and ignored files that are not in 
 
 - Create `core/pidroid-core/src/jsbuild/follow.rs`: evaluation, journal, move, recovery, record.
 - Create `core/pidroid-core/tests/source_follow.rs`; add `mod source_follow;` to `tests/integration.rs`.
+- Modify `core/pidroid-core/src/jsbuild/git.rs`: the tree and blob reads `follow` needs.
 - Modify `core/pidroid-core/src/jsbuild/{mod.rs,repo.rs}`: export the module; make the file helpers it reuses
   `pub(super)` (`write_atomic`, `create_new_file`, `is_real_dir`, `ensure_real_dir`, `add_tag`, `base_tag`).
 - Modify `core/pidroid-core/src/agent.rs`: call `follow`, file the notice, write the resource file.
 - Modify `core/pidroid-core/src/ui/inbox.rs`: the `behind` text.
 - Modify `core/pidroid-core/src/export.rs`: a restore of files removes the record.
 - Modify `core/pidroid-core/src/resources.rs`: `write_source_info`.
-- Create `runtime-js/src/iso-fs.ts` (`envFs` moved from `builtins/git/fs.ts`, which re-exports it).
+- Create `runtime-js/src/iso-fs.ts` (`envFs`, its types and `FsError`, moved from `builtins/git/fs.ts`).
 - Modify `runtime-js/src/builtins/source-edit/index.ts`, `runtime-js/agent-docs/docs/own-code.md`,
   `runtime-js/test/source-edit.test.mjs`.
 - Modify `docs/superpowers/specs/2026-12-16-pidroid-v2-git-source-editing-design.md`.
@@ -168,7 +205,7 @@ pub fn forget(root: &Path);                                     // restore
   2. If `moving` is set, recover (below). If `done == to`, return.
   3. `evaluate`. `Skip`: return without recording. `Current`: `done = to`, `behind = None`. `Behind(why)`:
      `done = to`, `behind = Some`. `Move`: write `moving`, then apply.
-  Apply order, each file written as temp in `follow.tmp`, `sync_all`, `rename`, then directory sync: remove deleted
+  First everything is staged in `follow.tmp` and synced (Review change 1); then, by renames only: remove deleted
   files (then `remove_dir` on emptied parents, never recursive); write added and changed blobs
   (`check_component` on each name, each parent a real directory); add tag `pidroid-base-<from>` if missing; write the
   index (`index_from_tree(to)`, stats from the written files, written under `follow.tmp`, renamed over
@@ -179,7 +216,8 @@ pub fn forget(root: &Path);                                     // restore
   index equals the tree of `from` or `to`, and each differing path holds the old or new content (absent counts for
   added and deleted paths). Then apply again. Otherwise roll back: each path holding the **new** content gets the old
   (added ones are removed), the index is restored if it equals `to`'s tree, then `moving = None`.
-  An `io::Error` leaves the journal for the next start. A bad record file is deleted.
+  An `io::Error` after `moving` is recorded rolls back at once, unless the branch already names `to`; a rollback that
+  fails leaves the journal for the next start. A bad record file is deleted.
 - [ ] **Step 4:** both commands PASS. **Step 5:** commit `Move an untouched source folder to the new version (pid-rl03)`.
 
 ## Task 3: Start wiring, the Inbox item, restore
@@ -203,13 +241,11 @@ pub fn forget(root: &Path);                                     // restore
     folder is evaluated. The record is not in the export allowlist.
   - `inbox.rs`, `source_update_text`, new arm `Some("behind")`.
     Title: **Your PiDroid source folder is behind**. Body:
-    "PiDroid was updated, but your source folder (/files/repos/pidroid) was left as it was because {reason}. Ask the
-    assistant to bring it up to date with the tag pidroid-base-{base}. Nothing of yours needs to be thrown away."
+    "PiDroid itself is up to date, but your source folder (/files/repos/pidroid) still has the older version because
+    {reason}. Ask the assistant to bring it up to date. Your work will be kept."
     Reasons: `commits` "your branch has commits of its own"; `uncommitted` "it has changes that are not committed";
     `in_the_way` "the new version would overwrite {list}" (`a, b and 3 more`); `detached` "no branch is checked
-    out"; `busy` "a merge, rebase or other git operation is not finished"; `failed` "it could not be updated".
-  - Same function, `applied` arm: replace "Move your branch there before your next change." with "Your source folder
-    (/files/repos/pidroid) is behind until your branch is there. Ask the assistant to move it." and update its test.
+    out"; `busy` "a merge, rebase or other git operation is not finished"; `failed` "PiDroid could not write to it".
 - [ ] **Step 4:** PASS. **Step 5:** commit `Tell the user when the source folder is behind (pid-rl03)`.
 
 ## Task 4: The agent can tell
@@ -223,7 +259,7 @@ pub fn forget(root: &Path);                                     // restore
 - [ ] **Step 3: implement.**
   - `resources::write_source_info(vfs_root, repo_commit)` writes `resources/pidroid-source.json`
     (`{"base":"<40 hex>"}`) atomically on every start, after `install_resources`.
-  - `iso-fs.ts`: move `envFs` and what it needs out of `builtins/git/fs.ts`, so `source-edit` does not import
+  - `iso-fs.ts`: move `envFs`, its types and `FsError` out of `builtins/git/fs.ts`, so `source-edit` does not import
     another extension.
   - `source-edit`: `sections: [section("pidroid_source", render)]`, `render(input, context)` as the `tickets`
     section does (Pi Durable README "System Prompt"). Read the resource, `git.resolveRef("HEAD")`; equal: nothing;
@@ -231,18 +267,19 @@ pub fn forget(root: &Path);                                     // restore
     counts as not descending. Memoize by `head + base`, so the shipped pack is read once, not on every request. Any
     other failure renders nothing.
   - Section text:
-    > The PiDroid source in /files/repos/pidroid is behind the installed app: its HEAD does not include the installed
-    > version's source (tag pidroid-base-{12}). Files you read there may be outdated. To read or change the current
-    > code, bring the folder up to date first, and tell the user. Keep all of their work: commit uncommitted changes
-    > to a new branch (ask first), move untracked files that are in the way only with their consent, and never use
-    > `force`. Then create a branch at the tag (`branch` with `object` set to the tag), `checkout` it, and
-    > `cherryPick` their own commits onto it, oldest first. `merge` and `pull` cannot do this, because the versions
-    > share no history on this phone.
+    > The PiDroid source in /files/repos/pidroid is older than the installed app, so files there may be outdated. To
+    > only read the current code, read it from the tag pidroid-base-{12} without touching the folder. Ask the user
+    > before changing the folder unless they asked you to. Before either, read "After a PiDroid update" in
+    > /resources/docs/own-code.md.
   - Tool description: replace "rebase onto the newest `pidroid-base-*` tag" with "move your commits onto the newest
     `pidroid-base-*` tag (the `pidroid_source` note says when the folder is behind)".
   - `own-code.md` "After a PiDroid update", add first: "If your branch had nothing of yours, PiDroid moves it to the
     new version at first start. Otherwise the folder stays as it was, the Inbox says why, and you are told in your
-    instructions that the folder is behind." Then the steps above.
+    instructions that the folder is behind." Then how to read from the tag, and how to catch up: keep all of the user's
+    work; commit uncommitted changes to a new branch (ask first); move untracked files that are in the way only with
+    their consent; never `force`; if `pidroid/rebased/<new>` exists, start the branch there; else create it at the tag
+    and cherry-pick the user's commits, oldest first. `merge` and `pull` cannot do this: the versions share no history
+    on the phone.
 - [ ] **Step 4:** `node --test test/source-edit.test.mjs test/git-fs.test.mjs test/agent-docs.test.mjs
   test/resources.test.mjs`, and `cargo nextest run -p pidroid-core --features test-hooks --test integration -E
   'test(source_follow) | test(interface_pin) | test(source_install)'`: PASS, with `interface.pin` untouched.
@@ -260,7 +297,9 @@ pub fn forget(root: &Path);                                     // restore
   module comment, which says the same).
 - [ ] Upgrade check on a run.cloud emulator (AGENTS.md; `runcloud` CLI): debug APK at `v2.1.0`, open it, then install
   this branch's debug APK over it. (a) untouched folder: at the new tag, clean, no item. (b) again from 2.1.0 with an
-  edited file: unchanged, one item, and the agent's prompt carries the note. Stop the emulator. Screenshots go in
+  edited file: unchanged, one item, and the agent's prompt carries the note; after asking the agent to catch up, the
+  edit survives and the note is gone. In (a), before upgrading, the agent reads files and runs `git status` in the
+  folder. Measure the time `follow` adds to the first start after the update and to a normal start (flag over 2 s). Stop the emulator. Screenshots go in
   the PR. The 2.1.0 data-dir fixture in `/mnt/project-files/fixtures-2.1.0/` has no source folder, so it cannot
   cover this; committing it is `pid-0v8l`'s work.
 - [ ] `scripts/tk close pid-rl03`, commit, open the PR.
