@@ -4,12 +4,15 @@
 
 **Permissions that changed**
 
-- Reading web pages through Tinfoil's web search now asks every time and shows each address. A permission you gave
-  for web search no longer covers it. (pid-0g0f, #207)
+- PiDroid now asks before it reads web pages through Tinfoil's web search, and shows each address. A permission you
+  gave for web search or for a whole site does not cover it. You can choose to always allow page fetches, and remove
+  that in Settings; Tinfoil may follow redirects PiDroid cannot check. (pid-0g0f, #207, pid-ntj9)
 - If you chose "Always" for a git repository's folder, PiDroid asks once more the next time it uses git there.
   (pid-kdt0, #198)
 - An installed extension can no longer replace how another extension's or a built-in tool runs. (pid-tv97)
-- Force pushes, and deleting a branch or tag on a server, now ask every time. (pid-yh90, #184)
+- PiDroid now asks before a force push, or before deleting a branch or tag on a server. A permission to push or for
+  a whole site does not cover it. You can choose to always allow these, and remove that in Settings; they cannot be
+  undone. (pid-yh90, #184, pid-ntj9)
 - The assistant can now delete, move and rename files and folders. If you already allowed it to change files in a
   folder, that includes deleting and moving what is in it, with no new question, and in its own workspace it never
   asks. A permission for only the folder itself does not cover its contents. An installed extension with its own
