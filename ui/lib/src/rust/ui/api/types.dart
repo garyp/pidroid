@@ -1220,6 +1220,9 @@ class UiExtensionProposal {
   /// description), each `<path>: <why>`: untrusted plain text.
   final List<String> skillNotes;
 
+  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+  final PlatformInt64? createdMs;
+
   const UiExtensionProposal({
     required this.id,
     this.conversationId,
@@ -1237,6 +1240,7 @@ class UiExtensionProposal {
     required this.tests,
     required this.skills,
     required this.skillNotes,
+    this.createdMs,
   });
 
   @override
@@ -1256,7 +1260,8 @@ class UiExtensionProposal {
       diffTruncated.hashCode ^
       tests.hashCode ^
       skills.hashCode ^
-      skillNotes.hashCode;
+      skillNotes.hashCode ^
+      createdMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1278,7 +1283,8 @@ class UiExtensionProposal {
           diffTruncated == other.diffTruncated &&
           tests == other.tests &&
           skills == other.skills &&
-          skillNotes == other.skillNotes;
+          skillNotes == other.skillNotes &&
+          createdMs == other.createdMs;
 }
 
 /// One skill on an install card. `name` and `description` are Rust's parse of its `SKILL.md`
@@ -3019,6 +3025,9 @@ class UiSkillProposal {
   /// Add replaces the skill now at `/files/skills/<name>` (the card says Update).
   final bool replaces;
 
+  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+  final PlatformInt64? createdMs;
+
   const UiSkillProposal({
     required this.id,
     required this.name,
@@ -3030,6 +3039,7 @@ class UiSkillProposal {
     required this.diffTruncated,
     required this.scripts,
     required this.replaces,
+    this.createdMs,
   });
 
   @override
@@ -3043,7 +3053,8 @@ class UiSkillProposal {
       diffFromCurrent.hashCode ^
       diffTruncated.hashCode ^
       scripts.hashCode ^
-      replaces.hashCode;
+      replaces.hashCode ^
+      createdMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3059,7 +3070,8 @@ class UiSkillProposal {
           diffFromCurrent == other.diffFromCurrent &&
           diffTruncated == other.diffTruncated &&
           scripts == other.scripts &&
-          replaces == other.replaces;
+          replaces == other.replaces &&
+          createdMs == other.createdMs;
 }
 
 /// A skill staged for review in Settings → Skills: a skill of yours as its
@@ -3435,6 +3447,9 @@ class UiSourceProposal {
   /// How many changed files outside `runtime-js/src` (anywhere in the repository) the commit has; they are not installed.
   final PlatformInt64 outsideSrc;
 
+  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+  final PlatformInt64? createdMs;
+
   const UiSourceProposal({
     required this.id,
     required this.description,
@@ -3449,6 +3464,7 @@ class UiSourceProposal {
     required this.commit,
     required this.messages,
     required this.outsideSrc,
+    this.createdMs,
   });
 
   @override
@@ -3465,7 +3481,8 @@ class UiSourceProposal {
       fromCommit.hashCode ^
       commit.hashCode ^
       messages.hashCode ^
-      outsideSrc.hashCode;
+      outsideSrc.hashCode ^
+      createdMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3484,7 +3501,8 @@ class UiSourceProposal {
           fromCommit == other.fromCommit &&
           commit == other.commit &&
           messages == other.messages &&
-          outsideSrc == other.outsideSrc;
+          outsideSrc == other.outsideSrc &&
+          createdMs == other.createdMs;
 }
 
 /// A surface pinned to Home, in Home order.

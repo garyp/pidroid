@@ -1706,7 +1706,7 @@ fn activation_error(e: AgentError) -> AppError {
 
 /// The card of proposal `id` from its stored JSON (Rust wrote it, [`crate::ext::propose`]);
 /// `None`, logged, if it does not parse.
-fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
+fn proposal_view(id: &str, card_json: &str, created_ms: i64) -> Option<UiExtensionProposal> {
     let card: ProposalCard = match serde_json::from_str(card_json) {
         Ok(c) => c,
         Err(e) => {
@@ -1716,6 +1716,7 @@ fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
     };
     let (conversation_id, call_id) = card.anchor.map(|a| (a.conversation_id, a.call_id)).unzip();
     Some(UiExtensionProposal {
+        created_ms: Some(created_ms),
         id: id.to_owned(),
         conversation_id,
         call_id,
@@ -1768,6 +1769,7 @@ fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
 /// The Inbox's view of the source-change card (Rust built every field).
 fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
     UiSourceProposal {
+        created_ms: c.created_ms,
         id: c.id.clone(),
         description: c.description.clone(),
         files: c
@@ -2779,7 +2781,7 @@ impl App {
         let cards: Vec<UiExtensionProposal> = match store.proposals() {
             Ok(p) => p
                 .iter()
-                .filter_map(|(id, card)| proposal_view(id, card))
+                .filter_map(|(id, card, created_ms)| proposal_view(id, card, *created_ms))
                 .collect(),
             Err(e) => {
                 log::error!(target: LOG, "reading the extension proposals: {e}");
