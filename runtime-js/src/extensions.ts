@@ -101,18 +101,24 @@ type Wrap = NonNullable<Extension["wraps"]>[number];
 type ToolWrap = Extract<Wrap, { kind: "tool" }>;
 
 /**
- * A plain object with every member of `original`, its class's included, each read once. Methods run with `original`
- * as `this`, so private fields and state they share keep working, and every member is the copy's own property, so it
- * survives a spread. An extension's tools and wraps are its own objects, whose properties may read differently each
- * time: only a copy of one is checked and installed.
+ * A plain object holding `original`'s members, each read once. An extension's tools and wraps are its own objects,
+ * whose properties may read differently each time: only a copy of one is checked and installed.
+ *
+ * A plain object is spread, so its methods run on whichever object they are called on, a wrapper's overrides included.
+ * Any other object (a class instance) also has the members its prototypes give it: those methods are bound to
+ * `original`, so its private fields work, and are the copy's own properties, so they survive a spread. Its own methods
+ * are not bound, as a plain object's are not. Extension code shares the runtime's realm, so its object literals have
+ * this `Object.prototype`.
  */
 function readOnce<T extends object>(original: T): T {
+  const prototype: object | null = Object.getPrototypeOf(original);
+  if (prototype === Object.prototype || prototype === null) return { ...original };
   const members = new Map<PropertyKey, unknown>();
   for (let o: object | null = original; o !== null && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
     for (const key of Reflect.ownKeys(o)) {
       if (key === "constructor" || members.has(key)) continue;
       const value: unknown = Reflect.get(o, key, original);
-      members.set(key, typeof value === "function" ? value.bind(original) : value);
+      members.set(key, o !== original && typeof value === "function" ? value.bind(original) : value);
     }
   }
   return Object.fromEntries(members) as T;

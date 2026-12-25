@@ -434,3 +434,45 @@ test("a class instance a wrapper returns keeps its members", async () => {
   assert.equal(write.subject({}), "hi");
   m.uninstallExtension("classy");
 });
+
+/** A tool whose own methods read `this.limit`. */
+const limited = () => ({
+  name: "greet",
+  description: "o",
+  parameters: m.obj({}),
+  limit: 1,
+  async execute() {
+    return { output: [{ type: "text", text: String(this.limit) }] };
+  },
+  prepareArguments() {
+    return { limit: this.limit };
+  },
+  subject() {
+    return String(this.limit);
+  },
+});
+
+/** A class instance whose methods are its own properties. */
+class OwnMethods {
+  constructor() {
+    Object.assign(this, limited());
+  }
+}
+
+test("a wrapper's override reaches the methods an object has of its own", async () => {
+  const registry = bootRegistry();
+  const shapes = {
+    literal: limited,
+    "null prototype": () => Object.assign(Object.create(null), limited()),
+    "class instance": () => new OwnMethods(),
+  };
+  for (const [shape, make] of Object.entries(shapes)) {
+    const wraps = [m.wrapTool({ name: "greet" }, base => ({ ...base, limit: 10 }))];
+    m.installExtension("limits", "1.0.0", [{ A: m.defineExtension({ name: "limits", tools: [make()], wraps }) }], {});
+    const tool = registry.snapshot().extension("limits").tools[0];
+    assert.deepEqual(tool.prepareArguments({}), { limit: 10 }, shape);
+    assert.equal(tool.subject({}), "10", shape);
+    assert.deepEqual(await output(tool), [{ type: "text", text: "10" }], shape);
+    m.uninstallExtension("limits");
+  }
+});
