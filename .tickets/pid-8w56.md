@@ -1,6 +1,6 @@
 ---
 id: pid-8w56
-status: closed
+status: in_progress
 deps: []
 links: []
 created: 2026-12-25T11:52:06Z
@@ -43,3 +43,7 @@ Reopened: llama.cpp GPU support on the phone, MTP support, gated models left out
 **2026-12-25T15:53:48Z**
 
 Reopened: llamadart as a source for mobile practice, and decision models on both engines (owner, 2026-12-25). Docs only.
+
+**2026-12-25T16:07:43Z**
+
+Reopened: record that decision models are the first follow-up after local chat (owner, 2026-12-25). Docs only.
