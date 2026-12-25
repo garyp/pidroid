@@ -41,7 +41,11 @@
 //! A check that could not run (the converter timed out or was killed, the disk is full, the sandbox could not start:
 //! [`CandidateReport::retryable`]; the store could not be read from disk) says nothing about the code, so it parks
 //! nothing and files no item: the original code boots for this start (`active` is cleared, and a record names the
-//! generation, [`DEFERRED_FILE`]), and the next start puts the generation back and checks again.
+//! generation, [`DEFERRED_FILE`]), and the next start puts the generation back and checks again. A failed start
+//! counts as a try when the last counted one is at least [`DEFERRED_SPACING_MS`] old and storage is not low. At
+//! [`DEFERRED_TRIES`] tries the
+//! check is given up: the generation is parked and the Inbox says so
+//! ([`UpdateNotice::Unchecked`]), so a phone that can never run it does not build a candidate at every start.
 //!
 //! Reconciliation is not a boot: it never counts for the boot watchdog ([`super::watchdog`]) and files no watchdog
 //! notice. A failed evaluation sets the generation aside by itself, so the watchdog meets the base (or a new generation,
@@ -76,6 +80,11 @@ const NOTICE_PATHS: usize = 20;
 const NOTICE_FILE: &str = "reconcile-notice.json";
 /// The generation whose check could not run, to be checked again at the next start.
 const DEFERRED_FILE: &str = "reconcile-deferred.json";
+/// The starts that try a check before it is given up.
+const DEFERRED_TRIES: u32 = 3;
+
+/// How long after a counted try the next failed check counts: the agent can start several times within minutes.
+const DEFERRED_SPACING_MS: u64 = 6 * 60 * 60 * 1000;
 /// Most commits replayed.
 const MAX_COMMITS: usize = 1000;
 
@@ -453,6 +462,12 @@ pub enum UpdateNotice {
         subject: String,
         paths: Vec<String>,
     },
+    /// The check could not run at any of [`DEFERRED_TRIES`] tries, so it was given up; the base runs alone.
+    Unchecked {
+        base: String,
+        /// The files the installed changes edit.
+        paths: Vec<String>,
+    },
     /// The carried-over code did not work, or could not be made, for `reason`; the base runs alone.
     Failed {
         base: String,
@@ -502,6 +517,12 @@ impl StartReport {
                 "result": "conflict",
                 "base": short(base),
                 "subject": subject,
+                "files": files(paths),
+                "count": paths.len(),
+            }),
+            UpdateNotice::Unchecked { base, paths } => serde_json::json!({
+                "result": "unchecked",
+                "base": short(base),
                 "files": files(paths),
                 "count": paths.len(),
             }),
@@ -615,16 +636,20 @@ async fn reconcile_inner(env: &ReconcileEnv, seed: bool) -> std::io::Result<Opti
         base,
     } = prep
     else {
+        // What runs fits the base: no check is waiting any more.
+        clear_deferred(&env.root);
         return Ok(read_notice_record(&env.root));
     };
     let mut rec = reconcile(env, &meta, &overlay, &base).await;
+    // Asked once, so the outcome and the count of tries agree.
+    let low = env.disk.low(&env.root);
     if let Outcome::Failed(why) = &rec.outcome {
-        if env.disk.low(&env.root) {
+        if low {
             rec.outcome = Outcome::Deferred(why.clone());
         }
     }
     let (root, store, now) = (env.root.clone(), env.store.clone(), env.clock.now_ms());
-    blocking(move || persist(&root, &store, id, &meta, &base, rec, now))
+    blocking(move || persist(&root, &store, id, &meta, &base, rec, now, low))
         .await
         .map(Some)
 }
@@ -672,6 +697,7 @@ fn persist(
     base: &BaseTree,
     rec: Reconciled,
     now_ms: u64,
+    low: bool,
 ) -> std::io::Result<StartReport> {
     let repo_commit = base.manifest.repo_commit.clone();
     let set_aside = |notice: UpdateNotice, why: String| -> std::io::Result<StartReport> {
@@ -683,6 +709,10 @@ fn persist(
         store.park(old_id, &cut_chars(&why, 200))?;
         Ok(report)
     };
+    if !matches!(rec.outcome, Outcome::Deferred(_)) {
+        // The check came to an end. The generation is active until a step below changes that, so a cut checks again.
+        clear_deferred(root);
+    }
     let replayed = match rec.outcome {
         Outcome::Deferred(why) => {
             // The check could not run: nothing is set aside or reported, and an item a cut-off run owed is withdrawn.
@@ -690,7 +720,32 @@ fn persist(
             // steps loses nothing (the generation is still active).
             log::warn!(target: "pidroid::jsbuild", "checking generation {old_id} against the updated PiDroid did not run: {why}; the original code boots, and the next start checks again");
             clear_notice_record(root);
-            replace_atomic(&deferred_path(root), old_id.to_string().as_bytes())?;
+            let mut record = read_deferred(root)
+                .filter(|d| d.id == old_id && d.base == repo_commit)
+                .unwrap_or_else(|| Deferred {
+                    id: old_id,
+                    base: repo_commit.clone(),
+                    ..Deferred::default()
+                });
+            // A check that did not run for want of room is no try at it.
+            if !low {
+                record.count(now_ms);
+            }
+            if !low && record.attempts >= DEFERRED_TRIES {
+                let report = set_aside(
+                    UpdateNotice::Unchecked {
+                        base: repo_commit,
+                        paths: rec.edited,
+                    },
+                    "PiDroid could not check it against the updated version".into(),
+                )?;
+                clear_deferred(root);
+                return Ok(report);
+            }
+            replace_atomic(
+                &deferred_path(root),
+                &serde_json::to_vec(&record).map_err(std::io::Error::other)?,
+            )?;
             store.activate(None)?;
             return Ok(StartReport::default());
         }
@@ -819,6 +874,65 @@ fn deferred_path(root: &Path) -> PathBuf {
     root.join("js").join("overlay").join(DEFERRED_FILE)
 }
 
+/// [`DEFERRED_FILE`]'s content.
+#[derive(Default, Serialize, Deserialize)]
+struct Deferred {
+    id: u64,
+    /// The tries counted: starts whose check did not run, [`DEFERRED_SPACING_MS`] apart.
+    attempts: u32,
+    /// When the last one was counted.
+    #[serde(default)]
+    counted_ms: u64,
+    /// The first failed start seen with the clock earlier than [`Deferred::counted_ms`].
+    #[serde(default)]
+    back_ms: Option<u64>,
+    /// The shipped commit they checked against: a later update starts the count again.
+    #[serde(default)]
+    base: String,
+}
+
+impl Deferred {
+    /// Counts a failed start at `now_ms`, if it is far enough from the last counted one. While the clock reads earlier
+    /// than that one, the spacing runs from the first start seen there, so a clock set back does not stall the count
+    /// and one set right again does not hurry it.
+    fn count(&mut self, now_ms: u64) {
+        let since = if self.attempts == 0 {
+            None
+        } else if now_ms >= self.counted_ms {
+            Some(self.counted_ms)
+        } else {
+            let back = self.back_ms.map_or(now_ms, |back| back.min(now_ms));
+            self.back_ms = Some(back);
+            Some(back)
+        };
+        if since.is_none_or(|since| now_ms - since >= DEFERRED_SPACING_MS) {
+            self.attempts += 1;
+            self.counted_ms = now_ms;
+            self.back_ms = None;
+        }
+    }
+}
+
+/// The deferred check on disk, if any. 2.1.0 stored the generation's id alone, after one start.
+fn read_deferred(root: &Path) -> Option<Deferred> {
+    let text = std::fs::read_to_string(deferred_path(root)).ok()?;
+    match text.trim().parse() {
+        Ok(id) => Some(Deferred {
+            id,
+            attempts: 1,
+            counted_ms: 0,
+            back_ms: None,
+            base: String::new(),
+        }),
+        Err(_) => serde_json::from_str(&text).ok(),
+    }
+}
+
+/// The generation whose check against the updated PiDroid is still to be run, while the original code runs instead.
+pub fn check_waiting(root: &Path) -> Option<u64> {
+    read_deferred(root).map(|d| d.id)
+}
+
 /// Forgets a deferred check: the user chose what runs (Settings), so the next start must not undo it.
 pub fn clear_deferred(root: &Path) {
     match std::fs::remove_file(deferred_path(root)) {
@@ -831,23 +945,24 @@ pub fn clear_deferred(root: &Path) {
 }
 
 /// A check that could not run at the last start is run again: its generation, when nothing else was chosen since, is made
-/// the active one again. Anything else (another generation active, the generation gone or parked) forgets the record.
+/// the active one again. The record stays, with its count, until the check comes to an end. Anything else (another
+/// generation active, the generation gone or parked) forgets the record.
 fn resume_deferred(root: &Path, store: &GenerationStore) -> std::io::Result<()> {
-    let Ok(text) = std::fs::read_to_string(deferred_path(root)) else {
+    if !deferred_path(root).exists() {
         return Ok(());
-    };
-    let id: Option<u64> = text.trim().parse().ok();
-    let open = id.filter(|id| {
-        store.active_generation().is_none()
+    }
+    let waiting = read_deferred(root).map(|d| d.id).filter(|id| {
+        store.active_generation().is_none_or(|active| active == *id)
             && store
                 .list()
                 .iter()
                 .any(|g| g.id == *id && g.parked.is_none())
     });
-    if let Some(id) = open {
-        store.activate(Some(id))?;
+    match waiting {
+        Some(id) if store.active_generation().is_none() => store.activate(Some(id))?,
+        Some(_) => {}
+        None => clear_deferred(root),
     }
-    clear_deferred(root);
     Ok(())
 }
 
@@ -1238,6 +1353,52 @@ mod tests {
         env.disk = DiskSpace::new(|_| Ok(u64::MAX));
         reconcile_with(&env).await.unwrap();
         assert!(env.store.list()[0].parked.is_some());
+    }
+
+    /// Starts whose check does not run on low storage never count, however far apart; with room the count goes on.
+    #[tokio::test]
+    async fn low_storage_starts_never_give_the_check_up() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        reconcile_with(&env_at(&f, DEFERRED_SPACING_MS))
+            .await
+            .unwrap();
+        for start in 2..3 * u64::from(DEFERRED_TRIES) {
+            let mut env = env_at(&f, start * DEFERRED_SPACING_MS);
+            env.disk = DiskSpace::new(|_| Ok(0));
+            reconcile_with(&env).await.unwrap();
+            assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1);
+            assert_eq!(env.store.list()[0].parked, None);
+            assert_eq!(env.store.active_generation(), None);
+        }
+        reconcile_with(&env_at(&f, 100 * DEFERRED_SPACING_MS))
+            .await
+            .unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
+    }
+
+    /// The generation is deactivated only once the record that brings it back is written.
+    #[tokio::test]
+    async fn a_record_that_cannot_be_written_leaves_the_generation_active() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        // A directory where the record goes: writing it fails.
+        std::fs::create_dir_all(deferred_path(f.dir.path()).join("in the way")).unwrap();
+        for low in [0, u64::MAX] {
+            let mut env = env_at(&f, DEFERRED_SPACING_MS);
+            env.disk = DiskSpace::new(move |_| Ok(low));
+            reconcile_with(&env).await.unwrap_err();
+            assert_eq!(env.store.active_generation(), Some(f.old_id));
+            assert_eq!(env.store.list()[0].parked, None);
+        }
     }
 
     fn parents(store: &gix::Repository, id: &str) -> Vec<String> {
@@ -1866,6 +2027,163 @@ mod tests {
             f.old_base,
             "the earlier ref is not overwritten"
         );
+    }
+
+    #[tokio::test]
+    async fn a_check_that_never_runs_is_given_up_after_three_tries() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        for start in 1..DEFERRED_TRIES {
+            let env = env_at(&f, u64::from(start) * DEFERRED_SPACING_MS);
+            let report = reconcile_with(&env).await.unwrap().unwrap();
+            assert!(!report.notice_needed(), "start {start} says nothing");
+            assert!(env.store.list()[0].parked.is_none(), "start {start}");
+            assert!(check_waiting(f.dir.path()).is_some(), "start {start}");
+        }
+        let env = env_at(&f, u64::from(DEFERRED_TRIES) * DEFERRED_SPACING_MS);
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert!(matches!(
+            report.notice,
+            Some(UpdateNotice::Unchecked { .. })
+        ));
+        assert_eq!(report.notice_detail().unwrap()["result"], "unchecked");
+        assert_eq!(env.store.active_generation(), None);
+        assert!(env.store.list()[0].parked.is_some(), "set aside, and kept");
+        assert!(check_waiting(f.dir.path()).is_none());
+        clear_notice_record(f.dir.path());
+        let ev = Fake::passing();
+        let env = env_for(&f, ev.clone());
+        assert_eq!(reconcile_with(&env).await.unwrap(), None);
+        assert_eq!(ev.calls(), 0, "nothing is built again");
+    }
+
+    #[tokio::test]
+    async fn a_record_from_the_release_before_resumes_and_the_new_update_counts_afresh() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let env = env_for(&f, Fake::passing());
+        env.store.activate(None).unwrap();
+        std::fs::write(deferred_path(f.dir.path()), f.old_id.to_string()).unwrap();
+        assert_eq!(check_waiting(f.dir.path()), Some(f.old_id));
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn a_later_update_starts_the_count_again() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        let mut record = read_deferred(f.dir.path()).unwrap();
+        (record.attempts, record.base) = (DEFERRED_TRIES - 1, "an earlier update".into());
+        std::fs::write(
+            deferred_path(f.dir.path()),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1);
+        assert!(env.store.list()[0].parked.is_none());
+    }
+
+    #[tokio::test]
+    async fn starts_close_together_count_once() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        for at in [0, 1, 2, DEFERRED_SPACING_MS - 1] {
+            let env = env_at(&f, DEFERRED_SPACING_MS + at);
+            reconcile_with(&env).await.unwrap();
+            assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1, "{at}");
+            assert!(env.store.list()[0].parked.is_none());
+        }
+        let env = env_at(&f, 2 * DEFERRED_SPACING_MS);
+        reconcile_with(&env).await.unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn a_clock_moved_back_does_not_stall_or_hurry_the_count() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        reconcile_with(&env_at(&f, 100 * DEFERRED_SPACING_MS))
+            .await
+            .unwrap();
+        // Moved back, then set right a moment later: neither counts.
+        reconcile_with(&env_at(&f, 1)).await.unwrap();
+        reconcile_with(&env_at(&f, 100 * DEFERRED_SPACING_MS + 1))
+            .await
+            .unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1);
+        // Moved back for good: the spacing runs from the first start seen there.
+        reconcile_with(&env_at(&f, DEFERRED_SPACING_MS))
+            .await
+            .unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1);
+        reconcile_with(&env_at(&f, DEFERRED_SPACING_MS + 1))
+            .await
+            .unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
+    }
+
+    /// A start at `ms` whose check does not run.
+    fn env_at(f: &Fixture, ms: u64) -> ReconcileEnv {
+        ReconcileEnv {
+            clock: Arc::new(At(ms)),
+            ..env_for(f, Fake::passing().transient(true))
+        }
+    }
+
+    struct At(u64);
+
+    impl Clock for At {
+        fn now_ms(&self) -> u64 {
+            self.0
+        }
+    }
+
+    fn unix_later(ms: u64) -> u64 {
+        SystemClock.now_ms() + ms
+    }
+
+    #[tokio::test]
+    async fn a_start_cut_off_after_resuming_keeps_the_count() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        // The next start made the generation active again and was killed during the check.
+        resume_deferred(f.dir.path(), &env.store).unwrap();
+        assert_eq!(env.store.active_generation(), Some(f.old_id));
+        let env = env_at(&f, unix_later(DEFERRED_SPACING_MS));
+        reconcile_with(&env).await.unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
     }
 
     #[tokio::test]

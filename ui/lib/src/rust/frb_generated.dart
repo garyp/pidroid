@@ -5024,14 +5024,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiJsGeneration dco_decode_ui_js_generation(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return UiJsGeneration(
       id: dco_decode_i_64(arr[0]),
       createdMs: dco_decode_i_64(arr[1]),
       description: dco_decode_String(arr[2]),
       parked: dco_decode_opt_String(arr[3]),
       active: dco_decode_bool(arr[4]),
+      waiting: dco_decode_bool(arr[5]),
     );
   }
 
@@ -7447,12 +7448,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_description = sse_decode_String(deserializer);
     var var_parked = sse_decode_opt_String(deserializer);
     var var_active = sse_decode_bool(deserializer);
+    var var_waiting = sse_decode_bool(deserializer);
     return UiJsGeneration(
       id: var_id,
       createdMs: var_createdMs,
       description: var_description,
       parked: var_parked,
       active: var_active,
+      waiting: var_waiting,
     );
   }
 
@@ -9867,6 +9870,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.description, serializer);
     sse_encode_opt_String(self.parked, serializer);
     sse_encode_bool(self.active, serializer);
+    sse_encode_bool(self.waiting, serializer);
   }
 
   @protected

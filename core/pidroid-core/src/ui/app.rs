@@ -2397,6 +2397,7 @@ impl App {
 
     /// The kept generations of PiDroid's own code ([`crate::jsbuild::list_generations`]), oldest first.
     pub fn js_generations(&self) -> Vec<crate::ui::api::types::UiJsGeneration> {
+        let waiting = crate::jsbuild::check_waiting(&self.cfg.agent.data_dir);
         crate::jsbuild::list_generations(&self.cfg.agent.data_dir)
             .into_iter()
             .map(|g| crate::ui::api::types::UiJsGeneration {
@@ -2405,6 +2406,7 @@ impl App {
                 description: g.meta.description,
                 parked: g.parked,
                 active: g.active,
+                waiting: waiting == Some(g.id),
             })
             .collect()
     }

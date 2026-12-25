@@ -5803,12 +5803,14 @@ impl SseDecode for crate::ui::api::types::UiJsGeneration {
         let mut var_description = <String>::sse_decode(deserializer);
         let mut var_parked = <Option<String>>::sse_decode(deserializer);
         let mut var_active = <bool>::sse_decode(deserializer);
+        let mut var_waiting = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiJsGeneration {
             id: var_id,
             created_ms: var_createdMs,
             description: var_description,
             parked: var_parked,
             active: var_active,
+            waiting: var_waiting,
         };
     }
 }
@@ -7852,6 +7854,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiJsGeneration {
             self.description.into_into_dart().into_dart(),
             self.parked.into_into_dart().into_dart(),
             self.active.into_into_dart().into_dart(),
+            self.waiting.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10249,6 +10252,7 @@ impl SseEncode for crate::ui::api::types::UiJsGeneration {
         <String>::sse_encode(self.description, serializer);
         <Option<String>>::sse_encode(self.parked, serializer);
         <bool>::sse_encode(self.active, serializer);
+        <bool>::sse_encode(self.waiting, serializer);
     }
 }
 

@@ -275,6 +275,25 @@ void main() {
     );
   });
 
+  testWidgets('settings_badge_shows_while_changes_wait_to_be_checked', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextJsGenerations = const [
+        UiJsGeneration(
+          id: 1,
+          createdMs: 0,
+          description: 'First change',
+          active: false,
+          waiting: true,
+        ),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openDrawer(tester);
+    final badge = find.byKey(const ValueKey('settings-badge'));
+    expect(tester.widget<Badge>(badge.first).isLabelVisible, isTrue);
+  });
+
   testWidgets('inbox_card_row_opens_its_conversation', (tester) async {
     final gateway = FakeGateway();
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));

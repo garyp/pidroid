@@ -100,6 +100,7 @@ void main() {
           createdMs: 1,
           description: 'An edit',
           active: true,
+          waiting: false,
         ),
       ];
     await tester.pumpWidget(

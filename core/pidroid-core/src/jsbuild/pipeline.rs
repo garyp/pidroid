@@ -24,6 +24,8 @@ use crate::convert::{BundleError, Converter};
 pub enum Phase {
     /// Hashing the tree and looking in the cache.
     Checking,
+    /// Checking the user's own changes against an updated base ([`super::reconcile`]).
+    CheckingEdits,
     /// Rolldown, in the converter.
     Bundling,
     /// QuickJS, in a runtime child.
@@ -35,6 +37,7 @@ impl Phase {
     pub fn text(self) -> &'static str {
         match self {
             Self::Checking => "checking",
+            Self::CheckingEdits => "checking your edits",
             Self::Bundling => "bundling",
             Self::Compiling => "compiling",
         }

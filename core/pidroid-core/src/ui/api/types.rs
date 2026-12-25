@@ -627,6 +627,9 @@ pub struct UiJsGeneration {
     pub parked: Option<String>,
     /// The code PiDroid runs now.
     pub active: bool,
+    /// PiDroid was updated and could not check this version against it yet: the original code runs, and the next start
+    /// checks again.
+    pub waiting: bool,
 }
 
 /// One file of a proposed source change.

@@ -271,6 +271,14 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
                  pidroid/rebased/{rebased}). Move your branch there before your next change."
             ),
         ),
+        Some("unchecked") => (
+            "Your code changes were set aside".into(),
+            format!(
+                "PiDroid was updated and could not check your changes to its own code against the new version after \
+                 several tries, so PiDroid is running its original code.{} {rebase}",
+                if list.is_empty() { String::new() } else { format!(" The edited files are {list}.") }
+            ),
+        ),
         Some("conflict") => (
             "Your code changes need rebasing".into(),
             format!(
@@ -909,6 +917,18 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_update_check_given_up_says_the_changes_were_set_aside() {
+        let (title, body) = notice_text(&notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "unchecked", "base": "0123456789ab", "files": ["runtime-js/src/a.ts"], "count": 1}),
+        ));
+        assert_eq!(title, "Your code changes were set aside");
+        assert!(body.contains("could not check"), "{body}");
+        assert!(body.contains("runtime-js/src/a.ts"), "{body}");
+        assert!(body.contains("pidroid-base-0123456789ab"), "{body}");
     }
 
     #[test]

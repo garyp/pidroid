@@ -1743,12 +1743,17 @@ class UiJsGeneration {
   /// The code PiDroid runs now.
   final bool active;
 
+  /// PiDroid was updated and could not check this version against it yet: the original code runs, and the next start
+  /// checks again.
+  final bool waiting;
+
   const UiJsGeneration({
     required this.id,
     required this.createdMs,
     required this.description,
     this.parked,
     required this.active,
+    required this.waiting,
   });
 
   @override
@@ -1757,7 +1762,8 @@ class UiJsGeneration {
       createdMs.hashCode ^
       description.hashCode ^
       parked.hashCode ^
-      active.hashCode;
+      active.hashCode ^
+      waiting.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1768,7 +1774,8 @@ class UiJsGeneration {
           createdMs == other.createdMs &&
           description == other.description &&
           parked == other.parked &&
-          active == other.active;
+          active == other.active &&
+          waiting == other.waiting;
 }
 
 /// The conversation's live state. Every field is runtime-reported (the UI draws it as agent

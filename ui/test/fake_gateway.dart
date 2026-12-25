@@ -802,8 +802,8 @@ class FakeGateway implements Gateway {
   );
 
   @override
-  Future<List<UiJsGeneration>> jsGenerations() =>
-      _call('jsGenerations', nextJsGenerations);
+  // Not recorded in [calls]: the shell reads it in the background for the Settings badge.
+  Future<List<UiJsGeneration>> jsGenerations() async => nextJsGenerations;
 
   @override
   Future<void> setJsGeneration(int? id) => _call('setJsGeneration($id)', null);

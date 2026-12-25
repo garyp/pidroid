@@ -8,6 +8,11 @@ import '../src/rust/ui/api/types.dart';
 import '../trusted/shield.dart';
 import 'settings_page.dart';
 
+/// Under a version an update left unchecked.
+const waitingCheckLine =
+    'Waiting to be checked against this update. The original code runs, and '
+    'PiDroid checks again the next time it starts.';
+
 /// The row that turns on the original code, with no change of PiDroid's own code.
 const originalCodeLabel = 'Original code';
 
@@ -127,11 +132,12 @@ class _SourcePageState extends State<SourcePage> {
                     'Version ${g.id}, installed '
                         '${when.format(DateTime.fromMillisecondsSinceEpoch(g.createdMs))}',
                     if (g.active) 'running now',
+                    if (g.waiting) waitingCheckLine,
                     if (g.parked case final why?)
                       'Set aside, cannot be turned on: $why',
                   ].join('\n'),
                 ),
-                isThreeLine: g.active || g.parked != null,
+                isThreeLine: g.active || g.waiting || g.parked != null,
                 enabled: g.parked == null,
                 onTap: _busy || g.active || g.parked != null
                     ? null

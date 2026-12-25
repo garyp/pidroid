@@ -153,6 +153,7 @@ class _PidroidShellState extends State<PidroidShell> {
 
   /// What waits in the Inbox for an answer ([inboxWaiting]).
   int _waiting = 0;
+  bool _editsWaiting = false;
   StreamSubscription<UiStatus>? _statusSub;
   StreamSubscription<UiInbox>? _inboxSub;
   StreamSubscription<UiRunNotice>? _runNoticesSub;
@@ -296,6 +297,18 @@ class _PidroidShellState extends State<PidroidShell> {
       onError: (Object _) {},
     );
     _watchSlots();
+    _readEditsWaiting();
+  }
+
+  /// Whether a change to PiDroid's own code waits to be checked, for the Settings badge.
+  Future<void> _readEditsWaiting() async {
+    try {
+      final list = await _gateway.jsGenerations();
+      if (!mounted) return;
+      setState(() => _editsWaiting = list.any((g) => g.waiting));
+    } on UiError catch (_) {
+      // The badge keeps what it last knew.
+    }
   }
 
   /// Watches the UI slots of [_current] (none before a conversation is shown); a push for
@@ -814,7 +827,11 @@ class _PidroidShellState extends State<PidroidShell> {
   Widget _scaffold(BuildContext context) {
     return Scaffold(
       key: _scaffoldKey,
-      onDrawerChanged: (open) => setState(() => _drawerOpen = open),
+      onDrawerChanged: (open) {
+        setState(() => _drawerOpen = open);
+        // The user may have chosen a version since the last read.
+        if (open) _readEditsWaiting();
+      },
       appBar: AppBar(
         leading: Badge.count(
           count: _waiting,
@@ -829,6 +846,7 @@ class _PidroidShellState extends State<PidroidShell> {
         host: widget.host,
         selected: _tab,
         waiting: _waiting,
+        editsWaiting: _editsWaiting,
         shownId: _current,
         onDestination: (tab) => setState(() => _tab = tab),
         onOpen: (_) => setState(() => _tab = ShellTab.chat),
