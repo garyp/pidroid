@@ -73,3 +73,7 @@ Owner, 2026-12-25: on a real phone, the back gesture with the composer open in a
 **2026-12-25T11:16:18Z**
 
 Seen once more on a run.cloud emulator (2026-12-25), on a v2.1.0 debug APK: "PiDroid debug isn't responding" at the first model picker. Relaunching the app recovered.
+
+**2026-12-25T16:27:40Z**
+
+"PiDroid debug isn't responding" appeared twice on 2026-12-25 during the 2.1.0 to 2.2.0 upgrade check: once on main 1befc0d1 (new conversation, keyboard opening) and once on 2.1.0. No trace captured; relaunching recovered.

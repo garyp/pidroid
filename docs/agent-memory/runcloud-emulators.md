@@ -17,7 +17,7 @@ The MCP `type_text` can lose most of a string typed into PiDroid's composer. Set
 `android delete --save-state --wait` can fail with `state_wait_timeout` and leave the state `pending`
 (`runcloud states get <id>`): the session is released already, so run the whole test again (2026-12-25).
 
-A v2.1.0 build never enables Install on a source card taller than the screen (fixed by pid-bip3), so an upgrade test
-that needs an installed code edit cannot use it as is. Rebuild only its Dart with that fix cherry-picked
-(`flutter build bundle --debug`), put the new `kernel_blob.bin` into the APK, `zipalign` and sign with the debug key.
+On a v2.1.0 build, a source card taller than the screen does not enable Install at the bottom of its scroll
+(pid-bip3). Scroll until the card fills the screen, wait a few seconds, then scroll down to the end; no patched build
+is needed (2026-12-25).
 A new install starts no agent, and seeds no source folder, until a key is saved (2026-12-25).
