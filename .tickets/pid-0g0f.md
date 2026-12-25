@@ -1,6 +1,6 @@
 ---
 id: pid-0g0f
-status: open
+status: in_progress
 deps: []
 links: [pid-tfxo]
 created: 2026-12-25T09:20:45Z
