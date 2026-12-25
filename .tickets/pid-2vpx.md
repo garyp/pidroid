@@ -69,3 +69,7 @@ task 5975 1.raster state=R utime=159 stime=1481 wchan=0
 **2026-12-25T08:26:31Z**
 
 Owner, 2026-12-25: on a real phone, the back gesture with the composer open in a chat worked fine over a few tries. Taken to be the released 2.1.0, which does not have PR #185's composer, and no approval waiting was mentioned, so this does not by itself meet the check before 2.2.0.
+
+**2026-12-25T11:16:18Z**
+
+Seen once more on a run.cloud emulator (2026-12-25), on a v2.1.0 debug APK: "PiDroid debug isn't responding" at the first model picker. Relaunching the app recovered.
