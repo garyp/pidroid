@@ -220,7 +220,8 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
 }
 
 /// A `SourceUpdate` notice's title and body: what became of the user's installed changes after an update
-/// ([`crate::jsbuild::StartReport::notice_detail`]).
+/// ([`crate::jsbuild::StartReport::notice_detail`]), or why the source folder stayed behind
+/// ([`crate::jsbuild::follow::owed_notice`]).
 fn source_update_text(detail: &serde_json::Value) -> (String, String) {
     let clean = |s: &str| crate::ext::proposal::clean(&s.chars().take(200).collect::<String>());
     let base: String = detail["base"]
@@ -264,6 +265,24 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
     let rebase =
         format!("Ask the assistant to rebase your branch onto the tag pidroid-base-{base}.");
     match detail["result"].as_str() {
+        // The source folder stayed on the older version ([`crate::jsbuild::follow`]).
+        Some("behind") => {
+            let reason = match detail["why"].as_str() {
+                Some("commits") => "your branch has commits of its own".into(),
+                Some("uncommitted") => "it has changes that are not committed".into(),
+                Some("in_the_way") => format!("the new version would overwrite {list}"),
+                Some("detached") => "no branch is checked out".into(),
+                Some("busy") => "a merge, rebase or other git operation is not finished".into(),
+                _ => "PiDroid could not write to it".to_string(),
+            };
+            (
+                "Your PiDroid source folder is behind".into(),
+                format!(
+                    "PiDroid itself is up to date, but your source folder (/files/repos/pidroid) still has the older \
+                     version because {reason}. Ask the assistant to bring it up to date. Your work will be kept."
+                ),
+            )
+        }
         Some("applied") => (
             "Your code changes were carried over".into(),
             format!(
@@ -979,6 +998,36 @@ mod tests {
         assert_eq!(
             body,
             "PiDroid was updated, and your edits to its own code do not work with the new version (smoke step turn: it\u{FFFD}failed), so PiDroid is running its original code. The edited files are runtime-js/src/a.ts. Ask the assistant to rebase your branch onto the tag pidroid-base-0123456789ab."
+        );
+    }
+
+    #[test]
+    fn source_folder_behind_texts() {
+        let behind = |why: &str, files: &[&str], count: u64| {
+            notice_text(&notice(
+                NoticeKind::SourceUpdate,
+                json!({"result": "behind", "base": "0123456789ab", "why": why, "files": files, "count": count}),
+            ))
+        };
+        let (title, body) = behind("commits", &[], 0);
+        assert_eq!(title, "Your PiDroid source folder is behind");
+        assert_eq!(
+            body,
+            "PiDroid itself is up to date, but your source folder (/files/repos/pidroid) still has the older version because your branch has commits of its own. Ask the assistant to bring it up to date. Your work will be kept."
+        );
+        for (why, reason) in [
+            ("uncommitted", "it has changes that are not committed"),
+            ("detached", "no branch is checked out"),
+            ("busy", "a merge, rebase or other git operation is not finished"),
+            ("failed", "PiDroid could not write to it"),
+        ] {
+            let body = behind(why, &[], 0).1;
+            assert!(body.contains(&format!("because {reason}. Ask")), "{body}");
+        }
+        let body = behind("in_the_way", &["a.ts", "n\u{202e}b"], 5).1;
+        assert!(
+            body.contains("because the new version would overwrite a.ts, n\u{FFFD}b and 3 more. Ask"),
+            "{body}"
         );
     }
 

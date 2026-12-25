@@ -990,6 +990,22 @@ async fn restore_with_matching_digest() {
     );
 }
 
+/// The restored source folder has not been looked at for the installed version.
+#[tokio::test]
+async fn restoring_files_forgets_the_source_folder_record() {
+    let src = source().await;
+    let dest = src.tmp.path().join("restored");
+    restore(&dest, &src.archive()).unwrap();
+    let record = dest.join("js/working-copy.json");
+    std::fs::write(
+        &record,
+        r#"{"done":"0123456789012345678901234567890123456789"}"#,
+    )
+    .unwrap();
+    restore(&dest, &src.archive()).unwrap();
+    assert!(!record.exists());
+}
+
 #[test]
 fn user_messages() {
     let cases = [

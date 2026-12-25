@@ -210,6 +210,7 @@ mod skills_propose;
 mod source_card;
 #[cfg(feature = "test-hooks")]
 mod source_edit;
+mod source_follow;
 mod source_install;
 mod source_repo;
 #[cfg(feature = "test-hooks")]
