@@ -23,3 +23,7 @@ A wrapper around another extension's tool can time, retry, cache and change outp
 **2026-12-25T22:15:29Z**
 
 Planned for the release after 2.2.0, not part of pid-40lr: no code, app doc or spec change merges before 2.2.0 is released. The plan is on branch claude/project-thread-1ua7fg until then.
+
+**2026-12-25T22:16:01Z**
+
+Product acceptance (2026-12-25): accepted, with three additions: show in Settings which tools an extension wraps; keep the 'Part of an extension was stopped' notice only for what stays refused; a release-note line and an emulator run of an update from 2.2.0. Release note: 'An extension can again run its own code around another tool, for example to time or retry it. The tool still gets only what you approved.' Send the PR to the product manager thread with the product choices listed.

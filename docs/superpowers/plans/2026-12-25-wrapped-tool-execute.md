@@ -4,7 +4,7 @@
 
 **Goal:** An installed extension's `wrapTool` on a tool it does not define may run code around that tool again, while the tool still runs only with the approved input and the wrapper's own code cannot use the call's approval.
 
-**Architecture:** `keepBody` (`runtime-js/src/extensions.ts`) takes the wrapper's `execute`, but runs it without the call's lease: an unbound child context and an env that names no call. The `base` the wrapper gets is a stand-in, built for that one run, whose `execute` is the only way back to the leased context. The stamp under it still checks the input against what Rust bound (pid-tv97), so no Rust or schema change is needed.
+**Architecture:** `keepBody` (`runtime-js/src/extensions.ts`) takes the wrapper's `execute`, but runs it without the call's lease: an unbound child context and an env that names no call. The `base` the wrapper gets is a stand-in, built for that one run, whose `execute` is the only way back to the leased context. The stamp under it still checks the input against what Rust bound (pid-tv97), so no change to approvals in Rust and no schema change is needed.
 
 **Tech Stack:** Pi Durable 1.11.0 (pinned), TypeScript. 1.12.0 is published: it adds `api.caller` in `tool.js` and `types.d.ts`; its wrap composition and hook order are unchanged.
 
@@ -82,6 +82,22 @@
 - [ ] Docs: the behaviour table in prose; the wrapper's own work needs grants; this stops mistakes, not an extension written to deceive PiDroid. Note that the extension test sandbox composes wraps as Pi Durable does (pid-uh8i).
 - [ ] Extend the `approved_input_holds` journey with a logging wrap on `share`: one card, the sheet opens once with the approved text. Run it on a run.cloud x86_64 emulator with the debug APK.
 - [ ] Changelog text goes in the ticket, not `docs/CHANGELOG.md`. Commit.
+
+### Task 4: Show which tools an extension wraps (product acceptance, 2026-12-25)
+
+**Files:**
+- Modify: `runtime-js/src/extensions.ts`, `core/pidroid-core/src/agent.rs`, the Settings > Extensions view in `ui/lib`
+- Test: `runtime-js/test/extensions.test.mjs`, the Rust and Flutter tests beside those files
+
+**Interfaces:**
+- `installExtension` also returns `wraps?: string[]`: the tools it does not define whose `execute` its wrappers run around. It takes the same path to Settings as `warnings`, but files no notice.
+
+- [ ] Failing tests, implement, pass, commit. Settings says: `Runs its own code around <tools> and can change what they return.`
+- [ ] The "Part of an extension was stopped" notice appears only for what stays refused (`cancel`, `replay`, an unstamped tool), and its text names what was stopped.
+- [ ] Emulator run: an extension installed on 2.2.0 whose wrap was stopped works after the update, and no notice about it stays.
+- [ ] The install card is pid-uh8i: what an extension wraps is known only once its code runs.
+- [ ] Release note line, kept in the ticket: `An extension can again run its own code around another tool, for example to time or retry it. The tool still gets only what you approved.`
+- [ ] The PR lists the product choices made while building it, for product review.
 
 ## What this does not guarantee
 
