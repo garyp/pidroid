@@ -2,7 +2,7 @@
 id: pid-0g0f
 status: in_progress
 deps: []
-links: [pid-tfxo, pid-gndu]
+links: [pid-tfxo, pid-gndu, pid-tv97]
 created: 2026-12-25T09:20:45Z
 type: bug
 priority: 1
