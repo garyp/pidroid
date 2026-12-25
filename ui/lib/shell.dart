@@ -137,7 +137,7 @@ class _PidroidShellState extends State<PidroidShell> {
 
   /// Each conversation's composer draft: here, so they survive Settings and tab switches. The
   /// composer shows [_current]'s.
-  final _drafts = ComposerDrafts();
+  late final _drafts = ComposerDrafts(widget.gateway);
 
   /// A conversation switch asked for and not yet shown by Rust: `id` is the one asked for,
   /// `null` for a new one.
@@ -497,20 +497,23 @@ class _PidroidShellState extends State<PidroidShell> {
 
   /// A command chosen in the composer's `/` sheet: runs it in the conversation shown, with
   /// [args] the composer's text, and shows Chat, where its row appears. With no conversation
-  /// shown there is nowhere to run it; a refusal is told.
+  /// shown there is nowhere to run it; a refusal is told and rethrown, so the composer keeps
+  /// the text.
   Future<void> _runCommand(String id, String args) async {
     final current = _current;
     if (current == null) {
       _tell('Open a conversation to run a command in.');
-      return;
+      throw StateError('no conversation');
     }
     setState(() => _tab = ShellTab.chat);
     try {
       await _gateway.runCommand(current, id, args);
     } on UiError catch (e) {
       _tell(e.message);
+      rethrow;
     } catch (_) {
       _tell("Couldn't run the command; try again.");
+      rethrow;
     }
   }
 

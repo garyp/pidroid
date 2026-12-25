@@ -66,6 +66,8 @@ mod device_sources;
 #[cfg(feature = "test-hooks")]
 mod diag;
 #[cfg(feature = "test-hooks")]
+mod drafts;
+#[cfg(feature = "test-hooks")]
 mod egress;
 #[cfg(feature = "test-hooks")]
 mod egress_routes;

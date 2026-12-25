@@ -655,6 +655,59 @@ void main() {
     expect(find.text('That command is not available any more'), findsOneWidget);
   });
 
+  Future<FakeGateway> refusing(WidgetTester tester) async {
+    final gateway = FakeGateway()
+      ..nextCommands = const [
+        UiCommand(id: 'acme/x', label: '/x', description: '', ext: 'acme'),
+      ]
+      ..failOn['runCommand'] = const UiError(code: 'invalid', message: 'no');
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    show(gateway, '7');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'the diff ');
+    return gateway;
+  }
+
+  testWidgets('a_refused_command_keeps_the_typed_text', (tester) async {
+    await refusing(tester);
+    await openSlashSheet(tester);
+    await tester.tap(find.text('/x'));
+    await tester.pumpAndSettle();
+    expect(composerText(tester).text, 'the diff ');
+  });
+
+  testWidgets('a_refused_command_never_replaces_newer_text', (tester) async {
+    final gateway = await refusing(tester);
+    await openSlashSheet(tester);
+    // Held once the sheet has its rows, so only the command waits.
+    gateway.hold = Completer<void>();
+    await tester.tap(find.text('/x'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'typed since');
+    gateway.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(composerText(tester).text, 'typed since');
+  });
+
+  testWidgets('a_refused_command_text_returns_to_its_conversation', (
+    tester,
+  ) async {
+    final gateway = await refusing(tester);
+    await openSlashSheet(tester);
+    // Held once the sheet has its rows, so only the command waits.
+    gateway.hold = Completer<void>();
+    await tester.tap(find.text('/x'));
+    await tester.pumpAndSettle();
+    show(gateway, '8');
+    await tester.pumpAndSettle();
+    gateway.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(composerText(tester).text, isEmpty);
+    show(gateway, '7');
+    await tester.pumpAndSettle();
+    expect(composerText(tester).text, 'the diff ');
+  });
+
   testWidgets('empty_prompts_text', (tester) async {
     final gateway = FakeGateway()..nextSkills = [skill('notes')];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));

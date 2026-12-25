@@ -124,6 +124,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiDraft dco_decode_box_autoadd_ui_draft(dynamic raw);
+
+  @protected
   UiMcpServerInput dco_decode_box_autoadd_ui_mcp_server_input(dynamic raw);
 
   @protected
@@ -197,6 +200,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiDiffLine> dco_decode_list_ui_diff_line(dynamic raw);
+
+  @protected
+  List<UiDraftAttachment> dco_decode_list_ui_draft_attachment(dynamic raw);
 
   @protected
   List<UiExtension> dco_decode_list_ui_extension(dynamic raw);
@@ -313,6 +319,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiCustomInput? dco_decode_opt_box_autoadd_ui_custom_input(dynamic raw);
 
   @protected
+  UiDraft? dco_decode_opt_box_autoadd_ui_draft(dynamic raw);
+
+  @protected
   UiPackageReview? dco_decode_opt_box_autoadd_ui_package_review(dynamic raw);
 
   @protected
@@ -404,6 +413,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiDiffLine dco_decode_ui_diff_line(dynamic raw);
+
+  @protected
+  UiDraft dco_decode_ui_draft(dynamic raw);
+
+  @protected
+  UiDraftAttachment dco_decode_ui_draft_attachment(dynamic raw);
 
   @protected
   UiError dco_decode_ui_error(dynamic raw);
@@ -708,6 +723,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiDraft sse_decode_box_autoadd_ui_draft(SseDeserializer deserializer);
+
+  @protected
   UiMcpServerInput sse_decode_box_autoadd_ui_mcp_server_input(
     SseDeserializer deserializer,
   );
@@ -805,6 +823,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiDiffLine> sse_decode_list_ui_diff_line(SseDeserializer deserializer);
+
+  @protected
+  List<UiDraftAttachment> sse_decode_list_ui_draft_attachment(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<UiExtension> sse_decode_list_ui_extension(SseDeserializer deserializer);
@@ -953,6 +976,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiDraft? sse_decode_opt_box_autoadd_ui_draft(SseDeserializer deserializer);
+
+  @protected
   UiPackageReview? sse_decode_opt_box_autoadd_ui_package_review(
     SseDeserializer deserializer,
   );
@@ -1064,6 +1090,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiDiffLine sse_decode_ui_diff_line(SseDeserializer deserializer);
+
+  @protected
+  UiDraft sse_decode_ui_draft(SseDeserializer deserializer);
+
+  @protected
+  UiDraftAttachment sse_decode_ui_draft_attachment(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiError sse_decode_ui_error(SseDeserializer deserializer);
@@ -1399,6 +1433,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ui_draft(UiDraft self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_ui_mcp_server_input(
     UiMcpServerInput self,
     SseSerializer serializer,
@@ -1527,6 +1564,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ui_diff_line(
     List<UiDiffLine> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_draft_attachment(
+    List<UiDraftAttachment> self,
     SseSerializer serializer,
   );
 
@@ -1723,6 +1766,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_draft(
+    UiDraft? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_package_review(
     UiPackageReview? self,
     SseSerializer serializer,
@@ -1856,6 +1905,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_diff_line(UiDiffLine self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_draft(UiDraft self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_draft_attachment(
+    UiDraftAttachment self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_error(UiError self, SseSerializer serializer);
