@@ -1,3 +1,72 @@
+## 2.2.0
+
+### For you
+
+**Permissions that changed**
+
+- Reading web pages through Tinfoil's web search now asks every time and shows each address. A permission you gave
+  for web search no longer covers it. (pid-0g0f, #207)
+- If you chose "Always" for a git repository's folder, PiDroid asks once more the next time it uses git there.
+  (pid-kdt0, #198)
+- An installed extension can no longer replace how another extension's or a built-in tool runs. (pid-tv97)
+- Force pushes, and deleting a branch or tag on a server, now ask every time. (pid-yh90, #184)
+- The assistant can now delete, move and rename files and folders. If you already allowed it to change files in a
+  folder, that includes deleting and moving what is in it, with no new question, and in its own workspace it never
+  asks. A permission for only the folder itself does not cover its contents. An installed extension with its own
+  `delete_file` or `move_file` tool is turned off, and a notice tells you what to do. (pid-fuhk, pid-omu6, #187)
+- Cloning a git repository asks once for the folder instead of once for every file. (pid-kdt0, #198)
+
+**Chat and Inbox**
+
+- Send, Stop and your unsent message now belong to each conversation, so a busy conversation no longer blocks the
+  others. Unsent messages are kept when the app closes, and a refused `/` command keeps what you typed. (pid-wweb,
+  pid-pviu, pid-lk8i, pid-ogbf, #185, #197)
+- Links in messages open when you tap them, after PiDroid asks. (pid-tshl, #186)
+- Tap the chat's title to rename the conversation. (pid-mx7t, #194)
+- The chat's status line is now one compact line, and no longer flashes "Choose model" when you return to a
+  conversation. (pid-lxgo, pid-bdd1, #210)
+- The Inbox shows when each entry arrived (tap it for the exact date), and its badge counts proposals as well as
+  approvals. (pid-w41x, pid-78vj, #194, #208)
+- Waiting proposals are no longer lost when PiDroid restarts, and a proposed code change now reliably shows up.
+  (pid-prqv, pid-m6u3, #188)
+- A proposed extension also shows in the conversation that asked for it, and very tall cards no longer keep their
+  buttons greyed out once you reach the end. (pid-cq8t, pid-bip3, pid-sg92, #190, #191)
+- PiDroid tells you when an extension's command or button did not run. (pid-hmlh, #195)
+
+**Updates, storage and reliability**
+
+- Your changes to PiDroid's own code are now carried over by updates that used to set them aside, as long as they
+  still work. Changes an earlier update set aside stay off; ask the assistant to propose them again. (pid-88od, #202)
+- After an app update, an untouched copy of PiDroid's source on your phone moves to the new version. If it holds
+  work of your own, it is left alone and PiDroid tells you. (pid-rl03, #214)
+- If a check of your code changes cannot run after an update, PiDroid shows it is waiting and gives up after three
+  tries with a notice. (pid-gykd, #189)
+- PiDroid still starts when your phone's storage is full, or tells you it is full and lets you retry. A full disk no
+  longer sets your code changes aside. (pid-prs1, pid-wsio, #199, #205)
+- A scheduled or scripted update refreshes its pinned copy on Home again. (pid-8wnd, #206)
+- Exported bug reports catch more cases of a saved key. (pid-cogk, #196)
+
+### For the agent
+
+- New tools `delete_file` and `move_file`, also usable from scripts. A folder needs `recursive: true` to be deleted,
+  including an empty shared one. Moves never overwrite and do not work in shared folders. (pid-fuhk, pid-omu6, #187)
+- The git tool can update an existing pull request (`updatePullRequest`). A force push or remote delete needs
+  `args.url` and the full `args.remoteRef`. (pid-qwqr, pid-yh90, #184)
+- A prompt note says when the on-device source folder is older than the app. (pid-rl03, #214)
+- `tinfoil_web_fetch` is not run again after a restart, and `web_search` answer mode asks Tinfoil not to open pages.
+  (pid-0g0f, #207)
+
+### Internal
+
+- Bundled versions are unchanged from 2.1.0: pi-ai, Pi Durable, pi-mcp and pi-codemode 1.11.0; A2UI agent 0.4.0, web
+  core 0.18.0 and Flutter renderer 0.8.0; webpki-roots 1.0.12; Flutter 3.50.4; rquickjs 0.15. The Dart `markdown`
+  package is 7.4.0, and `clock` is now a direct dependency. (#186, #208)
+- The JS interface is version 8 (`vfs_move`, `ui_run_refused`). Data written by 2.1.0 is migrated on update.
+  (pid-fuhk, pid-hmlh, pid-m6u3, pid-lk8i, #187, #188, #195, #197)
+- A shorter release process, with a fixed update rehearsal script and steadier device journeys. (pid-puys, #192,
+  #200, #215)
+- Research and plans for running models on the phone. (pid-8w56, #211, #212, #213, #216)
+
 ## 2.1.0
 
 ### For you

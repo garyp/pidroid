@@ -9,9 +9,10 @@ PiDroid.
 - **Prompt injection is not solved.** A web page, a file, an MCP server's answer, a skill, a package or anything
   else the AI reads can carry instructions that steer it. PiDroid limits what a steered AI can do, but it cannot
   tell good instructions from bad ones.
-- **A permission you grant applies to every tool the AI runs, not to one tool.** "This conversation" limits a
-  permission to one conversation as far as the AI is concerned, but code from an extension running in PiDroid could
-  still use it from another conversation.
+- **A permission you grant applies to every tool the AI runs, not to one tool.** "This conversation" and "1 hour"
+  limit a permission to one conversation as far as the AI is concerned, but code from an extension running in
+  PiDroid could still use it from another conversation. Force pushes, remote branch or tag deletes and Tinfoil page
+  fetches ask every time.
 - **A site you allow can be used to send data away.** Allowing a site lets the AI open its pages, and a page's
   address can carry data: a steered AI can put what it has read into the address of a page it opens there, without
   asking you again. Requests that can change things at the site still ask separately. Allow sites once when you
@@ -19,11 +20,21 @@ PiDroid.
 - **Allowing changes at an address covers every kind of change there.** If you allow requests that can change
   things at an address for this conversation, for 1 hour or always, the permission covers every kind of such
   request at that address, not only the one the card showed.
+- **Permission to change files includes deleting and moving them.** The AI deletes for good: there is no trash. In
+  its own workspace folder (`/workspace`) it does this without asking, and that folder is not in backups.
+- **The force-push question belongs to PiDroid's git tool.** A permission to push to a repository's address lets
+  other code running in PiDroid, such as an extension, send a push there that overwrites history without that
+  question. A force push the AI proposes through git is asked about each time, but for a remote delete the card's
+  own line also says "force-push". Choosing to deny it for longer than once refuses later ordinary pushes to the
+  whole site too.
 - **A custom provider with no key can be reached without asking.** If you add a custom AI provider that needs no
   key, a steered AI can send data to that provider's own address without a card. It reaches only that provider's
   server, nothing else.
 - **With your provider key, the AI can reach your whole account at that provider,** not only its chat models: for
   example the provider's file storage. The same holds for a sign-in.
+- **A reminder permission also covers scheduled AI runs.** If you allow scheduling a reminder for longer than once,
+  the AI can also schedule runs of itself in that conversation that happen later without you watching, and cost
+  money.
 - **PiDroid spots a stray credential in a request to your provider only under the usual names.** A request that
   carries your saved key and a second credential under a header or query name PiDroid does not know is not
   refused.
@@ -38,13 +49,22 @@ PiDroid.
   allowed, but it cannot mark what it returns as outside content, so event text it passes on reaches the AI
   unmarked.
 
+## Tinfoil web search
+
+- **A lasting permission to search lets the AI choose later searches without asking.** The words of a search go to
+  Tinfoil, so a steered AI can put what it has read into them.
+- **Tinfoil, not your phone, opens the pages.** PiDroid cannot see where a page redirects, so each fetch asks and
+  shows the addresses the AI asked for, not where they led. In answer mode PiDroid asks Tinfoil not to open pages,
+  but cannot check that it does not.
+
 ## Spending
 
 - **The daily budget is not a limit in money.** By default PiDroid stops calling AI providers after 300 requests or
   100 MB a day (Settings → Budgets shows and changes the numbers). What those requests cost depends on your provider
   and model: a few hundred requests to a large model can cost many dollars. Set a spending limit at your provider
   too.
-- **The daily budget covers AI providers only.** Calls to MCP servers and to sites you allowed are not counted.
+- **The daily budget covers AI providers only.** Calls to MCP servers and to sites you allowed, and Tinfoil's
+  searches and page fetches (other than answer mode), are not counted, though Tinfoil may charge for them.
   An MCP server that fronts a paid service, or passes your requests on to an AI model, can spend money that the
   budget does not see.
 
@@ -75,6 +95,10 @@ PiDroid.
 - **An extension you install cannot mark what its tools return as outside content.** PiDroid tells the AI that
   what web pages and MCP servers return is outside content: data, not instructions. An installed extension cannot ask
   for the same, so text it passes on from elsewhere reaches the AI unmarked.
+- **An extension can write in the chat as if it were you.** A message an extension's command or button sends looks
+  like one you typed, and the AI treats it as yours.
+- **Extensions are not fully kept apart.** An extension can show status items and widgets around the message box, and
+  a hostile one could make them appear to come from another extension.
 
 ## Changing PiDroid's own code
 
@@ -85,18 +109,26 @@ PiDroid.
 - **An import from outside the shipped npm files fails.** An edit can use only the package files PiDroid carries.
 - **A change carried over by an update is checked, not proven.** PiDroid builds it and runs its own tests on it, and a
   feature you changed can still fail when you use it.
+- **A new change can leave earlier ones behind.** A change proposed while an update check is waiting, or from a source
+  folder that does not yet hold your carried-over changes, does not include them. Installing it drops them without
+  a warning.
+- **A change you approve can be lost if it cannot be saved.** With storage full, or if it keeps failing to build,
+  PiDroid drops it and you have to have it proposed again.
 - **One version of your changes is active at a time.**
 - **Sharing a change needs a remote that has the commit PiDroid was built from.** The AI fetches `origin/main` and
   cherry-picks its commits onto it before it pushes a branch.
 - **The code you approve is untrusted, and its card has no fingerprint.** The signed trusted side is a later phase.
 - **A version set aside by PiDroid cannot be turned on again from Settings.** PiDroid sets a version aside when it
-  keeps PiDroid from starting, or when an update leaves it out. Its commits stay in the working copy, where the AI can propose them again.
+  keeps PiDroid from starting, when an update leaves it out, or when the check after an update could not run three
+  times. Its commits stay in the working copy, where the AI can propose them again.
 - **Two times Android stops PiDroid in a row while it starts on new code count as two failed starts.** The second
   one sets the version aside, though the code was not at fault.
-- **Pushing a branch shows network cards.** There is one for each GitHub address the push uses, unless you allow the
-  whole site.
-- **If the check after an update can never run on your phone, PiDroid stays on the original code.** Your edits are
-  not lost.
+- **Pushing a branch or working with a pull request shows several network cards.** There is one for each GitHub
+  address used, unless you allow the whole site.
+- **If the check after an update closes PiDroid every time, it is tried again at each start.** PiDroid does not count
+  a check that did not finish.
+- **A large repository may be too much for git on the phone.** A shallow clone of PiDroid's own repository has failed
+  to finish there.
 
 ## Sign-in
 
@@ -137,6 +169,9 @@ PiDroid.
   other apps' floating windows and ignores taps that pass through them. The rest of the time, including in the
   conversation itself, another app's window can cover PiDroid. Do not give other apps permission to draw over apps
   unless you trust them.
+- **Text you have not sent can still be lost.** If Android closes PiDroid before your first conversation exists, or
+  just after you tap Send, the text may not come back.
+- **An image sent to a model that cannot see images is replaced by a note,** and PiDroid does not tell you.
 - **PiDroid asks for keys and passwords only in Settings.** Never type a key or a password into something the AI
   shows you in a conversation.
 - **A power cut or crash at the wrong moment can repeat an action.** If the phone loses power just after the AI did
@@ -154,6 +189,14 @@ PiDroid.
   version of PiDroid, its conversations are updated to this version's storage with no copy made, because the backup
   file you restored from is the copy. Keep that file until you have checked your conversations.
 
+- **A backup that includes keys is only as safe as its passphrase.** Anyone with the file and the passphrase gets
+  your keys and sign-ins. PiDroid accepts a short passphrase, so choose a long one.
+- **Restore only backups you trust.** A restore can turn on the extensions and changes to PiDroid's code that the
+  backup holds, and bring back its "Always" permissions. The restore screen lists them, but their code gets no
+  separate card. A damaged or hostile backup can also fill your phone's storage.
+- **A bug report can still hold private things.** It holds the whole conversation. PiDroid removes your saved keys,
+  but not other secrets, and not always a key that is split over several lines. Read it before you share it.
+
 ## The AI runtime
 
 - **The AI runs in a separate, isolated process.** It cannot see your keys, sign-ins or PiDroid's files; every
@@ -162,8 +205,8 @@ PiDroid.
 - **The separate AI process costs a little memory and start-up time.** On test devices it used about 30–40 MB more
   memory and added about 0.15 seconds when PiDroid starts; a reply itself was not measurably slower. These numbers
   come from emulators and may differ on your phone.
-- **Stop ends a reply, sometimes by restarting the AI process.** While a reply runs, the send button in a
-  conversation becomes Stop. Stop asks the AI process to end the reply; if the reply has not ended within about
+- **Stop ends a reply, sometimes by restarting the AI process.** While a reply runs, the conversation shows a Stop
+  button. Stop asks the AI process to end the reply; if the reply has not ended within about
   10 seconds (for example because code in that process was taken over and ignores the request), PiDroid discards
   the process and starts a new one, which ends the reply.
 - **An extension that keeps setting timers can slow the AI down.** Each timer's code runs under a short time limit,
@@ -175,8 +218,10 @@ PiDroid.
 - **UI the AI draws from a script may be lost if PiDroid is cut off at the wrong moment.** When the AI draws a
   screen from inside a code script, PiDroid shows it from the script's result. If the app or the AI process is
   killed after the script has finished but before its result is saved to the conversation, the script's result is
-  kept without the drawn screen: the AI believes the screen showed, but it is not in the chat. Ask the AI to draw
-  it again.
+  kept without the drawn screen: the AI believes the screen showed, but it is not in the chat. Copies pinned to
+  Home may already have changed. Ask the AI to draw it again.
+- **A script may update only some pinned copies.** If one of its drawings is refused for Home, others can still be
+  applied, and only the first refusal is reported.
 - **A script's drawn screens share one size limit.** Together they can hold about as much as one direct drawing; a
   further one gets an error ("UI not shown") that the script can see and the AI can read. Ask the AI to draw large
   screens directly, not from a script.
