@@ -16,3 +16,9 @@ After an update from 2.1.0, a pending approval card filed by 2.1.0 has no input_
 
 A pending card with no input_digest does not stay beside the card for the rewritten input.
 
+
+## Notes
+
+**2026-12-25T23:31:51Z**
+
+For a release after 2.2.0. Listed in docs/release/known-limits.md (Extensions and skills).

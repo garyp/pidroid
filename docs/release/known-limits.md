@@ -100,6 +100,9 @@ PiDroid.
   call that an extension changes after you approve it. That stops ordinary changes, not an extension written to
   deceive PiDroid: an extension runs beside the code that reports each call, so a hostile one could make a card
   say something other than what happens, or act within permissions you have already given.
+- **After updating from 2.1.0, you may see a second approval card.** This can happen if a card was still waiting
+  and an installed extension changes what that tool call asks for. The new card appears beside the old one. Allowing
+  the old card runs nothing. Answer the new card: it shows what will run.
 - **The install card does not list which tools an extension changes.** The hooks and wrappers that change other
   tools' descriptions or input show only in its code. The approval card shows the input the tool will get.
 - **The lines an install card leaves out cannot be read in the app.** When an extension or skill is too long to
