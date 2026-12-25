@@ -11,6 +11,12 @@ import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
 import 'trusted_frame.dart';
 
+/// What an install card says about the trust an install takes.
+const trustWarning =
+    'Install only code you trust. PiDroid refuses a call an extension changes '
+    'after you approve it, but that does not stop an extension written to '
+    'deceive PiDroid.';
+
 /// Source-change lines shown before **Show all**.
 const collapsedDiffLines = 40;
 
@@ -357,6 +363,11 @@ class _ExtensionCardState extends State<ExtensionCard>
                 children: [
                   Text('Tests: ${p.tests}', style: body),
                   Text('Digest: ${p.digest12}', style: mono),
+                  const SizedBox(height: 12),
+                  Text(
+                    trustWarning,
+                    style: body?.copyWith(fontWeight: FontWeight.w600),
+                  ),
                 ],
               ),
             ),
