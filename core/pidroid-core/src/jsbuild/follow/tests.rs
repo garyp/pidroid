@@ -483,7 +483,6 @@ fn history_over_the_walk_limit_is_behind() {
             .write_all(input.as_bytes())
             .unwrap();
         assert!(child.wait().unwrap().success());
-        // Packed or loose, none of them is a shipped pack of the store.
     });
     assert_eq!(why, Why::Commits);
 }
@@ -550,6 +549,7 @@ fn move_updates_files_index_and_branch() {
     env.git(&["fsck", "--no-dangling"]);
     assert_eq!(owed_notice(env.root()), None);
     assert_eq!(env.record().done, Some(v2));
+    assert!(!env.root().join("js").join(STAGE).exists());
 }
 
 #[test]

@@ -239,6 +239,10 @@ fn follow_with(
                 return Ok(());
             }
             let moved = do_move(root, &work, &mut record, moving, step);
+            if record.moving.is_none() {
+                // What was staged is not needed again.
+                let _ = repo::remove_any(&root.join("js").join(STAGE));
+            }
             if let Err(e) = moved {
                 if record.done.as_deref() != Some(repo_commit) {
                     note_failure(root, &mut record, repo_commit);
@@ -294,7 +298,8 @@ fn open_copy(work: &Path) -> Option<gix::Repository> {
 }
 
 /// Whether `id` is a commit PiDroid shipped, whose tree the store has (the commit under a dirty build's is shipped
-/// without its tree).
+/// without its tree). "In a store pack" means "shipped" only because nothing but [`repo::seed`] writes packs there; the
+/// user's commits reach the store as loose objects. The user's tags are not consulted.
 fn shipped(root: &Path, store: &gix::Repository, id: ObjectId) -> io::Result<bool> {
     if !git::in_a_pack(&repo::store_dir(root), id).map_err(other)? {
         return Ok(false);
