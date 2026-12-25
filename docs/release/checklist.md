@@ -120,10 +120,10 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
 - [ ] **Keep the APKs for the next upgrade test:** `mise exec -- scripts/emulator-release.sh --save <version>`. A
   missing set is built from the tag by the next test, which takes a full build longer.
 - [ ] **Data-dir fixture (every release).** With the released commit checked out, run
-  `bash scripts/capture-datadir-fixture.sh <version>`: it writes
+  `mise exec -- bash scripts/capture-datadir-fixture.sh <version>`: it writes
   `core/pidroid-core/tests/fixtures/datadir-<version>/` and never overwrites an older one. In a PR against `main`,
-  commit that directory with tests in `core/pidroid-core/tests/backup.rs` that open it, restore its export and pin its
-  format versions. The next release's data compatibility check runs them.
+  commit that directory, add it to `FIXTURES` in `core/pidroid-core/tests/backup.rs`, and add tests there that open
+  it, restore its export and pin its format versions. The next release's data compatibility check runs them.
 - [ ] **On the Pixel:** install the APK from the release (an update over the last release keeps its data). Run
   `ui/android/README.md` items 38, 39, 39a and 40 (owner, 2026-12-21: after the release, not blocking it). Never
   install a throwaway-signed `app.pidroid` on a phone (G15).
