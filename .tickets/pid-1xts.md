@@ -17,3 +17,9 @@ The 'Draft GitHub Release' step of .github/workflows/release.yml (pid-puys) has 
 
 Create, replace and delete of a draft release worked on a runner; no dummy draft, tag or temporary branch is left.
 
+
+## Notes
+
+**2026-12-25T01:30:46Z**
+
+Needs the owner's agreement first: the trial creates a draft release on the real repository. Also tidy while there: in release.yml's cleanup, empty 'partial' when the release listing fails; emulator-release.sh --save should not fail on a tag fetch error.
