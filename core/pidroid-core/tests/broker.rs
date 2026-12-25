@@ -2750,3 +2750,162 @@ fn schedule_at_must_be_a_local_time() {
         assert!(with(bad.clone()).is_err(), "{bad}");
     }
 }
+
+/// The marked request of a call that reads `pages` through `https://s.test/mcp`.
+fn fetch_req(pages: &[&str]) -> Request {
+    Request::new(
+        Verb::Call,
+        p("/net/https/test.s/mcp"),
+        Some(json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp", "pages": pages})),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_pages_request_is_checked() {
+    let with = |verb: Verb, args: Value| Request::new(verb, p("/net/https/test.s/mcp"), Some(args));
+    let pages = |pages: Value| json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp", "pages": pages});
+    assert!(with(
+        Verb::Call,
+        json!({"method": "POST", "url": "https://s.test/mcp", "pages": ["https://a.example/"]})
+    )
+    .is_err());
+    let many: Vec<String> = (0..21).map(|i| format!("https://a.example/{i}")).collect();
+    for bad in [
+        json!([]),
+        json!(many),
+        json!("https://a.example/"),
+        json!([1]),
+        json!(["file:///x"]),
+        json!(["https://user:pw@a.example/"]),
+        json!(["https://a.example./"]),
+        json!(["not a url"]),
+    ] {
+        assert!(with(Verb::Call, pages(bad.clone())).is_err(), "{bad}");
+    }
+    assert!(with(Verb::Call, pages(json!(&many[..20]))).is_ok());
+    assert!(with(
+        Verb::Call,
+        json!({"always_ask": true, "method": "POST", "url": "https://s.test/other",
+               "pages": ["https://a.example/"]})
+    )
+    .is_err());
+    assert!(with(
+        Verb::Read,
+        json!({"always_ask": true, "method": "GET", "url": "https://s.test/mcp",
+               "pages": ["https://a.example/"]})
+    )
+    .is_err());
+    let req = with(Verb::Call, pages(json!(["HTTPS://A.example"]))).unwrap();
+    assert_eq!(req.pages(), ["https://a.example/"]);
+    assert_eq!(
+        req.args_text(),
+        r#"{"always_ask":true,"method":"POST","pages":["https://a.example/"],"url":"https://s.test/mcp"}"#
+    );
+    assert!(Request::net("POST", "https://s.test/mcp")
+        .unwrap()
+        .pages()
+        .is_empty());
+}
+
+#[test]
+fn a_transport_grant_does_not_cover_a_pages_request() {
+    for scope in [
+        GrantScope::Always,
+        GrantScope::Conversation,
+        GrantScope::OneHour,
+    ] {
+        let f = fixture();
+        let b = &f.broker;
+        let mut s = spec(
+            Verb::Call,
+            "/net/https/test.s/mcp",
+            Match::Exact,
+            Mode::Allow,
+            scope,
+        );
+        if scope != GrantScope::Always {
+            s.conversation = Some("42".into());
+        }
+        b.admin().set(s).unwrap();
+        let req = fetch_req(&["https://a.example/p"]);
+        let GateVerdict::Ask { approval_id } = b
+            .gate(
+                "t1",
+                Some("42"),
+                Some("42"),
+                "fetch",
+                std::slice::from_ref(&req),
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected Ask with a {scope:?} grant");
+        };
+        let card = b.pending().unwrap().pop().unwrap();
+        assert!(!card.always_allowed && !card.conversation_allowed && !card.site_allowed);
+        assert!(card.domain.is_none());
+        assert!(matches!(
+            b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Always)),
+            Err(BrokerError::InvalidGrant(_))
+        ));
+    }
+}
+
+#[test]
+fn a_pages_card_lease_covers_the_transport_of_its_call_only() {
+    let f = fixture();
+    let b = &f.broker;
+    let k = lease(b, "t1", &fetch_req(&["https://a.example/p"]));
+    let transport = Request::net("POST", "https://s.test/mcp").unwrap();
+    for _ in 0..2 {
+        assert!(b.authorize(&transport, None, Some(&k)).is_ok());
+    }
+    let other = Request::net("POST", "https://s.test/other").unwrap();
+    assert!(b.authorize(&other, None, Some(&k)).is_err());
+    let method = Request::net("PUT", "https://s.test/mcp").unwrap();
+    assert!(b.authorize(&method, None, Some(&k)).is_err());
+    let query = Request::net("POST", "https://s.test/mcp?x=1").unwrap();
+    assert!(b.authorize(&query, None, Some(&k)).is_err());
+    assert!(b.authorize(&transport, None, None).is_err());
+    let k2 = lease(b, "t2", &files_write("/files/a.md"));
+    assert!(b.authorize(&transport, None, Some(&k2)).is_err());
+    // Another page list is another request: it asks again, on its own card.
+    assert!(matches!(
+        b.gate(
+            "t1",
+            None,
+            None,
+            "write",
+            &[fetch_req(&["https://b.example/"])],
+            None
+        )
+        .unwrap(),
+        GateVerdict::Ask { .. }
+    ));
+}
+
+/// A marked request's lease covers its call's plain request of the same method and URL,
+/// whether or not it names pages.
+#[test]
+fn an_always_ask_lease_covers_the_plain_request_of_its_call() {
+    let f = fixture();
+    let b = &f.broker;
+    let marked = Request::new(
+        Verb::Call,
+        p("/net/https/test.s/mcp"),
+        Some(json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp"})),
+    )
+    .unwrap();
+    let k = lease(b, "t1", &marked);
+    let plain = Request::net("POST", "https://s.test/mcp").unwrap();
+    assert!(b.authorize(&plain, None, Some(&k)).is_ok());
+    assert!(b
+        .authorize(
+            &Request::net("POST", "https://s.test/mcp2").unwrap(),
+            None,
+            Some(&k)
+        )
+        .is_err());
+    assert!(b.authorize(&plain, None, None).is_err());
+}

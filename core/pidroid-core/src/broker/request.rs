@@ -8,7 +8,7 @@
 //! | Root | Verbs | `args` |
 //! |---|---|---|
 //! | `fs` | read, write | none |
-//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), `path` = the path of `url`; none on an origin path |
+//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), with which a `call` may also name `pages` ([`Request::pages`]); `path` = the path of `url`; none on an origin path |
 //! | `mcp` | call | the tool call's arguments (any object) |
 //! | `model` | call | none |
 //! | `ui` | write | none |
@@ -57,6 +57,12 @@ fn bad(msg: impl Into<String>) -> RequestError {
 
 /// The argument of a `net` request that marks it [`Request::always_ask`].
 const ALWAYS_ASK: &str = "always_ask";
+
+/// The argument of a marked `net` `call` that names the pages the call says it reads.
+const PAGES: &str = "pages";
+
+/// Most pages one request may name.
+const MAX_PAGES: usize = 20;
 
 /// The text of an object no request writes arguments into.
 const NO_ARGS: &str = "{}";
@@ -113,6 +119,21 @@ fn is_method_token(m: &str) -> bool {
                         | b'~'
                 )
         })
+}
+
+/// The `pages` argument `v`: 1 to [`MAX_PAGES`] `http(s)` URLs, normalized.
+fn pages_checked(v: &Value) -> Result<Vec<Value>, RequestError> {
+    let list = v
+        .as_array()
+        .filter(|a| (1..=MAX_PAGES).contains(&a.len()))
+        .ok_or_else(|| bad(format!("a request's pages are 1 to {MAX_PAGES} URLs")))?;
+    list.iter()
+        .map(|p| {
+            let s = p.as_str().ok_or_else(|| bad("a page must be a string"))?;
+            let url = parse_http_url("page", s).map_err(|e| bad(e.0))?;
+            Ok(Value::String(url.to_string()))
+        })
+        .collect()
 }
 
 /// `m` with every object's keys in sorted order, whatever order `serde_json` keeps (its `preserve_order` feature is
@@ -231,10 +252,10 @@ impl Request {
         }
         if let Some(k) = args
             .keys()
-            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK))
+            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK | PAGES))
         {
             return Err(bad(format!(
-                "a net request's args are method, url and always_ask, not {:?}",
+                "a net request's args are method, url, always_ask and pages, not {:?}",
                 k.chars().take(64).collect::<String>()
             )));
         }
@@ -266,12 +287,22 @@ impl Request {
             Some(Value::Bool(true)) => true,
             Some(_) => return Err(bad("a net request's always_ask can only be true")),
         };
+        let pages = match args.get(PAGES) {
+            None => None,
+            Some(_) if !always_ask || verb != Verb::Call => {
+                return Err(bad("only an always_ask call request names pages"))
+            }
+            Some(v) => Some(pages_checked(v)?),
+        };
         // In key order, as the canonical text has them.
         let mut args = Map::new();
         if always_ask {
             args.insert(ALWAYS_ASK.into(), Value::Bool(true));
         }
         args.insert("method".into(), Value::String(method));
+        if let Some(pages) = pages {
+            args.insert(PAGES.into(), Value::Array(pages));
+        }
         args.insert("url".into(), Value::String(url.to_string()));
         let args_text = serde_json::to_string(&args).expect("a map serializes");
         Ok(Self {
@@ -573,6 +604,38 @@ impl Request {
     /// The mark only ever narrows what a request may do, so untrusted code may set it.
     pub fn always_ask(&self) -> bool {
         self.path.root() == Root::Net && self.args.contains_key(ALWAYS_ASK)
+    }
+
+    /// The addresses of the pages a marked `net` `call` says it reads through its URL
+    /// (normalized, in call order); empty for every other request. The card lists them as the
+    /// tool's statement: nothing checks what the request's body asks for.
+    pub fn pages(&self) -> Vec<&str> {
+        if self.path.root() != Root::Net {
+            return Vec::new();
+        }
+        self.args
+            .get(PAGES)
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect())
+    }
+
+    /// Whether a lease pinned to the arguments `pin` ([`Request::args_text`]) covers this
+    /// request: its own text, or, when `pin` is marked [`Request::always_ask`] and this
+    /// request is not, the same method and URL. The latter is the plain request the marked
+    /// call then makes under its lease.
+    pub(crate) fn covered_by_pin(&self, pin: &str) -> bool {
+        if pin == self.args_text {
+            return true;
+        }
+        if self.path.root() != Root::Net || self.always_ask() || self.url().is_none() {
+            return false;
+        }
+        serde_json::from_str::<Map<String, Value>>(pin).is_ok_and(|pin| {
+            pin.contains_key(ALWAYS_ASK)
+                && ["method", "url"]
+                    .iter()
+                    .all(|k| pin.get(*k) == self.args.get(*k))
+        })
     }
 
     /// A `net` page request's method (uppercase).
