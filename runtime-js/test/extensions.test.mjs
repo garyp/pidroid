@@ -346,6 +346,34 @@ test("a tool the wrapper does not wait for is aborted when the wrapper ends", as
   assert.equal(signal.aborted, true);
 });
 
+test("aborting the context the wrapper passes aborts the tool", async () => {
+  let aborted;
+  const registry = bootPlain(async (args, api, context) => {
+    if (!context.abortSignal.aborted) await new Promise(r => context.abortSignal.addEventListener("abort", r));
+    aborted = context.abortSignal.aborted;
+    return { output: [] };
+  });
+  wrapPlain(async (base, args, api, context) => {
+    const child = m.withCancel(context);
+    const running = base.execute(args, api, child.context);
+    await new Promise(r => setTimeout(r, 0));
+    child.cancel();
+    return running;
+  });
+  await runPlain(registry);
+  assert.equal(aborted, true);
+});
+
+test("a park passes through the wrapper, and the wrapper runs again on the wake", async () => {
+  const park = { kind: "sleep", until: 1 };
+  const wakes = [];
+  const registry = bootPlain(async (args, api) => (api.wake === undefined ? park : { output: [] }));
+  wrapPlain((base, args, api, context) => (wakes.push(api.wake), base.execute(args, api, context)));
+  assert.equal(await runPlain(registry), park);
+  assert.deepEqual(await runPlain(registry, undefined, { wake: "timer" }), { output: [] });
+  assert.deepEqual(wakes, [undefined, "timer"]);
+});
+
 test("a wrapper's output, details and diagnostic channels see the tool's, never with its context", async () => {
   const registry = bootPlain(async (args, api, context) => {
     api.output("chunk", undefined);

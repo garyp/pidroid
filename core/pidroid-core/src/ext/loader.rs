@@ -535,10 +535,15 @@ impl ExtTools {
 
     /// Records the tools of others that `ext`'s wrappers run around; `ext` has reported its own
     /// tools ([`ExtTools::set`], which starts it with none).
-    pub fn set_wraps(&self, ext: &str, wraps: Vec<String>) {
+    /// Whether that changes what was recorded.
+    pub fn set_wraps(&self, ext: &str, wraps: Vec<String>) -> bool {
         let mut rows = self.0.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(row) = rows.iter_mut().find(|r| r.ext == ext) {
-            row.wraps = wraps;
+        match rows.iter_mut().find(|r| r.ext == ext) {
+            Some(row) if row.wraps != wraps => {
+                row.wraps = wraps;
+                true
+            }
+            _ => false,
         }
     }
 

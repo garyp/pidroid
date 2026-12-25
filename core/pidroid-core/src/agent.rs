@@ -5532,7 +5532,10 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             let warnings = list("warnings");
             match settings.ext_tools.set(&v.name, &v.version, list("tools")) {
                 Ok(()) => {
-                    settings.ext_tools.set_wraps(&v.name, list("wraps"));
+                    if settings.ext_tools.set_wraps(&v.name, list("wraps")) {
+                        // The installed list shows them: have it published again.
+                        settings.extensions.touch();
+                    }
                     Loaded::Ok {
                         warning: (!warnings.is_empty())
                             .then(|| ext_error_text(&warnings.join(" "))),
