@@ -4748,6 +4748,22 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "ui_run_notice".into(),
         crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.run_notices.clone()),
     );
+    let extensions = settings.extensions.clone();
+    host.insert(
+        "ui_run_refused".into(),
+        crate::ui_runs::refused_host_fn(settings.run_notices.clone(), move |ext| {
+            crate::jsbuild::derived::current()
+                .builtins
+                .contains_key(ext)
+                || match extensions.versions() {
+                    Ok(versions) => versions.iter().any(|v| v.name == ext),
+                    Err(e) => {
+                        log::error!(target: "pidroid::agent", "the installed extensions: {e}");
+                        false
+                    }
+                }
+        }),
+    );
     host.insert(
         "ui_custom_show".into(),
         crate::ui_runs::custom_show_host_fn(settings.broker.clone()),

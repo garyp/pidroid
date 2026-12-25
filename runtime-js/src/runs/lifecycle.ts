@@ -12,7 +12,8 @@
 // route to this task and mints the run's lease under the pseudo-tool `run:<ext>/action` (or `run:<ext>/<command>`),
 // which it attributes to the extension (spec §5.7); the token cannot be bound by any other task. The handler's
 // `ctx.signal` is bound to that lease, so a `fetch` made with it names the run, and its gated requests ask on the
-// run's own cards. The run ends its lease (`broker_task_ended`) when it is terminal.
+// run's own cards. The run ends its lease (`broker_task_ended`) when it is terminal. A gate that refuses the run leaves
+// it no lease, so it reports that with `ui_run_refused`, and Rust tells the user it did not run.
 //
 // The run is one phase, `run`. A pass of it runs the handler with a context whose dialogs (dialogs.ts) either return a
 // stored answer or park the pass; a parked pass ends asleep on the dialog's signal key (README "Sleeping and Waking
@@ -31,6 +32,7 @@ import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, opt, unknown } from "@earendil-works/pi-schema";
 import { bindCall, bindSignal, gateCall } from "../approvals.ts";
+import type { GateOutcome } from "../approvals.ts";
 import { hostCall } from "../host.ts";
 import type { NotifyLevel, RunContext } from "../pidroid/ui.ts";
 import { conversationCalls } from "./conversation.ts";
@@ -57,6 +59,18 @@ type RunState = { phase: "run"; waiting?: number };
 
 /** The signal key of a run's `n`th dialog. */
 const dialogKey = (n: number): string => `ui-${n}`;
+
+/**
+ * Tells Rust that the gate refused a run of `ext` in conversation `conversationId`, or, `unanswered`, that the gate call
+ * failed. The user is then told.
+ */
+async function refused(conversationId: string, ext: string, unanswered: boolean): Promise<void> {
+  try {
+    await hostCall("ui_run_refused", { conversationId, ext, ...(unanswered ? { unanswered } : {}) });
+  } catch (e) {
+    console.warn(`pidroid: a run's refusal was not reported: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
 
 /** Tells Rust about run `lease`'s message (or, `failed`, why it ended): a transient message naming the extension. */
 async function notice(lease: string, message: string, level: NotifyLevel, failed = false): Promise<void> {
@@ -104,10 +118,19 @@ async function runHandler(
   context: Context,
 ): Promise<Pass> {
   const { request, conversationId } = input;
-  const gate = await gateCall(taskId, conversationId, conversationId, pseudoTool(request), [], undefined, input.routeToken);
+  // A gate call that fails ends the run as a refusal does, but Rust gave no verdict.
+  let unanswered = false;
+  const gate = await gateCall(taskId, conversationId, conversationId, pseudoTool(request), [], undefined, input.routeToken).catch(
+    (e): GateOutcome => {
+      unanswered = true;
+      return { kind: "refused", text: e instanceof Error ? e.message : String(e) };
+    },
+  );
   if (gate.kind !== "run") {
+    if (stop.aborted) return { kind: "stopped" };
     const why = gate.kind === "refused" ? gate.text : "the run's gate asked for approval";
     console.error(`pidroid: run ${taskId} of ${request.ext} did not start: ${why}`);
+    await refused(conversationId, request.ext, unanswered);
     return done(failed(why));
   }
   const lease = gate.lease;
