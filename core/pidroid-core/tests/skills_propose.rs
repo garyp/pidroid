@@ -523,6 +523,10 @@ async fn restart_keeps_proposals_and_ends_propose_interrupted() {
         .unwrap();
     let staged = agent.skills().proposals();
     assert_eq!(staged.len(), 1);
+    assert!(
+        staged[0].created_ms.is_some_and(|t| t > 0),
+        "the card says when it arrived"
+    );
     let files = tree(&draft(dir.path(), "trip"));
     within("close", agent.close()).await.unwrap();
     // The draft is not read again.

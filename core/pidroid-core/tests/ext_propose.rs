@@ -209,7 +209,12 @@ async fn propose(app: &App) -> UiExtensionProposal {
         .await
         .unwrap();
     let inbox = inbox_until(app, "a card", |i| i.extensions.len() == 1).await;
-    inbox.extensions[0].clone()
+    let card = inbox.extensions[0].clone();
+    assert!(
+        card.created_ms.is_some_and(|t| t > 0),
+        "the card says when it arrived"
+    );
+    card
 }
 
 async fn greet(app: &App) -> String {

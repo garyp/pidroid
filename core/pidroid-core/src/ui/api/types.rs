@@ -612,6 +612,8 @@ pub struct UiSourceProposal {
     pub messages: Vec<String>,
     /// How many changed files outside `runtime-js/src` (anywhere in the repository) the commit has; they are not installed.
     pub outside_src: i64,
+    /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+    pub created_ms: Option<i64>,
 }
 
 /// One kept generation of PiDroid's own code (Settings, PiDroid's own code).
@@ -689,6 +691,9 @@ pub struct UiSkillProposal {
     pub scripts: i64,
     /// Add replaces the skill now at `/files/skills/<name>` (the card says Update).
     pub replaces: bool,
+    /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+    #[serde(default)]
+    pub created_ms: Option<i64>,
 }
 
 /// An extension's install card, built in Rust from the staged snapshot. Every
@@ -728,6 +733,8 @@ pub struct UiExtensionProposal {
     /// Skills the extension holds but that are left out (a name clash inside it, no
     /// description), each `<path>: <why>`: untrusted plain text.
     pub skill_notes: Vec<String>,
+    /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+    pub created_ms: Option<i64>,
 }
 
 /// One skill on an install card. `name` and `description` are Rust's parse of its `SKILL.md`

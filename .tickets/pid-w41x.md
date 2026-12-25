@@ -1,6 +1,6 @@
 ---
 id: pid-w41x
-status: in_progress
+status: closed
 deps: [pid-m6u3]
 links: []
 created: 2026-12-20T10:00:34Z

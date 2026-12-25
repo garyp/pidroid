@@ -179,6 +179,10 @@ async fn a_pending_card_survives_a_restart_and_is_answered() {
     commit_tail(dir.path(), "\n// kept\n");
     step(&app).await;
     let before = card(&app).await;
+    assert!(
+        before.created_ms.is_some_and(|t| t > 0),
+        "the card says when it arrived"
+    );
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
 

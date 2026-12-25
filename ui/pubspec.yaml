@@ -15,6 +15,7 @@ dependencies:
     sdk: flutter
   flutter_markdown_plus: 1.1.0
   flutter_rust_bridge: 2.13.0
+  clock: 1.1.3
   intl: 0.20.3
   # The schema type of a2ui_core's function and component APIs (already a dependency of both).
   json_schema_builder: 0.1.7

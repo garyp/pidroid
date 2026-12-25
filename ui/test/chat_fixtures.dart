@@ -117,6 +117,7 @@ UiApproval fsApproval({
   bool alwaysAllowed = true,
   String tool = 'write',
   String? conversationId,
+  int createdMs = 1764200000000,
 }) => UiApproval(
   id: id,
   conversationId: conversationId,
@@ -128,7 +129,7 @@ UiApproval fsApproval({
   whatHostAt: 0,
   fields: const [],
   agentSays: 'I am saving the meeting notes you dictated.',
-  createdMs: 1764200000000,
+  createdMs: createdMs,
   onceAllowed: onceAllowed,
   conversationAllowed: conversationAllowed,
   alwaysAllowed: alwaysAllowed,
@@ -294,6 +295,7 @@ UiApproval pinnedSameOriginApproval() => pageApproval(
 
 /// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.
 UiExtensionProposal updateProposal({
+  int? createdMs,
   String? description =
       'Greets someone by name and saves the greeting to a file.',
   String? diff,
@@ -304,6 +306,7 @@ UiExtensionProposal updateProposal({
   String? conversationId,
   String? callId,
 }) => UiExtensionProposal(
+  createdMs: createdMs,
   id: 'prop_1',
   conversationId: conversationId,
   callId: callId,
@@ -389,6 +392,7 @@ UiChatAgent chatAgent({
 
 /// A source-change card with three files, a diff and passed smoke steps.
 UiSourceProposal sourceProposal({
+  int? createdMs,
   String id = 'src_1',
   String description = 'Greets the user by name in the first reply.',
   int truncated = 0,
@@ -399,6 +403,7 @@ UiSourceProposal sourceProposal({
   List<String> messages = const ['Greet the user by name'],
   int outsideSrc = 0,
 }) => UiSourceProposal(
+  createdMs: createdMs,
   id: id,
   description: description,
   files:

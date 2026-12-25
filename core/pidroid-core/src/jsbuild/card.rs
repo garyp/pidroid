@@ -125,6 +125,9 @@ pub struct SourceCard {
     pub messages: Vec<String>,
     /// How many files outside `runtime-js/src`, anywhere in the repository, the commit changes. They are not installed.
     pub outside_src: u64,
+    /// When the card was built, in Unix milliseconds; `None` in a stored card that has none.
+    #[serde(default)]
+    pub created_ms: Option<i64>,
 }
 
 /// What the running code calls itself in a provider entry's `Changed from …` line.
@@ -255,6 +258,7 @@ pub fn card(
         })
         .collect();
     Ok(SourceCard {
+        created_ms: Some(crate::policy::now_ms()),
         id: id()?,
         description: cut_chars(staged.description.trim(), MAX_DESCRIPTION_CHARS),
         files,

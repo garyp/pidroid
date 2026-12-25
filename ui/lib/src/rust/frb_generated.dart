@@ -4838,8 +4838,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return UiExtensionProposal(
       id: dco_decode_String(arr[0]),
       conversationId: dco_decode_opt_String(arr[1]),
@@ -4857,6 +4857,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tests: dco_decode_String(arr[13]),
       skills: dco_decode_list_ui_extension_skill(arr[14]),
       skillNotes: dco_decode_list_String(arr[15]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[16]),
     );
   }
 
@@ -5425,8 +5426,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSkillProposal dco_decode_ui_skill_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return UiSkillProposal(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -5438,6 +5439,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       diffTruncated: dco_decode_i_64(arr[7]),
       scripts: dco_decode_i_64(arr[8]),
       replaces: dco_decode_bool(arr[9]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[10]),
     );
   }
 
@@ -5557,8 +5559,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSourceProposal dco_decode_ui_source_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
     return UiSourceProposal(
       id: dco_decode_String(arr[0]),
       description: dco_decode_String(arr[1]),
@@ -5573,6 +5575,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       commit: dco_decode_String(arr[10]),
       messages: dco_decode_list_String(arr[11]),
       outsideSrc: dco_decode_i_64(arr[12]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[13]),
     );
   }
 
@@ -7246,6 +7249,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_tests = sse_decode_String(deserializer);
     var var_skills = sse_decode_list_ui_extension_skill(deserializer);
     var var_skillNotes = sse_decode_list_String(deserializer);
+    var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     return UiExtensionProposal(
       id: var_id,
       conversationId: var_conversationId,
@@ -7263,6 +7267,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tests: var_tests,
       skills: var_skills,
       skillNotes: var_skillNotes,
+      createdMs: var_createdMs,
     );
   }
 
@@ -7932,6 +7937,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_diffTruncated = sse_decode_i_64(deserializer);
     var var_scripts = sse_decode_i_64(deserializer);
     var var_replaces = sse_decode_bool(deserializer);
+    var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     return UiSkillProposal(
       id: var_id,
       name: var_name,
@@ -7943,6 +7949,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       diffTruncated: var_diffTruncated,
       scripts: var_scripts,
       replaces: var_replaces,
+      createdMs: var_createdMs,
     );
   }
 
@@ -8092,6 +8099,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_commit = sse_decode_String(deserializer);
     var var_messages = sse_decode_list_String(deserializer);
     var var_outsideSrc = sse_decode_i_64(deserializer);
+    var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     return UiSourceProposal(
       id: var_id,
       description: var_description,
@@ -8106,6 +8114,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       commit: var_commit,
       messages: var_messages,
       outsideSrc: var_outsideSrc,
+      createdMs: var_createdMs,
     );
   }
 
@@ -9735,6 +9744,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.tests, serializer);
     sse_encode_list_ui_extension_skill(self.skills, serializer);
     sse_encode_list_String(self.skillNotes, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
   }
 
   @protected
@@ -10202,6 +10212,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.diffTruncated, serializer);
     sse_encode_i_64(self.scripts, serializer);
     sse_encode_bool(self.replaces, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
   }
 
   @protected
@@ -10309,6 +10320,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.commit, serializer);
     sse_encode_list_String(self.messages, serializer);
     sse_encode_i_64(self.outsideSrc, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
   }
 
   @protected

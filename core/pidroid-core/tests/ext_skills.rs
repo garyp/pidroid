@@ -986,7 +986,7 @@ async fn shipped_skill_pack_listed_after_propose() {
     let v: Value = serde_json::from_str(&out.json).unwrap();
     assert_eq!(v["version"], "1.0.0", "{v}");
     let store = agent.extensions().clone();
-    let (id, card_json) = store.proposals().unwrap().remove(0);
+    let (id, card_json, _) = store.proposals().unwrap().remove(0);
     let card: ProposalCard = serde_json::from_str(&card_json).unwrap();
     assert_eq!(card.skills.len(), 1);
     assert!(card.skills[0].shown_in_full);
