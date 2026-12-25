@@ -15,9 +15,10 @@ upgrade test starts from the last release's builds.
   release": `target_commitish`).
 - **Saved APKs** are the unsigned release and the debug APK, kept per version with the commit they were built from.
   A set that is missing, damaged or built from other code than the tag is rebuilt from the tag.
-- **Previous release:** the highest `v*` tag not above this checkout's `versionName`.
-- **versionCode:** before the bump the new builds take the previous release's `versionCode` + 1. After it, the upgrade
-  also has to open What's new.
+- **Previous release:** the highest `v*` tag older than this checkout's `versionName`, so a rerun after publishing
+  still tests old to new.
+- **Proof of the update:** the new release has to open What's new, which needs a new `versionName`. A checkout that
+  differs from the tag of its own `versionName` is refused until the version is bumped.
 - **Upgrade test runs on the released commit** even when the suite is skipped: it is short and tests the version bump.
 
 ## Tasks

@@ -197,6 +197,14 @@ jobs:
           # (releases/tags/<tag> answers published releases only) and replaced.
           drafts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
             --jq ".[] | select(.draft and .tag_name == \"v$NAME\") | .id")"
+          # The version job checked for the tag before the build, which takes long enough for an
+          # older draft to have been published since. ls-remote exits 2 when there is no such ref.
+          found=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$NAME" >/dev/null || found=$?
+          if [ "$found" != 2 ]; then
+            echo "::error::v$NAME was released during this run, or its tag cannot be checked (ls-remote exit $found)"
+            exit 1
+          fi
           for id in $drafts; do
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
             echo "replaced the earlier draft of v$NAME (release $id)" >>"$GITHUB_STEP_SUMMARY"

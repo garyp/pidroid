@@ -41,6 +41,10 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
 
   `scripts/changelog-section.sh <version>` prints the release notes' text. A `versionName` already on `main` but never
   released gets its entry the same way, followed by a manual "Release" run with `publish`.
+- [ ] **No older draft.** Before bumping, publish or delete every unpublished draft
+  (`gh api repos/garyp/pidroid/releases --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"'`; delete with
+  `gh api -X DELETE repos/garyp/pidroid/releases/<id>`). A draft of an older version published after a newer release
+  could be offered by Obtainium as the latest, and the upgrade test does not count an unpublished version.
 - [ ] **Version.** A PR sets `versionName` in `ui/android/app/build.gradle.kts` to the new version, with no GitHub
   Release yet. `versionCode` follows from it (major * 10000 + minor * 100 + patch), higher than every earlier release.
 
@@ -69,18 +73,34 @@ older one, notes and all. Delete the draft of a version you give up.
 
 ## 3. Publish (while the draft builds)
 
+The released commit is the one the "Release" run built: the version PR's merge commit
+(`gh api repos/garyp/pidroid/pulls/<pr> --jq .merge_commit_sha`), or, after a manual run with `publish`, that run's
+commit. Check it out for the tests below (`git fetch origin main && git checkout <released>`).
+
 - [ ] **Tests on the released commit (release-blocking).** The suite, journeys and self-tests of section 1 need no
   rerun if they passed on a commit that differs only in `versionName` and `docs/CHANGELOG.md`:
   `git diff --stat <tested> <released>` lists no file but `docs/CHANGELOG.md` and
   `ui/android/app/build.gradle.kts`, and `git diff <tested> <released> -- ui/android/app/build.gradle.kts` changes only
-  the `versionName` line. Run the audits either way:
+  the `versionName` line. Skipping also needs the version PR's CI to have passed, including "Flutter format, analyze
+  and test", whose UI tests render `docs/CHANGELOG.md`; then run `scripts/changelog-section-test.sh`. Run the audits
+  either way:
   `PIDROID_REQUIRE_AUDIT=1 mise exec -- scripts/test.sh --only deny,npm-audit`.
 - [ ] **Upgrade test (release-blocking).** On the released commit: `mise exec -- scripts/emulator-release.sh` (data
-  survives the update from the last release; the release starts, updated and fresh).
+  survives the update from the last release; the release starts, updated and fresh). It passes only when a run ends
+  with `UPGRADE TEST PASSED`: after a stop for a hand install, `--verify` checks the stopped step alone, so do the
+  steps it lists as not run too, and record them.
 - [ ] **Known limits.** The "Release" run passed; add `docs/release/known-limits.md` to the draft's notes.
-- [ ] **Publish** the draft, which creates the tag `v<version>` (Obtainium then sees the release): the owner taps
-  "Publish release", or the agent sends `draft=false` to the draft's id
-  (`gh api repos/garyp/pidroid/releases` lists it):
+- [ ] **Publish (release-blocking: the draft is of the tested commit).** A later run replaces the draft, so read its
+  id and commit just before publishing:
+
+  ```sh
+  gh api repos/garyp/pidroid/releases \
+    --jq '.[] | select(.draft and .tag_name == "v<version>") | "\(.id) \(.target_commitish)"'
+  ```
+
+  The second value must equal the full SHA of the commit the upgrade test ran on (`git rev-parse HEAD` there). If it
+  differs, do not publish: test that commit, or build a new draft. Then publish, which creates the tag `v<version>`
+  (Obtainium then sees the release): the owner taps "Publish release", or the agent runs
   `gh api -X PATCH repos/garyp/pidroid/releases/<id> -F draft=false`.
 
 ## 4. After the release

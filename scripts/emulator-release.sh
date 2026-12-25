@@ -6,13 +6,15 @@
 #   scripts/emulator-release.sh --verify <session> debug|release
 #                                                              # after a hand over-install: check that session
 #
-# The old builds are the last release's (the highest `v*` tag not above this checkout's versionName,
-# or --from): its x86_64 debug APK and unsigned release APK, saved under
+# The old builds are the last release's (the highest `v*` tag older than this checkout's versionName,
+# or --from, which must be older too): its x86_64 debug APK and unsigned release APK, saved under
 # $PIDROID_RELEASE_APKS/<version>/ (default /mnt/project-files/release-apks/, or
 # ~/.cache/pidroid-release-apks/ without that folder). A set that is missing, damaged or built from
 # other code than the tag is built from the tag and saved. The new builds are this checkout's: the
 # same two APKs, which Gradle reuses from a `scripts/test.sh` run as far as they are up to date.
-# Before the version bump they take the old versionCode + 1.
+# The new versionName is always above the old one, so that What's new, which opens once per
+# versionName that arrives by an update, shows that the new release went over the old. A checkout
+# that has moved on from a tag of its own versionName is refused: bump versionName first.
 #
 # All four are re-signed with one throwaway key, made with keytool in a `mktemp -d` that the EXIT
 # trap removes. Never install such an `app.pidroid` on a phone: an APK signed with the real key
@@ -23,7 +25,7 @@
 #   1. old debug, self-test suite `update_seed` (`mockSeedConversation`: a conversation
 #      `update-check`, a sealed secret, a grant); new debug over it, suite `update_check` (all three
 #      read back, no refusal). This also shows that the update path keeps the app and its data.
-#   2. old release, Home; new release over it, Home (first What's new, when versionName changed).
+#   2. old release, Home; new release over it, What's new, then Home.
 #   3. new release on a clean device, Home.
 # The new release is also checked with scripts/release-check.sh (the throwaway key's fingerprint as
 # the expected certificate).
@@ -31,7 +33,8 @@
 # If a restore keeps nothing (`--restore-state` falls back to a clean device) or an install over
 # it fails, the script stops and prints the session and asset ids: install the asset over that
 # session by hand (the run.cloud MCP `install_app` tool; AGENTS.md allows it for installs), then
-# run `--verify <session> debug|release`. Record which path worked in the rulings file (F1).
+# run `--verify <session> debug|release`. That checks the one step that stopped; the steps after it
+# have not run, so the test has not passed. Record which path worked in the rulings file (F1).
 #
 # Every failure exits non-zero; every emulator this run creates is deleted on exit (except one the
 # script stops on for a hand install, which it names). Needs ANDROID_HOME, ANDROID_NDK_HOME,
@@ -46,8 +49,10 @@ RUNCLOUD_DIR="${RUNCLOUD_DIR:-$HOME/.cache/pidroid-runcloud}"
 RELEASE_PKG=app.pidroid
 DEBUG_PKG=app.pidroid.debug
 
-# What an APK is built from: a saved set holds while none of this differs from its tag.
-CODE=(core runtime-js ui scripts/build-android-libs.sh)
+# What an APK is built from (code, bundled documents, toolchain pins): a saved set holds while none
+# of this differs from its tag.
+CODE=(core runtime-js ui scripts/build-android-libs.sh scripts/android-env.sh scripts/gen-notices.mjs
+  docs/CHANGELOG.md docs/release/known-limits.md rust-toolchain.toml mise.toml mise.lock)
 if [ -n "${PIDROID_RELEASE_APKS:-}" ]; then
   APKS="$PIDROID_RELEASE_APKS"
 elif [ -d /mnt/project-files/ ]; then
@@ -211,8 +216,7 @@ launch() {
 # that opens. With $3 = whats-new, only the Home after What's new counts: the app opens the page
 # over a Home it has already drawn.
 wait_home() {
-  local i
-  for i in $(seq 1 $(($2 / 3))); do
+  for _ in $(seq 1 $(($2 / 3))); do
     if find_node "$1" "What's new" >/dev/null; then
       WHATS_NEW=1
       "$RC" android press-button "$1" back >/dev/null
@@ -311,6 +315,16 @@ debug_suite() {
   run_suite "$1" "$2"
 }
 
+# The steps of the test that follow the hand-installable step of kind $1.
+steps_after() {
+  local clean="the new release on a clean device"
+  if [ "$1" = debug ]; then
+    echo "the release update from the last release, $clean"
+  else
+    echo "$clean"
+  fi
+}
+
 # Stops for a hand install (F1): prints the ids and keeps session $1.
 stop_for_hand_install() { # $1 session, $2 asset, $3 kind, $4 why
   KEEP_SESSION="$1"
@@ -320,6 +334,7 @@ STOPPED: $4
   Install asset $2 over it with the run.cloud MCP install_app tool (AGENTS.md allows it for
   installs), then run:   scripts/emulator-release.sh --verify $1 $3
   and record which path worked in the rulings file. Delete the session afterwards.
+  THE UPGRADE TEST HAS NOT PASSED. --verify checks this step only; not run: $(steps_after "$3").
 EOF
   exit 1
 }
@@ -329,9 +344,11 @@ if [ "$MODE" = verify ]; then
   if [ "$VERIFY_KIND" = debug ]; then
     debug_suite "$VERIFY_SESSION" update_check || fail "update_check on $VERIFY_SESSION"
   else
-    release_home "$VERIFY_SESSION" || fail "no Home on $VERIFY_SESSION"
+    release_home "$VERIFY_SESSION" whats-new ||
+      fail "no What's new and then Home on $VERIFY_SESSION (if the new release already ran there, run the whole test again)"
   fi
-  echo "== verified $VERIFY_SESSION ($VERIFY_KIND); delete it with: runcloud android delete $VERIFY_SESSION =="
+  echo "== verified $VERIFY_SESSION ($VERIFY_KIND), this step only; delete it with: runcloud android delete $VERIFY_SESSION =="
+  echo "== THE UPGRADE TEST HAS NOT PASSED; not run: $(steps_after "$VERIFY_KIND") =="
   exit 0
 fi
 
@@ -342,21 +359,20 @@ version_code() { # $1: x.y.z; as app/build.gradle.kts derives versionCode
   echo $((major * 10000 + minor * 100 + patch))
 }
 version_name() { sed -n 's/^ *versionName = "\(.*\)"$/\1/p' "$ROOT/ui/android/app/build.gradle.kts"; }
-# The highest released version not above $1.
+# The highest released version older than $1.
 last_release() {
   local tag best=
   while read -r tag; do
     [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
-    [ "$(version_code "${tag#v}")" -le "$(version_code "$1")" ] && best="${tag#v}"
+    [ "$(version_code "${tag#v}")" -lt "$(version_code "$1")" ] && best="${tag#v}"
   done < <(git -C "$ROOT" tag -l 'v*' --sort=v:refname)
   [ -n "$best" ] && echo "$best"
 }
 
 # Builds checkout $1's x86_64 debug APK and unsigned release APK into $2 as debug.apk and
-# release.apk; further arguments go to Gradle.
+# release.apk.
 build_apks() {
   local src="$1" dest="$2" out apk
-  shift 2
   out="$src/ui/android/app/build/outputs/apk"
   command -v flutter >/dev/null || { echo "flutter is not on PATH: run \`mise install\`, then this script through \`mise exec --\`" >&2; return 1; }
   : "${ANDROID_HOME:?set ANDROID_HOME}" "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
@@ -366,7 +382,7 @@ build_apks() {
   (
     unset PIDROID_KEYSTORE PIDROID_KEYSTORE_PASSWORD PIDROID_KEY_ALIAS PIDROID_KEY_PASSWORD PIDROID_JS_BUILT
     cd "$src/ui/android" &&
-      ./gradlew -q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 "$@" :app:assembleRelease :app:assembleDebug >&2
+      ./gradlew -q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 :app:assembleRelease :app:assembleDebug >&2
   ) || return 1
   mkdir -p "$dest"
   # Signed instead when the checkout has a keystore.properties; re-signed either way.
@@ -383,6 +399,12 @@ saved_ok() {
     git -C "$ROOT" diff --quiet "$commit" "v$1" -- "${CODE[@]}" 2>/dev/null
 }
 
+# Whether what this checkout builds from is what tag v$1 builds from.
+checkout_is() {
+  git -C "$ROOT" diff --quiet "v$1" -- "${CODE[@]}" &&
+    [ -z "$(git -C "$ROOT" status --porcelain -- "${CODE[@]}")" ]
+}
+
 # Builds version $1's APKs from its tag and saves them, unless saved already. A checkout whose code
 # is the tag's is built in place; otherwise the tag is built in a temporary worktree (a full build).
 save_release() {
@@ -393,8 +415,7 @@ save_release() {
   fi
   git -C "$ROOT" rev-parse -q --verify "v$version^{commit}" >/dev/null ||
     fail "no tag v$version here: git fetch origin tag v$version"
-  if ! git -C "$ROOT" diff --quiet "v$version" -- "${CODE[@]}" ||
-    [ -n "$(git -C "$ROOT" status --porcelain -- "${CODE[@]}")" ]; then
+  if ! checkout_is "$version"; then
     src="$WORK/src"
     git -C "$ROOT" worktree add --detach "$src" "v$version" >&2 || fail "no worktree of v$version"
   fi
@@ -417,17 +438,15 @@ fi
 
 NEW="$(version_name)"
 [ -n "$NEW" ] || fail "no versionName in ui/android/app/build.gradle.kts"
-OLD="${FROM:-$(last_release "$NEW")}" || fail "no released version up to $NEW (git fetch --tags)"
-CODE_ARGS=()
-WHATS_NEW_EXPECTED=
-if [ "$(version_code "$NEW")" -le "$(version_code "$OLD")" ]; then
-  CODE_ARGS=("-Ppidroid.versionCode=$(($(version_code "$OLD") + 1))")
+if [ -z "$FROM" ] && git -C "$ROOT" rev-parse -q --verify "v$NEW^{commit}" >/dev/null && ! checkout_is "$NEW"; then
+  fail "$NEW is released and this checkout differs from v$NEW: bump versionName first (or name an older release with --from)"
 fi
-[ "$NEW" = "$OLD" ] || WHATS_NEW_EXPECTED=whats-new
+OLD="${FROM:-$(last_release "$NEW")}" || fail "no released version older than $NEW (git fetch --tags)"
+[ "$(version_code "$OLD")" -lt "$(version_code "$NEW")" ] || fail "--from $OLD is not older than $NEW"
 echo "== upgrade test: $OLD to this checkout ($NEW) ==" >&2
 started=$SECONDS
 save_release "$OLD"
-build_apks "$ROOT" "$WORK/new" "${CODE_ARGS[@]}" || fail "the build of this checkout"
+build_apks "$ROOT" "$WORK/new" || fail "the build of this checkout"
 
 # --- one throwaway key (G15: emulator only) ---
 command -v keytool >/dev/null || fail "keytool is missing (a JDK)"
@@ -492,7 +511,7 @@ STATE="$(save_state "$EMU")" || fail "delete --save-state of $EMU"
 create --restore-state "$STATE" --install-asset "$A_RN" ||
   fail "create --restore-state $STATE --install-asset $A_RN failed (the release install over $OLD)"
 echo "the new release over $OLD on $EMU" >&2
-release_home "$EMU" "$WHATS_NEW_EXPECTED" ||
+release_home "$EMU" whats-new ||
   stop_for_hand_install "$EMU" "$A_RN" release "the new release over $OLD did not reach Home on $EMU"
 "$RC" android delete "$EMU" >/dev/null
 
