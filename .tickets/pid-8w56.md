@@ -1,6 +1,6 @@
 ---
 id: pid-8w56
-status: closed
+status: in_progress
 deps: []
 links: []
 created: 2026-12-25T11:52:06Z
@@ -27,3 +27,7 @@ Reopened to record the owner's answers to the report's section 2 (2026-12-25) an
 **2026-12-25T12:50:49Z**
 
 Reopened: check current model families for a 16 GB phone with tool calling, and compare with how google-ai-edge/gallery uses LiteRT-LM (owner, 2026-12-25). Research only.
+
+**2026-12-25T13:50:15Z**
+
+Reopened: the user can download any Hugging Face model (owner, 2026-12-25). Docs only.
