@@ -482,7 +482,12 @@ Future<void> answerCard(
 Future<void> waitArmed(WidgetTester tester, Finder card) async {
   await waitFor(tester, card, timeout: const Duration(seconds: 5));
   _cardLine(tester, card, 'shown');
-  await Scrollable.ensureVisible(tester.element(card.first), alignment: 1);
+  // The card's end, where its buttons are, goes to the bottom of the screen: a card taller than
+  // the space arms only there. The chat's list runs upwards, so its bottom is alignment 0.
+  final element = tester.element(card.first);
+  final upwards =
+      Scrollable.maybeOf(element)?.axisDirection == AxisDirection.up;
+  await Scrollable.ensureVisible(element, alignment: upwards ? 0 : 1);
   await tester.pump();
   await tester.pump(Arming.delay);
   await tester.pump();
