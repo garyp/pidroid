@@ -235,6 +235,7 @@ mkdir -p "$T/jh"
 printf 'x sourceLoopInstall x sourceRestartAgent x pidroid-journey-loop-at-load x\n' >"$T/jh/all.so"
 printf 'x sourceLoopInstall x sourceRestartAgent x\n' >"$T/jh/no-marker.so"
 printf 'x pidroid-journey-loop-at-load x\n' >"$T/jh/marker-only.so"
+printf 'x githubMockOrigin x\n' >"$T/jh/github-mock.so"
 printf 'a release core with none of them\n' >"$T/jh/clean.so"
 hooks_case() { # name, pass|fail, pattern, release core
   local out rc=0
@@ -253,6 +254,7 @@ hooks_case "journey hooks: none in the release core" pass "journey hooks check p
 hooks_case "journey hooks: all three in the release core" fail "contains the journey hook 'sourceLoopInstall'" all.so
 hooks_case "journey hooks: the install and restart ops in the release core" fail "contains the journey hook 'sourceLoopInstall'" no-marker.so
 hooks_case "journey hooks: the loop marker in the release core" fail "contains the journey hook 'pidroid-journey-loop-at-load'" marker-only.so
+hooks_case "journey hooks: the GitHub mock key in the release core" fail "contains the journey hook 'githubMockOrigin'" github-mock.so
 
 if [ "$failures" -gt 0 ]; then
   echo "FAIL: $failures release-check case(s)" >&2

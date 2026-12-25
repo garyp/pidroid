@@ -68,6 +68,19 @@ object DebugHooks {
         }
     }
 
+    /** Where [githubMockOrigin]'s port is kept, set by `pidroid-debug://github-mock` ([SelfTestActivity]). */
+    const val PREFS = "debug"
+    const val GITHUB_MOCK_PORT = "githubMockPort"
+
+    /**
+     * `Core.init`: the loopback origin standing in for github.com, or null for the real one. A
+     * change applies from the next process start.
+     */
+    fun githubMockOrigin(context: Context): String? {
+        val port = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(GITHUB_MOCK_PORT, 0)
+        return if (port in 1..65535) "http://127.0.0.1:$port" else null
+    }
+
     /** After init: resumes a self-test that ended its process (`filesDir/selftest/pending.json`). */
     fun afterInit(app: Application) {
         SelfTest.resumePending(app)

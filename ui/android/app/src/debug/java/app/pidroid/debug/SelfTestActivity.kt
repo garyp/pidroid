@@ -3,6 +3,7 @@ package app.pidroid.debug
 import android.app.Activity
 import android.os.Bundle
 import android.widget.TextView
+import app.pidroid.DebugHooks
 import kotlin.concurrent.thread
 
 /**
@@ -10,6 +11,8 @@ import kotlin.concurrent.thread
  * the suite on a background thread; results go to logcat under `PidroidTest`. Handles
  * `pidroid-debug://resume` by doing nothing: it starts the process without MainActivity, so a
  * pending self-test (`user_stop_pauses`) continues in a start that is not an app open.
+ * `pidroid-debug://github-mock?port=N` sends the app's GitHub traffic to 127.0.0.1:N from the next
+ * process start (`scripts/emulator/mock-github.mjs`); without a port, back to github.com.
  */
 class SelfTestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -17,6 +20,13 @@ class SelfTestActivity : Activity() {
         if (intent.data?.host == "resume") {
             // Only starts the process: a pending self-test continues on its own.
             setContentView(TextView(this).apply { text = "Resuming a self-test (logcat tag PidroidTest)" })
+            return
+        }
+        if (intent.data?.host == "github-mock") {
+            val port = intent.data?.getQueryParameter("port")?.toIntOrNull() ?: 0
+            getSharedPreferences(DebugHooks.PREFS, MODE_PRIVATE).edit()
+                .putInt(DebugHooks.GITHUB_MOCK_PORT, port).commit()
+            setContentView(TextView(this).apply { text = "GitHub mock port $port. Restart the app to apply it." })
             return
         }
         val suite = intent.data?.pathSegments?.firstOrNull() ?: "all"

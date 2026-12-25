@@ -195,11 +195,12 @@ check_base_archive() {
 # bytecode is inside the archive, inside the library).
 # check_journey_hooks <core.so>: the journey `looping_edit_watchdog`'s hook, which skips the smoke gate for one
 # fixed looping change, is a debug op of the test-hooks core: the release core holds neither its name, nor the name
-# of the op that restarts the agent for it, nor the marker of the code it installs.
+# of the op that restarts the agent for it, nor the marker of the code it installs. Nor does it hold the init key that
+# points GitHub at a mock.
 check_journey_hooks() {
   echo "== libpidroid_core.so: no journey test hooks =="
   local s
-  for s in sourceLoopInstall sourceRestartAgent pidroid-journey-loop-at-load; do
+  for s in sourceLoopInstall sourceRestartAgent pidroid-journey-loop-at-load githubMockOrigin; do
     if grep -a -q -F "$s" "$1"; then fail "the release libpidroid_core.so contains the journey hook '$s'"; fi
   done
 }
