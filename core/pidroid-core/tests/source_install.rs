@@ -971,6 +971,7 @@ fn reconcile_env(dir: &Path) -> pidroid_core::jsbuild::ReconcileEnv {
             cfg.sandbox.clone(),
         )),
         clock: Arc::new(pidroid_core::broker::SystemClock),
+        disk: Default::default(),
     }
 }
 
@@ -1660,6 +1661,42 @@ async fn a_failed_start_on_low_storage_is_not_counted() {
     assert_eq!(active(dir.path()), Some(id));
     assert_eq!(list_generations(dir.path())[0].parked, None);
     overlay_that_cannot_start_ends_on_the_base(dir.path(), id).await;
+}
+
+/// A boot that gets through on low storage still ends the run of failed starts.
+#[tokio::test]
+async fn a_boot_on_low_storage_clears_an_earlier_failed_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(
+        pidroid_core::jsbuild::install_base(dir.path())
+            .unwrap()
+            .dir
+            .join(HOST),
+    )
+    .unwrap();
+    let id = install_overlay(
+        dir.path(),
+        HOST,
+        &source,
+        &format!("{source}\n// harmless\n"),
+        "a comment",
+    );
+    let store = GenerationStore::open(dir.path()).unwrap();
+    pidroid_core::jsbuild::BootWatchdog::new(dir.path())
+        .begin(&store, true)
+        .unwrap();
+    let mut cfg = config(dir.path(), "http://127.0.0.1:9", Build::Real).0;
+    cfg.disk = DiskSpace::new(|_| Ok(0));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    // With the count at one, one more failed start and then another would set it aside; from zero it takes both.
+    let watchdog = pidroid_core::jsbuild::BootWatchdog::new(dir.path());
+    for _ in 0..2 {
+        assert_eq!(
+            watchdog.begin(&store, true).unwrap(),
+            pidroid_core::jsbuild::Begun::Overlay(id)
+        );
+    }
 }
 
 /// A version turned on while storage is low that does not start is not set aside: what ran before runs again, and it

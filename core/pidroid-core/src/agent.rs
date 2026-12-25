@@ -1274,6 +1274,8 @@ impl JsInputs {
 struct CountedStart {
     root: std::path::PathBuf,
     id: Option<u64>,
+    /// Whether this start is in the watchdog's count. One made with storage low is not, so there is nothing to take back.
+    recorded: bool,
     disk: crate::disk_space::DiskSpace,
 }
 
@@ -1302,7 +1304,7 @@ impl CountedStart {
 
 impl Drop for CountedStart {
     fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
+        if let Some(id) = self.id.take().filter(|_| self.recorded) {
             if let Err(e) = crate::jsbuild::BootWatchdog::new(&self.root).forgive(id) {
                 log::warn!(target: "pidroid::agent", "the boot watchdog could not take a start back: {e}");
             }
@@ -1323,6 +1325,7 @@ async fn watchdog_begin(
     let none = || CountedStart {
         root: root.clone(),
         id: None,
+        recorded: false,
         disk: disk.clone(),
     };
     // With storage low a start is not recorded: taking it back again takes a write that may fail.
@@ -1340,7 +1343,8 @@ async fn watchdog_begin(
     match begun {
         Ok(Begun::Overlay(id)) => CountedStart {
             root: root.clone(),
-            id: record.then_some(id),
+            id: Some(id),
+            recorded: record,
             disk: disk.clone(),
         },
         Ok(Begun::BaseOnly) => none(),
@@ -1379,12 +1383,14 @@ async fn reconcile_after_update(
     data_dir: &DataDir,
     evaluator: Arc<crate::jsbuild::CandidateEnv>,
     policy: &PolicyStore,
+    disk: &crate::disk_space::DiskSpace,
 ) {
     let root = data_dir.root().to_path_buf();
     let report = match crate::jsbuild::reconcile_on_start(
         &root,
         evaluator,
         Arc::new(crate::broker::SystemClock),
+        disk.clone(),
     )
     .await
     {
@@ -1672,7 +1678,7 @@ impl Agent {
         // The source repository (the store and the working copy) is seeded first: it comes from the base's shipped
         // pack, and the reconciliation reads the store.
         seed_source_repository(&data_dir).await;
-        reconcile_after_update(&data_dir, candidate_env.clone(), &policy).await;
+        reconcile_after_update(&data_dir, candidate_env.clone(), &policy, &cfg.disk).await;
         let mut counted = watchdog_begin(&data_dir, &policy, &cfg.disk).await;
         let (js_code, derived, build_key, cached_base) =
             match load_js(js_inputs.clone(), &data_dir).await {
@@ -4190,7 +4196,10 @@ fn storage_may_be_why(e: &AgentError) -> bool {
         e,
         AgentError::MissingSecret
             | AgentError::DataDirLocked
-            | AgentError::Backup(_)
+            | AgentError::Backup(
+                crate::backup::BackupError::NoSpace { .. }
+                    | crate::backup::BackupError::Newer { .. }
+            )
             | AgentError::OriginRewriteUnsupported
             | AgentError::OriginRewriteNotLoopback(_)
     )

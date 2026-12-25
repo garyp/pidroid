@@ -113,7 +113,8 @@ fn write_failed(e: std::io::Error) -> InstallError {
 }
 
 /// Makes `back` active again after a switch that did not start. A full disk has no room for the new pointer file, so the
-/// one in place is removed to make it: a process that dies in between boots the original code, with every version kept.
+/// one in place is removed to make it: if the process dies in between, or the second write fails too, the next start
+/// boots the original code, with every version kept.
 fn activate_back(store: &GenerationStore, back: Option<u64>) -> std::io::Result<()> {
     match store.activate(back) {
         Err(e) if e.kind() == std::io::ErrorKind::StorageFull => {
