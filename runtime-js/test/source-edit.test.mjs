@@ -189,9 +189,10 @@ test("the_note_when_head_lacks_the_installed_version_and_gone_after_checkout", a
 
 test("a_walk_that_failed_is_tried_again", async () => {
   const r = await repository();
-  const base = await r.commit("shipped", []);
+  // Its own contents: the answer is remembered by commit ids, which other tests' repositories share.
+  const base = await r.commit("walked from", []);
   r.info(base);
-  const head = await r.commit("mine");
+  const head = await r.commit("walked");
   const object = r.real(`${m.REPOSITORY}/.git/objects/${head.slice(0, 2)}/${head.slice(2)}`);
   fs.renameSync(object, `${object}.away`);
   assert.match(await r.note(), /older than the installed app/);

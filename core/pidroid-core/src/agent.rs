@@ -1380,14 +1380,19 @@ async fn seed_source_repository(data_dir: &DataDir) -> Option<String> {
 
 /// Moves the source folder to the version installed, or leaves the Inbox item saying why not owed
 /// ([`crate::jsbuild::follow`]), and says in `/resources` which commit that version is. Nothing here fails the start.
-async fn follow_source_folder(data_dir: &DataDir, repo_commit: String) {
+async fn follow_source_folder(
+    data_dir: &DataDir,
+    repo_commit: String,
+    disk: &crate::disk_space::DiskSpace,
+) {
     let (root, vfs_root) = (data_dir.root().to_path_buf(), data_dir.vfs_root());
+    let disk = disk.clone();
     let done = tokio::task::spawn_blocking(move || {
         if let Err(e) = crate::resources::write_source_info(&vfs_root, &repo_commit) {
             log::error!(target: "pidroid::agent", "writing which source this app was built from: {e}");
         }
         let started = Instant::now();
-        let followed = crate::jsbuild::follow::follow(&root, &vfs_root.join("files"), &repo_commit);
+        let followed = crate::jsbuild::follow::follow(&root, &vfs_root.join("files"), &repo_commit, &disk);
         log::info!(target: "pidroid::jsbuild", "source folder: follow_ms={}", started.elapsed().as_millis());
         if let Err(e) = followed {
             log::error!(target: "pidroid::agent", "moving the source folder to the new version: {e}");

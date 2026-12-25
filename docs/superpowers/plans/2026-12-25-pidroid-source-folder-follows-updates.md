@@ -44,8 +44,8 @@ These are part of the plan; the sections below follow them.
 4. Only a `HEAD` under `refs/heads/` moves; any other symbolic `HEAD` is detached. `is_ancestor` returning `TooLarge`
    (or any error) means "not an ancestor": the folder is behind (`commits`), never an error.
 5. `Why::Failed` is a failed write: retried at each start, at most one Inbox item per version, reason "PiDroid could
-   not write to it". No move begins while storage is low (below `pid-wsio`'s 8 MiB, read with `backup::free_bytes`
-   until `disk_space` is on main): retried later, nothing recorded. A start never fails because of `follow`.
+   not write to it". No move begins while storage is low (`disk_space::DiskSpace`):
+   retried later, nothing recorded. A start never fails because of `follow`.
 6. The `behind` body, without a tag name: "PiDroid itself is up to date, but your source folder
    (/files/repos/pidroid) still has the older version because {reason}. Ask the assistant to bring it up to date. Your
    work will be kept."

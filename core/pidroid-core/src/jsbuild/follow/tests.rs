@@ -91,6 +91,11 @@ fn base(dir: &Path, files: &Files, dirty: bool) -> BaseTree {
     }
 }
 
+/// Disk space that is never low.
+fn plenty() -> DiskSpace {
+    DiskSpace::new(|_| Ok(u64::MAX))
+}
+
 struct Env {
     dir: tempfile::TempDir,
 }
@@ -136,7 +141,7 @@ impl Env {
         evaluate(self.root(), &self.work(), parse(to).unwrap()).unwrap()
     }
     fn follow(&self, to: &str) {
-        follow(self.root(), &self.files(), to).unwrap();
+        follow(self.root(), &self.files(), to, &plenty()).unwrap();
     }
     fn record(&self) -> Record {
         read_record(self.root())
@@ -633,7 +638,14 @@ fn low_storage_begins_no_move_and_records_nothing() {
     env.seed(V1);
     let v2 = env.seed(V2);
     let before = snapshot(&env.work());
-    follow_with(env.root(), &env.files(), &v2, &|_| Ok(0), &mut |_| Ok(())).unwrap();
+    follow_with(
+        env.root(),
+        &env.files(),
+        &v2,
+        &DiskSpace::new(|_| Ok(0)),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
     assert_eq!(snapshot(&env.work()), before);
     assert_eq!(env.record(), Record::default());
     env.follow(&v2);
@@ -653,16 +665,10 @@ fn ready() -> (Env, String) {
 fn uncut() -> (usize, BTreeMap<String, Vec<u8>>, String) {
     let (env, v2) = ready();
     let mut steps = 0;
-    follow_with(
-        env.root(),
-        &env.files(),
-        &v2,
-        &|_| Ok(u64::MAX),
-        &mut |_| {
-            steps += 1;
-            Ok(())
-        },
-    )
+    follow_with(env.root(), &env.files(), &v2, &plenty(), &mut |_| {
+        steps += 1;
+        Ok(())
+    })
     .unwrap();
     let (mut files, index) = state(&env);
     normalize(&mut files);
@@ -682,17 +688,11 @@ fn cut_at_every_step_then_restart() {
         let (env, v2) = ready();
         let mut at = 0;
         let cut = catch_unwind(AssertUnwindSafe(|| {
-            follow_with(
-                env.root(),
-                &env.files(),
-                &v2,
-                &|_| Ok(u64::MAX),
-                &mut |_| {
-                    at += 1;
-                    assert!(at != n, "cut");
-                    Ok(())
-                },
-            )
+            follow_with(env.root(), &env.files(), &v2, &plenty(), &mut |_| {
+                at += 1;
+                assert!(at != n, "cut");
+                Ok(())
+            })
         }));
         assert!(cut.is_err(), "step {n}");
         env.follow(&v2);
@@ -720,20 +720,14 @@ fn an_error_at_every_step_leaves_the_folder_whole() {
         let v1 = env.git(&["rev-parse", "main"]);
         let before = snapshot(&env.work());
         let mut at = 0;
-        let result = follow_with(
-            env.root(),
-            &env.files(),
-            &v2,
-            &|_| Ok(u64::MAX),
-            &mut |_| {
-                at += 1;
-                if at == n {
-                    Err(io::Error::other("no space"))
-                } else {
-                    Ok(())
-                }
-            },
-        );
+        let result = follow_with(env.root(), &env.files(), &v2, &plenty(), &mut |_| {
+            at += 1;
+            if at == n {
+                Err(io::Error::other("no space"))
+            } else {
+                Ok(())
+            }
+        });
         // The last step, recording a move that is done, is the only one whose failure is not the move's.
         assert!(result.is_err() || n == steps, "step {n}");
         if env.git(&["rev-parse", "main"]) == v1 {
@@ -767,20 +761,14 @@ fn a_write_that_keeps_failing_gets_one_item_and_is_tried_each_start() {
         let index = env.work().join(".git/index");
         let before = std::fs::read(&index).unwrap();
         let mut at = 0;
-        let result = follow_with(
-            env.root(),
-            &env.files(),
-            &v2,
-            &|_| Ok(u64::MAX),
-            &mut |_| {
-                at += 1;
-                if at == 3 {
-                    Err(io::Error::other("no space"))
-                } else {
-                    Ok(())
-                }
-            },
-        );
+        let result = follow_with(env.root(), &env.files(), &v2, &plenty(), &mut |_| {
+            at += 1;
+            if at == 3 {
+                Err(io::Error::other("no space"))
+            } else {
+                Ok(())
+            }
+        });
         assert!(result.is_err());
         assert_eq!(std::fs::read(&index).unwrap(), before);
     };
@@ -800,7 +788,7 @@ fn a_write_that_keeps_failing_gets_one_item_and_is_tried_each_start() {
 fn cut_midway(env: &Env, to: &str) {
     let a = env.work().join("a.txt");
     let cut = catch_unwind(AssertUnwindSafe(|| {
-        follow_with(env.root(), &env.files(), to, &|_| Ok(u64::MAX), &mut |_| {
+        follow_with(env.root(), &env.files(), to, &plenty(), &mut |_| {
             assert!(std::fs::read_to_string(&a).unwrap() == "one\n", "cut");
             Ok(())
         })
@@ -841,7 +829,7 @@ fn cut_then_another_update() {
 /// `follow` with the steps `fail` picks failing.
 fn follow_failing(env: &Env, to: &str, mut fail: impl FnMut(usize, Op) -> bool) -> io::Result<()> {
     let mut at = 0;
-    follow_with(env.root(), &env.files(), to, &|_| Ok(u64::MAX), &mut |op| {
+    follow_with(env.root(), &env.files(), to, &plenty(), &mut |op| {
         at += 1;
         if fail(at, op) {
             Err(io::Error::other("no space"))
@@ -993,7 +981,7 @@ fn a_passing_error_keeps_the_journal() {
         let (env, v2) = ready();
         cut_midway(&env, &v2);
         let mend = broken(&env);
-        let _ = follow(env.root(), &env.files(), &v2);
+        let _ = follow(env.root(), &env.files(), &v2, &plenty());
         assert!(env.record().moving.is_some());
         mend();
         env.follow(&v2);

@@ -27,15 +27,13 @@ use serde::{Deserialize, Serialize};
 
 use super::git::{self, GitError};
 use super::repo;
+use crate::disk_space::DiskSpace;
 
 #[cfg(test)]
 mod tests;
 
 /// The folder in `<data>/js` a move is staged in: on the same file system as the source folder.
 const STAGE: &str = "follow.tmp";
-
-/// No move begins with less than this many bytes free.
-const LOW_BYTES: u64 = 8 << 20;
 
 /// The most paths an item names.
 const MAX_LISTED: usize = 20;
@@ -125,14 +123,13 @@ enum Op {
 /// Moves the source folder to the shipped commit `repo_commit`, or records why not. Call it once the repositories are
 /// seeded ([`repo::seed`]) and before anything else uses the folder. An error leaves the folder as it was (or, after
 /// the branch moved, at the new version) and the next start tries again.
-pub fn follow(root: &Path, vfs_files: &Path, repo_commit: &str) -> io::Result<()> {
-    follow_with(
-        root,
-        vfs_files,
-        repo_commit,
-        &crate::backup::free_bytes,
-        &mut |_| Ok(()),
-    )
+pub fn follow(
+    root: &Path,
+    vfs_files: &Path,
+    repo_commit: &str,
+    disk: &DiskSpace,
+) -> io::Result<()> {
+    follow_with(root, vfs_files, repo_commit, disk, &mut |_| Ok(()))
 }
 
 /// The detail of the Inbox item owed, if any (`crate::ui::inbox`): `result` (`behind`), `base`, `why`, `files` and
@@ -232,7 +229,7 @@ fn follow_with(
     root: &Path,
     vfs_files: &Path,
     repo_commit: &str,
-    free: &dyn Fn(&Path) -> io::Result<u64>,
+    disk: &DiskSpace,
     step: &mut Step,
 ) -> io::Result<()> {
     let to = parse(repo_commit)?;
@@ -268,7 +265,7 @@ fn follow_with(
             write_record(root, &record, step)
         }
         Plan::Move(moving) => {
-            if free(root).is_ok_and(|free| free < LOW_BYTES) {
+            if disk.low(root) {
                 log::warn!(target: "pidroid::jsbuild", "storage is low: the source folder is moved at a later start");
                 return Ok(());
             }
