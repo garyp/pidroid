@@ -156,25 +156,6 @@ async fn smoke_host_groups_cover_the_host_table() {
     );
 }
 
-/// PiDroid's shipped code names no retired host function: an edited copy of such a file would be set aside.
-#[test]
-fn shipped_code_names_no_retired_host_function() {
-    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/src")];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                dirs.push(path);
-                continue;
-            }
-            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
-            for name in RETIRED_HOST_FUNCTIONS {
-                assert!(!text.contains(name), "{}: {name}", path.display());
-            }
-        }
-    }
-}
-
 /// Every host function any release has had is listed in `host_functions.txt`. One the table has lost is listed in
 /// [`RETIRED_HOST_FUNCTIONS`], so that an update sets aside the user's edits that call it.
 #[tokio::test]

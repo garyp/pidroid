@@ -323,7 +323,7 @@ pub async fn reconcile(
         replay(&store_path, &meta, &manifest, RETIRED_HOST_FUNCTIONS)
     })
     .await
-        .unwrap_or_else(|e| Replay::Deferred(format!("the replay did not finish: {e}")));
+    .unwrap_or_else(|e| Replay::Deferred(format!("the replay did not finish: {e}")));
     let (commits, candidate, messages, outside_src) = match replayed {
         Replay::Nothing => return rec,
         Replay::Conflict {
@@ -1551,7 +1551,10 @@ mod tests {
     fn a_replayed_edit_calling_a_retired_host_function_is_refused() {
         let f = fixture(
             &[("src/a.ts", A0)],
-            &[("call it", &[("src/a.ts", Some("hostCall(\"gone_fn\", {});\n"))])],
+            &[(
+                "call it",
+                &[("src/a.ts", Some("hostCall(\"gone_fn\", {});\n"))],
+            )],
             &[("src/a.ts", A0)],
             IV + 1,
         );

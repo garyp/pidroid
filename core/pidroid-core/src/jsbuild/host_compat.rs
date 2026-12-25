@@ -68,6 +68,26 @@ mod tests {
         }
     }
 
+    /// PiDroid's shipped code names no retired host function: an edited copy of such a file would be set aside.
+    #[test]
+    fn shipped_code_names_no_retired_host_function() {
+        let mut dirs =
+            vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+                for name in RETIRED_HOST_FUNCTIONS {
+                    assert!(!names(&text, name), "{}: {name}", path.display());
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_longer_name_a_bare_word_and_a_deletion_are_not_calls() {
         for text in [
