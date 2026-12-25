@@ -5,6 +5,7 @@ pub mod cache;
 pub mod candidate;
 pub mod card;
 pub mod derived;
+pub mod follow;
 pub mod generations;
 pub mod git;
 mod host_compat;

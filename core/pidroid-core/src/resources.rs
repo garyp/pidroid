@@ -103,6 +103,28 @@ pub(crate) fn install_archive(
     Ok(true)
 }
 
+/// The file under `/resources` that says which commit of PiDroid's source this app was built from: `{"base": "<40 hex>"}`,
+/// the commit tagged `pidroid-base-*` in the source repository.
+const SOURCE_INFO: &str = "pidroid-source.json";
+
+/// Writes [`SOURCE_INFO`] unless it already says `repo_commit`. It runs after [`install_resources`], which replaces the
+/// whole `resources` directory when the app's copy changed.
+pub fn write_source_info(vfs_root: &Path, repo_commit: &str) -> std::io::Result<()> {
+    let resources = vfs_root.join(DIR);
+    std::fs::create_dir_all(&resources)?;
+    let text = serde_json::json!({ "base": repo_commit }).to_string();
+    let path = resources.join(SOURCE_INFO);
+    if std::fs::read_to_string(&path).is_ok_and(|have| have == text) {
+        return Ok(());
+    }
+    let tmp = resources.join(format!("{SOURCE_INFO}.tmp"));
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, &path)?;
+    crate::datadir::sync_dir(&resources)
+}
+
 /// Installs the built-in skills of the running build (`/resources/skills/<name>/<file>`): packs `skills` into a gzip tar
 /// and unpacks it through [`install_archive`] (so the swap is atomic and a bad path is refused), stamped by `key`, the
 /// build's cache key. Returns whether it unpacked; a build already installed is left alone. It runs after

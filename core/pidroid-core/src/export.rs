@@ -1119,6 +1119,10 @@ fn restore_inner(
     std::fs::rename(&replaced, &done).map_err(io_err(&replaced))?;
     sync_dir(root).map_err(io_err(root))?;
     let _ = std::fs::remove_dir_all(&done);
+    // The restored source folder has not been looked at.
+    if has(Part::Files) {
+        crate::jsbuild::follow::forget(root);
+    }
     // The live proposals' rows were replaced by the archive's (none, see `stage`): their
     // staged files go too (P10). Whatever is left, `ExtensionStore::new` removes.
     if has(Part::Extensions) {
