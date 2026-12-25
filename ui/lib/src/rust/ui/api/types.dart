@@ -188,8 +188,10 @@ class UiApproval {
   final String? keysNote;
 
   /// Rust's line the card adds under the scope help line while a lasting scope (This
-  /// conversation, 1 hour, Always) is picked: a lasting `call /net/…` grant covers every
-  /// method but `GET`/`HEAD` at its path (design "Card copy", B4). `None` on every other card.
+  /// conversation, 1 hour, Always) is picked, when the grant reaches further than the card's
+  /// line: a lasting `call /net/…` grant covers every method but `GET`/`HEAD` at its path
+  /// (design "Card copy", B4), and a lasting folder grant covers any tool and operation.
+  /// `None` on every other card.
   final String? lastingNote;
 
   /// A picker card's heading (design "The generic picker"); `None` on every other card.
@@ -1390,7 +1392,7 @@ class UiGrant {
   /// The resource path, shown in monospace under the sentence.
   final String path;
 
-  /// `prefix` or `exact`.
+  /// `prefix`, `exact` or `files` (a folder's files, never their removal).
   final String matching;
 
   /// Rust's sentence for the grant, the row's first line ("Read files in `/files/notes` and

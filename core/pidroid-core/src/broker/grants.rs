@@ -1,7 +1,7 @@
 //! Grants: what they cover, how they are stored, and which one decides a request (Phase 6
 //! design "Grants", "Matching", "Precedence"; B1, B2, B5, B35).
 //!
-//! A grant is a verb and a path, matched `prefix` or `exact` ([`path::covers`]), with a mode
+//! A grant is a verb and a path, matched `prefix`, `exact` or `files` ([`path::covers`]), with a mode
 //! (allow, ask, deny), a scope (`once`, `conversation`, `1h`, `always`), the conversation of a
 //! `conversation` grant (a thread root id), a label (an item grant's display name), and, on a
 //! Once lease only, the pin of its card's arguments ([`Request::args_text`]).
@@ -109,6 +109,13 @@ impl Grant {
         thread: Option<&str>,
     ) -> bool {
         if self.verb != req.verb() {
+            return false;
+        }
+        // An exact grant is one path, not the files in it.
+        if self.matching == Match::Exact && req.is_folder() {
+            return false;
+        }
+        if self.matching == Match::Files && req.removes() {
             return false;
         }
         if pinned && self.matching == Match::Prefix && self.path.is_domain_form() {
@@ -476,6 +483,9 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
             ));
         }
         return check_device_family(&family, verb).map(|_| ());
+    }
+    if spec.matching == Match::Files && (root != Root::Fs || p.contents_of().is_some()) {
+        return Err(format!("{what} does not cover the files of a folder"));
     }
     if p.is_domain_form() && spec.matching != Match::Prefix {
         return Err(format!("{what} covers subdomains only by prefix"));

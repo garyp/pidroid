@@ -4,7 +4,7 @@
 // placeholder egress swaps).
 //
 // The tool is generic: it works on any directory, and the remote's own rules (branch protection, permissions) decide what
-// a push may do. Approvals govern the rest: a call declares `read` and `write` on the directory and the page requests it
+// a push may do. Approvals govern the rest: a call declares `read` and `write` on the files in the directory and the page requests it
 // makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
 // repository does not cover pushing to it. A force push or remote delete declares one more request
 // (`destructivePushRequest`), which is asked about every time, whatever grants there are.
@@ -13,7 +13,15 @@ import { type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
-import { alwaysAsk, declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
+import {
+  alwaysAsk,
+  declareCapabilities,
+  declareToolTraits,
+  fsFolderRequest,
+  fsRequest,
+  netRequest,
+  type Request,
+} from "../../approvals.ts";
 import { toolPath } from "../../tool-paths.ts";
 import { createPullRequest, isValidationError, openPullRequest, pullRequestUrl, updatePullRequest } from "./pull-request.ts";
 import { addKeepingSymlinks, envFs } from "./fs.ts";
@@ -148,7 +156,9 @@ declareCapabilities("git", (args, cwd) => {
   if (typeof args.dir !== "string") return [];
   const dir = toolPath(args.dir, cwd);
   if (args.op === UPDATE_PR) return updateRequests(args.args, dir);
-  const requests: Request[] = [...fsRequest("read", dir), ...fsRequest("write", dir)];
+  // The files a command writes are not known before it runs, so it asks for the folder.
+  const command = isCommand(args.op) ? args.op : undefined;
+  const requests: Request[] = [...fsFolderRequest("read", dir, command), ...fsFolderRequest("write", dir, command)];
   const a = isObject(args.args) ? args.args : {};
   // The remote is known up front only when the call names it; a remote read from the repository's config is reached
   // by a request that the net gate asks about as it is made.
@@ -304,6 +314,10 @@ const tool = defineTool({
           if (!entries.ok) return failure(entries.error.message);
           if (entries.value.length > 0) return failure(`${dir} already has files; clone into an empty or new folder.`);
         }
+        // Made here with its missing parents, which isomorphic-git would make one by one outside the folder the
+        // call asked for.
+        const made = await env.createDir(dir, { recursive: true }, context);
+        if (!made.ok) return failure(made.error.message);
         try {
           await git.clone({ ...base, ...options } as any);
         } catch (e) {

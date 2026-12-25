@@ -43,6 +43,8 @@ pub struct Request {
     args_text: String,
     /// The path grants are matched against ([`Request::target`]).
     target: ResourcePath,
+    /// Whether the host call removes what its path names ([`Request::removing`]).
+    removes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -61,6 +63,8 @@ const NO_ARGS: &str = "{}";
 
 /// Limits on a schedule request's text arguments, in characters.
 const SCHEDULE_LABEL_MAX: usize = 100;
+/// The longest operation name a folder request may carry.
+const FOLDER_OP_MAX: usize = 32;
 const SCHEDULE_WHEN_MAX: usize = 96;
 /// The longest `at` a schedule request may carry: `YYYY-MM-DDTHH:MM`.
 const SCHEDULE_AT_MAX: usize = 16;
@@ -137,7 +141,7 @@ impl Request {
             Some(_) => return Err(bad("args must be an object")),
         };
         match path.root() {
-            Root::Fs => Self::plain(verb, path, args, &[Verb::Read, Verb::Write]),
+            Root::Fs => Self::fs_checked(verb, path, args),
             Root::Net => Self::net_checked(verb, path, args),
             Root::Mcp => {
                 let text = serde_json::to_string(&args).expect("a map serializes");
@@ -148,6 +152,38 @@ impl Request {
             Root::Device => Self::device_checked(verb, path, args),
             Root::Schedules => Self::schedule_checked(verb, path, args),
         }
+    }
+
+    /// An `fs` request: no arguments, or a folder request ([`Request::fs_folder`]).
+    fn fs_checked(
+        verb: Verb,
+        path: ResourcePath,
+        args: Map<String, Value>,
+    ) -> Result<Self, RequestError> {
+        if args.is_empty() {
+            return Self::plain(verb, path, args, &[Verb::Read, Verb::Write]);
+        }
+        let folder = args.get("folder") == Some(&Value::Bool(true));
+        let op_fits = args.get("op").is_none_or(|op| {
+            op.as_str().is_some_and(|op| {
+                (1..=FOLDER_OP_MAX).contains(&op.len())
+                    && op.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+        });
+        let keys = args.keys().all(|k| k == "folder" || k == "op");
+        if !(folder && op_fits && keys) || path.contents_of().is_some() {
+            return Err(bad(format!(
+                "{path} takes no arguments but a folder request's folder and op"
+            )));
+        }
+        let args_text = serde_json::to_string(&args).expect("a map serializes");
+        let plain = Self::plain(verb, path, Map::new(), &[Verb::Read, Verb::Write])?;
+        Ok(Self {
+            args,
+            args_text,
+            removes: false,
+            ..plain
+        })
     }
 
     /// A request of a root whose uses take no arguments.
@@ -172,6 +208,7 @@ impl Request {
             path,
             args,
             args_text: NO_ARGS.into(),
+            removes: false,
         })
     }
 
@@ -243,6 +280,7 @@ impl Request {
             path,
             args,
             args_text,
+            removes: false,
         })
     }
 
@@ -273,6 +311,7 @@ impl Request {
             path,
             args,
             args_text: compact,
+            removes: false,
         })
     }
 
@@ -350,6 +389,7 @@ impl Request {
             path,
             args,
             args_text,
+            removes: false,
         })
     }
 
@@ -379,6 +419,7 @@ impl Request {
             args,
             args_text,
             target,
+            removes: false,
         })
     }
 
@@ -403,6 +444,36 @@ impl Request {
     pub fn fs(verb: Verb, vfs: &str) -> Result<Self, RequestError> {
         let path = path::fs(vfs).map_err(|e| bad(e.0))?;
         Self::new(verb, path, None)
+    }
+
+    /// `<verb>` on the files in the folder `vfs` and below, for operation `op`: what a tool
+    /// that writes many of them declares, so one card asks for all of them
+    /// ([`path::Match::Files`]). It covers creating and changing, never removing.
+    pub fn fs_folder(verb: Verb, vfs: &str, op: Option<&str>) -> Result<Self, RequestError> {
+        let path = path::fs(vfs).map_err(|e| bad(e.0))?;
+        let mut args = Map::new();
+        args.insert("folder".into(), Value::Bool(true));
+        if let Some(op) = op {
+            args.insert("op".into(), Value::String(op.to_owned()));
+        }
+        Self::new(verb, path, Some(Value::Object(args)))
+    }
+
+    /// Whether this is a folder request ([`Request::fs_folder`]).
+    pub fn is_folder(&self) -> bool {
+        self.path.root() == Root::Fs && !self.args.is_empty()
+    }
+
+    /// This request, for a host call that removes what its path names: a grant on the files
+    /// in a folder does not cover it. Not part of the stored form, so the card and its answer
+    /// are those of the plain request.
+    pub fn removing(mut self) -> Self {
+        self.removes = true;
+        self
+    }
+
+    pub fn removes(&self) -> bool {
+        self.removes
     }
 
     /// `<verb>` on what the folder `vfs` holds ([`path::fs_contents`]).

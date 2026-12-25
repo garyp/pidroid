@@ -26,6 +26,9 @@
 //! | `vfs_glob_match` | none (touches no file) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
+//! Removing, or moving away, what the call itself created on a disk mount is a plain `write`,
+//! so cleaning up after itself asks for nothing more than creating did (`broker::made`).
+//!
 //! `vfs_exists` with `quiet` never asks: a request that is not already allowed is refused with no
 //! card, notice or audit row.
 //!
@@ -51,7 +54,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::boundary::Bufs;
-use crate::broker::capability::{FsOp, Mount};
+use crate::broker::capability::{FsOp, Mode, Mount};
 use crate::broker::Request;
 use crate::broker::{ApprovalId, AskPass, Broker, CardExtras, ABORTED_BEFORE_ANSWER};
 use crate::datadir::DataDir;
@@ -371,6 +374,124 @@ impl Vfs {
     ) -> Result<(), FsError> {
         let req = Request::fs(op.verb(), &r.vfs).map_err(|e| FsError::invalid(e.to_string()))?;
         self.authorize_request(req, call)
+    }
+
+    /// Authorizes taking `r` away: removing it, or moving it from where it is. A folder's
+    /// `contents` go with it ([`Vfs::authorize_contents`]). What the call itself created needs
+    /// no more than the permission to write it.
+    pub(crate) fn authorize_taking(
+        &self,
+        r: &Resolved,
+        contents: bool,
+        call: Option<&str>,
+    ) -> Result<(), FsError> {
+        // A deny on the folder's contents holds whoever created them.
+        let denied = contents
+            && Request::fs_contents(FsOp::Write.verb(), &r.vfs)
+                .is_ok_and(|req| self.broker.check(&req, call) == Mode::Deny);
+        if !denied && self.made_all(r, contents, call) {
+            return self.authorize(r, FsOp::Write, call);
+        }
+        if contents {
+            self.authorize_contents(r, call)
+        } else {
+            self.authorize_removal(r, call)
+        }
+    }
+
+    /// Whether the call created `r` and, with `contents`, everything in it. `/shared` is not
+    /// tracked, and a symlink is never followed.
+    fn made_all(&self, r: &Resolved, contents: bool, call: Option<&str>) -> bool {
+        let Ok(disk) = r.disk() else {
+            return false;
+        };
+        if !self.made_by(call, &r.vfs) {
+            return false;
+        }
+        if !contents {
+            return true;
+        }
+        let mut folders = vec![(disk.to_path_buf(), r.vfs.clone())];
+        while let Some((dir, vfs)) = folders.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                return false;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return false;
+                };
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    return false;
+                };
+                let child = format!("{vfs}/{name}");
+                if !self.made_by(call, &child) {
+                    return false;
+                }
+                let Ok(kind) = entry.file_type() else {
+                    return false;
+                };
+                if kind.is_dir() {
+                    folders.push((entry.path(), child));
+                }
+            }
+        }
+        true
+    }
+
+    /// Creates the folder `disk` (VFS path `vfs`) and its missing parents, recording for the
+    /// call each one it creates, one at a time so that none made by another is claimed. An
+    /// existing `disk` is left to the caller's next step.
+    pub(crate) fn make_folders(
+        &self,
+        disk: &Path,
+        vfs: &str,
+        call: Option<&str>,
+    ) -> std::io::Result<()> {
+        let mut missing = Vec::new();
+        let mut at = vfs;
+        for path in disk.ancestors() {
+            if std::fs::symlink_metadata(path).is_ok() {
+                break;
+            }
+            missing.push((path, at));
+            at = at.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+        for (path, at) in missing.into_iter().rev() {
+            match std::fs::create_dir(path) {
+                Ok(()) => self.note_made(call, at),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the live call `call` names created `vfs` (`broker::made`).
+    fn made_by(&self, call: Option<&str>, vfs: &str) -> bool {
+        self.broker
+            .call_task(call)
+            .is_some_and(|task| self.broker.made.has(&task, vfs))
+    }
+
+    pub(crate) fn note_made(&self, call: Option<&str>, vfs: &str) {
+        self.broker.made.note(|| self.broker.call_task(call), vfs);
+    }
+
+    pub(crate) fn disown(&self, call: Option<&str>, vfs: &str) {
+        let task = self.broker.call_task(call);
+        self.broker.made.disown(task.as_deref(), vfs);
+    }
+
+    pub(crate) fn unmake(&self, vfs: &str) {
+        self.broker.made.unmake(vfs);
+    }
+
+    /// [`Vfs::authorize`] of a `write` that removes what `r` names, which permission to write
+    /// the files of a folder does not give ([`Request::removing`]).
+    fn authorize_removal(&self, r: &Resolved, call: Option<&str>) -> Result<(), FsError> {
+        let req =
+            Request::fs(FsOp::Write.verb(), &r.vfs).map_err(|e| FsError::invalid(e.to_string()))?;
+        self.authorize_request(req.removing(), call)
     }
 
     /// `write` on what the folder `r` holds ([`Request::fs_contents`]): permission to take it
