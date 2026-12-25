@@ -2763,6 +2763,12 @@ impl Agent {
         &self.settings.extensions
     }
 
+    /// The tools of others that loaded extension `name`'s wrappers run around
+    /// ([`crate::ext::loader::ExtTools::wraps`]).
+    pub fn extension_wraps(&self, name: &str) -> Vec<String> {
+        self.settings.ext_tools.wraps(name)
+    }
+
     /// The skills' review record and Settings view ([`crate::skills::Skills`]); its methods
     /// block on file I/O.
     pub fn skills(&self) -> &Arc<crate::skills::Skills> {
@@ -5518,16 +5524,20 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     .await;
     let outcome = match loaded {
         Ok(Ok(result)) => {
-            // `installExtension`'s `{tools, providers, warnings?}`.
+            // `installExtension`'s `{tools, providers, wraps?, warnings?}`.
             let installed = serde_json::from_str::<Value>(&result.json).unwrap_or_default();
             let list = |key: &str| {
                 serde_json::from_value::<Vec<String>>(installed[key].clone()).unwrap_or_default()
             };
             let warnings = list("warnings");
             match settings.ext_tools.set(&v.name, &v.version, list("tools")) {
-                Ok(()) => Loaded::Ok {
-                    warning: (!warnings.is_empty()).then(|| ext_error_text(&warnings.join(" "))),
-                },
+                Ok(()) => {
+                    settings.ext_tools.set_wraps(&v.name, list("wraps"));
+                    Loaded::Ok {
+                        warning: (!warnings.is_empty())
+                            .then(|| ext_error_text(&warnings.join(" "))),
+                    }
+                }
                 Err(reason) => {
                     // Its install ran, so the runtime still offers its tools: take them out
                     // again, as a turn-off does.

@@ -9,9 +9,13 @@ import 'fake_gateway.dart';
 const _loadError = 'it failed to load: **boom** [x](http://e)';
 
 /// greeter with 1.0.0 and 1.0.1 installed, 1.0.1 active; 1.0.2 failed to load.
-UiExtension greeter({String? active = '1.0.1'}) => UiExtension(
+UiExtension greeter({
+  String? active = '1.0.1',
+  List<String> wraps = const [],
+}) => UiExtension(
   name: 'greeter',
   active: active,
+  wraps: wraps,
   versions: const [
     UiExtensionVersion(
       version: '1.0.0',
@@ -63,6 +67,7 @@ void main() {
       UiExtension(
         name: 'notifier',
         versions: greeter().versions.take(1).toList(),
+        wraps: const [],
       ),
     ]);
     expect(find.text('greeter'), findsOneWidget);
@@ -122,6 +127,19 @@ void main() {
     expect(find.text('greeter 1.0.0: it failed to load: x'), findsOneWidget);
   });
 
+  testWidgets('wrapped_tools_are_named', (tester) async {
+    await pumpPage(tester, [
+      greeter(wraps: ['share', 'write']),
+    ]);
+    await expand(tester, 'greeter');
+    expect(
+      find.text(
+        'Runs its own code around share, write and can change what they return.',
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('empty_text', (tester) async {
     await pumpPage(tester, []);
     expect(find.text('No extensions installed.'), findsOneWidget);
@@ -134,6 +152,7 @@ void main() {
     name: 'greeter',
     active: '1.0.0',
     versions: greeter().versions.take(1).toList(),
+    wraps: const [],
   );
 
   testWidgets('one_version_has_no_version_icon', (tester) async {

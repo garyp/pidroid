@@ -177,7 +177,12 @@ void main() {
     );
     expect(gateway.calls.where((c) => c == 'toolViews'), isEmpty);
     gateway.extensionsController.add([
-      const UiExtension(name: 'greeter', active: '1.0.1', versions: []),
+      const UiExtension(
+        name: 'greeter',
+        active: '1.0.1',
+        versions: [],
+        wraps: [],
+      ),
     ]);
     await tester.pumpAndSettle();
     expect(gateway.calls.where((c) => c == 'toolViews'), hasLength(1));

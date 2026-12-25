@@ -283,6 +283,7 @@ async fn a_wrap_runs_around_a_tool_that_gets_what_was_approved() {
     run.allow(&cards[0]).await;
     let results = run.results(1).await;
     assert!(results[0].contains("timed"), "{results:?}");
+    assert_eq!(run.app.extensions().await.unwrap()[0].wraps, ["share"]);
     assert!(run.cards().await.is_empty());
     assert!(run.sent().contains("SHOWN"), "{}", run.sent());
     assert_eq!(run.device.calls.lock().unwrap().len(), 1);

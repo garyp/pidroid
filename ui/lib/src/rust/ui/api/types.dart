@@ -1136,10 +1136,19 @@ class UiExtension {
   /// Every installed version, in install order.
   final List<UiExtensionVersion> versions;
 
-  const UiExtension({required this.name, this.active, required this.versions});
+  /// The tools of others that the loaded version's wrappers run code around.
+  final List<String> wraps;
+
+  const UiExtension({
+    required this.name,
+    this.active,
+    required this.versions,
+    required this.wraps,
+  });
 
   @override
-  int get hashCode => name.hashCode ^ active.hashCode ^ versions.hashCode;
+  int get hashCode =>
+      name.hashCode ^ active.hashCode ^ versions.hashCode ^ wraps.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1148,7 +1157,8 @@ class UiExtension {
           runtimeType == other.runtimeType &&
           name == other.name &&
           active == other.active &&
-          versions == other.versions;
+          versions == other.versions &&
+          wraps == other.wraps;
 }
 
 /// One file of a proposed extension.

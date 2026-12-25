@@ -4813,12 +4813,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiExtension dco_decode_ui_extension(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return UiExtension(
       name: dco_decode_String(arr[0]),
       active: dco_decode_opt_String(arr[1]),
       versions: dco_decode_list_ui_extension_version(arr[2]),
+      wraps: dco_decode_list_String(arr[3]),
     );
   }
 
@@ -7214,10 +7215,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_active = sse_decode_opt_String(deserializer);
     var var_versions = sse_decode_list_ui_extension_version(deserializer);
+    var var_wraps = sse_decode_list_String(deserializer);
     return UiExtension(
       name: var_name,
       active: var_active,
       versions: var_versions,
+      wraps: var_wraps,
     );
   }
 
@@ -9713,6 +9716,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.name, serializer);
     sse_encode_opt_String(self.active, serializer);
     sse_encode_list_ui_extension_version(self.versions, serializer);
+    sse_encode_list_String(self.wraps, serializer);
   }
 
   @protected

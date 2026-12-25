@@ -17,7 +17,7 @@ use crate::broker::capability::Mode;
 use crate::broker::Request;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
-use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
+use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
 use crate::media::{MediaError, MediaKind};
 use crate::models::{check_choice, AgentChoice};
@@ -1838,7 +1838,10 @@ fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
 }
 
 /// `versions` (by name, then install order) grouped by name.
-fn extension_views(versions: &[ExtensionVersion]) -> Vec<UiExtension> {
+fn extension_views(
+    versions: &[ExtensionVersion],
+    wraps: impl Fn(&str) -> Vec<String>,
+) -> Vec<UiExtension> {
     let mut out: Vec<UiExtension> = Vec::new();
     for v in versions {
         if out.last().is_none_or(|e| e.name != v.name) {
@@ -1846,6 +1849,7 @@ fn extension_views(versions: &[ExtensionVersion]) -> Vec<UiExtension> {
                 name: v.name.clone(),
                 active: None,
                 versions: Vec::new(),
+                wraps: wraps(&v.name),
             });
         }
         let e = out.last_mut().expect("pushed above");
@@ -2506,12 +2510,13 @@ impl App {
     /// The installed extensions, by name, each with its versions in install order.
     pub async fn extensions(&self) -> Result<Vec<UiExtension>, AppError> {
         let slot = self.slot().await;
-        let store = self.running(&slot)?.extensions().clone();
+        let agent = self.running(&slot)?;
+        let store = agent.extensions().clone();
         let versions = tokio::task::spawn_blocking(move || store.versions())
             .await
             .map_err(|e| AppError::Failed(format!("reading the extensions: {e}")))?
             .map_err(ext_error)?;
-        Ok(extension_views(&versions))
+        Ok(extension_views(&versions, |n| agent.extension_wraps(n)))
     }
 
     /// The installed extensions ([`App::extensions`]), then each change while the agent runs.
@@ -2768,7 +2773,7 @@ impl App {
                 return;
             }
         };
-        let proposals = self.extension_views(agent.extensions());
+        let proposals = self.extension_views(agent);
         let bindings = agent.secret_bindings();
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
@@ -2790,7 +2795,8 @@ impl App {
     /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
     /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
     /// boot (they got the built-ins' alone while the agent was down).
-    fn extension_views(&self, store: &Arc<ExtensionStore>) -> Vec<UiExtensionProposal> {
+    fn extension_views(&self, agent: &Agent) -> Vec<UiExtensionProposal> {
+        let store = agent.extensions();
         let key = (Arc::as_ptr(store) as usize, store.generation());
         let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((ptr, generation, cards)) = cache.as_ref() {
@@ -2811,7 +2817,9 @@ impl App {
         match store.versions() {
             Ok(versions) => {
                 self.installed
-                    .send_replace(Arc::new(extension_views(&versions)));
+                    .send_replace(Arc::new(extension_views(&versions, |n| {
+                        agent.extension_wraps(n)
+                    })));
             }
             Err(e) => log::error!(target: LOG, "reading the installed extensions: {e}"),
         }
