@@ -1,6 +1,6 @@
 ---
 id: pid-86g6
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T14:46:50Z

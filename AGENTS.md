@@ -54,6 +54,18 @@
 - Owner decision 35 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
   against it.
 
+## Trust the user (owner, 2026-12-25)
+
+- As a general principle, the user is trusted. As long as the user has the information to make an informed decision,
+  their choices are as trusted as the app's default choices. For example, don't lock down a user-selected model more
+  than a pre-screened model that ships with the app.
+- So where a user's choice carries a risk, tell them what they need to know to decide, rather than adding limits the
+  defaults don't have.
+- This is about the user's choices. It does not extend trust to the model's output or to JavaScript: the security
+  boundary stays as owner decision 13 has it.
+- Owner decision 36 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
+  against it.
+
 ## Dependencies (owner, 2026-11-26)
 
 - **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled
