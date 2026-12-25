@@ -50,7 +50,7 @@ const listed = (id, ext, extra = {}) => ({ id, kind: "extension", ext, name: id,
 function boot() {
   const registry = m.createRegistry();
   registry.install(m.Stamp);
-  m.bindRegistry(registry, m.Stamp);
+  m.bindRegistry(registry, [m.Stamp]);
   const set = new m.ProviderSet();
   m.bindProviders(set);
   return { registry, set };

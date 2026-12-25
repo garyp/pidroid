@@ -89,7 +89,7 @@ fn assistant_last(transcript: &[(String, String)]) -> &str {
 }
 
 /// A broker over the data directory's `policy.db`, as an offline CLI opens it.
-fn offline_broker(dir: &Path) -> Arc<Broker> {
+pub(crate) fn offline_broker(dir: &Path) -> Arc<Broker> {
     let store = PolicyStore::open(&dir.join("policy/policy.db")).unwrap();
     let defaults = Defaults {
         model_providers: std::sync::RwLock::new(Arc::new(vec!["anthropic".into()])),
@@ -903,7 +903,7 @@ const PAGE: &str = "http://page.test";
 
 /// An extension whose one tool, `get_page` (`replay`: `"safe"` or `"unsafe"`), declares
 /// nothing and fetches `PAGE/a`, naming its call with its signal.
-fn fetcher(replay: &str) -> pidroid_core::ext::Snapshot {
+pub(crate) fn fetcher(replay: &str) -> pidroid_core::ext::Snapshot {
     common::inline(
         "fetcher",
         &format!(
@@ -928,7 +928,7 @@ export const E = defineExtension({{
 }
 
 /// The model calls `get_page` once, then says hello; the page server answers `/a` once.
-async fn fetcher_servers() -> (ScriptedServer, ScriptedServer) {
+pub(crate) async fn fetcher_servers() -> (ScriptedServer, ScriptedServer) {
     let model = ScriptedServer::start(vec![(
         "/v1/messages",
         vec![script(&tool_use("get_page", json!({}))), script(HELLO)],
@@ -943,7 +943,11 @@ async fn fetcher_servers() -> (ScriptedServer, ScriptedServer) {
     (model, pages)
 }
 
-fn fetcher_config(dir: &Path, model: &ScriptedServer, pages: &ScriptedServer) -> AgentConfig {
+pub(crate) fn fetcher_config(
+    dir: &Path,
+    model: &ScriptedServer,
+    pages: &ScriptedServer,
+) -> AgentConfig {
     let mut cfg = test_config(dir, &model.origin());
     cfg.origin_rewrites.push((PAGE.into(), pages.origin()));
     cfg
@@ -963,7 +967,7 @@ fn assert_page_card(card: &PendingApproval) {
 }
 
 /// The rows in the data directory's `approvals` table.
-fn approval_rows(dir: &Path) -> i64 {
+pub(crate) fn approval_rows(dir: &Path) -> i64 {
     let db = rusqlite::Connection::open(dir.join("policy/policy.db")).unwrap();
     db.query_row("SELECT COUNT(*) FROM approvals", [], |r| r.get(0))
         .unwrap()
@@ -980,7 +984,7 @@ async fn close_while_waiting(agent: Agent) -> PendingApproval {
 
 /// Submits the turn and expects `Parked` while its call's fetch waits on the one card, which
 /// it returns.
-async fn submit_parks_on_card(agent: &Agent) -> PendingApproval {
+pub(crate) async fn submit_parks_on_card(agent: &Agent) -> PendingApproval {
     let outcome = within("submit", agent.submit("get it", "r1", None))
         .await
         .unwrap();

@@ -29,6 +29,7 @@
     "src/node-shims/buffer-inject.ts"
   ],
   "otherExtensions": {
+    "approval-results": [],
     "ext-run": [],
     "fit-images": [],
     "image-budget": [],

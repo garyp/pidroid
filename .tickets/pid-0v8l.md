@@ -31,3 +31,7 @@ Also (product review of PR 189): install a change to PiDroid's own code on 2.1.0
 **2026-12-24T23:42:22Z**
 
 Also (product review of PR 197): on the updated release build, leave a draft with text and an attachment, kill the app, reopen it, and check that both are there.
+
+**2026-12-25T13:02:45Z**
+
+policy.db is now version 16 (approvals.input_digest, pid-tv97): the upgrade check covers it too.

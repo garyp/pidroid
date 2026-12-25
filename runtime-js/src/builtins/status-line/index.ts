@@ -8,7 +8,7 @@
 // no conversation open and refreshes the surface on a restarted runtime.
 //
 // `tools: []` is there because the build's built-in check (`src/extension-shape.js`) only recognises an extension that
-// has a tools, hooks or sections array. The built-in adds no tool and no prompt section.
+// has a tools, hooks, sections, wraps or tasks array. The built-in adds no tool and no prompt section.
 import { defineExtension } from "@earendil-works/pi-durable";
 import { setSlot } from "pidroid:ui";
 

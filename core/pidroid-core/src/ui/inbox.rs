@@ -93,6 +93,15 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 }
                 .into(),
             ),
+            // It is on: the runtime refused one thing it does, which `reason` (Rust's, or the
+            // runtime's cut and cleaned) says.
+            None if n.detail["stopped"] == true => (
+                "Part of an extension was stopped".into(),
+                n.detail["reason"]
+                    .as_str()
+                    .unwrap_or("PiDroid stopped part of an extension.")
+                    .to_owned(),
+            ),
             None => {
                 let reason = n.detail["reason"].as_str().unwrap_or("it failed to load");
                 let body = format!(
@@ -1132,6 +1141,12 @@ mod tests {
         ));
         assert_eq!(off.0, "An extension was turned off");
         assert_eq!(off.1, "greeter 1.0.0: it failed to load: x");
+        let stopped = notice_text(&notice(
+            NoticeKind::ExtensionFailed,
+            json!({"name": "greeter", "reason": "greeter tried x.", "stopped": true}),
+        ));
+        assert_eq!(stopped.0, "Part of an extension was stopped");
+        assert_eq!(stopped.1, "greeter tried x.");
         for (cause, needle) in [
             ("unreadable", "could not read"),
             ("restarts", "kept stopping"),

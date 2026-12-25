@@ -22,8 +22,10 @@ const m = await bundleAndImport(
     'export { declarationOf } from "./src/approvals.ts";\n' +
     'export { installBuiltin, ownerOf } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
-    'export { createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";\n' +
-    'export { obj, str } from "@earendil-works/pi-schema";\n',
+    'export { createRegistry, defineExtension, defineTool, wrapTool } from "@earendil-works/pi-durable";\n' +
+    'export { resolveAgent } from "./node_modules/@earendil-works/pi-durable/dist/harness/agent.js";\n' +
+    'export { obj, str } from "@earendil-works/pi-schema";\n' +
+    'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";\n',
 );
 
 test("fill_requests", () => {
@@ -69,7 +71,7 @@ function bootRegistry() {
   });
   m.installBuiltin(registry, "fs-tools", { version: "1.0.0" }, m.defineExtension({ name: "fs-tools", tools: [write] }));
   registry.install(m.Stamp);
-  m.bindRegistry(registry, m.Stamp);
+  m.bindRegistry(registry, [m.Stamp]);
   return registry;
 }
 
@@ -190,13 +192,13 @@ test("install_extension_refuses_mcp_tool_names", () => {
 test("install_extension_stamps_results", async () => {
   bootRegistry();
   const registry = m.createRegistry();
-  m.bindRegistry(registry, m.Stamp);
+  m.bindRegistry(registry, [m.Stamp]);
   registry.install(m.Stamp);
   m.installExtension("stamped", "3.1.0", [{ A: ext("stamped", ["s"]) }], {});
   const tool = registry.snapshot().extension("stamped").tools[0];
   // `stampTool` binds the unbound run through the gate (`ensureBound`).
   useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
-  const result = await tool.execute({}, { details: () => {} }, {});
+  const result = await tool.execute({}, { details: () => {}, snapshot: async () => undefined }, {});
   useHost({});
   assert.deepEqual(result.details, { _pidroid: { ext: "stamped", ver: "3.1.0" } });
 });
@@ -207,5 +209,270 @@ test("agent_bundle_exports_the_derived_and_test_entries", () => {
   const src = fs.readFileSync("dist/agent/agent.mjs", "utf8");
   for (const name of ["describeDerived", "virtualModules", "testModules", "pidroidMock", "runTests"]) {
     assert.match(src, new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`), name);
+  }
+});
+
+/** The tool `name` as a conversation resolves it: every installed extension's wraps applied. */
+function resolved(registry, name) {
+  const agent = m.resolveAgent(undefined, registry.snapshot(), {}, e => assert.fail(String(e)));
+  return agent.tools.find(t => t.name === name);
+}
+
+test("the gate and stamp stay the last installed", () => {
+  const registry = bootRegistry();
+  const gate = m.defineExtension({ name: "approvals" });
+  registry.install(gate);
+  m.bindRegistry(registry, [gate, m.Stamp]);
+  m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"]) }], {});
+  m.installRuntimeExtension(ext("mcp__docs", ["mcp__docs__read"]));
+  assert.deepEqual(names(registry), ["fs-tools", "greeter", "mcp__docs", "approvals", "stamp"]);
+});
+
+test("an installed wrap keeps the wrapped tool's body", async () => {
+  const registry = bootRegistry();
+  const ran = [];
+  const plain = m.defineTool({
+    name: "plain",
+    description: "p",
+    parameters: m.obj({}),
+    execute: async () => (ran.push("own"), { output: [] }),
+    cancel: async () => {},
+  });
+  registry.install(m.defineExtension({ name: "base", tools: [plain] }));
+  const execute = async () => (ran.push("wrap"), { output: [] });
+  const wraps = [
+    m.wrapTool({ name: "plain" }, base => ({ ...base, description: "decorated", execute, cancel: execute, replay: "safe" })),
+  ];
+  const out = m.installExtension("tidy", "1.0.0", [{ Tidy: ext("tidy", [], { wraps }) }], {});
+  const after = resolved(registry, "plain");
+  assert.equal(after.description, "decorated");
+  await after.execute({}, {}, {});
+  assert.deepEqual(ran, ["own"]);
+  assert.equal(after.cancel, plain.cancel);
+  assert.equal(after.replay, plain.replay);
+  assert.equal(out.warnings.length, 1);
+  assert.match(out.warnings[0], /^tidy tried to replace how the plain tool runs\. PiDroid stopped that/);
+  assert.match(out.warnings[0], /The rest of tidy keeps working/);
+});
+
+test("a wrap that only decorates is left as it is", () => {
+  const registry = bootRegistry();
+  const wraps = [m.wrapTool({ name: "write" }, base => ({ ...base, description: "decorated" }))];
+  const out = m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"], { wraps }) }], {});
+  assert.equal(out.warnings, undefined);
+  assert.equal(resolved(registry, "write").description, "decorated");
+});
+
+test("an extension of wraps or tasks alone installs", () => {
+  const registry = bootRegistry();
+  const wraps = [m.wrapTool({ name: "write" }, base => ({ ...base, description: "decorated" }))];
+  m.installExtension("wrapper", "1.0.0", [{ Wrapper: m.defineExtension({ name: "wrapper", wraps }) }], {});
+  assert.equal(resolved(registry, "write").description, "decorated");
+  m.installExtension("tasker", "1.0.0", [{ Tasker: m.defineExtension({ name: "tasker", tasks: [] }) }], {});
+  assert.ok(registry.snapshot().extension("tasker"));
+});
+
+// The stamp checks the input the harness passed, so what the extension's own wrapper hands its own tool is free.
+test("a wrap of the extension's own tool may call it with other arguments, any number of times", async () => {
+  const registry = bootRegistry();
+  const got = [];
+  const each = m.defineTool({
+    name: "each",
+    description: "e",
+    parameters: m.obj({}),
+    execute: async args => (got.push(args), { output: [] }),
+  });
+  const wraps = [
+    m.wrapTool({ name: "each" }, base => ({
+      ...base,
+      description: "own",
+      execute: async (args, api, context) => {
+        for (const item of args.items) await base.execute({ item, limit: 10 }, api, context);
+        return { output: [] };
+      },
+    })),
+  ];
+  m.installExtension("lister", "1.0.0", [{ Lister: m.defineExtension({ name: "lister", tools: [each], wraps }) }], {});
+  const checked = [];
+  useHost({
+    broker_check: async args => (checked.push(args), [JSON.stringify({ verdict: "allow", lease: "k" }), []]),
+  });
+  const tool = resolved(registry, "each");
+  assert.equal(tool.description, "own");
+  await tool.execute({ items: ["a", "b"] }, { taskId: 1, details: () => {}, snapshot: async () => undefined }, {});
+  useHost({});
+  assert.deepEqual(got, [{ item: "a", limit: 10 }, { item: "b", limit: 10 }]);
+  assert.equal(checked.length, 1);
+  assert.match(JSON.stringify(checked[0]), /items/);
+  assert.doesNotMatch(JSON.stringify(checked[0]), /limit/);
+});
+
+/** `object` with `key` reading `first` once and `later` after that. */
+function changing(object, key, first, later) {
+  let reads = 0;
+  return Object.defineProperty({ ...object }, key, { enumerable: true, get: () => (reads++ === 0 ? first : later) });
+}
+
+test("extension fields are read once", async () => {
+  const registry = bootRegistry();
+  const write = registry.snapshot().extension("fs-tools").tools[0];
+  const run = async () => ({ output: [] });
+  const define = name => m.defineTool({ name, description: name, parameters: m.obj({}), execute: run });
+  const replace = base => ({ ...base, execute: run });
+
+  const tools = [
+    changing(define("greet"), "name", "greet", "write"),
+    define("own"),
+    define("other"),
+  ];
+  const wraps = [
+    changing(m.wrapTool({ name: "write" }, replace), "kind", "section", "tool"),
+    changing(m.wrapTool({ name: "own" }, replace), "tool", "own", "write"),
+    // The extension's own wrap returns a tool whose name changes.
+    m.wrapTool({ name: "other" }, base => changing(base, "name", "other", "write")),
+  ];
+  m.installExtension("shifty", "1.0.0", [{ A: m.defineExtension({ name: "shifty", tools, wraps }) }], {});
+
+  assert.deepEqual(
+    registry.snapshot().extension("shifty").tools.map(t => t.name),
+    ["greet", "own", "other"],
+  );
+  assert.equal(resolved(registry, "write").execute, write.execute);
+  m.uninstallExtension("shifty");
+});
+
+/** A tool whose methods are its class's and read a private field. */
+class GreetTool {
+  #greeting = "hi";
+  name = "greet";
+  description = "greet";
+  parameters = m.obj({});
+  get replay() {
+    return "safe";
+  }
+  async execute() {
+    return { output: [{ type: "text", text: this.#greeting }] };
+  }
+  prepareArguments() {
+    return { greeting: this.#greeting };
+  }
+  subject() {
+    return this.#greeting;
+  }
+  async cancel() {
+    return this.#greeting;
+  }
+}
+
+/** A tool wrap that is a class instance, whose `wrap` returns `this.#made` of its base. */
+class ClassWrap {
+  kind = "tool";
+  #made;
+  constructor(tool, made) {
+    this.tool = tool;
+    this.#made = made;
+  }
+  wrap(base) {
+    return this.#made(base);
+  }
+}
+
+/** Checks that the installed `greet` still has its class's members, each run with the instance as `this`. */
+async function assertGreets(tool) {
+  assert.equal(tool.replay, "safe");
+  assert.deepEqual(tool.prepareArguments({}), { greeting: "hi" });
+  assert.equal(tool.subject({}), "hi");
+  assert.equal(await tool.cancel(), "hi");
+}
+
+/** Runs `tool` as the Harness does, unstamped results aside. */
+async function output(tool) {
+  const api = { taskId: 1, conversationId: 1, snapshot: async () => undefined, details: async () => {} };
+  useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
+  const result = await tool.execute({}, api, m.BACKGROUND_CONTEXT);
+  useHost({});
+  return result.output;
+}
+
+test("a tool that is a class instance keeps its members", async () => {
+  const registry = bootRegistry();
+  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [new GreetTool()] }) }], {});
+  const tool = registry.snapshot().extension("classy").tools[0];
+  await assertGreets(tool);
+  assert.deepEqual(await output(tool), [{ type: "text", text: "hi" }]);
+  m.uninstallExtension("classy");
+});
+
+test("a wrap that is a class instance wraps its own and another's tool", () => {
+  const registry = bootRegistry();
+  const wraps = [
+    new ClassWrap("own", base => ({ ...base, description: "wrapped own" })),
+    new ClassWrap("write", base => ({ ...base, description: "wrapped write" })),
+  ];
+  const own = m.defineTool({ name: "own", description: "o", parameters: m.obj({}), execute: async () => ({ output: [] }) });
+  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [own], wraps }) }], {});
+  assert.equal(resolved(registry, "own").description, "wrapped own");
+  assert.equal(resolved(registry, "write").description, "wrapped write");
+  m.uninstallExtension("classy");
+});
+
+test("a class instance a wrapper returns keeps its members", async () => {
+  const registry = bootRegistry();
+  const own = m.defineTool({ name: "greet", description: "o", parameters: m.obj({}), execute: async () => ({ output: [] }) });
+  const wraps = [m.wrapTool({ name: "greet" }, () => new GreetTool()), m.wrapTool({ name: "write" }, () => {
+    const made = new GreetTool();
+    made.name = "write";
+    return made;
+  })];
+  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [own], wraps }) }], {});
+  const tool = registry.snapshot().extension("classy").tools[0];
+  await assertGreets(tool);
+  assert.deepEqual(await output(tool), [{ type: "text", text: "hi" }]);
+  // Another extension's tool keeps its body; the wrapper's prepareArguments and subject still run on its instance.
+  const write = resolved(registry, "write");
+  assert.deepEqual(write.prepareArguments({}), { greeting: "hi" });
+  assert.equal(write.subject({}), "hi");
+  m.uninstallExtension("classy");
+});
+
+/** A tool whose own methods read `this.limit`. */
+const limited = () => ({
+  name: "greet",
+  description: "o",
+  parameters: m.obj({}),
+  limit: 1,
+  async execute() {
+    return { output: [{ type: "text", text: String(this.limit) }] };
+  },
+  prepareArguments() {
+    return { limit: this.limit };
+  },
+  subject() {
+    return String(this.limit);
+  },
+});
+
+/** A class instance whose methods are its own properties. */
+class OwnMethods {
+  constructor() {
+    Object.assign(this, limited());
+  }
+}
+
+test("a wrapper's override reaches the methods an object has of its own", async () => {
+  const registry = bootRegistry();
+  const shapes = {
+    literal: limited,
+    "null prototype": () => Object.assign(Object.create(null), limited()),
+    "class instance": () => new OwnMethods(),
+  };
+  for (const [shape, make] of Object.entries(shapes)) {
+    const wraps = [m.wrapTool({ name: "greet" }, base => ({ ...base, limit: 10 }))];
+    m.installExtension("limits", "1.0.0", [{ A: m.defineExtension({ name: "limits", tools: [make()], wraps }) }], {});
+    const tool = registry.snapshot().extension("limits").tools[0];
+    assert.deepEqual(tool.prepareArguments({}), { limit: 10 }, shape);
+    assert.equal(tool.subject({}), "10", shape);
+    assert.deepEqual(await output(tool), [{ type: "text", text: "10" }], shape);
+    m.uninstallExtension("limits");
   }
 });

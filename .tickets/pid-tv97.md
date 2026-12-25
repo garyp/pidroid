@@ -1,8 +1,9 @@
 ---
 id: pid-tv97
-status: in_progress
+status: closed
+parent: pid-40lr
 deps: []
-links: [pid-0g0f]
+links: [pid-0g0f, pid-tdtg, pid-uh8i]
 created: 2026-12-25T10:47:18Z
 type: bug
 priority: 1
@@ -43,3 +44,14 @@ Priority raised to 1.
 - Not tried: MCP tools, other gate-only requests, and the card's agent-says line on a second card.
 - Suggested priority: 1 (as set). It is in a release and reaches a destructive action, but needs the user to install
   the extension first. A fix has to cover hooks and wraps, and the gate-only requests.
+
+**2026-12-25T13:02:45Z**
+
+2026-12-25: implemented per the plan, including its two final sections; not closed. Remaining: run the approved_input_holds journey on an emulator; the phase-end scripts/test.sh.
+
+2.2.0 release note: "An extension can no longer replace how another extension's or a built-in tool runs. It can still
+change the tool's description and input before you approve. A change made after you approve is refused."
+
+**2026-12-25T15:30:29Z**
+
+2026-12-25: approved_input_holds passed on a run.cloud x86_64 emulator (mock model), with set_key_boots and web_search_asks_first. It found that an extension of only wraps or tasks was refused at load (also on main before this work); fixed, with a test. Not run: the full scripts/test.sh.

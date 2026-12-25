@@ -18,7 +18,7 @@ Future<void> pumpCard(
   FakeGateway gateway, {
   FakeHost? host,
 }) async {
-  tester.view.physicalSize = const Size(400, 1000);
+  tester.view.physicalSize = const Size(400, 1200);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -146,6 +146,7 @@ void main() {
       findsOneWidget,
     );
     expect(inCard(find.text('Digest: 0123456789ab')), findsOneWidget);
+    expect(inCard(find.text(trustWarning)), findsOneWidget);
     final diff = tester.widget<Text>(
       inCard(find.byKey(const ValueKey('extension-diff'))),
     );
@@ -375,7 +376,7 @@ void main() {
   testWidgets('extension_card_armed_and_shielded', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost();
-    tester.view.physicalSize = const Size(400, 1000);
+    tester.view.physicalSize = const Size(400, 1200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(

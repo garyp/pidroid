@@ -143,7 +143,7 @@ async function stampedTool(execute) {
 /** A fake `api` recording `details()` reports; `wake` set means a run resumed after a park. */
 function fakeApi(wake) {
   const reports = [];
-  return { reports, api: { wake, details: async v => void reports.push(v) } };
+  return { reports, api: { wake, details: async v => void reports.push(v), snapshot: async () => undefined } };
 }
 
 test("stamp_fresh_and_resumed_runs", async () => {
@@ -226,7 +226,7 @@ test("stamped_run_names_its_call_by_context_and_signal", async () => {
   installBuiltin({ install: e => (installed = e) }, "e", { version: "1.0.0" }, { name: "e", tools: [{ name: "t", execute }] });
   const parent = new AbortController();
   const context = { abortSignal: parent.signal, value: () => undefined };
-  await installed.tools[0].execute({}, { taskId: 7, wake: undefined, details: async () => {} }, context);
+  await installed.tools[0].execute({}, { taskId: 7, wake: undefined, details: async () => {}, snapshot: async () => undefined }, context);
   assert.notEqual(seen, context, "the tool runs with a child Context");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].call, "k", "pidroid:device names the call by the child Context");

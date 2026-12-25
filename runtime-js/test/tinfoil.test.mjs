@@ -632,7 +632,7 @@ test("requests_carry_tag_or_placeholder", async () => {
     // Through the runtime's own pieces: the built-in installed as the harness installs it, Rust's list naming it.
     const registry = m.createRegistry();
     registry.install(m.Stamp);
-    m.bindRegistry(registry, m.Stamp);
+    m.bindRegistry(registry, [m.Stamp]);
     const set = new m.ProviderSet();
     m.bindProviders(set);
     m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
@@ -693,7 +693,7 @@ test("builtin_exports_its_declared_provider", () => {
   const set = new m.ProviderSet();
   const registry = m.createRegistry();
   registry.install(m.Stamp);
-  m.bindRegistry(registry, m.Stamp);
+  m.bindRegistry(registry, [m.Stamp]);
   m.bindProviders(set);
   m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil, Tinfoil: m.Tinfoil });
   set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil" }]);
@@ -1039,7 +1039,7 @@ test("models_request_is_tagged_and_carries_the_placeholder", async () => {
   try {
     const registry = m.createRegistry();
     registry.install(m.Stamp);
-    m.bindRegistry(registry, m.Stamp);
+    m.bindRegistry(registry, [m.Stamp]);
     const set = new m.ProviderSet();
     m.bindProviders(set);
     m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));

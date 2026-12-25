@@ -320,7 +320,7 @@ export const MyExtension = defineExtension({
 });
 ```
 
-Every conversation selects every installed extension, in install order. PiDroid's built-ins are installed first, and the approvals gate before everything else, so no other hook sees a call the user has not approved. Nothing in the registry is stored: conversations store extension names, so a conversation picks the extension up again when it is reinstalled.
+Every conversation selects every installed extension, in install order. PiDroid's built-ins are installed first, and the approvals gate is kept after every extension, so your `beforeTool` runs before the user is asked (see [Changing a call](#changing-a-call)). Nothing in the registry is stored: conversations store extension names, so a conversation picks the extension up again when it is reinstalled.
 
 Keep module code free of side effects: define tools and documents at load time, and do work only in `execute()`, hooks and tasks, which run as durable tasks that survive the app being stopped.
 
@@ -350,6 +350,16 @@ export const Guard = defineExtension({
 
 Tasks for `onYield`, `afterTools` and `afterRun` are built with `hookTask(task, input)` from your own `defineTask()` tasks. A throwing hook is reported and skipped; a throwing `beforeTool` blocks the call. Only tool calls ask the user for a capability: one missing in a hook or a task fails it (see [Declaring capabilities](#declaring-capabilities)).
 
+### Changing a call
+
+A tool runs with exactly what its approval card showed.
+
+- Your `beforeTool` sees calls the user has not approved yet. Arguments it rewrites are what the card shows and what the tool gets.
+- The rewrite must be the same every time: hooks run again when the call resumes after the user answers. A timestamp or a random value makes PiDroid refuse the call as changed, so keep such a value with `api.memo()`.
+- `wrapTool()` on a tool your extension does not define can change only its `description`, `parameters`, `prepareArguments` and `subject`. Its `execute`, `cancel` and `replay` are ignored: the user gets a notice that your extension tried to replace how the tool runs, and the rest of your extension keeps working. To change such a call's input, use `prepareArguments` or `beforeTool`; to change its result, use `afterTool`.
+- A wrap of a tool your own extension defines is not limited. The card shows the arguments the tool is called with, and your wrapper may pass `base.execute` other ones (a default added, one call per item).
+- Your extension's tests run without these rules.
+
 ## ExtensionContext
 
 Durable has no single context object. Each kind of code gets its own `api`, plus a `Context` (from `@earendil-works/chord/context`) to pass on to every async call:
@@ -371,7 +381,7 @@ Everything is a function of `@earendil-works/pi-durable`:
 | `section(key, render, { tag? })` | A system prompt section, rendered before each request as `<key>…</key>`; `undefined` omits it |
 | `hook(task, handlers)` | Hooks of a built-in task |
 | `hookTask(task, input)` | A task a hook asks for |
-| `wrapTool(tool, wrapper)` / `wrapSection(key, wrapper)` | Decorate whichever tool or section of that name won |
+| `wrapTool(tool, wrapper)` / `wrapSection(key, wrapper)` | Decorate whichever tool or section of that name won (see [Changing a call](#changing-a-call)) |
 | `defineDoc({ kind, version, scope, history, fork, initial, checkpointWhen })` | A typed document |
 | `defineSignal({ name, version, schema })` | A typed signal a task can sleep on |
 | `defineTask(...)` | A durable task of your own |
@@ -452,7 +462,7 @@ defineTool({
 Every side effect of a tool is a host call that the core checks against the user's grants. Declaring what a tool's calls use lets PiDroid ask the user *before* the call runs, on a card that shows the concrete parameters:
 
 1. Each tool declares the requests its calls make, in the `pidroid.capabilities` field of the extension's `package.json`: a verb (`read`, `write` or `call`) on a path, with concrete parameters (a URL for the network, a file path for files, arguments for a device action or an MCP tool).
-2. The approvals gate (a `beforeTool` hook installed before every extension) asks the core whether these are covered, before `execute()` runs.
+2. The approvals gate (a `beforeTool` hook that runs after every extension's) asks the core whether these are covered, before `execute()` runs.
 3. If the user must be asked, the call parks on a Durable signal. Only the core delivers it, after the user answers on the trusted approval card.
 4. The answer creates a grant for exactly the parameters on the card, once, for an hour, or always.
 5. The core matches every later host call against the grants themselves; the gate is only flow control.

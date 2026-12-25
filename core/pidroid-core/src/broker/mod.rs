@@ -20,6 +20,7 @@ pub mod capability;
 pub mod card;
 mod clock;
 mod grants;
+mod input;
 mod made;
 pub mod path;
 pub mod request;
@@ -335,6 +336,9 @@ pub(crate) struct Attribution {
 struct LeaseTokens {
     by_token: HashMap<String, LiveCall>,
     by_task: HashMap<String, String>,
+    /// What each call that reported its input is bound to ([`input`]), from its first gate,
+    /// before it has a token.
+    inputs: HashMap<String, input::BoundInput>,
 }
 
 /// The host calls waiting on a card, by a key of their own.
@@ -447,6 +451,10 @@ impl Broker {
             .read_only_mcp_tools
             .write()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_leases(&self) -> std::sync::MutexGuard<'_, LeaseTokens> {
+        self.leases.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The task of the live tool call `call` names, by its lease token.

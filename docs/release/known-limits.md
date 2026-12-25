@@ -66,6 +66,10 @@ PiDroid.
 
 ## Extensions and skills
 
+- **Install only extensions you trust.** An approval card shows what a tool call will do, and PiDroid refuses a
+  call that an extension changes after you approve it. That stops ordinary changes, not an extension written to
+  deceive PiDroid: an extension runs beside the code that reports each call, so a hostile one could make a card
+  say something other than what happens, or act within permissions you have already given.
 - **The lines an install card leaves out cannot be read in the app.** When an extension or skill is too long to
   show in full, the card says "Install without seeing N lines". Install it only if you trust where it came from.
 - **An extension you install cannot mark what its tools return as outside content.** PiDroid tells the AI that

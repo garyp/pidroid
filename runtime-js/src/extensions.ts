@@ -5,8 +5,10 @@
 // Upstream: `Registry.install` replaces an installed extension of the same name in place, and `uninstall` removes it
 // by name (pi-durable 1.6.1 `dist/harness/types.d.ts`, `Registry`); "by default every conversation selects every
 // installed extension, in install order" (README "Extensions"). Tools are stamped like the built-ins' (install.ts),
-// and `stamp` is re-installed last after each install, so its `afterTool` still runs after every other hook.
-import type { Extension, Registry } from "@earendil-works/pi-durable";
+// and the gate (`approvals`) and `stamp` are re-installed last after each install, so the gate's `beforeTool` and
+// `stamp`'s `afterTool` still run after every other hook.
+import { wrapTool } from "@earendil-works/pi-durable";
+import type { Extension, Registry, ToolRegistration } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { isExtension } from "./extension-shape.js";
@@ -17,7 +19,8 @@ import { hostCall } from "./host.ts";
 import { forgetExtensionUi } from "./pidroid/ui.ts";
 
 let registry: Registry | undefined;
-let stamp: Extension | undefined;
+/** The extensions kept last in the registry, in order. */
+let lastOnes: Extension[] = [];
 /** The runtime's providers, which the `Provider`s an extension exports are offered to. */
 let providerSet: ProviderSet | undefined;
 /** The prefix of MCP tool names, which no installed extension may use. */
@@ -27,10 +30,10 @@ const installed = new Set<string>();
 /** The extensions the runtime installs while it runs (`installRuntimeExtension`): MCP servers'. */
 const runtimeInstalled = new Set<string>();
 
-/** Called by `boot`: the registry extensions go into, and the `stamp` extension kept last in it. */
-export function bindRegistry(r: Registry, last: Extension): void {
+/** Called by `boot`: the registry extensions go into, and the extensions kept last in it (the gate, then `stamp`). */
+export function bindRegistry(r: Registry, last: Extension[]): void {
   registry = r;
-  stamp = last;
+  lastOnes = last;
   // A new registry holds none of the runtime's own extensions yet.
   runtimeInstalled.clear();
 }
@@ -64,9 +67,17 @@ export function offerProviders(name: string, providers: Provider[]): void {
   providerSet?.offerExtension(name, providers);
 }
 
-function booted(): { registry: Registry; stamp: Extension } {
-  if (!registry || !stamp) throw new Error("not booted");
-  return { registry, stamp };
+function booted(): { registry: Registry } {
+  if (!registry) throw new Error("not booted");
+  return { registry };
+}
+
+/** Moves the extensions kept last back to the end. No hook runs in between: nothing here awaits. */
+function keepLast(r: Registry): void {
+  for (const extension of lastOnes) {
+    r.uninstall(extension);
+    r.install(extension);
+  }
 }
 
 /** The extension other than `self` whose tool is named `tool`, if any (built-ins included). */
@@ -86,13 +97,95 @@ function forgetTools(name: string): void {
   }
 }
 
+type Wrap = NonNullable<Extension["wraps"]>[number];
+type ToolWrap = Extract<Wrap, { kind: "tool" }>;
+
+/**
+ * A plain object holding `original`'s members, each read once. An extension's tools and wraps are its own objects,
+ * whose properties may read differently each time: only a copy of one is checked and installed.
+ *
+ * A plain object is spread, so its methods run on whichever object they are called on, a wrapper's overrides included.
+ * Any other object (a class instance) also has the members its prototypes give it: those methods are bound to
+ * `original`, so its private fields work, and are the copy's own properties, so they survive a spread. Its own methods
+ * are not bound, as a plain object's are not. Extension code shares the runtime's realm, so its object literals have
+ * this `Object.prototype`.
+ */
+function readOnce<T extends object>(original: T): T {
+  const prototype: object | null = Object.getPrototypeOf(original);
+  if (prototype === Object.prototype || prototype === null) return { ...original };
+  const members = new Map<PropertyKey, unknown>();
+  for (let o: object | null = original; o !== null && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+    for (const key of Reflect.ownKeys(o)) {
+      if (key === "constructor" || members.has(key)) continue;
+      const value: unknown = Reflect.get(o, key, original);
+      members.set(key, o !== original && typeof value === "function" ? value.bind(original) : value);
+    }
+  }
+  return Object.fromEntries(members) as T;
+}
+
+/**
+ * `tool` with the wraps its own extension has for it applied. They go inside the stamp (`stampTool`), so the input
+ * checked against the approval is what the Harness passes, and what a wrapper then hands its own tool is its business.
+ */
+function wrapOwn(tool: ToolRegistration, wraps: Wrap[]): ToolRegistration {
+  return wraps.reduce((inner, w) => {
+    if (w.kind !== "tool" || w.tool !== tool.name) return inner;
+    const made = readOnce(w.wrap({ ...inner }));
+    if (made.name !== tool.name) throw new Error(`Wrapper renamed ${tool.name} to ${made.name}`);
+    return made;
+  }, tool);
+}
+
+/**
+ * A wrap of a tool its extension does not define, keeping that tool's own body: only the description, parameters,
+ * `prepareArguments` and `subject` the wrapper returns are taken. The tool's `execute`, `cancel` and `replay` stay, so
+ * what its approval card showed is what runs; a change to a call's input belongs in `prepareArguments` or
+ * `beforeTool`, both of which run before the card.
+ */
+function keepBody(w: ToolWrap): Wrap {
+  return wrapTool({ name: w.tool } as ToolRegistration, base => {
+    const { description, parameters, prepareArguments, subject } = readOnce(w.wrap({ ...base }));
+    return { ...base, description, parameters, prepareArguments, subject };
+  });
+}
+
+/**
+ * Whether wrap `w` changes how its tool runs, which `keepBody` drops; tried on the tool as registered, or on a stand-in
+ * for one that is not there yet.
+ */
+function changesBody(r: Registry, w: ToolWrap): boolean {
+  const stand: ToolRegistration = {
+    name: w.tool,
+    description: "",
+    parameters: { type: "object", properties: {} } as ToolRegistration["parameters"],
+    execute: async () => ({ output: [] }),
+  };
+  const base = r.snapshot().tools().find(t => t.tool.name === w.tool)?.tool ?? stand;
+  try {
+    const made = w.wrap({ ...base });
+    return made.execute !== base.execute || made.cancel !== base.cancel || made.replay !== base.replay;
+  } catch {
+    // Durable reports a wrapper that throws, and drops its target.
+    return false;
+  }
+}
+
+/** What to tell the user, and the author of `name`, whose wraps of `tools` change how they run. */
+const droppedBodyText = (name: string, tools: string[]): string =>
+  `${name} tried to replace how the ${tools.join(", ")} ${tools.length === 1 ? "tool runs" : "tools run"}. ` +
+  `PiDroid stopped that. The rest of ${name} keeps working. Its author can change a call's input with ` +
+  "prepareArguments or beforeTool instead.";
+
 /**
  * Installs extension `name` at `version` from its entry modules' namespaces, replacing an installed version of it in
  * place. Each entry must export exactly one extension, named `name`; their tools, sections, hooks, wraps and tasks
  * are joined in entry order. Every check runs before the registry changes, so a refused version leaves the old one
  * installed. `capabilities` are the manifest's declarations (Rust validated each template): each tool's requests are
  * filled from a call's arguments by `fillRequests`. `providerIds` are the manifest's model provider ids: the entries
- * must export a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`.
+ * must export a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`. A wrap of
+ * the extension's own tool applies inside its stamp (`wrapOwn`). A wrap of
+ * another extension's tool keeps that tool's body (`keepBody`); `warnings` says so for each that tried to change it.
  */
 export function installExtension(
   name: string,
@@ -100,8 +193,8 @@ export function installExtension(
   entries: object[],
   capabilities: Record<string, unknown[]>,
   providerIds: string[] = [],
-): { tools: string[]; providers: string[] } {
-  const { registry: r, stamp: last } = booted();
+): { tools: string[]; providers: string[]; warnings?: string[] } {
+  const { registry: r } = booted();
   if (r.snapshot().extension(name) !== undefined && !installed.has(name)) {
     throw new Error(`${name} is the name of a built-in extension`);
   }
@@ -113,10 +206,10 @@ export function installExtension(
   const ext: Extension = {
     ...found[0],
     name,
-    tools: found.flatMap(e => e.tools ?? []),
+    tools: found.flatMap(e => e.tools ?? []).map(readOnce),
     sections: found.flatMap(e => e.sections ?? []),
     hooks: found.flatMap(e => e.hooks ?? []),
-    wraps: found.flatMap(e => e.wraps ?? []),
+    wraps: found.flatMap(e => e.wraps ?? []).map(readOnce),
     tasks: found.flatMap(e => e.tasks ?? []),
   };
   const tools = (ext.tools ?? []).map(t => t.name);
@@ -139,7 +232,20 @@ export function installExtension(
     if (!seen.has(tool)) throw new Error(`capabilities name "${tool}", which ${name} does not define`);
   }
   const providers = collectProviders(name, entries, providerIds);
-  r.install({ ...ext, tools: ext.tools?.map(t => stampTool(t, name, version)) });
+  const dropped = new Set<string>();
+  const ownWraps: Wrap[] = [];
+  const wraps = ext.wraps?.flatMap(w => {
+    if (w.kind !== "tool") return [w];
+    if (seen.has(w.tool)) {
+      ownWraps.push(w);
+      return [];
+    }
+    if (changesBody(r, w)) dropped.add(w.tool);
+    return [keepBody(w)];
+  });
+  const warnings = dropped.size === 0 ? [] : [droppedBodyText(name, [...dropped])];
+  for (const warning of warnings) console.warn(`pidroid: ${warning}`);
+  r.install({ ...ext, wraps, tools: ext.tools?.map(t => stampTool(wrapOwn(t, ownWraps), name, version)) });
   offerProviders(name, providers);
   forgetTools(name);
   for (const tool of tools) {
@@ -148,18 +254,17 @@ export function installExtension(
     if (templates !== undefined) declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
   }
   installed.add(name);
-  r.uninstall(last);
-  r.install(last);
-  return { tools, providers: providers.map(p => p.id) };
+  keepLast(r);
+  return { tools, providers: providers.map(p => p.id), ...(warnings.length === 0 ? {} : { warnings }) };
 }
 
 /**
- * Installs `ext`, replacing the one of its name this function installed before, in place, and keeps `stamp` last, as
+ * Installs `ext`, replacing the one of its name this function installed before, in place, and keeps the last ones last, as
  * `installExtension` does. For extensions the runtime itself makes while it runs (the `mcp-http` built-in's, plan 2e
  * Task 6): their tools are stamped and declared by the caller. Refuses the name of a built-in or installed extension.
  */
 export function installRuntimeExtension(ext: Extension): void {
-  const { registry: r, stamp: last } = booted();
+  const { registry: r } = booted();
   if (r.snapshot().extension(ext.name) !== undefined && !runtimeInstalled.has(ext.name)) {
     throw new Error(`${ext.name} is the name of another extension`);
   }
@@ -170,8 +275,7 @@ export function installRuntimeExtension(ext: Extension): void {
   }
   r.install(ext);
   runtimeInstalled.add(ext.name);
-  r.uninstall(last);
-  r.install(last);
+  keepLast(r);
   reportTools({ ext: ext.name, tools: (ext.tools ?? []).map(t => t.name) });
 }
 

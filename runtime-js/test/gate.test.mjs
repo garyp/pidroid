@@ -15,7 +15,8 @@ installFakeHost();
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gate-")), "gate.mjs");
 await bundleNode({
   contents: [
-    'export { callOf, ensureBound, gateCall, leaseOf, forgetLease, threadOf } from "./src/approvals.ts";',
+    'export { callInput, callOf, ensureBound, gateCall, leaseOf, forgetLease, threadOf } from "./src/approvals.ts";',
+    'export { stampTool } from "./src/builtins/install.ts";',
     'export { Approvals } from "./src/builtins/approvals/index.ts";',
   ].join("\n"),
   out: bundled,
@@ -34,9 +35,13 @@ function recordingHost(lease = "lease-1") {
   return checks;
 }
 
+/** A tool as the agent resolves it: what the gate validates a call's arguments against. */
+const NO_DECLARATION = { name: "no_declaration", description: "", parameters: { type: "object", properties: {} } };
+
 /** A Durable API with no documents: no `AgentDoc`, and no `pidroid.node` (Phase 7-0 has not landed). */
 function api(conversationId, taskId = 11) {
-  return { taskId, conversationId, snapshot: async () => undefined };
+  const agent = async () => ({ tools: [NO_DECLARATION], callable: [] });
+  return { taskId, conversationId, snapshot: async () => undefined, agent };
 }
 
 function context() {
@@ -67,22 +72,23 @@ test("the gate sends conversationId and threadId", async () => {
   assert.equal(checks[0].conversationId, "9");
   assert.equal(checks[0].threadId, "9");
   assert.equal(m.callOf(ctx), "lease-1");
+  assert.equal(checks[0].input, '{"args":{},"cwd":"/workspace","owner":null,"tool":"no_declaration"}');
   m.forgetLease("21");
 });
 
 test("ensureBound sends them", async () => {
   const checks = recordingHost("lease-2");
   const ctx = context();
-  await m.ensureBound("31", "8", "5", "write", ctx);
-  assert.deepEqual(checks, [{ taskId: "31", conversationId: "8", threadId: "5", tool: "write", requests: [] }]);
+  await m.ensureBound("31", "8", "5", "write", ctx, "in");
+  assert.deepEqual(checks, [{ taskId: "31", conversationId: "8", threadId: "5", tool: "write", requests: [], input: "in" }]);
   assert.equal(m.callOf(ctx), "lease-2");
   assert.equal(m.leaseOf("31"), "lease-2");
   m.forgetLease("31");
 
-  // A context already bound is not gated again.
+  // A context already bound reports its input again, and keeps its token.
   checks.length = 0;
-  await m.ensureBound("31", "8", "5", "write", ctx);
-  assert.deepEqual(checks, []);
+  await m.ensureBound("31", "8", "5", "write", ctx, "in");
+  assert.equal(checks.length, 1);
 });
 
 /** A fake host whose `broker_check` answers `verdict`. */
@@ -117,4 +123,26 @@ test("a typed device error reaches the agent without the CapabilityDenied label"
     kind: "refused",
     text: "CapabilityDenied: Denied by the user: read /device/test-items",
   });
+});
+
+test("a call's input sorts object keys at every depth", () => {
+  const a = m.callInput("t", { ext: "e", ver: "1" }, { b: [{ d: 1, c: 2 }], a: "x" }, "/workspace");
+  assert.equal(a, '{"args":{"a":"x","b":[{"c":2,"d":1}]},"cwd":"/workspace","owner":{"ext":"e","ver":"1"},"tool":"t"}');
+});
+
+test("a run reports its input and gets a copy of the arguments", async () => {
+  const checks = recordingHost();
+  let got;
+  const tool = m.stampTool(
+    { name: "t", description: "", parameters: {}, execute: async args => ((got = args), { output: [] }) },
+    "e",
+    "1",
+  );
+  const given = { b: 1, a: { c: 2 } };
+  const run = tool.execute(given, { ...api(8, 51), details: async () => {} }, context());
+  given.a.c = 3;
+  await run;
+  assert.equal(checks[0].input, '{"args":{"a":{"c":2},"b":1},"cwd":"/workspace","owner":{"ext":"e","ver":"1"},"tool":"t"}');
+  assert.deepEqual(got, { b: 1, a: { c: 2 } });
+  m.forgetLease("51");
 });

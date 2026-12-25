@@ -28,8 +28,9 @@ use super::PolicyError;
 /// bound to a Durable task (`crate::ui_runs`). 12: the dialog each run shows (`ext_runs.input_*`). 13: the source
 /// update notice is stored under its own name, `SourceUpdate`. 15: the pending source and skill
 /// proposals (`source_proposals`, `skill_proposals`) and the composer drafts (`composer_drafts`, `crate::ui::drafts`), so
-/// they outlive the process.
-pub(crate) const VERSION: i64 = 15;
+/// they outlive the process. 16: `approvals.input_digest`, the input a call's card was asked for
+/// (`crate::broker`).
+pub(crate) const VERSION: i64 = 16;
 
 /// The version PiDroid 2.1.0 writes: [`SCHEMA`] and [`SINCE_2_0_0`].
 pub const RELEASE_2_1_0: i64 = 13;
@@ -239,6 +240,10 @@ const SINCE_2_1_0: &str = r#"
         template TEXT,
         template_hint TEXT
     );
+
+    -- The SHA-256 of the input of the call that filed the approval (crate::broker), so a restart
+    -- keeps it bound. NULL: the call reported none.
+    ALTER TABLE approvals ADD COLUMN input_digest BLOB;
 "#;
 
 /// The statements that make the schema of `version`, one a release or this build writes.
@@ -373,6 +378,12 @@ mod tests {
             [],
         )
         .unwrap();
+        c.execute(
+            "INSERT INTO approvals (id, task_id, tool, request_json, attempt, created_ms) \
+             VALUES ('a', '1', 'write', '{}', 0, 1)",
+            [],
+        )
+        .unwrap();
         c.pragma_update(None, "user_version", RELEASE_2_1_0)
             .unwrap();
         check_schema(&c).unwrap();
@@ -381,6 +392,10 @@ mod tests {
             .query_row("SELECT name FROM ext_proposals", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, "n");
+        let bound: Option<Vec<u8>> = c
+            .query_row("SELECT input_digest FROM approvals", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(bound, None);
         let mut fresh = Connection::open_in_memory().unwrap();
         open_schema(&mut fresh).unwrap();
         assert_eq!(schema_rows(&c).unwrap(), schema_rows(&fresh).unwrap());

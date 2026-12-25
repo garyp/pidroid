@@ -1,8 +1,9 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations, each on its
 // own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (`/workspace`) with the
-// `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
+// `approval-results`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
 // `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github`, `tinfoil`, `status-line` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
-// upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
+// upstream's `fit-images` extension right after `approval-results` (plan 1d Task 11), and the gate (`approvals`) and
+// `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
 //
@@ -56,6 +57,7 @@ import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, refitAttach
 import attachmentsPkg from "./builtins/attachments/package.json";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
+import { ApprovalResults } from "./builtins/approvals/results.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
 import { Skills, primeSkills, setBuiltinSkills, stopSkills } from "./builtins/skills/index.ts";
@@ -448,9 +450,9 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   if (cfg.debugTools === true) models.setProvider(debugModelProvider());
   const registry = createRegistry();
   bootRegistry = registry;
-  // First, so no other extension's hook sees a call before the gate does.
-  installBuiltin(registry, "approvals", approvalsPkg, Approvals);
-  // Right after the gate: every later extension's `afterTool` sees a tool result's images fitted to the model's limits
+  // First, so a call's leases end before any other extension's hook sees its result.
+  registry.install(ApprovalResults);
+  // Right after: every later extension's `afterTool` sees a tool result's images fitted to the model's limits
   // (pi-durable README "Tools", `dist/images/fit.d.ts`), whichever tool made them.
   registry.install(createFitImagesExtension(hostImageProcessor));
   // Images stored as references, each request's put back within a budget (Task 11b); right after `fit-images`, so
@@ -503,11 +505,14 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // or not an MCP server is listed (Durable's `tool-search`, `dist/tool-search/tool-search.js`).
   if (registry.snapshot().tools().some(({ tool }) => tool.deferred === true)) registry.install(createToolSearchExtension());
   if (cfg.debugTools === true) registry.install(DebugTools);
+  // The gate, after every other `beforeTool`, so it reads the input they left.
+  installBuiltin(registry, "approvals", approvalsPkg, Approvals);
   // Last: its `afterTool` runs after every other (hooks run in install order; `fit-images` and `image-budget` change
   // only `output`), stamping the built-ins' results the Harness writes itself (Task 13).
   registry.install(Stamp);
-  // Installed extensions (Rust loads them after `boot`, before `resume`) go in before `Stamp`, which stays last.
-  bindRegistry(registry, Stamp);
+  // Installed extensions (Rust loads them after `boot`, before `resume`) go in before the gate and `Stamp`, which stay
+  // last.
+  bindRegistry(registry, [Approvals, Stamp]);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });

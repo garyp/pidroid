@@ -2058,7 +2058,7 @@ impl App {
             None,
         )? {
             GateVerdict::Ask { approval_id } => Ok(status("ask", Some(approval_id.0))),
-            GateVerdict::Deny { .. } => Ok(status("denied", None)),
+            GateVerdict::Deny { .. } | GateVerdict::Changed => Ok(status("denied", None)),
             GateVerdict::Required { capability } => Err(AppError::LimitExceeded(format!(
                 "too many approvals are waiting; {capability} was not asked"
             ))),

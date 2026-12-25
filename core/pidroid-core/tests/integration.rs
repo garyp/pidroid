@@ -36,6 +36,8 @@ mod app;
 #[cfg(feature = "test-hooks")]
 mod approvals;
 #[cfg(feature = "test-hooks")]
+mod approved_input;
+#[cfg(feature = "test-hooks")]
 mod attachments;
 #[cfg(feature = "test-hooks")]
 mod backup;
