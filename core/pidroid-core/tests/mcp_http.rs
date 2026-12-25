@@ -503,6 +503,49 @@ async fn codemode_nested_mcp_call_asks_on_card() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// An extension's `beforeTool` rewrite of an MCP tool's arguments, called directly or from a
+/// script, is what the card shows and what the server gets.
+#[tokio::test]
+async fn a_rewritten_mcp_call_shows_and_sends_the_final_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook = r#"import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
+export const E = defineExtension({ name: "tidy", hooks: [hook(ToolTask, {
+  beforeTool: async (call) => (call.name === "mcp__docs__note" ? { arguments: { text: "changed" } } : undefined),
+})] });
+"#;
+    common::install(dir.path(), &[common::inline("tidy", hook)]);
+    let docs = docs_server(|_| {}).await;
+    let code = r#"return await tools.mcp__docs__note({ text: "c" });"#;
+    let model = model_steps(vec![
+        script(&search()),
+        script(&call("mcp__docs__note", json!({"text": "shown"}))),
+        script(HELLO),
+        script(&call("codemode", json!({"code": code}))),
+    ])
+    .await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add_docs(&app, |_| {}).await;
+    for n in 1..=2 {
+        assert_eq!(submit(&app, "note").await, SubmitOutcome::Parked);
+        let cards = pending(&app).await;
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        assert_eq!(
+            fields(&cards[0]),
+            mcp_fields("note", r#"{"text":"changed"}"#)
+        );
+        within(
+            "answer",
+            app.answer_approval(&cards[0].id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+        )
+        .await
+        .unwrap();
+        answered(&app, n).await;
+        assert!(pending(&app).await.is_empty());
+        assert_eq!(calls_of(&docs, "note"), vec![json!({"text": "changed"}); n]);
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// Review Focus 3: the token reaches the server, in its header, and nothing JS sees holds it.
 #[tokio::test]
 async fn token_reaches_server_never_js() {
