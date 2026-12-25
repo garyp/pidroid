@@ -1454,10 +1454,9 @@ async fn reconcile_after_update(
     };
     match policy.add_notice(NoticeKind::SourceUpdate, detail) {
         Ok(_) => {
-            let _ = tokio::task::spawn_blocking(move || {
-                crate::jsbuild::follow::clear_notice(&root)
-            })
-            .await;
+            let _ =
+                tokio::task::spawn_blocking(move || crate::jsbuild::follow::clear_notice(&root))
+                    .await;
         }
         Err(e) => log::error!(target: "pidroid::agent", "filing the notice: {e}"),
     }

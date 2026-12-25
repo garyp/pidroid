@@ -1018,7 +1018,10 @@ mod tests {
         for (why, reason) in [
             ("uncommitted", "it has changes that are not committed"),
             ("detached", "no branch is checked out"),
-            ("busy", "a merge, rebase or other git operation is not finished"),
+            (
+                "busy",
+                "a merge, rebase or other git operation is not finished",
+            ),
             ("failed", "PiDroid could not write to it"),
         ] {
             let body = behind(why, &[], 0).1;
@@ -1026,7 +1029,9 @@ mod tests {
         }
         let body = behind("in_the_way", &["a.ts", "n\u{202e}b"], 5).1;
         assert!(
-            body.contains("because the new version would overwrite a.ts, n\u{FFFD}b and 3 more. Ask"),
+            body.contains(
+                "because the new version would overwrite a.ts, n\u{FFFD}b and 3 more. Ask"
+            ),
             "{body}"
         );
     }
