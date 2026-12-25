@@ -16,3 +16,9 @@ core/pidroid-core/src/ui/export_bug.rs finds a saved key in base64 only when the
 
 A saved key inside line-wrapped base64 in a stored row is redacted, with a test; other text is unchanged.
 
+
+## Notes
+
+**2026-12-25T09:33:07Z**
+
+2026-12-25, product check of PR #196's own choices: a related gap has no ticket of its own. A key split by a line break in a message keeps its first part in the conversation title (first line only), so that part stays in the bug report. Cover it here: a title that ends in the start of a saved key at a line break is redacted too, with a test.
