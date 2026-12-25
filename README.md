@@ -152,7 +152,7 @@ UI design review, per-conversation surface panes, binary files and projects. On-
 deferred.
 
 Open work is tracked as tickets in `.tickets/`; run `scripts/tk ready` to see what can start. What a user accepts
-by running PiDroid 2.0 (prompt injection, budget limits, MCP trust and more) is listed in
+by running PiDroid (prompt injection, budget limits, MCP trust and more) is listed in
 [docs/release/known-limits.md](docs/release/known-limits.md).
 
 ## Contributing
