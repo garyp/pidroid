@@ -89,9 +89,9 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
   survives the update from the last release; the release starts, updated and fresh). It passes only when a run ends
   with `UPGRADE TEST PASSED`: after a stop for a hand install, `--verify` checks the stopped step alone, so do the
   steps it lists as not run too, and record them.
-- [ ] **Known limits.** The "Release" run passed; add `docs/release/known-limits.md` to the draft's notes.
-- [ ] **Publish (release-blocking: the draft is whole and of the tested commit).** A later run replaces the draft, so
-  just before publishing check that no "Release" run is unfinished (this prints nothing):
+- [ ] **Publish (release-blocking: the draft is whole and of the tested commit).** The "Release" run for the released
+  commit must have passed. A later run replaces the draft, so just before publishing check that no "Release" run is
+  unfinished (this prints nothing):
 
   ```sh
   gh api repos/garyp/pidroid/actions/workflows/release.yml/runs \
