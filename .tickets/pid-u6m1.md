@@ -38,3 +38,7 @@ Google's LiteRT docs (developers.google.com) list 8192 context for Gemma 4 E2B o
 **2026-12-25T13:54:52Z**
 
 Owner decision (2026-12-25): the user can download any model from Hugging Face; no security concern since only the user starts downloads. Report updated: catalog becomes a recommended list; rules for unlisted files in section 7.2; llama.cpp in an isolatedProcess, LiteRT-LM GPU rules isolation out (section 7.3). Open for the owner: J (user-picked .litertlm: isolated CPU-only, recommended, or GPU unisolated) and K (Hugging Face token, recommended not in v1).
+
+**2026-12-25T14:28:02Z**
+
+Owner decision (2026-12-25), question J: GPU support is required. LiteRT-LM runs in the ordinary separate :engine process with GPU (CPU fallback) for all .litertlm files, including user-picked ones (accepted risk: an exploit there reaches the app's data and keys); llama.cpp runs in an isolatedProcess, CPU only. No main-process inference and no isolated LiteRT-LM path. Report sections 2 and 7.3. Still open: K (Hugging Face token).
