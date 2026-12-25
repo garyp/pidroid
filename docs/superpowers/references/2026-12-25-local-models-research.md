@@ -43,11 +43,12 @@ confirmed by Google's official docs on developers.google.com (read 2026-12-25).
    Face** (owner, §2 L): Rust builds the URL from repo, commit and file, and checks the published SHA-256 where there is one
    (§7.2). No Hugging Face token, so no gated repos (decision K). **A file the user picks is treated like a recommended
    one** (decision O): what nothing has checked is said before they choose, not forbidden.
-6. **GPU on both engines; NPU later.** LiteRT-LM uses the GPU by default, with a CPU fallback. llama.cpp ships the
-   Vulkan backend, but on the Pixel 11 Pro XL's PowerVR GPU it starts **off by default** and is offered as
-   experimental: the latest reports there are wrong output, firmware crashes and generation about four times slower
-   than on the CPU (§5). It turns on by default when the phone shows it is correct and worth it. NPU support is still to
-   be built, after GPU (§2).
+6. **GPU on both engines; NPU later.** LiteRT-LM uses the GPU by default, with a CPU fallback. A third party ran it on
+   the Pixel 11 Pro XL's GPU: the first token came sooner than on the CPU, but generation was slower (§4a). llama.cpp
+   ships the Vulkan backend but starts on the **CPU**, with the GPU as an experimental per-model switch, until a GPU and
+   driver have been checked. On the owner's PowerVR GPU the latest reports are wrong output, firmware crashes and
+   generation about four times slower than on the CPU (§5), and llamadart refuses llama.cpp's Vulkan on that GPU
+   (§4a). NPU support is still to be built, after GPU (§2).
 7. **Recommended models**, a list shipped with the app next to the free choice (details and evidence in §5, "Models"):
    - **Gemma 4 E2B**, the first model, on both runtimes.
    - **MiniCPM5-2B** (new in this revision), the small llama.cpp model, in place of Qwen3.5 2B.
@@ -60,7 +61,11 @@ confirmed by Google's official docs on developers.google.com (read 2026-12-25).
      file has passed the tool-call bar on the phone (§9).
 8. **First version takes text only, shaped so that image input is a small follow-up** (§7.1).
 9. **Multi-token prediction (MTP) is in the first version** (§5, "MTP"): the Gemma 4 files and the Qwen3.5 MTP build
-   carry or pair with a drafter on both runtimes. MiniCPM5-2B has none and runs without it.
+   carry or pair with a drafter on both runtimes. MiniCPM5-2B has none and runs without it. Supporting it is not the
+   same as turning it on: on Pixel CPUs a third party measured it slower (§5, "MTP").
+10. **Decision models** (owner: "nice to support", so desired, not required): local pi-ai `classifier` models on both
+    engines. Proposed as the first follow-up after chat, with the first version's protocol and records ready for it
+    (§7.4).
 
 ## 2. Decisions
 
@@ -82,12 +87,19 @@ Owner decisions (2026-12-25):
 | J | Which process each engine runs in | **GPU support is required, on llama.cpp too if it can have it; losing isolation for GPU is accepted.** LiteRT-LM runs in the ordinary `:engine` process for all files; llama.cpp follows its backend (§7.3). Verbatim: "Why would a separate process not allow running on the GPU? We definitely need to support GPU. If that can only run in the main process, then let's accept that limitation. Also, my understanding is that LiteRT LM models are a bit safer than GGUF models in that sense, so maybe only the latter require a separate process." A separate process can use the GPU (only an isolated one can't), so the main process is not needed. Later: "Why would llama.cpp only support CPU? Does it not support GPU on Android?" It does (§5). What running user-picked files unisolated exposes is in §7.3. |
 | L | Which models can be downloaded | **Any model on Hugging Face.** Verbatim: "For downloads: I should be able to download any model from hugging face. There's no security concern because downloads are only initiated by the user." Turning the catalog into a list of recommended models, and the limits and checks in §7.2 and §7.3 (formats and files an engine loads, trusted-UI start, hash check, Hugging Face hosts, isolation), are this report's design recommendations, within decision O, not part of this one. |
 
+Owner request (2026-12-25), after the decisions above: "llamadart does seem like it could be a useful source of
+inspiration for how to best implement things on mobile. It has experimental support for Vulkan on Android for
+llama.cpp, so maybe we could do GPU after all. Also, it'd be nice to support decision models via both ML engines too."
+The first part is answered in §4a, the second in §7.4.
+
 Still open (recommendations the owner has not ruled on):
 
 | # | Question | Recommendation |
 |---|----------|----------------|
 | B | "DownloadManager integration": the system `DownloadManager`, or V1's final UIDT engine? | UIDT. V1 replaced `DownloadManager` for resume, metered-network and notification reasons. Work proceeds on this unless the owner says otherwise. |
 | E | Copy code from Ensu? | No. It is AGPL-3.0 and this repo has no license file. Borrow ideas only. |
+| P | Decision models: first version or follow-up? | First follow-up after chat (§7.4). |
+| Q | Google's MediaPipe Decision Maker library, for LiteRT decision models LiteRT-LM can't run? | Not now. It is a new dependency, so ask when the follow-up is planned (§7.4). |
 
 The NPU disclaimer's wording is legal copy, so it needs the owner's approval (CLAUDE.md, "Copy and error messages").
 
@@ -245,6 +257,70 @@ Only partly read: the earliest part reached of the evaluation session and a few 
 - Since the earlier report (`docs/egm-review/context/research-llamacpp-rationale-and-ensu.md`): still CPU only and
   hand-written per family; it now has checkpoints, To Do tools, summaries for long chats, notes and voice.
 
+## 4a. llamadart: mobile practice
+
+[`leehack/llamadart`](https://github.com/leehack/llamadart) `@ef84025` (2026-12-25, 0.37.0), a Dart and Flutter library
+over llama.cpp, LiteRT-LM and stable-diffusion, **MIT**, so code can be copied with attribution. Read, not run. Its
+native builds are in `llamadart-native` (`@69f666f`) and `litert-lm-native`, both MIT.
+
+### Android Vulkan **[src]**
+
+- Upstream llama.cpp (v1.2.0, a submodule, not a fork) with `GGML_VULKAN=ON`, `GGML_BACKEND_DL=ON` (backends as
+  separate libraries), pinned Vulkan-Headers, `android-28`, and patches carried as files. The one for Android Vulkan
+  turns integer-dot-product pipelines off on every Android GPU (patch 0013, an Adreno bug).
+- **On Android, `auto` means CPU.** Vulkan is used only on request (`ComputeDevice.gpu` or a Vulkan preference).
+- A probe reads each Vulkan device's vendor and name. Vendor `0x5143` with an `Adreno (TM)` name (Qualcomm's driver) and
+  vendor `0x1010` with a `PowerVR` name (Imagination's) are **refused**: `gpu` throws, `auto` falls back to CPU with a
+  warning. A driver below Vulkan 1.2 is refused too.
+- No setting overrides the refusal of these two drivers **[src]** (`resolveVulkanLoadDecision`). The only way past it is
+  another backend (OpenCL), which rejects PowerVR. We would not copy that: here it is a CPU default and a warning (table
+  below).
+
+**So it does not enable llama.cpp's GPU on a Pixel 11 Pro XL.** llama.cpp's OpenCL backend does not accept PowerVR
+either (§5). [PR #2434](https://github.com/leehack/llamadart/pull/2434) is the 0.23.x backport of
+[#2384](https://github.com/leehack/llamadart/pull/2384), which added the refusal; nothing up to `@ef84025` lifts it. Its
+evidence is a Pixel 11 on native `v1.0.0-3`: garbage from Qwen3.5 and an abort loading Gemma 4 E2B; disabling
+cooperative matrix and integer dot product restored Qwen3.5 **[doc]**. No later PowerVR run is recorded.
+
+Its other Tensor measurements **[doc]** (`website/docs/platforms/known-platform-issues.md`): on a Pixel 9 Pro
+(Mali) Vulkan generated 2.42 tokens/s against 18.87 on the CPU, and embeddings on a Pixel 8a were far slower on Vulkan.
+
+### LiteRT-LM on the GPU **[doc]**
+
+It runs LiteRT-LM through the C API on Android, which supports the route in §1 (from Dart FFI, with their own
+packaging). On Pixel 11, 11 Pro and 11 Pro XL, Gemma 4 E2B (the plain file) ran on the GPU through OpenCL with
+`v0.20.0` (`website/docs/guides/performance-tuning.md`). On the Pro XL, warm, one short prompt:
+
+| | CPU | GPU |
+|---|---|---|
+| Time to first token | 0.505 s | 0.334 s |
+| Generation | 27.7 tokens/s | 15.5 tokens/s |
+| Engine creation, empty / warm cache | 4.0 / 0.6 s | 27.9 / 3.5 s |
+
+Neither the correctness of the output nor where each operator ran was checked. Long prompts, which the agent has, were
+not measured.
+
+### What to adopt
+
+| Practice in llamadart | Here |
+|---|---|
+| Refuses known-bad GPU drivers **[src]** | Adopt the detection (vendor id and name) for the **default** and for the warning, not the refusal: decision O keeps the user's switch. Default CPU on any unchecked driver |
+| Qwen3.5-0.8B int8 on LiteRT-LM GPU aborted on a Pixel 9 Pro, so that exact file is refused there **[doc]** | A known-bad list per file, chip and backend that sets the default and the warning |
+| Writes a marker before NPU engine creation, keyed by model, dispatcher, SoC and firmware; a marker left behind means the process died, and the next try is refused unless asked for **[src]**/**[doc]** | Adopt the marker for every GPU and NPU load: it is how §7.3's "remember the crash" survives a kill or reboot. It stops automatic retries only; the user can try again after a warning (decision O). Key it on the driver and firmware too, so an OS update retries |
+| LiteRT-LM GPU program and weight caches: one creation at a time per model, size-bounded pruning **[src]** | Give each model a `cacheDir` under `noBackupFilesDir` or `cacheDir`, delete it with the model, and bound it |
+| With no thread pool attached, ggml made new workers for every graph on Tensor G6 and generation fell to about 4 tokens/s; a persistent pool per context restored about 55 **[doc]** ([llamadart-native#251](https://github.com/leehack/llamadart-native/pull/251)) | **Must do.** Attach a `ggml_threadpool` per context (`llama_attach_threadpool`; `llama-cpp-2` 0.1.161 has no wrapper, the sys crate binds `llama.h`, which includes `ggml-cpu.h`). Android builds have OpenMP off **[src]** |
+| Default 4 threads, never more than the available cores, because ggml's barrier spins **[src]** | Start there; the spike tunes it |
+| KleidiAI SME off by default on Tensor G6 (patch 0015) **[doc]** | Leave `llama-cpp-sys-2`'s build without KleidiAI, or set `GGML_KLEIDIAI_SME=0` on G6 |
+| Seven Android CPU variants, up to armv9.2 **[src]** | Better coverage than Ensu's four; the spike compares (§9) |
+| Loads a GGUF from a file descriptor in a wrapper function **[src]** | Same need as the isolated engine (§7.3); confirms it is practical |
+| Tensor NPU: dispatch library extracted (`useLegacyPackaging`), model in internal storage (failed from app-scoped external storage), participation confirmed rather than assumed **[doc]** | Adopt with the NPU ticket. Its G5 table has firmware crashes and graph-version refusals, so exact-SoC matching is not enough: check the firmware too |
+| MTP off by default **[doc]** | See §5, "MTP" |
+| Constrained tool calls on LiteRT-LM only when a probe of model and tools passes **[doc]** | Same when constraints are tried |
+
+**Nothing to take** for memory sizing (its GPU memory fit is Linux and Windows only), thermal throttling or Android
+background and low-memory handling: none was found in `lib/` or the packages **[src]**. Those stay ours. Its chat
+templates are its own Dart engine; keep the `common_chat_*` shim.
+
 ## 5. Runtimes, Gallery and models today
 
 ### LiteRT-LM (v0.21.0, Apache-2.0)
@@ -261,6 +337,9 @@ Only partly read: the earliest part reached of the evaluation session and a few 
   types, backends per type, NPU brand and SoC, context size and whether the context is configurable.
   "Function calling" is false when the exporter did not set it, so false means "not declared". It reads a **path**
   only (`litert_lm_loaded_file_create`).
+- **Decision engine** (experimental): `c/decision_engine.h` answers typed questions by scoring option labels with any
+  chat model, without decoding, and can share a loaded engine. The 0.21.0 release library exports its 32 functions
+  **[src]** (§7.4).
 - 0.21.0: Qwen4, LLGuidance by default for tool calls, experimental YNNPACK CPU backend, streaming deadlock and
   timeout fixes **[doc]**/**[gdoc]**.
 - Google's [Android guide](https://developers.google.com/edge/litert-lm/android) practices **[gdoc]**, to follow in
@@ -301,6 +380,9 @@ Only partly read: the earliest part reached of the evaluation session and a few 
   triggers and a parser; Gemma 4 and Qwen3.5 are supported **[src]**. The shim is still the right seam.
 - The crate vendors an older release (b11429) than upstream HEAD; a model needing newer support waits for a crate
   release.
+- The crate's build (b11429, ggml 0.26.0) lacks [#30106](https://github.com/ggml-org/llama.cpp/pull/30106): on GPUs with
+  a subgroup size below 32 other than 8 (Mali among them), Vulkan gives **wrong results** for micro-batches above 32
+  tokens **[src]**/**[doc]**. In v1.2.0. Until the crate has it, patch it or cap the micro-batch at 32 on such GPUs.
 - CPU: Arm kernels up to SME2 with runtime detection (`docs/android.md`) **[doc]**; KleidiAI is an off-by-default build
   option **[src]**.
 - No Tensor TPU backend.
@@ -325,7 +407,7 @@ not justify leaving GPU support out.
 | [#28341](https://github.com/ggml-org/llama.cpp/pull/28341), merged 2026-09-10 | Fixes shader compile failures on Imagination's driver. In the crate's build **[src]** |
 | [#32400](https://github.com/ggml-org/llama.cpp/pull/32400), merged 2026-12-08, by an Imagination engineer | "Initial support for PowerVR": the merged commit adds only the vendor id and a subgroup size of 64 (needed by some flash attention shaders), "runs successfully, though not optimally". In v1.2.0; **not** in `llama-cpp-2` 0.1.161 or the unreleased 0.1.162 **[src]** |
 | [#34839](https://github.com/ggml-org/llama.cpp/pull/34839), **open**, 2026-12-15 | Pixel 11 Pro, driver 26.1@6967606, Qwen3.5 2B: gibberish on current upstream. Two driver workarounds (a fence-submit fix and cooperative matrices off) give correct output in its tests; **generation 5.59 tokens/s on GPU against 24.12 on CPU**, no prefill figures. No maintainer review yet **[doc]** |
-| [llamadart #2434](https://github.com/leehack/llamadart/pull/2434) (a downstream Dart library) | Refuses PowerVR Vulkan on Android and falls back to CPU. On a Pixel 11, Qwen3.5 gave garbage and Gemma 4 E2B aborted; disabling cooperative matrix and integer dot product restored Qwen3.5 **[doc]** |
+| [llamadart](https://github.com/leehack/llamadart/pull/2384) (a downstream Dart library, §4a) | Still refuses PowerVR Vulkan on Android at 0.37.0 and uses the CPU. On a Pixel 11, Qwen3.5 gave garbage and Gemma 4 E2B aborted **[doc]**/**[src]** |
 
 - So upstream has merged a first PowerVR step, not a fix for the owner's phone. The env vars are a partial workaround:
   in #34839's tests, turning cooperative matrices off without the fence fix passed 8 of 12 matrix cases, not 12
@@ -342,11 +424,13 @@ not justify leaving GPU support out.
 **Recommendation:**
 
 1. Build and ship the Vulkan backend (with `dynamic-backends`), CPU fallback, and a per-model CPU/GPU choice.
-2. Default by GPU, the same for recommended and picked files: GPU where it has been checked; **CPU on Imagination
-   GPUs** until it passes on this phone. Set the four variables on Imagination devices.
+2. Default by GPU, the same for recommended and picked files: GPU only where it has been checked, **CPU everywhere
+   else**. Today nothing has been checked, so the default is CPU: Imagination and Qualcomm drivers have known faults, and
+   Vulkan was far slower than the CPU on Tensor's Mali chips (§4a). Set the four variables on Imagination devices.
 3. Don't trust a GPU load that merely succeeds. On first use of a model on a GPU and driver, compare a short greedy
-   run against the CPU and keep the CPU if they disagree; remember a crash and don't retry it **[inf]**. This can't
-   catch failures that only appear later.
+   run against the CPU and fall back to the CPU if they disagree; after a crash, don't retry the GPU on its own
+   **[inf]**. In both cases say what happened and let the user turn the GPU on again (decision O). This can't catch
+   failures that only appear later.
 4. Don't carry an upstream patch yet. Spike first, with llama.cpp's own tools at upstream HEAD with and without
    #34839, on the phone. If it is correct and faster, take the fix through a `[patch]` on `llama-cpp-sys-2` until a
    release has it (the crate has no release with even #32400).
@@ -407,15 +491,20 @@ MTP repo carries a newer chat template, so its tool calling has to be tested aga
 Google's QAT weights with unsloth's drafter needs a check.
 
 **Speed is not a given.** The vendor's S26 Ultra figures for E2B are 51.5 tokens/s on GPU plain and 66 to 92 with
-MTP, but 40.7 on CPU plain and 36 to 48 with it, slower on one task **[doc]**. Nothing was measured on Tensor.
+MTP, but 40.7 on CPU plain and 36 to 48 with it, slower on one task **[doc]**. On Pixel CPUs llamadart measured Gemma 4
+E2B **slower** with MTP: llama.cpp with three draft tokens fell from 25.1 to 19.1 tokens/s on a Pixel 11 and from 17.2
+to 9.6 on a Pixel 11 Pro, and LiteRT-LM CPU was slower on all three phones tried; with three or more draft tokens output
+could also differ from plain greedy decoding
+([llamadart#2424](https://github.com/leehack/llamadart/issues/2424), as summarised in its performance guide) **[doc]**.
+MTP on the GPU of these phones was not measured.
 
 **What the design needs**
 
 - A drafter is one more **file role** in a model (§7.1's list of files with roles), pinned, verified and downloaded
   with the model; recommended entries name it.
-- A load parameter `speculative: off | auto`, default auto: LiteRT-LM adaptive; llama.cpp on when a drafter exists,
-  until measurement shows where it loses (llama.cpp has no adaptive mode in the crate's wrapper). A per-model Off
-  switch for the user.
+- A load parameter `speculative: off | auto`, default auto: LiteRT-LM adaptive; llama.cpp **off on the CPU** and, on the
+  GPU, on only once measured to be faster on that phone (llama.cpp has no adaptive mode in the crate's wrapper). A
+  per-model On/Off switch for the user.
 - The engine reports whether it is active; a drafter that fails to load falls back to plain decoding, never to a
   failed turn.
 - The llama.cpp decode loop becomes draft-and-verify, with rollback of both contexts, correct with prefix reuse,
@@ -546,7 +635,7 @@ Gemma 4 E2B, but a larger file).
 - **GPU:** LiteRT-LM's GPU path is the better candidate; llama.cpp's Vulkan path has the faults in §5. LiteRT's GPU delegate has handling for
   this GPU family (CXTP, "Tensor G6") **[src]**. Third-party `litert-community` cards report MiniCPM5-2B, LFM3 and
   Qwen3.5 files running on a Pixel 11 Pro's GPU, and also files that fail there (out of memory, or no engine) **[doc]**.
-  Nothing read shows Gemma 4 text generation on it, and one app's report has Gemma 4 failing to create a conversation in
+  llamadart ran Gemma 4 E2B text generation on its GPU (§4a; correctness not checked), and one app's report has Gemma 4 failing to create a conversation in
   the vision executor on a Pixel 11 Pro XL
   ([Chompass #2](https://github.com/fitguyfitguy/Chompass/issues/2), cause unconfirmed) **[doc]**. So: verify, per file,
   and keep the CPU fallback.
@@ -591,11 +680,12 @@ debug also x86_64 **[src]**.
 | Rust core (`core/`) | `ModelEngine` client; model slot, queue and cancel; recommended list, pins and SoC matching; Hugging Face file listing and commit resolution; download state and verification; memory policy; host functions `engine_open/read/abort` in their own module, with an interface version bump, authorized as `call /model/<provider>`; no daily money budget for local calls |
 | Engine processes (§7.3) | Isolated service: llama.cpp with its shim, on CPU. `:engine`: LiteRT-LM with GPU and CPU fallback (later NPU) for every `.litertlm` file, over its C API (in the fallback, a Kotlin host), and llama.cpp when a model runs on GPU. Own native libraries; neither starts the Rust core (nor does `:downloader`). Binder to the core; a crash becomes a turn error, and the core remembers the file and backend that crashed so they are not retried blindly |
 | Kotlin / Android | Download library in `:downloader`; manifest native libraries; device SoC and RAM facts; keep-alive under `AgentService` |
-| Runtime (`runtime-js`, not `builtins/`) | A pi-ai `createProvider` with its own `stream`/`streamSimple` (start, updates, done or error), beside the custom providers in `src/providers.ts`. pi-ai and pi-durable 1.11.0 are both current |
+| Runtime (`runtime-js`, not `builtins/`) | A pi-ai `createProvider` with its own `stream`/`streamSimple` (start, updates, done or error), and later `classifiers` (§7.4), beside the custom providers in `src/providers.ts`. pi-ai and pi-durable 1.11.0 are both current |
 | Flutter UI | Model list: recommended models, "add from Hugging Face" (§7.2), download, pause, delete, size, fit, tool support, status, backend (CPU/GPU), MTP; the NPU disclaimer |
 
-- pi-ai's "Custom Providers" (README) is the upstream seam; nothing needs a fork. Its `llama-cpp-classify` API targets
-  `llama-server` classification and does not apply **[src]**.
+- pi-ai's "Custom Providers" (README) is the upstream seam; nothing needs a fork. Its `llama-cpp-classify` and
+  `typesafe-system-one` APIs talk HTTP to `llama-server`, so local decision models need their own classifier API (§7.4)
+  **[src]**.
 - A local HTTP server with the OpenAI-compatible provider is **not** recommended: Rust egress blocks loopback by
   default, and any app on the phone can reach a loopback port **[inf]**.
 - **Offline (owner decision 34):** self-modification must work with no network from install. A downloaded model is
@@ -789,7 +879,7 @@ AOSP `main`; the phone's build was not checked):
 
 | Run | Process | Why |
 |---|---|---|
-| CPU (chosen for that model, or the default: Imagination GPUs until they pass) | Isolated service | Isolation costs nothing on CPU |
+| CPU (chosen for that model, or the default: any GPU and driver not yet checked) | Isolated service | Isolation costs nothing on CPU |
 | GPU (chosen for that model, or the default on a checked GPU) | Ordinary `:engine` | An isolated process can't open the GPU; the owner accepted this (decision J) |
 | Reading metadata of an unvetted file | Isolated service, always | No GPU needed |
 
@@ -797,7 +887,8 @@ AOSP `main`; the phone's build was not checked):
   switch with the same default. Before the user chooses GPU, or downloads a model that would default to it, the screen
   says that the file then runs with access to PiDroid's data.
 - GPU faults can be worse than a process crash: #28214 reports phone reboots, which no process boundary stops.
-  Remember the file and backend that was loading, and don't retry it after a restart.
+  Remember the file and backend that was loading, and don't retry it on its own after a restart; the user can, after
+  being told what happened (decision O).
 
 What the isolated service takes:
 
@@ -820,6 +911,62 @@ What the isolated service takes:
   b11429 **[web]**, and others reported by Cisco Talos in 2024. No LiteRT-LM CVE was found, which does not prove it
   safe: it is native code, and TensorFlow Lite's model parsing has had CVEs such as CVE-2020-15208.
 
+### 7.4 Decision models
+
+**The term has one clear meaning upstream.** A decision model reads a `state` (text or JSON, sometimes images) and
+typed questions (yes/no, choice, score) and returns each answer with probabilities, without generating text. The idea
+and wire format come from TypeSafe's Jev "System One" API.
+
+| Upstream | What it has |
+|---|---|
+| pi-ai 1.11.0 (the app's version and the latest) | README "Classification": "Decision models (model type `"classifier"`)". `models.classify(model, {state, images?, questions})` with `bool`, `choice` and `score` questions; custom providers register `classifiers`; catalogs of hosted decision models; `typesafe-system-one`, `openai-decisions`, `pi-decision` and `llama-cpp-classify` APIs **[src]** |
+| llama.cpp | Native support for about twenty decision model families (OpenJev, Kev, Laya, Clef, LFM d1 and others) behind `POST /v1/systemone`; a GGUF names its type in `<arch>.decision.type`. The code is in `tools/server/server-decision.cpp`, not in `libllama` **[src]** |
+| LiteRT-LM 0.21.0 | `c/decision_engine.h`, experimental: noul, choice and score over any chat model, by next-token probabilities of option labels. Text only, 2 to 26 options or levels, calibrated only for Gemma 4 **[src]** |
+| Google MediaPipe [Decision Maker](https://developers.google.com/edge/mediapipe/solutions/decision/decision_maker) | A separate Android library (`com.google.mediapipe:tasks-decision`) running Laya, GLiNER2.5-Decide, EmbeddingGemma 2 and Gemma 4, CPU or GPU **[gdoc]** |
+| Hugging Face | Many published models under the `decision` and `decision-model` tags (Liquid's d1 family, Kev, Laya, community `litert-community` conversions) **[web]** |
+
+pi-durable adds nothing of its own, but its code mode already gives scripts `models.classify()` over every registered
+provider, and the app has that on **[src]** (`runtime-js/src/builtins/codemode/index.ts`). The app's Tinfoil provider
+already registers hosted decision models. So a local classifier registered on the local provider is usable by scripts
+with no new tool. Nothing else in the app calls `classify` **[src]**. Its use on a phone: routing, triage and yes/no
+checks that are private, offline, free and quicker than a chat turn, including while chat uses a cloud model **[inf]**.
+
+**Design, both engines**
+
+- The provider offers `classifiers` with one local classifier API. The engine protocol gets a `decide` request beside
+  `generate`; answers come back in pi-ai's `ClassifierResult` shape. Same approvals, no money budget, same isolation
+  rules as §7.3 (by engine and backend).
+- A model record says what it can do: chat, decisions or both, read at inspection (GGUF `decision.type`; for
+  `.litertlm`, any file with a prompt template). Some GGUF decision models can't generate text at all (Clef), so they
+  must not be offered as chat models.
+- **LiteRT-LM:** call the C decision engine, created from the loaded chat engine, so the recommended Gemma 4 E2B
+  answers decisions with no extra download or weights. This is the small half. The API is experimental.
+- **llama.cpp, chat models:** label scoring in the shim, the same method pi-ai's `llama-cpp-classify` uses against a
+  server, on the loaded weights.
+- **llama.cpp, decision models:** compile `server-decision.cpp` (and what it needs from the server's common code) into
+  the shim, from the same llama.cpp revision as the crate, rather than rewriting each family's prompt and readout. It
+  was not compiled here. The crate's revision (b11429) knows OpenJev, Lev, Kev, Nimble, Laya and Clef; LFM d1 and the
+  newer families need `llama-cpp-2` past 0.1.161 **[src]**.
+
+**Limits to expect**
+
+- LiteRT-LM's engine renders its own prompts, so a model trained on a particular decision prompt (for example
+  `litert-community/decider-0.8b`, a `.litertlm`) may answer worse through it **[inf]**. The `.tflite` and `.task`
+  decision conversions (d1-Omni, MNN-Pocket, Laya) are not LiteRT-LM files; running them means MediaPipe (question Q)
+  or a custom host, neither proposed now. So on LiteRT the first decision support is **label scoring by chat models**,
+  not native decision models.
+- Label-scoring probabilities from a chat model are a judgement, not a calibrated measure, outside Gemma 4's fitted
+  temperature.
+- A separate decision model competes with the chat model for the one-model slot. Either use the loaded chat model, or
+  allow a second small slot after measuring memory: Kev-0.8B Q8_0 is 812 MB
+  ([ggml-org](https://huggingface.co/ggml-org/Kev-0.8B-GGUF), Apache-2.0), d1-2B Q4_K_M 1.10 GB and d1-omni-600M Q8_0
+  407 MB ([Liquid](https://huggingface.co/LiquidAI/d1-2B-GGUF), LFM 1.0 license) **[web]**. None was tested.
+
+**First version or follow-up:** a follow-up right after chat (question P). The owner called it "nice to support".
+The first version should only make room: a request type in the engine protocol, a capability field in the stored model
+record, and no assumption that a model can chat. The follow-up in order: LiteRT-LM decision engine and llama.cpp label
+scoring; then native GGUF decision models and recommended entries.
+
 ## 8. Licenses
 
 | Component | License |
@@ -831,6 +978,8 @@ What the isolated service takes:
 | Ensu | AGPL-3.0: don't copy code **[src]** |
 | Gemma 4 LiteRT repo | Apache-2.0 **[doc]** |
 | AI Edge Gallery | Apache-2.0 **[src]** |
+| llamadart, llamadart-native, litert-lm-native | MIT **[src]** |
+| Decision models | Kev: Apache-2.0; Liquid d1: LFM 1.0, with the revenue clause (§5) **[web]** |
 | Recommended models and drafters | Gemma 4, Qwen3.5, MiniCPM5-2B: Apache-2.0 in the Hugging Face card data, all ungated **[src]**; the Gemma 4 cards link a "Gemma 4 license" page on ai.google.dev, labelled Apache 2.0 **[doc]**, which now redirects to the blocked `gemma.ai` and was not read. Check again when pinning |
 | Models the user picks | Any license. Show the repo's license tag before download; the app distributes no weights |
 
@@ -854,6 +1003,9 @@ On-device only (an emulator says nothing):
 10. llama.cpp in an isolated process: loading from a passed descriptor with its CPU backend variants.
 11. The memory-fit thresholds, and what happens on screen when a model is far too big.
 12. MTP per runtime and backend: does the drafter load, what speed on agent turns with tool calls, what memory.
+13. LiteRT-LM on the GPU with long prompts: whether it beats the CPU over a whole agent turn, given slower generation
+    (§4a).
+14. Decision accuracy of the chosen chat model on real questions, and the latency of `decide`.
 
 Other risks: llama.cpp GPU on PowerVR may stay broken or slower than CPU through the first release, so the owner's
 GPU requirement is met there by LiteRT-LM only; NPU support ships while Google's terms question is open (§6), so an answer against it means removing it
@@ -867,6 +1019,7 @@ Blocked by the cloud environment's network policy (checked 2026-12-25):
 
 | Hosts | Needed for |
 |-------|------------|
+| `huggingface.co` (partly) | Anonymous API rate limit reached near the end of the decision-model survey; not retried, so some model cards, sizes and licenses there were not read |
 | `gemma.ai` | Gemma docs and license page (`ai.google.dev/gemma/...` is allowed but redirects here) |
 | `blog.google`, `developers.googleblog.com`, `android-developers.googleblog.com`, `deepmind.google` | Google's Tensor, LiteRT and Gemma announcements |
 | `source.android.com` | Android platform docs (`developer.android.com` is reachable) |
@@ -899,7 +1052,8 @@ reading the files. Gallery was read, not built or run. No model was run.
    100-case tool set. Run the tool set on MiniCPM5-2B and Qwen3.5 4B MTP (and Bolt E2B) too, then E4B's peak memory.
    This is spike 3.1 plus spike 3.2. Also load a GGUF from a passed descriptor in an isolated service (§7.3), and
    calibrate the fit estimate (§7.2). The NPU (including its real context limit) can be measured with the NPU ticket;
-   keep NPU speed numbers out of the repo.
+   keep NPU speed numbers out of the repo. The harness attaches a ggml thread pool (§4a), times LiteRT-LM GPU
+   against CPU on a long prompt, and tries LiteRT-LM's decision engine on Gemma 4 E2B (§7.4).
 3. Measure v2's real system prompt and tool schema size; set the context target from it, and decide what the NPU path
    needs (§6).
 4. Then, as separate tickets: download library with the redirect check; `ModelEngine`, the isolated engine service and
@@ -909,10 +1063,16 @@ reading the files. Gallery was read, not built or run. No model was run.
    only the UI can start a download. **After GPU works:** NPU support (runtime
    libraries, exact-SoC matching, fallback, disclaimer, context profile). Later: move to `llama-cpp-2` 0.1.162 and
    evaluate the watch list.
-5. Follow-up: image input (§7.1).
+5. Follow-ups: decision models (§7.4), then image input (§7.1).
 
 ## Sources
 
+- llamadart: <https://github.com/leehack/llamadart> `@ef84025`, `llamadart-native@69f666f` (its build files and
+  `patches/`), `litert-lm-native` README.
+- Decision models: `@earendil-works/pi-ai` 1.11.0 (README, `dist/types.d.ts`); llama.cpp `@0376b39f9`
+  `tools/server/README.md`, `common/common.h`, `server-decision.h`; LiteRT-LM `c/decision_engine.h`,
+  `runtime/core/llm_decision_engine.cc` and the v0.21.0 release library; developers.google.com MediaPipe Decision Maker
+  pages; Hugging Face model listings and cards.
 - V1: this repository's history; `origin/claude/local-llm-llama-cpp-2f5ksi@8356e4af` and V1 `main`.
 - Ensu: <https://github.com/ente-io/ente> `@2796c2d3`.
 - LiteRT-LM: <https://github.com/google-ai-edge/LiteRT-LM> `@fc17a813` (main) and tag v0.21.0 (`a38b996`), its release
