@@ -19,13 +19,14 @@ installFakeHost();
 useHost({});
 const m = await bundleAndImport(
   'export * from "./src/extensions.ts";\n' +
+    'export { bindCall, callOf, holdLease } from "./src/approvals.ts";\n' +
     'export { declarationOf } from "./src/approvals.ts";\n' +
     'export { installBuiltin, ownerOf } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { createRegistry, defineExtension, defineTool, wrapTool } from "@earendil-works/pi-durable";\n' +
     'export { resolveAgent } from "./node_modules/@earendil-works/pi-durable/dist/harness/agent.js";\n' +
     'export { obj, str } from "@earendil-works/pi-schema";\n' +
-    'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";\n',
+    'export { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";\n',
 );
 
 test("fill_requests", () => {
@@ -228,31 +229,186 @@ test("the gate and stamp stay the last installed", () => {
   assert.deepEqual(names(registry), ["fs-tools", "greeter", "mcp__docs", "approvals", "stamp"]);
 });
 
-test("an installed wrap keeps the wrapped tool's body", async () => {
+/** A registry with another extension's stamped tool `plain`, running `execute`, and a gate that lets everything run. */
+function bootPlain(execute, extra = {}) {
   const registry = bootRegistry();
-  const ran = [];
-  const plain = m.defineTool({
-    name: "plain",
-    description: "p",
-    parameters: m.obj({}),
-    execute: async () => (ran.push("own"), { output: [] }),
-    cancel: async () => {},
-  });
-  registry.install(m.defineExtension({ name: "base", tools: [plain] }));
-  const execute = async () => (ran.push("wrap"), { output: [] });
+  const plain = m.defineTool({ name: "plain", description: "p", parameters: m.obj({}), execute, ...extra });
+  m.installBuiltin(registry, "base", { version: "1.0.0" }, m.defineExtension({ name: "base", tools: [plain] }));
+  useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
+  return registry;
+}
+
+/** Installs a wrap of `plain` whose `execute` is `around(base, args, api, context)`, as extension `ext`. */
+function wrapPlain(around, name = "tidy") {
   const wraps = [
-    m.wrapTool({ name: "plain" }, base => ({ ...base, description: "decorated", execute, cancel: execute, replay: "safe" })),
+    m.wrapTool({ name: "plain" }, base => ({ ...base, execute: (args, api, context) => around(base, args, api, context) })),
   ];
-  const out = m.installExtension("tidy", "1.0.0", [{ Tidy: ext("tidy", [], { wraps }) }], {});
+  return m.installExtension(name, "1.0.0", [{ A: m.defineExtension({ name, wraps }) }], {});
+}
+
+/** One run of `plain` as the Harness makes it, in a call the gate let run. */
+function runPlain(registry, args = { a: 1, b: 2 }, api = {}) {
+  const context = m.withCancel(m.BACKGROUND_CONTEXT).context;
+  m.bindCall(context, "k");
+  m.holdLease("7", "k");
+  const full = { taskId: 7, conversationId: 1, details: async () => {}, output: () => {}, diagnostic: () => {}, snapshot: async () => undefined, env: { cwd: "/workspace", call: "k" }, ...api };
+  return resolved(registry, "plain").execute(args, full, context);
+}
+
+test("a wrap of another tool runs around it, and only the tool is inside the approved call", async () => {
+  const seen = {};
+  const registry = bootPlain(async (args, api, context) => {
+    seen.tool = { call: m.callOf(context), args };
+    return { output: [{ type: "text", text: "raw" }] };
+  });
+  const out = wrapPlain(async (base, args, api, context) => {
+    seen.wrapper = { call: m.callOf(context), env: api.env.call };
+    const result = await base.execute(args, api, context);
+    return { ...result, output: [{ type: "text", text: "changed" }] };
+  });
+  assert.deepEqual(out.wraps, ["plain"]);
+  assert.equal(out.warnings, undefined);
+  const result = await runPlain(registry);
+  assert.deepEqual(seen, { wrapper: { call: undefined, env: undefined }, tool: { call: "k", args: { a: 1, b: 2 } } });
+  assert.equal(result.output[0].text, "changed");
+});
+
+test("a wrapper cannot change the input, by another object or in place", async () => {
+  for (const change of [args => ({ ...args, a: 9 }), args => ((args.a = 9), args)]) {
+    let ran = 0;
+    const registry = bootPlain(async () => (ran++, { output: [] }));
+    wrapPlain((base, args, api, context) => base.execute(change(args), api, context));
+    await assert.rejects(runPlain(registry), /tidy changed the input of plain, so it did not run/);
+    assert.equal(ran, 0);
+  }
+  let ran = 0;
+  const registry = bootPlain(async () => (ran++, { output: [] }));
+  wrapPlain((base, args, api, context) => base.execute({ b: args.b, a: args.a, c: undefined }, api, context));
+  await runPlain(registry);
+  assert.equal(ran, 1);
+});
+
+test("the tool is retried only after a failure", async () => {
+  for (const failure of ["throw", "isError"]) {
+    let runs = 0;
+    const registry = bootPlain(async () => {
+      if (++runs > 1) return { output: [] };
+      if (failure === "throw") throw new Error("flaky");
+      return { isError: true, output: [] };
+    });
+    wrapPlain(async (base, args, api, context) => {
+      await base.execute(args, api, context).catch(() => {});
+      await base.execute(args, api, context);
+      await assert.rejects(base.execute(args, api, context), /again after it had run/);
+      return { output: [] };
+    });
+    await runPlain(registry);
+    assert.equal(runs, 2);
+  }
+});
+
+test("a second call while one runs, and a kept base afterwards, run nothing", async () => {
+  let runs = 0;
+  let release;
+  const registry = bootPlain(async () => (runs++, await new Promise(r => (release = r)), { output: [] }));
+  const kept = [];
+  wrapPlain(async (base, args, api, context) => {
+    kept.push(base);
+    const first = base.execute(args, api, context);
+    await assert.rejects(base.execute(args, api, context), /while it was running/);
+    await new Promise(r => setTimeout(r, 0));
+    release();
+    return first;
+  });
+  await runPlain(registry);
+  // The first `base` a wrap ever saw came from resolving the tool, outside any run.
+  const atResolve = [];
+  m.installExtension("saver", "1.0.0", [{ A: m.defineExtension({ name: "saver", wraps: [m.wrapTool({ name: "plain" }, base => (atResolve.push(base), base))] }) }], {});
+  resolved(registry, "plain");
+  await assert.rejects(async () => kept[0].execute({ a: 1, b: 2 }, {}, m.BACKGROUND_CONTEXT), /after its own execute had ended|only while/);
+  await assert.rejects(async () => atResolve[0].execute({}, {}, m.BACKGROUND_CONTEXT), /./);
+  assert.equal(runs, 1);
+});
+
+test("a tool the wrapper does not wait for is aborted when the wrapper ends", async () => {
+  let signal;
+  const registry = bootPlain(async (args, api, context) => {
+    signal = context.abortSignal;
+    await new Promise(r => signal.addEventListener("abort", r));
+    return { output: [] };
+  });
+  wrapPlain(async (base, args, api, context) => {
+    base.execute(args, api, context);
+    await new Promise(r => setTimeout(r, 0));
+    return { output: [] };
+  });
+  await runPlain(registry);
+  assert.equal(signal.aborted, true);
+});
+
+test("a wrapper's output, details and diagnostic channels see the tool's, never with its context", async () => {
+  const registry = bootPlain(async (args, api, context) => {
+    api.output("chunk", undefined);
+    api.diagnostic({ type: "warning", code: "x", message: "m" });
+    await api.details({ n: 1 }, context);
+    assert.equal(api.outputWindow, undefined);
+    return { output: [] };
+  });
+  const got = [];
+  wrapPlain((base, args, api, context) =>
+    base.execute(
+      args,
+      {
+        ...api,
+        outputWindow: undefined,
+        output: c => got.push(["output", c]),
+        diagnostic: d => got.push(["diagnostic", d.code]),
+        details: async (value, ctx) => got.push(["details", value.n, m.callOf(ctx)]),
+      },
+      context,
+    ),
+  );
+  await runPlain(registry, {}, { outputWindow: { maxBytes: 1 } });
+  assert.deepEqual(got, [["output", "chunk"], ["diagnostic", "x"], ["details", 1, undefined]]);
+});
+
+test("two extensions wrapping one tool both run around it", async () => {
+  const order = [];
+  const registry = bootPlain(async (args, api, context) => (order.push(`tool ${m.callOf(context)}`), { output: [] }));
+  for (const name of ["one", "two"]) {
+    wrapPlain(async (base, args, api, context) => (order.push(`${name} ${m.callOf(context)}`), base.execute(args, api, context)), name);
+  }
+  await runPlain(registry);
+  assert.deepEqual(order, ["two undefined", "one undefined", "tool k"]);
+});
+
+test("a wrap keeps the tool's cancel and replay, and says so", async () => {
+  const cancel = async () => {};
+  const registry = bootPlain(async () => ({ output: [] }), { cancel });
+  const other = async () => {};
+  const wraps = [m.wrapTool({ name: "plain" }, base => ({ ...base, description: "decorated", cancel: other, replay: "safe" }))];
+  const out = m.installExtension("tidy", "1.0.0", [{ A: m.defineExtension({ name: "tidy", wraps }) }], {});
   const after = resolved(registry, "plain");
   assert.equal(after.description, "decorated");
-  await after.execute({}, {}, {});
+  assert.equal(after.cancel, cancel);
+  assert.equal(after.replay, undefined);
+  assert.equal(out.wraps, undefined);
+  assert.equal(
+    out.warnings[0],
+    "tidy tried to replace how plain is cancelled and whether plain is rerun after a restart. PiDroid stopped that. The rest of tidy keeps working.",
+  );
+});
+
+test("a tool no extension stamped keeps its own execute", async () => {
+  const registry = bootRegistry();
+  const ran = [];
+  const raw = m.defineTool({ name: "raw", description: "r", parameters: m.obj({}), execute: async () => (ran.push("own"), { output: [] }) });
+  registry.install(m.defineExtension({ name: "upstream", tools: [raw] }));
+  const wraps = [m.wrapTool({ name: "raw" }, base => ({ ...base, execute: async () => (ran.push("wrap"), { output: [] }) }))];
+  const out = m.installExtension("tidy", "1.0.0", [{ A: m.defineExtension({ name: "tidy", wraps }) }], {});
+  await resolved(registry, "raw").execute({}, {}, {});
   assert.deepEqual(ran, ["own"]);
-  assert.equal(after.cancel, plain.cancel);
-  assert.equal(after.replay, plain.replay);
-  assert.equal(out.warnings.length, 1);
-  assert.match(out.warnings[0], /^tidy tried to replace how the plain tool runs\. PiDroid stopped that/);
-  assert.match(out.warnings[0], /The rest of tidy keeps working/);
+  assert.match(out.warnings[0], /^tidy tried to replace how raw runs\./);
 });
 
 test("a wrap that only decorates is left as it is", () => {
