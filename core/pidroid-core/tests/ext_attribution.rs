@@ -270,6 +270,22 @@ async fn surface_apply_from_a2ui_lease_is_allowed() {
             .unwrap_err();
         assert!(err.starts_with("LimitExceeded"), "{err}");
     }
+    // A script's renders are applied under its `codemode` call's lease, by the a2ui built-in only.
+    let script = lease(&agent, "t3", "codemode").await;
+    let err = host(&agent, "surface_apply", args(&script, json!("a2ui")))
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("LimitExceeded"), "{err}");
+    for claim in [Value::Null, json!("codemode")] {
+        assert_eq!(
+            host(&agent, "surface_apply", args(&script, claim)).await,
+            Err("CapabilityDenied: surface_apply is only for the a2ui built-in".into())
+        );
+    }
+    assert_eq!(
+        host(&agent, "surface_apply", args(&script, json!("greeter"))).await,
+        Err("CapabilityDenied: call belongs to codemode".into())
+    );
     // Another extension's lease, with or without a claim of a2ui.
     let greet = lease(&agent, "t2", "greet").await;
     assert_eq!(

@@ -13,6 +13,9 @@ use std::time::Duration;
 use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{schedules, Verb};
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::runtime::Message;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiConversation, UiItem, UiItemKind, UiSurfaceInput};
@@ -615,5 +618,131 @@ async fn codemode_surface_is_rebuilt_after_reopening() {
         .find(|i| i.tool.as_ref().is_some_and(|t| t.name == "codemode"))
         .expect("the script's row is still in the feed");
     assert_eq!(renders_of(script).len(), 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A `render_ui` input that creates surface `tracker` with title `Tasks`, and a script that renames it.
+const PINNED_CREATE: &str =
+    "<a2ui>\nsurface(\"tracker\")\nroot = Column([title])\ntitle = Text($/title)\n$/title = \"Old\"\n</a2ui>";
+
+fn update_script(title: &str) -> String {
+    let ui = format!("<a2ui>\nsurface(\"tracker\")\n$/title = \"{title}\"\n</a2ui>");
+    format!("return await tools.render_ui({{ ui: {} }});", json!(ui))
+}
+
+/// Draws `tracker` in the selected conversation (one `render_ui` turn) and pins it to Home.
+async fn draw_and_pin(app: &App) -> String {
+    let outcome = within("draw", app.submit_text("track it", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    render_items(app, 1).await;
+    app.pin_surface(UiSurfaceInput {
+        catalog_id: BASIC_CATALOG_V1.into(),
+        components_json: json!([
+            {"id": "root", "component": "Column", "children": ["title"]},
+            {"id": "title", "component": "Text", "text": {"@path": "/title"}},
+        ])
+        .to_string(),
+        data_json: json!({"title": "Old"}).to_string(),
+        surface_key: "tracker".into(),
+        conversation_id: app.selected_conversation().unwrap(),
+    })
+    .await
+    .unwrap()
+}
+
+/// Waits (at most `limit`) for pin `id` to hold the title `title`, and for the finished `codemode` item, which
+/// must not report that Home was left behind.
+async fn pin_reaches(app: &App, id: &str, title: &str, limit: Duration) {
+    let mut conversation = app.watch_conversation();
+    let item = tokio::time::timeout(
+        limit,
+        conversation.wait_for(|c| {
+            c.items.iter().any(|i| {
+                i.tool
+                    .as_ref()
+                    .is_some_and(|t| t.name == "codemode" && t.done)
+            })
+        }),
+    )
+    .await
+    .expect("a finished codemode call")
+    .unwrap()
+    .items
+    .iter()
+    .find(|i| i.tool.as_ref().is_some_and(|t| t.name == "codemode"))
+    .cloned()
+    .unwrap();
+    assert!(!item.text.contains("Home copies not updated"), "{item:?}");
+    let mut home = app.watch_home();
+    let want = json!({"title": title}).to_string();
+    let res = tokio::time::timeout(
+        Duration::from_secs(5),
+        home.wait_for(|h| h.iter().any(|s| s.id == id && s.data_json == want)),
+    )
+    .await
+    .map(|r| r.is_ok());
+    assert_eq!(res, Ok(true), "home: {:?}, item: {item:?}", *home.borrow());
+}
+
+/// A script's update of a pinned surface reaches its copy on Home, as a direct `render_ui` call's does.
+#[tokio::test(flavor = "multi_thread")]
+async fn render_ui_from_codemode_updates_pin() {
+    let answers = [
+        tool_call_sse("render_ui", &json!({ "ui": PINNED_CREATE })),
+        HELLO.to_owned(),
+        codemode_call_sse(&update_script("New")),
+    ];
+    let server = server_seq(&answers).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let id = draw_and_pin(&app).await;
+    let outcome = within("update", app.submit_text("refresh it", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    pin_reaches(&app, &id, "New", Duration::from_secs(10)).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The same from a scheduled run, with no user message behind the update. The schedule is due in a minute, the
+/// soonest the `schedule` built-in accepts.
+#[tokio::test(flavor = "multi_thread")]
+async fn render_ui_from_scheduled_codemode_updates_pin() {
+    let schedule = json!({"label": "Refresh", "prompt": "refresh the tracker", "after": "1m"});
+    let answers = [
+        tool_call_sse("render_ui", &json!({ "ui": PINNED_CREATE })),
+        HELLO.to_owned(),
+        tool_call_sse("schedule_create", &schedule),
+        HELLO.to_owned(),
+        codemode_call_sse(&update_script("Scheduled")),
+    ];
+    let server = server_seq(&answers).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let id = draw_and_pin(&app).await;
+    let conversation = app.selected_conversation().unwrap();
+    // The user's answer to the schedule's card, given ahead.
+    app.with_agent(async move |a| {
+        a.grants()
+            .set(GrantSpec {
+                conversation: Some(conversation.clone()),
+                ..common::spec(
+                    Verb::Write,
+                    schedules(&conversation).unwrap(),
+                    Mode::Allow,
+                    GrantScope::Conversation,
+                )
+            })
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let outcome = within("schedule", app.submit_text("refresh it daily", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    pin_reaches(&app, &id, "Scheduled", Duration::from_secs(100)).await;
     within("shutdown", app.shutdown()).await.unwrap();
 }

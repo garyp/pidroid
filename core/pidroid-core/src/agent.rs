@@ -6081,7 +6081,8 @@ struct SurfaceApplyArgs {
 /// surfaces pinned from conversation `conversationId` ([`SurfaceStore::apply_messages`]),
 /// all or nothing. `updated` counts the pins that changed.
 ///
-/// It is meant for the a2ui built-in: any other `ext` is
+/// It is meant for the a2ui built-in, under the lease of its own tool or of `codemode` (a
+/// script's renders): any other `ext` is
 /// `CapabilityDenied: surface_apply is only for the a2ui built-in` (P7; extensions keep
 /// `update()`, data only). That check is advisory, not a boundary: `ext` is the name JS
 /// reports ([`KnownExtensions::check`] only checks that it is known), so a compromised
@@ -6108,13 +6109,26 @@ fn surface_apply_fn(
                 .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
             let args: SurfaceApplyArgs = crate::host_args::parse(&v)
                 .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
-            let ext = attributed_ext(
-                &broker,
-                &tools,
-                &known,
-                args.call.as_deref(),
-                args.ext.as_deref(),
-            )?;
+            // A script's renders reach the pins when the script ends, so a2ui makes that call under the
+            // `codemode` call's lease, which [`attributed_ext`] would give to the codemode built-in.
+            let from_script = args.ext.as_deref() == Some("a2ui")
+                && args
+                    .call
+                    .as_deref()
+                    .and_then(|token| broker.lease_tool(token))
+                    .as_deref()
+                    == Some("codemode");
+            let ext = if from_script {
+                "a2ui".to_owned()
+            } else {
+                attributed_ext(
+                    &broker,
+                    &tools,
+                    &known,
+                    args.call.as_deref(),
+                    args.ext.as_deref(),
+                )?
+            };
             if ext != "a2ui" {
                 return Err("CapabilityDenied: surface_apply is only for the a2ui built-in".into());
             }
