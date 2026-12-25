@@ -2,7 +2,7 @@
 id: pid-tv97
 status: in_progress
 deps: []
-links: [pid-0g0f]
+links: [pid-0g0f, pid-tdtg, pid-uh8i]
 created: 2026-12-25T10:47:18Z
 type: bug
 priority: 1
@@ -43,3 +43,7 @@ Priority raised to 1.
 - Not tried: MCP tools, other gate-only requests, and the card's agent-says line on a second card.
 - Suggested priority: 1 (as set). It is in a release and reaches a destructive action, but needs the user to install
   the extension first. A fix has to cover hooks and wraps, and the gate-only requests.
+
+**2026-12-25T13:02:45Z**
+
+2026-12-25: implemented per the plan, including its two final sections; not closed. Remaining: run the approved_input_holds journey on an emulator; the phase-end scripts/test.sh. Release note: "If an extension changes a tool call, the approval card now shows the changed call. A change made after you approve is refused." Also: an extension can no longer change how another extension's tool runs with a wrap; Settings says so under it.
