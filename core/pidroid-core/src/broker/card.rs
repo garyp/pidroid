@@ -215,7 +215,14 @@ pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
 /// at stake, naming the same host.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
-    let (text, host) = line(req.verb(), req.path(), req.url(), op, pinned, req.is_folder());
+    let (text, host) = line(
+        req.verb(),
+        req.path(),
+        req.url(),
+        op,
+        pinned,
+        req.is_folder(),
+    );
     match host {
         Some(host) if req.always_ask() => {
             let lead = "make a change that may not be reversible at ";
