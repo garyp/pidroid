@@ -26,3 +26,7 @@ Owner, 2026-12-25: 2.0.0 opened on the phone with no problem, and so did 2.1.0. 
 **2026-12-25T08:23:46Z**
 
 Owner, 2026-12-25: known limits need not be added to each release's notes, so that step is dropped from this ticket.
+
+**2026-12-25T08:26:31Z**
+
+Owner, 2026-12-25: tried the back gesture several times with the composer open in a chat on the phone, and it worked fine. Items 38, 39, 39a and 40 stay open.
