@@ -73,7 +73,12 @@ impl Run {
         common::install(dir.path(), &[common::inline("tidy", source)]);
         let scripts = calls
             .iter()
-            .flat_map(|c| [script(&tool_calls_sse(std::slice::from_ref(c))), script(HELLO)])
+            .flat_map(|c| {
+                [
+                    script(&tool_calls_sse(std::slice::from_ref(c))),
+                    script(HELLO),
+                ]
+            })
             .collect();
         let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
         let page = || {
@@ -385,7 +390,12 @@ async fn git_run(source: &str) -> (String, Vec<GitCard>, Vec<Vec<(String, String
     let steps = calls.len();
     let scripts = calls
         .iter()
-        .flat_map(|c| [script(&tool_calls_sse(std::slice::from_ref(c))), script(HELLO)])
+        .flat_map(|c| {
+            [
+                script(&tool_calls_sse(std::slice::from_ref(c))),
+                script(HELLO),
+            ]
+        })
         .collect();
     let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let mut cfg = test_config(dir.path(), &model.origin());
