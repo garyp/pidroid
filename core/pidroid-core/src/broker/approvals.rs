@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use super::capability::{card_unsafe, Mode};
 use super::card::{card_description, card_what};
 use super::grants::{insert_grant, validate_spec, Leases};
+use super::input::{self, Binding, InputDigest};
 use super::path::{self, Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use super::{
@@ -246,6 +247,8 @@ pub enum GateVerdict {
     Ask { approval_id: ApprovalId },
     /// Fail with `CapabilityRequired`: [`MAX_PENDING`] approvals are pending already.
     Required { capability: String },
+    /// Refuse it: it is not the call that was approved or let run (its input changed).
+    Changed,
 }
 
 /// Opens the `once` leases of tool call `task_id` that are not opened yet: their
@@ -290,6 +293,7 @@ fn insert_approval(
     uses_keys: &[String],
     at: &Attribution,
     picker: Option<&Picker>,
+    input: Option<InputDigest>,
     now: u64,
 ) -> Result<ApprovalId, PolicyError> {
     let rj = req.to_json();
@@ -300,8 +304,8 @@ fn insert_approval(
     tx.execute(
         "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
          created_ms, agent_says, local_network, pinned_ip, uses_keys, conversation, thread, \
-         choices, covered) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         choices, covered, input_digest) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             id.0,
             task_id,
@@ -317,6 +321,7 @@ fn insert_approval(
             at.thread,
             choices,
             covered,
+            input,
         ],
     )?;
     Ok(id)
@@ -388,6 +393,10 @@ enum Outcome {
         first: ApprovalId,
         created: Vec<(ApprovalId, Request)>,
     },
+    /// The input is not the one the call is bound to ([`Binding::Changed`]).
+    Changed,
+    /// Nor is it, and the user denied the call ([`Binding::Denied`]).
+    ChangedAfterDeny,
 }
 
 impl Broker {
@@ -430,10 +439,20 @@ impl Broker {
         reqs: &[Request],
         agent_says: Option<String>,
     ) -> Result<GateVerdict, PolicyError> {
-        self.gate_with(task_id, conversation, thread, tool, reqs, agent_says, &[])
+        self.gate_with(
+            task_id,
+            conversation,
+            thread,
+            tool,
+            reqs,
+            agent_says,
+            &[],
+            None,
+        )
     }
 
-    /// [`Broker::gate`] with the pickers `broker_check` listed for its requests
+    /// [`Broker::gate`] with the digest of the call's `input` ([`super::input`]: a call whose
+    /// input changed is refused, or has its unanswered cards replaced) and the pickers `broker_check` listed for its requests
     /// ([`Broker::gate_pickers`]): `pickers[i]` is what the choices call found for `reqs[i]`. A
     /// request on a source with choices that would ask with no picker is refused `Required` (a
     /// card without its picker could not be answered), unless its choices call found every
@@ -449,6 +468,7 @@ impl Broker {
         reqs: &[Request],
         agent_says: Option<String>,
         pickers: &[GatePick],
+        input: Option<InputDigest>,
     ) -> Result<GateVerdict, PolicyError> {
         let at = Attribution {
             conversation: conversation.map(str::to_owned),
@@ -463,8 +483,21 @@ impl Broker {
             });
         }
         let agent_says = agent_says.map(|s| s.chars().take(MAX_AGENT_SAYS).collect::<String>());
+        // A live call reporting the input it is bound to, with nothing to ask: no database.
+        if let Some(lease) = input
+            .filter(|_| reqs.is_empty())
+            .and_then(|digest| self.bound_lease(task_id, digest))
+        {
+            return Ok(GateVerdict::Allow { lease });
+        }
         let now = self.clock.now_ms();
+        let mut rebound = false;
         let outcome = self.policy.with_tx(|tx| {
+            match self.bind_input(tx, task_id, input)? {
+                Binding::Ok { cancelled } => rebound = cancelled,
+                Binding::Changed => return Ok(Outcome::Changed),
+                Binding::Denied => return Ok(Outcome::ChangedAfterDeny),
+            }
             // The requests that ask: an existing pending approval, or the attempt to create.
             let mut plans: Vec<(&Request, Planned, Option<&Picker>)> = Vec::new();
             for (i, req) in reqs.iter().enumerate() {
@@ -531,6 +564,7 @@ impl Broker {
                             &self.uses_keys(req),
                             &at,
                             picker,
+                            self.input_digest(task_id),
                             now,
                         )?;
                         created.push((id.clone(), req.clone()));
@@ -547,9 +581,31 @@ impl Broker {
                 created,
             })
         })?;
+        if rebound {
+            self.changed();
+        }
         Ok(match outcome {
-            Outcome::Runs => GateVerdict::Allow {
-                lease: self.lease_token(task_id, tool, &at)?,
+            Outcome::Runs => {
+                self.release_input(task_id);
+                GateVerdict::Allow {
+                    lease: self.lease_token(task_id, tool, &at)?,
+                }
+            }
+            Outcome::Changed => {
+                self.policy.record(AuditEvent {
+                    ext: None,
+                    kind: AuditKind::CapabilityDenied {
+                        verb: Verb::Call.as_str().into(),
+                        path: format!("changed call of {tool}"),
+                        conversation: at.conversation,
+                        thread: at.thread,
+                    },
+                });
+                GateVerdict::Changed
+            }
+            Outcome::ChangedAfterDeny => GateVerdict::Deny {
+                capability: tool.to_owned(),
+                reason: DenyReason::Answer,
             },
             Outcome::Refused { request, denied } => {
                 self.refused(&request, denied.is_some(), None, false, at);
@@ -746,6 +802,7 @@ impl Broker {
                         &self.uses_keys(req),
                         &call.attribution(),
                         extras.choices.as_ref(),
+                        self.input_digest(task_id),
                         now,
                     )?,
                     created: true,
@@ -1436,6 +1493,9 @@ struct CheckArgs {
     /// ([`Request::from_wire_text`]).
     requests: Vec<Box<serde_json::value::RawValue>>,
     agent_says: Option<String>,
+    /// The call's canonical input, as the runtime reports it ([`super::input`]); an extension
+    /// run reports none.
+    input: Option<String>,
     /// An extension run's route token ([`crate::ui_runs`]): the run's pseudo-tool and
     /// conversation are then the route's, whatever `tool` and `conversation_id` say.
     route_token: Option<String>,
@@ -1568,6 +1628,7 @@ impl Broker {
     pub fn cancel_task(&self, task_id: &str) -> Result<usize, PolicyError> {
         {
             let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            tokens.inputs.remove(task_id);
             if let Some(token) = tokens.by_task.remove(task_id) {
                 tokens.by_token.remove(&token);
             }
@@ -1729,6 +1790,7 @@ impl Broker {
                 &reqs,
                 args.agent_says,
                 &pickers,
+                args.input.as_deref().map(input::digest),
             )
             .map_err(|e| format!("CapabilityDenied: {e}"))?;
         Ok(match verdict {
@@ -1741,6 +1803,9 @@ impl Broker {
             }
             GateVerdict::Required { capability } => {
                 json!({ "verdict": "required", "capability": capability })
+            }
+            GateVerdict::Changed => {
+                json!({ "verdict": "deny", "capability": "", "reason": "changed" })
             }
         })
     }
