@@ -431,7 +431,7 @@ const LASTING_FOLDER_READ_NOTE: &str =
 /// risk.
 fn always_ask_note(req: &Request) -> String {
     let url = req.url().unwrap_or_default();
-    if req.pages().is_empty() {
+    let note = if req.pages().is_empty() {
         format!(
             "Allow covers every change of this kind that any tool asks to make at {url}, not \
              only this one, without asking. Such changes cannot be undone. You can remove this \
@@ -441,8 +441,12 @@ fn always_ask_note(req: &Request) -> String {
         format!(
             "Allow lets any tool that says it reads pages through {url} send requests there \
              without asking. PiDroid does not check which pages or what is sent, and the \
-             service may follow redirects."
+             service may follow redirects. You can remove this permission in Settings."
         )
+    };
+    match req.covers() {
+        Some(covers) => format!("{note}\nThe tool says: \u{201c}{covers}\u{201d}"),
+        None => note,
     }
 }
 

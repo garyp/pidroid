@@ -61,6 +61,13 @@ const ALWAYS_ASK: &str = "always_ask";
 /// The argument of a marked `net` `call` that names the pages the call says it reads.
 const PAGES: &str = "pages";
 
+/// The argument of a marked `net` request that says, in the tool's words, what a lasting allow
+/// of it covers.
+const COVERS: &str = "covers";
+
+/// Longest [`Request::covers`], in characters.
+const MAX_COVERS_CHARS: usize = 200;
+
 /// Most pages one request may name.
 const MAX_PAGES: usize = 20;
 
@@ -252,10 +259,10 @@ impl Request {
         }
         if let Some(k) = args
             .keys()
-            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK | PAGES))
+            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK | PAGES | COVERS))
         {
             return Err(bad(format!(
-                "a net request's args are method, url, always_ask and pages, not {:?}",
+                "a net request's args are method, url, always_ask, pages and covers, not {:?}",
                 k.chars().take(64).collect::<String>()
             )));
         }
@@ -294,10 +301,30 @@ impl Request {
             }
             Some(v) => Some(pages_checked(v)?),
         };
+        let covers = match args.get(COVERS) {
+            None => None,
+            Some(_) if !always_ask => return Err(bad("only an always_ask request says covers")),
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|s| {
+                        (1..=MAX_COVERS_CHARS).contains(&s.chars().count())
+                            && !s.chars().any(super::capability::card_unsafe)
+                    })
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "a request's covers is 1 to {MAX_COVERS_CHARS} characters with no \
+                             control or format character"
+                        ))
+                    })?,
+            ),
+        };
         // In key order, as the canonical text has them.
         let mut args = Map::new();
         if always_ask {
             args.insert(ALWAYS_ASK.into(), Value::Bool(true));
+        }
+        if let Some(covers) = covers {
+            args.insert(COVERS.into(), Value::String(covers.to_owned()));
         }
         args.insert("method".into(), Value::String(method));
         if let Some(pages) = pages {
@@ -606,6 +633,12 @@ impl Request {
     /// lets run may also make the plain request of the same method and URL.
     pub fn always_ask(&self) -> bool {
         self.path.root() == Root::Net && self.args.contains_key(ALWAYS_ASK)
+    }
+
+    /// What the tool says a lasting allow of this marked `net` request covers; nothing checks
+    /// it.
+    pub fn covers(&self) -> Option<&str> {
+        self.net_arg(COVERS)
     }
 
     /// The addresses of the pages a marked `net` `call` says it reads through its URL

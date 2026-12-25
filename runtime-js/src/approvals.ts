@@ -141,10 +141,11 @@ export function netRequest(method: string, url: string): Request {
 /**
  * `request` (a [`netRequest`]) asked about on its own card: no grant for other requests covers it, only one the user
  * gave on such a card (Rust `Request::always_ask`).
- * A tool that declares a marked request must be replay `"unsafe"`, because a rerun skips the gate.
+ * A tool that declares a marked request must be replay `"unsafe"`, because a rerun skips the gate. `covers` says what a
+ * lasting allow would reach; the card shows it as the tool's statement (Rust `Request::covers`).
  */
-export function alwaysAsk(request: Request): Request {
-  return { ...request, args: { ...request.args, always_ask: true } };
+export function alwaysAsk(request: Request, covers?: string): Request {
+  return { ...request, args: { ...request.args, always_ask: true, ...(covers === undefined ? {} : { covers }) } };
 }
 
 /**

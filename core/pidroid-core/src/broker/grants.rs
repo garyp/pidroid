@@ -276,8 +276,8 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Grant, PolicyError
     let consumed: bool = r.get(11)?;
     let approval: Option<String> = r.get(12)?;
     Ok((|| {
-        let (matching, kind) = parse_match_kind(&matching)
-            .ok_or_else(|| corrupt(format!("grant {id}'s match")))?;
+        let (matching, kind) =
+            parse_match_kind(&matching).ok_or_else(|| corrupt(format!("grant {id}'s match")))?;
         Ok(Grant {
             id,
             verb: Verb::parse(&verb).ok_or_else(|| corrupt(format!("grant {id}'s verb")))?,
@@ -528,9 +528,7 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
         }
     }
     if spec.kind != GrantKind::Plain
-        && (spec.mode != Mode::Allow
-            || p.root() != Root::Net
-            || spec.matching != Match::Exact)
+        && (spec.mode != Mode::Allow || p.root() != Root::Net || spec.matching != Match::Exact)
     {
         return Err(format!(
             "only an allow of one network address is for requests asked about every time, not \

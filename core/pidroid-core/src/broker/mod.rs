@@ -634,9 +634,7 @@ impl Broker {
             {
                 continue;
             }
-            if let (Mode::Allow, Some(g)) =
-                self.evaluate(c, &m, Leases::None, thread, pinned)?
-            {
+            if let (Mode::Allow, Some(g)) = self.evaluate(c, &m, Leases::None, thread, pinned)? {
                 return Ok(Some(g));
             }
         }

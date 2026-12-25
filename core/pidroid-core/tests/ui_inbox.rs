@@ -1041,6 +1041,9 @@ async fn approval_view_has_picker() {
 fn marked(page: Option<&str>) -> serde_json::Value {
     let mut r = common::page_request("POST", "https://api.example.com/v1/items");
     r["args"]["always_ask"] = json!(true);
+    if page.is_none() {
+        r["args"]["covers"] = json!("delete any item");
+    }
     if let Some(page) = page {
         r["args"]["pages"] = json!([page]);
     }
@@ -1102,7 +1105,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         Some(
             "Allow covers every change of this kind that any tool asks to make at \
              https://api.example.com/v1/items, not only this one, without asking. Such changes \
-             cannot be undone. You can remove this permission in Settings."
+             cannot be undone. You can remove this permission in Settings.\n\
+             The tool says: \u{201c}delete any item\u{201d}"
         )
     );
     assert_eq!(
@@ -1110,7 +1114,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         Some(
             "Allow lets any tool that says it reads pages through https://api.example.com/v1/items \
              send requests there without asking. PiDroid does not check which pages or what is \
-             sent, and the service may follow redirects."
+             sent, and the service may follow redirects. You can remove this permission in \
+             Settings."
         )
     );
     assert_eq!(note("t2"), None);

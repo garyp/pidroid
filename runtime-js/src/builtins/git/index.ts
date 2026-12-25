@@ -64,13 +64,16 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+/** What a lasting allow of [`destructivePushRequest`] reaches, as its card says it. */
+const DESTRUCTIVE_COVERS = "force push to, or delete, any branch or tag in this repository";
+
 /**
  * The request a force push or a remote branch delete declares besides its ordinary ones: `call` on the remote's address
  * with `/force-push` added, marked always asked. Nothing is ever requested there; the request exists so
  * the gate asks about the call itself. Only the gate enforces it: the push's own requests are the ordinary ones.
  */
 function destructivePushRequest(url: string): Request {
-  return alwaysAsk(netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`));
+  return alwaysAsk(netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`), DESTRUCTIVE_COVERS);
 }
 
 /**
