@@ -1,6 +1,6 @@
 ---
 id: pid-88od
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T08:40:25Z
@@ -23,3 +23,7 @@ Edits approved on 2.1.0 are carried over by an update with a newer interface num
 **2026-12-25T09:12:27Z**
 
 Downgrade ruling: edits made on a newer interface than the app's (a backup restored under an older PiDroid) stay set aside, since nothing lists what that version lacks.
+
+**2026-12-25T11:39:30Z**
+
+Fixed by PR 202, merged 2026-12-25.

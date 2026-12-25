@@ -1,6 +1,6 @@
 ---
 id: pid-wsio
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T00:34:19Z
@@ -34,3 +34,7 @@ Product (2026-12-25): in 2.2.0 as P2; do it if ready in time, it does not hold t
 On a 300 MB tmpfs, before the fix: with 8 KB free or less a start failed on policy storage, with 64 KB on harness.db ("disk I/O error"), and from 256 KB it started. With an approved edit and 64 KB free, two starts set it aside, also with space freed afterwards (2.1.0 too). Low storage is under 8 MB free (disk_space.rs). The full-disk tests are ignored by default: mount a small tmpfs and set PIDROID_FULL_FS_DIR.
 
 The Inbox notice after an approval cannot be written on a full disk, so it is retried every 5 s and appears once there is room. A change approved while the disk is too full to write the version is not installed and has to be proposed again.
+
+**2026-12-25T11:38:45Z**
+
+Fixed by PR 205, merged 2026-12-25.
