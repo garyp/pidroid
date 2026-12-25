@@ -5422,9 +5422,7 @@ impl Drop for Activating<'_> {
 enum Loaded {
     /// It loaded. `warning`: what the runtime ignores of it, for its author; Settings shows it
     /// as the version's load error.
-    Ok {
-        warning: Option<String>,
-    },
+    Ok { warning: Option<String> },
     /// It failed on its own: the reason for its load error and notice.
     Failed(String),
     /// Not loaded this time, through no fault of its own (the converter was busy, timed out or
