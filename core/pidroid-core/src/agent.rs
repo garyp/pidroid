@@ -560,6 +560,8 @@ pub struct AgentConfig {
     /// [`wire::CODEMODE_COMPUTE_MS`] (10 s).
     #[cfg(feature = "test-hooks")]
     pub debug_codemode_compute_ms: Option<u64>,
+    /// Where free space is read from.
+    pub disk: crate::disk_space::DiskSpace,
 }
 
 impl AgentConfig {
@@ -636,6 +638,7 @@ impl AgentConfig {
             debug_convert_timeout: None,
             #[cfg(feature = "test-hooks")]
             debug_codemode_compute_ms: None,
+            disk: Default::default(),
         }
     }
 }
@@ -763,6 +766,9 @@ pub enum AgentError {
     /// again can help ([`crate::app::App::retry_js_build`]).
     #[error("{message}")]
     JsBuild { message: String, retryable: bool },
+    /// The start failed while storage was low ([`crate::disk_space`]); what failed is in the log.
+    #[error("Your phone's storage is full. Free up some space, then try again.")]
+    StorageFull,
     /// `policy.db` could not be opened.
     #[error(transparent)]
     Policy(#[from] PolicyError),
@@ -914,6 +920,8 @@ struct Settings {
     closing: tokio::sync::watch::Sender<bool>,
     /// Test-only: the per-file `/resources` fsync is skipped ([`AgentConfig::debug_skip_resources_sync`]).
     skip_resources_sync: bool,
+    /// Where free space is read from ([`AgentConfig::disk`]).
+    disk: crate::disk_space::DiskSpace,
     /// Test-only: the egress's DNS overrides.
     #[cfg(feature = "test-hooks")]
     dns_overrides: Vec<(String, std::net::IpAddr)>,
@@ -1266,12 +1274,18 @@ impl JsInputs {
 struct CountedStart {
     root: std::path::PathBuf,
     id: Option<u64>,
+    /// Whether this start is in the watchdog's count. One made with storage low is not, so there is nothing to take back.
+    recorded: bool,
+    disk: crate::disk_space::DiskSpace,
 }
 
 impl CountedStart {
-    /// The count stands: the code ran and failed.
+    /// The count stands: the code ran and failed. With storage low the failure may not be the code's, so the count
+    /// is taken back after all.
     fn keep(&mut self) {
-        self.id = None;
+        if !self.disk.low(&self.root) {
+            self.id = None;
+        }
     }
 
     /// The boot got through: the count starts again.
@@ -1290,7 +1304,7 @@ impl CountedStart {
 
 impl Drop for CountedStart {
     fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
+        if let Some(id) = self.id.take().filter(|_| self.recorded) {
             if let Err(e) = crate::jsbuild::BootWatchdog::new(&self.root).forgive(id) {
                 log::warn!(target: "pidroid::agent", "the boot watchdog could not take a start back: {e}");
             }
@@ -1301,18 +1315,26 @@ impl Drop for CountedStart {
 /// The boot watchdog's decision for this start ([`crate::jsbuild::BootWatchdog::begin`]): the overlay generation whose
 /// start was counted (`None`: the base alone boots, or the counting could not be done, which is logged and never stops
 /// the start). A generation that already failed twice is set aside here and an Inbox notice says so.
-async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> CountedStart {
+async fn watchdog_begin(
+    data_dir: &DataDir,
+    policy: &PolicyStore,
+    disk: &crate::disk_space::DiskSpace,
+) -> CountedStart {
     use crate::jsbuild::{Begun, BootWatchdog, GenerationStore};
     let root = data_dir.root().to_path_buf();
     let none = || CountedStart {
         root: root.clone(),
         id: None,
+        recorded: false,
+        disk: disk.clone(),
     };
+    // With storage low a start is not recorded: taking it back again takes a write that may fail.
+    let record = !disk.low(&root);
     let at = root.clone();
     let begun = tokio::task::spawn_blocking(move || {
         // A directory that cannot be opened is reported by the load that follows, with its own text.
         let store = GenerationStore::open(&at).ok()?;
-        Some(BootWatchdog::new(&at).begin(&store))
+        Some(BootWatchdog::new(&at).begin(&store, record))
     })
     .await
     .ok()
@@ -1322,6 +1344,8 @@ async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> CountedStar
         Ok(Begun::Overlay(id)) => CountedStart {
             root: root.clone(),
             id: Some(id),
+            recorded: record,
+            disk: disk.clone(),
         },
         Ok(Begun::BaseOnly) => none(),
         Ok(Begun::FellBack(reason)) => {
@@ -1359,12 +1383,14 @@ async fn reconcile_after_update(
     data_dir: &DataDir,
     evaluator: Arc<crate::jsbuild::CandidateEnv>,
     policy: &PolicyStore,
+    disk: &crate::disk_space::DiskSpace,
 ) {
     let root = data_dir.root().to_path_buf();
     let report = match crate::jsbuild::reconcile_on_start(
         &root,
         evaluator,
         Arc::new(crate::broker::SystemClock),
+        disk.clone(),
     )
     .await
     {
@@ -1540,6 +1566,25 @@ impl Agent {
     /// Starts the runtime, loads the bundle and boots the harness (which recovers any work
     /// interrupted in an earlier process).
     pub async fn start(cfg: AgentConfig) -> Result<Self, AgentError> {
+        let (disk, root) = (cfg.disk.clone(), cfg.data_dir.clone());
+        let status = cfg.js_status.clone();
+        // A retry may end before it loads any code (no key yet), so it cannot count on the load to clear this.
+        status.set(crate::jsbuild::JsStatus::Idle);
+        match Self::start_here(cfg).await {
+            Err(e) if storage_may_be_why(&e) && disk.low(&root) => {
+                log::error!(target: "pidroid::agent", "the start failed with storage low: {e}");
+                // The failed-load screen shows it, with its Retry.
+                status.set(crate::jsbuild::JsStatus::Failed {
+                    message: AgentError::StorageFull.to_string(),
+                    retryable: true,
+                });
+                Err(AgentError::StorageFull)
+            }
+            started => started,
+        }
+    }
+
+    async fn start_here(cfg: AgentConfig) -> Result<Self, AgentError> {
         if !cfg.origin_rewrites.is_empty() && !cfg!(feature = "test-hooks") {
             return Err(AgentError::OriginRewriteUnsupported);
         }
@@ -1574,7 +1619,7 @@ impl Agent {
                 crate::backup::backup_before_upgrade(
                     &dir,
                     pidroid_runtime::bundle::DURABLE_VERSION,
-                    crate::backup::free_bytes,
+                    crate::disk_space::free_bytes,
                 )
             })
             .await
@@ -1635,8 +1680,8 @@ impl Agent {
         // The source repository (the store and the working copy) is seeded first: it comes from the base's shipped
         // pack, and the reconciliation reads the store.
         seed_source_repository(&data_dir).await;
-        reconcile_after_update(&data_dir, candidate_env.clone(), &policy).await;
-        let mut counted = watchdog_begin(&data_dir, &policy).await;
+        reconcile_after_update(&data_dir, candidate_env.clone(), &policy, &cfg.disk).await;
+        let mut counted = watchdog_begin(&data_dir, &policy, &cfg.disk).await;
         let (js_code, derived, build_key, cached_base) =
             match load_js(js_inputs.clone(), &data_dir).await {
                 Ok(loaded) => loaded,
@@ -1916,6 +1961,7 @@ impl Agent {
             watch_backend: WatchBackend::Native,
             js_code: std::sync::RwLock::new(js_code.clone()),
             js_build: std::sync::RwLock::new(build_key.clone()),
+            disk: cfg.disk.clone(),
             js_inputs: js_inputs.clone(),
             switch_lock: Arc::default(),
             closing: tokio::sync::watch::Sender::new(false),
@@ -4111,15 +4157,22 @@ impl crate::jsbuild::InstallHost for AgentHost {
         // that screen is for a start that has no app to show yet, and covers the running app otherwise.
         let mut inputs = s.js_inputs.clone();
         inputs.status = Default::default();
+        // With storage low a failure is put down to it, so the generation is not set aside.
+        let failure = |reason: String, retryable: bool| {
+            if s.disk.low(s.data_dir.root()) {
+                log::error!(target: "pidroid::agent", "the restart failed with storage low: {reason}");
+                RestartFailure {
+                    // Goes inside the parentheses of an install error's sentence.
+                    reason: "your phone's storage is full".into(),
+                    retryable: true,
+                }
+            } else {
+                RestartFailure { reason, retryable }
+            }
+        };
         let (code, derived, key, _) = load_js(inputs, &s.data_dir).await.map_err(|e| match e {
-            AgentError::JsBuild { message, retryable } => RestartFailure {
-                reason: message,
-                retryable,
-            },
-            e => RestartFailure {
-                reason: e.to_string(),
-                retryable: false,
-            },
+            AgentError::JsBuild { message, retryable } => failure(message, retryable),
+            e => failure(e.to_string(), false),
         })?;
         *s.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
         *s.js_build.write().unwrap_or_else(|e| e.into_inner()) = key.clone();
@@ -4135,24 +4188,58 @@ impl crate::jsbuild::InstallHost for AgentHost {
         let restarted = restart(self.parts.clone(), self.settings.clone(), generation).await;
         // The built-ins' tool views came from the build: whoever reads them reads them again.
         s.extensions.touch();
-        restarted.map_err(|e| RestartFailure {
-            reason: e.to_string(),
-            retryable: false,
-        })
+        restarted.map_err(|e| failure(e.to_string(), false))
     }
+}
+
+/// Whether a start that failed with `e` may have failed for want of space: the other errors say what is wrong and
+/// what to do themselves.
+fn storage_may_be_why(e: &AgentError) -> bool {
+    !matches!(
+        e,
+        AgentError::MissingSecret
+            | AgentError::DataDirLocked
+            | AgentError::Backup(
+                crate::backup::BackupError::NoSpace { .. }
+                    | crate::backup::BackupError::Newer { .. }
+            )
+            | AgentError::OriginRewriteUnsupported
+            | AgentError::OriginRewriteNotLoopback(_)
+    )
 }
 
 /// The wait before a proposal that could not be built just now is tried again; it doubles after each try.
 const PROPOSAL_RETRY: Duration = Duration::from_secs(60);
 /// Most tries of one build by one agent before its proposal is given up.
 const PROPOSAL_TRIES: u32 = 5;
+/// The wait before a notice that could not be written is tried again; it doubles after each try, up to
+/// [`NOTICE_RETRY_MAX`].
+const NOTICE_RETRY: Duration = Duration::from_secs(5);
+const NOTICE_RETRY_MAX: Duration = Duration::from_secs(300);
 
-/// Files notice `kind` with `reason`, Rust's text for the user.
-fn notice_proposal(policy: &PolicyStore, kind: NoticeKind, reason: &str) {
+/// Files notice `kind` with `reason`, Rust's text for the user. A full disk has no room for the notice either, so one
+/// that cannot be filed is tried again while the agent lives.
+fn notice_proposal(policy: &Arc<PolicyStore>, kind: NoticeKind, reason: &str) {
     log::warn!(target: "pidroid::agent", "a source change was not installed: {reason}");
-    if let Err(e) = policy.add_notice(kind, json!({ "reason": reason })) {
-        log::error!(target: "pidroid::agent", "filing the notice: {e}");
-    }
+    let detail = json!({ "reason": reason });
+    let Err(e) = policy.add_notice(kind, detail.clone()) else {
+        return;
+    };
+    log::error!(target: "pidroid::agent", "filing the notice: {e}");
+    let policy = Arc::downgrade(policy);
+    tokio::spawn(async move {
+        let mut wait = NOTICE_RETRY;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(NOTICE_RETRY_MAX);
+            let Some(policy) = policy.upgrade() else {
+                return;
+            };
+            if policy.add_notice(kind, detail.clone()).is_ok() {
+                return;
+            }
+        }
+    });
 }
 
 /// Installs the source change the user approved, whenever one waits ([`crate::jsbuild::install_snapshot`]); a failure is

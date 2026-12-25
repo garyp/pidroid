@@ -65,6 +65,7 @@ use super::proposal::{
 use super::repo::{self, RebasedReport};
 use super::source::{install_base, install_base_unseeded, BaseManifest, BaseTree};
 use crate::broker::Clock;
+use crate::disk_space::DiskSpace;
 
 /// Most paths a notice names.
 const NOTICE_PATHS: usize = 20;
@@ -107,6 +108,8 @@ pub struct ReconcileEnv {
     pub store: Arc<GenerationStore>,
     pub evaluator: Arc<dyn Evaluate>,
     pub clock: Arc<dyn Clock>,
+    /// With storage low a failed replay or check is [`Outcome::Deferred`]: a full disk fails them too.
+    pub disk: DiskSpace,
 }
 
 /// What became of the installed commits.
@@ -549,6 +552,7 @@ pub async fn reconcile_on_start(
     root: &Path,
     evaluator: Arc<dyn Evaluate>,
     clock: Arc<dyn Clock>,
+    disk: DiskSpace,
 ) -> std::io::Result<Option<StartReport>> {
     let at = root.to_path_buf();
     let store = blocking(move || GenerationStore::open(&at).map_err(io_of)).await?;
@@ -557,6 +561,7 @@ pub async fn reconcile_on_start(
         store: Arc::new(store),
         evaluator,
         clock,
+        disk,
     };
     reconcile_inner(&env, false).await
 }
@@ -617,7 +622,12 @@ async fn reconcile_inner(env: &ReconcileEnv, seed: bool) -> std::io::Result<Opti
     else {
         return Ok(read_notice_record(&env.root));
     };
-    let rec = reconcile(env, &meta, &overlay, &base).await;
+    let mut rec = reconcile(env, &meta, &overlay, &base).await;
+    if let Outcome::Failed(why) = &rec.outcome {
+        if env.disk.low(&env.root) {
+            rec.outcome = Outcome::Deferred(why.clone());
+        }
+    }
     let (root, store, now) = (env.root.clone(), env.store.clone(), env.clock.now_ms());
     blocking(move || persist(&root, &store, id, &meta, &base, rec, now))
         .await
@@ -1203,6 +1213,7 @@ mod tests {
             store: Arc::new(GenerationStore::open(f.dir.path()).unwrap()),
             evaluator: ev,
             clock: Arc::new(SystemClock),
+            disk: Default::default(),
         }
     }
 
@@ -1211,6 +1222,27 @@ mod tests {
         let (id, overlay, meta) = env.store.read_active().unwrap().unwrap();
         assert_eq!(id, f.old_id);
         reconcile(&env, &meta, &overlay, &f.new_base).await
+    }
+
+    /// A check that fails while storage is low may have failed for want of room: nothing is set aside, and the same
+    /// failure with room is.
+    #[tokio::test]
+    async fn a_failed_check_on_low_storage_does_not_set_the_edit_aside() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let mut env = env_for(&f, Fake::failing_when(|_| true));
+        env.disk = DiskSpace::new(|_| Ok(0));
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert_eq!(report.generation, None);
+        assert_eq!(report.notice, None);
+        assert_eq!(env.store.list()[0].parked, None);
+        env.disk = DiskSpace::new(|_| Ok(u64::MAX));
+        reconcile_with(&env).await.unwrap();
+        assert!(env.store.list()[0].parked.is_some());
     }
 
     fn parents(store: &gix::Repository, id: &str) -> Vec<String> {
@@ -1847,6 +1879,7 @@ mod tests {
             store: store.clone(),
             evaluator: ev.clone(),
             clock: Arc::new(SystemClock),
+            disk: Default::default(),
         };
         assert_eq!(reconcile_with(&env).await.unwrap(), None);
         // An overlay on the base it was made against.
@@ -1993,6 +2026,7 @@ mod pipeline_tests {
             store: store.clone(),
             evaluator: candidate_env(),
             clock: Arc::new(SystemClock),
+            disk: Default::default(),
         };
         let (_, overlay, meta) = store.read_active().unwrap().unwrap();
         let rec = reconcile(&env, &meta, &overlay, &new_base).await;

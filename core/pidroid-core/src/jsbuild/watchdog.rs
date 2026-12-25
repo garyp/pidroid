@@ -101,6 +101,15 @@ impl BootWatchdog {
         )
     }
 
+    /// [`Self::write`] for a state that lowers the count. When it cannot be written (a full disk), the file is removed
+    /// instead, which still works there: a count that should be lower must not stay to set the generation aside.
+    fn write_or_clear(&self, state: State) -> io::Result<()> {
+        self.write(state).or_else(|e| {
+            log::warn!(target: "pidroid::jsbuild", "writing the boot watchdog state: {e}; forgetting the count");
+            self.clear()
+        })
+    }
+
     /// Counts a start of generation `gen`, durably, before its boot begins.
     pub fn record_start(&self, gen: u64) -> io::Result<()> {
         let s = self.read();
@@ -119,7 +128,7 @@ impl BootWatchdog {
     pub fn record_ok(&self, gen: u64) -> io::Result<()> {
         let s = self.read();
         if s.generation == gen && s.starts > 0 {
-            self.write(State {
+            self.write_or_clear(State {
                 generation: gen,
                 starts: 0,
             })?;
@@ -131,7 +140,7 @@ impl BootWatchdog {
     pub fn forgive(&self, gen: u64) -> io::Result<()> {
         let s = self.read();
         if s.generation == gen && s.starts > 0 {
-            self.write(State {
+            self.write_or_clear(State {
                 generation: gen,
                 starts: s.starts - 1,
             })?;
@@ -163,7 +172,7 @@ impl BootWatchdog {
     /// overlay (its start counted, durably), or a fall-back to the base when that overlay already failed
     /// [`MAX_FAILED_BOOTS`] starts in a row. The fall-back works however the generation's directory looks, and parks the
     /// generation when it can.
-    pub fn begin(&self, store: &GenerationStore) -> io::Result<Begun> {
+    pub fn begin(&self, store: &GenerationStore, record: bool) -> io::Result<Begun> {
         let Some(active) = store.active_generation() else {
             if let Err(e) = self.clear() {
                 log::warn!(target: "pidroid::jsbuild", "clearing the boot watchdog state: {e}");
@@ -184,7 +193,9 @@ impl BootWatchdog {
             }
             return Ok(Begun::FellBack(reason));
         }
-        self.record_start(active)?;
+        if record {
+            self.record_start(active)?;
+        }
         Ok(Begun::Overlay(active))
     }
 }
@@ -227,13 +238,25 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_cannot_be_taken_back_is_forgotten() {
+        let (root, store, dog) = setup();
+        let id = install(&store, "a");
+        store.activate(Some(id)).unwrap();
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
+        // A directory where the rewrite's temporary file goes fails the write, as a full disk does.
+        std::fs::create_dir(root.path().join("js/overlay/boot.tmp")).unwrap();
+        dog.forgive(id).unwrap();
+        assert!(!root.path().join("js/overlay/boot.json").exists());
+    }
+
+    #[test]
     fn one_failed_boot_does_not_park() {
         let (_root, store, dog) = setup();
         let id = install(&store, "one");
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
         // The boot failed: the next start tries the generation again.
         assert_eq!(dog.should_boot_base(), None);
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
         assert_eq!(store.active_generation(), Some(id));
         assert_eq!(store.list()[0].parked, None);
     }
@@ -242,9 +265,9 @@ mod tests {
     fn two_failed_boots_park_and_boot_the_base() {
         let (_root, store, dog) = setup();
         let id = install(&store, "one");
-        dog.begin(&store).unwrap();
-        dog.begin(&store).unwrap();
-        let begun = dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
+        dog.begin(&store, true).unwrap();
+        let begun = dog.begin(&store, true).unwrap();
         let Begun::FellBack(reason) = begun else {
             panic!("{begun:?}")
         };
@@ -255,7 +278,7 @@ mod tests {
         assert_eq!(list[0].parked.as_deref(), Some(reason.text().as_str()));
         assert!(!list[0].active);
         // The base boots from here on, uncounted.
-        assert_eq!(dog.begin(&store).unwrap(), Begun::BaseOnly);
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::BaseOnly);
     }
 
     /// A start recorded with no ok, then a new process (a new watchdog over the same directory).
@@ -263,27 +286,33 @@ mod tests {
     fn a_crash_counts_as_a_failed_boot() {
         let (root, store, dog) = setup();
         let id = install(&store, "one");
-        dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
         drop(dog);
         let dog = BootWatchdog::new(root.path());
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
         let dog = BootWatchdog::new(root.path());
-        assert!(matches!(dog.begin(&store).unwrap(), Begun::FellBack(_)));
+        assert!(matches!(
+            dog.begin(&store, true).unwrap(),
+            Begun::FellBack(_)
+        ));
     }
 
     #[test]
     fn a_good_boot_resets_the_count() {
         let (_root, store, dog) = setup();
         let id = install(&store, "one");
-        dog.begin(&store).unwrap();
-        dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
+        dog.begin(&store, true).unwrap();
         // The second one got through.
         dog.record_ok(id).unwrap();
         assert_eq!(dog.should_boot_base(), None);
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
         // One failure after a good boot is still one failure.
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
-        assert!(matches!(dog.begin(&store).unwrap(), Begun::FellBack(_)));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
+        assert!(matches!(
+            dog.begin(&store, true).unwrap(),
+            Begun::FellBack(_)
+        ));
     }
 
     /// A parked generation is never booted or activated again, even when `active` still names it.
@@ -291,9 +320,9 @@ mod tests {
     fn parked_generation_is_not_reactivated_on_restart() {
         let (root, store, dog) = setup();
         let id = install(&store, "one");
-        dog.begin(&store).unwrap();
-        dog.begin(&store).unwrap();
-        dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
+        dog.begin(&store, true).unwrap();
+        dog.begin(&store, true).unwrap();
         let store = GenerationStore::open(root.path()).unwrap();
         assert_eq!(store.active_generation(), None);
         assert_eq!(
@@ -309,24 +338,24 @@ mod tests {
         );
         assert_eq!(store.active_generation(), None);
         assert!(store.read_active().unwrap().is_none());
-        assert_eq!(dog.begin(&store).unwrap(), Begun::BaseOnly);
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::BaseOnly);
     }
 
     #[test]
     fn base_only_boots_are_never_counted() {
         let (_root, store, dog) = setup();
         for _ in 0..5 {
-            assert_eq!(dog.begin(&store).unwrap(), Begun::BaseOnly);
+            assert_eq!(dog.begin(&store, true).unwrap(), Begun::BaseOnly);
         }
         assert!(!dog.path.exists());
         assert_eq!(dog.should_boot_base(), None);
         // A stale count (the generation was rolled back to the base after failing once) is forgotten by a base boot.
         let id = install(&store, "one");
-        dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
         store.activate(None).unwrap();
-        assert_eq!(dog.begin(&store).unwrap(), Begun::BaseOnly);
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::BaseOnly);
         store.activate(Some(id)).unwrap();
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
         assert_eq!(dog.should_boot_base(), None);
     }
 
@@ -334,25 +363,25 @@ mod tests {
     fn a_count_for_another_generation_is_not_this_ones() {
         let (_root, store, dog) = setup();
         let one = install(&store, "one");
-        dog.begin(&store).unwrap();
-        dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
+        dog.begin(&store, true).unwrap();
         let two = install(&store, "two");
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(two));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(two));
         assert_eq!(dog.should_boot_base(), None);
         store.activate(Some(one)).unwrap();
         // `one` starts from zero again (the count followed `two`).
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(one));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(one));
     }
 
     #[test]
     fn a_start_that_was_not_a_code_fault_is_forgiven() {
         let (_root, store, dog) = setup();
         let id = install(&store, "one");
-        dog.begin(&store).unwrap();
-        dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
+        dog.begin(&store, true).unwrap();
         dog.forgive(id).unwrap();
         assert_eq!(dog.should_boot_base(), None);
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
     }
 
     /// A park that fails after `active` was removed is a warning: the base boots and the notice is still owed.
@@ -360,15 +389,15 @@ mod tests {
     fn a_failing_park_write_still_falls_back() {
         let (_root, store, dog) = setup();
         let id = install(&store, "one");
-        dog.begin(&store).unwrap();
-        dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
+        dog.begin(&store, true).unwrap();
         store.fail_park(true);
-        let begun = dog.begin(&store).unwrap();
+        let begun = dog.begin(&store, true).unwrap();
         assert!(matches!(begun, Begun::FellBack(_)), "{begun:?}");
         assert_eq!(store.active_generation(), None);
         assert_eq!(store.list()[0].parked, None);
         store.fail_park(false);
-        assert_eq!(dog.begin(&store).unwrap(), Begun::BaseOnly);
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::BaseOnly);
         let _ = id;
     }
 
@@ -386,14 +415,18 @@ mod tests {
                     std::fs::write(dir.join("pending"), b"").unwrap();
                 }
             }
-            dog.begin(&store).unwrap();
-            dog.begin(&store).unwrap();
+            dog.begin(&store, true).unwrap();
+            dog.begin(&store, true).unwrap();
             assert!(
-                matches!(dog.begin(&store).unwrap(), Begun::FellBack(_)),
+                matches!(dog.begin(&store, true).unwrap(), Begun::FellBack(_)),
                 "{damage}"
             );
             assert_eq!(store.active_generation(), None, "{damage}");
-            assert_eq!(dog.begin(&store).unwrap(), Begun::BaseOnly, "{damage}");
+            assert_eq!(
+                dog.begin(&store, true).unwrap(),
+                Begun::BaseOnly,
+                "{damage}"
+            );
         }
     }
 
@@ -403,7 +436,7 @@ mod tests {
     fn watchdog_state_survives_power_loss_mid_write() {
         let (root, store, dog) = setup();
         let id = install(&store, "one");
-        dog.begin(&store).unwrap();
+        dog.begin(&store, true).unwrap();
         let before = std::fs::read(&dog.path).unwrap();
         // The write of the second start died after a few bytes of its temp file, before the rename.
         let tmp = dog.path.with_extension("tmp");
@@ -419,7 +452,7 @@ mod tests {
         // The next open sweeps the leftover, and the count is intact.
         let store = GenerationStore::open(root.path()).unwrap();
         assert!(!tmp.exists());
-        assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
+        assert_eq!(dog.begin(&store, true).unwrap(), Begun::Overlay(id));
         assert_eq!(
             dog.read(),
             State {

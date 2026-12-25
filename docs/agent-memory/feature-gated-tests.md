@@ -1,7 +1,7 @@
 ---
 name: Feature-gated tests
 description: Default runs skip feature-gated tests; a new host fn breaks a pinned fixture; a schema bump needs a 2.0.0 migration
-last-checked: 2026-12-22
+last-checked: 2026-12-25
 ---
 
 Some tests are behind Cargo features, and a default `cargo nextest` run skips them. When you change a shared
@@ -19,3 +19,7 @@ after several tasks' focused runs passed):
   `datadir-2.0.0`: it is what 2.0.0 wrote, and `backup.rs` (`format_versions_pinned`, `release_fixture_opens`,
   `export_archive_2_0_0_restores`) opens it to prove the migration. Phase 8 re-captured it after a bump instead
   (2026-12-19), which hid a missing migration until the next rebase (pid-t28a).
+
+The two really-full-disk tests in `source_install.rs` are `#[ignore]`, so neither CI nor `test.sh` runs them. After a
+change to what a full disk does: `mount -t tmpfs -o size=300m tmpfs /tmp/full`, then run the integration tests with
+`PIDROID_FULL_FS_DIR=/tmp/full` and the arguments `source_install::a_really --ignored --test-threads=1`.
