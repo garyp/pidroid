@@ -148,6 +148,18 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// local-network hop).
   static bool _page(UiApproval a) => a.siteAllowed && !a.localNetwork;
 
+  /// A net card Rust offers nothing lasting on: a request asked about every time. Its Allow
+  /// reads "Allow once".
+  static bool _everyTime(UiApproval a) =>
+      a.whatHost != null &&
+      a.onceAllowed &&
+      !a.conversationAllowed &&
+      !a.alwaysAllowed;
+
+  /// The fields a card whose line has a bold part shows without a label: what they are reads
+  /// from the value (a net card's method and URL, a folder card's operation).
+  static const _bare = {'method', 'url', 'operation'};
+
   /// Whether the card shows [scope]'s chip, as Rust says. Every card but a local-network one
   /// shows Always: where Rust does not allow it (`alwaysAllowed`), it is for Deny alone.
   static bool _offers(UiApproval a, UiScope scope) => switch (scope) {
@@ -318,8 +330,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
     );
     final body = theme.textTheme.bodyMedium;
     final line = theme.textTheme.bodyLarge;
-    // A `net` card (Rust names its host) shows its URL alone; a device action's fields keep
-    // their labels.
+    // A card with a bold part (Rust's `whatHost`: a host or a folder) shows its [_bare] fields
+    // unlabelled; the pages a tool says it reads and a device action's fields keep their labels.
     final unlabelled = a.whatHost != null;
     // Always picked where Rust allows no such grant: the card offers Deny alone.
     final denyOnly = _scope == UiScope.always && !a.alwaysAllowed;
@@ -364,7 +376,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 ),
                 for (final f in a.fields) ...[
                   const SizedBox(height: 8),
-                  if (!unlabelled) Text(f.name, style: label),
+                  if (!unlabelled || !_bare.contains(f.name))
+                    Text(f.name, style: label),
                   Directionality(
                     textDirection: TextDirection.ltr,
                     child: SelectableText(
@@ -524,7 +537,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
               ),
               if (denyOnly)
                 ...[]
-              else if (a.localNetwork)
+              else if (a.localNetwork || _everyTime(a))
                 FilledButton(
                   onPressed: allow ? () => _answer(true) : null,
                   child: const Text('Allow once'),

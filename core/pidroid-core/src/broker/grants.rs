@@ -69,8 +69,8 @@ pub struct Grant {
     pub verb: Verb,
     pub path: ResourcePath,
     pub matching: Match,
-    /// A Once lease's pin: the [`Request::args_text`] of its card's request. Only a lease has
-    /// one (B1).
+    /// A Once lease's pin: the [`Request::args_text`] of its card's request, which decides
+    /// what the lease covers ([`Request::covered_by_pin`]). Only a lease has one (B1).
     pub args_pin: Option<String>,
     pub mode: Mode,
     pub scope: GrantScope,
@@ -94,7 +94,7 @@ impl Grant {
     /// a device's address, to which a "site and subdomains" grant (the domain form), made for a
     /// public site, never applies (Task 5 review, Important 1). `thread`: the thread root the
     /// host call is attributed to; a grant that names a conversation applies only to it. An args pin
-    /// applies only to a request with exactly that text.
+    /// applies only to the requests it covers ([`Request::covered_by_pin`]).
     pub(crate) fn applies_to(&self, req: &Request, pinned: bool, thread: Option<&str>) -> bool {
         self.applies_at(req, req.target(), pinned, thread)
     }
@@ -127,7 +127,7 @@ impl Grant {
         if self
             .args_pin
             .as_deref()
-            .is_some_and(|pin| pin != req.args_text())
+            .is_some_and(|pin| !req.covered_by_pin(pin))
         {
             return false;
         }

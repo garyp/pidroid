@@ -1,0 +1,18 @@
+---
+id: pid-b9p5
+status: open
+deps: []
+links: []
+created: 2026-12-25T10:12:46Z
+type: bug
+priority: 1
+tags: [security, core, runtime-js]
+---
+# A lasting answer on a reminder's schedule card also covers scheduled agent runs
+
+schedule_create declares write /schedules/<conversation> for both a reminder and an agent run with a prompt (core/pidroid-core/src/broker/request.rs, Request::schedule). Grants are keyed by verb and path, so a 'This conversation' or '1 hour' permission given on a reminder's card also covers later unattended agent runs, which cost money. Found while fixing pid-0g0f (docs/superpowers/plans/2026-12-25-tinfoil-fetch-approval.md, Other findings).
+
+## Acceptance Criteria
+
+A permission given for a reminder does not allow scheduling an agent run, with a test.
+

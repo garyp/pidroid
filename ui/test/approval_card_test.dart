@@ -655,6 +655,98 @@ void main() {
     expect(answers, [(true, UiScope.once, UiReach.page)]);
   });
 
+  // A request asked about every time: Once is all it can be allowed for, and the pages a
+  // fetch says it reads are labelled as the tool's claim, each address whole.
+  testWidgets('pages_card_labels_each_page_and_allows_once', (tester) async {
+    final answers = <(bool, UiScope, UiReach)>[];
+    final long = 'https://a.example/${'x' * (2000 - 18)}';
+    const what =
+        'tinfoil_web_fetch wants to send a request to websearch.tinfoil.sh, '
+        'and says it will read these 2 pages';
+    await pumpCard(
+      tester,
+      UiApproval(
+        id: 'apr_pages',
+        taskId: 'task_pages',
+        tool: 'tinfoil_web_fetch',
+        what: what,
+        whatTool: 'tinfoil_web_fetch',
+        whatToolAt: 0,
+        whatHost: 'websearch.tinfoil.sh',
+        whatHostAt: what.indexOf('websearch.tinfoil.sh'),
+        fields: [
+          const UiField(name: 'method', value: 'POST'),
+          const UiField(name: 'url', value: 'https://websearch.tinfoil.sh/mcp'),
+          UiField(name: 'tool says it reads', value: long),
+          const UiField(
+            name: 'tool says it reads',
+            value: 'https://b.example/',
+          ),
+        ],
+        createdMs: 1764200000000,
+        onceAllowed: true,
+        conversationAllowed: false,
+        alwaysAllowed: false,
+        siteAllowed: false,
+        localNetwork: false,
+        usesKeys: const [],
+        choices: const [],
+        covered: const [],
+        maxPick: 0,
+      ),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
+      size: const Size(400, 2700),
+    );
+    expect(inCard(find.text('tool says it reads')), findsNWidgets(2));
+    expect(inCard(find.text('method')), findsNothing);
+    expect(inCard(find.text('url')), findsNothing);
+    final shown = tester
+        .widgetList<SelectableText>(inCard(find.byType(SelectableText)))
+        .toList();
+    expect(shown.map((t) => t.data), [
+      'POST',
+      'https://websearch.tinfoil.sh/mcp',
+      long,
+      'https://b.example/',
+    ]);
+    expect(shown.every((t) => t.maxLines == null), isTrue);
+    expect(find.widgetWithText(FilledButton, 'Allow'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow once'));
+    await tester.pumpAndSettle();
+    expect(answers, [(true, UiScope.once, UiReach.page)]);
+  });
+
+  testWidgets('folder_card_shows_its_operation_unlabelled', (tester) async {
+    const what = 'git wants to create and change files in /files/repo';
+    await pumpCard(
+      tester,
+      UiApproval(
+        id: 'apr_folder',
+        taskId: 't1',
+        tool: 'git',
+        what: what,
+        whatTool: 'git',
+        whatToolAt: 0,
+        whatHost: '/files/repo',
+        whatHostAt: what.indexOf('/files/repo'),
+        fields: const [UiField(name: 'operation', value: 'clone')],
+        createdMs: 0,
+        onceAllowed: true,
+        conversationAllowed: true,
+        alwaysAllowed: true,
+        siteAllowed: false,
+        localNetwork: false,
+        usesKeys: const [],
+        choices: const [],
+        covered: const [],
+        maxPick: 0,
+      ),
+    );
+    expect(inCard(find.text('clone')), findsOneWidget);
+    expect(inCard(find.text('operation')), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Allow'), findsOneWidget);
+  });
+
   // G2 (preflight P19): a device link keeps its labelled fields and the bold origin.
   testWidgets('device_link_keeps_labels_and_bold_origin', (tester) async {
     await pumpCard(

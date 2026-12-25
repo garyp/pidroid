@@ -141,9 +141,20 @@ export function netRequest(method: string, url: string): Request {
 /**
  * `request` (a [`netRequest`]) asked about on its own card every time it is made: no standing grant covers it and its
  * card offers only this once (Rust `Request::always_ask`).
+ * A tool that declares a marked request must be replay `"unsafe"`, because a rerun skips the gate.
  */
 export function alwaysAsk(request: Request): Request {
   return { ...request, args: { ...request.args, always_ask: true } };
+}
+
+/**
+ * `request` (a [`netRequest`] of a method that is not `GET` or `HEAD`) marked [`alwaysAsk`], naming the pages the call
+ * says it reads through it: its card lists each, attributed to the tool (Rust `Request::pages`). The call's plain
+ * request of the same method and URL runs under the card's answer.
+ */
+export function readsPages(request: Request, pages: string[]): Request {
+  const marked = alwaysAsk(request);
+  return { ...marked, args: { ...marked.args, pages } };
 }
 
 /** `call /mcp/<server>/<tool>` with the call's arguments. */

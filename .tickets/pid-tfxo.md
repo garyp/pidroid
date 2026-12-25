@@ -6,7 +6,7 @@ links: [pid-jlkp, pid-0g0f]
 created: 2026-12-17T14:44:50Z
 type: task
 priority: 2
-parent: pid-0bg8
+parent: pid-40lr  # Daily reliability and small fixes (2.2.0)
 tags: [ext-providers, tinfoil, owner, tests]
 ---
 # Live check of web_search and web_fetch with a real Tinfoil key
@@ -63,3 +63,15 @@ Review of the status/source-nudge change: cancelled or refused status checks now
 **2026-12-25T09:20:45Z**
 
 Owner, 2026-12-25, released 2.1.0: a results-mode search showed one approval card and the fetch after it showed none. The choice tapped was not reported (1 hour was suggested). The shared-grant finding above is confirmed by code and test, and is filed as pid-0g0f.
+
+**2026-12-25T10:12:46Z**
+
+2026-12-25 (pid-0g0f): check on a phone with a real key what the emulator cannot: after a successful attestation the sealed POST /mcp of a fetch goes out under the fetch card's lease with no second card (core test broker::a_pages_card_lease_covers_the_transport_of_its_call_only stands in); real fetch results, and redirect behaviour (the server follows redirects, which the app does not see); whether chat completions honour web_search_options.external_web_access: false in answer mode.
+
+**2026-12-25T10:47:18Z**
+
+2026-12-25 (code review of pid-0g0f): answer mode sends web_search_options.external_web_access: false so the chat model opens no page. This is unverified against the real server (taken from docs.tinfoil.sh/guides/web-search.md): check that a real answer-mode request reads no page.
+
+**2026-12-25T11:21:10Z**
+
+Before 2.2.0 is released (product manager, 2026-12-25): on a 2.2.0 build with a real Tinfoil key, check that answer mode with external_web_access: false opens no page, along with the fetch card and its single approval. The other checks above may follow.

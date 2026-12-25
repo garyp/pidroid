@@ -1,8 +1,8 @@
 ---
 id: pid-gndu
-status: open
+status: closed
 deps: []
-links: []
+links: [pid-0g0f]
 created: 2026-12-18T10:02:39Z
 type: bug
 priority: 3
@@ -23,3 +23,11 @@ A grant given for a search does not cover a fetch, tested; or the owner decides 
 **2026-12-18T12:53:39Z**
 
 Owner (2026-12-18): a per-tool grant key is fine if easy; it is not (Grant has no tool field: policy schema, broker matching and the Settings grant UI all change), so this stays a known issue for now.
+
+**2026-12-25T10:12:46Z**
+
+2026-12-25: fixed by pid-0g0f (fetch declares its own always-ask request; no per-tool grant key needed). Close this as a duplicate when pid-0g0f closes.
+
+**2026-12-25T11:21:54Z**
+
+2026-12-25: covered by pid-0g0f (closed): tinfoil_web_fetch declares its own always-ask request, so no search grant covers it; test a_search_grant_never_covers_a_fetch in core/pidroid-core/tests/tinfoil_web_tools.rs. Closing as a duplicate.

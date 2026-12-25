@@ -2604,10 +2604,12 @@ void journeys() {
 
   pidroidTest('web_search_asks_first', (tester) async {
     // The Tinfoil web tools are deferred and refuse a call without a Tinfoil key. With one stored (any text: nothing is sent), a
-    // search asks first, naming the host and the query, and Deny sends nothing. The mock model scripts the call.
+    // search asks first, naming the host and the query, and Deny sends nothing. A search allowed Always does not cover a
+    // page fetch, whose card shows each address and allows that call only. The mock model scripts the calls.
     // A real key's responses are checked by hand (ticket pid-tfxo); desktop coverage of this flow is
     // `tinfoil_web_tools.rs`.
     final g = RustGateway();
+    final grantsBefore = {for (final grant in await g.grants()) grant.id};
     await g.setProviderKey('ext-tinfoil', 'throwaway-key');
     try {
       await startApp(tester);
@@ -2635,7 +2637,88 @@ void journeys() {
         () => find.byType(ApprovalCard).evaluate().isEmpty,
         'the card closed',
       );
+
+      // A search allowed Always. The enclave's attestation fetch then asks on its own card, once
+      // per try: deny each, so nothing leaves the device.
+      before = await callTool(tester, 'web_search', {'query': 'tide tables'});
+      final allowed = await cardWith(
+        tester,
+        'Search the web (results) for: tide tables',
+      );
+      final answered = <String>{
+        tester.widget<ApprovalCard>(allowed).approval.id,
+      };
+      await answerCard(tester, allowed, 'Allow', scope: 'Always');
+      final end = DateTime.now().add(const Duration(seconds: 90));
+      while (_answers().length == before) {
+        if (DateTime.now().isAfter(end)) {
+          throw TimeoutException('the search did not end');
+        }
+        await tester.pump(const Duration(milliseconds: 200));
+        final next = tester
+            .widgetList<ApprovalCard>(find.byType(ApprovalCard))
+            .where((c) => !answered.contains(c.approval.id))
+            .firstOrNull;
+        if (next == null) continue;
+        final id = next.approval.id;
+        if (!next.approval.fields.any(
+          (f) => f.value.contains('/.well-known/tinfoil-attestation'),
+        )) {
+          throw StateError('an unexpected card: ${next.approval.what}');
+        }
+        answered.add(id);
+        await answerCard(
+          tester,
+          find.byWidgetPredicate(
+            (w) => w is ApprovalCard && w.approval.id == id,
+          ),
+          'Deny',
+        );
+      }
+
+      // The fetch still asks, on a card that shows both addresses whole.
+      before = await callTool(tester, 'tool_search', {
+        'query': 'tinfoil_web_fetch',
+      });
+      await waitAnswer(tester, before, 'Tool result:');
+      final pages = [
+        'https://example.com/${'tides/' * 40}one',
+        'https://example.org/${'tables/' * 40}two',
+      ];
+      before = await callTool(tester, 'tinfoil_web_fetch', {'urls': pages});
+      final fetch = await cardWith(tester, 'read these 2 pages');
+      for (final shown in ['websearch.tinfoil.sh', 'tool says it reads']) {
+        await waitFor(
+          tester,
+          find
+              .descendant(of: fetch, matching: find.textContaining(shown))
+              .first,
+        );
+      }
+      for (final page in pages) {
+        await waitFor(
+          tester,
+          find.descendant(of: fetch, matching: find.text(page)),
+        );
+      }
+      for (final key in ['scope-1h', 'scope-conversation']) {
+        if (find.byKey(ValueKey(key)).evaluate().isNotEmpty) {
+          throw StateError('a fetch card offers a lasting allow: $key');
+        }
+      }
+      await waitFor(
+        tester,
+        find.descendant(
+          of: fetch,
+          matching: find.widgetWithText(FilledButton, 'Allow once'),
+        ),
+      );
+      await answerCard(tester, fetch, 'Deny');
+      await waitAnswer(tester, before, 'CapabilityDenied');
     } finally {
+      for (final grant in await g.grants()) {
+        if (!grantsBefore.contains(grant.id)) await g.revokeGrant(grant.id);
+      }
       await g.removeProviderCredential('ext-tinfoil');
     }
   });

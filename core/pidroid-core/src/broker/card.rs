@@ -208,11 +208,20 @@ pub fn card_what(tool: &str, req: &Request, pinned: Option<IpAddr>) -> CardWhat 
 
 /// The request as a sentence (the notification's text): the card's line, capitalized.
 pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
+    let pages = req.pages().len();
+    if let Some(host) = req.url().and_then(url_host).filter(|_| pages > 0) {
+        let what = match pages {
+            1 => "a page".to_owned(),
+            n => format!("{n} pages"),
+        };
+        return format!("Send a request to {host} that the tool says reads {what}");
+    }
     capitalize(&request_line(req, pinned).0)
 }
 
 /// [`line`] of request `req`; an always-ask request ([`Request::always_ask`]) says what is
-/// at stake, naming the same host.
+/// at stake, naming the same host. One that names pages ([`Request::pages`]) says the request
+/// is sent there, and that reading them is the tool's claim.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
     let (text, host) = line(
@@ -223,7 +232,20 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
         pinned,
         req.is_folder(),
     );
+    let pages = req.pages().len();
     match host {
+        Some(host) if pages > 0 => {
+            let lead = "send a request to ";
+            let named = &text[host];
+            let what = match pages {
+                1 => "this page".to_owned(),
+                n => format!("these {n} pages"),
+            };
+            (
+                format!("{lead}{named}, and says it will read {what}"),
+                Some(lead.len()..lead.len() + named.len()),
+            )
+        }
         Some(host) if req.always_ask() => {
             let lead = "make a change that may not be reversible at ";
             let start = lead.len();
@@ -246,8 +268,13 @@ fn shown(v: &Value) -> String {
     }
 }
 
+/// The label of a page's row: the address is the tool's claim, which nothing checks against
+/// the request's body.
+const PAGE_FIELD: &str = "tool says it reads";
+
 /// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
-/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first; an
+/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first, then
+/// each of its [`Request::pages`] as what the tool says it reads; an
 /// `mcp` request its `arguments`; a device op the arguments its declaration's `card.fields`
 /// names, when given; every other request none (the line says it all).
 pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, String)> {
@@ -265,6 +292,11 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
                 out.push(("method".into(), req.method().unwrap_or_default().to_owned()));
             }
             out.push(("url".into(), url));
+            out.extend(
+                req.pages()
+                    .into_iter()
+                    .map(|page| (PAGE_FIELD.to_owned(), page.to_owned())),
+            );
             out
         }
         Root::Mcp => vec![("arguments".into(), card_arguments(req.args_text()))],
