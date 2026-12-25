@@ -1,0 +1,333 @@
+# Local (on-device) models: research and recommendations
+
+Date: 2026-12-25. Tickets: `pid-8w56` (this research), `pid-u6m1` (Phase 3 epic). Research only: nothing here was
+built, run or measured.
+
+Marks: **[src]** read in source, a model file or a package; **[doc]** a project's own docs, issue or model card;
+**[web]** search summaries only, the page itself not read; **[inf]** inference, to be checked.
+
+"Lite LM" is Google's LiteRT-LM, which V1 already uses **[src]** (`litertlm-android:0.14.0`).
+
+## 1. Recommendations
+
+1. **Start from PR #97's design, not V1 main and not Ensu.** Keep its engine trait, one-model slot,
+   release-before-load rule, `LlmEvent` wire, catalog with per-variant runtime, llama.cpp chat shim and symbol check.
+2. **Engines are core, not an extension or a builtin** (owner decision 35). A `ModelEngine` trait in the Rust core
+   (spec §7.5), with two engines behind it, both running in `:engine` (item 4):
+   - llama.cpp in Rust: `llama-cpp-2` 0.1.161 plus a rewritten `common_chat_*` shim, which keeps arbitrary tool
+     schemas and the model's own Jinja template. It goes in its own crate and native library, not linked into
+     `pidroid-core`.
+   - LiteRT-LM: its official prebuilt **C API**, called from Rust. The v0.21.0 GitHub release ships
+     `litert_lm_c_api-1.2.0.zip` with headers and `liblitert-lm.so` for Android arm64 and x86_64: 280 `litert_lm_*`
+     symbols under a versioned ABI, including tools, tool choice, message history, thinking config, output limit,
+     finish reason, cancel and the NPU dispatch directory **[src]**. No Kotlin host is needed. This keeps spec §7.5's
+     order, with a small Kotlin host over the Maven AAR as the fallback (the AAR's own `.so` exports only JNI entry
+     points). The C library was inspected, not linked or run; which GPU accelerator libraries to ship beside it (from
+     the `litert` Maven AARs) is for the spike.
+3. **The runtime sees local models as one more pi-ai provider**, registered in `runtime-js` core code, whose stream
+   is backed by host calls shaped like the existing `fetch_open` / `fetch_read` / `fetch_abort`.
+4. **Run the engines in their own `:engine` process from the start.** Both runtimes can abort the process in ways no
+   `try` or `catch_unwind` stops (§3.3). This is earlier than spec §7.5, which starts in-process. In the core,
+   `ModelEngine` is a client speaking one bounded message protocol to `:engine`, and treats its frames as hostile, as
+   it does those of `:runtime` and `:codemode`. A separate process contains crashes, not attacks: unless it is an
+   `isolatedProcess` it shares the app's UID and data. Plan llama.cpp as isolated, with the model passed as a file
+   descriptor.
+5. **Port V1's download engine**, which is a user-initiated data transfer (UIDT) job with OkHttp, not Android's
+   `DownloadManager` (§3.2). Drop the Tauri layer.
+6. **On the Pixel 11 Pro XL, plan for llama.cpp on CPU and LiteRT-LM on GPU or CPU.** Treat the Tensor NPU as
+   experimental: the published G6 build of Gemma 4 E2B appears limited to 4096 tokens of context, and Google's Tensor
+   SDK terms restrict redistribution and publishing benchmarks (§6).
+7. **Catalog:** Gemma 4 E2B on both runtimes first; Qwen3.5 2B and 4B on llama.cpp; E4B only after the memory spike.
+   Qwen3.5 is still the newest Qwen with small sizes: Qwen3.6, 3.8 and 4 start at 27B on Qwen's Hugging Face page
+   **[src]**.
+   Pin every artifact, LiteRT ones included, to a Hugging Face revision, size and SHA-256.
+
+## 2. Decisions for the owner
+
+| # | Decision | Recommendation |
+|---|----------|----------------|
+| A | Ship the Tensor NPU runtime in public releases? | No, not until [LiteRT #13409](https://github.com/google-ai-edge/LiteRT/issues/13409) is answered (§6). Spike it in dev builds only, and keep its numbers out of the repo. |
+| B | "DownloadManager integration": the system `DownloadManager`, or V1's final UIDT engine? | UIDT. V1 replaced `DownloadManager` for resume, metered-network and notification reasons. |
+| C | Engine process isolation now, against spec §7.5's in-process first | A separate `:engine` process now. |
+| D | New dependencies (CLAUDE.md asks first) | Approve LiteRT-LM's C API release zip (pinned by hash), the `litert` GPU libraries from Google Maven (all Google, Apache-2.0) and the `llama-cpp-2` crate (MIT or Apache-2.0). If the Kotlin fallback is needed, `litertlm-android` pulls in `litert-gpu`, `litert-ynnpack`, gson, kotlin-reflect and coroutines. OkHttp is a de facto standard and needs no approval. |
+| E | Copy code from Ensu? | No. It is AGPL-3.0 and this repo has no license file. Borrow ideas only. |
+| F | Which Pixel 11 Pro XL RAM variant is yours? | Needed to set the E4B gate. Please say 12 or 16 GB (Settings > About phone). |
+| G | Vision, audio and speculative decoding (MTP) in the first version? | Defer all three. |
+| H | Allow `developers.google.com`, `www.gsmarena.com` and `en.wikipedia.org` in the cloud environment? | Yes, at least the first: the official LiteRT NPU docs could not be read. |
+
+## 3. V1
+
+### 3.1 What exists
+
+- **V1 main** has the merged LiteRT-LM support (PRs #79-#106). NPU was verified on a Pixel 10 Pro (Tensor G5) with
+  Gemma 4 E2B (#105) **[doc]**.
+- **[PR #97](https://github.com/garyp/pidroid/pull/97)**, open, `claude/local-llm-llama-cpp-2f5ksi@8356e4af`
+  (+21764/-742, 85 files), adds llama.cpp: `LocalLlmEngine` trait, `llama-cpp-2 =0.1.153`, a hand-written C++ shim,
+  four GGUF models, desktop end-to-end tests. No review comments. Validated on an x86_64 emulator only (102/102 Android
+  tests; shim symbol check 1379 defined, 0 undefined); **never on a real phone** **[doc]**.
+- `claude/local-llm-llama-cpp` is an earlier partial attempt; ignore it.
+- `docs/architecture/local-llm.md` (on the PR branch) is the best single description; parts are stale **[src]**.
+
+Code, under `src-tauri/plugins/tauri-plugin-local-llm/` on the PR branch **[src]**:
+
+| Piece | Verdict |
+|-------|---------|
+| `src/engine.rs` (trait, one-engine slot, release before load) | Port, as the core's `ModelEngine` |
+| `src/llama/{model,context,generate,stream_decode}.rs` | Port, against 0.1.161 |
+| `shim/chat_shim.{cpp,h}`, `llama/chat_shim.rs`, `scripts/check-llama-shim-symbols.sh` | Keep the approach; rewrite the shim against current `common/chat.h` |
+| `LiteRtLmEngineHost.kt` (81 KB) | Replace with Rust over the C API; keep it as the reference for prefix-delta and tool-call handling |
+| `src/local-llm/catalog-data.json`, `select-variant.ts`, `scripts/pin-local-models.mjs` | Keep the shape and the GGUF sibling filtering; fix SoC matching (below) |
+| `src/agent/local-llm/{event-adapter,request-mapping,response-text-scanner}` | Reference only; replaced by the pi-ai provider |
+| `scripts/fetch-npu-runtime.sh` | Drop |
+
+**Variant selection bug to fix:** `selectArtifact` hands a vendor's only variant to any device of that vendor, so a
+Tensor G5 build is offered to every Google phone, including the G6 Pixel 11. V1 has no automatic fallback from a
+build that fails to load, and NPU failures can abort the process. Match the exact SoC, and otherwise use the generic artifact **[src]**.
+
+### 3.2 The download plugin
+
+`src-tauri/plugins/tauri-plugin-file-downloader/` **[src]**. Its final form (on V1 main and PR #97) **does not use
+`DownloadManager`**: V1 `docs/superpowers/specs/2026-08-06-uidt-download-engine-design.md` replaced it because
+`DownloadManager`'s bookkeeping was insufficient, it could not truly resume when the user forced a download over a
+metered network, and its notification could not be customised. The earlier `DownloadManager` code is only in history
+(`7574b457`, `5eff30f0`).
+
+- **Reuse as a plain Android library:** `DownloadEngine.kt` (2279 lines: OkHttp, `Range`/`If-Range` resume, orphan
+  sweep, reboot reconcile), `DownloadUidtJobService.kt`, `DownloadEngineBindService.kt`, `DownloadRequestStore.kt`,
+  `DownloadActionReceiver.kt` (pause, resume, cancel), `RangeResume.kt`, `Classification.kt`,
+  `NotificationFormatting.kt`, and the JUnit/Robolectric tests. It runs in its own `:downloader` process.
+  Check `DownloadEngineBindService` against the conditions below.
+- **Drop:** `DownloaderPlugin.kt` (Tauri glue) and the Rust plugin layer; keep the logic of `paths.rs` (staged file,
+  verify, then atomic swap when the catalog re-pins a model).
+- **Change:** store under `filesDir/models`, excluded from backup and from the agent's file system (V1 used external
+  storage only because `DownloadManager` could not write internal storage **[inf]**). Verify SHA-256 *before* moving
+  the file into place (V1 moved first). "Ready" means the file matches the recorded hash, never that a download record
+  says so (the lesson of `claude/qwen3-download-state-bug-t47ajn`).
+- `claude/download-manager-notification-tap-hk3zq3` and `...-t47ajn` fix the old plugin only.
+
+The v2 tree has **no downloader yet**, although spec §6 and §7.1 speak of "the existing downloader" **[src]**. A Kotlin
+downloader makes its own network calls, outside Rust egress. That is acceptable for a trusted Kotlin adapter, which the
+spec already plans, on these conditions:
+
+- Only the trusted UI starts a download, and Rust turns a catalog id into the URL, so an edit to the JavaScript can't
+  change a URL or hash.
+- HTTPS only, redirects limited to named hosts, no credentials, and a free-space check first.
+- Rust checks the SHA-256 and owns "ready".
+- The service is not exported, and the downloader never opens the core's databases.
+
+### 3.3 Workarounds: still needed?
+
+| V1 workaround | Today | Evidence |
+|---------------|-------|----------|
+| NPU dispatch `.so` fetched from a GitHub release, trust-on-first-use hash | **Drop** | Maven `com.google.ai.edge.litert:litert-npu-runtime-google-tensor` 2.5.0 ships `libLiteRtDispatch_GoogleTensor.so` and the compiler plugin, arm64 **[src]** |
+| Hand-written `<uses-native-library libedgetpu_litert.so>` | **Mostly drop** | That AAR's manifest declares it and `libedgetpu_util.so` **[src]**. `libOpenCL.so` and `libvndksupport.so` are still yours (LiteRT-LM Kotlin getting-started) **[doc]** |
+| `useLegacyPackaging = true` | **Probably keep** | `Backend.NPU(nativeLibraryDir)` and llama.cpp dynamic backends both load from a directory; Ensu sets it **[inf]** |
+| Kotlin/KGP patching, `-Xskip-metadata`, coroutine overrides | **Drop** | No Tauri; app is on Kotlin 2.4.21 and litertlm 0.21.0 declares current dependencies **[src]** |
+| `maxTokens` ignored | **Drop** | `ConversationConfig.maxOutputToken`, a finish reason and executor stats exist **[src]** |
+| `enable_thinking` passed twice via `extraContext` | **Drop** | `ThinkingConfig(enableThinking, thinkingTokenBudget)`; the C API has the same **[src]** |
+| Global speculative-decoding flag and capability probe | **Drop** | `speculativeDecodingConfig` (off, on, adaptive); the global flag is deprecated **[src]** |
+| Constrained-decoding flag | **Re-test** | Flag still exists; 0.21.0 uses LLGuidance for tool calls by default **[doc]** |
+| Prefix-delta tracking and rebuild on "rendered template string does not start with previous" | **Keep a fallback** | The check is still in `runtime/conversation/conversation.cc`. `filterChannelContentFromKvCache` may remove one trigger **[src]**/**[inf]** |
+| Scanning replies for inline `<think>` and stray end tokens | **Drop if** only full-template artifacts ship | **[inf]** |
+| Own `gbpeck` conversion of Qwen3 to keep Jinja | **Probably drop** | `litert-community` now publishes Qwen3 and Qwen3.5 conversions; their templates were not checked |
+| Synthesised tool-call ids | **Keep** | Kotlin `ToolCall` has only name and arguments **[src]**; check what the C API's JSON returns |
+| llama.cpp: own shim instead of `llama-cpp-2` tool FFI | **Keep** | `llama-cpp-rs` HEAD exposes no chat or tool parsing **[src]**. The shim's parser signatures are outdated **[inf]** |
+| `build.rs` finding vendored headers by registry path | **Probably keep** | 0.1.161 exposes no header directory **[inf]** |
+| `llama-cpp-2 =0.1.153` pin | **Update** | 0.1.161 (2026-11-03), vendoring llama.cpp `d812350` (v0.6.0, b11429) **[src]** |
+| llama.cpp constrained decoding off (grammar `GGML_ASSERT` abort) | **Risk remains** | `src/llama-grammar.cpp` at `d812350` still has `GGML_ASSERT`/`GGML_ABORT` and now throws `std::runtime_error`; `LlamaSampler::sample` has no C++ catch **[src]**, so either can kill the process **[inf]** |
+| Android NDK and API-level skew, `libc++_shared` | **Mostly drop** | `build.rs` reads the standard NDK and API-level variables; app `minSdk` is 36 **[src]**. New `dynamic-backends` feature builds per-CPU variants |
+| No prefix reuse for Qwen3.5 (recurrent state, thinking dropped on replay) | **Now solvable** | State checkpoints, as Ensu does (§4) |
+
+Keep these lessons: release the old model before loading the next (memory); an 8K context at least (2048 overflowed on
+the agent prompt); surface turn errors rather than an empty reply; verbose native logging was what diagnosed the NPU;
+don't accept a sampled token twice; `n_rs_seq` must not be 0 for recurrent models.
+
+### 3.4 Old sessions
+
+Only partly read: the earliest part reached of the evaluation session and a few late pages of the build session.
+
+- `session_0195P8RvYWSwzEiWVeVY5Hh7` built PR #97; the pages read were mostly CI work. The PR body and
+  `local-llm.md` record its results: the armed grammar ran on the emulator without aborting, but the llama.cpp default
+  stays off until real-device, sampled, multi-model testing; MTP and desktop support have follow-up plans.
+- `session_01Pb8yX7Bev26kJaoKniWTXt` (llama.cpp design):
+  - The owner asked for mostly the same models as on LiteRT-LM, with Qwen3 swapped for Qwen3.5 or 3.6 of similar
+    size.
+  - V1 scoped llama.cpp to text only, single-file quants and no speculative decoding.
+  - Tool-call parsing is inferred from each model's Jinja template, which publishers change: pin GGUFs by revision.
+  - Qwen3.5 GGUFs can bundle MTP weights (Gemma 4's drafter is a separate model).
+  - Google's `wNa8o8` mobile quants are LiteRT-LM only; llguidance could enforce JSON Schema directly.
+- `session_01QEBdpXi3yo54gdsdfuha3t` (NPU): two native libraries were needed. Left open: gating of the "auto" backend,
+  because a native abort defeats the NPU to GPU to CPU fallback.
+
+## 4. Ensu today
+
+`ente-io/ente@2796c2d3` (2026-12-25), **AGPL-3.0** **[src]**. Code: `android/apps/ensu`, `rust/crates/ensu`,
+`rust/crates/assets`.
+
+- **Runtimes:** llama.cpp only (`llama-cpp-2 =0.1.158`, with `mtmd`), **CPU only on Android** (`nGpuLayers = 0`, mmap).
+  Metal on Apple, Vulkan on Linux. No LiteRT-LM.
+- **Build:** `dynamic-backends` on arm64 with `armv8.0_1`, `armv8.2_1`, `armv8.2_2`, `armv8.6_1` only (no armv9 or SME),
+  16 KB alignment check, `useLegacyPackaging`. A build-script TODO says `llama-cpp-sys-2` panics under Cargo 1.100's
+  new build layout and sets `__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1`; expect to hit this.
+- **Models** (Ente's own Hugging Face repos, revision and SHA-256 pinned): more than 8 GiB RAM gets Gemma 4 E2B
+  Q4_K_M (3.1 GB plus 1 GB projector); more than 4 GiB gets LFM2.5-VL-1.6B; else LFM2.5-350M. Also Qwen3.5 0.8B, 2B,
+  4B and Gemma 4 E4B (desktop). Phones offer no choice. Default context about 12000.
+- **Tool calling:** templates recognised by hash and rendered by hand-written code per family (LFM, Gemma, Qwen), with
+  hand-built GBNF; unknown templates get no tools. Built for a few fixed tools, so it does not cover PiDroid's
+  arbitrary tool schemas **[inf]**.
+- **Downloads:** a thin UIDT job for keep-alive and notification; the transfer is in Rust (ranged, parallel, SHA-256).
+- **Ideas worth borrowing:**
+  - State checkpoints in the prompt cache (turn start, turn end, divergence; 128 MiB budget), so hybrid models can
+    rewind.
+  - Memory budgets per operation, and model eviction on memory pressure with a cooldown.
+  - One worker thread per context with `catch_unwind`; fewer generation threads in the background, read from the
+    process's allowed CPU list.
+- Since the earlier report (`docs/egm-review/context/research-llamacpp-rationale-and-ensu.md`): still CPU only and
+  hand-written per family; it now has checkpoints, To Do tools, summaries for long chats, notes and voice.
+
+## 5. LiteRT-LM and llama.cpp today
+
+### LiteRT-LM (v0.21.0, Apache-2.0)
+
+- Android backends: CPU, GPU (OpenCL), NPU (Qualcomm, Google Tensor G5 and G6, MediaTek opt-in) **[src]**/**[web]**.
+- Kotlin API **[src]**: `Engine`/`Conversation`, `sendMessageStream`, `initialMessages` for history replay, manual
+  tool calling, `maxNumTokens`, `prefillPrefaceOnInit`, `Conversation.clone()`, LoRA, embeddings. The C API (§1) covers
+  conversations, tools, thinking, clone, LoRA, embeddings and speculative decoding.
+- Dedicated processors for Gemma 3, Gemma 4, Qwen3, Qwen4; a generic one for others **[src]**.
+- 0.21.0: Qwen4, LLGuidance by default for tool calls, experimental YNNPACK CPU backend, streaming deadlock and
+  timeout fixes **[doc]**.
+- Official [Gemma 4 E2B](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm) (`@c6a1202a`, 2026-12-17,
+  Apache-2.0) **[doc]**:
+
+| Artifact | Bytes |
+|----------|-------|
+| `gemma-4-E2B-it.litertlm` | 2,481,831,936 |
+| `..-gpu.litertlm` | 2,386,877,044 |
+| `.._Google_Tensor_G6.litertlm` | 3,453,960,202 |
+
+  The card gives up to 32k context for CPU and GPU, and notes that Gemini Nano through AICore is Google's recommended
+  production path on supported devices. E4B (3.49 GB; GPU 3.36 GB) has **no official Tensor build**; a
+  [community one](https://huggingface.co/litert-community/Gemma4-E4B-IT-Tensor-NPU) reports running on a
+  Pixel 11 Pro XL at 4096 context **[doc]**.
+
+### llama.cpp (HEAD `5090ef2`; latest tag v1.2.0; MIT)
+
+- `common_chat_*` takes tools, tool choice, thinking, JSON schema and grammar, and returns a lazy grammar with
+  triggers and a parser; Gemma 4 and Qwen3.5 are supported **[src]**. The shim is still the right seam.
+- The crate vendors an older release (b11429) than upstream HEAD; a model needing newer support waits for a crate
+  release.
+- CPU: Arm kernels up to SME2 with runtime detection (`docs/android.md`) **[doc]**; KleidiAI is an off-by-default build
+  option **[src]**.
+- No Tensor TPU backend. Vulkan on the Pixel 10's PowerVR GPU produced only token id 0
+  ([#28502](https://github.com/ggml-org/llama.cpp/issues/28502), closed by the stale bot with no maintainer reply; the
+  reporter got correct output by disabling four Vulkan features) **[doc]**.
+  **Ship CPU only.**
+
+## 6. Pixel 11 Pro XL
+
+| | | Confidence |
+|---|---|---|
+| Chip | Google Tensor G6 | **[src]** LiteRT names `TENSOR_G6` "Pixel 11 Series" |
+| CPU | 1x 4.1 GHz C1-Ultra, 4x 3.4 GHz C1-Pro, 2x 2.65 GHz C1-Pro | **[web]** GSMArena summary |
+| GPU | Imagination IMG CXTP-48-1536 (PowerVR) | **[web]** |
+| NPU ("TPU") | Supported by LiteRT for G6, needs Android 16+; system library `/vendor/lib64/libedgetpu_litert.so` | **[src]** |
+| RAM | 12 or 16 GB depending on storage; sources disagree on which storage tiers get 16 | **[web]** |
+
+- **GPU:** LiteRT-LM's OpenCL path is the only candidate. LiteRT's GPU delegate has handling for
+  this GPU family (CXTP, "Tensor G6") **[src]**, but nothing read shows Gemma 4 running on it.
+- **NPU context:** the start of `gemma-4-E2B-it_Google_Tensor_G6.litertlm` holds graph signatures for 640, 1024, 1536
+  and 4096 only **[src]**, so its context is 4096 **[inf]**. V1 needed about 8K for the agent prompt. As published,
+  the NPU cannot run the agent without a much smaller prompt and tool set.
+- **NPU terms:** the runtime AAR is tagged Apache-2.0, but LiteRT's
+  [Tensor SDK terms](https://github.com/google-ai-edge/LiteRT/blob/main/litert/vendors/google_tensor/TERMS_OF_USE.md)
+  forbid distributing software made with the SDK without Google's written authorisation (4.16), and benchmarking or
+  publishing Tensor performance (4.17, 4.18). Whether this covers an app shipping the AAR is the open question in
+  #13409 (Google replied 2026-12-21 that it will investigate). PiDroid publishes APKs and records measurements in the
+  repo, so both clauses matter.
+- **Benchmarks:** none found for llama.cpp on G6.
+- Spec §7.5 and Phase 3 still name the Pixel 10 Pro for measurements.
+
+## 7. Fit with the current app
+
+The app: Flutter UI, Rust core, QuickJS runtime in an `isolatedProcess`; `minSdk` 36, NDK 30, release ABI arm64-v8a,
+debug also x86_64 **[src]**.
+
+| Layer | What goes there |
+|-------|-----------------|
+| Rust core (`core/`) | `ModelEngine` client; model slot, queue and cancel; catalog, pins and SoC matching; download state and verification; memory policy; host functions `engine_open/read/abort` in their own module, with an interface version bump, authorized as `call /model/<provider>`; no daily money budget for local calls |
+| `:engine` process | Loads either engine: llama.cpp with its shim, and LiteRT-LM over its C API (in the fallback, a Kotlin host). Its own native library, and it never starts the Rust core (nor does `:downloader`). Binder to the core; a crash becomes a turn error, and the core remembers a backend that crashed so it is not retried blindly |
+| Kotlin / Android | Download library in `:downloader`; manifest native libraries; device SoC and RAM facts; keep-alive under `AgentService` |
+| Runtime (`runtime-js`, not `builtins/`) | A pi-ai `createProvider` with its own `stream`/`streamSimple` (start, updates, done or error), beside the custom providers in `src/providers.ts`. pi-ai and pi-durable 1.11.0 are both current |
+| Flutter UI | Model list: download, pause, delete, size, status, backend |
+
+- pi-ai's "Custom Providers" (README) is the upstream seam; nothing needs a fork. Its `llama-cpp-classify` API targets
+  `llama-server` classification and does not apply **[src]**.
+- A local HTTP server with the OpenAI-compatible provider is **not** recommended: Rust egress blocks loopback by
+  default, and any app on the phone can reach a loopback port **[inf]**.
+- **Offline (owner decision 34):** self-modification must work with no network from install. A downloaded model is
+  optional and cannot be that guarantee; nothing in self-modification may require one.
+- **Prompt budget** (spec §7.5 rules still apply): stable prefix; deferred tools with `tool_search` and about 5-10
+  visible; per-model compaction; canonical history. The size of v2's current prompt was not measured here.
+- **Data compatibility:** the model catalog, download records and model directory become stored formats from the first
+  release that ships them.
+
+## 8. Licenses
+
+| Component | License |
+|-----------|---------|
+| LiteRT-LM, LiteRT | Apache-2.0 **[src]** |
+| Tensor NPU runtime | Apache-2.0 tag **plus** the SDK terms in §6 |
+| llama.cpp | MIT **[src]** |
+| `llama-cpp-2` | MIT or Apache-2.0 **[src]** |
+| Ensu | AGPL-3.0: don't copy code **[src]** |
+| Gemma 4 LiteRT repo | Apache-2.0 **[doc]** |
+| Qwen, GGUF and community repos | Check each card when pinning; not checked here |
+
+V1 code is the owner's own repository. Ship third-party notices for whatever is linked.
+
+## 9. Risks, and what only the phone can settle
+
+On-device only (an emulator says nothing):
+
+1. Whether LiteRT-LM's GPU backend loads and produces correct text on the G6's PowerVR GPU.
+2. NPU initialisation on G6, and what a failure looks like.
+3. Prefill and decode speed per runtime and backend against spike 3.1's bar (15 tok/s decode, 200 tok/s prefill),
+   including which llama.cpp CPU variant wins (armv9 and SME against Ensu's armv8 set) and the best thread count.
+4. Peak memory for 2.5-5 GB models under Android 17's memory limiter, and whether the process survives in background.
+5. Tool-call accuracy on PiDroid's real tool set (at least 84 of 100), with thinking off honoured.
+6. Grammar aborts during sampling.
+7. Thermal throttling over a long agent turn.
+8. UIDT resume and metered-network behaviour on a multi-gigabyte download.
+9. Whether an isolated `:engine` process can use the GPU or NPU (probably not **[inf]**), and whether llama.cpp loads
+   a model from a passed file descriptor.
+
+Other risks: both upstreams change fast (re-check versions when work starts); the shim uses llama.cpp's internal C++
+API and breaks on upgrades (the symbol check catches part of this); small models may be too weak for the full agent
+loop.
+
+Not verified: Google Store specs and RAM tiers; Google's LiteRT NPU docs (`developers.google.com` is blocked, as are
+`gsmarena.com` and `wikipedia.org`); third-party reports of PowerVR misdetection and an E4B crash on Tensor G5
+(LiteRT-LM #1681, #2566; LiteRT #12636; search summaries only); template quality of the community Qwen conversions.
+
+## 10. Suggested next steps
+
+1. Owner answers §2; update `pid-u6m1`, spec §7.5 and its "Process layout" proposal, which accepts in-process inference (process split,
+   Pixel 11, NPU and context).
+2. **Spike on the phone, before design:** a throwaway harness for both runtimes with Gemma 4 E2B: GPU and CPU on
+   LiteRT-LM (through the C API from Rust, which also tests that route), CPU on llama.cpp, at 8K context or more, with speed, peak memory and the 100-case tool set. This is spike
+   3.1 with GPU and CPU added and a context floor.
+3. Measure v2's real system prompt and tool schema size; set the context target from it.
+4. Then, as separate tickets: download library; `ModelEngine`, `:engine` process and llama.cpp; LiteRT-LM engine;
+   pi-ai provider and UI; catalog and pin script.
+5. NPU as a later, separate ticket, gated on the terms and on a build with enough context.
+
+## Sources
+
+- V1: this repository's history; `origin/claude/local-llm-llama-cpp-2f5ksi@8356e4af` and V1 `main`.
+- Ensu: <https://github.com/ente-io/ente> `@2796c2d3`.
+- LiteRT-LM: <https://github.com/google-ai-edge/LiteRT-LM> `@fc17a813` (main) and tag v0.21.0 (`a38b996`), its release
+  asset `litert_lm_c_api-1.2.0.zip`; Maven `litertlm-android` 0.21.0.
+- LiteRT: <https://github.com/google-ai-edge/LiteRT> `@5ae4deeb`; Maven `litert` and
+  `litert-npu-runtime-google-tensor` 2.5.0.
+- llama.cpp: <https://github.com/ggml-org/llama.cpp> `@5090ef2`, and `@d812350` as vendored.
+- llama-cpp-rs: <https://github.com/utilityai/llama-cpp-rs> `@6edb00f`; crates.io `llama-cpp-2` 0.1.161.
