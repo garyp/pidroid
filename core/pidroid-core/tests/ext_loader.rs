@@ -361,7 +361,8 @@ async fn tool_name_collision_refused() {
     assert_turned_off(
         &agent,
         "collider",
-        "it failed to load: tool \"write\" is already provided by fs-tools",
+        "it failed to load: PiDroid has its own write tool. Ask the agent to rename this \
+         extension's tool and install it again.",
     );
     let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
@@ -375,6 +376,24 @@ async fn tool_name_collision_refused() {
         tool_details(&agent).await.last().unwrap()["_pidroid"],
         json!({"ext": "fs-tools", "ver": "1.0.0"})
     );
+    within("close", agent.close()).await.unwrap();
+}
+
+/// An extension installed before PiDroid had a tool of the same name is turned off at the next
+/// start, with a notice saying what to do; it stays installed.
+#[tokio::test]
+async fn an_extension_with_a_file_tool_name_is_turned_off_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[with_tool("notes", "delete_file", "")]);
+    let model = model(&[]).await;
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert_turned_off(
+        &agent,
+        "notes",
+        "PiDroid has its own delete_file tool. Ask the agent to rename this extension's tool \
+         and install it again.",
+    );
+    assert_eq!(version(&agent, "notes").version, "1.0.0");
     within("close", agent.close()).await.unwrap();
 }
 

@@ -31,7 +31,7 @@ function root(views) {
 
 test("builtin_views_collected", () => {
   const views = collectToolViews("src/builtins", catalog, m.validatePayload);
-  assert.deepEqual(Object.keys(views["fs-tools@1.0.0"]).sort(), ["edit", "read", "write"]);
+  assert.deepEqual(Object.keys(views["fs-tools@1.0.0"]).sort(), ["delete_file", "edit", "move_file", "read", "write"]);
   assert.deepEqual(views["fs-tools@1.0.0"].write, { displayName: "Write file", icon: "file", summary: "{args.path}" });
   assert.ok(views["web-fetch@1.0.0"].web_fetch.components);
   assert.deepEqual(views["request-grant@1.0.0"].request_grant, {

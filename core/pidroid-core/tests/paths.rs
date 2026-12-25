@@ -26,6 +26,7 @@ fn build(row: &Value) -> Option<ResourcePath> {
     let text = || input.as_str().expect("a string input");
     match row["kind"].as_str().expect("a kind") {
         "fs" => path::fs(text()).ok(),
+        "fsContents" => path::fs_contents(text()).ok(),
         "net" => path::net(&url(text())?).ok(),
         "netOrigin" => path::net_origin(&url(text())?).ok(),
         "netDomain" => path::net_domain(&url(text())?),

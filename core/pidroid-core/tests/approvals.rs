@@ -73,7 +73,10 @@ fn card_for(pending: &[PendingApproval], name: &str) -> PendingApproval {
     assert_eq!(p.request.path().as_str(), format!("/fs/files/{name}"));
     assert_eq!(p.request.to_string(), format!("write /fs/files/{name}"));
     assert!(p.request.args().is_empty());
-    assert_eq!(p.description, format!("Change files at /files/{name}"));
+    assert_eq!(
+        p.description,
+        format!("Change or delete files at /files/{name}")
+    );
     assert_eq!(p.tool, "write");
     assert!(p.once_allowed);
     p
@@ -173,7 +176,7 @@ async fn parallel_calls_do_not_share_a_lease() {
     let card = |path: &str| {
         pending
             .iter()
-            .find(|p| p.description == format!("Change files at {path}"))
+            .find(|p| p.description == format!("Change or delete files at {path}"))
             .unwrap_or_else(|| panic!("no card for {path}: {pending:?}"))
             .clone()
     };
@@ -1370,7 +1373,7 @@ async fn pending_what_and_details() {
         ),
         (
             "fs",
-            "write wants to change files at /files/notes.md",
+            "write wants to change or delete files at /files/notes.md",
             Some("/files/notes.md"),
             vec![],
         ),
