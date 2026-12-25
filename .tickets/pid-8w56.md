@@ -1,6 +1,6 @@
 ---
 id: pid-8w56
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T11:52:06Z

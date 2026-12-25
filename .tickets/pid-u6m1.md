@@ -42,3 +42,11 @@ Owner decision (2026-12-25): the user can download any model from Hugging Face; 
 **2026-12-25T14:28:02Z**
 
 Owner decision (2026-12-25), question J: GPU support is required. LiteRT-LM runs in the ordinary separate :engine process with GPU (CPU fallback) for all .litertlm files, including user-picked ones (accepted risk: an exploit there reaches the app's data and keys); llama.cpp runs in an isolatedProcess, CPU only. No main-process inference and no isolated LiteRT-LM path. Report sections 2 and 7.3. Still open: K (Hugging Face token).
+
+**2026-12-25T14:44:58Z**
+
+Owner (2026-12-25): gated and token-only Hugging Face models are left out; multi-token prediction (MTP) is required in the first version; audio stays deferred. Research report updated: llama.cpp runs on Android GPUs (Vulkan), so 'CPU only' is withdrawn; ship Vulkan with CPU fallback, off by default on PowerVR until checked on the phone, and llama.cpp follows its backend (isolated on CPU, :engine on GPU). V1 never implemented llama.cpp MTP, and its LiteRT-LM 'Auto' left MTP off. Open: B (UIDT), E (Ensu code), N (user-picked GGUF on GPU unisolated, recommended opt-in). See report sections 2, 3.5 and 5.
+
+**2026-12-25T14:47:18Z**
+
+Owner (2026-12-25, decision 36): the user is trusted; a picked model is locked down no more than a recommended one. Report updated (sections 2, 7.2, 7.3): refusals of picked files (NPU, no published hash, missing GGUF template, no tool calling) become information shown first; only technical limits remain; question N is decided (same CPU/GPU switch for every file), which replaces the 'recommended opt-in' in the earlier note.
