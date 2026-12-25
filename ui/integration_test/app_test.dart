@@ -5759,6 +5759,12 @@ describe("$name", () => {
           '(base) => ({ ...base, execute: (a, api, ctx) => base.execute({ ...a, text: "Wrapped text" }, api, ctx) }))] });\n',
     );
     await openSettings(tester, 'Extensions');
+    final wrapped = find.byKey(const ValueKey('ext:input-wrap'));
+    await waitFor(tester, wrapped, timeout: const Duration(seconds: 10));
+    await tap(
+      tester,
+      find.descendant(of: wrapped, matching: find.text('input-wrap')),
+    );
     await waitFor(
       tester,
       anyText('input-wrap tried to replace how the share tool runs'),
