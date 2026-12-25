@@ -1568,6 +1568,8 @@ impl Agent {
     pub async fn start(cfg: AgentConfig) -> Result<Self, AgentError> {
         let (disk, root) = (cfg.disk.clone(), cfg.data_dir.clone());
         let status = cfg.js_status.clone();
+        // A retry may end before it loads any code (no key yet), so it cannot count on the load to clear this.
+        status.set(crate::jsbuild::JsStatus::Idle);
         match Self::start_here(cfg).await {
             Err(e) if storage_may_be_why(&e) && disk.low(&root) => {
                 log::error!(target: "pidroid::agent", "the start failed with storage low: {e}");

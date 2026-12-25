@@ -1699,6 +1699,23 @@ async fn a_boot_on_low_storage_clears_an_earlier_failed_start() {
     }
 }
 
+/// A start clears the failure an earlier one left, also when it ends before it loads any code: the failed-load screen
+/// shows for as long as that status stands.
+#[tokio::test]
+async fn a_start_clears_the_failure_an_earlier_one_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = pidroid_core::jsbuild::JsStatusHub::default();
+    status.set(pidroid_core::jsbuild::JsStatus::Failed {
+        message: AgentError::StorageFull.to_string(),
+        retryable: true,
+    });
+    let mut cfg = config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    cfg.js_status = status.clone();
+    cfg.origin_rewrites = vec![("https://example.com".into(), "https://example.org".into())];
+    assert!(Agent::start(cfg).await.is_err());
+    assert_eq!(status.get(), pidroid_core::jsbuild::JsStatus::Idle);
+}
+
 /// A version turned on while storage is low that does not start is not set aside: what ran before runs again, and it
 /// can be turned on again with room.
 #[tokio::test]
