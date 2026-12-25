@@ -102,6 +102,9 @@ class ExtensionCard extends StatefulWidget {
 
 class _ExtensionCardState extends State<ExtensionCard>
     with CutInstall<ExtensionCard> {
+  /// What is being installed, repeated by the buttons of a tall card.
+  final _summaryKey = GlobalKey();
+
   /// An answer is in flight or was given; both buttons stay disabled.
   bool _busy = false;
   bool _showAll = false;
@@ -189,7 +192,9 @@ class _ExtensionCardState extends State<ExtensionCard>
     return ArmedButtons(
       shieldHost: widget.host,
       contentKey: (widget.held, _contentKey(p)),
-      builder: (context, armed) => TrustedFrame(
+      armsAtEnd: true,
+      summaryKey: _summaryKey,
+      builder: (context, armed, tall) => TrustedFrame(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -225,10 +230,7 @@ class _ExtensionCardState extends State<ExtensionCard>
                   const SizedBox(height: 4),
                   if (p.capabilities.isEmpty) Text('None', style: body),
                   for (final c in p.capabilities)
-                    Text(
-                      '${_marker(c.change)} ${c.tool}: ${c.request}',
-                      style: body,
-                    ),
+                    Text(_capability(c), style: body),
                   if (p.providers.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     Text('Model providers', style: label),
@@ -362,6 +364,26 @@ class _ExtensionCardState extends State<ExtensionCard>
               const SizedBox(height: 8),
               Text(error, style: body?.copyWith(color: scheme.error)),
             ],
+            if (tall) ...[
+              const SizedBox(height: 12),
+              KeyedSubtree(
+                key: _summaryKey,
+                child: Column(
+                  key: const ValueKey('tall-summary'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (p.capabilities.isEmpty)
+                      Text('Capabilities: none', style: body),
+                    for (final c in p.capabilities)
+                      Text(_capability(c), style: body),
+                    for (final m in p.providers)
+                      for (final line in m.lines) Text(line, style: body),
+                    // Last, so the name is by the buttons however long the lists are.
+                    Text(title, style: theme.textTheme.titleSmall),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             // Wraps: "Install without seeing N lines" may not fit beside Reject.
             Wrap(
@@ -397,6 +419,9 @@ class _ExtensionCardState extends State<ExtensionCard>
       ),
     );
   }
+
+  static String _capability(UiCapabilityChange c) =>
+      '${_marker(c.change)} ${c.tool}: ${c.request}';
 
   /// A capability declaration's change from the previous version: `+` added, `−` removed,
   /// a space when it is the same.

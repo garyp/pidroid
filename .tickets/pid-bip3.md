@@ -1,6 +1,6 @@
 ---
 id: pid-bip3
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-24T17:49:10Z

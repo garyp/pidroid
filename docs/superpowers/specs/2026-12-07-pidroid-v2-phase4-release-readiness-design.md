@@ -215,6 +215,14 @@ under [Left to the planner](#left-to-the-planner).
   - **Arming (C2):** each approval card and install card ignores taps for 600 ms after it first becomes visible
     (measured from the first frame in which the card is fully on screen), and again after any change to its
     content. The buttons show disabled during that time. Notification actions keep `setAuthenticationRequired`.
+    A card taller than the space it scrolls in never fits fully on screen; it counts when it fills that space.
+    Skill and source cards also count when their end, with the buttons, is visible and they fill at least half of
+    that space. A tall approval card repeats Rust's request line (and, on a picker card, how many items are
+    selected) by the buttons, and a tall extension card repeats the capabilities, model providers, name and
+    version. These two count only at their end, with that repeat on screen; a repeat too long to fit does not
+    block the card, and its last lines (the request line or the name) sit by the buttons. Other armed buttons have
+    no end rule. Arming guards against accidental taps; it does not guarantee that everything a card lists has
+    been on screen.
   - **Overlays (C3):** `MainActivity` sets `filterTouchesWhenObscured` on the Flutter view. While a trusted card is
     on screen it also calls `window.setHideOverlayWindows(true)`, under the normal permission
     `HIDE_OVERLAY_WINDOWS`. Both are Android platform APIs, so no new library.

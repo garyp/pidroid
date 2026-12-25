@@ -531,7 +531,7 @@ class _ConfirmSheetState extends State<_ConfirmSheet> {
       padding: const EdgeInsets.all(16),
       child: ArmedButtons(
         contentKey: (server, authHost),
-        builder: (context, armed) => Column(
+        builder: (context, armed, _) => Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
