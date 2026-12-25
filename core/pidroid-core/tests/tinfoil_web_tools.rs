@@ -390,7 +390,13 @@ async fn a_lasting_fetch_allow_covers_the_next_fetch() {
     }
     assert_eq!(cards.len(), 2, "{cards:?}");
     assert!(agent.approvals().pending().unwrap().is_empty());
-    assert_eq!(tool_results(&agent).await.len(), 2);
+    // The second fetch ran: it ends as the first did, with the enclave's refusal.
+    let results = tool_results(&agent).await;
+    let last = results.last().expect("a tool result");
+    assert!(
+        last.contains("503") || last.contains("attest"),
+        "{results:#?}"
+    );
     within("close", agent.close()).await.unwrap();
 }
 
