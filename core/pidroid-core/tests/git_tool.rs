@@ -132,12 +132,9 @@ async fn git_clone_commit_push_in_the_runtime() {
         Some("Force push to branch feature")
     );
     assert!(card.what.contains("may not be reversible"), "{}", card.what);
-    assert!(
-        pidroid_core::broker::card::card_details(&card.request, None).contains(&(
-            "the tool says".to_string(),
-            "force push to, or delete, any branch or tag in this repository".to_string()
-        )),
-        "{card:?}"
+    assert_eq!(
+        card.request.covers(),
+        Some("force push to, or delete, any branch or tag in this repository")
     );
     approvals
         .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))

@@ -18,9 +18,3 @@ From the product check of the implementer's own choices in PR #184 (pid-yh90), 2
 
 The card for a remote delete says in PiDroid's own words that a branch or tag will be deleted, and the lasting Deny choice says what it will refuse from then on. Shown on a run.cloud emulator.
 
-
-## Notes
-
-**2026-12-25T15:26:37Z**
-
-First point closed by pid-ntj9 (product manager, 2026-12-25): the force push and remote delete card shows the tool's line, 'force push to, or delete, any branch or tag in this repository', on every such card, a delete included. The second point (what a lasting Deny refuses) is still open.

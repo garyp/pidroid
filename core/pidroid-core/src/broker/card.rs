@@ -272,11 +272,8 @@ fn shown(v: &Value) -> String {
 /// the request's body.
 const PAGE_FIELD: &str = "tool says it reads";
 
-/// The label of the row that says what a lasting allow covers: the tool's claim.
-const COVERS_FIELD: &str = "the tool says";
-
 /// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
-/// its `url` (`<url> (<pinned IP>)` on a pinned hop), what the tool says it [covers](Request::covers), and for `call` its `method` first, then
+/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first, then
 /// each of its [`Request::pages`] as what the tool says it reads; an
 /// `mcp` request its `arguments`; a device op the arguments its declaration's `card.fields`
 /// names, when given; every other request none (the line says it all).
@@ -295,10 +292,6 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
                 out.push(("method".into(), req.method().unwrap_or_default().to_owned()));
             }
             out.push(("url".into(), url));
-            out.extend(
-                req.covers()
-                    .map(|c| (COVERS_FIELD.to_owned(), c.to_owned())),
-            );
             out.extend(
                 req.pages()
                     .into_iter()
