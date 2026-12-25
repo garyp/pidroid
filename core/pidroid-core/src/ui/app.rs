@@ -1851,6 +1851,16 @@ impl App {
         self.cfg.agent.run_notices.subscribe()
     }
 
+    /// A watcher of [`App::watch_run_notices`] could not hand `notice` on
+    /// ([`crate::ui_runs::RunNotices::hand_back`]).
+    pub(crate) fn hand_back_run_notices(
+        &self,
+        notice: UiRunNotice,
+        rx: tokio::sync::broadcast::Receiver<UiRunNotice>,
+    ) {
+        self.cfg.agent.run_notices.hand_back(notice, rx);
+    }
+
     /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.
     /// A second answer to the same approval is [`crate::broker::BrokerError::AlreadyAnswered`]
     /// (the UI treats it as done).

@@ -85,6 +85,28 @@ void main() {
     expect(find.text('tapper: Failed: kaput'), findsNothing);
   });
 
+  testWidgets('run_notice_naming_no_extension_is_the_text_alone', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    gateway.runNoticesController.add(
+      const UiRunNotice(
+        conversationId: '7',
+        ext: '',
+        level: 'error',
+        message: "An extension's action didn't run. Try again.",
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(
+      find.text("An extension's action didn't run. Try again."),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('shows_status_and_error', (tester) async {
     final gateway = FakeGateway();
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));

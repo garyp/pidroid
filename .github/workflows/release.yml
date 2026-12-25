@@ -1,10 +1,12 @@
 # The signed release APK (app.pidroid, arm64-v8a). docs/release/checklist.md is the release
 # procedure. A release's notes are its docs/CHANGELOG.md entry and the APK's checksums.
 # - A push to main that changes versionName (ui/android/app/build.gradle.kts) to one with no
-#   v<versionName> tag builds the APK and publishes it as a GitHub Release, creating the tag. So
-#   merging a version-bump pull request releases.
+#   v<versionName> tag builds the APK and saves it as a draft GitHub Release on that commit, in
+#   place of any older draft of the version. Publishing the draft, once the tests pass, releases it
+#   and creates the tag.
 # - A manual run builds the APK of the chosen branch as a workflow artifact; with `publish` (main
-#   only) it releases the current versionName, e.g. after a release run that failed.
+#   only) it drafts the release of the current versionName, e.g. after a release run that failed or
+#   a fix to a draft's code.
 name: Release
 
 on:
@@ -14,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish a GitHub Release of this versionName (main only; it must have no release yet)
+        description: Draft a GitHub Release of this versionName (main only; it must not be published yet)
         type: boolean
         default: false
 
@@ -95,7 +97,7 @@ jobs:
     # PIDROID_KEY_PASSWORD) and its alias (the variable PIDROID_KEY_ALIAS) live in this environment.
     environment: release
     permissions:
-      contents: write # gh release create (and its tag)
+      contents: write # the draft release (and listing drafts)
       packages: read # the Anytype bridge client from GitHub Packages
     env:
       NAME: ${{ needs.version.outputs.name }}
@@ -184,12 +186,43 @@ jobs:
             ${{ steps.files.outputs.dir }}/*.zip
           retention-days: 7
 
-      - name: GitHub Release
+      - name: Draft GitHub Release
         if: needs.version.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           dir="${{ steps.files.outputs.dir }}"
           { scripts/changelog-section.sh "$NAME"; echo; cat "$dir/notes.md"; } >"$dir/release-notes.md"
-          gh release create "v$NAME" --target "$GITHUB_SHA" --title "PiDroid $NAME" \
-            --notes-file "$dir/release-notes.md" "$dir"/*.apk "$dir"/*.zip
+          # A draft has no tag, so an earlier one of this version is found in the releases list
+          # (releases/tags/<tag> answers published releases only) and replaced.
+          drafts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.draft and .tag_name == \"v$NAME\") | .id")"
+          # The version job checked for the tag before the build, which takes long enough for an
+          # older draft to have been published since. ls-remote exits 2 when there is no such ref.
+          found=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$NAME" >/dev/null || found=$?
+          if [ "$found" != 2 ]; then
+            echo "::error::v$NAME was released during this run, or its tag cannot be checked (ls-remote exit $found)"
+            exit 1
+          fi
+          for id in $drafts; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+            echo "replaced the earlier draft of v$NAME (release $id)" >>"$GITHUB_STEP_SUMMARY"
+          done
+          created=0
+          gh release create "v$NAME" --draft --target "$GITHUB_SHA" --title "PiDroid $NAME" \
+            --notes-file "$dir/release-notes.md" "$dir"/*.apk "$dir"/*.zip || created=$?
+          if [ "$created" != 0 ]; then
+            # A failed upload leaves a draft behind that lacks files: delete this run's, so that
+            # nobody publishes it.
+            partial="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq ".[] | select(.draft and .tag_name == \"v$NAME\" and .target_commitish == \"$GITHUB_SHA\") | .id")" ||
+              echo "::warning::cannot list the releases: delete any draft of v$NAME by hand"
+            for id in $partial; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" ||
+                echo "::warning::cannot delete the partial draft of v$NAME (release $id): delete it by hand"
+            done
+            echo "::error::gh release create failed (exit $created)"
+            exit "$created"
+          fi
+          echo "draft of v$NAME saved: publish it once the tests pass (docs/release/checklist.md)" >>"$GITHUB_STEP_SUMMARY"

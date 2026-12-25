@@ -126,7 +126,7 @@ During development, run focused tests: `cargo nextest run -p <crate>` in `core/`
 `flutter test` in `ui/`.
 
 On-device checks run on emulators via `scripts/emulator-selftest.sh <suite>` (the debug APK's in-app self-tests)
-and `scripts/emulator-release.sh` (a signed-release rehearsal). See [ui/android/README.md](ui/android/README.md)
+and `scripts/emulator-release.sh` (the upgrade test from the last release). See [ui/android/README.md](ui/android/README.md)
 for build types (debug, dev, release) and [ui/android/TESTING.md](ui/android/TESTING.md) for device testing.
 `scripts/release-check.sh` vets a release APK; the release steps are in
 [docs/release/checklist.md](docs/release/checklist.md).
@@ -152,7 +152,7 @@ UI design review, per-conversation surface panes, binary files and projects. On-
 deferred.
 
 Open work is tracked as tickets in `.tickets/`; run `scripts/tk ready` to see what can start. What a user accepts
-by running PiDroid 2.0 (prompt injection, budget limits, MCP trust and more) is listed in
+by running PiDroid (prompt injection, budget limits, MCP trust and more) is listed in
 [docs/release/known-limits.md](docs/release/known-limits.md).
 
 ## Contributing

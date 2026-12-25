@@ -1,0 +1,19 @@
+---
+id: pid-u32i
+status: open
+deps: []
+links: []
+created: 2026-12-25T02:54:49Z
+type: bug
+priority: 3
+parent: pid-40lr
+tags: [core, flaky]
+---
+# Flaky: some integration tests fail when cargo test runs them in one process
+
+Seen 2026-12-25 with cargo test --features test-hooks --test integration over source_install, app, js_boot and more: signin_mcp_app::no_token_exposure (panic at signin_mcp_app.rs:55), and once each source_install crash_between_generation_write_and_restart_boots_the_new_generation_once, rollback_to_base_only_and_to_an_older_generation and restore_under_a_newer_apk_replays_the_generation. Each passes run on its own. cargo nextest, which runs a process per test, was not tried. Likely shared process globals.
+
+## Acceptance Criteria
+
+The named tests pass when run with the others, or the cause is recorded.
+

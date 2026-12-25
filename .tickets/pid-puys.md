@@ -1,6 +1,6 @@
 ---
 id: pid-puys
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-24T21:56:34Z

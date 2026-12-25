@@ -43,6 +43,7 @@ frb_hidden! {
     pub mod device;
     pub mod convert;
     pub mod diag;
+    pub mod disk_space;
     pub mod egress;
     pub mod export;
     pub mod ext;

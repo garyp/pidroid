@@ -17,6 +17,13 @@
 //! function, which sends a transient message naming the run's extension ([`RunNotices`]); the
 //! extension is the route's, found from the call's lease, never the runtime's claim.
 //!
+//! A run its gate refuses (its route expired, was lost with the process or does not match) has no
+//! lease and no record, so the runtime reports it with `ui_run_refused`, and Rust words the
+//! message. It names the extension only if it is a built-in or an installed one. A gate call that
+//! fails, which can be a rerun's after the handler did some of its work, gets words that leave
+//! open what ran. A process that
+//! starts again can refuse a run before the UI watches, so such a message waits for a watcher.
+//!
 //! A run's dialog (`ctx.ui.custom` and the dialogs built on it) is stored in its row
 //! (`ui_custom_show`, [`RunRoutes::show_input`]) while the run sleeps on it, so it outlives
 //! the agent and the process. A conversation shows one at a time, the oldest request first
@@ -32,7 +39,7 @@
 //! each of them in that order (`review:1`, `review:2`), and each listed command's id names its extension, so running
 //! it (`App::run_command`) starts a command run of the extension that registered it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -529,29 +536,79 @@ fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, Poli
 
 /// The transient messages of extension runs ([`UiRunNotice`]): one hub per app, shared by every
 /// agent it starts ([`crate::agent::AgentConfig::run_notices`]), so a watcher keeps its stream
-/// across agent restarts. A message nobody watches when it is sent is lost.
+/// across agent restarts. A message sent while nothing subscribes is lost, except a refused run's
+/// and one a watcher could not hand on ([`RunNotices::hand_back`]), which wait for the next.
 #[derive(Clone)]
-pub struct RunNotices(broadcast::Sender<UiRunNotice>);
+pub struct RunNotices {
+    live: broadcast::Sender<UiRunNotice>,
+    /// Messages kept for the next watcher. Locked around every subscribe and hold, so none falls
+    /// between the two.
+    held: Arc<Mutex<VecDeque<UiRunNotice>>>,
+}
 
 impl Default for RunNotices {
     fn default() -> Self {
-        Self(broadcast::channel(RUN_NOTICE_BACKLOG).0)
+        Self {
+            live: broadcast::channel(RUN_NOTICE_BACKLOG).0,
+            held: Arc::default(),
+        }
     }
 }
 
 impl RunNotices {
-    /// The messages sent from now on.
+    /// The messages sent from now on, after any held ones.
     pub fn subscribe(&self) -> broadcast::Receiver<UiRunNotice> {
-        self.0.subscribe()
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let rx = self.live.subscribe();
+        for notice in held.drain(..) {
+            self.send(notice);
+        }
+        rx
     }
 
     fn send(&self, notice: UiRunNotice) {
         // No watcher: the message is dropped, as a snackbar nobody sees would be.
-        let _ = self.0.send(notice);
+        let _ = self.live.send(notice);
+    }
+
+    /// Sends `notice`, or, with no watcher, keeps it for the next one.
+    fn send_or_hold(&self, notice: UiRunNotice) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(broadcast::error::SendError(notice)) = self.live.send(notice) {
+            hold(&mut held, notice);
+        }
+    }
+
+    /// A watcher received `notice` on `rx` and could not hand it on (its UI is gone). With no
+    /// other watcher, which would have them, `notice` and all still queued on `rx` are held.
+    /// `rx` is dropped before the lock goes, so no send or subscribe falls in between.
+    pub(crate) fn hand_back(&self, notice: UiRunNotice, mut rx: broadcast::Receiver<UiRunNotice>) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if self.live.receiver_count() > 1 {
+            return;
+        }
+        hold(&mut held, notice);
+        loop {
+            match rx.try_recv() {
+                Ok(notice) => hold(&mut held, notice),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => break,
+            }
+        }
+        drop(rx);
     }
 }
 
-/// How many run messages a slow watcher may fall behind before it loses the oldest.
+/// Keeps `notice` for the next watcher, the newest [`RUN_NOTICE_BACKLOG`] of them.
+fn hold(held: &mut VecDeque<UiRunNotice>, notice: UiRunNotice) {
+    if held.len() == RUN_NOTICE_BACKLOG {
+        held.pop_front();
+    }
+    held.push_back(notice);
+}
+
+/// How many run messages a slow watcher may fall behind before it loses the oldest, and how many
+/// are held while none watches.
 const RUN_NOTICE_BACKLOG: usize = 16;
 
 #[derive(serde::Deserialize)]
@@ -594,6 +651,67 @@ pub(crate) fn notice_host_fn(broker: Arc<Broker>, notices: RunNotices) -> HostFn
                 level: level.to_owned(),
                 message: notice_message(&args.message, args.failed),
             });
+            Ok("{}".to_string())
+        }
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RefusedArgs {
+    conversation_id: String,
+    ext: String,
+    /// The gate call failed, so Rust gave no verdict.
+    #[serde(default)]
+    unanswered: bool,
+}
+
+/// The message for a run of `ext` in `conversation` whose gate did not let it go on. `known`:
+/// whether `ext` is a built-in or an installed extension; any other name is not shown (`ext` is
+/// then empty). `unanswered`: the gate call failed rather than refused the run, which may be a
+/// rerun whose handler already acted, so the words do not say that nothing ran.
+fn refused_notice(conversation: String, ext: String, known: bool, unanswered: bool) -> UiRunNotice {
+    let ext = if known { ext } else { String::new() };
+    let message = match (unanswered, known) {
+        (false, true) => "Didn't run. Try again.",
+        (false, false) => "An extension's action didn't run. Try again.",
+        (true, true) => "May not have finished. Check before trying again.",
+        (true, false) => "An extension's action may not have finished. Check before trying again.",
+    };
+    UiRunNotice {
+        conversation_id: conversation,
+        ext,
+        level: "error".to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+/// Host function `ui_run_refused` `{conversationId, ext, unanswered?}` -> `{}`: the gate of a run
+/// of `ext` in that conversation refused it, or, `unanswered`, its call failed. Such a run has no
+/// lease, so all are the runtime's claim: `known`
+/// says whether `ext` may be named. Sends the message on `notices`, holding it until a watcher
+/// takes it.
+pub(crate) fn refused_host_fn(
+    notices: RunNotices,
+    known: impl Fn(&str) -> bool + Send + Sync + 'static,
+) -> HostFn {
+    let known = Arc::new(known);
+    json_host_fn(move |json: String| {
+        let notices = notices.clone();
+        let known = known.clone();
+        async move {
+            let args: RefusedArgs = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ui_run_refused arguments: {e}"))?;
+            if !crate::ui::conversation::valid_conversation_id(&args.conversation_id) {
+                return Err("invalid: conversationId is not a conversation id".into());
+            }
+            let known = known(&args.ext);
+            notices.send_or_hold(refused_notice(
+                args.conversation_id,
+                args.ext,
+                known,
+                args.unanswered,
+            ));
             Ok("{}".to_string())
         }
     })
@@ -826,6 +944,89 @@ pub fn read_live_runs(policy_db: &Path, conversation: &str) -> Result<Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn message(n: usize) -> UiRunNotice {
+        refused_notice("2".into(), format!("ext{n}"), true, false)
+    }
+
+    fn drained(rx: &mut broadcast::Receiver<UiRunNotice>) -> Vec<UiRunNotice> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn a_held_message_goes_once_to_the_next_watcher() {
+        let notices = RunNotices::default();
+        for n in 0..=RUN_NOTICE_BACKLOG {
+            notices.send_or_hold(message(n));
+        }
+        // The newest are kept.
+        let got = drained(&mut notices.subscribe());
+        assert_eq!(got.len(), RUN_NOTICE_BACKLOG);
+        assert_eq!(got[0], message(1));
+        assert!(drained(&mut notices.subscribe()).is_empty());
+    }
+
+    /// A watcher whose UI is gone still subscribes until a message reaches it.
+    #[test]
+    fn an_undelivered_message_is_held_unless_another_watcher_has_it() {
+        let notices = RunNotices::default();
+        let mut gone = notices.subscribe();
+        notices.send_or_hold(message(1));
+        notices.send_or_hold(message(2));
+        notices.hand_back(gone.try_recv().unwrap(), gone);
+        assert_eq!(drained(&mut notices.subscribe()), [message(1), message(2)]);
+
+        let mut gone = notices.subscribe();
+        let mut live = notices.subscribe();
+        notices.send_or_hold(message(3));
+        notices.hand_back(gone.try_recv().unwrap(), gone);
+        assert_eq!(drained(&mut live), [message(3)]);
+        assert!(drained(&mut notices.subscribe()).is_empty());
+    }
+
+    /// A watcher that fell behind still hands back the newest.
+    #[test]
+    fn a_lagged_watcher_hands_back_what_is_still_queued() {
+        let notices = RunNotices::default();
+        let mut gone = notices.subscribe();
+        notices.send_or_hold(message(0));
+        let first = gone.try_recv().unwrap();
+        for n in 1..=RUN_NOTICE_BACKLOG + 1 {
+            notices.send_or_hold(message(n));
+        }
+        notices.hand_back(first, gone);
+        let got = drained(&mut notices.subscribe());
+        assert_eq!(got.last(), Some(&message(RUN_NOTICE_BACKLOG + 1)));
+        assert_eq!(got.len(), RUN_NOTICE_BACKLOG);
+    }
+
+    /// A name Rust does not know is not shown.
+    #[test]
+    fn refused_notice_names_only_a_known_extension() {
+        let named = refused_notice("2".into(), "acme".into(), true, false);
+        assert_eq!(
+            (named.ext.as_str(), named.message.as_str()),
+            ("acme", "Didn't run. Try again.")
+        );
+        let unnamed = refused_notice("2".into(), "not one".into(), false, false);
+        assert_eq!(unnamed.ext, "");
+        assert_eq!(
+            unnamed.message,
+            "An extension's action didn't run. Try again."
+        );
+        // A failed gate call claims neither way.
+        let named = refused_notice("2".into(), "acme".into(), true, true);
+        assert_eq!(
+            (named.ext.as_str(), named.message.as_str()),
+            ("acme", "May not have finished. Check before trying again.")
+        );
+        let unnamed = refused_notice("2".into(), "not one".into(), false, true);
+        assert_eq!(unnamed.ext, "");
+        assert_eq!(
+            unnamed.message,
+            "An extension's action may not have finished. Check before trying again."
+        );
+    }
 
     /// 2.0.0's `policy.db` (the release fixture's) has no runs until the store migrates it.
     #[test]
