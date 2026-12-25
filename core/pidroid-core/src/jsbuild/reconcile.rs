@@ -42,7 +42,8 @@
 //! [`CandidateReport::retryable`]; the store could not be read from disk) says nothing about the code, so it parks
 //! nothing and files no item: the original code boots for this start (`active` is cleared, and a record names the
 //! generation, [`DEFERRED_FILE`]), and the next start puts the generation back and checks again. A failed start
-//! counts as a try when the last counted one is at least [`DEFERRED_SPACING_MS`] old. At [`DEFERRED_TRIES`] tries the
+//! counts as a try when the last counted one is at least [`DEFERRED_SPACING_MS`] old and storage is not low. At
+//! [`DEFERRED_TRIES`] tries the
 //! check is given up: the generation is parked and the Inbox says so
 //! ([`UpdateNotice::Unchecked`]), so a phone that can never run it does not build a candidate at every start.
 //!
@@ -640,13 +641,15 @@ async fn reconcile_inner(env: &ReconcileEnv, seed: bool) -> std::io::Result<Opti
         return Ok(read_notice_record(&env.root));
     };
     let mut rec = reconcile(env, &meta, &overlay, &base).await;
+    // Asked once, so the outcome and the count of tries agree.
+    let low = env.disk.low(&env.root);
     if let Outcome::Failed(why) = &rec.outcome {
-        if env.disk.low(&env.root) {
+        if low {
             rec.outcome = Outcome::Deferred(why.clone());
         }
     }
     let (root, store, now) = (env.root.clone(), env.store.clone(), env.clock.now_ms());
-    blocking(move || persist(&root, &store, id, &meta, &base, rec, now))
+    blocking(move || persist(&root, &store, id, &meta, &base, rec, now, low))
         .await
         .map(Some)
 }
@@ -694,6 +697,7 @@ fn persist(
     base: &BaseTree,
     rec: Reconciled,
     now_ms: u64,
+    low: bool,
 ) -> std::io::Result<StartReport> {
     let repo_commit = base.manifest.repo_commit.clone();
     let set_aside = |notice: UpdateNotice, why: String| -> std::io::Result<StartReport> {
@@ -723,8 +727,11 @@ fn persist(
                     base: repo_commit.clone(),
                     ..Deferred::default()
                 });
-            record.count(now_ms);
-            if record.attempts >= DEFERRED_TRIES {
+            // A check that did not run for want of room is no try at it.
+            if !low {
+                record.count(now_ms);
+            }
+            if !low && record.attempts >= DEFERRED_TRIES {
                 let report = set_aside(
                     UpdateNotice::Unchecked {
                         base: repo_commit,
@@ -1346,6 +1353,52 @@ mod tests {
         env.disk = DiskSpace::new(|_| Ok(u64::MAX));
         reconcile_with(&env).await.unwrap();
         assert!(env.store.list()[0].parked.is_some());
+    }
+
+    /// Starts whose check does not run on low storage never count, however far apart; with room the count goes on.
+    #[tokio::test]
+    async fn low_storage_starts_never_give_the_check_up() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        reconcile_with(&env_at(&f, DEFERRED_SPACING_MS))
+            .await
+            .unwrap();
+        for start in 2..3 * u64::from(DEFERRED_TRIES) {
+            let mut env = env_at(&f, start * DEFERRED_SPACING_MS);
+            env.disk = DiskSpace::new(|_| Ok(0));
+            reconcile_with(&env).await.unwrap();
+            assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 1);
+            assert_eq!(env.store.list()[0].parked, None);
+            assert_eq!(env.store.active_generation(), None);
+        }
+        reconcile_with(&env_at(&f, 100 * DEFERRED_SPACING_MS))
+            .await
+            .unwrap();
+        assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
+    }
+
+    /// The generation is deactivated only once the record that brings it back is written.
+    #[tokio::test]
+    async fn a_record_that_cannot_be_written_leaves_the_generation_active() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        // A directory where the record goes: writing it fails.
+        std::fs::create_dir_all(deferred_path(f.dir.path()).join("in the way")).unwrap();
+        for low in [0, u64::MAX] {
+            let mut env = env_at(&f, DEFERRED_SPACING_MS);
+            env.disk = DiskSpace::new(move |_| Ok(low));
+            reconcile_with(&env).await.unwrap_err();
+            assert_eq!(env.store.active_generation(), Some(f.old_id));
+            assert_eq!(env.store.list()[0].parked, None);
+        }
     }
 
     fn parents(store: &gix::Repository, id: &str) -> Vec<String> {
