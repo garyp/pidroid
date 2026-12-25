@@ -102,7 +102,7 @@ test("install_extension_checks_then_installs_before_stamp", () => {
     [[{ A: ext("other", ["x"]) }], {}, 'entry 0 must export one extension named "greeter"'],
     [[{ A: ext("greeter", ["x"]), B: ext("greeter", ["y"]) }], {}, 'entry 0 must export one extension named "greeter"'],
     [[{}], {}, 'entry 0 must export one extension named "greeter"'],
-    [[{ A: ext("greeter", ["write"]) }], {}, 'tool "write" is already provided by fs-tools'],
+    [[{ A: ext("greeter", ["write"]) }], {}, "PiDroid has its own write tool. Ask the agent to rename this extension's tool and install it again."],
     [[{ A: ext("greeter", ["x", "x"]) }], {}, 'tool "x" is already provided by greeter'],
     [[{ A: ext("greeter", ["x"]) }], { y: [] }, 'capabilities name "y", which greeter does not define'],
   ];

@@ -349,7 +349,13 @@ pub(super) fn remove(
 ) -> Result<Value, FsError> {
     let (p, at) = parts(vfs, r)?;
     refuse_tree_root(r, at)?;
-    vfs.authorize(r, FsOp::Write, call)?;
+    // The kind is not looked up before the call is authorized, so every recursive remove asks
+    // for the contents.
+    if recursive {
+        vfs.authorize_contents(r, call)?;
+    } else {
+        vfs.authorize(r, FsOp::Write, call)?;
+    }
     let SharedAt::In { tree, rel } = at else {
         unreachable!("refused above")
     };

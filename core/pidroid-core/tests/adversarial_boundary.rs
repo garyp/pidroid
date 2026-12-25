@@ -1139,7 +1139,8 @@ fn non_canonical_requests() -> Vec<(&'static str, Value)> {
         ("fs .", read("/fs/files/./a.md")),
         ("fs //", read("/fs/files//a.md")),
         ("fs // after the root", read("/fs//files/a.md")),
-        ("fs trailing /", read("/fs/files/a/")),
+        ("fs trailing //", read("/fs/files/a//")),
+        ("fs mount trailing /", read("/fs/files/")),
         // Percent-encoded dots and slashes, where a parser decodes them.
         (
             "net %2e%2e",
