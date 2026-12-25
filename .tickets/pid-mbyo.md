@@ -31,3 +31,7 @@ Product acceptance (2026-12-25): accepted, with three additions: show in Setting
 **2026-12-25T23:36:54Z**
 
 2026-12-25: built and in review. Before merging: wait for the 2.2.0 release, then check on an emulator that an extension installed on the 2.2.0 release APK, whose wrap was stopped, works after updating to this build (product acceptance addition 3; not done, because 2.2.0 is not released yet). The Inbox notice 2.2.0 filed stays until dismissed.
+
+**2026-12-25T23:37:57Z**
+
+2026-12-25: product accepted PR 228 at 8166be03. Before merge, after 2.2.0: (1) emulator update from the released 2.2.0 APK with a picture of the Settings row naming the wrapped tools, sent to the product manager thread; (2) scripts/test.sh on the final commit. Leave 2.2.0's 'stopped' Inbox notice alone.
