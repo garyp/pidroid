@@ -79,6 +79,8 @@ PiDroid.
 - **A change to the A2UI component catalog needs a new version of PiDroid.** The app draws those components. Every
   other built-in change (tools, tool views, skills, what extensions may import) works from the phone.
 - **An import from outside the shipped npm files fails.** An edit can use only the package files PiDroid carries.
+- **A change carried over by an update is checked, not proven.** PiDroid builds it and runs its own tests on it, and a
+  feature you changed can still fail when you use it.
 - **One version of your changes is active at a time.**
 - **Sharing a change needs a remote that has the commit PiDroid was built from.** The AI fetches `origin/main` and
   cherry-picks its commits onto it before it pushes a branch.

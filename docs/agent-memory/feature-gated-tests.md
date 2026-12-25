@@ -12,7 +12,9 @@ Two pinned fixtures that only test.sh's `--features pidroid-core/test-hooks` wor
 after several tasks' focused runs passed):
 
 - A new host function: add its name, in sorted place, to `core/pidroid-core/tests/fixtures/host_table.txt`
-  (`approvals.rs` `no_host_fn_answers_approvals`, `ext_propose.rs` `no_runtime_path_installs`).
+  (`approvals.rs` `no_host_fn_answers_approvals`, `ext_propose.rs` `no_runtime_path_installs`), and add it to
+  `core/pidroid-core/tests/host_functions.txt` (`interface_pin.rs`; a removed name stays there and is listed in
+  `RETIRED_HOST_FUNCTIONS`).
 - A schema version bump of any stored format (`policy.db`, `surfaces.db`, ...): 2.0.0 is released, so the bump
   needs a migration from 2.0.0's version (AGENTS.md, "Data compatibility"). For `policy.db` and `surfaces.db`, add the
   change to `SINCE_2_0_0` and to the migration in their open; never edit `SCHEMA` (2.0.0's, frozen). Never re-capture

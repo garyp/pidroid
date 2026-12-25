@@ -7,6 +7,7 @@ pub mod card;
 pub mod derived;
 pub mod generations;
 pub mod git;
+mod host_compat;
 pub mod install;
 pub mod overlay;
 pub mod pipeline;
@@ -36,6 +37,7 @@ pub use derived::{
 pub use generations::{
     GenMeta, GenSummary, GenerationStore, SmokeResult, SmokeResults, OVERLAY_VERSION,
 };
+pub use host_compat::RETIRED_HOST_FUNCTIONS;
 pub use install::{
     install_snapshot, list_generations, set_generation, set_generation_offline, InstallEnv,
     InstallError, InstallHost, RestartFailure,

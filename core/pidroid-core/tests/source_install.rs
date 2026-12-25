@@ -1212,42 +1212,24 @@ async fn a_merge_commit_in_the_chain_counts_as_a_conflict() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// An interface-version change: nothing is replayed or built, and the item lists every commit's files.
+/// An interface-version change: the commits are replayed, built, checked and installed as in any update.
 #[tokio::test]
-async fn interface_change_lists_every_commit() {
+async fn interface_change_carries_the_edits_over() {
     let dir = tempfile::tempdir().unwrap();
     pidroid_core::jsbuild::install_base(dir.path()).unwrap();
     let fs = base_text(dir.path(), FS_SEARCH);
-    let pkg = base_text(dir.path(), FS_SEARCH_PACKAGE);
-    an_update(
+    let u = an_update(
         dir.path(),
-        &[
-            ("First", &[(FS_SEARCH, plus(fs, "\n// mine\n"))]),
-            (
-                "Second",
-                &[
-                    (FS_SEARCH_PACKAGE, plus(pkg, "\n")),
-                    ("README.md", Some("mine\n".into())),
-                ],
-            ),
-        ],
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
         -1,
     );
     let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
     let agent = restart(dir.path(), cfg).await;
-    assert_eq!(active(dir.path()), None);
-    let notices = update_notices(&agent);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0]["result"], "conflict");
-    assert_eq!(notices[0]["subject"], "First");
-    assert_eq!(
-        notices[0]["files"],
-        json!([
-            "README.md",
-            format!("runtime-js/{FS_SEARCH}"),
-            format!("runtime-js/{FS_SEARCH_PACKAGE}"),
-        ])
-    );
+    let meta = active_meta(dir.path());
+    assert_eq!(meta.base_commit, u.base.repo_commit);
+    assert_eq!(meta.interface, u.base.interface_version);
+    assert!(active_file(dir.path(), FS_SEARCH).ends_with("// mine\n"));
+    assert_eq!(update_notices(&agent)[0]["result"], "applied");
     within("close", agent.close()).await.unwrap();
 }
 

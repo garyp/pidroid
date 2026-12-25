@@ -22,9 +22,11 @@ use crate::common;
 
 use common::{test_config, within};
 use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::jsbuild::RETIRED_HOST_FUNCTIONS;
 use pidroid_core::waker::RecordingPlatform;
 use pidroid_runtime::bundle::INTERFACE_VERSION;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::Path;
 use test_support::ScriptedServer;
 
@@ -151,6 +153,29 @@ async fn smoke_host_groups_cover_the_host_table() {
     assert_eq!(
         groups, known,
         "the host table's groups and the smoke suite's differ (names: {names:?})"
+    );
+}
+
+/// Every host function any release has had is listed in `host_functions.txt`. One the table has lost is listed in
+/// [`RETIRED_HOST_FUNCTIONS`], so that an update sets aside the user's edits that call it.
+#[tokio::test]
+async fn removed_host_functions_are_listed_as_retired() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let names = host_names(dir.path(), &server).await;
+    let ever: BTreeSet<&str> = include_str!("host_functions.txt").lines().collect();
+    let have: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    let retired: BTreeSet<&str> = RETIRED_HOST_FUNCTIONS.iter().copied().collect();
+    assert_eq!(
+        have.intersection(&retired).collect::<Vec<_>>(),
+        Vec::<&&str>::new(),
+        "a retired host function is back"
+    );
+    assert_eq!(
+        have.union(&retired).copied().collect::<BTreeSet<_>>(),
+        ever,
+        "add a new host function to tests/host_functions.txt; add a removed or renamed one to \
+         RETIRED_HOST_FUNCTIONS (src/jsbuild/host_compat.rs) and keep it in the file"
     );
 }
 
