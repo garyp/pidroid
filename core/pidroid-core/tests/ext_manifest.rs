@@ -368,3 +368,23 @@ fn manifest_reads_providers() {
         refused(|v| v["pidroid"]["providers"] = json!({"demo": {"name": "Demo", "origins": []}}));
     assert!(e.starts_with("pidroid.providers.demo"), "{e}");
 }
+
+/// `pages` puts "the tool says it reads" on a network card, which no extension's template may
+/// write: a literal network path takes no arguments, and a placeholder path, whose arguments
+/// are checked only once filled, may not name `pages`. An MCP tool's own `pages` argument is
+/// not that.
+#[test]
+fn refuses_pages_in_request_templates() {
+    for args in [
+        json!({"always_ask": true, "method": "POST", "url": "https://s.example/mcp", "pages": ["https://a.example/"]}),
+        json!({"pages": "{args.pages}"}),
+    ] {
+        for path in ["/net/https/example.s/mcp", "{args.path}"] {
+            let e = with_requests(json!([{"verb": "call", "path": path, "args": args}]))
+                .expect_err(path);
+            assert!(e.contains("[0].args"), "{e}");
+        }
+    }
+    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"pages": "{args.pages}"}}]))
+        .unwrap();
+}
