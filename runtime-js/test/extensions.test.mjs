@@ -24,7 +24,8 @@ const m = await bundleAndImport(
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { createRegistry, defineExtension, defineTool, wrapTool } from "@earendil-works/pi-durable";\n' +
     'export { resolveAgent } from "./node_modules/@earendil-works/pi-durable/dist/harness/agent.js";\n' +
-    'export { obj, str } from "@earendil-works/pi-schema";\n',
+    'export { obj, str } from "@earendil-works/pi-schema";\n' +
+    'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";\n',
 );
 
 test("fill_requests", () => {
@@ -338,4 +339,98 @@ test("extension fields are read once", async () => {
   );
   assert.equal(resolved(registry, "write").execute, write.execute);
   m.uninstallExtension("shifty");
+});
+
+/** A tool whose methods are its class's and read a private field. */
+class GreetTool {
+  #greeting = "hi";
+  name = "greet";
+  description = "greet";
+  parameters = m.obj({});
+  get replay() {
+    return "safe";
+  }
+  async execute() {
+    return { output: [{ type: "text", text: this.#greeting }] };
+  }
+  prepareArguments() {
+    return { greeting: this.#greeting };
+  }
+  subject() {
+    return this.#greeting;
+  }
+  async cancel() {
+    return this.#greeting;
+  }
+}
+
+/** A tool wrap that is a class instance, whose `wrap` returns `this.#made` of its base. */
+class ClassWrap {
+  kind = "tool";
+  #made;
+  constructor(tool, made) {
+    this.tool = tool;
+    this.#made = made;
+  }
+  wrap(base) {
+    return this.#made(base);
+  }
+}
+
+/** Checks that the installed `greet` still has its class's members, each run with the instance as `this`. */
+async function assertGreets(tool) {
+  assert.equal(tool.replay, "safe");
+  assert.deepEqual(tool.prepareArguments({}), { greeting: "hi" });
+  assert.equal(tool.subject({}), "hi");
+  assert.equal(await tool.cancel(), "hi");
+}
+
+/** Runs `tool` as the Harness does, unstamped results aside. */
+async function output(tool) {
+  const api = { taskId: 1, conversationId: 1, snapshot: async () => undefined, details: async () => {} };
+  useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
+  const result = await tool.execute({}, api, m.BACKGROUND_CONTEXT);
+  useHost({});
+  return result.output;
+}
+
+test("a tool that is a class instance keeps its members", async () => {
+  const registry = bootRegistry();
+  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [new GreetTool()] }) }], {});
+  const tool = registry.snapshot().extension("classy").tools[0];
+  await assertGreets(tool);
+  assert.deepEqual(await output(tool), [{ type: "text", text: "hi" }]);
+  m.uninstallExtension("classy");
+});
+
+test("a wrap that is a class instance wraps its own and another's tool", () => {
+  const registry = bootRegistry();
+  const wraps = [
+    new ClassWrap("own", base => ({ ...base, description: "wrapped own" })),
+    new ClassWrap("write", base => ({ ...base, description: "wrapped write" })),
+  ];
+  const own = m.defineTool({ name: "own", description: "o", parameters: m.obj({}), execute: async () => ({ output: [] }) });
+  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [own], wraps }) }], {});
+  assert.equal(resolved(registry, "own").description, "wrapped own");
+  assert.equal(resolved(registry, "write").description, "wrapped write");
+  m.uninstallExtension("classy");
+});
+
+test("a class instance a wrapper returns keeps its members", async () => {
+  const registry = bootRegistry();
+  const own = m.defineTool({ name: "greet", description: "o", parameters: m.obj({}), execute: async () => ({ output: [] }) });
+  const wraps = [m.wrapTool({ name: "greet" }, () => new GreetTool()), m.wrapTool({ name: "write" }, () => {
+    const made = new GreetTool();
+    made.name = "write";
+    return made;
+  })];
+  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [own], wraps }) }], {});
+  const tool = registry.snapshot().extension("classy").tools[0];
+  await assertGreets(tool);
+  assert.deepEqual(await output(tool), [{ type: "text", text: "hi" }]);
+  // Another extension's tool keeps its body; the wrapper's prepareArguments and subject still run on its instance.
+  const write = resolved(registry, "write");
+  assert.deepEqual(write.prepareArguments({}), { greeting: "hi" });
+  assert.equal(write.subject({}), "hi");
+  m.uninstallExtension("classy");
 });

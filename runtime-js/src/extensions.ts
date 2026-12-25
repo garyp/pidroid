@@ -101,13 +101,31 @@ type Wrap = NonNullable<Extension["wraps"]>[number];
 type ToolWrap = Extract<Wrap, { kind: "tool" }>;
 
 /**
+ * A plain object with every member of `original`, its class's included, each read once. Methods run with `original`
+ * as `this`, so private fields and state they share keep working, and every member is the copy's own property, so it
+ * survives a spread. An extension's tools and wraps are its own objects, whose properties may read differently each
+ * time: only a copy of one is checked and installed.
+ */
+function readOnce<T extends object>(original: T): T {
+  const members = new Map<PropertyKey, unknown>();
+  for (let o: object | null = original; o !== null && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+    for (const key of Reflect.ownKeys(o)) {
+      if (key === "constructor" || members.has(key)) continue;
+      const value: unknown = Reflect.get(o, key, original);
+      members.set(key, typeof value === "function" ? value.bind(original) : value);
+    }
+  }
+  return Object.fromEntries(members) as T;
+}
+
+/**
  * `tool` with the wraps its own extension has for it applied. They go inside the stamp (`stampTool`), so the input
  * checked against the approval is what the Harness passes, and what a wrapper then hands its own tool is its business.
  */
 function wrapOwn(tool: ToolRegistration, wraps: Wrap[]): ToolRegistration {
   return wraps.reduce((inner, w) => {
     if (w.kind !== "tool" || w.tool !== tool.name) return inner;
-    const made = { ...w.wrap({ ...inner }) };
+    const made = readOnce(w.wrap({ ...inner }));
     if (made.name !== tool.name) throw new Error(`Wrapper renamed ${tool.name} to ${made.name}`);
     return made;
   }, tool);
@@ -121,7 +139,7 @@ function wrapOwn(tool: ToolRegistration, wraps: Wrap[]): ToolRegistration {
  */
 function keepBody(w: ToolWrap): Wrap {
   return wrapTool({ name: w.tool } as ToolRegistration, base => {
-    const { description, parameters, prepareArguments, subject } = w.wrap({ ...base });
+    const { description, parameters, prepareArguments, subject } = readOnce(w.wrap({ ...base }));
     return { ...base, description, parameters, prepareArguments, subject };
   });
 }
@@ -179,15 +197,13 @@ export function installExtension(
     if (exts.length !== 1 || exts[0].name !== name) throw new Error(`entry ${i} must export one extension named "${name}"`);
     return exts[0];
   });
-  // An extension's tools and wraps are its own objects, whose properties may read differently each time: each is
-  // copied here, once, and only the copy is checked and installed.
   const ext: Extension = {
     ...found[0],
     name,
-    tools: found.flatMap(e => e.tools ?? []).map(t => ({ ...t })),
+    tools: found.flatMap(e => e.tools ?? []).map(readOnce),
     sections: found.flatMap(e => e.sections ?? []),
     hooks: found.flatMap(e => e.hooks ?? []),
-    wraps: found.flatMap(e => e.wraps ?? []).map(w => ({ ...w })),
+    wraps: found.flatMap(e => e.wraps ?? []).map(readOnce),
     tasks: found.flatMap(e => e.tasks ?? []),
   };
   const tools = (ext.tools ?? []).map(t => t.name);
