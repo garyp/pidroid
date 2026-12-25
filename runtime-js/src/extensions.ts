@@ -107,7 +107,7 @@ type ToolWrap = Extract<Wrap, { kind: "tool" }>;
 function wrapOwn(tool: ToolRegistration, wraps: Wrap[]): ToolRegistration {
   return wraps.reduce((inner, w) => {
     if (w.kind !== "tool" || w.tool !== tool.name) return inner;
-    const made = w.wrap({ ...inner });
+    const made = { ...w.wrap({ ...inner }) };
     if (made.name !== tool.name) throw new Error(`Wrapper renamed ${tool.name} to ${made.name}`);
     return made;
   }, tool);
@@ -179,13 +179,15 @@ export function installExtension(
     if (exts.length !== 1 || exts[0].name !== name) throw new Error(`entry ${i} must export one extension named "${name}"`);
     return exts[0];
   });
+  // An extension's tools and wraps are its own objects, whose properties may read differently each time: each is
+  // copied here, once, and only the copy is checked and installed.
   const ext: Extension = {
     ...found[0],
     name,
-    tools: found.flatMap(e => e.tools ?? []),
+    tools: found.flatMap(e => e.tools ?? []).map(t => ({ ...t })),
     sections: found.flatMap(e => e.sections ?? []),
     hooks: found.flatMap(e => e.hooks ?? []),
-    wraps: found.flatMap(e => e.wraps ?? []),
+    wraps: found.flatMap(e => e.wraps ?? []).map(w => ({ ...w })),
     tasks: found.flatMap(e => e.tasks ?? []),
   };
   const tools = (ext.tools ?? []).map(t => t.name);
