@@ -30,3 +30,7 @@ Owner, 2026-12-25: known limits need not be added to each release's notes, so th
 **2026-12-25T08:26:31Z**
 
 Owner, 2026-12-25: tried the back gesture several times with the composer open in a chat on the phone, and it worked fine. Items 38, 39, 39a and 40 stay open.
+
+**2026-12-25T09:20:45Z**
+
+Owner, 2026-12-25, on 2.1.0: the item 40 check (old history, a reply with the saved key, a write allowed once) worked fine. 39a: no overlay app installed, so not run yet; an app opened as a bubble stayed visible over the shielded screens, which is expected (System UI draws bubbles, setHideOverlayWindows does not hide them, and a tap on one goes to the bubble, not through it). Items 38, 39 and 39a stay open.
