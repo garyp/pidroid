@@ -133,7 +133,10 @@ fn line(
         Root::Fs => {
             let vfs = path.vfs_path().unwrap_or_default();
             match verb {
-                Verb::Write => bold("change files at ", vfs),
+                Verb::Write => match path.contents_of() {
+                    Some(folder) => bold("delete or move everything in ", folder),
+                    None => bold("change or delete files at ", vfs),
+                },
                 _ => bold("read ", vfs),
             }
         }
@@ -315,8 +318,12 @@ pub fn grant_sentence(g: &Grant) -> String {
         Root::Fs => {
             let x = path.vfs_path().unwrap_or_default();
             match (g.verb, exact) {
-                (Verb::Write, true) => format!("Change {x}"),
-                (Verb::Write, false) => format!("Change files in {x} and below"),
+                (Verb::Write, true) if path.contents_of().is_some() => {
+                    let folder = path.contents_of().unwrap_or_default();
+                    format!("Delete or move everything in {folder}")
+                }
+                (Verb::Write, true) => format!("Change or delete {x}"),
+                (Verb::Write, false) => format!("Change or delete files in {x} and below"),
                 (_, true) => format!("Read {x}"),
                 (_, false) if mount_root(x) => format!("Read all of {x}"),
                 (_, false) => format!("Read files in {x} and below"),
@@ -434,7 +441,7 @@ pub fn grant_status(g: &Grant, now_ms: u64, offset_secs: i32) -> String {
 pub fn template_line(t: &Template) -> String {
     match &t.target {
         TemplateTarget::File(f) => match t.verb {
-            Verb::Write => format!("change files at {f}"),
+            Verb::Write => format!("change or delete files at {f}"),
             _ => format!("read {f}"),
         },
         TemplateTarget::Url(u) => {

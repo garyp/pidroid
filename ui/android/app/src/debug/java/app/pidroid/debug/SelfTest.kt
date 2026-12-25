@@ -206,9 +206,10 @@ object SelfTest {
             "runtime_child_kill_mid_turn" to { ctx -> runtimeChildKill(ctx, midTurn = true) },
             "runtime_child_kill_idle" to { ctx -> runtimeChildKill(ctx, midTurn = false) },
         ),
-        // Not part of `all` (Phase 4b Task 1, G17): the update test's two halves, run only by
-        // scripts/emulator-release.sh --update, before and after the APK of the next versionCode
-        // goes over this one.
+        // Not part of `all` (G17): the upgrade test's two halves, run only by
+        // scripts/emulator-release.sh. The seed runs in the last release's build and the check in
+        // the new build installed over it, so the check may require only data that the last
+        // release's seed wrote.
         UPDATE_SEED to listOf("update_seed" to ::updateSeed),
         UPDATE_CHECK to listOf("update_check" to ::updateCheck),
         PERF to listOf(
@@ -317,7 +318,7 @@ object SelfTest {
     private const val SPLIT_LIFECYCLE = "splitlifecycle"
     private const val UPDATE_SEED = "update_seed"
     private const val UPDATE_CHECK = "update_check"
-    /** The update test's conversation title (`mockSeedConversation`). */
+    /** The upgrade test's conversation title (`mockSeedConversation`). */
     private const val UPDATE_TITLE = "update-check"
 
     private fun testsOf(suite: String) =
@@ -669,8 +670,9 @@ object SelfTest {
     }
 
     /**
-     * The update test's first half (G17), on version n: the dummy key, then a conversation titled
-     * [UPDATE_TITLE], a sealed secret and an `Always` grant (`mockSeedConversation`).
+     * The upgrade test's first half (G17), run in the last release's build: the dummy key, then a
+     * conversation titled [UPDATE_TITLE], a sealed secret and an `Always` grant
+     * (`mockSeedConversation`).
      */
     private fun updateSeed(ctx: Ctx) {
         storeTestKey()
@@ -688,10 +690,12 @@ object SelfTest {
     }
 
     /**
-     * The update test's second half (G17), on version n+1 installed over n: the core runs with no
-     * refusal (no `failed` status: the data dir opens, the Keystore-wrapped data key unwraps), the
-     * conversation [UPDATE_TITLE] is listed, the sealed secret opens to its value and the grant is
-     * in force. Stores no key: everything must come from n's data.
+     * The upgrade test's second half (G17), run in the new build installed over the last
+     * release: the core runs with no refusal (no `failed` status: the data dir opens, the
+     * Keystore-wrapped data key unwraps), the conversation [UPDATE_TITLE] is listed, the sealed
+     * secret opens to its value and the grant is in force. Stores no key: everything must come
+     * from the last release's data. [updateSeed] ran in that release's code, so this may require
+     * only data that the last release's seed wrote.
      */
     private fun updateCheck(ctx: Ctx) {
         var status = JSONObject()
@@ -699,7 +703,7 @@ object SelfTest {
             status = JSONObject(DebugNative.debugCall("status", "{}"))
             val error = status.optString("error")
             // Until the init has run there is no core to ask; any other error is a refusal.
-            check(error.isEmpty() || error == "the core is not initialized") { "the core refused n's data: $error" }
+            check(error.isEmpty() || error == "the core is not initialized") { "the core refused the last release's data: $error" }
             status.optString("status") == "running"
         }
         var back = JSONObject()

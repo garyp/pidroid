@@ -117,7 +117,10 @@ async fn inbox_shows_pending_then_clears() {
     let a = &inbox.approvals[0];
     assert_eq!(a.tool, "write");
     // One line says it all: no detail fields for a file write.
-    assert_eq!(a.what, "write wants to change files at /files/notes.md");
+    assert_eq!(
+        a.what,
+        "write wants to change or delete files at /files/notes.md"
+    );
     assert!(a.fields.is_empty());
     assert!(a.once_allowed);
     assert!(a.id.starts_with("apr_"));
@@ -245,7 +248,7 @@ async fn notice_grant() {
     assert_eq!(
         n.body,
         "A request for \"write /fs/files/x\" was refused because it could not be asked in a \
-         chat. Allow it here, or dismiss. Allowing it grants: Change files in /files/x and below."
+         chat. Allow it here, or dismiss. Allowing it grants: Change or delete files in /files/x and below."
     );
 
     let res = app.grant_from_notice(n.id, GrantScope::Once).await;
@@ -270,7 +273,7 @@ async fn notice_grant() {
     let g = grants.iter().find(|g| g.id == gid).unwrap();
     assert_eq!((g.verb.as_str(), g.path.as_str()), ("write", "/fs/files/x"));
     assert_eq!(g.matching, "prefix");
-    assert_eq!(g.sentence, "Change files in /files/x and below");
+    assert_eq!(g.sentence, "Change or delete files in /files/x and below");
     assert_eq!(g.mode, "allow");
     assert_eq!(g.scope, "always");
     assert_eq!(g.expires_ms, None);

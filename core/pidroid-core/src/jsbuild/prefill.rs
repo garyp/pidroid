@@ -97,7 +97,7 @@ pub async fn prefill(base_dir: &Path, out_dir: &Path) -> Result<Prefilled, Strin
             factory: Arc::new(QuickJsFactory),
             limits: RuntimeLimits::default(),
         }),
-        cache,
+        cache: cache.clone(),
         rolldown: pidroid_bundle::ROLLDOWN_VERSION.to_string(),
         quickjs: QUICKJS_VERSION.to_string(),
         interface: pidroid_runtime::bundle::INTERFACE_VERSION,
@@ -105,6 +105,10 @@ pub async fn prefill(base_dir: &Path, out_dir: &Path) -> Result<Prefilled, Strin
     let loaded = load_effective(&env, &tree, |_| {})
         .await
         .map_err(|e| e.to_string())?;
+    // A load goes on when the cache cannot be written; a prefill is only that write.
+    if cache.get(&loaded.key).is_none() {
+        return Err(format!("the build was not cached in {}", staging.display()));
+    }
     // Only this build's entry (and the cache's `version`) is there.
     let changed = match (files_of(&staging), files_of(&target)) {
         (Ok(new), Ok(old)) if new == old => false,

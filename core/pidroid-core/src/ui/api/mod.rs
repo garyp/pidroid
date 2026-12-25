@@ -33,11 +33,11 @@ use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiCommand, UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo,
-    UiDeviceSource, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult,
-    UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia,
-    UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiRunNotice, UiScope,
-    UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiDeviceSource, UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
+    UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer,
+    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
+    UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSlots,
+    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -565,7 +565,8 @@ pub async fn load_earlier() -> Result<bool, UiError> {
     run(|app| async move { app.load_earlier().await }).await
 }
 
-/// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
+/// Submits composer text to conversation `conversation_id` (the one on screen when Send was
+/// tapped; an empty one is `invalid`, an unknown one `failed`) with `attachments` (the VFS paths [`import_attachment`] returned, at
 /// most 8), `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`) and
 /// `template` (a prompt template the picker offered: a [`UiTemplate`]'s name), and waits until
 /// it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no skill named
@@ -573,6 +574,7 @@ pub async fn load_earlier() -> Result<bool, UiError> {
 /// (`NotFound: no prompt named <name>`), an expansion over 256 KiB `limit`; nothing is admitted
 /// then. An admitted input whose run fails is `Failed` (with the reason), not an error.
 pub async fn submit(
+    conversation_id: String,
     text: String,
     attachments: Vec<String>,
     skill: Option<String>,
@@ -580,11 +582,23 @@ pub async fn submit(
 ) -> Result<UiSubmitResult, UiError> {
     run(|app| async move {
         submit_result(
-            app.submit_composer(&text, attachments, skill, template)
+            app.submit_composer(&conversation_id, &text, attachments, skill, template)
                 .await,
         )
     })
     .await
+}
+
+/// Conversation `conversation_id`'s composer draft as last stored, without the attachments whose files are gone;
+/// `None` when it has none. `invalid`: not a conversation.
+pub async fn composer_draft(conversation_id: String) -> Result<Option<UiDraft>, UiError> {
+    run(|app| async move { app.composer_draft(&conversation_id).await }).await
+}
+
+/// Stores `draft` as conversation `conversation_id`'s, so it outlives the process; an empty one removes it.
+/// `invalid`: not a conversation.
+pub async fn set_composer_draft(conversation_id: String, draft: UiDraft) -> Result<(), UiError> {
+    run(|app| async move { app.set_composer_draft(&conversation_id, draft).await }).await
 }
 
 /// The prompt templates in `/files/prompts` for the composer's Prompts section, by name
@@ -905,15 +919,13 @@ pub async fn stop_blocked_tasks(id: i64) -> Result<(), UiError> {
     run(|app| async move { app.stop_blocked_tasks(id).await }).await
 }
 
-/// **Stop** in the composer while a turn or an extension run is live: aborts the work of the
-/// conversation each running [`submit`] went to (the one Rust resolved, whatever the UI shows
-/// meanwhile) and of `conversation_id`, the conversation the UI shows, when it has live runs (its
-/// runs end and their dialogs go), and discards the runtime (as after a crash) if a turn has not
-/// ended within about 10 s. The stopped turn's submit then returns [`UiSubmitStatus::Stopped`]
-/// (or, after a discard, throws). Nothing running: nothing is stopped. `not_running` while
-/// PiDroid starts.
-pub async fn stop_turn(conversation_id: Option<String>) -> Result<(), UiError> {
-    run(|app| async move { app.stop_composer_turn(conversation_id.as_deref()).await }).await
+/// **Stop** in the composer or a run's dialog: aborts the work of conversation
+/// `conversation_id` and no other (its extension runs end and their dialogs go), and discards
+/// the runtime (as after a crash) if a turn has not ended within about 10 s. The stopped turn's
+/// [`submit`] then returns [`UiSubmitStatus::Stopped`] (or, after a discard, throws). An idle
+/// conversation is left as it is. `not_running` while PiDroid starts.
+pub async fn stop_turn(conversation_id: String) -> Result<(), UiError> {
+    run(|app| async move { app.stop_turn(&conversation_id).await.map(|_| ()) }).await
 }
 
 /// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it

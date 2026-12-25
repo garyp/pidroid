@@ -26,9 +26,10 @@ use super::PolicyError;
 /// `match_kind`, `args_pin`, `conversation` and `label`; `approvals.conversation`, `thread`,
 /// `choices` and `covered` in place of version 9's picker. 11: `ext_runs`, the extension runs
 /// bound to a Durable task (`crate::ui_runs`). 12: the dialog each run shows (`ext_runs.input_*`). 13: the source
-/// update notice is stored under its own name, `SourceUpdate`. 14: the pending source and skill
-/// proposals (`source_proposals`, `skill_proposals`), so they outlive the process.
-pub(crate) const VERSION: i64 = 14;
+/// update notice is stored under its own name, `SourceUpdate`. 15: the pending source and skill
+/// proposals (`source_proposals`, `skill_proposals`) and the composer drafts (`composer_drafts`, `crate::ui::drafts`), so
+/// they outlive the process.
+pub(crate) const VERSION: i64 = 15;
 
 /// The version PiDroid 2.1.0 writes: [`SCHEMA`] and [`SINCE_2_0_0`].
 pub const RELEASE_2_1_0: i64 = 13;
@@ -226,6 +227,17 @@ const SINCE_2_1_0: &str = r#"
         path TEXT NOT NULL,
         bytes BLOB NOT NULL,
         PRIMARY KEY (proposal, path)
+    );
+
+    -- What each conversation's composer holds and has not sent (crate::ui::drafts). `attachments_json`
+    -- is a JSON array of {name, vfsPath, mime}.
+    CREATE TABLE composer_drafts (
+        conversation TEXT PRIMARY KEY,
+        text TEXT NOT NULL,
+        attachments_json TEXT NOT NULL,
+        skill TEXT,
+        template TEXT,
+        template_hint TEXT
     );
 "#;
 

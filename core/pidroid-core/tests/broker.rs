@@ -902,7 +902,7 @@ fn agent_says_is_cut() {
     assert_eq!(p.tool, "write");
     assert_eq!(p.task_id, "t1");
     assert_eq!(p.created_ms, NOON);
-    assert_eq!(p.description, "Change files at /files/a.md");
+    assert_eq!(p.description, "Change or delete files at /files/a.md");
 }
 
 #[test]
@@ -1051,7 +1051,8 @@ fn non_normalized_requests_are_refused() {
     for bad in [
         "/fs/files//a",
         "/fs/files/./a",
-        "/fs/files/a/",
+        "/fs/files/a//",
+        "/fs/files/",
         "/net/https/A.example/",
     ] {
         assert!(path::parse(bad).is_err(), "{bad}");

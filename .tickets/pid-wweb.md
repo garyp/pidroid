@@ -1,6 +1,6 @@
 ---
 id: pid-wweb
-status: in_progress
+status: closed
 deps: []
 links: [pid-pviu, pid-97de]
 created: 2026-12-18T15:05:50Z
@@ -27,3 +27,7 @@ Acceptance: with A running, B shows Send and can send while A continues; Stop in
 **2026-12-24T15:46:39Z**
 
 Design guidance (architecture review, 2026-12-24), one design with pid-pviu, core change first: submit takes a required conversation id from the UI; stopTurn takes one and stops only that conversation's turn and extension runs (Rust has stop_turn(conversation); stop_composer_turn stops every composer turn). A first send creates the conversation, then submits to its id; Send is disabled while a switch is in flight. Send or Stop follows the shown conversation's UiLive.busy plus a per-draft flag between tap and first update. Test switching conversations between tap and submit. The description's pointers are partly stale: stopTurn accepts a conversation id, used only for extension runs.
+
+**2026-12-24T17:17:28Z**
+
+Done: submit and stopTurn name their conversation; App::stop_composer_turn is gone. While a draft's own send runs the button is Stop; a conversation busy otherwise (a run parked on an approval, say) shows Stop beside Send, so it still takes a follow-up. Plan: docs/superpowers/plans/2026-12-24-composer-per-conversation.md.

@@ -324,7 +324,7 @@ fn ref_exists(git_dir: &Path, tag: &str) -> bool {
 /// Moves the finished temp file `tmp` to `to`, only if `to` does not exist (a plain rename would replace it), and
 /// removes `tmp` afterwards if it is still there. Fails [`io::ErrorKind::AlreadyExists`] when `to` exists. It hard
 /// links first; Android's SELinux policy refuses `link(2)` for app files (`EACCES`), so on `PermissionDenied` it
-/// falls back to `renameat2(RENAME_NOREPLACE)` ([`rename_no_replace`](crate::ext::snapshot::rename_no_replace)),
+/// falls back to `renameat2(RENAME_NOREPLACE)` ([`rename_no_replace`](crate::rename::rename_no_replace)),
 /// which is just as create-only.
 fn link_new(tmp: &Path, to: &Path) -> io::Result<()> {
     let result = match fs::hard_link(tmp, to) {
@@ -337,7 +337,7 @@ fn link_new(tmp: &Path, to: &Path) -> io::Result<()> {
 
 /// The create-only rename [`link_new`] falls back to.
 fn rename_new(tmp: &Path, to: &Path) -> io::Result<()> {
-    crate::ext::snapshot::rename_no_replace(tmp, to)
+    crate::rename::rename_no_replace(tmp, to)
 }
 
 /// Writes the ref `refs/<dir>/<name>` at `commit` unless the repository (`git_dir`) already has a ref of that name.

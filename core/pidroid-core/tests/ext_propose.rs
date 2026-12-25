@@ -295,7 +295,7 @@ async fn proposal_card_shows_the_snapshot() {
         changes(&card),
         vec![(
             "greet".to_string(),
-            "Change files at {args.path}".to_string(),
+            "Change or delete files at {args.path}".to_string(),
             "added".to_string()
         )]
     );
@@ -566,7 +566,7 @@ async fn update_shows_capability_and_source_diff() {
         vec![
             (
                 "greet".to_string(),
-                "Change files at {args.path}".to_string(),
+                "Change or delete files at {args.path}".to_string(),
                 "same".to_string()
             ),
             (

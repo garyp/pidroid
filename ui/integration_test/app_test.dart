@@ -2675,6 +2675,93 @@ void journeys() {
     await waitFor(tester, find.text('Nothing needs you.'));
   });
 
+  pidroidTest('delete_and_move_files', (tester) async {
+    // The `move_file` and `delete_file` tools in /files, where each write asks: a move asks for both paths,
+    // a folder goes only with `recursive` and on a card that names its contents, a script reaches
+    // both tools, and what cannot happen asks nothing.
+    await startApp(tester);
+    await openNewConversation(tester);
+    const dir = '/files/dm-journey';
+    Future<void> allow(String text) async => answerCard(
+      tester,
+      await cardWith(tester, text),
+      'Allow',
+      scope: 'Once',
+    );
+    for (final file in ['$dir/a.txt', '$dir/folder/inner.txt']) {
+      final before = await callTool(tester, 'write', {
+        'path': file,
+        'content': 'x',
+      });
+      await allow(file);
+      await waitAnswer(tester, before, 'Successfully wrote');
+    }
+
+    var before = await callTool(tester, 'move_file', {
+      'from': '$dir/a.txt',
+      'to': '$dir/b.txt',
+    });
+    await allow('change or delete files at $dir/a.txt');
+    await allow('change or delete files at $dir/b.txt');
+    await waitAnswer(tester, before, 'Moved');
+
+    before = await callTool(tester, 'delete_file', {'path': '$dir/folder'});
+    await allow('change or delete files at $dir/folder');
+    await waitToolFailed(tester, before);
+
+    const contents = 'delete or move everything in $dir/folder';
+    before = await callTool(tester, 'delete_file', {
+      'path': '$dir/folder',
+      'recursive': true,
+    });
+    final card = await cardWith(tester, contents);
+    await waitArmed(tester, card);
+    // Holds the card on screen long enough to take a screenshot of it after this line.
+    _log('INFO delete_and_move_files: the folder card is shown');
+    await Future<void>.delayed(const Duration(seconds: 12));
+    await answerCard(tester, card, 'Deny');
+    await waitToolFailed(tester, before);
+    before = await callTool(tester, 'ls', {'path': '$dir/folder'});
+    await waitAnswer(tester, before, 'inner.txt');
+
+    before = await callTool(tester, 'codemode', {
+      'code':
+          'await tools.move_file({ from: "$dir/b.txt", to: "$dir/kept/c.txt" }); '
+          'await tools.delete_file({ path: "$dir/folder", recursive: true }); '
+          'return "tidied";',
+    });
+    await allow('change or delete files at $dir/b.txt');
+    await allow('change or delete files at $dir/kept/c.txt');
+    await allow(contents);
+    await waitAnswer(tester, before, 'tidied');
+    before = await callTool(tester, 'ls', {'path': dir});
+    await waitAnswer(tester, before, 'kept/');
+    final left = toolOutput('ls');
+    if (left.contains('folder') || left.contains('b.txt')) {
+      throw StateError('not moved and deleted: $left');
+    }
+
+    before = await callTool(tester, 'delete_file', {
+      'path': '/files',
+      'recursive': true,
+    });
+    await answerWithoutCard(tester, before, 'mount root');
+    before = await callTool(tester, 'move_file', {
+      'from': '$dir/kept/c.txt',
+      'to': '/workspace/c.txt',
+    });
+    await answerWithoutCard(tester, before, 'another top-level folder');
+    for (final file in ['/workspace/dm-1.txt', '/workspace/dm-2.txt']) {
+      before = await callTool(tester, 'write', {'path': file, 'content': 'x'});
+      await answerWithoutCard(tester, before, 'Successfully wrote');
+    }
+    before = await callTool(tester, 'move_file', {
+      'from': '/workspace/dm-1.txt',
+      'to': '/workspace/dm-2.txt',
+    });
+    await answerWithoutCard(tester, before, 'already exists');
+  });
+
   pidroidTest('ext_provider_lifecycle', (tester) async {
     // An installed extension brings a model provider (`ext-mock`, at the mock's `http://llm.test`
     // on the local network, key `test-key`): the install card says so, Settings → Providers
@@ -3613,6 +3700,58 @@ describe("$name", () => {
     await waitToolFailed(tester, before);
     if (File('$_testdocs/meadow/new.txt').existsSync()) {
       throw StateError('the denied write happened');
+    }
+    // `delete_file` here: a denied one leaves the file, a folder (even an empty one) goes only with
+    // `recursive`, and `move_file` is refused without a card.
+    const notes = '/shared/testdocs/meadow/notes.txt';
+    const spare = '$_testdocs/meadow/spare.txt';
+    File(spare).writeAsStringSync('x');
+    Directory('$_testdocs/meadow/hollow').createSync();
+    Future<int> remove(
+      String path,
+      String card,
+      String answer, {
+      bool recursive = false,
+    }) async {
+      final before = await callTool(tester, 'delete_file', {
+        'path': path,
+        if (recursive) 'recursive': true,
+      });
+      await answerCard(tester, await cardWith(tester, card), answer);
+      return before;
+    }
+
+    const file = '/shared/testdocs/meadow/spare.txt';
+    before = await remove(file, file, 'Deny');
+    await waitToolFailed(tester, before);
+    if (!File(spare).existsSync()) throw StateError('a denied delete ran');
+    before = await remove(file, file, 'Allow');
+    await waitAnswer(tester, before, 'Deleted');
+    if (File(spare).existsSync()) throw StateError('the file is still there');
+
+    const hollow = '/shared/testdocs/meadow/hollow';
+    before = await remove(hollow, hollow, 'Allow');
+    await waitToolFailed(tester, before);
+    if (!Directory('$_testdocs/meadow/hollow').existsSync()) {
+      throw StateError('an empty folder went without recursive');
+    }
+
+    const meadow = '/shared/testdocs/meadow';
+    const contents = 'delete or move everything in $meadow';
+    before = await remove(meadow, contents, 'Deny', recursive: true);
+    await waitToolFailed(tester, before);
+    if (!File('$_testdocs/meadow/notes.txt').existsSync()) {
+      throw StateError('a denied folder delete ran');
+    }
+    before = await callTool(tester, 'move_file', {
+      'from': notes,
+      'to': '/shared/testdocs/meadow/moved.txt',
+    });
+    await answerWithoutCard(tester, before, 'not supported');
+    before = await remove(meadow, contents, 'Allow', recursive: true);
+    await waitAnswer(tester, before, 'Deleted');
+    if (Directory('$_testdocs/meadow').existsSync()) {
+      throw StateError('the folder is still there');
     }
     await openSettings(tester, 'Folders');
     await waitFor(tester, find.text('/shared/testdocs'));

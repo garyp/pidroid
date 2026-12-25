@@ -284,8 +284,20 @@ fn card_lines() {
     );
     check(
         req(Verb::Write, "/fs/workspace/b", None).unwrap(),
-        "change files at /workspace/b",
+        "change or delete files at /workspace/b",
         Some("/workspace/b"),
+        &[],
+    );
+    check(
+        req(Verb::Write, "/fs/files/photos/*", None).unwrap(),
+        "change or delete files at /files/photos/*",
+        Some("/files/photos/*"),
+        &[],
+    );
+    check(
+        req(Verb::Write, "/fs/files/photos/", None).unwrap(),
+        "delete or move everything in /files/photos",
+        Some("/files/photos"),
         &[],
     );
     check(
@@ -381,7 +393,7 @@ fn card_lines() {
     // The notification's sentence: the line, capitalized.
     assert_eq!(
         card_description(&req(Verb::Write, "/fs/files/a.md", None).unwrap(), None),
-        "Change files at /files/a.md"
+        "Change or delete files at /files/a.md"
     );
 }
 
@@ -457,11 +469,11 @@ fn grant_sentences() {
     );
     assert_eq!(
         s(Verb::Write, "/fs/files/a.md", Exact),
-        "Change /files/a.md"
+        "Change or delete /files/a.md"
     );
     assert_eq!(
         s(Verb::Write, "/fs/files/notes", Prefix),
-        "Change files in /files/notes and below"
+        "Change or delete files in /files/notes and below"
     );
     // net.
     assert_eq!(

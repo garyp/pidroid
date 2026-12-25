@@ -24,6 +24,7 @@
 
 8 instructions_saved_and_reach_model
 16 approval_always_and_revoke
+45 delete_and_move_files
 6 skill_invoke_from_composer
 38 skill_import_review
 10 skill_propose_add

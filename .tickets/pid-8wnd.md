@@ -1,18 +1,19 @@
 ---
 id: pid-8wnd
-status: open
+status: in_progress
 deps: []
 links: []
-created: 2026-12-15T15:38:54Z
-type: chore
-priority: 3
-tags: [core, runtime-js, ui, review]
+created: 2026-12-25T09:41:39Z
+type: bug
+priority: 1
+parent: pid-40lr
+tags: [daily-reliability, runtime-js, core, a2ui]
 ---
-# Conversation folder: small review leftovers
+# Let code mode scripts update pinned UIs
 
-Deferred minors from the final review of the conversation-folder work (spec docs/superpowers/specs/2026-12-15-pidroid-v2-conversation-folder-design.md):
-- The Folder row shows /workspace when the real folder is unknown (no agent reported yet, or Rust refused the stored value in ui/conversation.rs agent_from). Show it as unknown instead.
-- runtime-js harness-adapter checkFolder reports a permission refusal as 'is not a folder'; report the broker's reason.
-- Agent::create_conversation_in and Agent::set_conversation_folder (core/pidroid-core/src/agent.rs) rely on App to call check_folder; check there too so every caller is covered.
-- folder_choices swallows read errors other than NotFound; log them.
+A render_ui made by a codemode script (tools.render_ui) cannot update the surface's pinned copy on Home: the result says 'Home copies not updated: CapabilityDenied: call belongs to codemode'. recordCodemodeRenders (runtime-js/src/builtins/a2ui/index.ts) calls surface_apply as a2ui with the codemode call's lease, and attributed_ext refuses the mismatch. Regression in 2.1.0 (pid-z0h7). Reported by the owner (2026-12-25) with a daily scheduled script that refreshes a pinned summary.
+
+## Acceptance Criteria
+
+A script's render_ui updates the pinned copy, from a user message and from a scheduled run, in Rust integration tests and on an emulator; another extension's lease is still refused by surface_apply.
 

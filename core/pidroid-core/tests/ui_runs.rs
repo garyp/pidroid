@@ -1455,7 +1455,7 @@ registerCommand("hang", { description: "Hangs", handler: async () => { await new
     )
 }
 
-/// The composer's Stop with no send running stops the runs of the conversation the UI shows
+/// Stop with no send running stops the runs of the conversation it names
 /// (spec §5.6): a run parked on a dialog, and a run whose handler hangs and ignores its signal
 /// (its task ends `aborted`, so it no longer holds the runtime). Runs of another conversation
 /// are left alone.
@@ -1469,16 +1469,15 @@ async fn stop_with_no_turn_cancels_shown_conversations_runs() {
     ask(&app).await;
     let first = shows(dir.path(), 1).await;
     // Another conversation's Stop leaves this one's run.
-    within("stop elsewhere", app.stop_composer_turn(Some("99")))
+    let other = within("new", app.new_conversation(None)).await.unwrap();
+    within("stop elsewhere", app.stop_turn(&other))
         .await
         .unwrap();
     assert_eq!(
         shown(dir.path()).map(|c| c.run_id),
         Some(first.run_id.clone())
     );
-    within("stop", app.stop_composer_turn(Some(FIRST)))
-        .await
-        .unwrap();
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
     assert_eq!(shown(dir.path()), None);
     assert_eq!(runs(dir.path()), 0);
     within("aborted", async {
@@ -1505,9 +1504,7 @@ async fn stop_with_no_turn_cancels_shown_conversations_runs() {
         }
     })
     .await;
-    within("stop", app.stop_composer_turn(Some(FIRST)))
-        .await
-        .unwrap();
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
     within("aborted", async {
         while task_status(&app, &hung).await != "terminal:aborted" {
             tokio::time::sleep(Duration::from_millis(50)).await;

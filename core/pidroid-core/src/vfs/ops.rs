@@ -16,6 +16,7 @@ use super::{file_info, is_dir, parse_args, shared, FsError, PathArgs, Resolved, 
 use crate::boundary::Bufs;
 use crate::broker::capability::{FsOp, Mount};
 use crate::host_args::{lenient, safe_uint};
+use crate::rename::rename_no_replace;
 
 /// Where `vfs_temp` creates its files and directories.
 const TEMP_DIR: &str = "/workspace/.tmp";
@@ -197,6 +198,20 @@ fn refuse_mount_root(r: &Resolved) -> Result<(), FsError> {
     }
 }
 
+/// Authorizes taking `from` away from where it is: a folder goes with what it holds.
+fn authorize_taken(
+    vfs: &Vfs,
+    from: &Resolved,
+    disk: &Path,
+    call: Option<&str>,
+) -> Result<(), FsError> {
+    if is_dir(disk) {
+        vfs.authorize_contents(from, call)
+    } else {
+        vfs.authorize(from, FsOp::Write, call)
+    }
+}
+
 #[derive(Deserialize)]
 struct RenameArgs {
     from: String,
@@ -215,8 +230,76 @@ pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     refuse_mount_root(&from)?;
     refuse_mount_root(&to)?;
     vfs.authorize(&to, FsOp::Write, call)?;
-    vfs.authorize(&from, FsOp::Write, call)?;
+    authorize_taken(vfs, &from, from_disk, call)?;
     std::fs::rename(from_disk, to_disk).map_err(|e| FsError::io(&from.vfs, &e))?;
+    Ok(json!({}))
+}
+
+/// `vfs_move`: [`rename`] for the agent's `move_file` tool. It never replaces what is at `to`, stays
+/// inside one mount, and creates the missing parent folders of `to`, removing them again if the
+/// move fails. `/shared` has no rename.
+pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: RenameArgs = parse_args(args)?;
+    let call = a.call.as_deref();
+    // What no grant could permit is refused before anything is authorized, so it files no card.
+    let from = vfs.resolve_unchecked(&a.from)?;
+    let to = vfs.resolve_unchecked(&a.to)?;
+    let (from_disk, to_disk) = (from.disk()?, to.disk()?);
+    refuse_mount_root(&from)?;
+    refuse_mount_root(&to)?;
+    if from.mount != to.mount {
+        return Err(FsError::permission_denied(format!(
+            "{}: cannot be moved to another top-level folder ({})",
+            from.vfs,
+            to.mount.as_str()
+        )));
+    }
+    if to
+        .vfs
+        .strip_prefix(&from.vfs)
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return Err(FsError::invalid(format!(
+            "{}: a folder cannot be moved into itself",
+            from.vfs
+        )));
+    }
+    if from.vfs == to.vfs {
+        return Err(FsError::invalid(format!("{}: already exists", to.vfs)));
+    }
+    vfs.authorize(&to, FsOp::Write, call)?;
+    authorize_taken(vfs, &from, from_disk, call)?;
+    lstat(&from)?;
+    // The missing folders above `to`, deepest first.
+    let missing: Vec<&Path> = to_disk
+        .ancestors()
+        .skip(1)
+        .take_while(|p| std::fs::symlink_metadata(p).is_err())
+        .collect();
+    if let Some(above) = to_disk.ancestors().nth(missing.len() + 1) {
+        if !is_dir(above) {
+            return Err(FsError::new(
+                "not_directory",
+                format!("{}: a folder on the way is a file", to.vfs),
+            ));
+        }
+    }
+    let moved = match to_disk.parent() {
+        Some(parent) => std::fs::create_dir_all(parent),
+        None => Ok(()),
+    }
+    .and_then(|()| rename_no_replace(from_disk, to_disk));
+    moved.map_err(|e| {
+        for dir in &missing {
+            // Only an empty folder goes: whatever else put something there keeps it.
+            let _ = std::fs::remove_dir(dir);
+        }
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            FsError::invalid(format!("{}: already exists", to.vfs))
+        } else {
+            FsError::io(&from.vfs, &e)
+        }
+    })?;
     Ok(json!({}))
 }
 
@@ -266,7 +349,11 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     }
     let disk = r.disk()?;
     refuse_mount_root(&r)?;
-    vfs.authorize(&r, FsOp::Write, call)?;
+    if recursive && is_dir(disk) {
+        vfs.authorize_contents(&r, call)?;
+    } else {
+        vfs.authorize(&r, FsOp::Write, call)?;
+    }
     let meta = match lstat(&r) {
         Ok(meta) => meta,
         Err(e) if force && e.code == "not_found" => return Ok(json!({})),
@@ -313,6 +400,9 @@ struct ExistsArgs {
     /// notice elsewhere: a tool call's declaration looks up its path before its gate.
     #[serde(default)]
     quiet: bool,
+    /// Answer `true` only for a folder.
+    #[serde(default)]
+    directory: bool,
 }
 
 pub(super) fn exists(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
@@ -331,10 +421,13 @@ pub(super) fn exists(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         r => r?,
     };
     if r.shared().is_some() {
+        if a.directory {
+            return Ok(json!(shared::info(vfs, &r)?["kind"] == "directory"));
+        }
         return shared::exists(vfs, &r);
     }
     match lstat(&r) {
-        Ok(_) => Ok(json!(true)),
+        Ok(meta) => Ok(json!(!a.directory || meta.is_dir())),
         Err(e) if e.code == "not_found" => Ok(json!(false)),
         Err(e) => Err(e),
     }

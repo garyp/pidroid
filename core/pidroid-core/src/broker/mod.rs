@@ -1914,10 +1914,15 @@ fn covered_scope(scope: GrantScope) -> &'static str {
 }
 
 /// The path a grant from the notice of refused `req` covers, by prefix: an `fs` request's path,
-/// the family root of every other ([`path::ResourcePath::family_root`]).
+/// the family root of every other ([`path::ResourcePath::family_root`]). A request for what a
+/// folder holds grants the folder, as any other write in it does.
 pub(crate) fn notice_grant_path(req: &Request) -> path::ResourcePath {
     match req.path().root() {
-        Root::Fs => req.target().clone(),
+        Root::Fs => req
+            .target()
+            .contents_of()
+            .and_then(|folder| path::fs(folder).ok())
+            .unwrap_or_else(|| req.target().clone()),
         _ => req.target().family_root(),
     }
 }
@@ -1952,6 +1957,12 @@ mod tests {
             GateVerdict::Allow { lease } => lease,
             v => panic!("expected Allow, got {v:?}"),
         }
+    }
+
+    #[test]
+    fn a_notice_for_folder_contents_grants_the_folder() {
+        let contents = Request::fs_contents(path::Verb::Write, "/files/photos").unwrap();
+        assert_eq!(notice_grant_path(&contents).as_str(), "/fs/files/photos");
     }
 
     /// Fix round 1 M3: after a wait, a request still not allowed files no second card.

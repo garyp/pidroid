@@ -11,8 +11,10 @@
 //! - a commit whose change the new base already has becomes empty and is dropped;
 //! - a conflict, or a merge commit in the chain, stops the replay: the new base boots alone and the Inbox names the
 //!   commit and its files ([`Outcome::Conflict`]);
-//! - an interface-version change ([`GenMeta::interface`] against the new base's manifest) is a conflict too, naming the
-//!   files of every commit, without a replay.
+//! - a replayed change that names a host function this version has lost ([`super::host_compat`]) is a failure.
+//!
+//! A newer interface version on the new base does not by itself stop a replay: the check decides. An older one (a
+//! backup restored under an older PiDroid) is a failure, since nothing lists what that version lacks.
 //!
 //! A clean replay's last commit gives the **candidate tree** (its `runtime-js/src` against the new shipped commit's,
 //! [`super::proposal::commit_overlay`]), which is built, compiled and smoke tested ([`evaluate_candidate`]) before it
@@ -58,6 +60,7 @@ use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
 use super::card::cut_chars;
 use super::generations::{replace_atomic, GenMeta, GenerationStore, SmokeResults};
 use super::git::{self, GitError, Picked};
+use super::host_compat::{retired_call, RETIRED_HOST_FUNCTIONS};
 use super::overlay::Overlay;
 use super::proposal::{
     commit_overlay, first_line, OverlayFailure, ProposedCommit, StagedSource, MAX_MESSAGES,
@@ -65,6 +68,7 @@ use super::proposal::{
 use super::repo::{self, RebasedReport};
 use super::source::{install_base, install_base_unseeded, BaseManifest, BaseTree};
 use crate::broker::Clock;
+use crate::disk_space::DiskSpace;
 
 /// Most paths a notice names.
 const NOTICE_PATHS: usize = 20;
@@ -107,6 +111,8 @@ pub struct ReconcileEnv {
     pub store: Arc<GenerationStore>,
     pub evaluator: Arc<dyn Evaluate>,
     pub clock: Arc<dyn Clock>,
+    /// With storage low a failed replay or check is [`Outcome::Deferred`]: a full disk fails them too.
+    pub disk: DiskSpace,
 }
 
 /// What became of the installed commits.
@@ -116,8 +122,7 @@ pub enum Outcome {
     /// PiDroid's code passed its check.
     Applied,
     /// `commit` (40 hex digits, the user's own commit) does not apply to the new base: its change conflicts in `paths`
-    /// (from the repository's root), it is a merge commit, or the interface between PiDroid's code and the app changed
-    /// (then `paths` are every replayed commit's files). Nothing of the replay runs.
+    /// (from the repository's root), or it is a merge commit. Nothing of the replay runs.
     Conflict { commit: String, paths: Vec<String> },
     /// The replay or its check failed; the reason is for the user. Nothing of the replay runs.
     Failed(String),
@@ -205,8 +210,9 @@ fn conflict_of(store: &gix::Repository, commit: ObjectId, paths: Option<Vec<Stri
     }
 }
 
-/// Replays the generation `old` onto the new shipped commit of `manifest` in the store at `store_path`.
-fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest) -> Replay {
+/// Replays the generation `old` onto the new shipped commit of `manifest` in the store at `store_path`. `retired` is
+/// the host functions the replayed code must not name.
+fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[&str]) -> Replay {
     let Some(onto) = parse_id(&manifest.repo_commit) else {
         return Replay::Failed("the new version of PiDroid does not name its source commit".into());
     };
@@ -234,26 +240,11 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest) -> Replay {
         Err(GitError::MergeCommit(id)) => return conflict_of(&store, id, None),
         Err(e) => return replay_error("PiDroid could not read your commits", e),
     };
-    let Some(&first) = chain.first() else {
+    if chain.is_empty() {
         return Replay::Nothing;
-    };
-    if old.interface != manifest.interface_version {
-        let mut paths = Vec::new();
-        for c in &chain {
-            let parent = match git::read_commit(&store, *c) {
-                Ok(commit) => commit.parents.first().copied(),
-                Err(e) => return replay_error("PiDroid could not read your commits", e),
-            };
-            if let Some(parent) = parent {
-                match git::changed_paths(&store, parent, *c) {
-                    Ok(p) => paths.extend(p),
-                    Err(e) => return replay_error("PiDroid could not read your commits", e),
-                }
-            }
-        }
-        paths.sort();
-        paths.dedup();
-        return conflict_of(&store, first, Some(paths));
+    }
+    if old.interface > manifest.interface_version {
+        return Replay::Failed("they were made on a newer version of PiDroid".into());
     }
     let mut at = onto;
     let mut commits = Vec::new();
@@ -292,6 +283,11 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest) -> Replay {
     if let Err(e) = overlay.validate(manifest) {
         return Replay::Failed(format!("the carried-over code cannot be installed: {e}"));
     }
+    if let Some((path, name)) = retired_call(&overlay, retired) {
+        return Replay::Failed(format!(
+            "your change to {path} calls {name}, which this version of PiDroid no longer has"
+        ));
+    }
     Replay::Commits {
         commits,
         overlay,
@@ -326,9 +322,11 @@ pub async fn reconcile(
         old.clone(),
         new_base.manifest.clone(),
     );
-    let replayed = tokio::task::spawn_blocking(move || replay(&store_path, &meta, &manifest))
-        .await
-        .unwrap_or_else(|e| Replay::Deferred(format!("the replay did not finish: {e}")));
+    let replayed = tokio::task::spawn_blocking(move || {
+        replay(&store_path, &meta, &manifest, RETIRED_HOST_FUNCTIONS)
+    })
+    .await
+    .unwrap_or_else(|e| Replay::Deferred(format!("the replay did not finish: {e}")));
     let (commits, candidate, messages, outside_src) = match replayed {
         Replay::Nothing => return rec,
         Replay::Conflict {
@@ -549,6 +547,7 @@ pub async fn reconcile_on_start(
     root: &Path,
     evaluator: Arc<dyn Evaluate>,
     clock: Arc<dyn Clock>,
+    disk: DiskSpace,
 ) -> std::io::Result<Option<StartReport>> {
     let at = root.to_path_buf();
     let store = blocking(move || GenerationStore::open(&at).map_err(io_of)).await?;
@@ -557,6 +556,7 @@ pub async fn reconcile_on_start(
         store: Arc::new(store),
         evaluator,
         clock,
+        disk,
     };
     reconcile_inner(&env, false).await
 }
@@ -617,7 +617,12 @@ async fn reconcile_inner(env: &ReconcileEnv, seed: bool) -> std::io::Result<Opti
     else {
         return Ok(read_notice_record(&env.root));
     };
-    let rec = reconcile(env, &meta, &overlay, &base).await;
+    let mut rec = reconcile(env, &meta, &overlay, &base).await;
+    if let Outcome::Failed(why) = &rec.outcome {
+        if env.disk.low(&env.root) {
+            rec.outcome = Outcome::Deferred(why.clone());
+        }
+    }
     let (root, store, now) = (env.root.clone(), env.store.clone(), env.clock.now_ms());
     blocking(move || persist(&root, &store, id, &meta, &base, rec, now))
         .await
@@ -1203,6 +1208,7 @@ mod tests {
             store: Arc::new(GenerationStore::open(f.dir.path()).unwrap()),
             evaluator: ev,
             clock: Arc::new(SystemClock),
+            disk: Default::default(),
         }
     }
 
@@ -1211,6 +1217,27 @@ mod tests {
         let (id, overlay, meta) = env.store.read_active().unwrap().unwrap();
         assert_eq!(id, f.old_id);
         reconcile(&env, &meta, &overlay, &f.new_base).await
+    }
+
+    /// A check that fails while storage is low may have failed for want of room: nothing is set aside, and the same
+    /// failure with room is.
+    #[tokio::test]
+    async fn a_failed_check_on_low_storage_does_not_set_the_edit_aside() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        let mut env = env_for(&f, Fake::failing_when(|_| true));
+        env.disk = DiskSpace::new(|_| Ok(0));
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert_eq!(report.generation, None);
+        assert_eq!(report.notice, None);
+        assert_eq!(env.store.list()[0].parked, None);
+        env.disk = DiskSpace::new(|_| Ok(u64::MAX));
+        reconcile_with(&env).await.unwrap();
+        assert!(env.store.list()[0].parked.is_some());
     }
 
     fn parents(store: &gix::Repository, id: &str) -> Vec<String> {
@@ -1520,35 +1547,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_interface_change_names_every_commit_without_a_replay() {
+    async fn an_interface_change_replays_and_checks_the_edits() {
         let f = fixture(
             &[("src/a.ts", A0), ("src/b.ts", B0)],
-            &[
-                ("first", &[("src/a.ts", Some(A_EDIT))]),
-                (
-                    "second",
-                    &[("README.md", Some("mine\n")), ("src/n.ts", Some("n\n"))],
-                ),
-            ],
-            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0), ("src/b.ts", "b v1\n")],
             IV + 1,
         );
         let ev = Fake::passing();
         let r = run(&f, &ev).await;
-        assert_eq!(
-            r.outcome,
-            Outcome::Conflict {
-                commit: f.commits[0].clone(),
-                paths: vec![
-                    "README.md".into(),
-                    "runtime-js/src/a.ts".into(),
-                    "runtime-js/src/n.ts".into()
-                ],
-            }
+        assert_eq!(r.outcome, Outcome::Applied);
+        assert_eq!(r.replayed.len(), 1);
+        assert_eq!(ev.calls(), 1, "the candidate is evaluated");
+    }
+
+    #[tokio::test]
+    async fn an_edit_from_a_newer_interface_is_set_aside_without_a_replay() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV - 1,
         );
-        assert_eq!(r.subject, "first");
-        assert!(r.replayed.is_empty());
+        let ev = Fake::passing();
+        let r = run(&f, &ev).await;
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(why) if why.contains("newer version")),
+            "{:?}",
+            r.outcome
+        );
         assert_eq!(ev.calls(), 0);
+    }
+
+    #[test]
+    fn a_replayed_edit_calling_a_retired_host_function_is_refused() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[(
+                "call it",
+                &[("src/a.ts", Some("hostCall(\"gone_fn\", {});\n"))],
+            )],
+            &[("src/a.ts", A0)],
+            IV + 1,
+        );
+        let env = env_for(&f, Fake::passing());
+        let (_, _, meta) = env.store.read_active().unwrap().unwrap();
+        let store = repo::store_dir(f.dir.path());
+        let r = replay(&store, &meta, &f.new_base.manifest, &["gone_fn"]);
+        assert!(
+            matches!(&r, Replay::Failed(why) if why.contains("src/a.ts") && why.contains("gone_fn"))
+        );
+        let r = replay(&store, &meta, &f.new_base.manifest, &["other_fn"]);
+        assert!(matches!(r, Replay::Commits { .. }));
     }
 
     #[tokio::test]
@@ -1847,6 +1897,7 @@ mod tests {
             store: store.clone(),
             evaluator: ev.clone(),
             clock: Arc::new(SystemClock),
+            disk: Default::default(),
         };
         assert_eq!(reconcile_with(&env).await.unwrap(), None);
         // An overlay on the base it was made against.
@@ -1993,6 +2044,7 @@ mod pipeline_tests {
             store: store.clone(),
             evaluator: candidate_env(),
             clock: Arc::new(SystemClock),
+            disk: Default::default(),
         };
         let (_, overlay, meta) = store.read_active().unwrap().unwrap();
         let rec = reconcile(&env, &meta, &overlay, &new_base).await;

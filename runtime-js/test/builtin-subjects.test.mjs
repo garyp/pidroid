@@ -30,6 +30,8 @@ const subject = (name, args) => tools.find(t => t.name === name).subject(args);
 test("builtin_tools_say_what_they_act_on", () => {
   assert.deepEqual(subject("read", { path: "/files/a", limit: 5 }), { path: "/files/a" });
   assert.deepEqual(subject("write", { path: "/files/a", content: "x" }), { path: "/files/a" });
+  assert.deepEqual(subject("delete_file", { path: "/files/a", recursive: true }), { path: "/files/a" });
+  assert.deepEqual(subject("move_file", { from: "/files/a", to: "/files/b" }), { from: "/files/a", to: "/files/b" });
   assert.deepEqual(subject("grep", { pattern: "TODO", path: "src", context: 2 }), { pattern: "TODO", path: "src" });
   assert.deepEqual(subject("find", { pattern: "*.ts" }), { pattern: "*.ts", path: "." });
   assert.deepEqual(subject("ls", { path: "/files" }), { path: "/files" });

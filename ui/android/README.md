@@ -128,8 +128,9 @@ cd ui/android
   set fails the build. Signature schemes v2 and v3 only (minSdk 36). The release key is the
   owner's, kept on the owner's machine (with an offline backup) and in the GitHub Actions environment
   `release` (`.github/workflows/release.yml` builds every release); cloud sessions build unsigned APKs or
-  rehearse with throwaway keys (`scripts/emulator-release.sh`).
-- **Versions.** `versionName` (2.0.0) is released as tag `v<versionName>` when a change to it reaches `main`;
+  re-sign them with throwaway keys (`scripts/emulator-release.sh`).
+- **Versions.** `versionName` (2.0.0) is drafted as the release `v<versionName>` when a change to it reaches `main`
+  (publishing the draft creates the tag);
   `versionCode` is derived from it, major * 10000 + minor * 100 + patch (2.0.0 is 20000), unless
   `-Ppidroid.versionCode` sets it.
 - **Release checks.** `scripts/release-check.sh [--abi <abi>] <release.apk>`
@@ -179,8 +180,8 @@ npx runcloud android logs <id> --tail 200
 npx runcloud android delete <id>                                   # always: billed while it runs
 ```
 
-The signed device build runs on an emulator only through `scripts/emulator-release.sh` (a
-throwaway key; `--update` adds the update test).
+A signed device build runs on an emulator only through `scripts/emulator-release.sh`, the upgrade
+test from the last release (re-signed with a throwaway key).
 
 Logcat tags: `Pidroid` (Kotlin), `pidroid` (Rust), `flutter` (Dart; lines start `PidroidUi `).
 A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped data key) and

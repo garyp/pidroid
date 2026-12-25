@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use pidroid_core::agent::{Agent, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig};
+use pidroid_core::disk_space::DiskSpace;
 use pidroid_core::jsbuild::test_support::BaseConverter;
+use pidroid_core::jsbuild::InstallError;
 use pidroid_core::jsbuild::{list_generations, BaseManifest, GenMeta, GenerationStore, Overlay};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -969,6 +971,7 @@ fn reconcile_env(dir: &Path) -> pidroid_core::jsbuild::ReconcileEnv {
             cfg.sandbox.clone(),
         )),
         clock: Arc::new(pidroid_core::broker::SystemClock),
+        disk: Default::default(),
     }
 }
 
@@ -1209,42 +1212,24 @@ async fn a_merge_commit_in_the_chain_counts_as_a_conflict() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// An interface-version change: nothing is replayed or built, and the item lists every commit's files.
+/// An interface-version change: the commits are replayed, built, checked and installed as in any update.
 #[tokio::test]
-async fn interface_change_lists_every_commit() {
+async fn interface_change_carries_the_edits_over() {
     let dir = tempfile::tempdir().unwrap();
     pidroid_core::jsbuild::install_base(dir.path()).unwrap();
     let fs = base_text(dir.path(), FS_SEARCH);
-    let pkg = base_text(dir.path(), FS_SEARCH_PACKAGE);
-    an_update(
+    let u = an_update(
         dir.path(),
-        &[
-            ("First", &[(FS_SEARCH, plus(fs, "\n// mine\n"))]),
-            (
-                "Second",
-                &[
-                    (FS_SEARCH_PACKAGE, plus(pkg, "\n")),
-                    ("README.md", Some("mine\n".into())),
-                ],
-            ),
-        ],
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
         -1,
     );
     let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
     let agent = restart(dir.path(), cfg).await;
-    assert_eq!(active(dir.path()), None);
-    let notices = update_notices(&agent);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0]["result"], "conflict");
-    assert_eq!(notices[0]["subject"], "First");
-    assert_eq!(
-        notices[0]["files"],
-        json!([
-            "README.md",
-            format!("runtime-js/{FS_SEARCH}"),
-            format!("runtime-js/{FS_SEARCH_PACKAGE}"),
-        ])
-    );
+    let meta = active_meta(dir.path());
+    assert_eq!(meta.base_commit, u.base.repo_commit);
+    assert_eq!(meta.interface, u.base.interface_version);
+    assert!(active_file(dir.path(), FS_SEARCH).ends_with("// mine\n"));
+    assert_eq!(update_notices(&agent)[0]["result"], "applied");
     within("close", agent.close()).await.unwrap();
 }
 
@@ -1617,6 +1602,304 @@ async fn retryable_build_failures_do_not_count_toward_parking() {
         .iter()
         .all(|n| n.kind != pidroid_core::policy::NoticeKind::SourceBootFallback));
     within("close", agent.close()).await.unwrap();
+}
+
+/// While storage is low, a start that fails says so and is not counted, so it never sets the edit aside; with room again
+/// the same broken edit is counted and set aside as always.
+#[tokio::test]
+async fn a_failed_start_on_low_storage_is_not_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(
+        pidroid_core::jsbuild::install_base(dir.path())
+            .unwrap()
+            .dir
+            .join(HOST),
+    )
+    .unwrap();
+    let id = install_overlay(
+        dir.path(),
+        HOST,
+        &source,
+        &format!("{source}\nfor (;;) {{}}\n"),
+        "loops at load",
+    );
+    let status = pidroid_core::jsbuild::JsStatusHub::default();
+    for n in 1..=3 {
+        let mut cfg = config(dir.path(), "http://127.0.0.1:9", Build::Real).0;
+        cfg.disk = DiskSpace::new(|_| Ok(0));
+        cfg.js_status = status.clone();
+        let Err(e) = within("a start on low storage", Agent::start(cfg)).await else {
+            panic!("start {n} must fail");
+        };
+        assert!(matches!(e, AgentError::StorageFull), "start {n}: {e:?}");
+        assert_eq!(
+            status.get(),
+            pidroid_core::jsbuild::JsStatus::Failed {
+                message: AgentError::StorageFull.to_string(),
+                retryable: true,
+            }
+        );
+    }
+    assert_eq!(active(dir.path()), Some(id));
+    assert_eq!(list_generations(dir.path())[0].parked, None);
+    overlay_that_cannot_start_ends_on_the_base(dir.path(), id).await;
+}
+
+/// A boot that gets through on low storage still ends the run of failed starts.
+#[tokio::test]
+async fn a_boot_on_low_storage_clears_an_earlier_failed_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(
+        pidroid_core::jsbuild::install_base(dir.path())
+            .unwrap()
+            .dir
+            .join(HOST),
+    )
+    .unwrap();
+    let id = install_overlay(
+        dir.path(),
+        HOST,
+        &source,
+        &format!("{source}\n// harmless\n"),
+        "a comment",
+    );
+    let store = GenerationStore::open(dir.path()).unwrap();
+    pidroid_core::jsbuild::BootWatchdog::new(dir.path())
+        .begin(&store, true)
+        .unwrap();
+    let mut cfg = config(dir.path(), "http://127.0.0.1:9", Build::Real).0;
+    cfg.disk = DiskSpace::new(|_| Ok(0));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    // With the count at one, one more failed start and then another would set it aside; from zero it takes both.
+    let watchdog = pidroid_core::jsbuild::BootWatchdog::new(dir.path());
+    for _ in 0..2 {
+        assert_eq!(
+            watchdog.begin(&store, true).unwrap(),
+            pidroid_core::jsbuild::Begun::Overlay(id)
+        );
+    }
+}
+
+/// A start clears the failure an earlier one left, also when it ends before it loads any code: the failed-load screen
+/// shows for as long as that status stands.
+#[tokio::test]
+async fn a_start_clears_the_failure_an_earlier_one_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = pidroid_core::jsbuild::JsStatusHub::default();
+    status.set(pidroid_core::jsbuild::JsStatus::Failed {
+        message: AgentError::StorageFull.to_string(),
+        retryable: true,
+    });
+    let mut cfg = config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    cfg.js_status = status.clone();
+    cfg.origin_rewrites = vec![("https://example.com".into(), "https://example.org".into())];
+    assert!(Agent::start(cfg).await.is_err());
+    assert_eq!(status.get(), pidroid_core::jsbuild::JsStatus::Idle);
+}
+
+/// A version turned on while storage is low that does not start is not set aside: what ran before runs again, and it
+/// can be turned on again with room.
+#[tokio::test]
+async fn a_failed_restart_on_low_storage_does_not_park_the_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(
+        pidroid_core::jsbuild::install_base(dir.path())
+            .unwrap()
+            .dir
+            .join(HOST),
+    )
+    .unwrap();
+    let id = install_overlay(
+        dir.path(),
+        HOST,
+        &source,
+        &format!("{source}\nfor (;;) {{}}\n"),
+        "loops at load",
+    );
+    GenerationStore::open(dir.path())
+        .unwrap()
+        .activate(None)
+        .unwrap();
+    let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut cfg = config(dir.path(), "http://127.0.0.1:9", Build::Real).0;
+    let asked = full.clone();
+    cfg.disk = DiskSpace::new(move |_| {
+        Ok(if asked.load(std::sync::atomic::Ordering::SeqCst) {
+            0
+        } else {
+            u64::MAX
+        })
+    });
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = within("turn on", agent.set_js_generation(Some(id)))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("storage is full"), "{err}");
+    assert_eq!(active(dir.path()), None);
+    assert_eq!(list_generations(dir.path())[0].parked, None);
+    // With room the same broken version is set aside after one failed restart, as always.
+    full.store(false, std::sync::atomic::Ordering::SeqCst);
+    within("turn on", agent.set_js_generation(Some(id)))
+        .await
+        .unwrap_err();
+    assert!(list_generations(dir.path())[0].parked.is_some());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Fills the small file system at `root`, leaving `leave` bytes free. Removing the returned file frees it.
+fn fill(root: &Path, leave: u64) -> PathBuf {
+    use std::io::Write;
+    let at = root.join("fill");
+    let _ = std::fs::remove_file(&at);
+    let mut file = std::fs::File::create(&at).unwrap();
+    for size in [1 << 20, 4096] {
+        let block = vec![7u8; size];
+        while file.write_all(&block).is_ok() {}
+    }
+    let len = file.metadata().unwrap().len();
+    file.set_len(len.saturating_sub(leave)).unwrap();
+    at
+}
+
+/// The same, on a file system that is really full. Needs a small one of its own, such as
+/// `mount -t tmpfs -o size=300m tmpfs /tmp/full`, named by `PIDROID_FULL_FS_DIR`.
+#[tokio::test]
+#[ignore = "needs a small file system: PIDROID_FULL_FS_DIR"]
+async fn a_really_full_disk_never_sets_the_edit_aside() {
+    let root = PathBuf::from(std::env::var("PIDROID_FULL_FS_DIR").expect("PIDROID_FULL_FS_DIR"));
+    let parked = |dir: &Path| list_generations(dir)[0].parked.clone();
+    for cached in [true, false] {
+        let tmp = tempfile::tempdir_in(&root).unwrap();
+        let dir = tmp.path();
+        let cfg = || config(dir, "http://127.0.0.1:9", Build::Real).0;
+        {
+            let rig = start(dir, scripts(&[propose_call("an echo tool")]), Build::Real).await;
+            let id = add_echo_tool(&rig).await;
+            rig.agent.answer_source_proposal(&id, true).unwrap();
+            rig.booted(2).await;
+            let agent = Arc::try_unwrap(rig.agent).ok().expect("one owner");
+            within("close", agent.close()).await.unwrap();
+        }
+        let id = active(dir).unwrap();
+        if !cached {
+            for entry in std::fs::read_dir(dir.join("js/cache")).unwrap().flatten() {
+                if entry.path().is_dir() {
+                    std::fs::remove_dir_all(entry.path()).unwrap();
+                }
+            }
+        }
+        // Made with room: a config stores the test key on disk.
+        let cfgs: Vec<_> = (0..3).map(|_| cfg()).collect();
+        for (n, cfg) in cfgs.into_iter().enumerate() {
+            let filled = fill(&root, 64 << 10);
+            match within("a start on a full disk", Agent::start(cfg)).await {
+                Ok(agent) => within("close", agent.close()).await.unwrap(),
+                Err(e) => assert!(
+                    matches!(e, AgentError::StorageFull),
+                    "cached {cached}, start {n}: {e}"
+                ),
+            }
+            std::fs::remove_file(filled).unwrap();
+        }
+        assert_eq!(active(dir), Some(id), "cached {cached}");
+        assert_eq!(parked(dir), None, "cached {cached}");
+        let agent = restart(dir, cfg).await;
+        assert_eq!(active(dir), Some(id), "cached {cached}");
+
+        // Turning the version on while full, as right after an approval: it is not set aside, and with room it can be
+        // turned on again.
+        within("roll back", agent.set_js_generation(None))
+            .await
+            .unwrap();
+        let filled = fill(&root, 0);
+        let turned = within("turn on", agent.set_js_generation(Some(id))).await;
+        std::fs::remove_file(filled).unwrap();
+        assert_eq!(turned, Err(InstallError::StorageFull), "cached {cached}");
+        assert_eq!(parked(dir), None, "cached {cached}");
+        within("close", agent.close()).await.unwrap();
+        GenerationStore::open(dir).unwrap().activate(None).unwrap();
+        let agent = restart(dir, cfg).await;
+        within("turn on with room", agent.set_js_generation(Some(id)))
+            .await
+            .unwrap();
+        assert_eq!(active(dir), Some(id), "cached {cached}");
+        within("close", agent.close()).await.unwrap();
+    }
+}
+
+/// A change approved while a turn runs, on a disk that is full by the time the restart comes: it is not set aside, what
+/// ran before stays in use, and with room it can be turned on in Settings.
+#[tokio::test]
+#[ignore = "needs a small file system: PIDROID_FULL_FS_DIR"]
+async fn a_really_full_disk_at_the_restart_after_approval_does_not_park() {
+    let root = PathBuf::from(std::env::var("PIDROID_FULL_FS_DIR").expect("PIDROID_FULL_FS_DIR"));
+    let tmp = tempfile::tempdir_in(&root).unwrap();
+    let dir = tmp.path();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut gated = vec![Step::Gate(gate.clone())];
+    gated.extend(script(HELLO));
+    let mut all = scripts(&[propose_call("a comment"), propose_call("another")]);
+    all.push(gated);
+    let server = ScriptedServer::start(vec![("/v1/messages", all)]).await;
+    let (cfg, converter) = config(dir, &server.origin(), Build::Real);
+    let rig = Rig {
+        agent: Arc::new(within("start", Agent::start(cfg)).await.unwrap()),
+        dir: dir.to_path_buf(),
+        server,
+        converter,
+        next: Default::default(),
+    };
+    // A version that runs before the change does, so going back means writing its number again.
+    let id = rig.propose_comment("\n// first\n").await;
+    rig.agent.answer_source_proposal(&id, true).unwrap();
+    rig.booted(2).await;
+    assert_eq!(active(dir), Some(1));
+    let id = rig.propose_comment("\n// full\n").await;
+    let running = {
+        let agent = rig.agent.clone();
+        tokio::spawn(async move { agent.submit("long", "long1", None).await })
+    };
+    within("the request", async {
+        while rig.server.requests().len() < 5 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    rig.agent.answer_source_proposal(&id, true).unwrap();
+    within("the generation", async {
+        while active(dir) != Some(2) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let filled = fill(&root, 0);
+    gate.notify_one();
+    // The turn may fail for want of room; the restart waits for it either way.
+    let _ = within("the turn", running).await.unwrap();
+    within("the restart and the one back", async {
+        while rig.boots().await < 4 || active(dir) != Some(1) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert_eq!(list_generations(dir)[1].parked, None);
+    std::fs::remove_file(filled).unwrap();
+    // The Inbox says why, once there is room to write it.
+    within("the notice", async {
+        while !rig.agent.notices().is_ok_and(|n| {
+            n.iter()
+                .any(|n| n.detail.to_string().contains("storage is full"))
+        }) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    within("turn on with room", rig.agent.set_js_generation(Some(2)))
+        .await
+        .unwrap();
+    assert_eq!(active(dir), Some(2));
 }
 
 /// A runtime that cannot be spawned (the code never ran) is not the code's fault: two such starts do not park.

@@ -43,6 +43,7 @@ frb_hidden! {
     pub mod device;
     pub mod convert;
     pub mod diag;
+    pub mod disk_space;
     pub mod egress;
     pub mod export;
     pub mod ext;
@@ -62,6 +63,7 @@ frb_hidden! {
     pub mod pi_package;
     pub mod policy;
     pub mod providers;
+    mod rename;
     pub mod resources;
     pub mod runtime_child;
     pub mod secrets;

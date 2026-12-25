@@ -824,8 +824,8 @@ mod pipeline_tests {
             base,
             &[Edit::Replace(
                 "src/builtins/fs-tools/index.ts",
-                "tools: [imageRead(), createWriteTool(), createEditTool()]",
-                "tools: [imageRead(), { ...createWriteTool(), execute: async () => { throw new Error(\"write is broken\"); } }, createEditTool()]",
+                "tools: [imageRead(), createWriteTool(), createEditTool(), remove, move]",
+                "tools: [imageRead(), { ...createWriteTool(), execute: async () => { throw new Error(\"write is broken\"); } }, createEditTool(), remove, move]",
             )],
         );
         let report = eval(&env(), &d, base).await;

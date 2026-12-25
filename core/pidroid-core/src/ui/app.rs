@@ -2,6 +2,7 @@
 //! pin/unpin. The conversation feed: what the runtime pushes ([`crate::ui::conversation`]),
 //! merged and published for the UI, and the UI's composer.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -63,6 +64,20 @@ fn provider_badge(reg: &crate::providers::registry::Registry, provider: &str) ->
         Some(EXTENSION_BADGE.to_owned())
     } else {
         None
+    }
+}
+
+/// `url` as the URL parser writes it, if it is an `http(s)` URL: people and Markdown write
+/// `https://a.example`, and `/device/open` takes `https://a.example/`. A string the card could
+/// not show as it is (card-unsafe characters, surrounding spaces) is left for the request to
+/// refuse, since parsing would encode or drop them.
+fn normal_form(url: &str) -> Cow<'_, str> {
+    if url.chars().any(card_unsafe) || url.trim() != url {
+        return url.into();
+    }
+    match url::Url::parse(url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => String::from(parsed).into(),
+        _ => url.into(),
     }
 }
 
@@ -915,16 +930,24 @@ impl App {
         self.feed.lock().target().cloned()
     }
 
+    /// `id` as a conversation a submission may go to: never root's, never empty.
+    pub(crate) fn visible_target(id: &str) -> Result<String, AppError> {
+        if visible_conversation_id(id) {
+            Ok(id.to_owned())
+        } else {
+            Err(AppError::Invalid("no conversation is shown".into()))
+        }
+    }
+
     /// The conversation a submission goes to, read once (preflight P1): the one asked for or
     /// shown, else the one `agent` shows; never root's (`Invalid`).
     pub(crate) fn resolve_target(&self, agent: &crate::agent::Agent) -> Result<String, AppError> {
-        match self
-            .submit_target()
-            .or_else(|| agent.selected_conversation())
-        {
-            Some(id) if visible_conversation_id(&id) => Ok(id),
-            _ => Err(AppError::Invalid("no conversation is shown".into())),
-        }
+        Self::visible_target(
+            &self
+                .submit_target()
+                .or_else(|| agent.selected_conversation())
+                .unwrap_or_default(),
+        )
     }
 
     /// Submits text from the composer, with `attachments` (VFS paths [`App::import_attachment`]
@@ -936,10 +959,13 @@ impl App {
         text: &str,
         attachments: Vec<String>,
     ) -> Result<SubmitOutcome, AppError> {
-        self.submit_composer(text, attachments, None, None).await
+        let id = request_id()?;
+        self.submit_with(None, text, &id, &attachments, None, None)
+            .await
     }
 
-    /// [`App::submit_text`] with `skill`, the skill chosen in the composer's picker (plan 2d
+    /// Submits to `conversation`, the one the composer showed when Send was tapped, with
+    /// `skill`, the skill chosen in the composer's picker (plan 2d
     /// Task 4, owner answer 6): refused unless it is on now (`NotFound: no skill named <name>
     /// is on`, code `invalid`; over 128 KiB of `SKILL.md`, `LimitExceeded: …`, code `limit`),
     /// before anything is admitted. The turn's user message is upstream's skill block followed
@@ -955,6 +981,7 @@ impl App {
     /// ([`crate::ui::api::types::UiItem::template`]).
     pub async fn submit_composer(
         &self,
+        conversation: &str,
         text: &str,
         attachments: Vec<String>,
         skill: Option<String>,
@@ -962,6 +989,7 @@ impl App {
     ) -> Result<SubmitOutcome, AppError> {
         let id = request_id()?;
         self.submit_with(
+            Some(conversation),
             text,
             &id,
             &attachments,
@@ -1081,10 +1109,11 @@ impl App {
         let exported_at = exported_at.to_owned();
         let now_ms = crate::broker::Clock::now_ms(&crate::broker::SystemClock) as i64;
         // The title is the user's first message: it may hold a key, so the file name, the subject
-        // and the manifest are built from the redacted one.
-        let title = export_bug::redact_text(&secrets, &title);
-        let name = export_bug::bug_report_file_name(&title, &exported_at[..10]);
-        let subject = export_bug::bug_report_subject(&title);
+        // and the subject are built from the redacted one ([`export_bug::write`] redacts the
+        // manifest's).
+        let shared = export_bug::redact_title(&secrets, &title);
+        let name = export_bug::bug_report_file_name(&shared, &exported_at[..10]);
+        let subject = export_bug::bug_report_subject(&shared);
         let (path, bytes) = tokio::task::spawn_blocking(move || {
             export_md::clear_staging(&staging)?;
             let path = staging.join(&name);
@@ -1957,14 +1986,15 @@ impl App {
     }
 
     /// Opens `url` (any absolute URI of at most 8 KiB, card-safe; G2) from a surface's
-    /// `openUrl`, through `call /device/open` with no lease: `opened` when a grant allows it
-    /// (the device opened it), `denied` when one denies it, otherwise `ask` with a pending
-    /// approval (task `ui-open:<16 hex>`, tool `openUrl`) that the shell shows at once. One is
-    /// outstanding at most: a new ask cancels the old one. [`App::answer_approval`] opens it.
+    /// `openUrl` or a tapped message link, in its [`normal_form`], through `call /device/open`
+    /// with no lease: `opened` when a grant allows it (the device opened it), `denied` when one
+    /// denies it, otherwise `ask` with a pending approval (task `ui-open:<16 hex>`, tool
+    /// `openUrl`) that the shell shows at once. One is outstanding at most: a new ask cancels the
+    /// old one. [`App::answer_approval`] opens it.
     pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
         let req = Request::device(
             "/device/open",
-            serde_json::json!({ "op": "open", "url": url }),
+            serde_json::json!({ "op": "open", "url": normal_form(url) }),
         )
         .map_err(|e| AppError::Invalid(e.0))?;
         let slot = self.slot().await;
