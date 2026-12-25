@@ -1100,8 +1100,9 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     assert_eq!(
         note("t5").as_deref(),
         Some(
-            "Allow covers every such change any tool asks to make at \
-             https://api.example.com/v1/items, without asking. It cannot be undone."
+            "Allow covers every change of this kind that any tool asks to make at \
+             https://api.example.com/v1/items, not only this one, without asking. Such changes \
+             cannot be undone. You can remove this permission in Settings."
         )
     );
     assert_eq!(

@@ -573,7 +573,7 @@ fn restore_json(s: &RestoreSummary) -> serde_json::Value {
             json!({
                 "verb": g.verb.as_str(),
                 "path": g.path.to_string(),
-                "match": g.matching.as_str(),
+                "match": g.match_text(),
                 "mode": mode_str(g.mode),
                 "scope": g.scope.as_str(),
             })
@@ -645,7 +645,7 @@ fn grant_json(g: &Grant) -> Value {
         "id": g.id,
         "verb": g.verb.as_str(),
         "path": g.path.to_string(),
-        "match": g.matching.as_str(),
+        "match": g.match_text(),
         "argsPin": g.args_pin,
         "mode": mode_str(g.mode),
         "scope": g.scope.as_str(),

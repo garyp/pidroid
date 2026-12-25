@@ -433,8 +433,9 @@ fn always_ask_note(req: &Request) -> String {
     let url = req.url().unwrap_or_default();
     if req.pages().is_empty() {
         format!(
-            "Allow covers every such change any tool asks to make at {url}, without asking. \
-             It cannot be undone."
+            "Allow covers every change of this kind that any tool asks to make at {url}, not \
+             only this one, without asking. Such changes cannot be undone. You can remove this \
+             permission in Settings."
         )
     } else {
         format!(
@@ -612,7 +613,7 @@ pub(crate) fn grant_view(
         id: g.id,
         verb: g.verb.as_str().into(),
         path: g.path.to_string(),
-        matching: g.matching.as_str().into(),
+        matching: g.match_text().into(),
         sentence: grant_sentence(g),
         status: grant_status(g, now_ms, offset_secs),
         mode: crate::broker::mode_str(g.mode).into(),

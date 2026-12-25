@@ -1035,7 +1035,8 @@ impl Broker {
                 verb: request.verb(),
                 path,
                 matching,
-                kind: if allow {
+                // A `once` lease is bound by its pin; only a lasting grant has a kind.
+                kind: if allow && scope != GrantScope::Once {
                     GrantKind::of(&request)
                 } else {
                     GrantKind::Plain
@@ -2199,6 +2200,18 @@ mod tests {
         assert!(b.authorize(&parsed(search()), None, None).is_err());
         b.cancel_task("t2").unwrap();
         assert!(b.authorize(&parsed(search()), None, Some(&lease)).is_err());
+    }
+
+    #[test]
+    fn a_once_answer_to_a_fetch_card_covers_the_call_s_post() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let id = ask_card(&b, "t1", fetch("https://a.test/"));
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Once))
+            .unwrap();
+        let lease = lease_of(&b, "t1", fetch("https://a.test/"));
+        b.authorize(&parsed(search()), None, Some(&lease)).unwrap();
+        assert_eq!(check(&b, "t2", "tool", search())["verdict"], "ask");
     }
 
     #[test]

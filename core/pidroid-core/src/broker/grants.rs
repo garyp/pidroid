@@ -132,6 +132,11 @@ pub struct Grant {
 }
 
 impl Grant {
+    /// How it matches, as stored: the path match, or the kind of always-ask grant.
+    pub fn match_text(&self) -> &'static str {
+        match_kind(self.matching, self.kind)
+    }
+
     /// Whether this grant decides `req`: the same verb, and its path covers `req`'s
     /// [target](Request::target) ([`path::covers`]). `pinned`: `req` is a redirect hop pinned to
     /// a device's address, to which a "site and subdomains" grant (the domain form), made for a
@@ -691,7 +696,7 @@ impl GrantAdmin {
             kind: AuditKind::GrantRevoked {
                 verb: g.verb.as_str().into(),
                 path: g.path.to_string(),
-                r#match: match_kind(g.matching, g.kind).into(),
+                r#match: g.match_text().into(),
                 mode: mode_str(g.mode).into(),
                 scope: g.scope.as_str().into(),
                 conversation: g.conversation,
