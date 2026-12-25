@@ -77,6 +77,9 @@ pub enum InstallError {
     Stale,
     #[error("PiDroid could not save the change ({0}), so it was not installed.")]
     Disk(String),
+    /// The change could not be written because the phone has no room for it.
+    #[error("Your phone's storage is full, so PiDroid could not change its code. Free up some space, then try again.")]
+    StorageFull,
     #[error("That version of PiDroid's code is no longer on this phone.")]
     Gone,
     /// The agent was closed while the switch waited for idle.
@@ -99,6 +102,26 @@ pub enum InstallError {
 
 fn disk(e: impl std::fmt::Display) -> InstallError {
     InstallError::Disk(e.to_string())
+}
+
+/// A failed write of the generations.
+fn write_failed(e: std::io::Error) -> InstallError {
+    match e.kind() {
+        std::io::ErrorKind::StorageFull => InstallError::StorageFull,
+        _ => disk(e),
+    }
+}
+
+/// Makes `back` active again after a switch that did not start. A full disk has no room for the new pointer file, so the
+/// one in place is removed to make it: a process that dies in between boots the original code, with every version kept.
+fn activate_back(store: &GenerationStore, back: Option<u64>) -> std::io::Result<()> {
+    match store.activate(back) {
+        Err(e) if e.kind() == std::io::ErrorKind::StorageFull => {
+            store.activate(None)?;
+            store.activate(back)
+        }
+        done => done,
+    }
 }
 
 /// `bytes` as lowercase hex.
@@ -194,7 +217,7 @@ fn write_generation(
     };
     let id = store
         .install(&staged.proposed.overlay, meta)
-        .map_err(disk)?;
+        .map_err(write_failed)?;
     Ok((id, previous))
 }
 
@@ -256,7 +279,7 @@ async fn switch_runtime(
                 log::warn!(target: "pidroid::jsbuild", "parking generation {id}: {e}");
             }
         }
-        store.activate(back).map_err(disk)
+        activate_back(&store, back).map_err(write_failed)
     })
     .await;
     if let Err(e) = reverted {
@@ -287,7 +310,7 @@ pub async fn set_generation(env: &InstallEnv, id: Option<u64>) -> Result<(), Ins
         store.activate(id).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => InstallError::Gone,
             std::io::ErrorKind::InvalidInput => InstallError::Parked,
-            _ => disk(e),
+            _ => write_failed(e),
         })?;
         // What the user chose runs; a check an update left to repeat ([`super::reconcile`]) must not undo it.
         super::reconcile::clear_deferred(&root);
@@ -311,7 +334,7 @@ pub fn set_generation_offline(root: &Path, id: Option<u64>) -> Result<(), Instal
     store.activate(id).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => InstallError::Gone,
         std::io::ErrorKind::InvalidInput => InstallError::Parked,
-        _ => disk(e),
+        _ => write_failed(e),
     })?;
     super::reconcile::clear_deferred(root);
     Ok(())

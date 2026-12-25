@@ -181,17 +181,11 @@ fn db_bytes(db_dir: &Path) -> io::Result<Option<u64>> {
     Ok(Some(db + wal))
 }
 
-/// Free bytes for an unprivileged user on the file system holding `path` (`statvfs`).
-pub fn free_bytes(path: &Path) -> io::Result<u64> {
-    let s = rustix::fs::statvfs(path)?;
-    Ok(s.f_bavail.saturating_mul(s.f_frsize))
-}
-
 /// Backs up `harness.db` before Pi Durable `bundled` (the core's own
 /// [`DURABLE_VERSION`](pidroid_runtime::bundle::DURABLE_VERSION), never the runtime child's)
 /// first opens it, then stamps the directory with `bundled`. Run under `dir`'s lock, before the
 /// runtime opens storage. `free_bytes` reports the free space at a path (tests pass their own;
-/// the agent [`free_bytes`]).
+/// the agent [`crate::disk_space::free_bytes`]).
 ///
 /// - No `harness.db` (a fresh directory): it writes the stamp ([`BackupOutcome::Fresh`]).
 /// - The stamp names `bundled`: nothing ([`BackupOutcome::Unchanged`]).
