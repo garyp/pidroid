@@ -22,3 +22,7 @@ The owner installs the released 2.1.0 APK over 2.0.0 (data is kept: the policy.d
 **2026-12-25T08:22:53Z**
 
 Owner, 2026-12-25: 2.0.0 opened on the phone with no problem, and so did 2.1.0. The other checks (Back with the keyboard open, items 38, 39, 39a and 40, the known limits in the release notes) stay open.
+
+**2026-12-25T08:23:46Z**
+
+Owner, 2026-12-25: known limits need not be added to each release's notes, so that step is dropped from this ticket.
