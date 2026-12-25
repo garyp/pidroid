@@ -5356,13 +5356,14 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
             continue;
         }
         match load_version(settings, parts, &v).await {
-            Loaded::Ok => {
-                if v.load_error.is_some() {
-                    if let Err(e) = settings
-                        .extensions
-                        .set_load_error(&v.name, &v.version, None)
+            Loaded::Ok { warning } => {
+                if v.load_error != warning {
+                    if let Err(e) =
+                        settings
+                            .extensions
+                            .set_load_error(&v.name, &v.version, warning.as_deref())
                     {
-                        log::error!(target: "pidroid::agent", "clearing a load error: {e}");
+                        log::error!(target: "pidroid::agent", "recording a load error: {e}");
                     }
                 }
             }
@@ -5425,7 +5426,11 @@ impl Drop for Activating<'_> {
 
 /// How one version's load ended ([`load_version`]).
 enum Loaded {
-    Ok,
+    /// It loaded. `warning`: what the runtime ignores of it, for its author; Settings shows it
+    /// as the version's load error.
+    Ok {
+        warning: Option<String>,
+    },
     /// It failed on its own: the reason for its load error and notice.
     Failed(String),
     /// Not loaded this time, through no fault of its own (the converter was busy, timed out or
@@ -5521,13 +5526,16 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     .await;
     let outcome = match loaded {
         Ok(Ok(result)) => {
-            // `installExtension`'s `{tools, providers}`.
-            let tools = serde_json::from_str::<Value>(&result.json)
-                .ok()
-                .and_then(|r| serde_json::from_value::<Vec<String>>(r.get("tools")?.clone()).ok())
-                .unwrap_or_default();
-            match settings.ext_tools.set(&v.name, &v.version, tools) {
-                Ok(()) => Loaded::Ok,
+            // `installExtension`'s `{tools, providers, warnings?}`.
+            let installed = serde_json::from_str::<Value>(&result.json).unwrap_or_default();
+            let list = |key: &str| {
+                serde_json::from_value::<Vec<String>>(installed[key].clone()).unwrap_or_default()
+            };
+            let warnings = list("warnings");
+            match settings.ext_tools.set(&v.name, &v.version, list("tools")) {
+                Ok(()) => Loaded::Ok {
+                    warning: (!warnings.is_empty()).then(|| ext_error_text(&warnings.join(" "))),
+                },
                 Err(reason) => {
                     // Its install ran, so the runtime still offers its tools: take them out
                     // again, as a turn-off does.
@@ -5544,7 +5552,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         Ok(Err(e)) => Loaded::Stopped(e),
         Err(_) => Loaded::TimedOut,
     };
-    if newly_known && !matches!(outcome, Loaded::Ok) {
+    if newly_known && !matches!(outcome, Loaded::Ok { .. }) {
         settings.known.remove(&v.name);
     }
     outcome
@@ -5649,15 +5657,20 @@ async fn hot_load(
     // Cleared on every way out (an early `?` included), so no later trip is blamed on it.
     let _activating = Activating::set(&settings.activating, format!("{name}@{version}"));
     match load_version(settings, &parts, v).await {
-        Loaded::Ok => {
+        Loaded::Ok { warning } => {
             let stored = if make_active {
                 settings.extensions.set_active(name, Some(version))
             } else {
                 Ok(())
             }
-            .and_then(|()| match v.load_error {
-                Some(_) => settings.extensions.set_load_error(name, version, None),
-                None => Ok(()),
+            .and_then(|()| {
+                if v.load_error == warning {
+                    Ok(())
+                } else {
+                    settings
+                        .extensions
+                        .set_load_error(name, version, warning.as_deref())
+                }
             });
             drop(parts);
             stored.map_err(AgentError::from)

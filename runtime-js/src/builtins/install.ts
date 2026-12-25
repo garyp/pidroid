@@ -11,10 +11,12 @@
 //
 // A built-in declares its tools' capabilities as an installed extension does: `pidroid.capabilities` in its
 // `package.json`, filled per call by `fillRequests` (extensions.ts).
+import { AgentDoc } from "@earendil-works/pi-durable";
 import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { withCancel } from "@earendil-works/chord/context";
-import { bindCall, bindSignal, declareCapabilities, ensureBound, leaseOf, threadOf } from "../approvals.ts";
+import { DEFAULT_CWD } from "../vfs-env.ts";
+import { bindCall, bindSignal, callInput, copyArgs, declareCapabilities, ensureBound, leaseOf, threadOf } from "../approvals.ts";
 import { collectProviders, fillRequests, offerProviders } from "../extensions.ts";
 
 export type JsonObject = { [key: string]: JsonValue };
@@ -35,14 +37,19 @@ export function stampDetails(details: unknown, ext: string, ver: string): JsonOb
 /**
  * `tool`, with its result details and each `api.details()` update stamped. A park passes through unchanged. A run that
  * skipped `beforeTool` (a rerun after a restart, a wake from a park) gets its call's lease token first
- * (`ensureBound`), so its requests still name the call. `execute` runs with a child of `context` whose signal and
+ * (`ensureBound`), so its requests still name the call. Every run reports the input it is about to get there, a copy of
+ * its own, so a call that changed since its approval does not run. `execute` runs with a child of `context` whose signal and
  * itself name the call (above); the child is cancelled when the run settles.
  */
 export function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegistration {
   return {
     ...tool,
-    execute: async (args, api, context) => {
-      await ensureBound(String(api.taskId), String(api.conversationId), await threadOf(api, context), tool.name, context);
+    execute: async (given, api, context) => {
+      const args = copyArgs(given as JsonObject);
+      const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
+      const input = callInput(tool.name, { ext, ver }, args, cwd);
+      const thread = await threadOf(api, context);
+      await ensureBound(String(api.taskId), String(api.conversationId), thread, tool.name, context, input);
       const child = withCancel(context);
       const lease = leaseOf(String(api.taskId));
       if (lease !== undefined) {

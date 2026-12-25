@@ -26,6 +26,7 @@ await bundleNode({
     'export { cancelSchedule } from "./src/builtins/schedule/tools.ts";',
     'export { bindHarness, declarationOf, deliverNotificationTap } from "./src/approvals.ts";',
     'export { Approvals } from "./src/builtins/approvals/index.ts";',
+    'export { ApprovalResults } from "./src/builtins/approvals/results.ts";',
     'export { Stamp } from "./src/builtins/stamp/index.ts";',
     'export { installBuiltin } from "./src/builtins/install.ts";',
     'export { Harness, MemoryStorage, ToolResultEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";',
@@ -207,6 +208,7 @@ async function session() {
   const models = m.createModels();
   models.setProvider(faux.provider);
   const registry = m.createRegistry();
+  registry.install(m.ApprovalResults);
   m.installBuiltin(registry, "approvals", { version: "1.0.0" }, m.Approvals);
   m.installBuiltin(registry, "schedule", m.schedulePkg, m.Schedule);
   const grabbed = {};

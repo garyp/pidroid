@@ -442,12 +442,13 @@ export function leaseOf(taskId: string): string | undefined {
 }
 
 /**
- * Binds `context` to tool call `taskId` (of `tool`) when nothing bound it: a rerun after a restart (pi-durable 1.8.0
- * `dist/harness/tool.js`, the `execute` recovery phase) and a wake from a tool park run `execute()` without
- * `beforeTool`, so the call gets its token here, from the same gate pass with nothing declared: it opens the call's
- * leases, among them one an answer given while PiDroid was stopped minted, so the rerun's identical request proceeds
- * on it. Rust still authorizes every host call. The pass reports the call's conversation and thread, as the gate does,
- * so the rerun's host calls are attributed to the same thread and its `conversation` grants cover them (design
+ * The gate pass of one run of tool call `taskId` (of `tool`), with nothing declared and the `input` the run is about to
+ * get: Rust refuses one that differs from what the call is bound to. It also binds `context` to the call's lease token
+ * when nothing bound it: a rerun after a restart (pi-durable 1.8.0 `dist/harness/tool.js`, the `execute` recovery
+ * phase) and a wake from a tool park run `execute()` without `beforeTool`, and this pass opens the call's leases, among
+ * them one an answer given while PiDroid was stopped minted, so the rerun's identical request proceeds on it. Rust
+ * still authorizes every host call. The pass reports the call's conversation and thread, as the gate does, so the
+ * rerun's host calls are attributed to the same thread and its `conversation` grants cover them (design
  * "Conversation attribution" step 3). A gate that fails or does not let the call run throws (logged).
  */
 export async function ensureBound(
@@ -456,13 +457,13 @@ export async function ensureBound(
   threadId: string | undefined,
   tool: string,
   context: Context,
+  input: string,
 ): Promise<void> {
-  if (callOf(context) !== undefined) return;
   // A gate that cannot answer ends the run with that error, logged: running unbound, the call's requests would name no
   // call, and each refusal would add an Inbox notice for a call that is live.
   let gate: GateOutcome;
   try {
-    gate = await gateCall(taskId, conversationId, threadId, tool, [], undefined);
+    gate = await gateCall(taskId, conversationId, threadId, tool, [], undefined, undefined, input);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     console.error(`pidroid: the approval gate of ${tool} (${taskId}) failed: ${why}`);
@@ -473,6 +474,7 @@ export async function ensureBound(
     console.error(`pidroid: the approval gate of ${tool} (${taskId}) did not let it run: ${why}`);
     throw new Error(why);
   }
+  if (callOf(context) !== undefined) return;
   bindCall(context, gate.lease);
   holdLease(taskId, gate.lease);
 }
@@ -484,13 +486,38 @@ const setCallLookup = (globalThis as { __pidroidSetCallLookup?: (lookup: (signal
   .__pidroidSetCallLookup;
 if (typeof setCallLookup === "function") setCallLookup(signal => signals.get(signal as AbortSignal));
 
-type DenyReason = "default" | "grant" | "answer";
+// Captured as the bundle loads, so an extension that replaces them does not change what a call's input reads as.
+const { stringify, parse } = JSON;
+const { keys, fromEntries } = Object;
+const { isArray } = Array;
+
+/** `args`'s own copy: what one run of a tool gets, and what `callInput` is computed from. */
+export function copyArgs(args: JsonObject): JsonObject {
+  return parse(stringify(args)) as JsonObject;
+}
+
+/**
+ * The canonical text of what a call of `tool` runs: the tool, the extension and version that own it, its arguments and
+ * the conversation's `cwd`, with object keys sorted at every depth. Rust keeps its digest with the call and refuses
+ * another one once the call was approved or let run (`broker_check`'s `input`). It catches a call that changes after
+ * its card; it is no boundary against code that sets out to report something else.
+ */
+export function callInput(tool: string, owner: { ext: string; ver: string } | undefined, args: JsonObject, cwd: string): string {
+  return stringify({ tool, owner: owner ?? null, args, cwd }, (_key, value: unknown) => {
+    if (value === null || typeof value !== "object" || isArray(value)) return value;
+    const object = value as Record<string, unknown>;
+    return fromEntries(keys(object).sort().map(k => [k, object[k]]));
+  });
+}
+
+type DenyReason = "default" | "grant" | "answer" | "changed";
 
 /** The block text after `CapabilityDenied: ` for each deny reason. */
 const DENY_TEXT: Record<DenyReason, string> = {
   answer: "Denied by the user",
   grant: "Blocked by a permission setting",
   default: "Not allowed",
+  changed: "The call changed after it was approved",
 };
 
 type Verdict =
@@ -550,7 +577,7 @@ export async function threadOf(
  *   unsupported source, bad arguments) is refused with that text alone: nobody said no, and the code stays readable.
  * Anything else (an unknown verdict or deny reason) refuses it: the gate fails closed.
  *
- * An extension run (src/runs) passes the `routeToken` Rust handed it: Rust then binds the run's lease to
+ * `input` is the call's `callInput`, from the gate and from each run of the tool. An extension run (src/runs) passes the `routeToken` Rust handed it: Rust then binds the run's lease to
  * the extension, pseudo-tool and conversation it recorded for the route, whatever `tool` and the ids say.
  */
 export async function gateCall(
@@ -561,6 +588,7 @@ export async function gateCall(
   requests: Request[],
   agentSays: string | undefined,
   routeToken?: string,
+  input?: string,
 ): Promise<GateOutcome> {
   const v = await hostCall<Verdict>("broker_check", {
     taskId,
@@ -570,6 +598,7 @@ export async function gateCall(
     requests,
     agentSays,
     ...(routeToken === undefined ? {} : { routeToken }),
+    ...(input === undefined ? {} : { input }),
   });
   const unknown: GateOutcome = { kind: "refused", text: "CapabilityDenied: unknown gate verdict" };
   switch (v.verdict) {
@@ -578,7 +607,8 @@ export async function gateCall(
     case "deny": {
       const text = Object.hasOwn(DENY_TEXT, v.reason) ? DENY_TEXT[v.reason] : undefined;
       if (text === undefined) return unknown;
-      return { kind: "refused", text: `CapabilityDenied: ${text}: ${v.capability}` };
+      // A changed call names no capability.
+      return { kind: "refused", text: `CapabilityDenied: ${text}${v.reason === "changed" ? "" : `: ${v.capability}`}` };
     }
     case "invalid":
       return { kind: "refused", text: isDeviceErrorText(v.detail) ? v.detail : `CapabilityDenied: ${v.detail}` };

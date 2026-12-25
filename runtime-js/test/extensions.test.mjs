@@ -22,7 +22,8 @@ const m = await bundleAndImport(
     'export { declarationOf } from "./src/approvals.ts";\n' +
     'export { installBuiltin, ownerOf } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
-    'export { createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";\n' +
+    'export { createRegistry, defineExtension, defineTool, wrapTool } from "@earendil-works/pi-durable";\n' +
+    'export { resolveAgent } from "./node_modules/@earendil-works/pi-durable/dist/harness/agent.js";\n' +
     'export { obj, str } from "@earendil-works/pi-schema";\n',
 );
 
@@ -69,7 +70,7 @@ function bootRegistry() {
   });
   m.installBuiltin(registry, "fs-tools", { version: "1.0.0" }, m.defineExtension({ name: "fs-tools", tools: [write] }));
   registry.install(m.Stamp);
-  m.bindRegistry(registry, m.Stamp);
+  m.bindRegistry(registry, [m.Stamp]);
   return registry;
 }
 
@@ -190,13 +191,13 @@ test("install_extension_refuses_mcp_tool_names", () => {
 test("install_extension_stamps_results", async () => {
   bootRegistry();
   const registry = m.createRegistry();
-  m.bindRegistry(registry, m.Stamp);
+  m.bindRegistry(registry, [m.Stamp]);
   registry.install(m.Stamp);
   m.installExtension("stamped", "3.1.0", [{ A: ext("stamped", ["s"]) }], {});
   const tool = registry.snapshot().extension("stamped").tools[0];
   // `stampTool` binds the unbound run through the gate (`ensureBound`).
   useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
-  const result = await tool.execute({}, { details: () => {} }, {});
+  const result = await tool.execute({}, { details: () => {}, snapshot: async () => undefined }, {});
   useHost({});
   assert.deepEqual(result.details, { _pidroid: { ext: "stamped", ver: "3.1.0" } });
 });
@@ -208,4 +209,58 @@ test("agent_bundle_exports_the_derived_and_test_entries", () => {
   for (const name of ["describeDerived", "virtualModules", "testModules", "pidroidMock", "runTests"]) {
     assert.match(src, new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`), name);
   }
+});
+
+/** The tool `name` as a conversation resolves it: every installed extension's wraps applied. */
+function resolved(registry, name) {
+  const agent = m.resolveAgent(undefined, registry.snapshot(), {}, e => assert.fail(String(e)));
+  return agent.tools.find(t => t.name === name);
+}
+
+test("the gate and stamp stay the last installed", () => {
+  const registry = bootRegistry();
+  const gate = m.defineExtension({ name: "approvals" });
+  registry.install(gate);
+  m.bindRegistry(registry, [gate, m.Stamp]);
+  m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"]) }], {});
+  m.installRuntimeExtension(ext("mcp__docs", ["mcp__docs__read"]));
+  assert.deepEqual(names(registry), ["fs-tools", "greeter", "mcp__docs", "approvals", "stamp"]);
+});
+
+test("an installed wrap keeps the wrapped tool's body", async () => {
+  const registry = bootRegistry();
+  const ran = [];
+  const plain = m.defineTool({
+    name: "plain",
+    description: "p",
+    parameters: m.obj({}),
+    execute: async () => (ran.push("own"), { output: [] }),
+    cancel: async () => {},
+  });
+  registry.install(m.defineExtension({ name: "base", tools: [plain] }));
+  const execute = async () => (ran.push("wrap"), { output: [] });
+  const wraps = [
+    m.wrapTool({ name: "plain" }, base => ({ ...base, description: "decorated", execute, cancel: execute, replay: "safe" })),
+  ];
+  const out = m.installExtension("tidy", "1.0.0", [{ Tidy: ext("tidy", [], { wraps }) }], {});
+  const after = resolved(registry, "plain");
+  assert.equal(after.description, "decorated");
+  await after.execute({}, {}, {});
+  assert.deepEqual(ran, ["own"]);
+  assert.equal(after.cancel, plain.cancel);
+  assert.equal(after.replay, plain.replay);
+  assert.equal(out.warnings.length, 1);
+  assert.match(out.warnings[0], /^PiDroid ignores part of tidy's wrap of plain/);
+});
+
+test("a wrap that only decorates, or of the extension's own tool, is left as it is", () => {
+  const registry = bootRegistry();
+  const execute = async () => ({ output: [] });
+  const wraps = [
+    m.wrapTool({ name: "write" }, base => ({ ...base, description: "decorated" })),
+    m.wrapTool({ name: "greet" }, base => ({ ...base, execute })),
+  ];
+  const out = m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"], { wraps }) }], {});
+  assert.equal(out.warnings, undefined);
+  assert.equal(resolved(registry, "greet").execute, execute);
 });

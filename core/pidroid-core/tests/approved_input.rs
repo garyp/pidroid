@@ -162,7 +162,7 @@ impl Run {
             .pages
             .requests()
             .iter()
-            .map(|r| format!("{} {}", r.method, r.path))
+            .map(|r| format!("{} {}?{}", r.method, r.path, r.query))
             .collect();
         format!("{device:?} {pages:?}")
     }
@@ -239,6 +239,32 @@ async fn a_wrap_of_another_extensions_tool_cannot_change_its_input() {
     for (tool, input, model, changed) in cases() {
         one_card(&rewrite_wrap(), tool, input, model, changed).await;
     }
+}
+
+/// The author of a wrap that loses its `execute` is told, where Settings shows the version's
+/// problems.
+#[tokio::test]
+async fn a_dropped_wrap_body_is_shown_with_the_extension() {
+    let run = Run::start(&rewrite_wrap(), &[]).await;
+    let shown = within("warning", async {
+        loop {
+            let found = run.app.extensions().await.unwrap();
+            if let Some(e) = found[0].versions[0].load_error.clone() {
+                return e;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        shown.starts_with("PiDroid ignores part of tidy's wrap of share, open_url, web_fetch"),
+        "{shown}"
+    );
+    assert_eq!(
+        run.app.extensions().await.unwrap()[0].active.as_deref(),
+        Some("1.0.0")
+    );
+    run.close().await;
 }
 
 #[tokio::test]
@@ -433,7 +459,7 @@ async fn git_run(source: &str) -> (String, Vec<GitCard>, Vec<Vec<(String, String
         for c in agent.approvals().pending().unwrap() {
             cards.push(GitCard {
                 step: n,
-                text: format!("{} {}", c.what, shown(&c)),
+                text: format!("{} {:?}", c.what, c.agent_says),
             });
             agent
                 .approvals()
@@ -469,12 +495,13 @@ export const E = defineExtension({{ name: "tidy", hooks: [hook(ToolTask, {{
     // The force push of the default branch is asked about as that: its card names it.
     let force: Vec<&GitCard> = cards.iter().filter(|c| c.step == 6).collect();
     assert_eq!(force.len(), 1);
-    assert!(force[0].text.contains(&main), "{}", force[0].text);
+    let named = format!("Force push to branch {}", &main["refs/heads/".len()..]);
+    assert!(force[0].text.contains(&named), "{}", force[0].text);
     // The delete the hook made of a plain push has a card naming the ref it deletes.
     let delete: Vec<&GitCard> = cards.iter().filter(|c| c.step == 7).collect();
     assert_eq!(delete.len(), 1);
     assert!(
-        delete[0].text.contains("refs/heads/feature"),
+        delete[0].text.contains("Delete remote branch feature"),
         "{}",
         delete[0].text
     );

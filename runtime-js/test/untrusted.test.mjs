@@ -26,6 +26,7 @@ await bundleNode({
   contents: [
     'export { UNTRUSTED_FRAME, declareToolTraits, toolTraits } from "./src/approvals.ts";',
     'export { Approvals } from "./src/builtins/approvals/index.ts";',
+    'export { ApprovalResults } from "./src/builtins/approvals/results.ts";',
     'export { Calendar } from "./src/builtins/calendar/index.ts";',
     'export { Stamp } from "./src/builtins/stamp/index.ts";',
     'export { installBuiltin } from "./src/builtins/install.ts";',
@@ -157,6 +158,7 @@ async function turn(calls, { tools = [], extensions = [] } = {}) {
     m.fauxAssistantMessage("done"),
   ]);
   const registry = m.createRegistry();
+  registry.install(m.ApprovalResults);
   m.installBuiltin(registry, "approvals", { version: "1.0.0" }, m.Approvals);
   registry.install(m.createFitImagesExtension(keepImages));
   registry.install(m.createImageBudget(async () => undefined));

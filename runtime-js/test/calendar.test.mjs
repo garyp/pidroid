@@ -31,6 +31,7 @@ await bundleNode({
     'export { UNTRUSTED_FRAME, declarationOf, toolTraits } from "./src/approvals.ts";',
     'export { bind as bindDevice } from "./src/pidroid/device.ts";',
     'export { Approvals } from "./src/builtins/approvals/index.ts";',
+    'export { ApprovalResults } from "./src/builtins/approvals/results.ts";',
     'export { Stamp } from "./src/builtins/stamp/index.ts";',
     'export { installBuiltin } from "./src/builtins/install.ts";',
     'export { createImageBudget } from "./src/image-budget.ts";',
@@ -162,6 +163,7 @@ async function turn(calls, { codemode = false } = {}) {
     m.fauxAssistantMessage("done"),
   ]);
   const registry = m.createRegistry();
+  registry.install(m.ApprovalResults);
   m.installBuiltin(registry, "approvals", { version: "1.0.0" }, m.Approvals);
   registry.install(m.createFitImagesExtension(keepImages));
   registry.install(m.createImageBudget(async () => undefined));
