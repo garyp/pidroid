@@ -360,6 +360,8 @@ Since Phase 6a every side effect is a **request** `{verb, path, args}`, and ever
 
 An `fs` path ending in `/` (`/fs/files/d/`, `broker::path::fs_contents`) names what the folder holds. Taking a folder away (a recursive remove, a folder move or rename) writes it, so an exact grant on the folder's own path does not cover its contents, while a prefix grant on the folder or above does. No file has such a path. A lasting write grant asked for on it is exact, so it never also covers changing the files inside.
 
+An `fs` request with args `{"folder": true, "op"?}` (`Request::fs_folder`) asks for the files in a folder and below, so a tool that writes many of them (the git tool) is asked about once. Answering it mints a grant with match `files`, which covers creating and changing there, never a removal (Rust marks removals of single files; folder removals write the contents path above) and never a contents path. A one-time `files` lease lasts until its call ends, at most 24 hours, where other leases last 10 minutes. An `exact` grant never covers a folder request. A call may remove, replace or move what it created itself on a disk mount without asking again, unless a Deny rule covers it; a path another call has since written counts as that call's.
+
 | Path | Verb | Default | Family root (deny and ask granularity) |
 |---|---|---|---|
 | `/fs/workspace/<rest>` | read / write | allow / allow | `read /fs/workspace`, `write /fs/workspace` |
@@ -383,9 +385,10 @@ An `fs` path ending in `/` (`/fs/files/d/`, `broker::path::fs_contents`) names w
 - **device:** the sources and their defaults come from the declarations ([§7.9](#79-device-capabilities)); a source that is not declared does not exist.
 - **Secrets** are not in the namespace: the key's binding is the rule ([Secrets](#secrets)). The earlier `db:<namespace>` row had no code and has no path.
 
-**Grants.** A grant is a verb, a path, a **match** (`prefix` or `exact`), a mode (allow, ask, deny), a scope (`once`, `conversation`, `1h`, `always`), the conversation's thread root id for scope `conversation`, a display label for an item grant, and, on a Once lease only, a pin of the card's exact `args`. A prefix grant covers a path below it at a `/` boundary (or any continuation when the grant ends in `/`), and, when its last segment is the reversed host of a registrable domain, the domain's subdomains at a `.` boundary; never a trailing-dot host, which is a different name (Phase 6a H2). Grants never pin a method. Rust keeps these rules in `validate_spec`:
+**Grants.** A grant is a verb, a path, a **match** (`prefix`, `exact`, or `files` for an `fs` folder), a mode (allow, ask, deny), a scope (`once`, `conversation`, `1h`, `always`), the conversation's thread root id for scope `conversation`, a display label for an item grant, and, on a Once lease only, a pin of the card's exact `args`. A prefix grant covers a path below it at a `/` boundary (or any continuation when the grant ends in `/`), and, when its last segment is the reversed host of a registrable domain, the domain's subdomains at a `.` boundary; never a trailing-dot host, which is a different name (Phase 6a H2). Grants never pin a method. A `files` grant covers a folder and what is below it for creating, changing or reading, never a removal the call did not make itself and never a contents path; allowing a folder request mints it. Rust keeps these rules in `validate_spec`:
 
 - only an approval mints a lease;
+- `files` only on an allow grant for an `fs` path that is not a contents path;
 - deny and ask grants only at a family root, so no negative grant nests under a positive one (O3);
 - the "and subdomains" form only on a registrable domain, never a public suffix, an IP literal or a single-label host;
 - once-only paths (`/device/share`) are never granted beyond Once;

@@ -20,6 +20,7 @@ pub mod capability;
 pub mod card;
 mod clock;
 mod grants;
+mod made;
 pub mod path;
 pub mod request;
 pub mod site;
@@ -89,6 +90,9 @@ pub enum BrokerError {
 /// How long a lease (a `once` approval, ruling O9) lasts at most after its gate lets the tool
 /// call run: 10 minutes.
 pub const LEASE_MS: u64 = 600_000;
+/// How long a [`Match::Files`] lease lasts after its call starts, if the call has not ended
+/// first: long enough that no operation asks twice for its folder.
+pub const FOLDER_LEASE_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Why a host call waiting on a card ([`Broker::ask`]) got no answer: its call ended, or the
 /// runtime closed.
@@ -223,6 +227,8 @@ pub(crate) enum NoticeGrant {
 }
 
 pub struct Broker {
+    /// What each live tool call has created in the VFS.
+    pub(crate) made: made::Made,
     policy: Arc<PolicyStore>,
     defaults: Defaults,
     clock: Arc<dyn Clock>,
@@ -380,6 +386,7 @@ pub(crate) enum AskPass {
 impl Broker {
     pub fn new(policy: Arc<PolicyStore>, defaults: Defaults, clock: Arc<dyn Clock>) -> Arc<Self> {
         Arc::new(Self {
+            made: Default::default(),
             runs: crate::ui_runs::RunRoutes::new(policy.clone()),
             policy,
             defaults,
@@ -440,6 +447,11 @@ impl Broker {
             .read_only_mcp_tools
             .write()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The task of the live tool call `call` names, by its lease token.
+    pub(crate) fn call_task(&self, call: Option<&str>) -> Option<String> {
+        call.and_then(|t| self.lease_task(t))
     }
 
     /// A counter bumped whenever the pending approvals change: an approval is created,
@@ -961,9 +973,14 @@ impl Broker {
             b.policy
                 .with_tx(|tx| {
                     tx.execute(
-                        "UPDATE grants SET expires_ms = ?2 WHERE approval = ?1 AND scope = 'once' \
+                        "UPDATE grants SET expires_ms = CASE match_kind WHEN 'files' THEN ?3 \
+                     ELSE ?2 END WHERE approval = ?1 AND scope = 'once' \
                      AND expires_ms IS NULL AND consumed = 0",
-                        rusqlite::params![id.0, (now + LEASE_MS) as i64],
+                        rusqlite::params![
+                            id.0,
+                            (now + LEASE_MS) as i64,
+                            (now + FOLDER_LEASE_MS) as i64
+                        ],
                     )?;
                     Ok(())
                 })
@@ -1272,7 +1289,17 @@ impl Broker {
         thread: Option<&str>,
         pinned: bool,
     ) -> Result<(Mode, Option<Grant>), PolicyError> {
-        let revalidated = Request::from_json(&req.to_json());
+        // The removal flag is not part of the stored form.
+        let revalidated =
+            Request::from_json(&req.to_json()).map(
+                |r| {
+                    if req.removes() {
+                        r.removing()
+                    } else {
+                        r
+                    }
+                },
+            );
         if revalidated.ok().as_ref() != Some(req) {
             log::error!(target: "pidroid::broker", "request not normalized; denied");
             return Ok((Mode::Deny, None));
@@ -2046,5 +2073,123 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CapabilityError::Required(m) if m == ABORTED_BEFORE_ANSWER));
         assert!(b.pending().unwrap().is_empty());
+    }
+
+    fn folder(vfs: &str) -> Request {
+        Request::fs_folder(path::Verb::Write, vfs, Some("clone")).unwrap()
+    }
+
+    /// The card of a folder request for call `t1`, answered `scope`; the call's lease token.
+    fn allow_folder(b: &Arc<Broker>, scope: GrantScope) -> String {
+        let reqs = [folder("/files/repo")];
+        let GateVerdict::Ask { approval_id } = b
+            .gate("t1", Some("c1"), Some("c1"), "git", &reqs, None)
+            .unwrap()
+        else {
+            panic!("expected a card");
+        };
+        b.answer(&approval_id, ApprovalAnswer::Allow(scope))
+            .unwrap();
+        match b
+            .gate("t1", Some("c1"), Some("c1"), "git", &reqs, None)
+            .unwrap()
+        {
+            GateVerdict::Allow { lease } => lease,
+            v => panic!("expected Allow, got {v:?}"),
+        }
+    }
+
+    /// What a folder answer lets the call do, and what it leaves to other cards.
+    fn assert_covers_the_folder_only(b: &Broker, lease: &str) {
+        let may = |r: Request| b.authorize(&r, None, Some(lease)).is_ok();
+        assert!(may(files_write("/files/repo")));
+        assert!(may(files_write("/files/repo/.git/objects/ab/cd")));
+        assert!(may(folder("/files/repo/sub")));
+        assert!(!may(files_write("/files/repository/a")));
+        assert!(!may(files_write("/files/a")));
+        assert!(!may(folder("/files")));
+        assert!(!may(files_write("/files/repo/a").removing()));
+        assert!(!may(
+            Request::fs_contents(path::Verb::Write, "/files/repo").unwrap()
+        ));
+        assert!(!may(Request::fs_contents(
+            path::Verb::Write,
+            "/files/repo/sub"
+        )
+        .unwrap()));
+    }
+
+    #[test]
+    fn a_folder_lease_lasts_as_long_as_its_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(ManualClock::new(1_795_780_800_000));
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        let b = Broker::new(policy, Defaults::default(), clock.clone());
+        let lease = allow_folder(&b, GrantScope::Once);
+        assert_covers_the_folder_only(&b, &lease);
+
+        clock.advance_ms(3 * LEASE_MS);
+        assert_covers_the_folder_only(&b, &lease);
+
+        b.cancel_task("t1").unwrap();
+        assert!(b
+            .authorize(&files_write("/files/repo/a"), None, Some(&lease))
+            .is_err());
+    }
+
+    #[test]
+    fn a_lasting_folder_grant_never_covers_removing() {
+        let (_dir, b) = broker();
+        let lease = allow_folder(&b, GrantScope::Always);
+        assert_covers_the_folder_only(&b, &lease);
+        let grants = b.admin().list().unwrap();
+        let [g] = grants.as_slice() else {
+            panic!("{grants:?}");
+        };
+        assert_eq!(
+            (g.path.as_str(), g.matching),
+            ("/fs/files/repo", Match::Files)
+        );
+        assert_eq!(
+            card::grant_sentence(g),
+            "Create and change files in /files/repo and below"
+        );
+    }
+
+    /// An exact grant is one path, so it does not answer for the folder's files.
+    #[test]
+    fn an_exact_grant_does_not_cover_a_folder_request() {
+        let (_dir, b) = broker();
+        b.admin()
+            .set(GrantSpec {
+                verb: path::Verb::Write,
+                path: path::fs("/files/repo").unwrap(),
+                matching: Match::Exact,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+                conversation: None,
+                label: None,
+            })
+            .unwrap();
+        assert_eq!(b.check(&folder("/files/repo"), None), Mode::Ask);
+    }
+
+    #[test]
+    fn only_a_file_path_takes_a_folder_request() {
+        let contents = path::fs_contents("/files/repo").unwrap();
+        let file = path::fs("/files/repo").unwrap();
+        let args = |v: serde_json::Value| Some(v);
+        assert!(Request::new(path::Verb::Write, contents, args(json!({"folder": true}))).is_err());
+        for bad in [
+            json!({"folder": false}),
+            json!({"op": "clone"}),
+            json!({"folder": true, "op": "a b\n"}),
+            json!({"folder": true, "extra": 1}),
+        ] {
+            assert!(
+                Request::new(path::Verb::Write, file.clone(), args(bad.clone())).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

@@ -220,6 +220,22 @@ test("capabilities_name_the_directory_and_the_remote", () => {
   assert.ok(at.every(r => r.path === "/fs/files/@repo"), JSON.stringify(at));
 });
 
+test("asks_for_the_folder_so_one_answer_covers_every_file_it_writes", () => {
+  const { declare } = m.declarationOf("git");
+  const reqs = declare({ op: "clone", dir: "repo", args: {} }, "/files", "c");
+  assert.deepEqual(reqs, [
+    { verb: "read", path: "/fs/files/repo", args: { folder: true, op: "clone" } },
+    { verb: "write", path: "/fs/files/repo", args: { folder: true, op: "clone" } },
+  ]);
+  // An op that is not a command is not shown on the card.
+  const odd = declare({ op: "rm -rf", dir: "repo" }, "/files", "c");
+  assert.deepEqual(odd.map(r => r.args), [{ folder: true }, { folder: true }]);
+  // A force push still declares its own always-ask request: a folder permission does not answer it.
+  const url = "https://github.com/o/r.git";
+  const forced = declare({ op: "push", dir: "repo", args: { url, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
+  assert.ok(forced.some(r => r.args?.folder) && forced.some(r => r.args?.always_ask), JSON.stringify(forced));
+});
+
 test("a_force_push_or_delete_says_which_branch_on_its_card", () => {
   const { agentSays } = m.declarationOf("git");
   const says = extra => agentSays({ op: "push", dir: "repo", args: { url: "https://github.com/o/r.git", ...extra } });

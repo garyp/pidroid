@@ -2348,3 +2348,105 @@ async fn fs_abort_then_allow_writes_nothing() {
     assert!(!f.vfs_dir().join("files/a").exists(), "nothing written");
     assert!(f.agent.notices().unwrap().is_empty());
 }
+
+/// `call`, a host call that needs the user, files a card and waits instead of finishing.
+async fn asks<T: std::fmt::Debug>(f: &Fixture, call: impl std::future::Future<Output = T>) {
+    let before = f.agent.approvals().pending().unwrap().len();
+    let done = tokio::time::timeout(std::time::Duration::from_secs(1), call).await;
+    assert!(done.is_err(), "finished without asking: {done:?}");
+    assert_eq!(f.agent.approvals().pending().unwrap().len(), before + 1);
+}
+
+/// A call may take back what it created, under the permission that let it create it; what was
+/// there before, or came from elsewhere, asks as any removal does.
+#[tokio::test]
+async fn a_call_removes_only_what_it_made_without_asking_again() {
+    let f = Fixture::new().await;
+    let proj = f.vfs_dir().join("files/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("theirs"), b"x").unwrap();
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            matching: Match::Files,
+            ..files_write_grant("/files/proj", Mode::Allow, GrantScope::Always)
+        })
+        .unwrap();
+    let call = lease(
+        &f.agent,
+        "t1",
+        json!({"verb": "write", "path": "/fs/files/other"}),
+    )
+    .await;
+    let write = |path: &'static str| {
+        let args = json!({"path": path, "data": {"$buf": 0}, "call": call});
+        f.call_bufs("vfs_write", args, vec![b"mine".to_vec()])
+    };
+    let remove = |path: &'static str, recursive: bool| {
+        let args = json!({"path": path, "recursive": recursive, "force": false, "call": call});
+        f.call("vfs_remove", args)
+    };
+    write("/files/proj/repo/.git/HEAD").await.unwrap();
+    write("/files/proj/theirs").await.unwrap();
+
+    // A file it only changed is not its own.
+    asks(&f, remove("/files/proj/theirs", false)).await;
+    remove("/files/proj/repo/.git/HEAD", false).await.unwrap();
+    remove("/files/proj/repo", true).await.unwrap();
+    assert!(!proj.join("repo").exists());
+
+    // A folder holding anything the call did not make is not its own.
+    write("/files/proj/two/a").await.unwrap();
+    std::fs::write(proj.join("two/theirs"), b"x").unwrap();
+    asks(&f, remove("/files/proj/two", true)).await;
+    assert!(proj.join("two/a").is_file());
+}
+
+/// Once another call changes a file, the call that created it no longer removes it unasked,
+/// and a deny on a folder's contents holds for a folder the call created.
+#[tokio::test]
+async fn what_another_call_changed_or_a_deny_covers_is_not_taken_back() {
+    let f = Fixture::new().await;
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            matching: Match::Files,
+            ..files_write_grant("/files/proj", Mode::Allow, GrantScope::Always)
+        })
+        .unwrap();
+    let other = json!({"verb": "write", "path": "/fs/files/other"});
+    let first = lease(&f.agent, "t1", other.clone()).await;
+    let second = lease(&f.agent, "t2", other).await;
+    let write = |path: &'static str, call: &str| {
+        let args = json!({"path": path, "data": {"$buf": 0}, "call": call});
+        f.call_bufs("vfs_write", args, vec![b"x".to_vec()])
+    };
+    write("/files/proj/a", &first).await.unwrap();
+    write("/files/proj/d/b", &first).await.unwrap();
+    write("/files/proj/a", &second).await.unwrap();
+
+    let remove = |path: &'static str, recursive: bool| {
+        let args = json!({"path": path, "recursive": recursive, "force": false, "call": first});
+        f.call("vfs_remove", args)
+    };
+    asks(&f, remove("/files/proj/a", false)).await;
+
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            verb: Verb::Write,
+            path: path::fs("/files").unwrap(),
+            matching: Match::Prefix,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+            conversation: None,
+            label: None,
+        })
+        .unwrap();
+    assert_err(
+        remove("/files/proj/d", true).await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+    assert!(f.vfs_dir().join("files/proj/d/b").is_file());
+}

@@ -129,17 +129,27 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
     }
     vfs.authorize(&r, FsOp::Write, call)?;
     let disk = r.disk()?;
-    if let Some(parent) = disk.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| FsError::io(&r.vfs, &e))?;
+    if let (Some(parent), Some((above, _))) = (disk.parent(), r.vfs.rsplit_once('/')) {
+        vfs.make_folders(parent, above, call)
+            .map_err(|e| FsError::io(&r.vfs, &e))?;
     }
     let mut opts = OpenOptions::new();
-    opts.create(true);
     if append {
         opts.append(true);
     } else {
         opts.write(true).truncate(true);
     }
-    let mut file = open_nofollow(&mut opts, disk, &r.vfs)?;
+    // Only a file this write itself creates is the call's own.
+    let mut file = match open_nofollow(opts.clone().write(true).create_new(true), disk, &r.vfs) {
+        Ok(file) => {
+            vfs.note_made(call, &r.vfs);
+            file
+        }
+        Err(_) => {
+            vfs.disown(call, &r.vfs);
+            open_nofollow(opts.create(true), disk, &r.vfs)?
+        }
+    };
     file.write_all(data).map_err(|e| FsError::io(&r.vfs, &e))?;
     Ok(json!({}))
 }
@@ -156,6 +166,7 @@ pub(super) fn truncate(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let TruncateArgs { at, size } = parse_args(args)?;
     let r = vfs.resolve(&at.path, FsOp::Write, at.call.as_deref())?;
     let file = open_nofollow(OpenOptions::new().write(true), r.disk()?, &r.vfs)?;
+    vfs.disown(at.call.as_deref(), &r.vfs);
     file.set_len(size).map_err(|e| FsError::io(&r.vfs, &e))?;
     Ok(json!({}))
 }
@@ -205,11 +216,7 @@ fn authorize_taken(
     disk: &Path,
     call: Option<&str>,
 ) -> Result<(), FsError> {
-    if is_dir(disk) {
-        vfs.authorize_contents(from, call)
-    } else {
-        vfs.authorize(from, FsOp::Write, call)
-    }
+    vfs.authorize_taking(from, is_dir(disk), call)
 }
 
 #[derive(Deserialize)]
@@ -232,6 +239,8 @@ pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     vfs.authorize(&to, FsOp::Write, call)?;
     authorize_taken(vfs, &from, from_disk, call)?;
     std::fs::rename(from_disk, to_disk).map_err(|e| FsError::io(&from.vfs, &e))?;
+    vfs.unmake(&from.vfs);
+    vfs.unmake(&to.vfs);
     Ok(json!({}))
 }
 
@@ -300,6 +309,8 @@ pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             FsError::io(&from.vfs, &e)
         }
     })?;
+    vfs.unmake(&from.vfs);
+    vfs.unmake(&to.vfs);
     Ok(json!({}))
 }
 
@@ -328,9 +339,10 @@ pub(super) fn mkdir(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     }
     vfs.authorize(&r, FsOp::Write, call)?;
     let res = if recursive {
-        std::fs::create_dir_all(disk)
+        vfs.make_folders(disk, &r.vfs, call)
+            .and_then(|()| std::fs::create_dir_all(disk))
     } else {
-        std::fs::create_dir(disk)
+        std::fs::create_dir(disk).map(|()| vfs.note_made(call, &r.vfs))
     };
     res.map_err(|e| FsError::io(&r.vfs, &e))?;
     Ok(json!({}))
@@ -349,14 +361,13 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     }
     let disk = r.disk()?;
     refuse_mount_root(&r)?;
-    if recursive && is_dir(disk) {
-        vfs.authorize_contents(&r, call)?;
-    } else {
-        vfs.authorize(&r, FsOp::Write, call)?;
-    }
+    vfs.authorize_taking(&r, recursive && is_dir(disk), call)?;
     let meta = match lstat(&r) {
         Ok(meta) => meta,
-        Err(e) if force && e.code == "not_found" => return Ok(json!({})),
+        Err(e) if force && e.code == "not_found" => {
+            vfs.unmake(&r.vfs);
+            return Ok(json!({}));
+        }
         Err(e) => return Err(e),
     };
     let res = if !meta.is_dir() {
@@ -370,6 +381,8 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             format!("{}: is a directory (remove it with recursive)", r.vfs),
         ));
     };
+    // Also after a failure, which may have removed part of it.
+    vfs.unmake(&r.vfs);
     match res {
         Err(e) if force && e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         res => res.map(|_| json!({})).map_err(|e| FsError::io(&r.vfs, &e)),
