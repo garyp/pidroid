@@ -12,6 +12,7 @@ class ChatRow {
     this.item,
     this.slot,
     this.approvals = const [],
+    this.extensions = const [],
     this.streaming,
     this.streamingThinking,
   });
@@ -26,22 +27,37 @@ class ChatRow {
   /// ran and one a running call's host call filed carry the call's task id. The slot only
   /// positions the cards; their content is the approvals' own (from `policy.db`).
   final List<UiApproval> approvals;
+
+  /// The pending extension proposals made by this row's call. The call id, which the runtime
+  /// reports, only places the card; its content is Rust's.
+  final List<UiExtensionProposal> extensions;
   final String? streaming;
   final String? streamingThinking;
 }
+
+/// Whether [tool] made proposal [p]: a `propose_extension` call with its id, or the `codemode`
+/// script whose nested call did (a nested call's id is `<script's call id>/<key>`, pi-durable
+/// `harness/tool.ts`).
+bool _proposed(UiToolCall tool, UiExtensionProposal p) => switch (tool.name) {
+  'propose_extension' => p.callId == tool.callId,
+  'codemode' => p.callId?.startsWith('${tool.callId}/') ?? false,
+  _ => false,
+};
 
 /// The rows of [conv] with [live] laid over them: a not-done tool item takes the slot with
 /// its call id (the newest item with that id); a slot whose call is not among the items is
 /// a row of its own, after the items; pending approvals attach to the row whose slot has
 /// their task id as its own or among its nested ones, or to the extension run row
 /// ([UiItemKind.run]) of their task when they were filed under its run's pseudo-tool
-/// (`run:<ext>/...`); the streamed answer is the last row. Approvals that
-/// attach nowhere are left to the Inbox.
+/// (`run:<ext>/...`); a pending extension proposal of this conversation attaches to
+/// the newest item with its call id; the streamed answer is the last row. Approvals and
+/// proposals that attach nowhere are left to the Inbox.
 List<ChatRow> overlay(
   UiConversation conv,
   UiLive live,
-  List<UiApproval> approvals,
-) {
+  List<UiApproval> approvals, [
+  List<UiExtensionProposal> extensions = const [],
+]) {
   final slots = {for (final s in live.slots) s.callId: s};
   final byTask = <String, List<UiApproval>>{};
   for (final a in approvals) {
@@ -92,7 +108,19 @@ List<ChatRow> overlay(
       rows.add(ChatRow(item: item, approvals: takeRunCards(run)));
       continue;
     }
-    rows.add(ChatRow(item: item, slot: slot, approvals: attach(slot)));
+    rows.add(
+      ChatRow(
+        item: item,
+        slot: slot,
+        approvals: attach(slot),
+        extensions: [
+          if (item.tool case final tool? when newest[tool.callId] == i)
+            for (final p in extensions)
+              if (p.conversationId == conv.conversationId && _proposed(tool, p))
+                p,
+        ],
+      ),
+    );
   }
   for (final s in live.slots) {
     if (used.contains(s.callId)) continue;

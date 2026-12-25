@@ -12,6 +12,7 @@ import '../shell.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
+import '../trusted/extension_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
 import 'inline_surface.dart';
 import 'model_picker.dart';
@@ -20,6 +21,10 @@ import 'run_row.dart';
 import 'thinking_row.dart';
 import 'tool_row.dart';
 import 'ui_slots.dart';
+
+/// Under an install card while a reply is still coming.
+const heldCardLine =
+    'Answer here once the reply is finished, or now in the Inbox.';
 
 /// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
 /// newest at the bottom. A pending approval whose call is on screen shows as its trusted card
@@ -68,6 +73,7 @@ class _ConversationPageState extends State<ConversationPage> {
   UiConversation? _conv;
   UiLive _live = const UiLive(busy: false, slots: []);
   List<UiApproval> _approvals = const [];
+  List<UiExtensionProposal> _proposals = const [];
   String? _error;
   bool _loading = false;
 
@@ -111,7 +117,10 @@ class _ConversationPageState extends State<ConversationPage> {
       )
       ..add(
         _gateway.inbox().listen(
-          (i) => setState(() => _approvals = i.approvals),
+          (i) => setState(() {
+            _approvals = i.approvals;
+            _proposals = i.extensions;
+          }),
           onError: (Object _) {},
         ),
       );
@@ -314,6 +323,24 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
       ),
+    // The same card as in the Inbox; an answer in either place removes both.
+    for (final proposal in row.extensions)
+      Padding(
+        key: ValueKey('extension:${proposal.id}'),
+        padding: const EdgeInsets.only(top: 8),
+        child: ExtensionCard(
+          key: ValueKey(proposal.id),
+          proposal: proposal,
+          gateway: _gateway,
+          host: widget.host,
+          held: _live.busy,
+        ),
+      ),
+    if (row.extensions.isNotEmpty && _live.busy)
+      const Padding(
+        padding: EdgeInsets.only(top: 4),
+        child: Text(heldCardLine),
+      ),
   ];
 
   /// A surface's `openUrl` and a tapped message link ([openSurfaceLink]); one tear-off, so
@@ -343,7 +370,7 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (conv == null) return const SizedBox.shrink();
-    final rows = overlay(conv, _live, _approvals);
+    final rows = overlay(conv, _live, _approvals, _proposals);
     final tracks = surfaceTracks(conv);
     final status = theme.textTheme.bodySmall;
     final entries = <Widget>[

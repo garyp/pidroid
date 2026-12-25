@@ -5547,6 +5547,8 @@ impl SseDecode for crate::ui::api::types::UiExtensionProposal {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
+        let mut var_callId = <Option<String>>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_version = <String>::sse_decode(deserializer);
         let mut var_previous = <Option<String>>::sse_decode(deserializer);
@@ -5565,6 +5567,8 @@ impl SseDecode for crate::ui::api::types::UiExtensionProposal {
         let mut var_skillNotes = <Vec<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiExtensionProposal {
             id: var_id,
+            conversation_id: var_conversationId,
+            call_id: var_callId,
             name: var_name,
             version: var_version,
             previous: var_previous,
@@ -7534,6 +7538,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExtensionProposa
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.id.into_into_dart().into_dart(),
+            self.conversation_id.into_into_dart().into_dart(),
+            self.call_id.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.version.into_into_dart().into_dart(),
             self.previous.into_into_dart().into_dart(),
@@ -10082,6 +10088,8 @@ impl SseEncode for crate::ui::api::types::UiExtensionProposal {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.id, serializer);
+        <Option<String>>::sse_encode(self.conversation_id, serializer);
+        <Option<String>>::sse_encode(self.call_id, serializer);
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.version, serializer);
         <Option<String>>::sse_encode(self.previous, serializer);

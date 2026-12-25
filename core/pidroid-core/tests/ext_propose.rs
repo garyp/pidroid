@@ -284,6 +284,11 @@ async fn proposal_card_shows_the_snapshot() {
         .unwrap();
     let card = propose(&app).await;
     assert_eq!(last_result(&app).await, PROPOSED);
+    // The card names the conversation and tool call it was proposed in, to show there too.
+    let shown = app.watch_conversation().borrow().conversation_id.clone();
+    assert!(!shown.is_empty());
+    assert_eq!(card.conversation_id.as_deref(), Some(shown.as_str()));
+    assert_eq!(card.call_id.as_deref(), Some("toolu_1"));
     assert_eq!(card.name, "greeter");
     assert_eq!(card.version, "1.0.0");
     assert_eq!(card.previous, None);

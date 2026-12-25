@@ -698,6 +698,10 @@ pub struct UiSkillProposal {
 pub struct UiExtensionProposal {
     /// The proposal's id, for `answer_extension_proposal`.
     pub id: String,
+    /// The conversation it was proposed in, when a tool call of one did: its card also shows there, under the call.
+    pub conversation_id: Option<String>,
+    /// That call's id, as the runtime reported it.
+    pub call_id: Option<String>,
     pub name: String,
     pub version: String,
     /// The active version this one would replace, if any.

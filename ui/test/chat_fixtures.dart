@@ -301,8 +301,12 @@ UiExtensionProposal updateProposal({
   List<UiExtensionSkill> skills = const [],
   List<String> skillNotes = const [],
   List<UiProviderCard> providers = const [],
+  String? conversationId,
+  String? callId,
 }) => UiExtensionProposal(
   id: 'prop_1',
+  conversationId: conversationId,
+  callId: callId,
   name: 'greeter',
   version: '1.0.1',
   previous: '1.0.0',

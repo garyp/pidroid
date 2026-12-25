@@ -100,7 +100,12 @@ const proposeTool = defineTool({
     const call = callOf(context);
     let proposed: { proposalId: string; version: string; digest: string };
     try {
-      proposed = await hostCall("ext_propose", { ext: "extension-install", ...(call === undefined ? {} : { call }), name: args.name });
+      proposed = await hostCall("ext_propose", {
+        ext: "extension-install",
+        ...(call === undefined ? {} : { call }),
+        toolCallId: api.callId,
+        name: args.name,
+      });
     } catch (e) {
       return failure(e instanceof Error ? e.message : String(e));
     }
