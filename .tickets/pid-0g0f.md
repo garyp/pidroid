@@ -2,7 +2,7 @@
 id: pid-0g0f
 status: in_progress
 deps: []
-links: [pid-tfxo]
+links: [pid-tfxo, pid-gndu]
 created: 2026-12-25T09:20:45Z
 type: bug
 priority: 1
@@ -17,3 +17,9 @@ web_search and tinfoil_web_fetch (runtime-js/src/builtins/tinfoil/websearch.ts) 
 
 A grant given for a search does not cover a fetch: fetch declares its own request (decide whether per target site, as web_fetch does, or ask every time), with a test, and the tool description matches.
 
+
+## Notes
+
+**2026-12-25T10:12:46Z**
+
+2026-12-25: implemented on claude/project-thread-26aauc: every tinfoil_web_fetch call declares its own request (always_ask, with the pages), and answer-mode search opens no page. Release note (for the PR and release notes, not docs/CHANGELOG.md): "Tinfoil page fetches now ask each time. A permission given for web search no longer covers them." The journey web_search_asks_first is extended but not yet run on an emulator (plan Task 5 step 2); close after it passes. Lasting grants made on a 2.1.0 fetch card are POST /mcp grants: they stay and cover search only.

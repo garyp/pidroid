@@ -63,3 +63,7 @@ Review of the status/source-nudge change: cancelled or refused status checks now
 **2026-12-25T09:20:45Z**
 
 Owner, 2026-12-25, released 2.1.0: a results-mode search showed one approval card and the fetch after it showed none. The choice tapped was not reported (1 hour was suggested). The shared-grant finding above is confirmed by code and test, and is filed as pid-0g0f.
+
+**2026-12-25T10:12:46Z**
+
+2026-12-25 (pid-0g0f): check on a phone with a real key what the emulator cannot: after a successful attestation the sealed POST /mcp of a fetch goes out under the fetch card's lease with no second card (core test broker::a_pages_card_lease_covers_the_transport_of_its_call_only stands in); real fetch results, and redirect behaviour (the server follows redirects, which the app does not see); whether chat completions honour web_search_options.external_web_access: false in answer mode.
