@@ -447,3 +447,40 @@ async fn card_only_never_granted_from_notice() {
     assert!(opened(&device).is_empty());
     stop(app).await;
 }
+
+/// A tapped or surface link need not be written in its normal form: an `http(s)` URL is
+/// normalised, and the card shows and the device opens that form.
+#[tokio::test]
+async fn http_links_open_in_their_normal_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (cfg, device) = config(dir.path(), &model);
+    let app = running(cfg).await;
+    for (written, normal) in [
+        ("https://a.example", "https://a.example/"),
+        ("HTTPS://A.example:443/x", "https://a.example/x"),
+        ("https://a.example?x=1", "https://a.example/?x=1"),
+        ("https://bücher.example/", "https://xn--bcher-kva.example/"),
+    ] {
+        let id = ask(&app, written).await;
+        let p = pending(&app).await;
+        assert_eq!(
+            card_details(&p[0].request, None),
+            vec![("url".to_string(), normal.to_string())]
+        );
+        app.answer_approval(&id, ApprovalAnswer::Allow(GrantScope::Once))
+            .await
+            .unwrap();
+        assert_eq!(opened(&device).last().unwrap(), normal);
+    }
+    // What the card could not show faithfully is refused as written, not normalised away.
+    for refused in [
+        "https://a.example/\u{202E}x",
+        " https://a.example/",
+        "https://a.example/\nx",
+        "https://user@a.example",
+    ] {
+        assert!(app.open_link(refused).await.is_err(), "{refused:?}");
+    }
+    stop(app).await;
+}

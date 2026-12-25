@@ -2,6 +2,7 @@
 //! pin/unpin. The conversation feed: what the runtime pushes ([`crate::ui::conversation`]),
 //! merged and published for the UI, and the UI's composer.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -63,6 +64,20 @@ fn provider_badge(reg: &crate::providers::registry::Registry, provider: &str) ->
         Some(EXTENSION_BADGE.to_owned())
     } else {
         None
+    }
+}
+
+/// `url` as the URL parser writes it, if it is an `http(s)` URL: people and Markdown write
+/// `https://a.example`, and `/device/open` takes `https://a.example/`. A string the card could
+/// not show as it is (card-unsafe characters, surrounding spaces) is left for the request to
+/// refuse, since parsing would encode or drop them.
+fn normal_form(url: &str) -> Cow<'_, str> {
+    if url.chars().any(card_unsafe) || url.trim() != url {
+        return url.into();
+    }
+    match url::Url::parse(url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => String::from(parsed).into(),
+        _ => url.into(),
     }
 }
 
@@ -1961,14 +1976,15 @@ impl App {
     }
 
     /// Opens `url` (any absolute URI of at most 8 KiB, card-safe; G2) from a surface's
-    /// `openUrl`, through `call /device/open` with no lease: `opened` when a grant allows it
-    /// (the device opened it), `denied` when one denies it, otherwise `ask` with a pending
-    /// approval (task `ui-open:<16 hex>`, tool `openUrl`) that the shell shows at once. One is
-    /// outstanding at most: a new ask cancels the old one. [`App::answer_approval`] opens it.
+    /// `openUrl` or a tapped message link, in its [`normal_form`], through `call /device/open`
+    /// with no lease: `opened` when a grant allows it (the device opened it), `denied` when one
+    /// denies it, otherwise `ask` with a pending approval (task `ui-open:<16 hex>`, tool
+    /// `openUrl`) that the shell shows at once. One is outstanding at most: a new ask cancels the
+    /// old one. [`App::answer_approval`] opens it.
     pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
         let req = Request::device(
             "/device/open",
-            serde_json::json!({ "op": "open", "url": url }),
+            serde_json::json!({ "op": "open", "url": normal_form(url) }),
         )
         .map_err(|e| AppError::Invalid(e.0))?;
         let slot = self.slot().await;

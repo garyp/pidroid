@@ -316,8 +316,8 @@ class _ConversationPageState extends State<ConversationPage> {
       ),
   ];
 
-  /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
-  /// catalogs across rebuilds.
+  /// A surface's `openUrl` and a tapped message link ([openSurfaceLink]); one tear-off, so
+  /// the surfaces keep their catalogs across rebuilds.
   Future<void> _openLink(Uri url) =>
       openSurfaceLink(context, widget.gateway, widget.host, url);
 
@@ -327,7 +327,7 @@ class _ConversationPageState extends State<ConversationPage> {
       gateway: widget.gateway,
       host: widget.host,
       openUrl: _openLink,
-      child: _page(context),
+      child: MarkdownLinks(open: _openLink, child: _page(context)),
     );
   }
 
