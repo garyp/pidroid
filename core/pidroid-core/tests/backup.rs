@@ -1,10 +1,11 @@
 //! The backup before a Pi Durable upgrade (W10, Phase 4b Task 5: F15, F32, G19, G22, R3, R4), the
-//! format inventory and the 2.0.0 data-dir fixture.
+//! format inventory and the release data-dir fixtures.
 //!
-//! The fixture (`tests/fixtures/datadir-2.0.0/`) is what a 2.0.0 install leaves: `data/` is a
+//! A fixture (`tests/fixtures/datadir-<version>/`) is what that release leaves: `data/` is a
 //! data directory captured by `capture_release_fixture` (run by `scripts/capture-datadir-fixture.sh`)
 //! after the stamp exists, and `export.age` an export of it, made by that version (passphrase
-//! [`FIXTURE_PASSPHRASE`]). Later releases add fixtures beside it and never overwrite it.
+//! [`FIXTURE_PASSPHRASE`]). Each release adds its own beside the earlier ones and never
+//! overwrites one.
 
 use crate::common;
 
@@ -43,11 +44,18 @@ const TOOL_READ: &str = include_str!("fixtures/anthropic_tool_read_resources.sse
 const NO_SERVER: &str = "http://127.0.0.1:9";
 
 /// The 2.0.0 release fixture.
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.0.0");
+const FIXTURE_2_0_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.0.0");
+/// The 2.1.0 release fixture: what the 2.0.0 one holds, and a second conversation
+/// ([`FIXTURE_PROPOSE_PROMPT`]) with an update of the greeter extension left unanswered.
+const FIXTURE_2_1_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.1.0");
+/// Every release fixture.
+const FIXTURES: [&str; 2] = [FIXTURE_2_0_0, FIXTURE_2_1_0];
 /// The fixture export's passphrase (test only).
 const FIXTURE_PASSPHRASE: &str = "fixture-passphrase-test-only";
 /// What the capture puts in the fixture, and `release_fixture_opens` finds there.
 const FIXTURE_PROMPT: &str = "Read the PiDroid README.";
+/// The first message of the conversation in which the capture proposes the greeter update.
+const FIXTURE_PROPOSE_PROMPT: &str = "propose the greeter update";
 const FIXTURE_GRANT_ORIGIN: &str = "https://fixture.example.org";
 /// The path of the fixture's `conversation` grant (`write`, prefix), granted in its one
 /// conversation so a later build reads every lasting scope back.
@@ -62,9 +70,9 @@ const FIXTURE_SURFACE_TEXT: &str = "Pinned in the 2.0.0 fixture";
 /// The saved budget limits: 250 requests and 50 MiB a day.
 const FIXTURE_LIMITS: (i64, i64) = (250, 50 << 20);
 /// What every failure about the fixture says.
-const RECAPTURE: &str = "the fixture is what 2.0.0 wrote and is never re-captured: a format \
-                         change after 2.0.0 migrates 2.0.0's data (AGENTS.md, \"Data \
-                         compatibility\"), and a later release adds its own fixture beside this one";
+const RECAPTURE: &str = "a release's fixture is what that release wrote and is never \
+                         re-captured: a later format change migrates its data (AGENTS.md, \"Data \
+                         compatibility\"), and a later release adds its own fixture beside it";
 
 /// Plenty of free space.
 fn plenty(_: &Path) -> io::Result<u64> {
@@ -683,7 +691,7 @@ async fn transcript(app: &App) -> Vec<(String, String)> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The 2.0.0 release fixture (G22) and the format inventory (G19).
+// The release fixtures (G22) and the format inventory (G19).
 // ---------------------------------------------------------------------------------------------
 
 /// Copies `from` into `to`, recursively.
@@ -715,8 +723,8 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn fixture_data() -> PathBuf {
-    let data = Path::new(FIXTURE).join("data");
+fn fixture_data(fixture: &str) -> PathBuf {
+    let data = Path::new(fixture).join("data");
     assert!(
         data.is_dir(),
         "no fixture at {}: {RECAPTURE}",
@@ -726,18 +734,24 @@ fn fixture_data() -> PathBuf {
 }
 
 /// The fixture's data directory, copied to a fresh temporary directory.
-fn fixture_copy() -> tempfile::TempDir {
+fn fixture_copy(fixture: &str) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
-    copy_tree(&fixture_data(), tmp.path());
+    copy_tree(&fixture_data(fixture), tmp.path());
     tmp
 }
 
-/// The fixture holds no key but the test wrapper's: the key file is wrapped by `PlainKey` (a
+/// Each fixture holds no key but the test wrapper's: the key file is wrapped by `PlainKey` (a
 /// test wrapper, never the Keystore), `keys/` holds only it and the sealed file, and every
 /// stored credential is a test value.
 #[test]
 fn fixture_holds_no_key_but_test_wrapper() {
-    let data = fixture_data();
+    for fixture in FIXTURES {
+        holds_only_test_keys(fixture);
+    }
+}
+
+fn holds_only_test_keys(fixture: &str) {
+    let data = fixture_data(fixture);
     let mut keys: Vec<String> = std::fs::read_dir(data.join("keys"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -761,7 +775,7 @@ fn fixture_holds_no_key_but_test_wrapper() {
             "{name}: {RECAPTURE}"
         );
     }
-    let tmp = fixture_copy();
+    let tmp = fixture_copy(fixture);
     let dir = Arc::new(DataDir::open(tmp.path().to_path_buf()).unwrap());
     let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
     let secrets = SecretStore::open(dir.secrets_file(), test_cipher(tmp.path()), policy);
@@ -787,17 +801,9 @@ fn fixture_holds_no_key_but_test_wrapper() {
     }
 }
 
-/// A later build opens the 2.0.0 fixture: the agent starts (with no backup, since the
-/// fixture's stamp is this build's Durable until Durable changes, and with one after), and the
-/// conversation, grants (the `conversation` one too), servers, skill, extension, custom provider,
-/// surface and budget limits are all there.
-#[tokio::test]
-async fn release_fixture_opens() {
-    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
-    let tmp = fixture_copy();
-    let root = tmp.path();
+async fn open_release(fixture: &str, root: &Path, origin: &str) -> Arc<App> {
     let app = App::new(AppConfig::new(
-        common::config_without_key(root, &server.origin()),
+        common::config_without_key(root, origin),
         RecordingPlatform::new(),
     ));
     assert_eq!(
@@ -805,7 +811,7 @@ async fn release_fixture_opens() {
         AppStatus::Running,
         "{RECAPTURE}"
     );
-    // The stores 2.0.0 wrote at older versions are migrated.
+    // The stores the release wrote at older versions are migrated.
     let user_version = |p: &Path| -> i64 {
         rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap()
@@ -844,21 +850,17 @@ async fn release_fixture_opens() {
         schema(&root.join("db/surfaces.db")),
         schema(&fresh.path().join("surfaces.db"))
     );
-    let fixture_stamp: OpenedBy =
-        serde_json::from_slice(&std::fs::read(fixture_data().join("db").join(STAMP)).unwrap())
-            .unwrap();
+    let fixture_stamp: OpenedBy = serde_json::from_slice(
+        &std::fs::read(fixture_data(fixture).join("db").join(STAMP)).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         backup::preupdate_copy(root).is_some(),
         fixture_stamp.durable != pidroid_runtime_version(),
         "a Durable change backs the fixture up"
     );
-    let transcript = transcript(&app).await;
-    assert_eq!(
-        transcript.first().map(|(r, t)| (r.as_str(), t.as_str())),
-        Some(("user", FIXTURE_PROMPT)),
-        "{transcript:?}"
-    );
-    assert!(transcript.len() >= 2, "{transcript:?}");
+    let read = conversation_starting(&app, FIXTURE_PROMPT).await;
+    assert!(read.len() >= 2, "{read:?}");
     let grants = app.grants().await.unwrap();
     assert!(
         grants.iter().any(|g| g.verb == "read"
@@ -925,13 +927,112 @@ async fn release_fixture_opens() {
         (Some(FIXTURE_LIMITS.0), Some(FIXTURE_LIMITS.1)),
         "{RECAPTURE}"
     );
+    app
+}
+
+/// The transcript of the conversation that starts with the user's `prompt`.
+async fn conversation_starting(app: &App, prompt: &str) -> Vec<(String, String)> {
+    let conversations = within(
+        "conversations",
+        app.watch_conversations().wait_for(|l| !l.is_empty()),
+    )
+    .await
+    .unwrap()
+    .clone();
+    let mut seen = vec![];
+    for c in conversations.iter() {
+        let t = app
+            .with_agent(async |a| a.transcript_of(Some(&c.id)).await.unwrap())
+            .await
+            .unwrap();
+        if t.first()
+            .is_some_and(|(r, text)| r == "user" && text == prompt)
+        {
+            return t;
+        }
+        seen.push(t);
+    }
+    panic!("no conversation starts with {prompt:?}: {seen:?}; {RECAPTURE}")
+}
+
+/// A later build opens the 2.0.0 fixture: the agent starts (with no backup, since the
+/// fixture's stamp is this build's Durable until Durable changes, and with one after), and the
+/// conversation, grants (the `conversation` one too), servers, skill, extension, custom provider,
+/// surface and budget limits are all there.
+#[tokio::test]
+async fn release_fixture_opens() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let tmp = fixture_copy(FIXTURE_2_0_0);
+    let app = open_release(FIXTURE_2_0_0, tmp.path(), &server.origin()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The same for the 2.1.0 fixture, whose second conversation is there too, with its unanswered
+/// extension update still in the Inbox: installing it replaces the active version.
+#[tokio::test]
+async fn release_2_1_0_fixture_opens_with_its_pending_update() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let tmp = fixture_copy(FIXTURE_2_1_0);
+    let app = open_release(FIXTURE_2_1_0, tmp.path(), &server.origin()).await;
+    let proposed = conversation_starting(&app, FIXTURE_PROPOSE_PROMPT).await;
+    assert!(proposed.len() >= 2, "{proposed:?}");
+
+    let greeter = async || {
+        app.extensions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == FIXTURE_EXTENSION)
+            .unwrap()
+    };
+    assert_eq!(greeter().await.active.as_deref(), Some("1.0.0"));
+    let mut inbox = app.watch_inbox();
+    let cards = within("card", inbox.wait_for(|i| !i.extensions.is_empty()))
+        .await
+        .unwrap()
+        .extensions
+        .clone();
+    let [card] = cards.as_slice() else {
+        panic!("{cards:?}: {RECAPTURE}")
+    };
+    assert_eq!(
+        (card.name.as_str(), card.version.as_str()),
+        (FIXTURE_EXTENSION, "1.1.0")
+    );
+    assert_eq!(card.previous.as_deref(), Some("1.0.0"));
+    // 2.1.0 stores no tool call with a card, so this one shows in the Inbox alone.
+    assert_eq!((&card.conversation_id, &card.call_id), (&None, &None));
+
+    within(
+        "answer",
+        app.answer_extension_proposal(card.id.clone(), true),
+    )
+    .await
+    .unwrap();
+    within("card gone", inbox.wait_for(|i| i.extensions.is_empty()))
+        .await
+        .unwrap();
+    let installed = greeter().await;
+    assert_eq!(installed.active.as_deref(), Some("1.1.0"), "{installed:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
 /// The export archive made by 2.0.0 restores in a later build: the conversation comes back.
 #[tokio::test]
 async fn export_archive_2_0_0_restores() {
-    let archive = Path::new(FIXTURE).join("export.age");
+    export_restores(FIXTURE_2_0_0, &[FIXTURE_PROMPT]).await;
+}
+
+/// The same for 2.1.0's archive, with both its conversations.
+#[tokio::test]
+async fn export_archive_2_1_0_restores() {
+    export_restores(FIXTURE_2_1_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
+}
+
+/// Restores `fixture`'s export into a fresh directory and finds a conversation starting with
+/// each of `prompts`. A restore brings in no pending proposal.
+async fn export_restores(fixture: &str, prompts: &[&str]) {
+    let archive = Path::new(fixture).join("export.age");
     assert!(archive.is_file(), "{RECAPTURE}");
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("data");
@@ -955,22 +1056,55 @@ async fn export_archive_2_0_0_restores() {
     let agent = within("start", Agent::start(test_config(&root, &server.origin())))
         .await
         .unwrap();
-    let transcript = agent.transcript().await.unwrap();
-    assert_eq!(
-        transcript.first().map(|(r, t)| (r.as_str(), t.as_str())),
-        Some(("user", FIXTURE_PROMPT)),
-        "{transcript:?}: {RECAPTURE}"
-    );
+    let conversations = within(
+        "list",
+        agent.watch_conversations().wait_for(Option::is_some),
+    )
+    .await
+    .unwrap()
+    .clone()
+    .unwrap();
+    let mut firsts = vec![];
+    for c in conversations.iter() {
+        let t = agent.transcript_of(Some(&c.id)).await.unwrap();
+        firsts.extend(t.into_iter().next());
+    }
+    for prompt in prompts {
+        assert!(
+            firsts.iter().any(|(r, t)| r == "user" && t == prompt),
+            "{prompt:?} in {firsts:?}: {RECAPTURE}"
+        );
+    }
+    assert!(agent.extensions().proposals().unwrap().is_empty());
     within("close", agent.close()).await.unwrap();
 }
 
-/// The format inventory (`datadir.rs`, "Stored formats") pinned to the 2.0.0 fixture: each
-/// stored format's version in the fixture is this build's constant, or, for a format this build
-/// migrates, its constant for 2.0.0's version. A bump without a migration fails here instead of
-/// refusing a user's data.
+/// The format inventory (`datadir.rs`, "Stored formats") pinned to each release fixture: each
+/// stored format's version in a fixture is this build's constant, or, for a format this build
+/// migrates, its constant for that release's version. A bump without a migration fails here
+/// instead of refusing a user's data.
 #[test]
 fn format_versions_pinned() {
-    let data = fixture_data();
+    pinned(
+        FIXTURE_2_0_0,
+        pidroid_core::policy::RELEASE_2_0_0,
+        pidroid_core::surfaces::RELEASE_2_0_0,
+        pidroid_core::export::RELEASE_2_0_0,
+    );
+    pinned(
+        FIXTURE_2_1_0,
+        pidroid_core::policy::RELEASE_2_1_0,
+        pidroid_core::surfaces::SURFACES_VERSION,
+        pidroid_core::export::FORMAT,
+    );
+}
+
+/// `fixture`'s stored versions, where `policy`, `surfaces` and `export` are the constants for
+/// that release's versions of the formats that have changed.
+fn pinned(fixture: &str, policy: i64, surfaces: i64, export: u64) {
+    // A copy: opening a database in WAL mode writes files beside it.
+    let copy = fixture_copy(fixture);
+    let data = copy.path();
     let user_version = |p: &Path| -> i64 {
         rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap()
@@ -986,7 +1120,7 @@ fn format_versions_pinned() {
         (
             "policy/policy.db",
             json!(user_version(&data.join("policy/policy.db"))),
-            json!(pidroid_core::policy::RELEASE_2_0_0),
+            json!(policy),
         ),
         (
             "keys/secrets.sealed",
@@ -1016,16 +1150,26 @@ fn format_versions_pinned() {
         (
             "db/surfaces.db",
             json!(user_version(&data.join("db/surfaces.db"))),
-            json!(pidroid_core::surfaces::RELEASE_2_0_0),
+            json!(surfaces),
+        ),
+        (
+            "js/version",
+            json!(std::fs::read_to_string(data.join("js/version")).unwrap()),
+            json!(pidroid_core::jsbuild::JS_DATA_VERSION.to_string()),
+        ),
+        (
+            "js/overlay/version",
+            json!(std::fs::read_to_string(data.join("js/overlay/version")).unwrap()),
+            json!(pidroid_core::jsbuild::OVERLAY_VERSION.to_string()),
         ),
         (
             "export.age",
-            manifest(&Path::new(FIXTURE).join("export.age"), FIXTURE_PASSPHRASE)["format"].clone(),
-            json!(pidroid_core::export::RELEASE_2_0_0),
+            manifest(&Path::new(fixture).join("export.age"), FIXTURE_PASSPHRASE)["format"].clone(),
+            json!(export),
         ),
     ];
     for (what, stored, constant) in checks {
-        assert_eq!(stored, constant, "{what}: {RECAPTURE}");
+        assert_eq!(stored, constant, "{fixture}: {what}: {RECAPTURE}");
     }
     // The stamp has no number: its shape is its format.
     let stamp: OpenedBy =
@@ -1038,7 +1182,8 @@ fn format_versions_pinned() {
 /// conversation with a tool call, then adds three grants (one of them a `conversation` grant), one MCP
 /// server and an Anytype entry,
 /// one skill, one installed extension, a custom provider with a key, a sign-in credential, a
-/// pinned surface and saved budget limits, and exports it. Run by
+/// pinned surface and saved budget limits, proposes an update of the extension in a second
+/// conversation and leaves it unanswered, and exports it. Run by
 /// `scripts/capture-datadir-fixture.sh`, which sets `PIDROID_FIXTURE_DIR` (the data
 /// directory to fill) and `PIDROID_FIXTURE_ARCHIVE` (the export to write).
 #[tokio::test]
@@ -1051,7 +1196,13 @@ async fn capture_release_fixture() {
     export::debug_set_work_factor(Some(10));
     let server = ScriptedServer::start(vec![(
         "/v1/messages",
-        vec![script(TOOL_READ), script(HELLO), script(HELLO)],
+        vec![
+            script(TOOL_READ),
+            script(HELLO),
+            script(include_str!("fixtures/anthropic_tool_propose.sse")),
+            script(HELLO),
+            script(HELLO),
+        ],
     )])
     .await;
     // Before any agent: the extension, the MCP servers, a sign-in credential.
@@ -1236,11 +1387,39 @@ async fn capture_release_fixture() {
     app.set_budget_limits(Some(FIXTURE_LIMITS.0 as u64), Some(FIXTURE_LIMITS.1 as u64))
         .await
         .unwrap();
+    // A second conversation with an update of the installed greeter proposed and left unanswered.
+    let draft = root.join("vfs/workspace/ext-drafts/greeter");
+    std::fs::create_dir_all(&draft).unwrap();
+    for (file, content) in [
+        (
+            "package.json",
+            include_str!("fixtures/ext/greeter/package.json").replace("\"1.0.0\"", "\"1.1.0\""),
+        ),
+        (
+            "index.ts",
+            include_str!("fixtures/ext/greeter/index.ts").to_string(),
+        ),
+        (
+            "test.ts",
+            include_str!("fixtures/ext/greeter/test.ts").to_string(),
+        ),
+    ] {
+        std::fs::write(draft.join(file), content).unwrap();
+    }
+    app.new_conversation(None).await.unwrap();
+    within("propose", app.submit_text(FIXTURE_PROPOSE_PROMPT, vec![]))
+        .await
+        .unwrap();
+    let mut inbox = app.watch_inbox();
+    within("card", inbox.wait_for(|i| i.extensions.len() == 1))
+        .await
+        .unwrap();
+    assert!(app.watch_conversations().borrow().len() >= 2);
     within("export", app.export(&archive, FIXTURE_PASSPHRASE))
         .await
         .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
-    // The stamp a 2.0.0 install leaves.
+    // The stamp a release install leaves.
     assert_eq!(
         stamp(&root).as_deref(),
         Some(&*stamp_of(pidroid_runtime_version()))

@@ -6,7 +6,7 @@
 # Runs the ignored `capture_release_fixture` test in core/pidroid-core/tests/backup.rs, which
 # drives an App on the mock model and fills a fresh data directory and an export, then copies
 # them to core/pidroid-core/tests/fixtures/datadir-<version>/ as `data/` and `export.age`.
-# Run it on tag day for every release that changes a stored format. A later release adds its
+# Run it on the released commit after every release (docs/release/checklist.md). A later release adds its
 # fixture beside the earlier ones and never overwrites one: a released fixture is what that
 # release wrote, and the backup tests open it to prove the migrations from it.
 # PIDROID_FIXTURE_OVERWRITE=1 re-captures one whose version has no v<version> tag on origin yet.

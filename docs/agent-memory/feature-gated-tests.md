@@ -18,8 +18,9 @@ after several tasks' focused runs passed):
 - A schema version bump of any stored format (`policy.db`, `surfaces.db`, ...): 2.0.0 is released, so the bump
   needs a migration from 2.0.0's version (AGENTS.md, "Data compatibility"). For `policy.db` and `surfaces.db`, add the
   change to `SINCE_2_0_0` and to the migration in their open; never edit `SCHEMA` (2.0.0's, frozen). Never re-capture
-  `datadir-2.0.0`: it is what 2.0.0 wrote, and `backup.rs` (`format_versions_pinned`, `release_fixture_opens`,
-  `export_archive_2_0_0_restores`) opens it to prove the migration. Phase 8 re-captured it after a bump instead
+  a release fixture (`datadir-<version>`): it is what that release wrote, and `backup.rs`
+  (`format_versions_pinned`, the `release_*opens*` and `export_archive_*_restores` tests) opens it to prove the
+  migration. Phase 8 re-captured it after a bump instead
   (2026-12-19), which hid a missing migration until the next rebase (pid-t28a).
 
 The two really-full-disk tests in `source_install.rs` are `#[ignore]`, so neither CI nor `test.sh` runs them. After a
