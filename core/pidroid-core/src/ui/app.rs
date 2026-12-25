@@ -2,6 +2,7 @@
 //! pin/unpin. The conversation feed: what the runtime pushes ([`crate::ui::conversation`]),
 //! merged and published for the UI, and the UI's composer.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -63,6 +64,20 @@ fn provider_badge(reg: &crate::providers::registry::Registry, provider: &str) ->
         Some(EXTENSION_BADGE.to_owned())
     } else {
         None
+    }
+}
+
+/// `url` as the URL parser writes it, if it is an `http(s)` URL: people and Markdown write
+/// `https://a.example`, and `/device/open` takes `https://a.example/`. A string the card could
+/// not show as it is (card-unsafe characters, surrounding spaces) is left for the request to
+/// refuse, since parsing would encode or drop them.
+fn normal_form(url: &str) -> Cow<'_, str> {
+    if url.chars().any(card_unsafe) || url.trim() != url {
+        return url.into();
+    }
+    match url::Url::parse(url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => String::from(parsed).into(),
+        _ => url.into(),
     }
 }
 
@@ -1094,10 +1109,11 @@ impl App {
         let exported_at = exported_at.to_owned();
         let now_ms = crate::broker::Clock::now_ms(&crate::broker::SystemClock) as i64;
         // The title is the user's first message: it may hold a key, so the file name, the subject
-        // and the manifest are built from the redacted one.
-        let title = export_bug::redact_text(&secrets, &title);
-        let name = export_bug::bug_report_file_name(&title, &exported_at[..10]);
-        let subject = export_bug::bug_report_subject(&title);
+        // and the subject are built from the redacted one ([`export_bug::write`] redacts the
+        // manifest's).
+        let shared = export_bug::redact_title(&secrets, &title);
+        let name = export_bug::bug_report_file_name(&shared, &exported_at[..10]);
+        let subject = export_bug::bug_report_subject(&shared);
         let (path, bytes) = tokio::task::spawn_blocking(move || {
             export_md::clear_staging(&staging)?;
             let path = staging.join(&name);
@@ -1960,14 +1976,15 @@ impl App {
     }
 
     /// Opens `url` (any absolute URI of at most 8 KiB, card-safe; G2) from a surface's
-    /// `openUrl`, through `call /device/open` with no lease: `opened` when a grant allows it
-    /// (the device opened it), `denied` when one denies it, otherwise `ask` with a pending
-    /// approval (task `ui-open:<16 hex>`, tool `openUrl`) that the shell shows at once. One is
-    /// outstanding at most: a new ask cancels the old one. [`App::answer_approval`] opens it.
+    /// `openUrl` or a tapped message link, in its [`normal_form`], through `call /device/open`
+    /// with no lease: `opened` when a grant allows it (the device opened it), `denied` when one
+    /// denies it, otherwise `ask` with a pending approval (task `ui-open:<16 hex>`, tool
+    /// `openUrl`) that the shell shows at once. One is outstanding at most: a new ask cancels the
+    /// old one. [`App::answer_approval`] opens it.
     pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
         let req = Request::device(
             "/device/open",
-            serde_json::json!({ "op": "open", "url": url }),
+            serde_json::json!({ "op": "open", "url": normal_form(url) }),
         )
         .map_err(|e| AppError::Invalid(e.0))?;
         let slot = self.slot().await;

@@ -1,6 +1,6 @@
 ---
 id: pid-cogk
-status: in_progress
+status: closed
 deps: []
 links: [pid-4nks]
 created: 2026-12-11T20:34:20Z
@@ -30,3 +30,7 @@ The search is in core/pidroid-core/src/ui/export_bug.rs (`forms`, `Redactor`), w
 **2026-12-24T21:50:00Z**
 
 Picked for 2.2.0 and narrowed to the two leaks (product, 2026-12-24). Nothing stored changes, and no open pull request touches these files.
+
+**2026-12-24T23:01:56Z**
+
+Found while fixing: titles made from the first message are cut at 60 characters in runtime-js, not only at 200 bytes. Durable conversation rows hold no title, so conversations.jsonl never held a cut one. Line-wrapped base64 is in pid-8evp.

@@ -2,7 +2,7 @@
 id: pid-tfxo
 status: open
 deps: []
-links: [pid-jlkp]
+links: [pid-jlkp, pid-0g0f]
 created: 2026-12-17T14:44:50Z
 type: task
 priority: 2
@@ -59,3 +59,7 @@ Review of the status/source-nudge change: cancelled or refused status checks now
 **2026-12-24T15:20:22Z**
 
 2026-12-24: also check that answer mode's reply carries X-Tinfoil-Usage-Metrics with cost_usd through the enclave client on a device, and that Settings → Budgets shows it under web_search (pid-mnef).
+
+**2026-12-25T09:20:45Z**
+
+Owner, 2026-12-25, released 2.1.0: a results-mode search showed one approval card and the fetch after it showed none. The choice tapped was not reported (1 hour was suggested). The shared-grant finding above is confirmed by code and test, and is filed as pid-0g0f.

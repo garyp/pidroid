@@ -7,23 +7,13 @@ import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 
 /// The long-press sheet of a conversation row (Material's `showModalBottomSheet`):
-/// **Rename** (Rust checks the title) and **Pin**/**Unpin**. A refusal shows Rust's message.
+/// **Rename** ([renameConversation]) and **Pin**/**Unpin**. A refusal shows Rust's message.
 Future<void> conversationActions(
   BuildContext context,
   Gateway gateway,
   UiConversationMeta row,
 ) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
-  Future<void> meta({String? title, bool? pinned}) async {
-    try {
-      await gateway.setConversationMeta(row.id, title: title, pinned: pinned);
-    } catch (e) {
-      messenger?.showSnackBar(
-        SnackBar(content: Text(e is UiError ? e.message : '$e')),
-      );
-    }
-  }
-
   final action = await showModalBottomSheet<String>(
     context: context,
     builder: (context) => SafeArea(
@@ -50,13 +40,43 @@ Future<void> conversationActions(
   if (!context.mounted) return;
   switch (action) {
     case 'pin':
-      await meta(pinned: !row.pinned);
+      await _setMeta(messenger, gateway, row.id, pinned: !row.pinned);
     case 'rename':
-      final title = await showDialog<String>(
-        context: context,
-        builder: (_) => _RenameDialog(title: row.title),
-      );
-      if (title != null) await meta(title: title);
+      await renameConversation(context, gateway, id: row.id, title: row.title);
+  }
+}
+
+/// Asks for a new title for conversation [id], now titled [title], and sets it. A refusal shows
+/// Rust's message.
+Future<void> renameConversation(
+  BuildContext context,
+  Gateway gateway, {
+  required String id,
+  required String title,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final renamed = await showDialog<String>(
+    context: context,
+    builder: (_) => _RenameDialog(title: title),
+  );
+  if (renamed != null) {
+    await _setMeta(messenger, gateway, id, title: renamed);
+  }
+}
+
+Future<void> _setMeta(
+  ScaffoldMessengerState? messenger,
+  Gateway gateway,
+  String id, {
+  String? title,
+  bool? pinned,
+}) async {
+  try {
+    await gateway.setConversationMeta(id, title: title, pinned: pinned);
+  } catch (e) {
+    messenger?.showSnackBar(
+      SnackBar(content: Text(e is UiError ? e.message : '$e')),
+    );
   }
 }
 

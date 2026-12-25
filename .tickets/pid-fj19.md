@@ -18,5 +18,5 @@ Minor findings from the review of pid-m6u3 (core/pidroid-core):
 - A candidate sandbox timeout is not treated as retryable.
 - One unreadable stored skill row fails the whole load.
 - The notice for a delayed build is titled 'A code change was not installed'.
-- The Inbox badge does not count source cards (see pid-78vj).
+- The Inbox badge does not count source cards (see pid-78vj). Resolved by pid-78vj: the badge counts every proposal.
 

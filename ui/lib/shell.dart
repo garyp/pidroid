@@ -6,7 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'catalog.dart' show SurfaceServices;
 import 'composer.dart';
 import 'composer_drafts.dart';
-import 'conversation/conversation_list_page.dart' show ConversationTitle;
+import 'conversation/conversation_list_page.dart'
+    show ConversationTitle, renameConversation;
 import 'conversation/conversation_page.dart';
 import 'conversation/ui_slots.dart';
 import 'conversation/model_picker.dart'
@@ -17,6 +18,7 @@ import 'home/home_page.dart';
 import 'host.dart';
 import 'host_facts.dart';
 import 'inbox/inbox_page.dart';
+import 'inbox/inbox_waiting.dart';
 import 'settings/backup_page.dart';
 import 'settings/settings_page.dart';
 import 'settings/whats_new_page.dart';
@@ -107,7 +109,7 @@ final _tapRoute = RegExp(
 String runNoticeText(UiRunNotice n) => '${n.ext}: ${n.message}';
 
 /// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
-/// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but
+/// (with a badge counting what waits in the Inbox) opens the [ShellDrawer]; the composer under every tab but
 /// Settings. On Chat, the conversation shown's extension widgets sit above and below the
 /// composer, and an extension run's dialog takes the composer's place until it is answered.
 class PidroidShell extends StatefulWidget {
@@ -147,7 +149,9 @@ class _PidroidShellState extends State<PidroidShell> {
 
   /// Bumped on each resubscription, so the pages subscribe again too.
   int _generation = 0;
-  int _approvals = 0;
+
+  /// What waits in the Inbox for an answer ([inboxWaiting]).
+  int _waiting = 0;
   StreamSubscription<UiStatus>? _statusSub;
   StreamSubscription<UiInbox>? _inboxSub;
   StreamSubscription<UiRunNotice>? _runNoticesSub;
@@ -268,7 +272,7 @@ class _PidroidShellState extends State<PidroidShell> {
       },
     );
     _inboxSub = _gateway.inbox().listen(
-      (inbox) => setState(() => _approvals = inbox.approvals.length),
+      (inbox) => setState(() => _waiting = inboxWaiting(inbox)),
       onError: (Object _) {},
     );
     // An extension run's message (a tap on its surface, or its command): shown briefly, naming
@@ -654,7 +658,14 @@ class _PidroidShellState extends State<PidroidShell> {
     _ => _tell('$e'),
   };
 
-  /// The app bar's conversation menu while Chat shows a conversation: Share and Save as
+  /// The title of the conversation [id], as the list last reported it (empty if it has none).
+  String _titleOf(String id) =>
+      _conversations.where((m) => m.id == id).firstOrNull?.title ?? '';
+
+  Future<void> _rename(String id) =>
+      renameConversation(context, _gateway, id: id, title: _titleOf(id));
+
+  /// The app bar's conversation menu while Chat shows a conversation: Rename, Share and Save as
   /// Markdown, or a disabled `Starting…` while the runtime is not running.
   List<Widget>? _actions() {
     final current = _current;
@@ -664,6 +675,7 @@ class _PidroidShellState extends State<PidroidShell> {
       PopupMenuButton<String>(
         tooltip: 'Conversation options',
         onSelected: (item) => switch (item) {
+          'rename' => _rename(current),
           'share' => _shareMarkdown(current),
           'save' => _saveMarkdown(current),
           'bug' => _shareBugReport(current),
@@ -671,6 +683,7 @@ class _PidroidShellState extends State<PidroidShell> {
         },
         itemBuilder: (_) => running
             ? const [
+                PopupMenuItem(value: 'rename', child: Text('Rename')),
                 PopupMenuItem(value: 'share', child: Text('Share as Markdown')),
                 PopupMenuItem(value: 'save', child: Text('Save as Markdown…')),
                 PopupMenuItem(
@@ -707,7 +720,8 @@ class _PidroidShellState extends State<PidroidShell> {
   };
 
   /// The app bar's title: the tab's name; on Chat, the conversation's title, which is
-  /// runtime-reported: a [ConversationTitle] (F14), `Untitled` when empty.
+  /// runtime-reported: a [ConversationTitle] (F14), `Untitled` when empty. Tapping it renames
+  /// the conversation.
   Widget _title() {
     final current = _current;
     if (_tab != ShellTab.chat || current == null) {
@@ -718,9 +732,30 @@ class _PidroidShellState extends State<PidroidShell> {
         ShellTab.settings => 'Settings',
       });
     }
-    final title =
-        _conversations.where((m) => m.id == current).firstOrNull?.title ?? '';
-    return title.isEmpty ? const Text('Untitled') : ConversationTitle(title);
+    final title = _titleOf(current);
+    final text = title.isEmpty
+        ? const Text('Untitled')
+        : ConversationTitle(title);
+    // Rust refuses a rename while the runtime is not running.
+    if (_status.status != 'running') return text;
+    return Semantics(
+      button: true,
+      child: Tooltip(
+        message: 'Rename conversation',
+        child: InkWell(
+          onTap: () => unawaited(_rename(current)),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              widthFactor: 1,
+              heightFactor: 1,
+              child: text,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -780,9 +815,9 @@ class _PidroidShellState extends State<PidroidShell> {
       key: _scaffoldKey,
       onDrawerChanged: (open) => setState(() => _drawerOpen = open),
       appBar: AppBar(
-        leading: Badge(
-          isLabelVisible: _approvals > 0,
-          label: Text('$_approvals'),
+        leading: Badge.count(
+          count: _waiting,
+          isLabelVisible: _waiting > 0,
           child: const DrawerButton(),
         ),
         title: _title(),
@@ -792,7 +827,7 @@ class _PidroidShellState extends State<PidroidShell> {
         gateway: _gateway,
         host: widget.host,
         selected: _tab,
-        approvals: _approvals,
+        waiting: _waiting,
         shownId: _current,
         onDestination: (tab) => setState(() => _tab = tab),
         onOpen: (_) => setState(() => _tab = ShellTab.chat),
