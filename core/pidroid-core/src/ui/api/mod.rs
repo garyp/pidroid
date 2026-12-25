@@ -422,11 +422,14 @@ pub fn watch_ui_slots(conversation_id: String, sink: StreamSink<UiSlots>) -> Res
 pub fn watch_run_notices(sink: StreamSink<UiRunNotice>) -> Result<(), UiError> {
     let a = attached()?;
     let mut rx = a.app.watch_run_notices();
+    let app = a.app.clone();
     a.rt.spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(n) => {
-                    if sink.add(n).is_err() {
+                    if sink.add(n.clone()).is_err() {
+                        // The engine that watched is gone: what it has not taken waits for the next.
+                        app.hand_back_run_notices(n, rx);
                         return;
                     }
                 }
