@@ -54,3 +54,7 @@ Owner (2026-12-25, decision 36): the user is trusted; a picked model is locked d
 **2026-12-25T15:59:15Z**
 
 Research update (2026-12-25): llamadart (MIT) read: it refuses llama.cpp Vulkan on PowerVR and Qualcomm drivers, so it gives no GGUF GPU on the Pixel 11 Pro XL; its LiteRT-LM GPU does run there. Practices to adopt in report section 4a (persistent ggml thread pool, crash marker, MTP off on CPU). Owner asked for decision models on both engines (nice to support): pi-ai classifier models; design in section 7.4, proposed as the first follow-up after chat. Open: P (first version or follow-up), Q (MediaPipe Decision Maker dependency).
+
+**2026-12-25T16:08:05Z**
+
+Owner decision (2026-12-25), question P: decision models are a follow-up after local chat ("Follow up is fine"), tracked in pid-30c5; report section 7.4.

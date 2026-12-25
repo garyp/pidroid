@@ -64,8 +64,8 @@ confirmed by Google's official docs on developers.google.com (read 2026-12-25).
    carry or pair with a drafter on both runtimes. MiniCPM5-2B has none and runs without it. Supporting it is not the
    same as turning it on: on Pixel CPUs a third party measured it slower (§5, "MTP").
 10. **Decision models** (owner: "nice to support", so desired, not required): local pi-ai `classifier` models on both
-    engines. Proposed as the first follow-up after chat, with the first version's protocol and records ready for it
-    (§7.4).
+    engines. They are the first follow-up after chat (§2 P), and the first version's protocol and records leave room
+    for them (§7.4).
 
 ## 2. Decisions
 
@@ -84,6 +84,7 @@ Owner decisions (2026-12-25):
 | I | NPU risks and order of accelerators | The licensing risk and the NPU's 4096-token limit (Google's docs list 8192, §6) are accepted ("that's fine"). "We can start with GPU" is **read** as: GPU is the first accelerator and NPU support follows later; it is still to be built (A). If the owner meant something else, say so. |
 | O | Trusting the user (OD-36) | Verbatim: "As a general principle, the user should be trusted. So, for example, a user-selected model shouldn't be locked down more than a pre-screened model that ships with the app. As long as the user has the necessary information to make an informed decision, their choices are as trusted as the app's default choices." Applied in §7.2 and §7.3: a picked file gets the same settings and choices as a recommended one; limits that remain are technical. |
 | N | A picked GGUF on the GPU, outside the isolated process | **Follows from O:** the same per-model CPU/GPU switch for picked and recommended files (§7.3). |
+| P | Decision models: first version or follow-up? | **Follow-up**, the first one after local chat. Verbatim: "Follow up is fine" (§7.4). |
 | J | Which process each engine runs in | **GPU support is required, on llama.cpp too if it can have it; losing isolation for GPU is accepted.** LiteRT-LM runs in the ordinary `:engine` process for all files; llama.cpp follows its backend (§7.3). Verbatim: "Why would a separate process not allow running on the GPU? We definitely need to support GPU. If that can only run in the main process, then let's accept that limitation. Also, my understanding is that LiteRT LM models are a bit safer than GGUF models in that sense, so maybe only the latter require a separate process." A separate process can use the GPU (only an isolated one can't), so the main process is not needed. Later: "Why would llama.cpp only support CPU? Does it not support GPU on Android?" It does (§5). What running user-picked files unisolated exposes is in §7.3. |
 | L | Which models can be downloaded | **Any model on Hugging Face.** Verbatim: "For downloads: I should be able to download any model from hugging face. There's no security concern because downloads are only initiated by the user." Turning the catalog into a list of recommended models, and the limits and checks in §7.2 and §7.3 (formats and files an engine loads, trusted-UI start, hash check, Hugging Face hosts, isolation), are this report's design recommendations, within decision O, not part of this one. |
 
@@ -98,7 +99,6 @@ Still open (recommendations the owner has not ruled on):
 |---|----------|----------------|
 | B | "DownloadManager integration": the system `DownloadManager`, or V1's final UIDT engine? | UIDT. V1 replaced `DownloadManager` for resume, metered-network and notification reasons. Work proceeds on this unless the owner says otherwise. |
 | E | Copy code from Ensu? | No. It is AGPL-3.0 and this repo has no license file. Borrow ideas only. |
-| P | Decision models: first version or follow-up? | First follow-up after chat (§7.4). |
 | Q | Google's MediaPipe Decision Maker library, for LiteRT decision models LiteRT-LM can't run? | Not now. It is a new dependency, so ask when the follow-up is planned (§7.4). |
 
 The NPU disclaimer's wording is legal copy, so it needs the owner's approval (CLAUDE.md, "Copy and error messages").
@@ -962,8 +962,8 @@ checks that are private, offline, free and quicker than a chat turn, including w
   ([ggml-org](https://huggingface.co/ggml-org/Kev-0.8B-GGUF), Apache-2.0), d1-2B Q4_K_M 1.10 GB and d1-omni-600M Q8_0
   407 MB ([Liquid](https://huggingface.co/LiquidAI/d1-2B-GGUF), LFM 1.0 license) **[web]**. None was tested.
 
-**First version or follow-up:** a follow-up right after chat (question P). The owner called it "nice to support".
-The first version should only make room: a request type in the engine protocol, a capability field in the stored model
+**Scope:** the first follow-up after local chat, not part of the first version (owner, §2 P).
+The first version only makes room: a request type in the engine protocol, a capability field in the stored model
 record, and no assumption that a model can chat. The follow-up in order: LiteRT-LM decision engine and llama.cpp label
 scoring; then native GGUF decision models and recommended entries.
 
