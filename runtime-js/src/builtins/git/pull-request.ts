@@ -1,5 +1,6 @@
-// Opening a pull request on GitHub for the `git` tool's `push` (`args.pullRequest`): one REST call to the API, as the
-// user's token. The token is the user's fine-grained GitHub token, sealed by Rust and bound to `https://api.github.com`
+// Pull requests on GitHub for the `git` tool: opening one for a `push` (`args.pullRequest`), finding the open one of a
+// branch, and changing one's title and body (`updatePullRequest`). Each is one REST call to the API, as the user's
+// token. The token is the user's fine-grained GitHub token, sealed by Rust and bound to `https://api.github.com`
 // and `https://github.com` (git) only (Settings → Secrets, `secrets/presets.rs` `github_binding`). This code only ever
 // holds egress's placeholder: the request carries `authorization: Bearer pidroid-secret:github-token`, and Rust's egress
 // swaps in the token on the wire, for those origins and no other. The request is a plain `fetch` that names the tool call
@@ -18,7 +19,17 @@ const NO_TOKEN =
   "requests, read and write, on the repository. Then try again.";
 
 /** A refusal or failure the agent reads (and can pass to the user). */
-class Refused extends Error {}
+class Refused extends Error {
+  /** The HTTP status, when GitHub answered. */
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
+
+/** Whether GitHub refused a request as invalid (422), as it does a second pull request for a branch. */
+export function isValidationError(e: unknown): boolean {
+  return e instanceof Refused && e.status === 422;
+}
 
 /** `text` cut to `max` characters. */
 function cut(text: string, max: number): string {
@@ -55,10 +66,17 @@ async function readJson(res: Response): Promise<any> {
   }
 }
 
+type Method = "GET" | "POST" | "PATCH";
+
+/** The API address of pull request `number` of `repo` (`owner/name`). */
+export function pullRequestUrl(repo: string, number: number): string {
+  return `${API}/repos/${repo}/pulls/${number}`;
+}
+
 /** One request to the API as the user's token (the placeholder). Returns the status and parsed body. */
 async function api(
   context: Context,
-  method: "GET" | "POST",
+  method: Method,
   path: string,
   body?: unknown,
 ): Promise<{ status: number; json: any }> {
@@ -94,11 +112,11 @@ function answered(method: string, path: string, res: { status: number; json: any
     res.status === 401 || res.status === 403
       ? " Check the GitHub token in Settings → Secrets: it needs Contents and Pull requests, read and write, on the repository."
       : "";
-  return new Refused(`GitHub answered ${res.status} to ${method} ${path.split("?")[0]}${said}.${hint}`);
+  return new Refused(`GitHub answered ${res.status} to ${method} ${path.split("?")[0]}${said}.${hint}`, res.status);
 }
 
 /** `api`, where anything but a 2xx is a refusal that says what GitHub said. */
-async function ok(context: Context, method: "GET" | "POST", path: string, body?: unknown): Promise<any> {
+async function ok(context: Context, method: Method, path: string, body?: unknown): Promise<any> {
   const res = await api(context, method, path, body);
   if (res.status >= 200 && res.status < 300) return res.json;
   throw answered(method, path, res);
@@ -111,4 +129,22 @@ export function createPullRequest(
   fields: { title: string; head: string; base: string; body?: string },
 ): Promise<any> {
   return ok(context, "POST", `/repos/${repo}/pulls`, fields);
+}
+
+/** The open pull request of `repo`'s own branch `head` into `base`, or `undefined` when there is none. */
+export async function openPullRequest(context: Context, repo: string, head: string, base: string): Promise<any> {
+  const owner = repo.slice(0, repo.indexOf("/"));
+  const query = new URLSearchParams({ head: `${owner}:${head}`, base, state: "open" });
+  const found = await ok(context, "GET", `/repos/${repo}/pulls?${query}`);
+  return Array.isArray(found) ? found[0] : undefined;
+}
+
+/** Changes the title and body of pull request `number`; only the fields given change. */
+export function updatePullRequest(
+  context: Context,
+  repo: string,
+  number: number,
+  fields: { title?: string; body?: string },
+): Promise<any> {
+  return ok(context, "PATCH", pullRequestUrl(repo, number).slice(API.length), fields);
 }

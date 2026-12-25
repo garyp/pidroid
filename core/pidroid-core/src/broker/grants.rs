@@ -131,6 +131,11 @@ impl Grant {
         {
             return false;
         }
+        // Only the lease minted by the request's own card allows an always-ask request: its
+        // pin is the request's text, mark included. A deny or ask grant applies as ever.
+        if req.always_ask() && self.mode == Mode::Allow && self.args_pin.is_none() {
+            return false;
+        }
         path::covers(&self.path, self.matching, target)
     }
 

@@ -1,8 +1,8 @@
 ---
 id: pid-78vj
-status: open
+status: closed
 deps: []
-links: [pid-cq8t]
+links: [pid-cq8t, pid-fj19]
 created: 2026-12-18T14:54:02Z
 type: feature
 priority: 2

@@ -1004,7 +1004,7 @@ mod tests {
                 .push(o.files.keys().cloned().collect());
             if self.transient.load(std::sync::atomic::Ordering::SeqCst) {
                 let step = crate::jsbuild::SmokeStep {
-                    name: "boot",
+                    name: "boot".into(),
                     ok: false,
                     detail: "the sandbox for the smoke suite could not start".into(),
                 };
@@ -1014,7 +1014,7 @@ mod tests {
                 failed
             } else if (self.fail_if)(o) {
                 let step = crate::jsbuild::SmokeStep {
-                    name: "turn",
+                    name: "turn".into(),
                     ok: false,
                     detail: "the turn did not finish".into(),
                 };

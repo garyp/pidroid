@@ -78,9 +78,9 @@ const STEP_NAMES: [&str; 25] = [
 const DETAIL_CHARS: usize = 400;
 
 /// One smoke step: its fixed name, whether it passed, and a line for the agent (the file or the reason).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SmokeStep {
-    pub name: &'static str,
+    pub name: std::borrow::Cow<'static, str>,
     pub ok: bool,
     pub detail: String,
 }
@@ -88,7 +88,7 @@ pub struct SmokeStep {
 impl SmokeStep {
     fn fail(name: &'static str, detail: impl Into<String>) -> Self {
         Self {
-            name,
+            name: name.into(),
             ok: false,
             detail: cut(&detail.into()),
         }
@@ -160,7 +160,7 @@ impl CandidateReport {
     #[cfg(test)]
     pub(crate) fn for_test_built(staged: &StagedSource) -> Self {
         let step = SmokeStep {
-            name: "boot",
+            name: "boot".into(),
             ok: true,
             detail: String::new(),
         };
@@ -337,7 +337,7 @@ fn expected_steps(raw: Vec<RawStep>) -> Vec<SmokeStep> {
         .iter()
         .map(|&name| match raw.iter().find(|r| r.name == name) {
             Some(r) => SmokeStep {
-                name,
+                name: name.into(),
                 ok: r.ok,
                 detail: cut(&r.detail),
             },
@@ -702,8 +702,12 @@ mod pipeline_tests {
         assert!(other.build.is_err() && !other.passed);
     }
 
-    fn failed_steps(r: &CandidateReport) -> Vec<&'static str> {
-        r.smoke.iter().filter(|s| !s.ok).map(|s| s.name).collect()
+    fn failed_steps(r: &CandidateReport) -> Vec<std::borrow::Cow<'static, str>> {
+        r.smoke
+            .iter()
+            .filter(|s| !s.ok)
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     fn step<'a>(r: &'a CandidateReport, name: &str) -> &'a SmokeStep {

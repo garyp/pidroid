@@ -224,6 +224,39 @@ class FakeGateway implements Gateway {
   @override
   Future<List<UiCommand>> commands() async => nextCommands;
 
+  /// What [composerDraft] answers, by conversation; [saveComposerDraft] updates it, an empty
+  /// draft removing the row, as Rust does. Neither is recorded in [calls]: the composer reads
+  /// and writes drafts all the time.
+  final storedDrafts = <String, UiDraft>{};
+
+  /// When set, [composerDraft] waits for it.
+  Completer<void>? holdDraftLoad;
+
+  /// How many times [composerDraft] fails before it answers.
+  int draftLoadFailures = 0;
+
+  @override
+  Future<UiDraft?> composerDraft(String conversationId) async {
+    if (holdDraftLoad case final h?) await h.future;
+    if (draftLoadFailures > 0) {
+      draftLoadFailures--;
+      throw const UiError(code: 'failed', message: 'x');
+    }
+    return storedDrafts[conversationId];
+  }
+
+  @override
+  Future<void> saveComposerDraft(String conversationId, UiDraft draft) async {
+    if (draft.text.isEmpty &&
+        draft.attachments.isEmpty &&
+        draft.skill == null &&
+        draft.template == null) {
+      storedDrafts.remove(conversationId);
+    } else {
+      storedDrafts[conversationId] = draft;
+    }
+  }
+
   @override
   Future<void> runCommand(String conversationId, String id, String args) =>
       _call('runCommand($conversationId, $id, $args)', null);
@@ -234,13 +267,20 @@ class FakeGateway implements Gateway {
   @override
   Future<UiSubmitResult> submit(
     String text, {
+    required String conversationId,
     List<String> attachments = const [],
     String? skill,
     String? template,
-  }) => _call(
-    'submit(${[text, ...attachments, if (skill != null) 'skill: $skill', if (template != null) 'template: $template'].join(', ')})',
-    nextSubmit,
-  );
+  }) {
+    submitTargets.add(conversationId);
+    return _call(
+      'submit(${[text, ...attachments, if (skill != null) 'skill: $skill', if (template != null) 'template: $template'].join(', ')})',
+      nextSubmit,
+    );
+  }
+
+  /// The conversation each [submit] named, in order.
+  final submitTargets = <String>[];
 
   /// What [exportMarkdown] answers.
   UiExportFile nextExportFile = const UiExportFile(
@@ -675,7 +715,7 @@ class FakeGateway implements Gateway {
   Future<void> stopBlockedTasks(int id) => _call('stopBlockedTasks($id)', null);
 
   @override
-  Future<void> stopTurn({String? conversationId}) =>
+  Future<void> stopTurn({required String conversationId}) =>
       _call('stopTurn($conversationId)', null);
 
   @override

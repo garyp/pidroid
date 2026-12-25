@@ -1,8 +1,8 @@
 //! Plan 2d Task 6 (owner answer 3): `propose_skill`. The agent drafts a skill under
-//! `/workspace/skill-drafts/<name>/`, Rust snapshots the draft and stages it, in memory, with the
+//! `/workspace/skill-drafts/<name>/`, Rust snapshots the draft and stages it, in `policy.db`, with the
 //! card the user sees in the Inbox; **Add** writes exactly that snapshot to `/files/skills/<name>`
 //! (replacing the folder there in one swap), reads it back and records it reviewed and on;
-//! **Dismiss** drops it. At most eight wait at once, and a restart drops them (plan 2d F20).
+//! **Dismiss** drops it. At most eight wait at once, and they outlive a restart.
 
 use crate::common;
 
@@ -510,12 +510,10 @@ async fn restart(dir: &Path, server: &ScriptedServer) -> Agent {
     .await
 }
 
-/// F20: proposals live in memory and a restart drops them; a `propose_skill` call cut off by
-/// a restart ends `interrupted` and is not run again (`replay: "unsafe"`), so nothing is
-/// proposed twice.
+/// A staged proposal outlives a restart and is answered then; a `propose_skill` call cut off by a
+/// restart ends `interrupted` and is not run again (`replay: "unsafe"`), so nothing is proposed twice.
 #[tokio::test]
-async fn restart_ends_propose_interrupted() {
-    // A staged proposal is gone after a restart, and its id answers nothing.
+async fn restart_keeps_proposals_and_ends_propose_interrupted() {
     let dir = tempfile::tempdir().unwrap();
     trip_draft(dir.path());
     let server = model(&[propose("trip")]).await;
@@ -525,11 +523,41 @@ async fn restart_ends_propose_interrupted() {
         .unwrap();
     let staged = agent.skills().proposals();
     assert_eq!(staged.len(), 1);
+    let files = tree(&draft(dir.path(), "trip"));
     within("close", agent.close()).await.unwrap();
+    // The draft is not read again.
+    std::fs::remove_dir_all(draft(dir.path(), "trip")).unwrap();
+
+    let agent = restart(dir.path(), &server).await;
+    assert_eq!(agent.skills().proposals(), staged);
+    agent.skills().answer_proposal(&staged[0].id, true).unwrap();
+    assert_eq!(tree(&skill(dir.path(), "trip")), files);
+    within("close", agent.close()).await.unwrap();
+
+    // Answered ones stay answered.
     let agent = restart(dir.path(), &server).await;
     assert!(agent.skills().proposals().is_empty());
     assert!(agent.skills().answer_proposal(&staged[0].id, true).is_err());
-    assert!(!skill(dir.path(), "trip").exists());
+    within("close", agent.close()).await.unwrap();
+
+    // A stored proposal whose files are not the ones its card showed is dropped.
+    trip_draft(dir.path());
+    let server = model(&[propose("trip")]).await;
+    let agent = restart(dir.path(), &server).await;
+    within("submit", agent.submit("propose it", "r2", None))
+        .await
+        .unwrap();
+    assert_eq!(agent.skills().proposals().len(), 1);
+    within("close", agent.close()).await.unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("policy/policy.db")).unwrap();
+    assert!(
+        db.execute("UPDATE skill_proposal_files SET bytes = x'00'", [])
+            .unwrap()
+            > 0
+    );
+    drop(db);
+    let agent = restart(dir.path(), &server).await;
+    assert!(agent.skills().proposals().is_empty());
     within("close", agent.close()).await.unwrap();
 
     // A call cut off while Rust reads its draft (the runtime replaced under it) is not run

@@ -6,7 +6,7 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 
 - [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and resuming test.sh with --from
 - [Cloud session toolchain gaps](cloud-toolchain.md): Android SDK missing: `mise run setup-android`; nextest, deny may be missing; add the Maven mirror init script before any Android build
-- [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running
+- [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running; the debug package is app.pidroid.debug; paste composer text
 - [GitHub access](github-access.md): only `gh api` REST works; tag pushes and branch deletes are blocked
 - [GitHub Actions](github-actions.md): read runs and logs with gh api; test workflows with a temporary branch push trigger
 - [Timing tests and load](test-timing.md): warm lazy globals before a clock; wait for events with gate.rs, not sleeps; nextest CPU budgets
@@ -25,3 +25,6 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [A refused frb watch is an unhandled Dart error](frb-stream-errors.md): a `watch_*` that returns Err reaches Dart as an unhandled error, not onError; never call one with input it refuses
 - [Threads under RLIMIT_AS](rlimit-as-threads.md): malloc arenas eat an address-space cap and later thread spawns fail with EAGAIN; start threads first
 - [Testing real network traffic](real-network-apk.md): the debug APK talks to a mock; use the dev variant and a dummy key
+- [Typing into a run.cloud emulator](runcloud-typing.md): type_text drops text at a colon; set the clipboard and paste with Control+V instead
+- [An arm64 APK crashes at startup on run.cloud](arm64-on-runcloud.md): a translation artifact (JNI jboolean upper bits), not an app bug; test x86_64
+- [Getting a model reply in the debug app by hand](emulator-chat-reply.md): save the key `test-key` and use `pidroid-call:` to script the mock's reply on a run.cloud emulator

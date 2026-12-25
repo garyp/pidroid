@@ -62,6 +62,8 @@ if [ -f /root/.ccr/ca-bundle.crt ]; then
   export NODE_USE_ENV_PROXY=1 NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt
   export RUN_CLOUD_API_KEY="${RUN_CLOUD_API_KEY:-rc_dummy}"
 fi
+# The CLI's JSON is read with its stderr, so a Node warning (the proxy support is experimental) would break the parse.
+export NODE_NO_WARNINGS=1
 : "${RUN_CLOUD_API_KEY:?set RUN_CLOUD_API_KEY}"
 RC="$RUNCLOUD_DIR/node_modules/.bin/runcloud"
 if [ ! -x "$RC" ]; then
@@ -341,7 +343,8 @@ if [ "$MODE" = update ]; then
   echo "== release-check on the signed release n ==" >&2
   # Key A is not the release key, so release-check runs from a copy whose committed fingerprint is
   # key A's (the files it reads beside itself are copied too).
-  mkdir -p "$WORK/check/scripts" "$WORK/check/ui/android/gradle"
+  mkdir -p "$WORK/check/scripts" "$WORK/check/ui/android/gradle" "$WORK/check/docs/release"
+  cp "$ROOT/docs/release/known-limits.md" "$WORK/check/docs/release/"
   cp "$ROOT/scripts/android-env.sh" "$ROOT/scripts/base-archive.mjs" "$WORK/check/scripts/"
   cp "$ROOT/ui/android/gradle/libs.versions.toml" "$WORK/check/ui/android/gradle/"
   sed "s/^RELEASE_CERT_SHA256=\".*\"\$/RELEASE_CERT_SHA256=\"$FP_A\"/" "$ROOT/scripts/release-check.sh" >"$WORK/check/scripts/release-check.sh"

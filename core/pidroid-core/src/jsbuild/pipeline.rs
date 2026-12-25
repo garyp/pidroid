@@ -53,7 +53,7 @@ pub enum PipelineError {
     ConverterKilled,
     /// The converter gave no answer this time (a timeout, busy, could not start). Retryable.
     Unavailable(String),
-    /// The cache could not be written (a full disk). Retryable once there is room.
+    /// The cache or the tree could not be read. Retryable.
     Disk(String),
     /// The installed base is not what the APK unpacked. Asking again gives the same answer.
     Damaged(String),
@@ -78,10 +78,7 @@ impl std::fmt::Display for PipelineError {
                 "Preparing PiDroid was stopped (the build ran out of memory or crashed). Try again.",
             ),
             Self::Unavailable(m) => write!(f, "Preparing PiDroid did not run: {m}. Try again."),
-            Self::Disk(m) => write!(
-                f,
-                "PiDroid could not save what it built ({m}). Free some space and try again."
-            ),
+            Self::Disk(m) => write!(f, "PiDroid could not read its code ({m}). Try again."),
             Self::Damaged(m) => f.write_str(m),
         }
     }
@@ -356,8 +353,8 @@ pub async fn build_and_compile(
     Ok((entry, compiled))
 }
 
-/// The bytecode of `tree`: from the cache, or built, compiled and cached. `progress` is told each
-/// [`Phase`] as it starts (`Checking` always, the others only on a miss).
+/// The bytecode of `tree`: from the cache, or built and compiled, then cached if there is room. `progress` is told
+/// each [`Phase`] as it starts (`Checking` always, the others only on a miss).
 pub async fn load_effective(
     env: &PipelineEnv,
     tree: &Tree,
@@ -456,15 +453,27 @@ async fn load_with(
         from_cache: false,
     };
 
-    let cache = env.cache.clone();
-    let (to_save, key) = (loaded.clone(), loaded.key.clone());
-    tokio::task::spawn_blocking(move || {
+    save(env.cache.clone(), loaded.clone()).await;
+    Ok(loaded)
+}
+
+/// Caches `loaded`, keeping this build and the one before it. The cache only saves the next start a build, so a
+/// write that fails (a full disk) is logged and the load goes on with the code in memory.
+async fn save(cache: Arc<BytecodeCache>, loaded: Loaded) {
+    let written = tokio::task::spawn_blocking(move || {
+        let Loaded {
+            entry,
+            chunks,
+            key,
+            derived,
+            ..
+        } = loaded;
         cache.put(
             &key,
             &CachedBuild {
-                entry: to_save.entry,
-                chunks: to_save.chunks,
-                derived: (*to_save.derived).clone(),
+                entry,
+                chunks,
+                derived: (*derived).clone(),
             },
         )?;
         // Keep this build and the one before it; an edit and its revert both stay hits.
@@ -474,9 +483,10 @@ async fn load_with(
         Ok::<(), std::io::Error>(())
     })
     .await
-    .map_err(|e| PipelineError::Disk(format!("writing the cache failed: {e}")))?
-    .map_err(|e| PipelineError::Disk(e.to_string()))?;
-    Ok(loaded)
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    if let Err(e) = written {
+        log::warn!(target: "pidroid::jsbuild", "caching the build failed, so the next start builds again: {e}");
+    }
 }
 
 /// What the UI shows of the load ([`crate::ui::api::js_build_status`]).
@@ -1107,18 +1117,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disk_full_is_retryable() {
+    async fn a_failed_cache_write_still_returns_the_build() {
         let r = rig();
         let t = tree("x");
         r.env.cache.fail_next_put(std::io::ErrorKind::StorageFull);
-        let err = load_effective(&r.env, &t, no_progress).await.unwrap_err();
-        assert!(matches!(err, PipelineError::Disk(_)), "{err:?}");
-        assert!(err.retryable());
-        assert!(err.to_string().contains("Free some space"));
+        let first = load_effective(&r.env, &t, no_progress).await.unwrap();
+        assert!(!first.from_cache);
         assert!(r.env.cache.get(&r.env.key(&t)).is_none());
-        // Retrying with room works, and builds again (nothing was kept).
-        load_effective(&r.env, &t, no_progress).await.unwrap();
+        // With room, the next load builds again and caches it.
+        let second = load_effective(&r.env, &t, no_progress).await.unwrap();
+        assert_eq!(second.entry, first.entry);
+        assert_eq!(second.chunks, first.chunks);
+        assert!(!second.from_cache);
         assert_eq!(r.converter.calls(), 2);
+        assert!(r.env.cache.get(&r.env.key(&t)).is_some());
     }
 
     #[tokio::test]

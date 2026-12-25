@@ -71,6 +71,13 @@ async fn git_clone_commit_push_in_the_runtime() {
             "codemode",
             git("push", json!({"url": url, "ref": "feature"})),
         ),
+        (
+            "codemode",
+            git(
+                "push",
+                json!({"url": url, "ref": "feature", "remoteRef": "refs/heads/feature", "force": true}),
+            ),
+        ),
     ];
     let scripts = calls
         .iter()
@@ -108,6 +115,38 @@ async fn git_clone_commit_push_in_the_runtime() {
     // The script prints the tool's result text (JSON) as a JSON string.
     assert!(pushed.contains(r#"\"ok\":true"#), "push: {pushed}");
     println!("git timing: clone {clone_ms} ms, push {push_ms} ms");
+
+    // A force push asks although the standing grant covers the whole origin.
+    let before = tool_results(&agent).await.len();
+    let outcome = within("submit", agent.submit("go", "r6", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked, "the force push asks");
+    let approvals = agent.approvals();
+    let cards = approvals.pending().unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    let card = &cards[0];
+    assert!(!card.always_allowed && card.once_allowed, "{card:?}");
+    assert_eq!(
+        card.agent_says.as_deref(),
+        Some("Force push to branch feature")
+    );
+    assert!(card.what.contains("may not be reversible"), "{}", card.what);
+    approvals
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let forced = within("force push", async {
+        loop {
+            let mut results = tool_results(&agent).await;
+            if results.len() > before {
+                return results.pop().expect("a tool result");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(forced.contains(r#"\"ok\":true"#), "force push: {forced}");
 
     // A real git client sees the branch on the server with the pushed commit.
     let check = tempfile::tempdir().unwrap();

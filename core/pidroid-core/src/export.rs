@@ -435,6 +435,10 @@ fn write_archive(
         }
         snapshot_db(&root.join(rel), &dst)
             .map_err(|e| ExportError::Io(format!("snapshot of {rel}: {e}")))?;
+        if rel == POLICY_DB {
+            crate::ui::drafts::leave_out(&dst)
+                .map_err(|e| ExportError::Io(format!("leaving out drafts: {e}")))?;
+        }
     }
 
     let file = File::create(out).map_err(io_err(out))?;
@@ -1322,6 +1326,13 @@ fn stage(
             // not exported). Installed versions keep their pins, checked against the restored
             // files when each is loaded (`ExtensionStore::verify`).
             tx.execute("DELETE FROM ext_proposals", [])?;
+            // Nor are a source change or a skill proposal, and no approval waiting to be
+            // installed: only this device's user answers for what runs on it.
+            tx.execute("DELETE FROM source_proposals", [])?;
+            tx.execute("DELETE FROM skill_proposals", [])?;
+            tx.execute("DELETE FROM skill_proposal_files", [])?;
+            // Backups hold no drafts: an archive that does is not made by PiDroid.
+            tx.execute(crate::ui::drafts::DELETE_ALL, [])?;
             // Extension runs are bound to the archive's Durable tasks by route tokens this
             // device never issued: a restored run's rerun is refused at its gate and ends.
             tx.execute("DELETE FROM ext_runs", [])?;

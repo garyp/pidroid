@@ -92,7 +92,7 @@ test("refusals", async () => {
     const r = await run(op, dir, {});
     assert.ok(r.isError && r.text.includes("not an isomorphic-git command"), op);
   }
-  for (const key of ["fs", "http", "dir", "gitdir", "onAuth"]) {
+  for (const key of ["corsProxy", "fs", "http", "dir", "gitdir", "onAuth"]) {
     const r = await run("log", dir, { [key]: "x" });
     assert.ok(r.isError && r.text.includes(key), key);
   }
@@ -175,9 +175,9 @@ test("force_push_is_allowed_with_a_url_and_is_gated_by_a_declared_request", asyn
   await run("add", dir, { filepath: "f2" });
   const two = await run("commit", dir, { message: "two" });
   assert.ok((await run("push", dir, { ref: "f", url })).isError);
-  assert.equal((await run("push", dir, { ref: "f", url, force: true })).isError, false);
+  assert.equal((await run("push", dir, { ref: "f", url, remoteRef: "refs/heads/f", force: true })).isError, false);
   assert.equal((await server.refs("demo")).get("refs/heads/f"), two.value);
-  const noUrl = await run("push", dir, { ref: "f", force: true });
+  const noUrl = await run("push", dir, { ref: "f", remoteRef: "refs/heads/f", force: true });
   assert.ok(noUrl.isError && noUrl.text.includes("url"));
 });
 
@@ -201,10 +201,16 @@ test("capabilities_name_the_directory_and_the_remote", () => {
     ], op);
   }
   assert.deepEqual(nets(declare({ op: "addRemote", dir: "repo", args: { url: gh, remote: "o" } }, "/files", "c")), []);
-  const forced = declare({ op: "push", dir: "repo", args: { url: gh, force: true } }, "/files", "c");
+  const forced = declare({ op: "push", dir: "repo", args: { url: gh, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
   const f = forced.find(r => JSON.stringify(r).includes("force-push"));
   assert.ok(f && f.verb === "call", JSON.stringify(forced));
-  const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
+  // Only the destructive request is marked: the ordinary ones can be granted as usual.
+  assert.deepEqual(forced.filter(r => r.args?.always_ask === true), [f]);
+  assert.ok(!push.some(r => r.args?.always_ask !== undefined));
+  const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
+  // A call the tool refuses raises no card for it.
+  const unnamed = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
+  assert.ok(!unnamed.some(r => r.args?.always_ask === true), JSON.stringify(unnamed));
   assert.ok(del.some(r => JSON.stringify(r).includes("force-push") && r.verb === "call"), JSON.stringify(del));
   const local = declare({ op: "commit", dir: "/files/repo", args: {} }, "/files", "c");
   assert.deepEqual(local.map(r => r.verb), ["read", "write"]);
@@ -224,6 +230,94 @@ test("asks_for_the_folder_so_one_answer_covers_every_file_it_writes", () => {
   // An op that is not a command is not shown on the card.
   const odd = declare({ op: "rm -rf", dir: "repo" }, "/files", "c");
   assert.deepEqual(odd.map(r => r.args), [{ folder: true }, { folder: true }]);
+  // A force push still declares its own always-ask request: a folder permission does not answer it.
+  const url = "https://github.com/o/r.git";
+  const forced = declare({ op: "push", dir: "repo", args: { url, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
+  assert.ok(forced.some(r => r.args?.folder) && forced.some(r => r.args?.always_ask), JSON.stringify(forced));
+});
+
+test("a_force_push_or_delete_says_which_branch_on_its_card", () => {
+  const { agentSays } = m.declarationOf("git");
+  const says = extra => agentSays({ op: "push", dir: "repo", args: { url: "https://github.com/o/r.git", ...extra } });
+  assert.equal(says({ force: true, ref: "a", remoteRef: "refs/heads/b" }), "Force push to branch b");
+  assert.equal(says({ delete: true, remoteRef: "refs/heads/x" }), "Delete remote branch x");
+  assert.equal(says({ delete: true, remoteRef: "refs/tags/v1" }), "Delete remote tag v1");
+  assert.equal(says({ ref: "a" }), undefined);
+  assert.equal(agentSays({ op: "commit", dir: "repo", args: { force: true } }), undefined);
+});
+
+// Every way of pushing somewhere or something other than what the card names is refused before anything is sent.
+test("a_destructive_push_the_card_could_not_name_is_refused", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  const head = (await server.refs("demo")).get("refs/heads/main");
+  await run("branch", dir, { ref: "victim", checkout: true });
+  await run("push", dir, { ref: "victim", url });
+  const ref = "refs/heads/victim";
+  const credentials = url.replace("://", "://a:b@");
+  for (const args of [
+    { url: "", remoteRef: ref, delete: true },
+    { url: credentials, remoteRef: ref, delete: true },
+    { url: "git.test:x/../demo.git", remoteRef: ref, delete: true },
+    { url: "https://git.test:x/../demo.git", remoteRef: ref, delete: true },
+    { url: "git@github.com:o/demo.git", remoteRef: ref, delete: true },
+    { url, delete: true, ref: "victim" },
+    { url, force: true, ref: "victim" },
+    { url, delete: true, remoteRef: "victim" },
+    { url, remoteRef: ref, delete: true, corsProxy: server.url },
+    { url, remoteRef: `${ref}\0zzz`, delete: true },
+  ]) {
+    const r = await run("push", dir, args);
+    assert.ok(r.isError, `${JSON.stringify(args)}: ${r.text}`);
+  }
+  assert.equal((await server.refs("demo")).get(ref), head);
+  assert.equal((await run("push", dir, { url, remoteRef: ref, delete: true })).isError, false);
+  assert.equal((await server.refs("demo")).has(ref), false);
+});
+
+// isomorphic-git looks a name the remote lacks up as `refs/heads/<name>` too, so a ref literally named
+// `refs/heads/x` answers for a missing `x`.
+test("a_destructive_push_that_resolves_to_another_ref_is_refused", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "decoy", checkout: true });
+  const odd = "refs/heads/refs/heads/gone";
+  assert.equal((await run("push", dir, { ref: "decoy", url, remoteRef: odd })).isError, false);
+  assert.ok((await server.refs("demo")).has(odd), "the oddly named ref exists");
+  for (const extra of [{ delete: true }, { force: true }]) {
+    const r = await run("push", dir, { ref: "decoy", url, remoteRef: "refs/heads/gone", ...extra });
+    assert.ok(r.isError && r.text.includes("refs/heads/gone"), r.text);
+  }
+  assert.ok((await server.refs("demo")).has(odd));
+});
+
+test("a_pull_request_is_opened_from_the_branch_the_push_lands_on", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "local", checkout: true });
+  await run("setConfig", dir, { path: "branch.local.merge", value: "refs/heads/upstream-name" });
+  await withGitHub(
+    () => [201, { html_url: "https://github.com/o/demo/pull/5" }],
+    async seen => {
+      const r = await run("push", dir, { ref: "local", url: GH, pullRequest: { title: "T" } });
+      assert.equal(r.isError, false, r.text);
+      assert.equal(seen[0].body.head, "upstream-name");
+      // The upstream name is looked up under the ref as given, so a full `ref` has none.
+      const full = await run("push", dir, { ref: "refs/heads/local", url: GH, pullRequest: { title: "T" } });
+      assert.equal(full.isError, false, full.text);
+      assert.equal(seen[1].body.head, "local");
+    },
+  );
+});
+
+test("a_cors_proxy_in_the_repository_config_is_ignored", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("setConfig", dir, { path: "http.corsProxy", value: "http://127.0.0.1:9" });
+  assert.equal((await run("fetch", dir, { url })).isError, false);
+  await run("branch", dir, { ref: "proxied", checkout: true });
+  const pushed = await run("push", dir, { ref: "proxied", url });
+  assert.equal(pushed.isError, false, pushed.text);
 });
 
 test("results_are_declared_untrusted_content", () => {
@@ -295,7 +389,7 @@ test("truthy_force_and_delete_values_are_gated_like_true", async () => {
   const { declare } = m.declarationOf("git");
   const u = "https://github.com/o/r.git";
   for (const extra of [{ force: 1 }, { force: "yes" }, { delete: "true" }, { delete: 1 }]) {
-    const reqs = declare({ op: "push", dir: "repo", args: { url: u, ...extra } }, "/files", "c");
+    const reqs = declare({ op: "push", dir: "repo", args: { url: u, remoteRef: "refs/heads/main", ...extra } }, "/files", "c");
     assert.ok(reqs.some(r => JSON.stringify(r).includes("force-push")), JSON.stringify(extra));
     const dir = fresh();
     await run("clone", dir, { url });
@@ -369,4 +463,146 @@ test("add_keeps_a_symlink_entry_that_is_a_plain_file", async () => {
   const link = tree.find(e => e.path === "link");
   assert.equal(link.mode, "120000");
   assert.equal((await run("readBlob", dir, { oid: link.oid })).value.blob.text, "b.txt");
+});
+
+/** Stubs api.github.com with `answer(method, url, body)` (`[status, json]`); git traffic to github.com goes to `server`. */
+async function withGitHub(answer, body) {
+  const real = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (u, init = {}) => {
+    const t = new URL(String(u));
+    if (t.origin === "https://github.com") {
+      const { authorization, ...headers } = init.headers;
+      return real(`${server.url}${t.pathname.replace("/o/demo.git", "/demo.git")}${t.search}`, { ...init, headers });
+    }
+    if (t.origin === "https://api.github.com") {
+      const sent = init.body === undefined ? undefined : JSON.parse(init.body);
+      seen.push({ method: init.method, path: `${t.pathname}${t.search}`, body: sent, headers: init.headers });
+      const [status, json] = answer(init.method, t, sent);
+      return new Response(JSON.stringify(json), { status });
+    }
+    return real(u, init);
+  };
+  try {
+    await body(seen);
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+const GH = "https://github.com/o/demo.git";
+
+test("updatePullRequest_sets_the_title_and_body_of_the_numbered_pull_request", async () => {
+  await withGitHub(
+    () => [200, { html_url: "https://github.com/o/demo/pull/9", number: 9, title: "New" }],
+    async seen => {
+      const r = await run("updatePullRequest", fresh(), { url: GH, number: 9, title: " New ", body: "B" });
+      assert.equal(r.isError, false, r.text);
+      assert.deepEqual(r.value, { pullRequest: { url: "https://github.com/o/demo/pull/9", number: 9, title: "New" } });
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].method, "PATCH");
+      assert.equal(seen[0].path, "/repos/o/demo/pulls/9");
+      assert.deepEqual(seen[0].body, { title: "New", body: "B" });
+      assert.equal(seen[0].headers.authorization, "Bearer pidroid-secret:github-token");
+    },
+  );
+});
+
+test("updatePullRequest_sends_only_what_is_given_and_reads_the_remote_from_dir", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("setConfig", dir, { path: "remote.origin.url", value: GH });
+  await withGitHub(
+    () => [200, { html_url: "https://github.com/o/demo/pull/9", number: 9, title: "T" }],
+    async seen => {
+      const r = await run("updatePullRequest", dir, { number: 9, body: "" });
+      assert.equal(r.isError, false, r.text);
+      assert.deepEqual(seen.map(s => [s.method, s.path, s.body]), [["PATCH", "/repos/o/demo/pulls/9", { body: "" }]]);
+    },
+  );
+});
+
+test("updatePullRequest_refuses_bad_arguments_without_a_request", async () => {
+  await withGitHub(
+    () => [500, {}],
+    async seen => {
+      for (const args of [
+        { url: GH, title: "T" },
+        { url: GH, number: "9", title: "T" },
+        { url: GH, number: 0, title: "T" },
+        { url: GH, number: 1.5, title: "T" },
+        { url: GH, number: 9 },
+        { url: GH, number: 9, title: "  " },
+        { url: GH, number: 9, body: 5 },
+        { url: GH, number: 9, title: "T", state: "closed" },
+        { url: "https://example.com/o/demo.git", number: 9, title: "T" },
+      ]) {
+        const r = await run("updatePullRequest", fresh(), args);
+        assert.ok(r.isError, JSON.stringify(args));
+      }
+      assert.equal(seen.length, 0);
+    },
+  );
+});
+
+test("updatePullRequest_says_what_github_said", async () => {
+  await withGitHub(
+    () => [404, { message: "Not Found" }],
+    async () => {
+      const r = await run("updatePullRequest", fresh(), { url: GH, number: 9, title: "T" });
+      assert.ok(r.isError && r.text.includes("404") && r.text.includes("Not Found"), r.text);
+    },
+  );
+});
+
+test("updatePullRequest_declares_the_patch_and_says_what_it_updates", () => {
+  const { declare, agentSays } = m.declarationOf("git");
+  const nets = reqs => reqs.filter(r => r.args?.url !== undefined).map(r => `${r.verb} ${r.args.method} ${r.args.url}`);
+  const call = { op: "updatePullRequest", dir: "repo", args: { url: GH, number: 9, title: "T" } };
+  const reqs = declare(call, "/files", "c");
+  assert.deepEqual(nets(reqs), ["call PATCH https://api.github.com/repos/o/demo/pulls/9"]);
+  assert.equal(reqs.length, 1, "nothing in dir is touched when the url names the repository");
+  assert.equal(agentSays(call), "Update pull request #9 of o/demo");
+  // With no url the repository is read from dir's config.
+  const fromDir = declare({ op: "updatePullRequest", dir: "repo", args: { number: 9, title: "T" } }, "/files", "c");
+  assert.deepEqual(fromDir, [{ verb: "read", path: "/fs/files/repo" }]);
+});
+
+test("a_pull_request_that_is_already_open_is_reported_with_its_url", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "open", checkout: true });
+  fs.writeFileSync(path.join(dir, "o.txt"), "1");
+  await run("add", dir, { filepath: "o.txt" });
+  await run("commit", dir, { message: "o" });
+  await withGitHub(
+    method =>
+      method === "POST"
+        ? [422, { message: "Validation Failed" }]
+        : [200, [{ html_url: "https://github.com/o/demo/pull/4", number: 4 }]],
+    async seen => {
+      const r = await run("push", dir, { ref: "open", url: GH, pullRequest: { title: "T" } });
+      assert.equal(r.isError, false, r.text);
+      assert.equal(r.value.pullRequest.url, "https://github.com/o/demo/pull/4");
+      assert.equal(r.value.pullRequest.number, 4);
+      assert.equal(r.value.pullRequest.alreadyOpen, true);
+      assert.match(r.value.pullRequest.note, /updatePullRequest/);
+      assert.equal(seen[1].method, "GET");
+      assert.equal(seen[1].path, "/repos/o/demo/pulls?head=o%3Aopen&base=main&state=open");
+    },
+  );
+});
+
+test("a_pull_request_refused_otherwise_is_not_looked_up", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "denied", checkout: true });
+  await withGitHub(
+    () => [403, { message: "no" }],
+    async seen => {
+      const r = await run("push", dir, { ref: "denied", url: GH, pullRequest: { title: "T" } });
+      assert.ok(r.isError && r.text.includes("403"), r.text);
+      assert.deepEqual(seen.map(s => s.method), ["POST"]);
+    },
+  );
 });

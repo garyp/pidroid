@@ -31,8 +31,10 @@ pub use audit::{AuditEvent, AuditKind, AuditSink};
 pub(crate) use schema::check_schema;
 /// The `policy.db` schema version PiDroid 2.0.0 writes, which this build migrates.
 pub use schema::RELEASE_2_0_0;
+/// The `policy.db` schema version PiDroid 2.1.0 writes, which this build migrates.
+pub use schema::RELEASE_2_1_0;
 /// The `policy.db` schema version this build writes (`PRAGMA user_version`); it also migrates
-/// 2.0.0's.
+/// 2.0.0's and 2.1.0's.
 pub const SCHEMA_VERSION: i64 = schema::VERSION;
 
 /// How long a statement waits for another connection's lock (an export snapshot, say).
@@ -117,6 +119,9 @@ pub enum NoticeKind {
     /// A source change the user approved could not be installed, or PiDroid could not start with it.
     /// `{reason}`: Rust's text, ready to show.
     SourceInstallFailed,
+    /// A proposed source change kept from before a restart was dropped: the source changed, or it could not be
+    /// read or checked again. `{reason}`: Rust's text, ready to show.
+    SourceProposalDropped,
     /// An overlay generation of PiDroid's own code kept the app from starting twice in a row, so the boot watchdog set it
     /// aside and the original code runs. `{generation}`.
     SourceBootFallback,
@@ -128,7 +133,7 @@ pub enum NoticeKind {
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 18] = [
+    pub const ALL: [NoticeKind; 19] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -145,6 +150,7 @@ impl NoticeKind {
         Self::McpSignInNeeded,
         Self::DevicePermissionOff,
         Self::SourceInstallFailed,
+        Self::SourceProposalDropped,
         Self::SourceBootFallback,
         Self::SourceUpdate,
     ];
@@ -168,6 +174,7 @@ impl NoticeKind {
             Self::McpSignInNeeded => "McpSignInNeeded",
             Self::DevicePermissionOff => "DevicePermissionOff",
             Self::SourceInstallFailed => "SourceInstallFailed",
+            Self::SourceProposalDropped => "SourceProposalDropped",
             Self::SourceBootFallback => "SourceBootFallback",
             Self::SourceUpdate => "SourceUpdate",
         }
@@ -599,7 +606,7 @@ fn dedupe_key(kind: NoticeKind, key: &str, local_day: &str) -> String {
     serde_json::to_string(&(kind.as_str(), key, local_day)).expect("strings serialize")
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX)
 }
 
@@ -613,7 +620,7 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 18);
+        assert_eq!(NoticeKind::ALL.len(), 19);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }

@@ -8,7 +8,7 @@
 //! | Root | Verbs | `args` |
 //! |---|---|---|
 //! | `fs` | read, write | none |
-//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}`, `path` = the path of `url`; none on an origin path |
+//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), `path` = the path of `url`; none on an origin path |
 //! | `mcp` | call | the tool call's arguments (any object) |
 //! | `model` | call | none |
 //! | `ui` | write | none |
@@ -54,6 +54,9 @@ pub struct RequestError(pub String);
 fn bad(msg: impl Into<String>) -> RequestError {
     RequestError(msg.into())
 }
+
+/// The argument of a `net` request that marks it [`Request::always_ask`].
+const ALWAYS_ASK: &str = "always_ask";
 
 /// The text of an object no request writes arguments into.
 const NO_ARGS: &str = "{}";
@@ -228,10 +231,10 @@ impl Request {
         }
         if let Some(k) = args
             .keys()
-            .find(|k| !matches!(k.as_str(), "method" | "url"))
+            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK))
         {
             return Err(bad(format!(
-                "a net request's args are method and url, not {:?}",
+                "a net request's args are method, url and always_ask, not {:?}",
                 k.chars().take(64).collect::<String>()
             )));
         }
@@ -258,7 +261,16 @@ impl Request {
         if want != verb {
             return Err(bad(format!("{method} is {want}, not {verb}")));
         }
+        let always_ask = match args.get(ALWAYS_ASK) {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            Some(_) => return Err(bad("a net request's always_ask can only be true")),
+        };
+        // In key order, as the canonical text has them.
         let mut args = Map::new();
+        if always_ask {
+            args.insert(ALWAYS_ASK.into(), Value::Bool(true));
+        }
         args.insert("method".into(), Value::String(method));
         args.insert("url".into(), Value::String(url.to_string()));
         let args_text = serde_json::to_string(&args).expect("a map serializes");
@@ -553,6 +565,14 @@ impl Request {
     /// The text of [`Request::args`] (module docs): `{}` when there are none.
     pub fn args_text(&self) -> &str {
         &self.args_text
+    }
+
+    /// Whether the request asks on its own card every time it is made: no standing grant and no
+    /// lease but the one its card's answer minted allows it, and its card offers no lasting
+    /// allow. For an action that destroys something a broader grant was never meant to reach.
+    /// The mark only ever narrows what a request may do, so untrusted code may set it.
+    pub fn always_ask(&self) -> bool {
+        self.path.root() == Root::Net && self.args.contains_key(ALWAYS_ASK)
     }
 
     /// A `net` page request's method (uppercase).

@@ -32,7 +32,7 @@ pub const MAX_MESSAGE_CHARS: usize = 200;
 pub const HASH_CHARS: usize = 12;
 
 /// What the card says about a file, against the source the user runs now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FileStatus {
     Edited,
     New,
@@ -50,7 +50,7 @@ impl FileStatus {
 }
 
 /// One file the change touches.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CardFile {
     /// The tree path (`src/host.ts`), cleaned and cut.
     pub path: String,
@@ -62,7 +62,7 @@ pub struct CardFile {
 }
 
 /// What a diff line is, for colouring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiffKind {
     /// `--- a/path` and `+++ b/path`.
     Header,
@@ -86,14 +86,15 @@ impl DiffKind {
 }
 
 /// One line of the diff, without its trailing newline.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiffLine {
     pub kind: DiffKind,
     pub text: String,
 }
 
-/// The card of a proposed source change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The card of a proposed source change. `policy.db` keeps it (`source_proposals.card_json`), so a field added here
+/// needs `#[serde(default)]` to read a released build's row.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceCard {
     /// For `answer_source_proposal`: random, and new for every proposal.
     pub id: String,
@@ -264,7 +265,7 @@ pub fn card(
             .smoke
             .iter()
             .map(|s| SmokeStep {
-                name: s.name,
+                name: s.name.clone(),
                 ok: s.ok,
                 detail: cut_chars(&s.detail, MAX_SMOKE_DETAIL_CHARS),
             })
@@ -337,7 +338,7 @@ mod tests {
             s,
             true,
             vec![SmokeStep {
-                name: "boot",
+                name: "boot".into(),
                 ok: true,
                 detail: "ok\u{202e}".into(),
             }],

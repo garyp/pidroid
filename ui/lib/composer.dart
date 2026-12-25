@@ -18,8 +18,9 @@ class StagedAttachment {
   final String mime;
 }
 
-/// What the composer holds, owned by the shell (lifted state), so it outlives the composer
-/// (which Settings hides) and tab switches.
+/// One conversation's draft and send state. The shell owns one per conversation
+/// ([ComposerDrafts] in composer_drafts.dart), so each outlives the composer (which Settings
+/// hides), tab switches and conversation switches.
 class ComposerState {
   final TextEditingController text = TextEditingController();
   final ValueNotifier<List<StagedAttachment>> attachments = ValueNotifier(
@@ -40,8 +41,16 @@ class ComposerState {
   /// Here, so a tab switch (Settings hides the composer) keeps it.
   final ValueNotifier<bool> running = ValueNotifier(false);
 
+  /// A Stop asked for and not yet answered: the button is disabled meanwhile.
+  final ValueNotifier<bool> stopping = ValueNotifier(false);
+
+  /// **Stop** was asked for the running send's turn: however it then ends (a discarded runtime
+  /// throws, reported as `Stopped.`), it is not reported as a failure.
+  bool stopAsked = false;
+
   void dispose() {
     running.dispose();
+    stopping.dispose();
     text.dispose();
     attachments.dispose();
     skill.dispose();
@@ -56,7 +65,8 @@ class ComposerState {
 /// opens one sheet: the commands extensions registered (spec
 /// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6), the
 /// prompt templates in `/files/prompts`, then the skills that are on (v1's `/skill:<name>`). A
-/// chosen command runs at once with the field's text as its args, and the field is cleared. A chosen prompt shows as a removable
+/// chosen command runs at once with the field's text as its args, and the field is cleared (the text returns if the
+/// command is refused). A chosen prompt shows as a removable
 /// `Prompt: <name>` chip and its argument hint becomes the field's hint; a chosen skill as a
 /// `Skill: <name>` chip; both may be set, and both are sent with the text.
 ///
@@ -82,7 +92,8 @@ class Composer extends StatefulWidget {
     this.commands,
     this.onCommand,
     this.onStop,
-    this.runsLive = false,
+    this.busy = false,
+    this.enabled = true,
   });
 
   final ComposerState state;
@@ -104,10 +115,15 @@ class Composer extends StatefulWidget {
   /// shows disabled).
   final Future<void> Function()? onStop;
 
-  /// An extension run is live in the conversation shown: **Stop** shows beside Send even with
-  /// no send running, since Stop cancels the conversation's runs (spec
+  /// The conversation shown is busy or has a live extension run: **Stop** shows beside Send
+  /// even with no send of this draft running, since Stop cancels the conversation's work (spec
   /// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6).
-  final bool runsLive;
+  /// Send stays, because a busy conversation takes a follow-up.
+  final bool busy;
+
+  /// Off while a conversation switch is in flight: neither Send nor Stop can be tapped, since
+  /// the conversation they would act on is changing.
+  final bool enabled;
 
   /// The skills as Settings lists them; the picker offers those whose state is `on`.
   final Future<List<UiSkill>> Function() skills;
@@ -119,7 +135,8 @@ class Composer extends StatefulWidget {
   /// The commands the sheet's Commands section lists, first; null or empty: no section.
   final Future<List<UiCommand>> Function()? commands;
 
-  /// Runs a command chosen in the sheet ([UiCommand.id]) with the field's text as its args.
+  /// Runs a command chosen in the sheet ([UiCommand.id]) with the field's text as its args; it
+  /// throws when the command was refused, and then the text is put back.
   final Future<void> Function(String id, String args)? onCommand;
 
   /// Shows the photo picker ([media]) or the document picker and stages what was picked in
@@ -173,13 +190,14 @@ class _ComposerWidgetState extends State<Composer> {
   /// sheet is dismissed.
   Future<void> _pick({bool slash = false}) async {
     _picking = true;
+    final state = _state;
     try {
       final (commands, templates, on) = await (
         _loadCommands(),
         _loadTemplates(),
         _loadSkills(),
       ).wait;
-      if (!mounted) return;
+      if (!mounted || !identical(state, _state)) return;
       final chosen = await showModalBottomSheet<_Pick>(
         context: context,
         showDragHandle: true,
@@ -188,13 +206,20 @@ class _ComposerWidgetState extends State<Composer> {
         builder: (context) =>
             _SlashSheet(commands: commands, templates: templates, skills: on),
       );
-      if (chosen == null) return;
+      // Another conversation was shown while the sheet was open: its draft is left alone.
+      if (chosen == null || !mounted || !identical(state, _state)) return;
       switch (chosen) {
         case (_PickKind.command, final id, _):
           final text = _state.text.text;
           final args = slash && text.startsWith('/') ? text.substring(1) : text;
           _state.text.clear();
-          await widget.onCommand?.call(id, args.trim());
+          try {
+            await widget.onCommand?.call(id, args.trim());
+          } catch (_) {
+            // Refused (the caller shows why): the text goes back to the draft it was typed in,
+            // unless something new is there.
+            if (state.text.text.isEmpty) state.text.text = text;
+          }
           return;
         case (_PickKind.prompt, final name, final hint):
           _state.template.value = name;
@@ -247,49 +272,50 @@ class _ComposerWidgetState extends State<Composer> {
   }
 
   Future<void> _send() async {
-    final text = _state.text.text.trim();
-    final files = _state.attachments.value;
-    final skill = _state.skill.value;
-    final template = _state.template.value;
-    final hint = _state.templateHint.value;
+    // The draft tapped in: a refused send restores into it, whatever is shown by then.
+    final state = _state;
+    final text = state.text.text.trim();
+    final files = state.attachments.value;
+    final skill = state.skill.value;
+    final template = state.template.value;
+    final hint = state.templateHint.value;
     if (text.isEmpty && files.isEmpty && skill == null && template == null) {
       return;
     }
-    _state.text.clear();
-    _state.attachments.value = const [];
-    _state.skill.value = null;
-    _clearTemplate();
-    _state.running.value = true;
+    state.text.clear();
+    state.attachments.value = const [];
+    state.skill.value = null;
+    state.template.value = null;
+    state.templateHint.value = null;
+    state.running.value = true;
     try {
       await widget.onSend(text, files, skill, template);
     } catch (_) {
       // Nothing was admitted: put it back for another try, unless something new is there.
-      if (_state.text.text.isEmpty &&
-          _state.attachments.value.isEmpty &&
-          _state.skill.value == null &&
-          _state.template.value == null) {
-        _state.text.text = text;
-        _state.attachments.value = files;
-        _state.skill.value = skill;
-        _state.template.value = template;
-        _state.templateHint.value = hint;
+      if (state.text.text.isEmpty &&
+          state.attachments.value.isEmpty &&
+          state.skill.value == null &&
+          state.template.value == null) {
+        state.text.text = text;
+        state.attachments.value = files;
+        state.skill.value = skill;
+        state.template.value = template;
+        state.templateHint.value = hint;
       }
     } finally {
-      _state.running.value = false;
+      state.running.value = false;
     }
   }
 
-  /// A Stop already asked for and not yet answered: the button is disabled meanwhile.
-  bool _stopping = false;
-
   Future<void> _stop() async {
+    final state = _state;
     final onStop = widget.onStop;
-    if (onStop == null || _stopping) return;
-    setState(() => _stopping = true);
+    if (onStop == null || state.stopping.value) return;
+    state.stopping.value = true;
     try {
       await onStop();
     } finally {
-      if (mounted) setState(() => _stopping = false);
+      state.stopping.value = false;
     }
   }
 
@@ -423,15 +449,19 @@ class _ComposerWidgetState extends State<Composer> {
                   ),
                 ),
               ),
-              // While a turn runs, Send becomes Stop; it returns when the turn ends. While only
-              // a run is live, Stop shows beside Send.
-              ValueListenableBuilder(
-                valueListenable: _state.running,
-                builder: (context, running, _) {
+              // While this draft's send runs, Send becomes Stop; it returns when the turn
+              // ends. While the conversation is busy otherwise, Stop shows beside Send.
+              ListenableBuilder(
+                listenable: Listenable.merge([_state.running, _state.stopping]),
+                builder: (context, _) {
+                  final running = _state.running.value;
                   final stop = IconButton(
                     tooltip: 'Stop',
                     icon: const Icon(Icons.stop),
-                    onPressed: widget.onStop == null || _stopping
+                    onPressed:
+                        widget.onStop == null ||
+                            !widget.enabled ||
+                            _state.stopping.value
                         ? null
                         : _stop,
                   );
@@ -439,9 +469,13 @@ class _ComposerWidgetState extends State<Composer> {
                   final send = IconButton(
                     tooltip: 'Send',
                     icon: const Icon(Icons.send),
-                    onPressed: _send,
+                    // A Stop in flight waits for every turn of the conversation to end, a
+                    // follow-up sent meanwhile included.
+                    onPressed: widget.enabled && !_state.stopping.value
+                        ? _send
+                        : null,
                   );
-                  if (!widget.runsLive) return send;
+                  if (!widget.busy) return send;
                   return Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [stop, send],

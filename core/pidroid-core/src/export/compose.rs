@@ -323,8 +323,9 @@ pub(super) fn held(staging: &Path, policy: &PolicyStore) -> Result<Held, ExportE
 /// it, with the rows of the other parts from `device`, a copy of the live one (which this
 /// consumes). Neither file may be open.
 pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(), ExportError> {
-    use Part::{Conversations, Extensions, Permissions, Settings};
-    // The append-only audit log is never edited: the database that owns it is the base.
+    use Part::{Conversations, Extensions, Permissions, Settings, Skills};
+    // The append-only audit log is never edited: the database that owns it is the base. Composer drafts, which belong
+    // to a conversation of one database, come with the base too.
     let base_is_backup = parts.contains(&Conversations);
     let (base, other) = match base_is_backup {
         true => (staged, device),
@@ -367,6 +368,20 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
             "id, name, version, digest, card_json, tests_stamp, created_ms",
             "true",
         )?;
+        take(
+            "source_proposals",
+            "slot, state, description, commit_id, digest, based_on, base_commit, messages_json, \
+             outside_src, card_id, card_json",
+            "true",
+        )?;
+    }
+    if elsewhere(Skills) {
+        take(
+            "skill_proposals",
+            "id, name, view_json, digest, replaces, created_ms",
+            "true",
+        )?;
+        take("skill_proposal_files", "proposal, path, bytes", "true")?;
     }
     if elsewhere(Settings) {
         take("settings", "key, value_json", "key <> 'install_id'")?;
@@ -428,6 +443,13 @@ mod tests {
                      INSERT INTO ext_proposals(id, name, version, digest, card_json, tests_stamp,
                          created_ms)
                        VALUES ('{who}', '{who}', '1', 'd', '{{}}', 's', 1);
+                     INSERT INTO source_proposals(slot, state, description, commit_id, digest,
+                         base_commit, messages_json, outside_src)
+                       VALUES (1, 'waiting', '{who}', 'c', 'd', 'b', '[]', 0);
+                     INSERT INTO skill_proposals VALUES ('{who}', '{who}', '{{}}', 'd', 0, 1);
+                     INSERT INTO skill_proposal_files VALUES ('{who}', 'SKILL.md', x'00');
+                     INSERT INTO composer_drafts(conversation, text, attachments_json)
+                       VALUES ('2', '{who}', '[]');
                      INSERT INTO settings(key, value_json) VALUES ('agent.default', '\"{who}\"');
                      INSERT INTO settings(key, value_json) VALUES ('install_id', '\"{who}\"');
                      INSERT INTO budget_usage(day, requests, bytes) VALUES ('{who}', 1, 1);"
@@ -453,7 +475,9 @@ mod tests {
                     "DELETE FROM grants WHERE scope <> 'always';
                      DELETE FROM approvals WHERE answer IS NULL;
                      DELETE FROM settings WHERE key = 'install_id';
-                     DELETE FROM budget_usage; DELETE FROM ext_proposals; DELETE FROM ext_runs;",
+                     DELETE FROM budget_usage; DELETE FROM ext_proposals; DELETE FROM ext_runs;
+                     DELETE FROM source_proposals; DELETE FROM skill_proposals;
+                     DELETE FROM skill_proposal_files; DELETE FROM composer_drafts;",
                 )?;
                 Ok(())
             })
@@ -485,6 +509,10 @@ mod tests {
             ("runs", "SELECT task_id FROM ext_runs"),
             ("extensions", "SELECT name FROM extensions"),
             ("proposals", "SELECT id FROM ext_proposals"),
+            ("source", "SELECT description FROM source_proposals"),
+            ("skills", "SELECT name FROM skill_proposals"),
+            ("skill files", "SELECT proposal FROM skill_proposal_files"),
+            ("drafts", "SELECT text FROM composer_drafts"),
             (
                 "default",
                 "SELECT value_json FROM settings WHERE key = 'agent.default'",
@@ -500,7 +528,7 @@ mod tests {
         .collect()
     }
 
-    fn row(v: &[&str; 12]) -> Vec<(&'static str, String)> {
+    fn row(v: &[&str; 16]) -> Vec<(&'static str, String)> {
         [
             "audit",
             "notices",
@@ -511,6 +539,10 @@ mod tests {
             "runs",
             "extensions",
             "proposals",
+            "source",
+            "skills",
+            "skill files",
+            "drafts",
             "default",
             "install",
             "usage",
@@ -525,7 +557,10 @@ mod tests {
         use Part::*;
         assert_eq!(
             composed(&Part::ALL),
-            row(&["a", "a", "a", "a", "", "a-done", "", "a", "", "\"a\"", "\"d\"", "d"]),
+            row(&[
+                "a", "a", "a", "a", "", "a-done", "", "a", "", "", "", "", "", "\"a\"", "\"d\"",
+                "d"
+            ]),
         );
         assert_eq!(
             composed(&[Permissions]),
@@ -539,6 +574,10 @@ mod tests {
                 "d-task",
                 "d",
                 "d",
+                "d",
+                "d",
+                "d",
+                "d",
                 "\"d\"",
                 "\"d\"",
                 "d"
@@ -546,11 +585,17 @@ mod tests {
         );
         assert_eq!(
             composed(&[Conversations]),
-            row(&["a", "a", "a", "d", "", "a-done", "", "d", "d", "\"d\"", "\"d\"", "d"]),
+            row(&[
+                "a", "a", "a", "d", "", "a-done", "", "d", "d", "d", "d", "d", "", "\"d\"",
+                "\"d\"", "d"
+            ]),
         );
         assert_eq!(
             composed(&[Extensions]),
-            row(&["d", "d", "d", "d", "d", "d-done", "", "a", "", "\"d\"", "\"d\"", "d"]),
+            row(&[
+                "d", "d", "d", "d", "d", "d-done", "", "a", "", "", "d", "d", "d", "\"d\"",
+                "\"d\"", "d"
+            ]),
         );
         assert_eq!(
             composed(&[Settings]),
@@ -562,6 +607,10 @@ mod tests {
                 "d",
                 "d-asked,d-done",
                 "d-task",
+                "d",
+                "d",
+                "d",
+                "d",
                 "d",
                 "d",
                 "\"a\"",

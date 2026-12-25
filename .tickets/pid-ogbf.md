@@ -1,12 +1,13 @@
 ---
 id: pid-ogbf
-status: open
-deps: [pid-3q46]
+status: closed
+deps: [pid-3q46, pid-pviu]
 links: []
 created: 2026-12-19T00:00:00Z
 type: bug
 priority: 2
-tags: [phase-8, review, ui, ux]
+parent: pid-40lr
+tags: [phase-8, review, ui, ux, daily-reliability]
 ---
 # Keep the typed text when a slash command is refused
 
@@ -19,3 +20,9 @@ tags: [phase-8, review, ui, ux]
 ## Acceptance Criteria
 
 A widget test: when `onCommand` fails, the typed text is still in the field; when it succeeds, the field is cleared.
+
+## Notes
+
+**2026-12-24T21:50:00Z**
+
+Picked for 2.2.0 (product, 2026-12-24), done by whoever does pid-lk8i, since both change the composer drafts. Build it on PR 185. `_runCommand` in ui/lib/shell.dart catches every error, so the composer never learns that a command was refused; it has to pass that back. The text goes back to the conversation it was typed in, and never replaces something typed since. A run refused later, at its gate, is pid-hmlh.

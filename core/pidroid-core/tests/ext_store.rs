@@ -303,6 +303,8 @@ fn stale_tmp_and_orphans_swept_at_start() {
     assert!(!ext.join("ghost").exists());
     assert_eq!(staging_entries(&root).len(), 1);
     assert_eq!(store.versions().unwrap().len(), 1);
+    // The pending proposal is still there to answer, with its files.
+    assert_eq!(store.proposals().unwrap().len(), 1);
 }
 
 fn hex(b: &[u8]) -> String {
