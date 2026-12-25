@@ -16,3 +16,9 @@ Lessons from v1's local-model work, for spec §7.5 (survey of unmerged v1 branch
 - The NPU path needs `<uses-native-library>` for the vendor driver (`libedgetpu_litert.so`); without it `Engine.initialize()` aborts the process (v1 `claude/gemma4-npu-runtime-bundle-pmgxoq`, `docs/architecture/local-llm.md` L522).
 - A model is ready when its file matches the SHA-256 recorded at download, not when a download record says so (v1 `claude/qwen3-download-state-bug-t47ajn`).
 - The agent prompt needs about 8K context; 2048 overflowed (v1 `claude/local-model-tool-output-h8lm8p`).
+
+## Notes
+
+**2026-12-25T12:07:29Z**
+
+Research report (pid-8w56, 2026-12-25): docs/superpowers/references/2026-12-25-local-models-research.md. Recommendations, owner decisions (section 2) and suggested next steps (section 10).
