@@ -82,7 +82,9 @@ const server = http.createServer((req, res) => {
   const ok = signedIn(req.headers.authorization);
   console.log(req.method, req.url, ok ? "token" : req.headers.authorization ? "WRONG-TOKEN" : "no-token");
   if (url.pathname === "/_state") return void state().then(s => answer(res, 200, s));
-  const fetching = url.pathname.endsWith("/git-upload-pack") || url.search === "?service=git-upload-pack";
+  const fetching =
+    url.pathname.endsWith("/git-upload-pack") ||
+    (url.pathname.endsWith("/info/refs") && url.search === "?service=git-upload-pack");
   if (!ok && !fetching) {
     res.writeHead(401, { "www-authenticate": 'Basic realm="mock"' });
     return void res.end();

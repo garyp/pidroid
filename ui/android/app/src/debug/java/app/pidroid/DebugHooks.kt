@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
@@ -74,9 +75,11 @@ object DebugHooks {
 
     /**
      * `Core.init`: the loopback origin standing in for github.com, or null for the real one. A
-     * change applies from the next process start.
+     * change applies from the next process start. Honoured on an emulator only: any app on the
+     * device can set the port and listen on it, and would receive the saved GitHub token.
      */
     fun githubMockOrigin(context: Context): String? {
+        if (Build.HARDWARE != "ranchu") return null
         val port = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(GITHUB_MOCK_PORT, 0)
         return if (port in 1..65535) "http://127.0.0.1:$port" else null
     }
