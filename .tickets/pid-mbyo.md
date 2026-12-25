@@ -1,0 +1,24 @@
+---
+id: pid-mbyo
+status: in_progress
+deps: [pid-40lr]
+links: [pid-tv97, pid-uh8i]
+created: 2026-12-25T22:14:45Z
+type: feature
+priority: 2
+tags: [security, runtime-js]
+---
+# Let an installed extension's wrapTool run code around another tool
+
+Since 2.2.0 (pid-tv97) an installed extension's wrap of a tool it does not define loses its execute, which also blocks timing, retry, caching and output wrappers (Pi Durable README, 'Extensions'). Let the wrapper run, give the original tool only the approved input, and keep the call's approval away from the wrapper's own code. Owner, 2026-12-25: 'Start looking into it now, but ship it in the release after 2.2.0.' Plan: docs/superpowers/plans/2026-12-25-wrapped-tool-execute.md. Nothing from it merges before 2.2.0 is released.
+
+## Acceptance Criteria
+
+A wrapper around another extension's tool can time, retry, cache and change output; the original never runs with other input; the wrapper's own code cannot use the call's approval; tests cover each.
+
+
+## Notes
+
+**2026-12-25T22:15:29Z**
+
+Planned for the release after 2.2.0, not part of pid-40lr: no code, app doc or spec change merges before 2.2.0 is released. The plan is on branch claude/project-thread-1ua7fg until then.
