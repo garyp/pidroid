@@ -80,6 +80,10 @@ pub enum InstallError {
     /// The change could not be written because the phone has no room for it.
     #[error("Your phone's storage is full, so PiDroid could not change its code. Free up some space, then try again.")]
     StorageFull,
+    /// As [`InstallError::StorageFull`], for an approved change: the approval is used up, so there is nothing to try
+    /// again.
+    #[error("Your phone's storage is full, so the change was not installed. Free up some space, then ask the assistant to propose it again.")]
+    ApprovedNotSaved,
     #[error("That version of PiDroid's code is no longer on this phone.")]
     Gone,
     /// The agent was closed while the switch waited for idle.
@@ -247,7 +251,10 @@ pub async fn install_snapshot(env: &InstallEnv, proposal_id: &str) -> Result<u64
     let written = blocking(move || write_generation(&root, approved, now)).await;
     // Written or refused, the approval is used up. A process that dies before this line tries it again.
     env.proposals.finish_approved(&card);
-    let (id, previous) = written?;
+    let (id, previous) = written.map_err(|e| match e {
+        InstallError::StorageFull => InstallError::ApprovedNotSaved,
+        e => e,
+    })?;
     // From here a crash boots the new generation, once: `active` names it.
     switch_runtime(env, Some(id), previous).await?;
     Ok(id)

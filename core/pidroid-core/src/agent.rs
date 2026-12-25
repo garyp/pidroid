@@ -4162,7 +4162,8 @@ impl crate::jsbuild::InstallHost for AgentHost {
             if s.disk.low(s.data_dir.root()) {
                 log::error!(target: "pidroid::agent", "the restart failed with storage low: {reason}");
                 RestartFailure {
-                    reason: AgentError::StorageFull.to_string(),
+                    // Goes inside the parentheses of an install error's sentence.
+                    reason: "your phone's storage is full".into(),
                     retryable: true,
                 }
             } else {
@@ -4211,8 +4212,10 @@ fn storage_may_be_why(e: &AgentError) -> bool {
 const PROPOSAL_RETRY: Duration = Duration::from_secs(60);
 /// Most tries of one build by one agent before its proposal is given up.
 const PROPOSAL_TRIES: u32 = 5;
-/// The wait before a notice that could not be written is tried again.
+/// The wait before a notice that could not be written is tried again; it doubles after each try, up to
+/// [`NOTICE_RETRY_MAX`].
 const NOTICE_RETRY: Duration = Duration::from_secs(5);
+const NOTICE_RETRY_MAX: Duration = Duration::from_secs(300);
 
 /// Files notice `kind` with `reason`, Rust's text for the user. A full disk has no room for the notice either, so one
 /// that cannot be filed is tried again while the agent lives.
@@ -4225,8 +4228,10 @@ fn notice_proposal(policy: &Arc<PolicyStore>, kind: NoticeKind, reason: &str) {
     log::error!(target: "pidroid::agent", "filing the notice: {e}");
     let policy = Arc::downgrade(policy);
     tokio::spawn(async move {
+        let mut wait = NOTICE_RETRY;
         loop {
-            tokio::time::sleep(NOTICE_RETRY).await;
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(NOTICE_RETRY_MAX);
             let Some(policy) = policy.upgrade() else {
                 return;
             };
