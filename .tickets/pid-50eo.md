@@ -18,3 +18,7 @@ Deferred from the final review of pid-nrz8. (1) ui/lib/shell.dart _start: a noti
 **2026-12-24T14:43:28Z**
 
 Closed without the work: the owner decided not to follow up on any of these (2026-12-24).
+
+**2026-12-25T00:44:41Z**
+
+Item 4 is covered since pid-puys: after a versionName bump, scripts/emulator-release.sh requires What's new to open when the new release goes over the last one (verified 2.1.0 to a 2.2.0 test build).

@@ -509,8 +509,9 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "bootTimes" => boot_times(core()?, parse(op, args)?),
         "turn" => turn(core()?, &parse::<TurnArgs>(op, args)?.text),
         "ensureConversation" => ensure_conversation(core()?),
-        // The update test (Phase 4b Task 1, G17; scripts/emulator-release.sh --update): seed
-        // before the update, read back after it.
+        // The upgrade test (G17; scripts/emulator-release.sh): the seed runs in the last
+        // release's code and the read-back in the new code, so the read-back may require only
+        // data that the last release's seed wrote.
         "mockSeedConversation" => seed_conversation(core()?, parse(op, args)?),
         "mockSeedReadBack" => seed_read_back(core()?, parse(op, args)?),
         "transcript" => transcript(core()?),

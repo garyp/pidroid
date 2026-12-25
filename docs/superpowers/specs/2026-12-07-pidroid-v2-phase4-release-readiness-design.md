@@ -317,7 +317,7 @@ No manifest change unless the owner picks Play (Q9).
 See [Risks](#risks) for the re-assessment and the new rows. Two outputs:
 
 - the architecture-spec edits, made at phase end (see [Architecture spec updates](#architecture-spec-updates));
-- a user-facing `docs/release/known-limits.md`, linked from the release notes and from Settings → About. It lists
+- a user-facing `docs/release/known-limits.md`, linked from Settings → About. It lists
   what a user accepts: grants apply to the whole runtime, standing grants are exfiltration channels, a lost unlocked
   phone, power loss repeating a side effect, the sign-in identities, and, if W4 is no-go, the in-process runtime.
 

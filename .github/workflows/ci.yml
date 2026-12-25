@@ -56,8 +56,9 @@ jobs:
               - ui/integration_test/**
               - ui/pigeons/**
               - ui/assets/**
-              # ui/test/about_page_test.dart renders it.
+              # ui/test/about_page_test.dart renders them.
               - docs/CHANGELOG.md
+              - docs/release/known-limits.md
               - ui/pubspec.*
               - ui/analysis_options.yaml
               - mise.toml
