@@ -274,7 +274,7 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
             let mut body = String::from(
                 "PiDroid was updated, and your changes to its own code were carried over to the new version.",
             );
-            // `current`: whether the source folder is at the new version (`crate::jsbuild::follow`).
+            // `current`: whether the source folder has the carried-over changes (`crate::jsbuild::follow`).
             if detail["current"] != true {
                 body.push_str(
                     " Your source folder (/files/repos/pidroid) doesn't have them on the new version yet; ask the \

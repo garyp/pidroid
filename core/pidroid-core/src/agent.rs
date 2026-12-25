@@ -1410,7 +1410,6 @@ async fn follow_source_folder(
 /// follows reports what is wrong with it (the next start tries again).
 async fn reconcile_after_update(
     data_dir: &DataDir,
-    repo_commit: Option<&str>,
     candidate_env: Arc<crate::jsbuild::CandidateEnv>,
     status: crate::jsbuild::JsStatusHub,
     policy: &PolicyStore,
@@ -1436,12 +1435,12 @@ async fn reconcile_after_update(
         }
     };
     if let Some(mut detail) = report.and_then(|r| r.notice_detail()) {
-        // The item for changes carried over says more when the source folder is not at the new version.
+        // The item for changes carried over says more when the source folder does not have them.
         if detail["result"] == "applied" {
             let vfs_files = data_dir.vfs_root().join("files");
-            let repo_commit = repo_commit.map(str::to_string);
+            let rebased = detail["rebased"].as_str().map(str::to_string);
             let current = tokio::task::spawn_blocking(move || {
-                repo_commit.is_some_and(|c| crate::jsbuild::follow::is_current(&vfs_files, &c))
+                rebased.is_some_and(|r| crate::jsbuild::follow::is_current(&vfs_files, &r))
             })
             .await
             .unwrap_or(false);
@@ -1772,7 +1771,6 @@ impl Agent {
         }
         reconcile_after_update(
             &data_dir,
-            repo_commit.as_deref(),
             candidate_env.clone(),
             cfg.js_status.clone(),
             &policy,

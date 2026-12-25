@@ -1063,7 +1063,7 @@ async fn update_with_a_clean_change_carries_it_over() {
             "result": "applied",
             "base": &u.base.repo_commit[..12],
             "rebased": &u.base.repo_commit[..12],
-            "current": true,
+            "current": false,
         })]
     );
     assert!(agent
@@ -2097,5 +2097,7 @@ async fn moving_the_branch_leaves_the_replay_alone() {
     let notices = update_notices(&agent);
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert_eq!(notices[0]["result"], "applied");
+    // `main` is at the new version, without the changes made on `mine`.
+    assert_eq!(notices[0]["current"], false);
     within("close", agent.close()).await.unwrap();
 }

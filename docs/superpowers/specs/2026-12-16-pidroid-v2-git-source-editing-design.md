@@ -168,7 +168,7 @@ based on `B1`):
 3. **No conflict:** the result is a new commit chain on `B2`, stored under the ref `pidroid/rebased/<new>`. Rust builds
    and smoke-tests its `runtime-js/src` exactly as a proposal, and if it passes, installs it as a new generation with no
    new approval (owner, 2026-12-16: "Install without asking after a clean rebase") and boots it. The Inbox says the
-   edits were carried over and, when the source folder is not at `B2`, to ask the assistant to bring it up to date
+   edits were carried over and, when the source folder does not have them, to ask the assistant to bring it up to date
    (`own-code.md` tells the agent about the ref). If the build or
    smoke test fails, the base runs alone and the Inbox says why, as a conflict would.
 4. **Conflict:** the new base boots alone, the edits are kept on their old commits, and the Inbox item names the

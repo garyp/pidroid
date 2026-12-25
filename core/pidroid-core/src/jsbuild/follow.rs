@@ -155,12 +155,16 @@ pub fn clear_notice(root: &Path) {
     }
 }
 
-/// Whether the source folder's `HEAD` is or descends from the shipped commit `repo_commit`.
-pub fn is_current(vfs_files: &Path, repo_commit: &str) -> bool {
-    let (Ok(to), Some(repository)) = (parse(repo_commit), open_copy(&work_dir(vfs_files))) else {
+/// Whether the source folder's `HEAD` has the carried-over commits: it is or descends from the commit at
+/// `refs/pidroid/rebased/<rebased>`. A missing ref means it does not.
+pub fn is_current(vfs_files: &Path, rebased: &str) -> bool {
+    let work = work_dir(vfs_files);
+    let Some(repository) = open_copy(&work) else {
         return false;
     };
-    descends(&repository, to)
+    repo::ref_value(&work.join(".git"), &["pidroid", "rebased"], rebased)
+        .and_then(|tip| parse(&tip).ok())
+        .is_some_and(|tip| descends(&repository, tip))
 }
 
 /// Whether `HEAD` is or descends from `to`.

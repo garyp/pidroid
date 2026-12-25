@@ -36,10 +36,12 @@ These are part of the plan; the sections below follow them.
    injected error at each step leaves the folder all old or all new.
 2. **"In a store pack" means "shipped"** only while nothing else writes packs there. `repo.rs`'s module comment states
    the rule, a comment and a test hold it, and `pid-nbhj` (store pruning) notes that it could repack users' commits.
-3. The `applied` Inbox item asks for no git step by hand. When the source folder is current after `follow`: "PiDroid
+3. The `applied` Inbox item asks for no git step by hand. When the source folder has the carried-over commits after
+   `follow` (its `HEAD` is or descends from `refs/pidroid/rebased/<new>`; a missing ref means it does not): "PiDroid
    was updated, and your changes to its own code were carried over to the new version." Otherwise it goes on: "Your
    source folder (/files/repos/pidroid) doesn't have them on the new version yet; ask the assistant to bring it up to
-   date. Your work will be kept." `own-code.md` tells the agent where the carried-over commits are
+   date. Your work will be kept." A folder at the new version without them, such as an untouched branch `follow` just
+   moved, gets the longer text. `own-code.md` tells the agent where the carried-over commits are
    (`refs/pidroid/rebased/<new>`), in "Change the code" and "After a PiDroid update".
 4. Only a `HEAD` under `refs/heads/` moves; any other symbolic `HEAD` is detached. `is_ancestor` returning `TooLarge`
    (or any error) means "not an ancestor": the folder is behind (`commits`), never an error.
@@ -184,7 +186,7 @@ struct Record {                       // <data>/js/working-copy.json
 pub fn follow(root: &Path, vfs_files: &Path, to: ObjectId) -> io::Result<()>;
 pub fn owed_notice(root: &Path) -> Option<serde_json::Value>;   // the SourceUpdate detail
 pub fn clear_notice(root: &Path);
-pub fn is_current(vfs_files: &Path, to: &str) -> bool;          // for the `applied` item
+pub fn is_current(vfs_files: &Path, rebased: &str) -> bool;     // for the `applied` item
 pub(crate) const RECORD_PATH: &str;                             // restore sets the record aside
 ```
 

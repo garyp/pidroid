@@ -269,6 +269,27 @@ fn ahead_of_new_is_current() {
 }
 
 #[test]
+fn current_means_head_has_the_carried_over_commits() {
+    let env = Env::new();
+    env.seed(V1);
+    let to = env.seed(V2);
+    env.follow(&to);
+    let name = repo::rebased_name(&to);
+    // No ref yet.
+    assert!(!is_current(&env.files(), &name));
+    env.write("a.txt", "mine\n");
+    commit(&env, "mine");
+    env.git(&["update-ref", &repo::rebased_ref(&to), "HEAD"]);
+    assert!(is_current(&env.files(), &name));
+    // A commit on top still has them; the new version alone does not.
+    env.write("a.txt", "more\n");
+    commit(&env, "more");
+    assert!(is_current(&env.files(), &name));
+    env.git(&["checkout", "-q", "--detach", &to]);
+    assert!(!is_current(&env.files(), &name));
+}
+
+#[test]
 fn unstaged_edit() {
     assert_eq!(
         behind_because(|env| env.write("keep.txt", "edited\n")),
