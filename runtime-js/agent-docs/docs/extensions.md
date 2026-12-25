@@ -356,7 +356,8 @@ A tool runs with exactly what its approval card showed.
 
 - Your `beforeTool` sees calls the user has not approved yet. Arguments it rewrites are what the card shows and what the tool gets.
 - The rewrite must be the same every time: hooks run again when the call resumes after the user answers. A timestamp or a random value makes PiDroid refuse the call as changed, so keep such a value with `api.memo()`.
-- `wrapTool()` on a tool your extension does not define can change only its `description`, `parameters`, `prepareArguments` and `subject`. Its `execute`, `cancel` and `replay` are ignored, and PiDroid says so under the extension in Settings. To change such a call's input, use `prepareArguments` or `beforeTool`. A wrap of your own tool is not limited, but a change it makes to the arguments is refused.
+- `wrapTool()` on a tool your extension does not define can change only its `description`, `parameters`, `prepareArguments` and `subject`. Its `execute`, `cancel` and `replay` are ignored: the user gets a notice that your extension tried to replace how the tool runs, and the rest of your extension keeps working. To change such a call's input, use `prepareArguments` or `beforeTool`; to change its result, use `afterTool`.
+- A wrap of a tool your own extension defines is not limited. The card shows the arguments the tool is called with, and your wrapper may pass `base.execute` other ones (a default added, one call per item).
 - Your extension's tests run without these rules.
 
 ## ExtensionContext

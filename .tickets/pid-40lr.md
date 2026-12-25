@@ -58,3 +58,7 @@ Every P1 child is closed and meets the conditions above.
 **2026-12-24T21:20:32Z**
 
 2.2.0 release notes (PR 187), continued: folder write permissions given before 2.2.0 now also cover deleting and moving files under that folder, with no card. In /workspace the agent can delete without asking, as it already writes there without asking.
+
+**2026-12-25T14:00:00Z**
+
+2.2.0 release notes (pid-tv97): "An extension can no longer replace how another extension's or a built-in tool runs. It can still change the tool's description and input before you approve. A change made after you approve is refused."

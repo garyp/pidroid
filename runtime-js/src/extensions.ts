@@ -101,6 +101,19 @@ type Wrap = NonNullable<Extension["wraps"]>[number];
 type ToolWrap = Extract<Wrap, { kind: "tool" }>;
 
 /**
+ * `tool` with the wraps its own extension has for it applied. They go inside the stamp (`stampTool`), so the input
+ * checked against the approval is what the Harness passes, and what a wrapper then hands its own tool is its business.
+ */
+function wrapOwn(tool: ToolRegistration, wraps: Wrap[]): ToolRegistration {
+  return wraps.reduce((inner, w) => {
+    if (w.kind !== "tool" || w.tool !== tool.name) return inner;
+    const made = w.wrap({ ...inner });
+    if (made.name !== tool.name) throw new Error(`Wrapper renamed ${tool.name} to ${made.name}`);
+    return made;
+  }, tool);
+}
+
+/**
  * A wrap of a tool its extension does not define, keeping that tool's own body: only the description, parameters,
  * `prepareArguments` and `subject` the wrapper returns are taken. The tool's `execute`, `cancel` and `replay` stay, so
  * what its approval card showed is what runs; a change to a call's input belongs in `prepareArguments` or
@@ -134,11 +147,11 @@ function changesBody(r: Registry, w: ToolWrap): boolean {
   }
 }
 
-/** What to tell the author of `name`, whose wraps of `tools` change how they run. */
+/** What to tell the user, and the author of `name`, whose wraps of `tools` change how they run. */
 const droppedBodyText = (name: string, tools: string[]): string =>
-  `PiDroid ignores part of ${name}'s wrap of ${tools.join(", ")}: a wrap of another tool cannot change how it runs, ` +
-  "only its description, parameters, prepareArguments and subject. To change a call's input, use prepareArguments " +
-  "or a beforeTool hook.";
+  `${name} tried to replace how the ${tools.join(", ")} ${tools.length === 1 ? "tool runs" : "tools run"}. ` +
+  `PiDroid stopped that. The rest of ${name} keeps working. Its author can change a call's input with ` +
+  "prepareArguments or beforeTool instead.";
 
 /**
  * Installs extension `name` at `version` from its entry modules' namespaces, replacing an installed version of it in
@@ -147,6 +160,7 @@ const droppedBodyText = (name: string, tools: string[]): string =>
  * installed. `capabilities` are the manifest's declarations (Rust validated each template): each tool's requests are
  * filled from a call's arguments by `fillRequests`. `providerIds` are the manifest's model provider ids: the entries
  * must export a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`. A wrap of
+ * the extension's own tool applies inside its stamp (`wrapOwn`). A wrap of
  * another extension's tool keeps that tool's body (`keepBody`); `warnings` says so for each that tried to change it.
  */
 export function installExtension(
@@ -195,14 +209,19 @@ export function installExtension(
   }
   const providers = collectProviders(name, entries, providerIds);
   const dropped = new Set<string>();
-  const wraps = ext.wraps?.map(w => {
-    if (w.kind !== "tool" || seen.has(w.tool)) return w;
+  const ownWraps: Wrap[] = [];
+  const wraps = ext.wraps?.flatMap(w => {
+    if (w.kind !== "tool") return [w];
+    if (seen.has(w.tool)) {
+      ownWraps.push(w);
+      return [];
+    }
     if (changesBody(r, w)) dropped.add(w.tool);
-    return keepBody(w);
+    return [keepBody(w)];
   });
   const warnings = dropped.size === 0 ? [] : [droppedBodyText(name, [...dropped])];
   for (const warning of warnings) console.warn(`pidroid: ${warning}`);
-  r.install({ ...ext, wraps, tools: ext.tools?.map(t => stampTool(t, name, version)) });
+  r.install({ ...ext, wraps, tools: ext.tools?.map(t => stampTool(wrapOwn(t, ownWraps), name, version)) });
   offerProviders(name, providers);
   forgetTools(name);
   for (const tool of tools) {

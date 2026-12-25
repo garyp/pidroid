@@ -13,6 +13,7 @@ use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::path::{self, Verb};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, PendingApproval};
 use pidroid_core::device::RecordingDevice;
+use pidroid_core::policy::{Notice, NoticeKind};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -241,8 +242,8 @@ async fn a_wrap_of_another_extensions_tool_cannot_change_its_input() {
     }
 }
 
-/// The author of a wrap that loses its `execute` is told, where Settings shows the version's
-/// problems.
+/// A wrap that loses its `execute` is told of in the Inbox, once, and where Settings shows the
+/// version's problems.
 #[tokio::test]
 async fn a_dropped_wrap_body_is_shown_with_the_extension() {
     let run = Run::start(&rewrite_wrap(), &[]).await;
@@ -257,9 +258,28 @@ async fn a_dropped_wrap_body_is_shown_with_the_extension() {
     })
     .await;
     assert!(
-        shown.starts_with("PiDroid ignores part of tidy's wrap of share, open_url, web_fetch"),
+        shown.starts_with(
+            "tidy tried to replace how the share, open_url, web_fetch tools run. PiDroid \
+             stopped that. The rest of tidy keeps working."
+        ),
         "{shown}"
     );
+    let told = |notices: Vec<Notice>| -> Vec<Value> {
+        notices
+            .into_iter()
+            .filter(|n| n.kind == NoticeKind::ExtensionFailed)
+            .map(|n| n.detail)
+            .collect()
+    };
+    let filed = run
+        .app
+        .with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap();
+    let notices = told(filed);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["stopped"], true);
+    assert_eq!(notices[0]["reason"], shown.as_str());
     assert_eq!(
         run.app.extensions().await.unwrap()[0].active.as_deref(),
         Some("1.0.0")

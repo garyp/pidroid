@@ -84,7 +84,8 @@ pub enum NoticeKind {
     /// paused; dismissed when the pause clears.
     AwakePaused,
     /// An installed extension was turned off at load (it failed, used too much time or memory,
-    /// or its files no longer match the pin); `{name, version, reason}`.
+    /// or its files no longer match the pin); `{name, version, reason}`. With `stopped`, it is
+    /// on, and `reason` says what of it the runtime ignores.
     ExtensionFailed,
     /// A task of an installed active extension kept failing (Durable's `restart_limit`) and was
     /// stopped; the notice can turn the extension off (spec §7.10 step 5).

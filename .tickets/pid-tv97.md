@@ -1,6 +1,7 @@
 ---
 id: pid-tv97
 status: in_progress
+parent: pid-40lr
 deps: []
 links: [pid-0g0f, pid-tdtg, pid-uh8i]
 created: 2026-12-25T10:47:18Z
@@ -46,4 +47,7 @@ Priority raised to 1.
 
 **2026-12-25T13:02:45Z**
 
-2026-12-25: implemented per the plan, including its two final sections; not closed. Remaining: run the approved_input_holds journey on an emulator; the phase-end scripts/test.sh. Release note: "If an extension changes a tool call, the approval card now shows the changed call. A change made after you approve is refused." Also: an extension can no longer change how another extension's tool runs with a wrap; Settings says so under it.
+2026-12-25: implemented per the plan, including its two final sections; not closed. Remaining: run the approved_input_holds journey on an emulator; the phase-end scripts/test.sh.
+
+2.2.0 release note: "An extension can no longer replace how another extension's or a built-in tool runs. It can still
+change the tool's description and input before you approve. A change made after you approve is refused."

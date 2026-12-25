@@ -517,7 +517,9 @@ const DENY_TEXT: Record<DenyReason, string> = {
   answer: "Denied by the user",
   grant: "Blocked by a permission setting",
   default: "Not allowed",
-  changed: "The call changed after it was approved",
+  changed:
+    "The call changed after it was approved, so it did not run: its arguments, the conversation's folder or the " +
+    "extension's version is not what was approved. Call the tool again to ask the user again",
 };
 
 type Verdict =

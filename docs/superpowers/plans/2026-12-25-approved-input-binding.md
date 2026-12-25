@@ -194,3 +194,12 @@ Recommended: keep the name `approvals` for the extension that holds the gate.
   author what to do.
 - Any database version bump fits the single migration from 2.1.0; test the update from the 2.1.0 data fixture
   (`/mnt/project-files/fixtures-2.1.0/`, or the repo's own fixture test if there is one).
+
+## Required changes from the code review (2026-12-25)
+
+These win over the text above.
+
+1. An extension's wraps of its own tools apply inside the stamp, so they may call `base.execute` with other arguments.
+2. A dropped wrap body is also an Inbox notice, filed once, saying the extension tried to replace how another tool runs
+   and the rest of it keeps working.
+3. The release note is the one in `.tickets/pid-tv97.md`.

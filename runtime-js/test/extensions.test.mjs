@@ -250,17 +250,49 @@ test("an installed wrap keeps the wrapped tool's body", async () => {
   assert.equal(after.cancel, plain.cancel);
   assert.equal(after.replay, plain.replay);
   assert.equal(out.warnings.length, 1);
-  assert.match(out.warnings[0], /^PiDroid ignores part of tidy's wrap of plain/);
+  assert.match(out.warnings[0], /^tidy tried to replace how the plain tool runs\. PiDroid stopped that/);
+  assert.match(out.warnings[0], /The rest of tidy keeps working/);
 });
 
-test("a wrap that only decorates, or of the extension's own tool, is left as it is", () => {
+test("a wrap that only decorates is left as it is", () => {
   const registry = bootRegistry();
-  const execute = async () => ({ output: [] });
-  const wraps = [
-    m.wrapTool({ name: "write" }, base => ({ ...base, description: "decorated" })),
-    m.wrapTool({ name: "greet" }, base => ({ ...base, execute })),
-  ];
+  const wraps = [m.wrapTool({ name: "write" }, base => ({ ...base, description: "decorated" }))];
   const out = m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"], { wraps }) }], {});
   assert.equal(out.warnings, undefined);
-  assert.equal(resolved(registry, "greet").execute, execute);
+  assert.equal(resolved(registry, "write").description, "decorated");
+});
+
+// The stamp checks the input the harness passed, so what the extension's own wrapper hands its own tool is free.
+test("a wrap of the extension's own tool may call it with other arguments, any number of times", async () => {
+  const registry = bootRegistry();
+  const got = [];
+  const each = m.defineTool({
+    name: "each",
+    description: "e",
+    parameters: m.obj({}),
+    execute: async args => (got.push(args), { output: [] }),
+  });
+  const wraps = [
+    m.wrapTool({ name: "each" }, base => ({
+      ...base,
+      description: "own",
+      execute: async (args, api, context) => {
+        for (const item of args.items) await base.execute({ item, limit: 10 }, api, context);
+        return { output: [] };
+      },
+    })),
+  ];
+  m.installExtension("lister", "1.0.0", [{ Lister: m.defineExtension({ name: "lister", tools: [each], wraps }) }], {});
+  const checked = [];
+  useHost({
+    broker_check: async args => (checked.push(args), [JSON.stringify({ verdict: "allow", lease: "k" }), []]),
+  });
+  const tool = resolved(registry, "each");
+  assert.equal(tool.description, "own");
+  await tool.execute({ items: ["a", "b"] }, { taskId: 1, details: () => {}, snapshot: async () => undefined }, {});
+  useHost({});
+  assert.deepEqual(got, [{ item: "a", limit: 10 }, { item: "b", limit: 10 }]);
+  assert.equal(checked.length, 1);
+  assert.match(JSON.stringify(checked[0]), /items/);
+  assert.doesNotMatch(JSON.stringify(checked[0]), /limit/);
 });

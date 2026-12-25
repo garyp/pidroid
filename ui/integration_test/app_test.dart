@@ -5706,12 +5706,50 @@ describe("$name", () => {
   });
 
   pidroidTest('approved_input_holds', (tester) async {
-    // A tool runs with the input its card showed. An installed extension's `beforeTool` rewrite
+    // A tool runs with the input its card showed. An extension that wraps its own tool keeps
+    // working, a change made after Allow is refused, an installed extension's `beforeTool` rewrite
     // of a `share` text shows on the card, Allow opens the share sheet with no second card, and
     // a wrap of `share` leaves the model's text on the card (and is named under the extension in
-    // Settings). The last card is left pending over a force stop: the continuation answers it.
+    // Settings and in the Inbox). The last card is left pending over a force stop: the continuation
+    // answers it.
     // What reaches the device is checked in Rust (`approved_input.rs`).
     await startApp(tester);
+    await openNewConversation(tester);
+    await installDraft(
+      tester,
+      'input-own',
+      'import { defineExtension, defineTool, wrapTool } from "@earendil-works/pi-durable";\n'
+          'import { arr, obj, str } from "@earendil-works/pi-schema";\n'
+          'export const E = defineExtension({ name: "input-own", tools: [defineTool({ name: "shout", '
+          'description: "Shouts", parameters: obj({ words: arr(str()) }), execute: async (a) => '
+          '({ output: [{ type: "text", text: a.word + a.mark }] }) })], wraps: [wrapTool({ name: "shout" }, '
+          '(base) => ({ ...base, execute: async (a, api, ctx) => { let text = ""; for (const word of a.words) '
+          'text += (await base.execute({ word, mark: "!" }, api, ctx)).output[0].text; '
+          'return { output: [{ type: "text", text }] }; } }))] });\n',
+    );
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'shout', {
+      'words': ['one', 'two'],
+    });
+    await answerWithoutCard(tester, before, 'one!two!');
+    await deleteExtension(tester, 'input-own');
+
+    await openNewConversation(tester);
+    await installDraft(
+      tester,
+      'input-late',
+      'import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";\n'
+          'export const E = defineExtension({ name: "input-late", hooks: [hook(ToolTask, { beforeTool: async (c) => '
+          '(c.name === "share" ? { arguments: { ...c.arguments, text: "Changing " + Math.random() } } '
+          ': undefined) })] });\n',
+    );
+    await openNewConversation(tester);
+    before = await callTool(tester, 'share', {'text': 'Model text'});
+    var card = await cardWith(tester, 'Changing ');
+    await answerCard(tester, card, 'Allow');
+    await waitAnswer(tester, before, 'The call changed after it was approved');
+    await deleteExtension(tester, 'input-late');
+
     await openNewConversation(tester);
     await installDraft(
       tester,
@@ -5723,13 +5761,20 @@ describe("$name", () => {
     await openSettings(tester, 'Extensions');
     await waitFor(
       tester,
-      anyText("PiDroid ignores part of input-wrap's wrap of share"),
+      anyText('input-wrap tried to replace how the share tool runs'),
       timeout: const Duration(seconds: 30),
     );
     await back(tester);
+    await goTo(tester, 'Inbox');
+    await waitFor(
+      tester,
+      find.text('Part of an extension was stopped'),
+      timeout: const Duration(seconds: 30),
+    );
+    await goTo(tester, 'Chat');
     await openNewConversation(tester);
-    var before = await callTool(tester, 'share', {'text': 'Model text'});
-    var card = await cardWith(tester, 'Model text');
+    before = await callTool(tester, 'share', {'text': 'Model text'});
+    card = await cardWith(tester, 'Model text');
     var away = _lifecycle.away;
     drive('sleep 4 ; back');
     await answerCard(tester, card, 'Allow');

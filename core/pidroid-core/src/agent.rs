@@ -5357,14 +5357,8 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         }
         match load_version(settings, parts, &v).await {
             Loaded::Ok { warning } => {
-                if v.load_error != warning {
-                    if let Err(e) =
-                        settings
-                            .extensions
-                            .set_load_error(&v.name, &v.version, warning.as_deref())
-                    {
-                        log::error!(target: "pidroid::agent", "recording a load error: {e}");
-                    }
+                if let Err(e) = record_warning(settings, &v, warning.as_deref()) {
+                    log::error!(target: "pidroid::agent", "recording a load error: {e}");
                 }
             }
             Loaded::Failed(reason) => turn_off(settings, &v, &reason),
@@ -5663,15 +5657,7 @@ async fn hot_load(
             } else {
                 Ok(())
             }
-            .and_then(|()| {
-                if v.load_error == warning {
-                    Ok(())
-                } else {
-                    settings
-                        .extensions
-                        .set_load_error(name, version, warning.as_deref())
-                }
-            });
+            .and_then(|()| record_warning(settings, v, warning.as_deref()));
             drop(parts);
             stored.map_err(AgentError::from)
         }
@@ -5966,6 +5952,33 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
     {
         log::error!(target: "pidroid::agent", "extension notice: {e}");
     }
+}
+
+/// Records what a load of `v` ignored of it as its load error (`None`: nothing, which clears
+/// one). A warning the version did not carry yet also goes to the Inbox, so it is seen without
+/// opening Settings, once.
+fn record_warning(
+    settings: &Settings,
+    v: &ExtensionVersion,
+    warning: Option<&str>,
+) -> Result<(), ExtError> {
+    if v.load_error.as_deref() == warning {
+        return Ok(());
+    }
+    settings
+        .extensions
+        .set_load_error(&v.name, &v.version, warning)?;
+    if let Some(reason) = warning {
+        let detail =
+            json!({"name": v.name, "version": v.version, "reason": reason, "stopped": true});
+        if let Err(e) = settings
+            .policy
+            .add_notice(NoticeKind::ExtensionFailed, detail)
+        {
+            log::error!(target: "pidroid::agent", "extension notice: {e}");
+        }
+    }
+    Ok(())
 }
 
 /// Why [`Agent::stop_blocked_tasks`] refused.
