@@ -185,7 +185,14 @@ void main() {
       'It can reach without asking: inference.tinfoil.sh, '
           'kdsintf.amd.com (GET).',
     ]) {
-      expect(inCard(find.text(line)), findsOneWidget);
+      // A tall card says it again by the buttons; this is the section's.
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('extension-providers')),
+          matching: find.text(line),
+        ),
+        findsOneWidget,
+      );
     }
   });
 

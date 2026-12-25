@@ -145,7 +145,8 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
     return ArmedButtons(
       shieldHost: widget.host,
       contentKey: _contentKey(p),
-      builder: (context, armed) => TrustedFrame(
+      armsAtEnd: true,
+      builder: (context, armed, _) => TrustedFrame(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
