@@ -141,6 +141,7 @@ export function netRequest(method: string, url: string): Request {
 /**
  * `request` (a [`netRequest`]) asked about on its own card every time it is made: no standing grant covers it and its
  * card offers only this once (Rust `Request::always_ask`).
+ * A tool that declares a marked request must be replay `"unsafe"`, because a rerun skips the gate.
  */
 export function alwaysAsk(request: Request): Request {
   return { ...request, args: { ...request.args, always_ask: true } };

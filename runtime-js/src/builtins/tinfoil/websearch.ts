@@ -10,8 +10,8 @@
 // model to read. `answer`: the query is the prompt of a Tinfoil chat model, sent to the inference enclave with
 // `web_search_options` set, and the model's answer and its citations come back (docs.tinfoil.sh/guides/web-search.md).
 // Either way the query leaves the phone for a server that is not the calling model's provider, so each call declares a
-// `net` request and the user is asked first (the card's "agent says" line gives mode, query and model). The schema (`query`, `mode`, `model`, filters) assumes no nested request, so `answer` can become a
-// subagent without changing it.
+// `net` request and the user is asked first (the card's "agent says" line gives mode, query and model). The schema
+// (`query`, `mode`, `model`, filters) assumes no nested request, so `answer` can become a subagent without changing it.
 //
 // `tinfoil_web_fetch` sends the same transport request as a `results` search, `POST /mcp`, and the grants are keyed by
 // request, not by tool, so it declares its own: marked to ask every time and naming the pages (`readsPages`). No
