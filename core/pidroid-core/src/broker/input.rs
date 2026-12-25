@@ -267,8 +267,12 @@ mod tests {
     fn ending_a_task_forgets_its_input() {
         let dir = tempfile::tempdir().unwrap();
         let b = broker(dir.path());
-        assert!(matches!(gate(&b, "a", false), GateVerdict::Allow { .. }));
+        let id = asked(&b, "a");
+        answer(&b, &id, ALLOW);
+        assert!(matches!(gate(&b, "a", true), GateVerdict::Allow { .. }));
         b.cancel_task("t").unwrap();
         assert!(b.input_digest("t").is_none());
+        // Its lease is over, so it is asked about again, whatever it now reports.
+        asked(&b, "b");
     }
 }

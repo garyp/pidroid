@@ -1648,6 +1648,11 @@ impl Broker {
                  WHERE task_id = ?1 AND answer IS NULL",
                 params![task_id, now as i64],
             )?;
+            // Its leases are over, so nothing is left to run under what it was asked about.
+            tx.execute(
+                "UPDATE approvals SET input_digest = NULL WHERE task_id = ?1",
+                [task_id],
+            )?;
             Ok((ended, cancelled))
         })?;
         if ended > 0 {
