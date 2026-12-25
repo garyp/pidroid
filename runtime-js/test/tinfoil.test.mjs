@@ -1262,7 +1262,7 @@ test("web_search_answer_mode_asks_a_chat_model_with_the_search_option", async ()
     assert.equal(sent.model, "deepseek-v4-1-flash");
     assert.equal(sent.stream, false);
     assert.deepEqual(sent.messages, [{ role: "user", content: "capital of France (plaintext marker)" }]);
-    assert.deepEqual(sent.web_search_options, { filters: { allowed_domains: ["a.example"] } });
+    assert.deepEqual(sent.web_search_options, { external_web_access: false, filters: { allowed_domains: ["a.example"] } });
     assert.equal(mock.chats()[0].headers.authorization, `Bearer ${PLACEHOLDER}`);
     assert.equal(web.seen.length, 0);
   });
@@ -1375,4 +1375,13 @@ test("web_tools_are_deferred_and_named_in_the_prompt_only_while_the_key_is_store
   assert.match(text, /tool_search/);
   stored = false;
   assert.equal(await sec.render({}, {}), undefined);
+});
+
+test("web_search_answer_mode_keeps_the_model_from_opening_pages", async () => {
+  await withSearch(async ({ mock, call }) => {
+    await call("web_search", { query: "q", mode: "answer", allowed_domains: ["a.example"] });
+    assert.deepEqual(JSON.parse(mock.opened.at(-1)).web_search_options, { external_web_access: false, filters: { allowed_domains: ["a.example"] } });
+    await call("web_search", { query: "q", mode: "answer" });
+    assert.deepEqual(JSON.parse(mock.opened.at(-1)).web_search_options, { external_web_access: false });
+  });
 });
