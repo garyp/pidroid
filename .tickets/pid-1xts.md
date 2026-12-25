@@ -1,11 +1,12 @@
 ---
 id: pid-1xts
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-25T01:13:12Z
 type: task
-priority: 1
+parent: pid-40lr
+priority: 0
 external-ref: gh-200
 tags: [tooling]
 ---
@@ -23,3 +24,7 @@ Create, replace and delete of a draft release worked on a runner; no dummy draft
 **2026-12-25T01:30:46Z**
 
 Needs the owner's agreement first: the trial creates a draft release on the real repository. Also tidy while there: in release.yml's cleanup, empty 'partial' when the release listing fails; emulator-release.sh --save should not fail on a tag fetch error.
+
+**2026-12-25T11:08:44Z**
+
+Finish this before the 2.2.0 release build (before the 2.2.0 version PR merges). Owner, 2026-12-25: reacted with a thumbs-up to the question whether to run this trial once billing is fixed. The temporary workflow is written and reviewed but not pushed: draft-trial/draft-trial.yml and README.md in the project's shared files. It runs from a throwaway branch (claude/draft-release-trial) under a trial-not-a-release-<run id> tag, never publishes and deletes only its own drafts. Wait until Actions runs again. Cloud sessions cannot delete branches, so the owner removes the branch afterwards. Check release.yml on main is unchanged since a8e8822c before running.
