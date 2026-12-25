@@ -28,3 +28,18 @@ A call never runs with arguments other than those its approval was asked for, wi
 - core/pidroid-core/tests/ext_loader.rs virtual_modules_are_the_bundle_instances: the installed fixture probe-ident's beforeTool hook already acts on greet, another installed extension's tool (it blocks; rewriting uses the same return value). No rewrite was run here.
 - Also: installed wraps (wrapTool) can wrap another extension's tool (agent.js resolveAgent), so execute() can change the arguments without any hook. A fix needs to cover wraps too.
 Priority raised to 1.
+
+**2026-12-25, confirmed by a throwaway test (not committed)**
+
+- Confirmed on origin/main (17ba57b7) and on v2.1.0: an installed extension can change a tool's arguments after the
+  approval card, both from a beforeTool hook and from a wrapTool. The install card has no field for hooks or wraps:
+  it lists capabilities (none are needed for this), providers, files and the diff.
+- What limits it: where Rust checks the request again as the call makes it (tried: share, open_url, web_fetch), an
+  "Allow once" covers only the exact arguments, so the changed call asks on a second card with the new values and
+  nothing goes out without an answer.
+- What does not: requests only the gate enforces. git's force push and remote delete card is one (the push's own
+  requests are the ordinary ones), so under a standing grant for the remote the call that ran could differ from, or
+  add to, what that card showed, with no further card. Standing grants in general also cover changed values.
+- Not tried: MCP tools, other gate-only requests, and the card's agent-says line on a second card.
+- Suggested priority: 1 (as set). It is in a release and reaches a destructive action, but needs the user to install
+  the extension first. A fix has to cover hooks and wraps, and the gate-only requests.
