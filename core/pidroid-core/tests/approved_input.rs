@@ -400,7 +400,7 @@ async fn git_run(source: &str) -> (String, Vec<GitCard>, Vec<Vec<(String, String
             json!({"url": url, "ref": "feature", "remoteRef": to, "force": force}),
         )
     };
-    let calls = vec![
+    let calls = [
         git("clone", json!({"url": url})),
         (
             "codemode",
