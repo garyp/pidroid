@@ -1,6 +1,6 @@
 ---
 id: pid-8w56
-status: closed
+status: in_progress
 deps: []
 links: []
 created: 2026-12-25T11:52:06Z
@@ -39,3 +39,7 @@ Reopened to record the owner's answer on GPU and engine processes (2026-12-25). 
 **2026-12-25T14:38:08Z**
 
 Reopened: llama.cpp GPU support on the phone, MTP support, gated models left out (owner, 2026-12-25). Docs only.
+
+**2026-12-25T15:53:48Z**
+
+Reopened: llamadart as a source for mobile practice, and decision models on both engines (owner, 2026-12-25). Docs only.
