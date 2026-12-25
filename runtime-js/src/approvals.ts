@@ -146,6 +146,16 @@ export function alwaysAsk(request: Request): Request {
   return { ...request, args: { ...request.args, always_ask: true } };
 }
 
+/**
+ * `request` (a [`netRequest`] of a method that is not `GET` or `HEAD`) marked [`alwaysAsk`], naming the pages the call
+ * says it reads through it: its card lists each, attributed to the tool (Rust `Request::pages`). The call's plain
+ * request of the same method and URL runs under the card's answer.
+ */
+export function readsPages(request: Request, pages: string[]): Request {
+  const marked = alwaysAsk(request);
+  return { ...marked, args: { ...marked.args, pages } };
+}
+
 /** `call /mcp/<server>/<tool>` with the call's arguments. */
 export function mcpRequest(server: string, tool: string, args: JsonObject): Request {
   return { verb: "call", path: mcpPath(server, tool), args };

@@ -1300,10 +1300,16 @@ test("tinfoil_web_fetch_reads_pages_and_reports_failures", async () => {
     const rpc = web.rpc.at(-1);
     assert.equal(rpc.params.name, "fetch");
     assert.deepEqual(rpc.params.arguments, { urls: ["https://a.example/", "https://b.example/"], max_content_chars: 1000 });
-    // A non-http URL never leaves the process.
+    // The server gets each address in the normalized form the card shows.
+    await call("tinfoil_web_fetch", { urls: ["HTTPS://A.example/p q"] });
+    assert.deepEqual(web.rpc.at(-1).params.arguments.urls, ["https://a.example/p%20q"]);
+    // A non-http URL, or one with credentials, never leaves the process.
     const before = web.seen.length;
-    const refused = await call("tinfoil_web_fetch", { urls: ["file:///etc/passwd"] });
-    assert.equal(refused.isError, true);
+    for (const url of ["file:///etc/passwd", "https://user:pw@a.example/", "https://a.example./"]) {
+      const refused = await call("tinfoil_web_fetch", { urls: ["https://a.example/", url] });
+      assert.equal(refused.isError, true, url);
+      assert.match(refused.output[0].text, /can be fetched/);
+    }
     assert.equal(web.seen.length, before);
   });
 });
@@ -1328,28 +1334,38 @@ test("web_tools_need_a_stored_key", async () => {
 test("web_tools_declare_a_net_request_and_untrusted_content", () => {
   let stored = true;
   m.createTinfoil({ keyStored: () => stored });
-  for (const name of ["web_search", "tinfoil_web_fetch"]) {
-    const declaration = m.declarationOf(name);
-    assert.deepEqual(declaration.declare({ query: "q", urls: ["https://a.example/"] }, "/"), [
-      { verb: "call", path: "/net/https/sh.tinfoil.websearch/mcp", args: { method: "POST", url: "https://websearch.tinfoil.sh/mcp" } },
-    ]);
+  const transport = { method: "POST", url: "https://websearch.tinfoil.sh/mcp" };
+  const path = "/net/https/sh.tinfoil.websearch/mcp";
+  const search = m.declarationOf("web_search");
+  assert.deepEqual(search.declare({ query: "q" }, "/"), [{ verb: "call", path, args: transport }]);
+  // Answer mode names the inference enclave that runs the chat model.
+  assert.deepEqual(search.declare({ query: "q", mode: "answer" }, "/").map(r => r.args.url), ["https://inference.tinfoil.sh/v1/chat/completions"]);
+  // A fetch is its own request, asked about every time, naming each page as normalized.
+  const fetchPages = m.declarationOf("tinfoil_web_fetch");
+  assert.deepEqual(fetchPages.declare({ urls: ["HTTPS://A.example/p q"] }, "/"), [
+    { verb: "call", path, args: { ...transport, always_ask: true, pages: ["https://a.example/p%20q"] } },
+  ]);
+  // An address as long as the tool takes is declared whole.
+  const long = "https://a.example/" + "x".repeat(2000 - 18);
+  assert.equal(long.length, 2000);
+  assert.deepEqual(fetchPages.declare({ urls: [long] }, "/")[0].args.pages, [long]);
+  // Addresses the call refuses declare nothing: it sends nothing.
+  for (const url of ["file:///etc/passwd", "https://user:pw@a.example/", "https://a.example./", "nonsense"]) {
+    assert.deepEqual(fetchPages.declare({ urls: ["https://a.example/", url] }, "/"), [], url);
+  }
+  for (const [name, declaration] of [["web_search", search], ["tinfoil_web_fetch", fetchPages]]) {
     assert.deepEqual(m.toolTraits(name), { untrustedContent: true });
-    // Answer mode names the inference enclave that runs the chat model.
-    if (name === "web_search") {
-      assert.deepEqual(declaration.declare({ query: "q", mode: "answer" }, "/").map(r => r.args.url), ["https://inference.tinfoil.sh/v1/chat/completions"]);
-    }
     // No key, no request: the call asks nothing and fails with the message naming the key.
     stored = false;
-    assert.deepEqual(declaration.declare({ query: "q" }, "/"), []);
+    assert.deepEqual(declaration.declare({ query: "q", urls: ["https://a.example/"] }, "/"), []);
     stored = true;
   }
-  const says = m.declarationOf("web_search").agentSays;
+  const says = search.agentSays;
   assert.equal(says({ query: "tide times" }), "Search the web (results) for: tide times");
   assert.equal(says({ query: "tide times", mode: "answer", model: "llama3-3-70b" }), "Search the web (answer with llama3-3-70b) for: tide times");
   assert.match(says({ query: "q", mode: "answer" }), /with deepseek-v4-1-flash/);
-  const longUrl = "https://a.example/" + "x".repeat(900) + "?secret=1";
-  assert.ok(m.declarationOf("tinfoil_web_fetch").agentSays({ urls: ["https://b.example/", longUrl] }).endsWith(longUrl), "every URL shown in full");
-  assert.match(m.declarationOf("tinfoil_web_fetch").agentSays({ urls: ["https://a.example/", "https://b.example/"] }), /^Fetch 2 page\(s\): https:\/\/a\.example\/, https:\/\/b\.example\//);
+  // The card's own rows name a fetch's pages.
+  assert.equal(fetchPages.agentSays?.({ urls: ["https://a.example/"] }), undefined);
 });
 
 test("manifest_gives_the_key_to_the_web_search_origin_as_a_tool_origin", () => {

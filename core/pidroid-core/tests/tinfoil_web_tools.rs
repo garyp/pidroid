@@ -97,28 +97,28 @@ async fn a_call_without_a_tinfoil_key_is_refused() {
     }
 }
 
-/// With a key the call parks on one card for the enclave's `POST /mcp`, with what is sent in the agent's line; a No
-/// ends the call before anything is attested or sent.
+/// With a key the call parks on one card for its `POST`, with a search's mode and query in the agent's line and a
+/// fetch's page on a row of its own; a No ends the call before anything is attested or sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_asks_first_and_shows_the_query() {
     for (tool, input, says, url) in [
         (
             "web_search",
             json!({"query": "tide times in Oslo"}),
-            "Search the web (results) for: tide times in Oslo",
+            Some("Search the web (results) for: tide times in Oslo"),
             "https://websearch.tinfoil.sh/mcp",
         ),
         (
             "web_search",
             json!({"query": "tide times", "mode": "answer", "model": "llama3-3-70b"}),
-            "Search the web (answer with llama3-3-70b) for: tide times",
+            Some("Search the web (answer with llama3-3-70b) for: tide times"),
             // Answer mode sends the query to the inference enclave's chat model.
             "https://inference.tinfoil.sh/v1/chat/completions",
         ),
         (
             "tinfoil_web_fetch",
             json!({"urls": ["https://a.example/p"]}),
-            "Fetch 1 page(s): https://a.example/p",
+            None,
             "https://websearch.tinfoil.sh/mcp",
         ),
     ] {
@@ -131,13 +131,23 @@ async fn a_search_asks_first_and_shows_the_query() {
         let pending = agent.approvals().pending().unwrap();
         assert_eq!(pending.len(), 1, "{pending:?}");
         assert_eq!(pending[0].tool, tool);
-        assert_eq!(pending[0].agent_says.as_deref(), Some(says));
+        assert_eq!(pending[0].agent_says.as_deref(), says, "{tool}");
         let fields = pidroid_core::broker::card::card_details(&pending[0].request, None);
         assert!(fields.contains(&("url".into(), url.into())), "{fields:?}");
         assert!(
             fields.contains(&("method".into(), "POST".into())),
             "{fields:?}"
         );
+        let pages: Vec<_> = fields
+            .iter()
+            .filter(|(name, _)| name == "tool says it reads")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        if tool == "tinfoil_web_fetch" {
+            assert_eq!(pages, ["https://a.example/p"]);
+        } else {
+            assert!(pages.is_empty(), "{fields:?}");
+        }
         agent
             .approvals()
             .answer(&pending[0].id, ApprovalAnswer::Deny(GrantScope::Once))
@@ -282,21 +292,19 @@ async fn an_allowed_search_reaches_the_enclave_through_egress() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// A standing grant given on a search card also covers `tinfoil_web_fetch`: grants are keyed by the request (verb and
-/// path), not the tool, and both tools declare `POST /mcp` on the enclave. (A search "Always" lets fetches go out
-/// unasked.)
+/// A lasting permission given on a search card (`call POST /mcp`, the grant released versions also wrote for a fetch)
+/// covers no fetch: the fetch asks on a card of its own, which shows each address in full and offers no lasting allow.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_always_grant_for_a_search_covers_a_fetch() {
+async fn a_search_grant_never_covers_a_fetch() {
     let dir = tempfile::tempdir().unwrap();
     let web = refusing_enclave().await;
+    // As long as the tool takes.
+    let page = format!("https://a.example/{}", "x".repeat(2000 - 18));
     let agent = agent_calling_all(
         dir.path(),
         vec![
             ("web_search", json!({"query": "tide times"})),
-            (
-                "tinfoil_web_fetch",
-                json!({"urls": ["https://a.example/p"]}),
-            ),
+            ("tinfoil_web_fetch", json!({"urls": [page]})),
         ],
         &web,
     )
@@ -312,15 +320,30 @@ async fn an_always_grant_for_a_search_covers_a_fetch() {
         within("resume", agent.resume()).await.unwrap();
     }
     assert_eq!(cards.len(), 2, "{cards:?}");
-    // The fetch asked for nothing: it ran (and failed to attest) under the search's grants.
-    assert!(
-        agent.approvals().pending().unwrap().is_empty(),
-        "the fetch asked again"
+    let sent = web.requests().len();
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].tool, "tinfoil_web_fetch");
+    assert!(!pending[0].always_allowed && !pending[0].conversation_allowed);
+    assert_eq!(
+        pidroid_core::broker::card::card_details(&pending[0].request, None),
+        [
+            ("method".to_string(), "POST".to_string()),
+            (
+                "url".to_string(),
+                "https://websearch.tinfoil.sh/mcp".to_string()
+            ),
+            ("tool says it reads".to_string(), page),
+        ]
     );
-    let results = tool_results(&agent).await;
-    assert!(
-        results.len() >= 3 && results.iter().all(|r| !r.contains("CapabilityDenied")),
-        "{results:?}"
-    );
+    agent
+        .approvals()
+        .answer(&pending[0].id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    let result = tool_results(&agent).await.pop().unwrap();
+    assert!(result.contains("CapabilityDenied"), "{result}");
+    assert_eq!(web.requests().len(), sent, "nothing went out for the fetch");
     within("close", agent.close()).await.unwrap();
 }

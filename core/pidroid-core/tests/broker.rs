@@ -2956,3 +2956,27 @@ fn a_pages_card_names_each_page_as_the_tools_claim() {
         "Send a request to s.test that the tool says reads 2 pages"
     );
 }
+
+/// Released versions filed a fetch's card for the plain transport request. An answer to such
+/// a card does not allow the marked request: the call asks again, on the fetch card.
+#[test]
+fn a_plain_transport_answer_does_not_allow_a_pages_request() {
+    let f = fixture();
+    let b = &f.broker;
+    let plain = Request::net("POST", "https://s.test/mcp").unwrap();
+    let old = approve(b, "t1", &plain, ApprovalAnswer::Allow(GrantScope::Once));
+    let GateVerdict::Ask { approval_id } = b
+        .gate(
+            "t1",
+            None,
+            None,
+            "write",
+            &[fetch_req(&["https://a.example/p"])],
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    assert_ne!(approval_id, old);
+}
