@@ -1,6 +1,6 @@
 ---
 id: pid-prs1
-status: in_progress
+status: closed
 deps: [pid-xefg]
 links: []
 created: 2026-12-13T15:15:41Z
