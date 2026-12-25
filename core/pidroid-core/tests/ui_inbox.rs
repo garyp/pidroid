@@ -1084,7 +1084,7 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     assert_eq!(
         note("t4").as_deref(),
         Some(
-            "Covers any tool that creates or changes files in this folder, not only this \
+            "Allow covers any tool that creates or changes files in this folder, not only this \
              operation."
         )
     );

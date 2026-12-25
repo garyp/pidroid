@@ -386,9 +386,9 @@ const LASTING_NET_CALL_NOTE: &str =
 
 /// What a lasting folder grant covers beyond the card's operation.
 const LASTING_FOLDER_WRITE_NOTE: &str =
-    "Covers any tool that creates or changes files in this folder, not only this operation.";
+    "Allow covers any tool that creates or changes files in this folder, not only this operation.";
 const LASTING_FOLDER_READ_NOTE: &str =
-    "Covers any tool that reads files in this folder, not only this operation.";
+    "Allow covers any tool that reads files in this folder, not only this operation.";
 
 /// What the card says while a lasting scope is picked, when the grant reaches further than the
 /// card's line.

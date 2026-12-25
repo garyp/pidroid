@@ -27,7 +27,7 @@
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
 //! Removing, or moving away, what the call itself created on a disk mount is a plain `write`,
-//! so cleaning up after itself asks for nothing more than creating did ([`Broker::made`]).
+//! so cleaning up after itself asks for nothing more than creating did (`broker::made`).
 //!
 //! `vfs_exists` with `quiet` never asks: a request that is not already allowed is refused with no
 //! card, notice or audit row.

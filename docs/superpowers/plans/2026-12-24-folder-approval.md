@@ -13,7 +13,7 @@ only, so every file the tool then writes asks on its own card.
   separate.
 - **Removals:** Rust marks the request a removal (`remove`, and the source of `rename`/`move` of a file) with a flag
   that is not part of the request's stored form. Folder removals already write the contents path.
-- **Grant match `files`:** what any answer to a folder card mints (once or lasting), with no args pin. It covers the
+- **Grant match `files`:** what allowing a folder card mints (once or lasting), with no args pin. It covers the
   folder and what is below, never a removal and never a contents path. A `prefix` grant still covers everything.
   An `exact` grant never covers a folder request: it covers one path.
 - **Card:** "`git` wants to create and change files in /files/repo and its subfolders". A lasting choice adds a note that it covers any tool and
