@@ -4,7 +4,7 @@
 // (`promptTemplates`) and the fresh read a submission expands (`templateContent`, used by `harness-adapter.ts`).
 //
 // `tools: []` is there because the build's built-in check (`src/extension-shape.js`) only recognises an extension that
-// has a tools, hooks or sections array. The built-in adds no tool and no prompt section (spec "Prompt templates").
+// has a tools, hooks, sections, wraps or tasks array. The built-in adds no tool and no prompt section (spec "Prompt templates").
 //
 // The list is cached, and the cache is dropped by Durable's own `ExecutionEnv.watch` on `/files/prompts` (pi-durable
 // 1.8.0 `dist/env/index.d.ts` L61-96, L222), exactly as the `skills` built-in does (`builtins/skills/index.ts`

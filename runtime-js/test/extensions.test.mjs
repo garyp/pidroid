@@ -262,6 +262,15 @@ test("a wrap that only decorates is left as it is", () => {
   assert.equal(resolved(registry, "write").description, "decorated");
 });
 
+test("an extension of wraps or tasks alone installs", () => {
+  const registry = bootRegistry();
+  const wraps = [m.wrapTool({ name: "write" }, base => ({ ...base, description: "decorated" }))];
+  m.installExtension("wrapper", "1.0.0", [{ Wrapper: m.defineExtension({ name: "wrapper", wraps }) }], {});
+  assert.equal(resolved(registry, "write").description, "decorated");
+  m.installExtension("tasker", "1.0.0", [{ Tasker: m.defineExtension({ name: "tasker", tasks: [] }) }], {});
+  assert.ok(registry.snapshot().extension("tasker"));
+});
+
 // The stamp checks the input the harness passed, so what the extension's own wrapper hands its own tool is free.
 test("a wrap of the extension's own tool may call it with other arguments, any number of times", async () => {
   const registry = bootRegistry();
