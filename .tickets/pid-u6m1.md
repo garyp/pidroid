@@ -34,3 +34,7 @@ Research report updated (2026-12-25): model survey and new catalog (MiniCPM5-2B 
 **2026-12-25T13:00:48Z**
 
 Google's LiteRT docs (developers.google.com) list 8192 context for Gemma 4 E2B on Tensor G6, while the published G6 file read shows 4096 at most: settle on the phone. The owner said search summaries are fine for device specs.
+
+**2026-12-25T13:54:52Z**
+
+Owner decision (2026-12-25): the user can download any model from Hugging Face; no security concern since only the user starts downloads. Report updated: catalog becomes a recommended list; rules for unlisted files in section 7.2; llama.cpp in an isolatedProcess, LiteRT-LM GPU rules isolation out (section 7.3). Open for the owner: J (user-picked .litertlm: isolated CPU-only, recommended, or GPU unisolated) and K (Hugging Face token, recommended not in v1).

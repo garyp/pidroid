@@ -3,7 +3,7 @@
 Date: 2026-12-25. Tickets: `pid-8w56` (this research), `pid-u6m1` (Phase 3 epic). Research only: nothing here was
 built, run or measured.
 
-Marks: **[src]** read in source, a model file or a package; **[doc]** a project's own docs, issue or model card;
+Marks: **[src]** read in source, a model file, a package or a live API response; **[doc]** a project's own docs, issue or model card;
 **[web]** search summaries only, the page itself not read; **[inf]** inference, to be checked; **[gdoc]** stated or
 confirmed by Google's official docs on developers.google.com (read 2026-12-25).
 
@@ -14,7 +14,7 @@ confirmed by Google's official docs on developers.google.com (read 2026-12-25).
 1. **Start from PR #97's design, not V1 main and not Ensu.** Keep its engine trait, one-model slot,
    release-before-load rule, `LlmEvent` wire, catalog with per-variant runtime, llama.cpp chat shim and symbol check.
 2. **Engines are core, not an extension or a builtin** (owner decision 35). A `ModelEngine` trait in the Rust core
-   (spec §7.5), with two engines behind it, both running in `:engine` (item 4):
+   (spec §7.5), with two engines behind it, each outside the core's process (item 4):
    - llama.cpp in Rust: `llama-cpp-2` 0.1.161 plus a rewritten `common_chat_*` shim, which keeps arbitrary tool
      schemas and the model's own Jinja template. It goes in its own crate and native library, not linked into
      `pidroid-core`.
@@ -29,18 +29,23 @@ confirmed by Google's official docs on developers.google.com (read 2026-12-25).
      **[gdoc]**, so this route is less supported than the fallback.
 3. **The runtime sees local models as one more pi-ai provider**, registered in `runtime-js` core code, whose stream
    is backed by host calls shaped like the existing `fetch_open` / `fetch_read` / `fetch_abort`.
-4. **Run the engines in their own `:engine` process from the start.** Both runtimes can abort the process in ways no
+4. **Run the engines outside the app's main process from the start.** Both runtimes can abort the process in ways no
    `try` or `catch_unwind` stops (§3.3). This is earlier than spec §7.5, which starts in-process. In the core,
-   `ModelEngine` is a client speaking one bounded message protocol to `:engine`, and treats its frames as hostile, as
-   it does those of `:runtime` and `:codemode`. A separate process contains crashes, not attacks: unless it is an
-   `isolatedProcess` it shares the app's UID and data. Plan llama.cpp as isolated, with the model passed as a file
-   descriptor.
+   `ModelEngine` is a client speaking one bounded message protocol and treating the engine's frames as hostile, as it
+   does those of `:runtime` and `:codemode`. Since the user can now load unvetted files, isolation is part of the
+   design, not a later hardening (§7.3):
+   - **llama.cpp runs in an `isolatedProcess` service, always.** It gets the model as a file descriptor.
+   - **LiteRT-LM cannot use the GPU in an isolated process** **[src]**. Recommended: isolated and CPU-only for files the
+     user picked; a normal `:engine` process with GPU only for the app's recommended files, whose hashes it ships
+     (decision J, §2).
 5. **Port V1's download engine**, which is a user-initiated data transfer (UIDT) job with OkHttp, not Android's
-   `DownloadManager` (§3.2). Drop the Tauri layer.
+   `DownloadManager` (§3.2). Drop the Tauri layer. **The user can download any GGUF or `.litertlm` file from Hugging
+   Face** (owner, §2 L): Rust builds the URL from repo, commit and file, and checks the published SHA-256 (§7.2). Recommended, not yet
+   ruled on: no Hugging Face token, so no gated repos, in the first version (question K).
 6. **On the Pixel 11 Pro XL, start with the GPU.** LiteRT-LM runs on the GPU with a CPU fallback; llama.cpp runs on the CPU
    only (§5). NPU support is still to be built, after GPU (§2). The GPU is a PowerVR part: other models have been reported
    working on it, Gemma 4 on it is unverified, so keep the fallback (§6).
-7. **Catalog** (details and evidence in §5, "Models"):
+7. **Recommended models**, a list shipped with the app next to the free choice (details and evidence in §5, "Models"):
    - **Gemma 4 E2B**, the first model, on both runtimes.
    - **MiniCPM5-2B** (new in this revision), the small llama.cpp model, in place of Qwen3.5 2B.
    - **Qwen3.5 4B** on llama.cpp.
@@ -48,7 +53,8 @@ confirmed by Google's official docs on developers.google.com (read 2026-12-25).
    - Next, when a `llama-cpp-2` release carries a newer llama.cpp: **LFM3-1.7B** and **Nanbeige4.3-3B**.
    - For the agent's 8K+ context, the only LiteRT-LM files found that qualify are Google's Gemma 4 ones; the other
      conversions read are built for 4096 tokens. Everything else is a llama.cpp model.
-   - Pin every artifact to a Hugging Face revision, size and SHA-256.
+   - Pin every recommended file to a Hugging Face commit, size and SHA-256. "Recommended" may only be shown once the
+     file has passed the tool-call bar on the phone (§9).
 8. **First version takes text only, shaped so that image input is a small follow-up** (§7.1).
 
 ## 2. Decisions
@@ -64,6 +70,7 @@ Owner decisions (2026-12-25):
 | G | Vision, audio, speculative decoding (MTP) | **Text only** in the first version, designed so that image input is easy to add as a follow-up (§7.1). Audio and speculative decoding are deferred. |
 | H | Blocked sites | The owner added `developers.google.com` to the allow list, and said search summaries are fine for the phone's device specs, so spec sites are not needed. |
 | I | NPU risks and order of accelerators | The licensing risk and the NPU's 4096-token limit (Google's docs list 8192, §6) are accepted ("that's fine"). "We can start with GPU" is **read** as: GPU is the first accelerator and NPU support follows later; it is still to be built (A). If the owner meant something else, say so. |
+| L | Which models can be downloaded | **Any model on Hugging Face.** Verbatim: "For downloads: I should be able to download any model from hugging face. There's no security concern because downloads are only initiated by the user." Turning the catalog into a list of recommended models, and the limits and refusals in §7.2 and §7.3 (formats and files an engine loads, trusted-UI start, verified hash, Hugging Face hosts, isolation), are this report's design recommendations, not part of the decision. |
 
 Still open (recommendations the owner has not ruled on):
 
@@ -71,6 +78,8 @@ Still open (recommendations the owner has not ruled on):
 |---|----------|----------------|
 | B | "DownloadManager integration": the system `DownloadManager`, or V1's final UIDT engine? | UIDT. V1 replaced `DownloadManager` for resume, metered-network and notification reasons. Work proceeds on this unless the owner says otherwise. |
 | E | Copy code from Ensu? | No. It is AGPL-3.0 and this repo has no license file. Borrow ideas only. |
+| J | A `.litertlm` file the user picked (not on the recommended list): GPU, or isolation? Android gives no isolated process the GPU. | **Isolated, CPU only**; GPU stays for recommended files. The alternative (GPU for any file, in a normal process) is faster, but a bug in LiteRT-LM's native parsing of a hostile file would then reach what the app can: its data, keys and network (§7.3). Decision L settles that the user may download such a file, not what may parse it with those rights. |
+| K | Hugging Face token (gated and private repos) in the first version? | **No.** All recommended repos are ungated **[src]**. A gated pick gets a plain "needs a Hugging Face account, not supported yet" message. §7.2 says how to add it. |
 
 The NPU disclaimer's wording is legal copy, so it needs the owner's approval (CLAUDE.md, "Copy and error messages").
 
@@ -95,7 +104,7 @@ Code, under `src-tauri/plugins/tauri-plugin-local-llm/` on the PR branch **[src]
 | `src/llama/{model,context,generate,stream_decode}.rs` | Port, against 0.1.161 |
 | `shim/chat_shim.{cpp,h}`, `llama/chat_shim.rs`, `scripts/check-llama-shim-symbols.sh` | Keep the approach; rewrite the shim against current `common/chat.h` |
 | `LiteRtLmEngineHost.kt` (81 KB) | Replace with Rust over the C API; keep it as the reference for prefix-delta and tool-call handling |
-| `src/local-llm/catalog-data.json`, `select-variant.ts`, `scripts/pin-local-models.mjs` | Keep the shape and the GGUF sibling filtering; fix SoC matching (below) |
+| `src/local-llm/catalog-data.json`, `select-variant.ts`, `scripts/pin-local-models.mjs` | Keep the shape for the recommended list and the GGUF sibling filtering; fix SoC matching (below) |
 | `src/agent/local-llm/{event-adapter,request-mapping,response-text-scanner}` | Reference only; replaced by the pi-ai provider |
 | `scripts/fetch-npu-runtime.sh` | Drop |
 
@@ -117,7 +126,7 @@ metered network, and its notification could not be customised. The earlier `Down
   `NotificationFormatting.kt`, and the JUnit/Robolectric tests. It runs in its own `:downloader` process.
   Check `DownloadEngineBindService` against the conditions below.
 - **Drop:** `DownloaderPlugin.kt` (Tauri glue) and the Rust plugin layer; keep the logic of `paths.rs` (staged file,
-  verify, then atomic swap when the catalog re-pins a model).
+  verify, then atomic swap when the recommended list re-pins a model).
 - **Change:** store under `filesDir/models`, excluded from backup and from the agent's file system (V1 used external
   storage only because `DownloadManager` could not write internal storage **[inf]**). Verify SHA-256 *before* moving
   the file into place (V1 moved first). "Ready" means the file matches the recorded hash, never that a download record
@@ -128,11 +137,18 @@ The v2 tree has **no downloader yet**, although spec §6 and §7.1 speak of "the
 downloader makes its own network calls, outside Rust egress. That is acceptable for a trusted Kotlin adapter, which the
 spec already plans, on these conditions:
 
-- Only the trusted UI starts a download, and Rust turns a catalog id into the URL, so an edit to the JavaScript can't
-  change a URL or hash.
-- HTTPS only, redirects limited to named hosts, no credentials, and a free-space check first.
+- Only the trusted UI starts a download (§7.2). Rust turns (repo, commit, file) into the URL and hands the downloader
+  that URL, the size and the SHA-256, so an edit to the JavaScript can't start one or change any of them.
+- HTTPS only; **every redirect hop** must be `huggingface.co` or a subdomain of `hf.co`; no credentials; a free-space
+  check first. V1's client is a default `OkHttpClient` with longer timeouts, which follows redirects to any host
+  **[src]**, so this check is new code.
+- A resume starts again from the `huggingface.co` resolve URL: the CDN URL it redirects to is signed and expires after
+  an hour **[src]**, so it is never stored.
 - Rust checks the SHA-256 and owns "ready".
 - The service is not exported, and the downloader never opens the core's databases.
+
+PR #97 already had a Hugging Face token (one `requiresHfToken` catalog entry, a token row in the UI), sent as an
+`Authorization` header that `DownloadRequestStore` keeps in `SharedPreferences` **[src]**. Don't port that part.
 
 ### 3.3 Workarounds: still needed?
 
@@ -214,7 +230,13 @@ Only partly read: the earliest part reached of the evaluation session and a few 
 - Kotlin API **[src]**: `Engine`/`Conversation`, `sendMessageStream`, `initialMessages` for history replay, manual
   tool calling, `maxNumTokens`, `prefillPrefaceOnInit`, `Conversation.clone()`, LoRA, embeddings. The C API (§1) covers
   conversations, tools, thinking, clone, LoRA, embeddings and speculative decoding.
-- Dedicated processors for Gemma 3, Gemma 4, Qwen3, Qwen4; a generic one for others **[src]**.
+- Dedicated processors for Gemma 3, Gemma 4, LFM2, MiniCPM5, MiniCPM-V, Qwen2.5/3, Qwen4, FastVLM and FunctionGemma,
+  and a generic one driven by the file's own tool-call settings; any other model type is refused **[src]**.
+- **What a file says about itself** **[src]**: the C API's `c/model_info.h` reports function calling, thinking, input
+  types, backends per type, NPU brand and SoC, context size and whether the context is configurable.
+  "Function calling" is false when the exporter did not set it, so false means "not declared". It reads a **path**
+  only (`litert_lm_loaded_file_create`), while the engine can be created from a **file descriptor**
+  (`litert_lm_engine_settings_create_from_raw_file_descriptor`).
 - 0.21.0: Qwen4, LLGuidance by default for tool calls, experimental YNNPACK CPU backend, streaming deadlock and
   timeout fixes **[doc]**/**[gdoc]**.
 - Google's [Android guide](https://developers.google.com/edge/litert-lm/android) practices **[gdoc]**, to follow in
@@ -245,7 +267,7 @@ Only partly read: the earliest part reached of the evaluation session and a few 
   Pixel 11 Pro XL at 4096 context **[doc]**.
 - **E4B on 16 GB:** expected to fit **[inf]**. The model cards' CPU memory on an S26 Ultra, at 2048 context and without
   speculative decoding, is 3283 MB on CPU for E4B (E2B: 1733 MB) and 710 MB on GPU (E2B: 676 MB), a figure that
-  probably omits GPU allocations **[doc]**/**[inf]**. The catalog's llama.cpp E4B file (Google's QAT GGUF) is 5.15 GB before its KV
+  probably omits GPU allocations **[doc]**/**[inf]**. The recommended llama.cpp E4B file (Google's QAT GGUF) is 5.15 GB before its KV
   cache **[web]** (Hub API); PR #97's is 4.2 GB **[src]**. None of this covers an 8K or larger context, image input or Android's memory limiter, so spec spike 3.2
   still decides: offer E4B only if the limit leaves at least 1.5 GB above its peak.
 
@@ -344,7 +366,7 @@ PiDroid's tools. They choose what to test, not what is better.
 | [Google's Gemma 4 card](https://huggingface.co/google/gemma-4-E4B-it), τ² | E2B 24.5%, E4B 42.2%, 12B 69.0% |
 | [NVIDIA's Bolt cards](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16), Q4, BFCL-v3 / τ² | E2B: Bolt 62.3 / 32.8, Gemma 59.7 / 25.4, Qwen3.5 2B 56.4 / 35.9. E4B: Bolt 67.3 / 52.3, Gemma 65.0 / 38.7, Qwen3.5 4B 70.6 / 61.7 |
 
-**Recommended catalog**
+**Recommended models** (the shipped list; still to be tested on the phone)
 
 | Model | Runtime | Artifact (pin) | Why |
 |---|---|---|---|
@@ -406,7 +428,7 @@ Gemma 4 E2B, but a larger file).
   1024, 1536 and 4096 only in its first 2 MB **[src]**, which suggests 4096 **[inf]**, and the page's 2642 MB size does
   not match that file's 3454 MB, so the table may be stale or describe another build. Settle it on the phone. V1 needed
   about 8K for the agent prompt. The context is fixed at compilation. The design therefore needs:
-  - a context limit per artifact in the catalog, which prompt assembly and compaction follow;
+  - a context limit per recommended artifact, which prompt assembly and compaction follow;
   - if the limit is 4096, either a reduced profile for the NPU artifact (short system prompt, few visible tools, early
     compaction) or a build with more context. Whether one can be compiled from the repo's `_NPU_Uncompiled` file was not
     checked;
@@ -429,11 +451,11 @@ debug also x86_64 **[src]**.
 
 | Layer | What goes there |
 |-------|-----------------|
-| Rust core (`core/`) | `ModelEngine` client; model slot, queue and cancel; catalog, pins and SoC matching; download state and verification; memory policy; host functions `engine_open/read/abort` in their own module, with an interface version bump, authorized as `call /model/<provider>`; no daily money budget for local calls |
-| `:engine` process | Loads either engine: llama.cpp with its shim, and LiteRT-LM over its C API (in the fallback, a Kotlin host), with the NPU runtime libraries. Its own native library, and it never starts the Rust core (nor does `:downloader`). Binder to the core; a crash becomes a turn error, and the core remembers a backend that crashed so it is not retried blindly |
+| Rust core (`core/`) | `ModelEngine` client; model slot, queue and cancel; recommended list, pins and SoC matching; Hugging Face file listing and commit resolution; download state and verification; memory policy; host functions `engine_open/read/abort` in their own module, with an interface version bump, authorized as `call /model/<provider>`; no daily money budget for local calls |
+| Engine processes (§7.3) | Isolated service: llama.cpp with its shim, and LiteRT-LM on CPU for files the user picked. `:engine`: LiteRT-LM with GPU (later NPU) for recommended files, over its C API (in the fallback, a Kotlin host). Own native libraries; neither starts the Rust core (nor does `:downloader`). Binder to the core; a crash becomes a turn error, and the core remembers the file and backend that crashed so they are not retried blindly |
 | Kotlin / Android | Download library in `:downloader`; manifest native libraries; device SoC and RAM facts; keep-alive under `AgentService` |
 | Runtime (`runtime-js`, not `builtins/`) | A pi-ai `createProvider` with its own `stream`/`streamSimple` (start, updates, done or error), beside the custom providers in `src/providers.ts`. pi-ai and pi-durable 1.11.0 are both current |
-| Flutter UI | Model list: download, pause, delete, size, status, backend; the NPU disclaimer |
+| Flutter UI | Model list: recommended models, "add from Hugging Face" (§7.2), download, pause, delete, size, fit, tool support, status, backend; the NPU disclaimer |
 
 - pi-ai's "Custom Providers" (README) is the upstream seam; nothing needs a fork. Its `llama-cpp-classify` API targets
   `llama-server` classification and does not apply **[src]**.
@@ -443,8 +465,11 @@ debug also x86_64 **[src]**.
   optional and cannot be that guarantee; nothing in self-modification may require one.
 - **Prompt budget** (spec §7.5 rules still apply): stable prefix; deferred tools with `tool_search` and about 5-10
   visible; per-model compaction; canonical history. The size of v2's current prompt was not measured here.
-- **Data compatibility:** the model catalog, download records and model directory become stored formats from the first
-  release that ships them.
+- **Data compatibility:** from the first release that ships them, these are stored formats that later releases must
+  migrate: model records (repo, requested revision, resolved commit, file list with roles, sizes and SHA-256, file
+  format, recommended or user-added, what inspection found, the user's context setting, tool-check result, crash marks),
+  download records, and the model directory's layout (name files by SHA-256, never by a repo's file path). A record
+  must stand on its own: an app update that changes or drops a recommended entry can't orphan a downloaded model.
 
 ### 7.1 Designing for image input
 
@@ -483,9 +508,9 @@ cloud provider.
 - Binary data travels out of band, by file descriptor or `SharedMemory`, with parts referring to it: a Binder
   transaction buffer is 1 MB **[doc]**
   ([TransactionTooLargeException](https://developer.android.com/reference/android/os/TransactionTooLargeException)).
-  An isolated `:engine` gets descriptors, never paths.
-- A catalog artifact and its download are a **list of files with roles** (weights, projector), each pinned by size and
-  SHA-256, ready only when all required ones verify. The catalog and download records are stored formats.
+  An isolated engine gets descriptors, never paths.
+- A model and its download are a **list of files with roles** (weights, projector), each pinned by size and
+  SHA-256, ready only when all required ones verify. Model and download records are stored formats.
 - Capabilities are data: the artifact declares its input types, the engine reports them at load, and the provider's
   `Model.input` comes from them (`["text"]` in version 1).
 - Load parameters name the wanted inputs (LiteRT-LM fixes the vision backend at engine creation), and the memory
@@ -493,12 +518,127 @@ cloud provider.
 - Prefix reuse and checkpoints identify input by content part, not by token ids alone, and track positions separately
   from token counts.
 
+In an isolated process `mtmd` can't open a projector by name (§7.3), so image input on llama.cpp also needs an upstream
+way to load one from a descriptor. That is the one part of the follow-up that is not only app code.
+
 **Can wait:** linking `mtmd`; shipping or downloading projectors; the vision backend choice per device; image token
 budgets and resize limits per model; having `image_prepare` deliver only JPEG or PNG to local models (neither engine's
-decoder takes WebP, and re-encoding keeps untrusted originals away from `:engine`'s decoder **[inf]**); passing image
+decoder takes WebP, and re-encoding keeps untrusted originals away from the engine's decoder **[inf]**); passing image
 parts through the llama.cpp shim as `media_marker` parts, with a random marker per request so user text can't collide
-with it **[inf]**; testing whether `mtmd` loads a projector through `/proc/self/fd` in an isolated process (it takes a
-file name only **[src]**), and whether both engines accept images in tool results.
+with it **[inf]**; and testing whether both engines accept images in tool results.
+
+### 7.2 Any Hugging Face model (decision L)
+
+**Flow.** The user types or pastes a repo id or URL in the model screen; the app lists the `.gguf` and `.litertlm`
+files; picking one shows size, fit, license tag and tool support before "Download". No search in the first version.
+
+**Who can start it.** Only that screen, through the core's UI API. No host function exists for it in the agent runtime,
+codemode or extensions, and no A2UI action, deep link, share-in or model output starts a download or fills in the
+screen. The owner's reasoning (§2 L) rests on this, so it needs its own tests.
+
+**Resolving and checking** **[src]** (live responses, 2026-12-25; API in Hugging Face's
+[OpenAPI](https://huggingface.co/.well-known/openapi.md)):
+
+1. `GET /api/models/<repo>/revision/<rev>` gives the commit (`sha`) and `gated`.
+2. `GET /api/models/<repo>/tree/<commit>?recursive=true` (paged by a `Link` header) gives each file's `size` and, for
+   large files, `lfs.oid`. `POST .../paths-info/<commit>` does the same for named files.
+3. `lfs.oid` **is the file's SHA-256**; it equals `X-Linked-ETag` on the resolve response. Files stored on Hugging
+   Face's newer Xet storage carry it too (the CDN's own `ETag` is a different, Xet hash, and is not the one to check).
+4. Rust builds `https://huggingface.co/<repo>/resolve/<commit>/<file>` from validated, percent-encoded parts, records
+   repo, revision, commit, size and SHA-256, and marks the model ready only when the downloaded bytes match.
+
+- **No published SHA-256** (no `lfs` entry: only a git blob SHA-1): refuse. Real model files are above the 10 MB where
+  Hugging Face asks for large-file storage **[doc]**, so this rejects little.
+- The hash proves the file is what the repo published at that commit, not that the file is safe or good.
+- **Redirects:** `resolve` answers 302 to `us.aws.cdn.hf.co` for large files, and 307 to a path on `huggingface.co` for
+  small ones **[src]**. Hugging Face [documents](https://huggingface.co/docs/hub/models-downloading) a list of storage
+  and CDN hosts that varies by region and "may change", recommends allowing the `hf.co` and `huggingface.co` suffixes,
+  and publishes the list at `/.well-known/meta.json` **[doc]**. So: `huggingface.co` or `*.hf.co`, HTTPS only. The S3
+  hosts in that file are not needed for downloads **[inf]**.
+- **Anonymous limits:** 3000 resolve and 500 API requests per 5 minutes per IP **[doc]**, plenty. There is also a
+  30-day download-volume quota: a response here carried `X-HF-Warning: egress-limits`, saying anonymous downloads will
+  be throttled or blocked past it **[src]**. Show a 429 or block as what it is.
+
+**Gated repos and tokens.** The API lists a gated repo's files, but `resolve` answers 401 `GatedRepo` without a token
+**[src]**. The user must also accept the repo's terms on the website. **Not in the first version** (decision K): detect
+`gated` and say so. When added: a fine-grained read token, kept by Rust's `SecretStore` bound to `huggingface.co`,
+never in the JavaScript, the downloader's stored records or a request to another host; Rust makes the authorized
+resolve request itself and hands the downloader only the signed CDN URL (the hour's expiry then makes resume ask Rust
+again).
+
+**Files that are refused or filtered**
+
+| Case | Handling |
+|------|----------|
+| Not GGUF or `.litertlm` (check the magic bytes too) | Refuse |
+| Split GGUF (`-00001-of-0000N.gguf`) | Refuse in the first version. llama.cpp takes splits as paths **[src]**, which an isolated process can't open; files a phone can run are usually published whole **[inf]** |
+| Projector (`mmproj*`), draft (MTP) and adapter files | Hidden from the model list; projectors belong to the image follow-up (§7.1) |
+| `-web.litertlm` and other web builds | Hidden or marked "won't run" (by name; **[inf]**) |
+| NPU-compiled `.litertlm` | Refused when the user picked it: only recommended NPU files, matched to the exact SoC |
+
+**Settings for an unlisted model.** Nothing has tested them, so each is derived, shown, and labelled "not tested by
+PiDroid".
+
+| Question | llama.cpp (GGUF) | LiteRT-LM (`.litertlm`) |
+|----------|------------------|--------------------------|
+| Runtime | By file format; the user doesn't choose it | Same |
+| Backend | CPU | CPU, isolated (decision J) |
+| Context | Start at 8192, capped by the model's `<arch>.context_length` (that is the trained maximum, not what fits; Qwen3.5 4B says 262144 **[src]**). User can change it. Warn below 8192 | The file's own limit; many community builds are fixed at 4096 (§5) |
+| Chat template | The GGUF's `tokenizer.chat_template`. Missing: llama.cpp falls back to ChatML **[src]**; refuse instead | The file's Jinja template or legacy prompt affixes **[src]**; neither: refuse |
+| Tool calling | `common_chat_templates_get_caps` reports `supports_tools` and `supports_tool_calls` from the template, and a generated parser handles unknown formats **[src]** | The file's `supports_function_calling` and model type (§5) |
+| Vision | Not in version 1; later a projector from the same repo | Declared by the file; not used in version 1 |
+| Unsupported architecture or type | Load fails: "needs a newer engine than this app has" | Same |
+
+- **What the user sees for tools.** Template or file declares none: "Can't call tools", and it can't be chosen as the
+  agent's model (chat without tools would be a separate feature). Declared: run a short probe after download (ask it to
+  call a dummy tool and check the parsed call) and show "tool check passed" or "failed; the agent may not work". A pass
+  is not the 84-of-100 bar (§9), and only recommended models have met that.
+- **Where inspection runs.** Parsing an unvetted file is the risk, so GGUF metadata is read in the isolated engine, not
+  in the core. LiteRT-LM's `model_info` needs a path, which an isolated process can't open: read the header and
+  `LlmMetadata` in safe Rust in the core, or ask upstream for a descriptor variant **[inf]**.
+- Before download, only the API is needed: size and SHA-256 per file, and for GGUF repos a `gguf` summary
+  (architecture, trained context, template) **[src]**. That summary is per repo, not per chosen file, so it is a hint.
+
+**Memory fit and space**
+
+- **Free space:** refuse to start unless the file plus a margin fits; the size is known from the API. Staged and
+  existing files count.
+- **Estimate:** file size (weights) + KV cache + compute buffers + margin, against the phone's RAM and the per-app
+  limit. For GGUF the KV cache follows from context, layer and head counts in the metadata (hybrid and recurrent models
+  differ). llama.cpp's own `fit_params` is no substitute: it fits **device** memory, "assumes system memory is
+  unlimited", and takes a path **[src]**. LiteRT-LM publishes no estimate; use file size and refine after a first load
+  **[inf]**.
+- **What the user sees:** "Fits", "Tight" or "Probably won't fit on this phone", with the numbers. It is a warning, not
+  a block (decision L); "won't fit" asks to confirm. A load that dies becomes "ran out of memory or crashed: try a
+  smaller context or model", is remembered, and is not retried automatically. The thresholds come from the spike.
+
+### 7.3 Engine isolation
+
+Android's policy for isolated processes **[src]**
+([`isolated_app_all.te`](https://android.googlesource.com/platform/system/sepolicy/+/refs/heads/main/private/isolated_app_all.te),
+AOSP `main`; the phone's build was not checked):
+
+- It may `read`, `write` and `mmap` a file passed to it as a descriptor, but **never `open`** an app data file, by any
+  path, so `/proc/self/fd/N` doesn't help **[inf]**.
+- **No GPU:** `neverallow ... gpu_device:chr_file { rw_file_perms execute }`. The one exception,
+  `isolated_compute_app`, is a platform type an ordinary app can't ask for **[inf]**. It also can't reach vendor
+  services, which likely rules out the NPU **[inf]**.
+- No network sockets and no data directory: the point of using it.
+
+**llama.cpp (recommended whatever J's answer):** isolated. CPU only already (§5), so nothing is lost. What it takes:
+
+- Load with `llama_model_load_from_file_ptr` on the descriptor (and `gguf_init_from_file_ptr` for inspection) **[src]**.
+  `llama-cpp-2` 0.1.161 wraps neither and offers no way to build a `LlamaModel` from the raw pointer **[src]**: it needs
+  a small upstream addition, or a `[patch]` until then. `llama-cpp-sys-2` binds all `llama_*` functions **[src]**.
+- No split GGUF. Image input later is harder: `mtmd_init_from_file` takes a file name only (§7.1).
+- Check in the spike that the `dynamic-backends` CPU variants load there **[inf]**.
+
+**LiteRT-LM:** what GPU access costs if it rules isolation out. In a normal `:engine` process, code running there through
+a parsing bug has the app's UID: it can read the app's files and conversations, use its Keystore keys (and so open the
+sealed secrets), send data over the network, rewrite model records and downloads, and change the files the agent runs
+from. A separate process still contains crashes. Hence decision J: that exposure only for recommended files, whose
+SHA-256 the app ships; anything else runs isolated on CPU (descriptor load, `cache_dir` set to none as there is nowhere
+to write; not tried). Cost: no GPU for user-picked `.litertlm` files, and slower first loads.
 
 ## 8. Licenses
 
@@ -511,7 +651,8 @@ file name only **[src]**), and whether both engines accept images in tool result
 | Ensu | AGPL-3.0: don't copy code **[src]** |
 | Gemma 4 LiteRT repo | Apache-2.0 **[doc]** |
 | AI Edge Gallery | Apache-2.0 **[src]** |
-| Catalog models | Gemma 4, Qwen3.5, MiniCPM5-2B: Apache-2.0 tags on Hugging Face **[web]**; check each repo again when pinning |
+| Recommended models | Gemma 4, Qwen3.5, MiniCPM5-2B: Apache-2.0 in the Hugging Face card data, all ungated **[src]**; the Gemma 4 cards link a "Gemma 4 license" page on ai.google.dev, labelled Apache 2.0 **[doc]**, which now redirects to the blocked `gemma.ai` and was not read. Check again when pinning |
+| Models the user picks | Any license. Show the repo's license tag before download; the app distributes no weights |
 
 V1 code is the owner's own repository. Ship third-party notices for whatever is linked.
 
@@ -529,24 +670,30 @@ On-device only (an emulator says nothing):
 6. Grammar aborts during sampling.
 7. Thermal throttling over a long agent turn.
 8. UIDT resume and metered-network behaviour on a multi-gigabyte download.
-9. Whether an isolated `:engine` process can use the GPU or NPU (probably not **[inf]**), and whether llama.cpp loads
-   a model from a passed file descriptor.
+9. In an isolated process: llama.cpp loading from a passed descriptor with its CPU backend variants, and LiteRT-LM on
+   CPU doing the same.
+10. The memory-fit thresholds, and what happens on screen when a model is far too big.
 
 Other risks: NPU support ships while Google's terms question is open (§6), so an answer against it means removing it
 from releases; both upstreams change fast (re-check versions when work starts); the shim uses llama.cpp's internal C++
 API and breaks on upgrades (the symbol check catches part of this); small models may be too weak for the full agent
-loop.
+loop. With any model allowed: hostile or broken files reach native parsers (contained only as far as §7.3 goes), many
+files will not load or not call tools, and "tool check passed" can be over-read.
 
 Blocked by the cloud environment's network policy (checked 2026-12-25):
 
 | Hosts | Needed for |
 |-------|------------|
-| `ai.google.dev` | Gemma docs and license page |
+| `gemma.ai` | Gemma docs and license page (`ai.google.dev/gemma/...` is allowed but redirects here) |
 | `blog.google`, `developers.googleblog.com`, `android-developers.googleblog.com`, `deepmind.google` | Google's Tensor, LiteRT and Gemma announcements |
 | `source.android.com` | Android platform docs (`developer.android.com` is reachable) |
+| `discuss.huggingface.co` | A forum thread on download hosts (the official docs page was read instead) |
 | `docs.rs` | Crate docs (the crate source was read instead) |
 | `www.reddit.com`, `news.ycombinator.com`, `arxiv.org` | Field reports and model papers |
 | `liquid.ai`, `docs.liquid.ai`, `openbmb.cn`, `modelscope.cn`, `qwenlm.github.io` | Model vendors' own pages (Hugging Face cards were read instead) |
+
+`ai.google.dev` was re-checked after the owner allowed it: its LiteRT-LM pages redirect to the developers.google.com
+pages already read, so no LiteRT-LM claim changes.
 
 Device specs rest on search summaries, which the owner accepts (§2 H). Not verified: third-party reports of PowerVR misdetection and an E4B crash on Tensor G5
 (LiteRT-LM #1681, #2566; LiteRT #12636; search summaries only); template quality of the community conversions.
@@ -555,17 +702,21 @@ reading the files. Gallery was read, not built or run. No model was run.
 
 ## 10. Suggested next steps
 
-1. Update `pid-u6m1`, spec §7.5 and its "Process layout" proposal, which accepts in-process inference (process split,
-   Pixel 11, NPU in releases, context limits, the content-part protocol of §7.1).
+1. Update `pid-u6m1`, spec §7.5 and its "Process layout" proposal, which accepts in-process inference and a catalog
+   shipped in the app: engine processes and isolation (§7.3), the recommended list plus any Hugging Face file (§7.2),
+   Pixel 11, NPU in releases, context limits, the content-part protocol (§7.1). Get the owner's answer on J and K.
 2. **Spike on the phone, before design.** First the zero-code check: Gallery with Gemma 4 E2B on GPU (§5). Then a
    throwaway harness with Gemma 4 E2B: GPU and CPU on LiteRT-LM (through the C API from Rust, which also tests that
    route), CPU on llama.cpp, at 8K context or more, with speed, peak memory and the 100-case tool set. Run the tool set
-   on MiniCPM5-2B and Qwen3.5 4B (and Bolt E2B) too, then E4B's peak memory. This is spike 3.1 plus spike 3.2. The NPU
+   on MiniCPM5-2B and Qwen3.5 4B (and Bolt E2B) too, then E4B's peak memory. This is spike 3.1 plus spike 3.2. Also load a model from a passed descriptor in an isolated service on both
+   runtimes (§7.3), and calibrate the fit estimate (§7.2). The NPU
    (including its real context limit) can be measured with the NPU ticket; keep NPU speed numbers out of the repo.
 3. Measure v2's real system prompt and tool schema size; set the context target from it, and decide what the NPU path
    needs (§6).
-4. Then, as separate tickets: download library; `ModelEngine`, `:engine` process and llama.cpp; LiteRT-LM engine with
-   GPU and CPU fallback; pi-ai provider and UI; catalog and pin script. **After GPU works:** NPU support (runtime
+4. Then, as separate tickets: download library with the redirect check; `ModelEngine`, the isolated engine service and
+   llama.cpp (with the `llama-cpp-2` descriptor loading); LiteRT-LM engine with GPU and CPU fallback; pi-ai provider and
+   UI; recommended list and pin script; "add from Hugging Face" (resolve, inspect, fit, tool check), with tests that
+   only the UI can start a download. **After GPU works:** NPU support (runtime
    libraries, exact-SoC matching, fallback, disclaimer, context profile). Later: move to `llama-cpp-2` 0.1.162 and
    evaluate the watch list.
 5. Follow-up: image input (§7.1).
@@ -579,6 +730,12 @@ reading the files. Gallery was read, not built or run. No model was run.
 - AI Edge Gallery: <https://github.com/google-ai-edge/gallery> `@8f9a716`, and its
   [1.0.25 release](https://github.com/google-ai-edge/gallery/releases/tag/1.0.25).
 - Models: the Hugging Face repos named in §5.
+- Hugging Face (read 2026-12-25): docs `hub/models-downloading` (proxy and firewall hosts), `hub/rate-limits`,
+  `hub/models-gated`, `hub/security-tokens`, `.well-known/openapi.md`, `.well-known/meta.json`; live `/api/models` and
+  `/resolve` responses.
+- AOSP `platform/system/sepolicy` `main`, `private/isolated_app_all.te`.
+- `llama-cpp-2` and `llama-cpp-sys-2` 0.1.161 sources from crates.io; LiteRT-LM v0.21.0 `c/engine.h`, `c/model_info.h`,
+  `schema/model_info/`.
 - Google's docs (read 2026-12-25): <https://developers.google.com/edge/litert/next/npu>, `.../next/litert_lm_npu`,
   `.../next/tensor-sdk`, `.../next/gpu`, and <https://developers.google.com/edge/litert-lm/android>, `.../overview`,
   `.../cpp`.
