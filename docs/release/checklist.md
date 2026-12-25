@@ -21,10 +21,10 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
 - [ ] **Dependencies (W8).** Bump `webpki-roots` (`core/Cargo.toml`) and the bundled packages (`runtime-js`: pi-ai,
   Pi Durable, pi-mcp, A2UI) to their latest versions within the exact-pin policy. Record the versions for the release
   notes.
-- [ ] **Full suite (release-blocking).** Run the "Full test suite" workflow (`.github/workflows/full.yml`) on the
-  commit to release, with the Android section. It sets `PIDROID_REQUIRE_AUDIT=1` (`cargo deny`, `npm audit`) and checks,
-  in the built APK,
-  the known limits and third-party notices (G21; Settings → About → Third-party notices, Decision 27).
+- [ ] **Tests (release-blocking).** In two cloud sessions at once, on the commit to release; record its SHA.
+  - Suite: `PIDROID_REQUIRE_AUDIT=1 mise exec -- scripts/test.sh`, with the Android section.
+  - Journeys and self-tests: `mise exec -- scripts/emulator-selftest.sh all` and
+    `mise exec -- scripts/emulator-selftest.sh ui`.
 - [ ] **Data compatibility (release-blocking from the second release).** Data written by the last release opens:
   its data-dir fixture (`core/pidroid-core/tests/fixtures/datadir-<version>/`) passes, and every format changed since
   has a migration (`AGENTS.md`, "Data compatibility").
@@ -57,27 +57,42 @@ to one with no `v<versionName>` tag, the "Release" workflow (`.github/workflows/
 - fails if the APK is unsigned;
 - runs `scripts/release-check.sh` (R1, release-blocking): manifest, libraries, ABI and certificate, against the
   committed `RELEASE_CERT_SHA256` (`scripts/release-check.sh`, also in `README.md`);
-- creates the GitHub Release and its tag `v<versionName>` on the merged commit (Obtainium reads it), with
-  `pidroid-<version>.apk`, the unstripped native libraries (`pidroid-<version>-symbols.zip`, to symbolicate crash
-  reports) and notes holding the version's `docs/CHANGELOG.md` entry, then the APK's and the certificate's SHA-256.
-  A version to be published with no entry fails the run before the build.
+- saves a **draft** GitHub Release `v<versionName>` on the merged commit, with `pidroid-<version>.apk`, the unstripped
+  native libraries (`pidroid-<version>-symbols.zip`, to symbolicate crash reports) and notes holding the version's
+  `docs/CHANGELOG.md` entry, then the APK's and the certificate's SHA-256. A version with no entry fails the run
+  before the build.
 
 A manual run ("Run workflow", from any branch) builds and checks the same APK as a workflow artifact (kept 7 days),
-with no release. With `publish` set, on `main`, it releases the current `versionName` if it has no release yet: for the
-first release (2.0.0, already the version on `main`) or to retry a failed release run.
+with no release. With `publish` set, on `main`, it drafts the release of the current `versionName` if that is not
+published: for a failed release run, or after a fix to the code of a draft. A new draft replaces the version's
+older one, notes and all. Delete the draft of a version you give up.
 
-- [ ] The run passed; edit the release notes to add the known limits (`docs/release/known-limits.md`).
+## 3. Publish (while the draft builds)
 
-## 3. After the release
+- [ ] **Tests on the released commit (release-blocking).** The suite, journeys and self-tests of section 1 need no
+  rerun if they passed on a commit that differs only in `versionName` and `docs/CHANGELOG.md`:
+  `git diff --stat <tested> <released>` lists no file but `docs/CHANGELOG.md` and
+  `ui/android/app/build.gradle.kts`, and `git diff <tested> <released> -- ui/android/app/build.gradle.kts` changes only
+  the `versionName` line. Run the audits either way:
+  `PIDROID_REQUIRE_AUDIT=1 mise exec -- scripts/test.sh --only deny,npm-audit`.
+- [ ] **Upgrade test (release-blocking).** On the released commit: `mise exec -- scripts/emulator-release.sh` (data
+  survives the update from the last release; the release starts, updated and fresh).
+- [ ] **Known limits.** The "Release" run passed; add `docs/release/known-limits.md` to the draft's notes.
+- [ ] **Publish** the draft, which creates the tag `v<version>` (Obtainium then sees the release): the owner taps
+  "Publish release", or the agent sends `draft=false` to the draft's id
+  (`gh api repos/garyp/pidroid/releases` lists it):
+  `gh api -X PATCH repos/garyp/pidroid/releases/<id> -F draft=false`.
 
+## 4. After the release
+
+- [ ] **Keep the APKs for the next upgrade test:** `mise exec -- scripts/emulator-release.sh --save <version>`. A
+  missing set is built from the tag by the next test, which takes a full build longer.
 - [ ] **First release only:** capture the data-dir fixture
   (`bash scripts/capture-datadir-fixture.sh <version>` into `core/pidroid-core/tests/fixtures/datadir-<version>/`,
   never overwriting an older one) and record the format versions.
 - [ ] **On the Pixel:** install the APK from the release (an update over the last release keeps its data). Run
   `ui/android/README.md` items 38, 39, 39a and 40 (owner, 2026-12-21: after the release, not blocking it). Never
   install a throwaway-signed `app.pidroid` on a phone (G15).
-- [ ] The update path: `scripts/emulator-release.sh --update` (the throwaway-key rehearsal: data survives an update; a
-  different key is refused).
 
 ## Before a wider release
 

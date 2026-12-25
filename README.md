@@ -126,7 +126,7 @@ During development, run focused tests: `cargo nextest run -p <crate>` in `core/`
 `flutter test` in `ui/`.
 
 On-device checks run on emulators via `scripts/emulator-selftest.sh <suite>` (the debug APK's in-app self-tests)
-and `scripts/emulator-release.sh` (a signed-release rehearsal). See [ui/android/README.md](ui/android/README.md)
+and `scripts/emulator-release.sh` (the upgrade test from the last release). See [ui/android/README.md](ui/android/README.md)
 for build types (debug, dev, release) and [ui/android/TESTING.md](ui/android/TESTING.md) for device testing.
 `scripts/release-check.sh` vets a release APK; the release steps are in
 [docs/release/checklist.md](docs/release/checklist.md).
