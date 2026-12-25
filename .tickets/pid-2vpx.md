@@ -65,3 +65,7 @@ task 5941 p.pidroid.debug state=S utime=963 stime=43 wchan=futex_wait_queue
 task 5968 RenderThread state=R utime=41 stime=1400 wchan=0
 task 5975 1.raster state=R utime=159 stime=1481 wchan=0
 ```
+
+**2026-12-25T08:26:31Z**
+
+Owner, 2026-12-25: on a real phone, the back gesture with the composer open in a chat worked fine over a few tries. Taken to be the released 2.1.0, which does not have PR #185's composer, and no approval waiting was mentioned, so this does not by itself meet the check before 2.2.0.
