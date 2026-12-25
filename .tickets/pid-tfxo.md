@@ -6,7 +6,7 @@ links: [pid-jlkp, pid-0g0f]
 created: 2026-12-17T14:44:50Z
 type: task
 priority: 2
-parent: pid-0bg8
+parent: pid-40lr  # Daily reliability and small fixes (2.2.0)
 tags: [ext-providers, tinfoil, owner, tests]
 ---
 # Live check of web_search and web_fetch with a real Tinfoil key
@@ -71,3 +71,7 @@ Owner, 2026-12-25, released 2.1.0: a results-mode search showed one approval car
 **2026-12-25T10:47:18Z**
 
 2026-12-25 (code review of pid-0g0f): answer mode sends web_search_options.external_web_access: false so the chat model opens no page. This is unverified against the real server (taken from docs.tinfoil.sh/guides/web-search.md): check that a real answer-mode request reads no page.
+
+**2026-12-25T11:21:10Z**
+
+Before 2.2.0 is released (product manager, 2026-12-25): on a 2.2.0 build with a real Tinfoil key, check that answer mode with external_web_access: false opens no page, along with the fetch card and its single approval. The other checks above may follow.
