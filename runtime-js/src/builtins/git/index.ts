@@ -24,7 +24,8 @@ import {
 } from "../../approvals.ts";
 import { toolPath } from "../../tool-paths.ts";
 import { createPullRequest, isValidationError, openPullRequest, pullRequestUrl, updatePullRequest } from "./pull-request.ts";
-import { addKeepingSymlinks, envFs } from "./fs.ts";
+import { envFs } from "../../iso-fs.ts";
+import { addKeepingSymlinks } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */

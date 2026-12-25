@@ -1,6 +1,6 @@
 ---
 id: pid-rl03
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T08:39:06Z
@@ -17,3 +17,9 @@ After an app update PiDroid adds the new version's source to /files/repos/pidroi
 
 On a 2.1.0 data dir updated to 2.2.0, an untouched source folder is at the new shipped commit; any folder with user work is byte-for-byte unchanged apart from added objects and refs, and the Inbox and the agent both learn it is behind. The design doc records the change to D6. Shown working on a run.cloud emulator.
 
+
+## Notes
+
+**2026-12-25T11:16:18Z**
+
+Shown on a run.cloud emulator upgrading a v2.1.0 debug build: an untouched folder moved to the new commit (first start 339 ms, normal start 0 ms); an edited README stayed, with one Inbox item and the agent's note; the agent caught up through the git tool, keeping the edit, and the note went away.

@@ -13,7 +13,9 @@ files under `runtime-js/src/` are.
    example `runtime-js/src/builtins/fs-search/index.ts`. Edit the files with the file tools, add files by creating them
    and delete files with `git rm`. A built-in's `package.json` is editable, but its `name` must equal its directory.
 2. Commit with the `git` tool, on any branch. The commit must be based on the version of PiDroid that is installed:
-   after an update, rebase onto the newest `pidroid-base-*` tag.
+   after an update, rebase onto the newest `pidroid-base-*` tag. If the update carried installed changes over
+   (`refs/pidroid/rebased/<12 hex digits>` of the new version exists) and your branch lacks them, start from that ref,
+   or your change would drop them.
 3. Call `propose_source_change` with a short description (at most 300 characters) and, if the commit is not `HEAD`,
    a `ref`: a branch, a tag or a 40-digit commit id. PiDroid takes the commit's `runtime-js/src`, builds it, and runs a
    smoke test in a sandbox: boot, one turn, one tool call, one A2UI render, the tool views and the built-in names. A
@@ -56,14 +58,28 @@ lacks it, `fetch` `origin/main`, check it out on a new branch and `cherryPick` y
 
 ## After a PiDroid update
 
-When PiDroid is updated, the commits that were installed are replayed onto the new version's code at first start. When
-they apply cleanly, they are installed again without asking, and the working copy gets the result as
-`refs/pidroid/rebased/<12 hex digits of the new base commit>`. When they conflict, the new code runs without them and
-the Inbox asks the user to have you rebase onto the new `pidroid-base-<12 hex digits>` tag. The new base is already in
-the working copy, so the rebase needs no network: create a branch at that tag (the `git` tool's `branch` with `object`
-set to the tag), `checkout` that branch, then `cherryPick` each of your commits onto it, oldest first, and propose the
-result as usual. When the Inbox names a `refs/pidroid/rebased/...` ref instead, PiDroid has
-already carried your commits over: start your branch there.
+If your branch had nothing of yours, PiDroid moves it to the new version at first start. Otherwise the folder stays as it
+was, the Inbox says why, and your instructions say that the folder is behind: its files may be outdated. The new version
+is already in the repository under the tag `pidroid-base-<12 hex digits of its commit>`, so catching up needs no network.
+
+To only read the current code, leave the folder alone and read from the tag: with the `git` tool, `resolveRef` with
+`{ref: "pidroid-base-..."}` gives its commit, `listFiles` with `{ref: "pidroid-base-..."}` lists its files, and
+`readBlob` with `{oid: <that commit>, filepath}` reads one.
+
+To bring the folder up to date, ask the user first unless they asked you to, and keep all of their work:
+
+1. Commit changes that are not committed to a new branch (ask before you do).
+2. Move untracked files that are in the way only with their consent. Never use `force`.
+3. If the ref `refs/pidroid/rebased/<12 hex digits>` exists for the new version, PiDroid has already carried the
+   installed commits over: create your branch at it, `checkout` it, and `cherryPick` onto it only the commits it lacks.
+4. Otherwise create a branch at the tag (`branch` with `object` set to the tag), `checkout` it, and `cherryPick` each of
+   the user's commits onto it, oldest first. Do not pass `checkout` to `branch`: that moves `HEAD` without the files.
+
+`merge` and `pull` cannot do this: the versions share no history on the phone.
+
+PiDroid also replays the commits that were installed onto the new version's code at first start. When they apply cleanly,
+they are installed again without asking, and the working copy gets the result as `refs/pidroid/rebased/...`. When they
+conflict, the new code runs without them and the Inbox asks the user to have you rebase them.
 
 ## Limits
 

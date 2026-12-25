@@ -346,6 +346,71 @@ pub fn non_tree_on_path(
     Ok(None)
 }
 
+/// Every entry of `commit`'s tree that is not itself a tree, by its path: the object and the kind of entry. No blob is
+/// read. A tree with an unsafe path component or a path that is not UTF-8 is refused, and one over the walk caps is
+/// `TooLarge`.
+pub fn tree_listing(
+    repo: &gix::Repository,
+    commit: ObjectId,
+) -> Result<BTreeMap<String, (ObjectId, EntryKind)>, GitError> {
+    let tree = read_commit(repo, commit)?.tree;
+    check_tree_names(repo, tree, 0)?;
+    let mut out = BTreeMap::new();
+    list_tree(repo, tree, "", 0, &mut Walk::default(), &mut out)?;
+    Ok(out)
+}
+
+fn list_tree(
+    repo: &gix::Repository,
+    tree: ObjectId,
+    dir: &str,
+    depth: usize,
+    walk: &mut Walk,
+    out: &mut BTreeMap<String, (ObjectId, EntryKind)>,
+) -> Result<(), GitError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(GitError::TooLarge);
+    }
+    for entry in walk.tree(repo, tree)?.entries {
+        let name = entry
+            .filename
+            .to_str()
+            .map_err(|_| GitError::Refused("a path is not UTF-8".into()))?;
+        let path = if dir.is_empty() {
+            name.to_string()
+        } else {
+            format!("{dir}/{name}")
+        };
+        if entry.mode.is_tree() {
+            list_tree(repo, entry.oid, &path, depth + 1, walk, out)?;
+        } else {
+            out.insert(path, (entry.oid, entry.mode.kind()));
+        }
+    }
+    Ok(())
+}
+
+/// The content of the blob `id`, checked against its hash.
+pub(crate) fn read_blob(repo: &gix::Repository, id: ObjectId) -> Result<Vec<u8>, GitError> {
+    read_kind(repo, id, Kind::Blob)
+}
+
+/// Whether `id` is in one of the pack indexes of the git directory `git_dir`. A loose object does not count.
+pub(crate) fn in_a_pack(git_dir: &Path, id: ObjectId) -> Result<bool, GitError> {
+    for entry in std::fs::read_dir(git_dir.join("objects").join("pack"))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "idx")
+            && gix::odb::pack::index::File::at(&path, id.kind())
+                .map_err(git)?
+                .lookup(id)
+                .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// How many files differ between the trees of commits `a` and `b` outside the directory `skip` (a `/`-separated path):
 /// a file that is added, removed, changed or whose mode changed counts once, and every file of a directory that only
 /// one side has counts. Compares entry ids and descends only into directories whose ids differ, so no blob is read.

@@ -990,6 +990,51 @@ async fn restore_with_matching_digest() {
     );
 }
 
+/// The restored source folder has not been looked at for the installed version.
+#[tokio::test]
+async fn restoring_files_forgets_the_source_folder_record() {
+    let src = source().await;
+    let dest = src.tmp.path().join("restored");
+    restore(&dest, &src.archive()).unwrap();
+    let record = dest.join("js/working-copy.json");
+    std::fs::write(
+        &record,
+        r#"{"done":"0123456789012345678901234567890123456789"}"#,
+    )
+    .unwrap();
+    restore(&dest, &src.archive()).unwrap();
+    assert!(!record.exists());
+}
+
+/// Cut at any point, a restore leaves the record with the folder it is about: both replaced, or neither.
+#[tokio::test]
+async fn an_interrupted_restore_keeps_the_record_with_its_folder() {
+    let src = source().await;
+    let root = src.tmp.path().join("restored");
+    restore(&root, &src.archive()).unwrap();
+    let record = root.join("js/working-copy.json");
+    let mut committed = 0;
+    for moves in 1.. {
+        std::fs::write(&record, "{}").unwrap();
+        let res = export::debug_restore_interrupted(
+            &root,
+            &src.archive(),
+            PASS,
+            confirmed(&src.archive()),
+            &DATA.into_iter().collect(),
+            moves,
+        );
+        if res.is_ok() {
+            break;
+        }
+        let rolls_back = root.join(".replaced").exists();
+        drop(DataDir::open(root.clone()).unwrap());
+        assert_eq!(record.exists(), rolls_back, "moves {moves}");
+        committed += usize::from(!rolls_back);
+    }
+    assert_eq!(committed, 1, "one cut falls after the commit");
+}
+
 #[test]
 fn user_messages() {
     let cases = [
@@ -2928,7 +2973,8 @@ fn an_interrupted_partial_restore_rolls_back() {
                 &parts(&chosen),
                 moves,
             );
-            if stopped.is_ok() {
+            // Nothing aside: it is over, or was cut after it committed.
+            if stopped.is_ok() || !b.join(".replaced").exists() {
                 break;
             }
             drop(DataDir::open(b.clone()).unwrap());

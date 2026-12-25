@@ -9,11 +9,17 @@
 //! naming the commit whose parents are not in the pack (the shipped commit itself in a clean build, its parent in a
 //! dirty one), so git does not look for the missing history.
 //!
+//! The store's packs are exactly the packs PiDroid shipped: [`seed`] is the only thing that writes a pack there, and
+//! proposals are imported as loose objects. [`super::follow`] relies on this to tell a commit PiDroid shipped from one
+//! of the user's: a commit in a store pack is shipped. Anything that would write other packs there (pruning,
+//! repacking) has to mark shipped commits another way first.
+//!
 //! Rust checks out only in folders it created itself: the store has no work tree, and a new working copy is built in
 //! `<data>/js/working-copy.tmp` (Rust's own state, on the same file system as `/files`, which is `<data>/vfs/files`)
 //! and renamed into place, so a cut-off start leaves only that folder (removed by the next call). A working copy that already exists is the user's: Rust adds the pack's files, the `shallow` entry and
 //! the base tag to it, writing plain files only after checking that the directories involved are real directories,
-//! and touches nothing else (not `HEAD`, branches, the index, the configuration or the work tree).
+//! and touches nothing else (not `HEAD`, branches, the index, the configuration or the work tree). The one exception is
+//! [`super::follow`], which after an update moves a current branch that holds nothing of the user's.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -166,7 +172,7 @@ impl Shipped {
 }
 
 /// Removes a file, directory or symlink if it exists (never following a symlink).
-fn remove_any(path: &Path) -> io::Result<()> {
+pub(super) fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),
@@ -175,23 +181,23 @@ fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-fn is_real_dir(path: &Path) -> bool {
+pub(super) fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-fn exists(path: &Path) -> bool {
+pub(super) fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
 /// Creates a new file at `path`, replacing whatever entry is there: a planted symlink is removed, never written
 /// through, and `create_new` refuses to open one that appears in between.
-fn create_new_file(path: &Path) -> io::Result<File> {
+pub(super) fn create_new_file(path: &Path) -> io::Result<File> {
     remove_any(path)?;
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 /// Writes `bytes` to `dest` through a temporary file beside it, syncing both.
-fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = dest.with_extension("pidroid-tmp");
     let mut f = create_new_file(&tmp)?;
     f.write_all(bytes)?;
@@ -303,7 +309,7 @@ fn add_pack(shipped: &Shipped, packs: &Path) -> io::Result<bool> {
 }
 
 /// Whether the repository (`git_dir`) has the ref `refs/<dir>/<name>`, loose or packed.
-fn ref_exists_in(git_dir: &Path, dir: &[&str], name: &str) -> bool {
+pub(super) fn ref_exists_in(git_dir: &Path, dir: &[&str], name: &str) -> bool {
     let mut loose = git_dir.join("refs");
     for part in dir {
         loose.push(part);
@@ -326,7 +332,7 @@ fn ref_exists(git_dir: &Path, tag: &str) -> bool {
 /// links first; Android's SELinux policy refuses `link(2)` for app files (`EACCES`), so on `PermissionDenied` it
 /// falls back to `renameat2(RENAME_NOREPLACE)` ([`rename_no_replace`](crate::rename::rename_no_replace)),
 /// which is just as create-only.
-fn link_new(tmp: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn link_new(tmp: &Path, to: &Path) -> io::Result<()> {
     let result = match fs::hard_link(tmp, to) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => rename_new(tmp, to),
         r => r,
@@ -400,7 +406,7 @@ pub enum RebasedReport {
 }
 
 /// The commit the ref `refs/<dir>/<name>` of the repository (`git_dir`) names, loose or packed, if it has one.
-fn ref_value(git_dir: &Path, dir: &[&str], name: &str) -> Option<String> {
+pub(super) fn ref_value(git_dir: &Path, dir: &[&str], name: &str) -> Option<String> {
     let mut loose = git_dir.join("refs");
     for part in dir {
         loose.push(part);
@@ -422,7 +428,7 @@ fn ref_value(git_dir: &Path, dir: &[&str], name: &str) -> Option<String> {
 }
 
 /// Creates `dir` if it is missing; whether it is a real directory afterwards.
-fn ensure_real_dir(dir: &Path) -> io::Result<bool> {
+pub(super) fn ensure_real_dir(dir: &Path) -> io::Result<bool> {
     match fs::create_dir(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}

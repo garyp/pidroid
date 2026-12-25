@@ -1365,20 +1365,49 @@ async fn watchdog_begin(
     }
 }
 
-/// Installs the base and seeds the source repository from it ([`crate::jsbuild::install_base`]). A failure is
-/// logged and fails nothing here: [`load_js`] installs the base again and reports what is wrong with it.
-async fn seed_source_repository(data_dir: &DataDir) {
+/// Installs the base and seeds the source repository from it ([`crate::jsbuild::install_base`]), and returns the
+/// commit of PiDroid's source this app was built from. A failure is logged and fails nothing here: [`load_js`]
+/// installs the base again and reports what is wrong with it.
+async fn seed_source_repository(data_dir: &DataDir) -> Option<String> {
     let root = data_dir.root().to_path_buf();
     match tokio::task::spawn_blocking(move || crate::jsbuild::install_base(&root)).await {
-        Ok(Ok(_)) => {}
+        Ok(Ok(base)) => return Some(base.manifest.repo_commit),
         Ok(Err(e)) => log::error!(target: "pidroid::agent", "installing the base: {e}"),
         Err(e) => log::error!(target: "pidroid::agent", "installing the base: {e}"),
+    }
+    None
+}
+
+/// Moves the source folder to the version installed, or leaves the Inbox item saying why not owed
+/// ([`crate::jsbuild::follow`]), and says in `/resources` which commit that version is. Nothing here fails the start.
+async fn follow_source_folder(
+    data_dir: &DataDir,
+    repo_commit: String,
+    disk: &crate::disk_space::DiskSpace,
+) {
+    let (root, vfs_root) = (data_dir.root().to_path_buf(), data_dir.vfs_root());
+    let disk = disk.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        if let Err(e) = crate::resources::write_source_info(&vfs_root, &repo_commit) {
+            log::error!(target: "pidroid::agent", "writing which source this app was built from: {e}");
+        }
+        let started = Instant::now();
+        let followed = crate::jsbuild::follow::follow(&root, &vfs_root.join("files"), &repo_commit, &disk);
+        log::info!(target: "pidroid::jsbuild", "source folder: follow_ms={}", started.elapsed().as_millis());
+        if let Err(e) = followed {
+            log::error!(target: "pidroid::agent", "moving the source folder to the new version: {e}");
+        }
+    })
+    .await;
+    if let Err(e) = done {
+        log::error!(target: "pidroid::agent", "moving the source folder to the new version: {e}");
     }
 }
 
 /// Reconciles the active overlay generation with the installed base ([`crate::jsbuild::reconcile_on_start`]) and files the
-/// one Inbox item it owes, if any. Nothing here fails the start: a reconciliation that cannot finish leaves the old
-/// generation active, and the load that follows reports what is wrong with it (the next start tries again).
+/// one Inbox item an update owes, if any: the reconciliation's, or else the one for a source folder that stayed behind.
+/// Nothing here fails the start: a reconciliation that cannot finish leaves the old generation active, and the load that
+/// follows reports what is wrong with it (the next start tries again).
 async fn reconcile_after_update(
     data_dir: &DataDir,
     candidate_env: Arc<crate::jsbuild::CandidateEnv>,
@@ -1402,18 +1431,48 @@ async fn reconcile_after_update(
         Ok(report) => report,
         Err(e) => {
             log::error!(target: "pidroid::agent", "reconciling PiDroid's code edits with the update: {e}");
-            return;
+            None
         }
     };
-    let Some(detail) = report.and_then(|r| r.notice_detail()) else {
+    if let Some(mut detail) = report.and_then(|r| r.notice_detail()) {
+        // The item for changes carried over says more when the source folder does not have them.
+        if detail["result"] == "applied" {
+            let vfs_files = data_dir.vfs_root().join("files");
+            let rebased = detail["rebased"].as_str().map(str::to_string);
+            let current = tokio::task::spawn_blocking(move || {
+                rebased.is_some_and(|r| crate::jsbuild::follow::is_current(&vfs_files, &r))
+            })
+            .await
+            .unwrap_or(false);
+            detail["current"] = current.into();
+        }
+        match policy.add_notice(NoticeKind::SourceUpdate, detail) {
+            Ok(_) => {
+                // Filed: the record that it was owed goes. A cut between the two files it again, once more. The item
+                // says how to catch up, so none is owed for the source folder.
+                let at = root.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::jsbuild::follow::clear_notice(&at);
+                    crate::jsbuild::clear_notice_record(&at);
+                })
+                .await;
+            }
+            Err(e) => log::error!(target: "pidroid::agent", "filing the notice: {e}"),
+        }
+        return;
+    }
+    // A check still to come has its own item: the folder's waits for it.
+    if crate::jsbuild::check_waiting(&root).is_some() {
+        return;
+    }
+    let Some(detail) = crate::jsbuild::follow::owed_notice(&root) else {
         return;
     };
     match policy.add_notice(NoticeKind::SourceUpdate, detail) {
         Ok(_) => {
-            // Filed: the record that it was owed goes. A cut between the two files it again, once more.
-            let at = root.clone();
             let _ =
-                tokio::task::spawn_blocking(move || crate::jsbuild::clear_notice_record(&at)).await;
+                tokio::task::spawn_blocking(move || crate::jsbuild::follow::clear_notice(&root))
+                    .await;
         }
         Err(e) => log::error!(target: "pidroid::agent", "filing the notice: {e}"),
     }
@@ -1706,7 +1765,10 @@ impl Agent {
         // watchdog does not see it.
         // The source repository (the store and the working copy) is seeded first: it comes from the base's shipped
         // pack, and the reconciliation reads the store.
-        seed_source_repository(&data_dir).await;
+        let repo_commit = seed_source_repository(&data_dir).await;
+        if let Some(repo_commit) = &repo_commit {
+            follow_source_folder(&data_dir, repo_commit.clone(), &cfg.disk).await;
+        }
         reconcile_after_update(
             &data_dir,
             candidate_env.clone(),

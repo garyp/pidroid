@@ -98,7 +98,8 @@ are not in git.
 - **Where it lives.** `/files/repos/pidroid`, where the `git` tool's clones go and where the conversation-folder
   picker looks, so a conversation can run in it. The first start unpacks the shipped pack there if the folder doesn't
   exist (a cheap file copy: the pack plus refs, `shallow` and a checkout of the tree). It is the user's: the user and
-  the agent can commit, branch and reset as in any repository. The VFS has no symlinks or file modes, so the
+  the agent can commit, branch and reset as in any repository. An update moves its current branch only when that loses
+  nothing of theirs (section 4). The VFS has no symlinks or file modes, so the
   checkout writes a symlink as a plain file holding its target and an executable as a plain file, and the working
   copy's config sets `core.symlinks` and `core.filemode` to false, as git does on such file systems. The index and
   every commit keep both modes; the `git` built-in's `add` keeps a staged symlink's mode as git does then.
@@ -167,15 +168,24 @@ based on `B1`):
 3. **No conflict:** the result is a new commit chain on `B2`, stored under the ref `pidroid/rebased/<new>`. Rust builds
    and smoke-tests its `runtime-js/src` exactly as a proposal, and if it passes, installs it as a new generation with no
    new approval (owner, 2026-12-16: "Install without asking after a clean rebase") and boots it. The Inbox says the
-   edits were carried over and names the ref. If the build or
+   edits were carried over and, when the source folder does not have them, to ask the assistant to bring it up to date
+   (`own-code.md` tells the agent about the ref). If the build or
    smoke test fails, the base runs alone and the Inbox says why, as a conflict would.
 4. **Conflict:** the new base boots alone, the edits are kept on their old commits, and the Inbox item names the
    conflicting commit and files. From that item, the agent rebases the branch itself with isomorphic-git
    (`cherryPick` with `abortOnConflict: false`, resolving the markers), and the result goes through section 3 as a
    normal proposal.
-5. **The user's branch** is left where it was. The Inbox item tells the agent to move it onto
-   `pidroid/rebased/<new>` (or rebase it, if it has commits that were never installed); a proposal from a branch not
-   based on the installed APK's base commit is refused with that instruction.
+5. **The user's branch** moves to `B2` only when it holds nothing of the user's: its tip is a shipped commit, the
+   index and tracked files equal it, nothing is where the new version adds a file, and no git operation is under way.
+   `jsbuild/follow.rs` does it, before step 2, once per shipped version: it stages the old and new blobs from Rust's
+   store, records the move, and then only renames and deletes in the work tree, without gix checkout or filters (the
+   folder's configuration is the agent's to write); a failed or cut-off move is finished or put back from what was
+   staged, and a journal is dropped without touching the folder once `HEAD` has left its branch or the branch holds
+   another commit. A commit is a
+   shipped one when it is in one of the store's packs, which only seeding writes. Otherwise the folder stays, the Inbox
+   says why (one item per update: the replay's, when there is one), and the agent's prompt says the folder is behind
+   (`source-edit`, comparing `HEAD` with `/resources/pidroid-source.json`). Commits the user made are never moved; a
+   proposal from a branch not based on the installed APK's base commit is refused.
 
 An interface-version change does not refuse the overlay by itself: the commits are replayed, built and smoke-tested
 as in any update, and set aside only if they conflict, fail that check, or name a host function this version no longer
@@ -229,7 +239,8 @@ Version bump, no migration.
   and never touches the working tree.
 - **D5:** A clean boot rebase that passes the build and smoke test installs with no new approval (owner,
   2026-12-16).
-- **D6:** The user's branch is never moved by Rust; the rebased chain gets its own ref.
+- **D6:** Rust moves the current branch at an update only when that loses nothing; the rebased chain still gets its own
+  ref. (Revised 2026-12-25, owner; was: Rust never moves the user's branch.)
 - **D7:** Dirty and unknown builds ship a commit that matches what they run; publishing moves the branch onto
   `origin/main` by cherry-picking.
 - **D8:** The first start grants always-allow writes on `/files/repos/pidroid`.

@@ -1,4 +1,4 @@
-// The isomorphic-git `fs` adapter (`src/builtins/git/fs.ts`) over a Node-backed `ExecutionEnv` in a temp directory,
+// The isomorphic-git `fs` adapter (`src/iso-fs.ts`) over a Node-backed `ExecutionEnv` in a temp directory,
 // then isomorphic-git itself over it.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -17,7 +17,8 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const bundled = path.join(tmp, "git-fs.mjs");
 await bundleNode({
   contents: [
-    'export { addKeepingSymlinks, envFs } from "./src/builtins/git/fs.ts";',
+    'export { addKeepingSymlinks } from "./src/builtins/git/fs.ts";',
+    'export { envFs } from "./src/iso-fs.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
@@ -228,4 +229,25 @@ test("symlink_and_executable_entries_survive_whole_tree_operations_over_the_vfs"
   } finally {
     useHost({});
   }
+});
+
+// The VFS allows 256 open readers, and isomorphic-git reads every file it compares at once (a checkout between two
+// versions of PiDroid reads hundreds).
+test("reads_are_bounded_however_many_are_asked_for", async () => {
+  let open = 0;
+  let most = 0;
+  const read = async path => {
+    most = Math.max(most, ++open);
+    await new Promise(r => setImmediate(r));
+    open--;
+    return path.endsWith("/missing") ? { ok: false, error: { code: "not_found", message: "no" } } : { ok: true, value: path };
+  };
+  const env = { readBinaryFile: read, readTextFile: read };
+  const { promises: f } = m.envFs(env, m.BACKGROUND_CONTEXT);
+  const { promises: other } = m.envFs(env, m.BACKGROUND_CONTEXT);
+  const paths = Array.from({ length: 400 }, (_, i) => `/r/${i % 7 === 0 ? "missing" : i}`);
+  const done = await Promise.allSettled(paths.flatMap(p => [f.readFile(p), other.readFile(p, "utf8")]));
+  assert.equal(done.length, 800);
+  assert.equal(done.filter(r => r.status === "rejected").length, 2 * paths.filter(p => p.endsWith("/missing")).length);
+  assert.ok(most <= 64, `${most} reads at once`);
 });

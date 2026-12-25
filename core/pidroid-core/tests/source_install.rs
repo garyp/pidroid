@@ -22,6 +22,7 @@ use pidroid_core::disk_space::DiskSpace;
 use pidroid_core::jsbuild::test_support::BaseConverter;
 use pidroid_core::jsbuild::InstallError;
 use pidroid_core::jsbuild::{list_generations, BaseManifest, GenMeta, GenerationStore, Overlay};
+use pidroid_core::runtime::{Message, SandboxError, SandboxJob, SandboxRuntime};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
@@ -1062,6 +1063,7 @@ async fn update_with_a_clean_change_carries_it_over() {
             "result": "applied",
             "base": &u.base.repo_commit[..12],
             "rebased": &u.base.repo_commit[..12],
+            "current": false,
         })]
     );
     assert!(agent
@@ -1975,4 +1977,127 @@ async fn builtin_run_version_follows_the_generation() {
         .unwrap();
     rig.booted(3).await;
     assert_eq!(version(), base);
+}
+
+/// Puts `rev` of the working copy into the store's and the copy's packs, as if an earlier PiDroid had shipped it, and
+/// checks it out on `main`.
+fn shipped_earlier(dir: &Path, rev: &str) {
+    let work = working_copy(dir);
+    let objects = git_env(&work, &["rev-list", "--objects", "-n1", rev], &[]);
+    let list = dir.join("pack-list");
+    std::fs::write(&list, objects + "\n").unwrap();
+    let ids = std::fs::File::open(&list).unwrap();
+    let out = std::process::Command::new("git")
+        .args(["pack-objects", "-q"])
+        .arg(dir.join("js/git/objects/pack/pack"))
+        .current_dir(&work)
+        .stdin(ids)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    git_env(&work, &["reset", "-q", "--hard", rev], &[]);
+}
+
+/// The source folder is behind because its branch holds the installed commits, which the update carries over: the
+/// user gets the reconciliation's item and no second one.
+#[tokio::test]
+async fn the_reconcile_item_replaces_the_behind_item() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let u = an_update(
+        dir.path(),
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    let work = working_copy(dir.path());
+    git_env(&work, &["reset", "-q", "--hard", u.tip()], &[]);
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "applied");
+    // The folder holds the change on the old version, so the item says it is not on the new one there.
+    assert_eq!(notices[0]["current"], false);
+    assert_eq!(git_env(&work, &["rev-parse", "HEAD"], &[]), u.tip());
+    within("close", agent.close()).await.unwrap();
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(update_notices(&agent).len(), 1);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A sandbox that cannot be started.
+struct NoSandbox;
+
+#[async_trait::async_trait]
+impl SandboxRuntime for NoSandbox {
+    async fn run(&self, _: SandboxJob) -> Result<Message, SandboxError> {
+        Err(SandboxError::Start("no sandbox".into()))
+    }
+}
+
+/// While the check of the installed edits cannot run, the folder's item waits, so the update gives one item.
+#[tokio::test]
+async fn the_behind_item_waits_for_a_deferred_check() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let u = an_update(
+        dir.path(),
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    let work = working_copy(dir.path());
+    git_env(&work, &["reset", "-q", "--hard", u.tip()], &[]);
+    let cfg = || {
+        let mut cfg = config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+        // The check of a candidate runs in the sandbox: without one it cannot run.
+        cfg.sandbox = Arc::new(NoSandbox);
+        cfg
+    };
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(update_notices(&agent), [] as [Value; 0]);
+    within("close", agent.close()).await.unwrap();
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "applied");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// The source folder's `main` moves to the new version while the installed generation, made from commits on another
+/// branch, is carried over as ever.
+#[tokio::test]
+async fn moving_the_branch_leaves_the_replay_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let u = an_update(
+        dir.path(),
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    let work = working_copy(dir.path());
+    git_env(&work, &["branch", "mine", u.tip()], &[]);
+    shipped_earlier(dir.path(), &u.old_base);
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(
+        git_env(&work, &["rev-parse", "main"], &[]),
+        u.base.repo_commit
+    );
+    assert_eq!(git_env(&work, &["rev-parse", "mine"], &[]), u.tip());
+    assert_eq!(git_env(&work, &["status", "--porcelain"], &[]), "");
+    assert_eq!(active_meta(dir.path()).base_commit, u.base.repo_commit);
+    let notices = update_notices(&agent);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["result"], "applied");
+    // `main` is at the new version, without the changes made on `mine`.
+    assert_eq!(notices[0]["current"], false);
+    within("close", agent.close()).await.unwrap();
 }

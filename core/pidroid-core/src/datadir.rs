@@ -321,6 +321,11 @@ pub(crate) fn roll_back_restore(root: &Path) -> std::io::Result<()> {
                 std::fs::rename(&old, &live)?;
             }
         }
+        // The source folder's record (`crate::jsbuild::follow`), set aside just before a restore commits.
+        let record = replaced.join(crate::jsbuild::follow::RECORD_PATH);
+        if record.symlink_metadata().is_ok() {
+            std::fs::rename(&record, root.join(crate::jsbuild::follow::RECORD_PATH))?;
+        }
         sync_dir(root)?;
         std::fs::remove_dir_all(&replaced)?;
     }
