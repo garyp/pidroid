@@ -39,6 +39,9 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   Omit an empty section. Summarize: no list of commits or PRs. End each entry with the tickets and PRs it comes
   from, as `(pid-ab12, #123)`: those that apply, one or both.
 
+  In the same PR, the agent checks `docs/release/known-limits.md` against the same changes and updates it for limits
+  added, changed or gone.
+
   `scripts/changelog-section.sh <version>` prints the release notes' text. A `versionName` already on `main` but never
   released gets its entry the same way, followed by a manual "Release" run with `publish`.
 - [ ] **No older draft.** Before bumping, publish or delete every unpublished draft
@@ -78,11 +81,11 @@ The released commit is the one the "Release" run built: the version PR's merge c
 commit. Check it out for the tests below (`git fetch origin main && git checkout <released>`).
 
 - [ ] **Tests on the released commit (release-blocking).** The suite, journeys and self-tests of section 1 need no
-  rerun if they passed on a commit that differs only in `versionName` and `docs/CHANGELOG.md`:
-  `git diff --stat <tested> <released>` lists no file but `docs/CHANGELOG.md` and
+  rerun if they passed on a commit that differs only in `versionName`, `docs/CHANGELOG.md` and
+  `docs/release/known-limits.md`: `git diff --stat <tested> <released>` lists no file but those two documents and
   `ui/android/app/build.gradle.kts`, and `git diff <tested> <released> -- ui/android/app/build.gradle.kts` changes only
   the `versionName` line. Skipping also needs the version PR's CI to have passed, including "Flutter format, analyze
-  and test", whose UI tests render `docs/CHANGELOG.md`; then run `scripts/changelog-section-test.sh`. Run the audits
+  and test", whose UI tests render both documents; then run `scripts/changelog-section-test.sh`. Run the audits
   either way:
   `PIDROID_REQUIRE_AUDIT=1 mise exec -- scripts/test.sh --only deny,npm-audit`.
 - [ ] **Upgrade test (release-blocking).** On the released commit: `mise exec -- scripts/emulator-release.sh` (data

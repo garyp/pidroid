@@ -2,7 +2,7 @@
 
 PiDroid runs an AI agent on your phone. It keeps your keys and sign-ins away from the AI, and it asks you before
 the AI reaches anything you have not allowed. Some risks remain. This page lists what you accept when you use
-PiDroid 2.0.
+PiDroid.
 
 ## The AI and what you allow it
 
