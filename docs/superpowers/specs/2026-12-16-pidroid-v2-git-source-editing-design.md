@@ -177,7 +177,13 @@ based on `B1`):
    `pidroid/rebased/<new>` (or rebase it, if it has commits that were never installed); a proposal from a branch not
    based on the installed APK's base commit is refused with that instruction.
 
-An interface-version change still refuses the whole overlay, as today, and goes to step 4 with every commit listed.
+An interface-version change does not refuse the overlay by itself: the commits are replayed, built and smoke-tested
+as in any update, and set aside only if they conflict, fail that check, or name a host function this version no longer
+has (the smoke suite answers host calls with stand-ins, so it does not notice one). Those names are listed in
+`RETIRED_HOST_FUNCTIONS` (`core/pidroid-core/src/jsbuild/host_compat.rs`), which `tests/interface_pin.rs` keeps
+complete against `tests/host_functions.txt`, every name a release has had. A function whose arguments or reply change
+keeps passing this check, so give an incompatible one a new name. As in any update, an edited feature can pass the
+check and still fail when used.
 
 The rest of today's setup step stays as it is: the write order that lets a start cut off anywhere rerun cleanly, a
 check that could not run (converter timeout, full disk) deferring to the next start without parking anything, and

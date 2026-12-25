@@ -11,7 +11,7 @@ pub const DURABLE_VERSION: &str = env!("PIDROID_DURABLE_VERSION");
 /// wire types ([`crate::wire`]). The JS side has the same number (`runtime-js/src/interface-version.ts`,
 /// exported by the entry as `interfaceVersion()`). A runtime child's `Start` answer carries it
 /// and the core refuses a child that differs; the core refuses JavaScript whose number differs
-/// (this is what refuses an edited overlay). Bump both when `core/pidroid-core/tests/interface_pin.rs`
+/// (a user's edit that changes it, say). Bump both when `core/pidroid-core/tests/interface_pin.rs`
 /// fails, then update `interface.pin`.
 pub const INTERFACE_VERSION: u32 = 7;
 
