@@ -1,6 +1,6 @@
 ---
 id: pid-tv97
-status: in_progress
+status: closed
 parent: pid-40lr
 deps: []
 links: [pid-0g0f, pid-tdtg, pid-uh8i]
@@ -51,3 +51,7 @@ Priority raised to 1.
 
 2.2.0 release note: "An extension can no longer replace how another extension's or a built-in tool runs. It can still
 change the tool's description and input before you approve. A change made after you approve is refused."
+
+**2026-12-25T15:30:29Z**
+
+2026-12-25: approved_input_holds passed on a run.cloud x86_64 emulator (mock model), with set_key_boots and web_search_asks_first. It found that an extension of only wraps or tasks was refused at load (also on main before this work); fixed, with a test. Not run: the full scripts/test.sh.
