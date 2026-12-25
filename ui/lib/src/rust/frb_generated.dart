@@ -5043,8 +5043,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiLive dco_decode_ui_live(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return UiLive(
       busy: dco_decode_bool(arr[0]),
       streaming: dco_decode_opt_String(arr[1]),
@@ -5053,6 +5053,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       failure: dco_decode_opt_String(arr[4]),
       slots: dco_decode_list_ui_slot(arr[5]),
       agent: dco_decode_opt_box_autoadd_ui_chat_agent(arr[6]),
+      loaded: dco_decode_bool(arr[7]),
     );
   }
 
@@ -7480,6 +7481,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_failure = sse_decode_opt_String(deserializer);
     var var_slots = sse_decode_list_ui_slot(deserializer);
     var var_agent = sse_decode_opt_box_autoadd_ui_chat_agent(deserializer);
+    var var_loaded = sse_decode_bool(deserializer);
     return UiLive(
       busy: var_busy,
       streaming: var_streaming,
@@ -7488,6 +7490,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       failure: var_failure,
       slots: var_slots,
       agent: var_agent,
+      loaded: var_loaded,
     );
   }
 
@@ -9901,6 +9904,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.failure, serializer);
     sse_encode_list_ui_slot(self.slots, serializer);
     sse_encode_opt_box_autoadd_ui_chat_agent(self.agent, serializer);
+    sse_encode_bool(self.loaded, serializer);
   }
 
   @protected

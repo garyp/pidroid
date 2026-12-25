@@ -541,7 +541,7 @@ void main() {
 
     // While a run works, no Retry.
     gateway.liveController.add(
-      const UiLive(busy: true, failure: 'interrupted', slots: []),
+      const UiLive(busy: true, failure: 'interrupted', slots: [], loaded: true),
     );
     await tester.pumpAndSettle();
     expect(find.text('Retry'), findsNothing);

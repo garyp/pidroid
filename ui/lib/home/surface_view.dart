@@ -74,6 +74,7 @@ class SurfaceView extends StatefulWidget {
     this.footer,
     this.onRemove,
     this.framed = true,
+    this.framePadding = AgentContentFrame.defaultPadding,
     this.surfaceKey,
     this.conversationId,
     this.forwardErrors = false,
@@ -122,6 +123,9 @@ class SurfaceView extends StatefulWidget {
   /// already holds it (a tool view inside its row's frame), so there is one frame and one
   /// height cap.
   final bool framed;
+
+  /// The space between that frame and the surface.
+  final EdgeInsets framePadding;
 
   @override
   State<SurfaceView> createState() => _SurfaceViewState();
@@ -431,7 +435,9 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       builder: _markdown,
       child: A2uiSurface(key: ObjectKey(model), surface: model),
     );
-    final frame = widget.framed ? AgentContentFrame(child: content) : content;
+    final frame = widget.framed
+        ? AgentContentFrame(padding: widget.framePadding, child: content)
+        : content;
     return SurfaceErrorScope(
       // A new surface starts unbroken.
       key: ObjectKey(model),

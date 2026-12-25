@@ -92,6 +92,19 @@ UiConversation conversation(
   conversationId: conversationId,
 );
 
+/// The components of the `status-line` built-in's segment
+/// (`runtime-js/src/builtins/status-line/index.ts`).
+const statusSegment = r'''[
+  {"id":"root","component":"Button","variant":"borderless","child":"row",
+   "action":{"functionCall":{"@call":"openModelPicker","args":{}}}},
+  {"id":"row","component":"Row","align":"center","children":["provider","line"],
+   "@accessibility":{"label":{"@path":"/app/conversation/statusSpoken"}}},
+  {"id":"provider","component":"Text","variant":"caption","@accessibility":{"hidden":true},
+   "text":{"@path":"/app/conversation/providerLabel"}},
+  {"id":"line","component":"Text","variant":"caption","@accessibility":{"hidden":true},
+   "text":{"@call":"formatString","args":{"value":"${/app/conversation/folderPrefix}${/app/conversation/modelLabel}${/app/conversation/statsSuffix}"}}}
+]''';
+
 UiLive live({
   List<UiSlot> slots = const [],
   String? streaming,
@@ -99,6 +112,7 @@ UiLive live({
   int? retryAtMs,
   String? failure,
   UiChatAgent? agent,
+  bool loaded = true,
 }) => UiLive(
   busy: slots.isNotEmpty || streaming != null,
   streaming: streaming,
@@ -107,6 +121,7 @@ UiLive live({
   failure: failure,
   slots: slots,
   agent: agent,
+  loaded: loaded,
 );
 
 UiApproval fsApproval({

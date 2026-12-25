@@ -48,7 +48,7 @@ test("status_line_sets_model_segment_at_boot", async () => {
   assert.equal(call.surface.catalogId, undefined, "the default catalog, pidroid-app");
   const components = JSON.stringify(call.surface.components);
   assert.ok(components.includes("openModelPicker"));
-  for (const field of ["providerLabel", "folderPrefix", "modelLabel", "statsSuffix"]) {
+  for (const field of ["providerLabel", "folderPrefix", "modelLabel", "statsSuffix", "statusSpoken"]) {
     assert.ok(components.includes(`/app/conversation/${field}`), field);
   }
   assert.ok(call.surface.components.some(c => c.id === "root"));

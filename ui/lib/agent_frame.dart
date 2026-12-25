@@ -10,7 +10,17 @@ import 'package:material_ui/material_ui.dart';
 /// screen (a bounded [SingleChildScrollView], api.flutter.dev `SingleChildScrollView`).
 /// Text rows pass `capped: false`: the box sizes to its content and the feed scrolls.
 class AgentContentFrame extends StatefulWidget {
-  const AgentContentFrame({super.key, required this.child, this.capped = true});
+  const AgentContentFrame({
+    super.key,
+    required this.child,
+    this.capped = true,
+    this.padding = defaultPadding,
+  });
+
+  static const defaultPadding = EdgeInsets.all(8);
+
+  /// The space between the border and [child].
+  final EdgeInsets padding;
 
   final Widget child;
 
@@ -55,7 +65,7 @@ class _AgentContentFrameState extends State<AgentContentFrame> {
                   controller: _scroll,
                   child: SingleChildScrollView(
                     controller: _scroll,
-                    padding: const EdgeInsets.all(8),
+                    padding: widget.padding,
                     child: widget.child,
                   ),
                 ),
@@ -63,10 +73,7 @@ class _AgentContentFrameState extends State<AgentContentFrame> {
             )
           : ClipRRect(
               borderRadius: radius,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: widget.child,
-              ),
+              child: Padding(padding: widget.padding, child: widget.child),
             ),
     );
   }

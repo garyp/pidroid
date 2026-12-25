@@ -55,6 +55,14 @@ class ChartView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Where the width is unbounded (a sideways-scrolling row), the stretch is to the screen's.
+    return LimitedBox(
+      maxWidth: MediaQuery.sizeOf(context).width,
+      child: _body(context),
+    );
+  }
+
+  Widget _body(BuildContext context) {
     final theme = Theme.of(context);
     return Column(
       mainAxisSize: MainAxisSize.min,

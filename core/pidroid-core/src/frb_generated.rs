@@ -5831,6 +5831,7 @@ impl SseDecode for crate::ui::api::types::UiLive {
         let mut var_failure = <Option<String>>::sse_decode(deserializer);
         let mut var_slots = <Vec<crate::ui::api::types::UiSlot>>::sse_decode(deserializer);
         let mut var_agent = <Option<crate::ui::api::types::UiChatAgent>>::sse_decode(deserializer);
+        let mut var_loaded = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiLive {
             busy: var_busy,
             streaming: var_streaming,
@@ -5839,6 +5840,7 @@ impl SseDecode for crate::ui::api::types::UiLive {
             failure: var_failure,
             slots: var_slots,
             agent: var_agent,
+            loaded: var_loaded,
         };
     }
 }
@@ -7894,6 +7896,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiLive {
             self.failure.into_into_dart().into_dart(),
             self.slots.into_into_dart().into_dart(),
             self.agent.into_into_dart().into_dart(),
+            self.loaded.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10284,6 +10287,7 @@ impl SseEncode for crate::ui::api::types::UiLive {
         <Option<String>>::sse_encode(self.failure, serializer);
         <Vec<crate::ui::api::types::UiSlot>>::sse_encode(self.slots, serializer);
         <Option<crate::ui::api::types::UiChatAgent>>::sse_encode(self.agent, serializer);
+        <bool>::sse_encode(self.loaded, serializer);
     }
 }
 

@@ -75,34 +75,67 @@ class _OpenModelPicker extends FunctionImplementation {
 }
 
 /// The `/app` data a slot surface reads: `/app/conversation/*` for the shown conversation,
-/// from [agent] (null when the runtime has not reported one yet) and [busy] (a run is going). Written by the app, never
-/// by an extension.
-Map<String, Object?> appData(UiChatAgent? agent, {required bool busy}) {
+/// from [agent] (null when there is none: with [loaded] false the runtime has not reported
+/// yet, else the conversation has no model) and [busy] (a run is going). Written by the app,
+/// never by an extension.
+Map<String, Object?> appData(
+  UiChatAgent? agent, {
+  required bool busy,
+  required bool loaded,
+}) {
   String count(int? n) => n == null ? '–' : formatTokens(n);
   final tokens = agent?.contextTokens?.toInt();
   final window = agent?.contextWindow?.toInt();
   final folder = agent?.folder;
   final folderName = folder == null ? '' : folder.split('/').last;
   final level = agent?.thinkingLevel ?? '';
-  final contextText = '${count(tokens)} / ${count(window)}';
+  // "off" alone would read as if the model were off.
+  final levelLabel = level == 'off' ? 'thinking off' : level;
+  final modelLabel =
+      agent?.modelName ?? (loaded ? 'Choose model' : 'Loading model…');
+  // The context in use: a percentage of the window, or the tokens alone while the window is
+  // unknown; nothing while the tokens are unknown.
+  final String used;
+  if (tokens == null) {
+    used = '';
+  } else if (window == null || window <= 0) {
+    used = formatTokens(tokens);
+  } else {
+    final percent = (tokens * 100 / window).round();
+    used = percent == 0 && tokens > 0 ? '<1%' : '$percent%';
+  }
+  final spoken = [
+    if (agent != null && agent.providerName.isNotEmpty) agent.providerName,
+    if (folderName.isNotEmpty) 'folder $folderName',
+    modelLabel,
+    if (agent != null) 'thinking $level',
+    if (tokens != null)
+      window == null
+          ? '${formatTokens(tokens)} context tokens used'
+          : '${formatTokens(tokens)} of ${formatTokens(window)} context tokens used',
+  ].join(', ');
   return {
     'conversation': {
       'provider': agent?.provider ?? '',
       'providerLabel': agent?.providerName ?? '',
       'model': agent?.modelId ?? '',
       'modelName': agent?.modelName ?? '',
-      'modelLabel': agent?.modelName ?? 'Choose model',
-      'thinkingLevel': agent?.thinkingLevel ?? '',
+      'modelLabel': modelLabel,
+      'thinkingLevel': level,
       'contextTokens': tokens,
       'contextWindow': window,
-      'contextText': contextText,
+      'contextText': '${count(tokens)} / ${count(window)}',
       'folder': folder ?? '',
       'folderName': folderName,
       // Display-ready parts of the status line, so a surface needs no conditional: the folder
       // and its separator, and the thinking level and context use, each empty when there is
-      // nothing to show (no folder, no agent yet).
+      // nothing to show (no folder, no agent).
       'folderPrefix': folderName.isEmpty ? '' : '$folderName · ',
-      'statsSuffix': agent == null ? '' : ' · thinking $level · $contextText',
+      'statsSuffix': agent == null
+          ? ''
+          : ' · $levelLabel${used.isEmpty ? '' : ' · $used'}',
+      // The status line in words, for a screen reader.
+      'statusSpoken': spoken,
       'busy': busy,
     },
   };

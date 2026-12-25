@@ -71,7 +71,7 @@ class ConversationPage extends StatefulWidget {
 
 class _ConversationPageState extends State<ConversationPage> {
   UiConversation? _conv;
-  UiLive _live = const UiLive(busy: false, slots: []);
+  UiLive _live = const UiLive(busy: false, slots: [], loaded: false);
   List<UiApproval> _approvals = const [];
   List<UiExtensionProposal> _proposals = const [];
   String? _error;

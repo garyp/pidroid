@@ -93,8 +93,9 @@ class _UiSlotsBuilderState extends State<UiSlotsBuilder> {
 }
 
 /// The status row: the `statusLine` surface when there is one, else the `status` segments
-/// side by side, each sharing the width and cut to one line's height; nothing (no height)
-/// when both are empty.
+/// side by side; one line that scrolls sideways; nothing (no height) when both are empty.
+/// Segments take their natural width, so a surface's row weights and stretching have no room
+/// to share.
 class UiSlotRow extends StatelessWidget {
   const UiSlotRow({
     super.key,
@@ -118,26 +119,31 @@ class UiSlotRow extends StatelessWidget {
     final line = s.statusLine;
     final surfaces = line != null ? [line] : s.status;
     // One line high (a touch target's height, scaled with the user's font size, plus the
-    // frame's padding): a taller segment is cut, and scrolls inside its frame. Flutter text
-    // in a surface does not take its line limit from the host, so the height is the limit.
+    // frame's border): a taller segment is cut, and scrolls inside its frame.
     final oneLine =
-        MediaQuery.textScalerOf(context).scale(kMinInteractiveDimension) + 16;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final surface in surfaces)
-            Flexible(
-              child: UiSlotSurfaceView(
+        MediaQuery.textScalerOf(context).scale(kMinInteractiveDimension) + 2;
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      // Its height is the row's, whatever the parent allows.
+      heightFactor: 1,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 4,
+          children: [
+            for (final surface in surfaces)
+              UiSlotSurfaceView(
                 key: ValueKey('${surface.ext}/${surface.key}'),
                 surface: surface,
                 conversationId: conversationId,
                 live: live,
                 maxHeight: oneLine,
+                framePadding: const EdgeInsets.symmetric(horizontal: 4),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -196,6 +202,7 @@ class UiSlotSurfaceView extends StatefulWidget {
     required this.conversationId,
     this.live,
     this.maxHeight = slotSurfaceMaxHeight,
+    this.framePadding = AgentContentFrame.defaultPadding,
   });
 
   final UiSlotSurface surface;
@@ -204,6 +211,9 @@ class UiSlotSurfaceView extends StatefulWidget {
 
   /// The surface's height cap; taller content scrolls inside its frame.
   final double maxHeight;
+
+  /// The space between the frame and the surface.
+  final EdgeInsets framePadding;
 
   @override
   State<UiSlotSurfaceView> createState() => _UiSlotSurfaceViewState();
@@ -240,7 +250,12 @@ class _UiSlotSurfaceViewState extends State<UiSlotSurfaceView> {
     child: SurfaceView(
       surface: _stored,
       openModelPicker: _openModelPicker,
-      appData: appData(widget.live?.agent, busy: widget.live?.busy ?? false),
+      framePadding: widget.framePadding,
+      appData: appData(
+        widget.live?.agent,
+        busy: widget.live?.busy ?? false,
+        loaded: widget.live?.loaded ?? false,
+      ),
     ),
   );
 }
@@ -334,7 +349,11 @@ class UiCustomInputView extends StatelessWidget {
               conversationId: conversationId,
             ),
             openModelPicker: () => _openModelPicker(context),
-            appData: appData(live?.agent, busy: live?.busy ?? false),
+            appData: appData(
+              live?.agent,
+              busy: live?.busy ?? false,
+              loaded: live?.loaded ?? false,
+            ),
           ),
         ],
       ),

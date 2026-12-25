@@ -416,8 +416,8 @@ impl ConvFeed {
     /// into the holder, as forward `generation` (newer than any before it). `selected` is the
     /// conversation the agent's runtime booted on (the one the UI showed, when it still
     /// exists): only its pushes are taken. The task ends when the agent is gone; it then clears
-    /// the live state only while no newer forward started (an old agent's end must not blank a
-    /// new agent's run).
+    /// the live state, but for the model, only while no newer forward started (an old agent's end
+    /// must not blank a new agent's run).
     pub(crate) fn forward(
         self: &Arc<Self>,
         mut rx: watch::Receiver<Option<Arc<UiPush>>>,
@@ -425,7 +425,14 @@ impl ConvFeed {
         selected: Option<String>,
     ) {
         self.generation.fetch_max(generation, Ordering::SeqCst);
-        self.lock().selected = selected;
+        {
+            let mut st = self.lock();
+            // A model kept from the agent before is of the conversation shown.
+            if selected.is_some() && selected != st.shown {
+                self.live.send_replace(Arc::new(UiLive::default()));
+            }
+            st.selected = selected;
+        }
         let feed = self.clone();
         tokio::spawn(async move {
             loop {
@@ -436,7 +443,13 @@ impl ConvFeed {
                 if rx.changed().await.is_err() {
                     // The agent is gone: no run, streamed text or slot outlives it.
                     if feed.generation.load(Ordering::SeqCst) == generation {
-                        feed.live.send_replace(Arc::new(UiLive::default()));
+                        // One step, so a switch's reset never brings the model back.
+                        feed.live.send_modify(|live| {
+                            *live = Arc::new(UiLive {
+                                agent: live.agent.clone(),
+                                ..UiLive::default()
+                            });
+                        });
                     }
                     return;
                 }
@@ -534,6 +547,10 @@ impl ConvFeed {
         let rev = st.holder.rev();
         let mut fresh = ConvHolder::default();
         fresh.rev_after(rev);
+        // Selecting the conversation already shown keeps its model while it reloads.
+        let kept = (st.shown.as_deref() == Some(id))
+            .then(|| self.live.borrow().agent.clone())
+            .flatten();
         let before = Replaced {
             holder: std::mem::replace(&mut st.holder, fresh),
             shown: st.shown.clone(),
@@ -542,7 +559,10 @@ impl ConvFeed {
             live: self.live.borrow().clone(),
         };
         self.conversation.send_replace(Arc::new(st.snapshot()));
-        self.live.send_replace(Arc::new(UiLive::default()));
+        self.live.send_replace(Arc::new(UiLive {
+            agent: kept,
+            ..UiLive::default()
+        }));
         before
     }
 
@@ -2880,15 +2900,55 @@ mod tests {
         let mut live = feed.live.subscribe();
         let push = UiPush::parse(
             r#"{"conversationId":"1","before":null,"live":{"busy":true,"streaming":"half an ans","slots":[
-                {"callId":"c1","name":"read","status":"running"}]}}"#,
+                {"callId":"c1","name":"read","status":"running"}],
+                "agent":{"provider":"anthropic","modelId":"m","modelName":"M",
+                "thinkingLevel":"low"}}}"#,
         )
         .unwrap();
         let (tx, rx) = watch::channel(Some(Arc::new(push)));
         feed.forward(rx, feed.next_generation(), None);
-        live.wait_for(|l| l.busy).await.unwrap();
+        let agent = live.wait_for(|l| l.busy).await.unwrap().agent.clone();
+        assert!(agent.is_some());
         drop(tx);
         let cleared = live.wait_for(|l| !l.busy).await.unwrap().clone();
-        assert_eq!(*cleared, UiLive::default());
+        assert_eq!(
+            *cleared,
+            UiLive {
+                agent,
+                ..UiLive::default()
+            }
+        );
+    }
+
+    /// The model kept over an agent's end belongs to the conversation shown: a switch, or a new
+    /// agent booting on another conversation, drops it.
+    #[tokio::test]
+    async fn kept_model_is_dropped_with_its_conversation() {
+        let feed = Arc::new(ConvFeed::default());
+        let mut live = feed.live.subscribe();
+        let with_agent = |conv: &str| {
+            let json = format!(
+                r#"{{"conversationId":"{conv}","before":null,"live":{{"busy":false,"slots":[],
+                "agent":{{"provider":"anthropic","modelId":"m","modelName":"M","thinkingLevel":"low"}}}}}}"#
+            );
+            Arc::new(UiPush::parse(&json).unwrap())
+        };
+        let (tx, rx) = watch::channel(Some(with_agent("1")));
+        feed.forward(rx, feed.next_generation(), None);
+        live.wait_for(|l| l.agent.is_some()).await.unwrap();
+        assert!(live.borrow().loaded);
+        drop(tx);
+        let kept = live.wait_for(|l| !l.loaded).await.unwrap().clone();
+        assert!(kept.agent.is_some());
+        feed.request("1");
+        assert!(feed.live.borrow().agent.is_some());
+        feed.request("2");
+        assert_eq!(*feed.live.borrow().clone(), UiLive::default());
+
+        feed.apply(&with_agent("2"));
+        let (_tx, rx) = watch::channel(None);
+        feed.forward(rx, feed.next_generation(), Some("3".into()));
+        assert_eq!(feed.live.borrow().agent, None);
     }
 
     fn live_push(busy: bool) -> Arc<UiPush> {

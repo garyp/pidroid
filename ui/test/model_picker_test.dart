@@ -22,18 +22,6 @@ const _gone = UiError(
   message: "This conversation's model is no longer available; choose another",
 );
 
-/// The components of the `status-line` built-in's segment
-/// (`runtime-js/src/builtins/status-line/index.ts`).
-const _statusSegment = r'''[
-  {"id":"root","component":"Button","variant":"borderless","child":"row",
-   "action":{"functionCall":{"@call":"openModelPicker","args":{}}}},
-  {"id":"row","component":"Row","align":"center","children":["provider","line"]},
-  {"id":"provider","component":"Text","variant":"caption",
-   "text":{"@path":"/app/conversation/providerLabel"}},
-  {"id":"line","component":"Text","variant":"caption",
-   "text":{"@call":"formatString","args":{"value":"${/app/conversation/folderPrefix}${/app/conversation/modelLabel}${/app/conversation/statsSuffix}"}}}
-]''';
-
 /// Pushes the status segment into conversation 1's status slot, as the runtime would, and
 /// the live state it reads (`/app`: the slots' own watch of it starts with the page, after
 /// [pumpChat] pushed the state), and settles.
@@ -52,7 +40,7 @@ Future<void> showStatus(
           ext: 'status-line',
           key: 'model',
           catalogId: pidroidAppCatalogId,
-          componentsJson: _statusSegment,
+          componentsJson: statusSegment,
           dataJson: '{}',
         ),
       ],
@@ -156,14 +144,11 @@ void main() {
       conv: conversation([]),
       state: live(agent: chatAgent()),
     );
-    expect(
-      statsText('Claude Haiku 5.5 · thinking off · 12.3k / 1M'),
-      findsOneWidget,
-    );
+    expect(statsText('Claude Haiku 5.5 · thinking off · 1%'), findsOneWidget);
     // Runtime-reported: inside the agent box (preflight Q12).
     expect(
       find.ancestor(
-        of: statsText('Claude Haiku 5.5 · thinking off · 12.3k / 1M'),
+        of: statsText('Claude Haiku 5.5 · thinking off · 1%'),
         matching: find.byType(AgentContentFrame),
       ),
       findsOneWidget,
@@ -180,7 +165,7 @@ void main() {
       state: live(agent: chatAgent(folder: '/files/repos/pidroid')),
     );
     expect(
-      statsText('pidroid · Claude Haiku 5.5 · thinking off · 12.3k / 1M'),
+      statsText('pidroid · Claude Haiku 5.5 · thinking off · 1%'),
       findsOneWidget,
     );
   });
@@ -279,10 +264,7 @@ void main() {
       conv: conversation([]),
       state: live(agent: chatAgent(contextTokens: null)),
     );
-    expect(
-      statsText('Claude Haiku 5.5 · thinking off · – / 1M'),
-      findsOneWidget,
-    );
+    expect(statsText('Claude Haiku 5.5 · thinking off'), findsOneWidget);
   });
 
   // Fix round 1: no stats reported yet still leaves a way to pick a model.
@@ -486,7 +468,7 @@ void main() {
         ),
       ),
     );
-    expect(statsText('claude-gone · thinking off · 12.3k / –'), findsOneWidget);
+    expect(statsText('claude-gone · thinking off · 12.3k'), findsOneWidget);
     await tester.tap(statusTap());
     await tester.pumpAndSettle();
     expect(find.text('This model is no longer available'), findsOneWidget);
@@ -1075,7 +1057,7 @@ void main() {
     );
     final badge = statsText('Anthropic');
     expect(badge, findsOneWidget);
-    final text = statsText('Claude Haiku 5.5 · thinking off · 12.3k / 1M');
+    final text = statsText('Claude Haiku 5.5 · thinking off · 1%');
     expect(framed(badge), isTrue);
     expect(framed(text), isTrue);
     expect(tester.getTopLeft(badge).dx, lessThan(tester.getTopLeft(text).dx));
