@@ -18,6 +18,7 @@ use crate::app::AppError;
 use crate::broker::capability::Defaults;
 use crate::broker::capability::Mode;
 use crate::broker::path::{self, Match, Verb};
+use crate::broker::GrantKind;
 use crate::broker::{Broker, Clock, GrantScope, GrantSpec, SystemClock};
 use crate::conformance;
 use crate::convert::{ConvertError, ImageLimits};
@@ -1294,6 +1295,7 @@ fn grant_always(core: &Core, a: GrantArgs) -> Result<Value, String> {
         verb,
         path,
         matching: Match::Prefix,
+        kind: GrantKind::Plain,
         mode: Mode::Allow,
         scope: GrantScope::Always,
         conversation: None,

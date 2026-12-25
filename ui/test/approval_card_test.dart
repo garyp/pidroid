@@ -655,9 +655,9 @@ void main() {
     expect(answers, [(true, UiScope.once, UiReach.page)]);
   });
 
-  // A request asked about every time: Once is all it can be allowed for, and the pages a
-  // fetch says it reads are labelled as the tool's claim, each address whole.
-  testWidgets('pages_card_labels_each_page_and_allows_once', (tester) async {
+  // A request asked about every time starts at Once, and the pages a fetch says it reads are
+  // labelled as the tool's claim, each address whole.
+  testWidgets('pages_card_labels_each_page_and_starts_at_once', (tester) async {
     final answers = <(bool, UiScope, UiReach)>[];
     final long = 'https://a.example/${'x' * (2000 - 18)}';
     const what =
@@ -685,8 +685,8 @@ void main() {
         ],
         createdMs: 1764200000000,
         onceAllowed: true,
-        conversationAllowed: false,
-        alwaysAllowed: false,
+        conversationAllowed: true,
+        alwaysAllowed: true,
         siteAllowed: false,
         localNetwork: false,
         usesKeys: const [],
@@ -695,7 +695,7 @@ void main() {
         maxPick: 0,
       ),
       onAnswer: (a, s, r) async => answers.add((a, s, r)),
-      size: const Size(400, 2700),
+      size: const Size(400, 2900),
     );
     expect(inCard(find.text('tool says it reads')), findsNWidgets(2));
     expect(inCard(find.text('method')), findsNothing);
@@ -710,8 +710,8 @@ void main() {
       'https://b.example/',
     ]);
     expect(shown.every((t) => t.maxLines == null), isTrue);
-    expect(find.widgetWithText(FilledButton, 'Allow'), findsNothing);
-    await tester.tap(find.widgetWithText(FilledButton, 'Allow once'));
+    expect(selectedScopes(tester), {UiScope.once});
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow'));
     await tester.pumpAndSettle();
     expect(answers, [(true, UiScope.once, UiReach.page)]);
   });

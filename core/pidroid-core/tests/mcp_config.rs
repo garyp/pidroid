@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::export::{self, RestoreConfirm};
@@ -407,6 +408,7 @@ async fn grant_search(app: &App, server: &str) {
         verb: pidroid_core::broker::path::Verb::Call,
         path: pidroid_core::broker::path::mcp(server, "search").unwrap(),
         matching: pidroid_core::broker::path::Match::Prefix,
+        kind: GrantKind::Plain,
         mode: Mode::Allow,
         scope: GrantScope::Always,
         conversation: None,
@@ -1238,6 +1240,7 @@ async fn grant_find(app: &App) {
         verb: pidroid_core::broker::path::Verb::Call,
         path: pidroid_core::broker::path::mcp("anytype", "find").unwrap(),
         matching: pidroid_core::broker::path::Match::Prefix,
+        kind: GrantKind::Plain,
         mode: Mode::Allow,
         scope: GrantScope::Always,
         conversation: None,

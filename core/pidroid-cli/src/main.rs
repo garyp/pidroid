@@ -96,6 +96,7 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::path::{self, Match, Verb};
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Broker, Grant, GrantScope, GrantSpec,
     PendingApproval, SystemClock,
@@ -501,6 +502,7 @@ fn grant_spec(
         verb,
         path,
         matching: if exact { Match::Exact } else { Match::Prefix },
+        kind: GrantKind::Plain,
         mode,
         scope,
         conversation: None,
@@ -996,6 +998,7 @@ mod tests {
 
     #[test]
     fn parse_new_commands() {
+        use pidroid_core::broker::GrantKind;
         use pidroid_core::broker::{GrantScope, GrantSpec};
         let cmd = |v: &[&str]| {
             let mut all = vec!["--data", "d"];
@@ -1006,6 +1009,7 @@ mod tests {
             verb,
             path: path::parse(p).unwrap(),
             matching,
+            kind: GrantKind::Plain,
             mode,
             scope,
             conversation: None,

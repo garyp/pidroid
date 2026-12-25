@@ -126,7 +126,7 @@ async fn git_clone_commit_push_in_the_runtime() {
     let cards = approvals.pending().unwrap();
     assert_eq!(cards.len(), 1, "{cards:?}");
     let card = &cards[0];
-    assert!(!card.always_allowed && card.once_allowed, "{card:?}");
+    assert!(card.always_allowed && card.once_allowed, "{card:?}");
     assert_eq!(
         card.agent_says.as_deref(),
         Some("Force push to branch feature")

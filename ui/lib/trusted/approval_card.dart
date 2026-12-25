@@ -148,14 +148,6 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// local-network hop).
   static bool _page(UiApproval a) => a.siteAllowed && !a.localNetwork;
 
-  /// A net card Rust offers nothing lasting on: a request asked about every time. Its Allow
-  /// reads "Allow once".
-  static bool _everyTime(UiApproval a) =>
-      a.whatHost != null &&
-      a.onceAllowed &&
-      !a.conversationAllowed &&
-      !a.alwaysAllowed;
-
   /// The fields a card whose line has a bold part shows without a label: what they are reads
   /// from the value (a net card's method and URL, a folder card's operation).
   static const _bare = {'method', 'url', 'operation'};
@@ -537,7 +529,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
               ),
               if (denyOnly)
                 ...[]
-              else if (a.localNetwork || _everyTime(a))
+              else if (a.localNetwork)
                 FilledButton(
                   onPressed: allow ? () => _answer(true) : null,
                   child: const Text('Allow once'),

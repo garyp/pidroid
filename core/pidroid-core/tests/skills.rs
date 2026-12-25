@@ -5,6 +5,7 @@
 //! on; `ui_skills` carries the discovered index to Settings, cleaned and capped.
 
 use crate::common;
+use pidroid_core::broker::GrantKind;
 
 use common::{tool_results, within};
 
@@ -1351,6 +1352,7 @@ async fn changed_skill_unlisted_next_request() {
             verb: pidroid_core::broker::path::Verb::Write,
             path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
             matching: pidroid_core::broker::path::Match::Prefix,
+            kind: GrantKind::Plain,
             mode: pidroid_core::broker::capability::Mode::Allow,
             scope: pidroid_core::broker::GrantScope::Always,
             conversation: None,

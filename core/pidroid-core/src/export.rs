@@ -1410,6 +1410,7 @@ fn stage(
             verb: g.verb,
             path: g.path.clone(),
             matching: g.matching,
+            kind: g.kind,
             mode: g.mode,
             scope,
             conversation: g.conversation.clone(),

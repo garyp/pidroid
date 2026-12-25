@@ -13,6 +13,7 @@ use std::sync::Arc;
 use common::test_config;
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::runtime::Message;
 use pidroid_core::waker::RecordingPlatform;
@@ -233,6 +234,7 @@ async fn agent_cannot_write_instructions() {
         verb: pidroid_core::broker::path::Verb::Write,
         path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
         matching: pidroid_core::broker::path::Match::Prefix,
+        kind: GrantKind::Plain,
         mode: Mode::Allow,
         scope: GrantScope::Always,
         conversation: None,

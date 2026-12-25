@@ -31,7 +31,7 @@ use super::git::{self, GitError};
 use super::source::BaseTree;
 use crate::broker::capability::Mode;
 use crate::broker::path::{self, Match, Verb};
-use crate::broker::{BrokerError, GrantAdmin, GrantScope, GrantSpec};
+use crate::broker::{BrokerError, GrantAdmin, GrantKind, GrantScope, GrantSpec};
 
 /// The working copy's VFS path.
 pub const WORKING_COPY: &str = "/files/repos/pidroid";
@@ -733,6 +733,7 @@ pub fn grant_spec() -> GrantSpec {
         verb: Verb::Write,
         path: path::fs(WORKING_COPY).expect("the working copy path is a VFS path"),
         matching: Match::Prefix,
+        kind: GrantKind::Plain,
         mode: Mode::Allow,
         scope: GrantScope::Always,
         conversation: None,

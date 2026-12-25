@@ -8,6 +8,7 @@ use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::card::{card_description, card_details, card_what};
 use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
 use pidroid_core::broker::site::{domain_of, subdomain_origin};
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
     CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, HopPin, ManualClock,
@@ -75,6 +76,7 @@ fn spec(verb: Verb, path: &str, matching: Match, mode: Mode, scope: GrantScope) 
         verb,
         path: p(path),
         matching,
+        kind: GrantKind::Plain,
         mode,
         scope,
         conversation: None,

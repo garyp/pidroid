@@ -14,6 +14,7 @@ use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::path::Verb;
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalChannel, Broker, BrokerError, GrantScope, GrantSpec, PendingApproval,
     Request, SystemClock,
@@ -282,6 +283,7 @@ async fn deny_grant_blocks_as_permission_setting() {
             verb: pidroid_core::broker::path::Verb::Write,
             path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
             matching: pidroid_core::broker::path::Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Deny,
             scope: GrantScope::Always,
             conversation: None,

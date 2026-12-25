@@ -15,6 +15,7 @@ use pidroid_core::agent::{AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Match, Verb};
+use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::mcp::{McpAuthState, McpNeed};
@@ -318,6 +319,7 @@ async fn settings_roundtrip() {
             verb: pidroid_core::broker::path::Verb::Write,
             path: pidroid_core::broker::path::parse("/fs/workspace").unwrap(),
             matching: pidroid_core::broker::path::Match::Prefix,
+            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,
@@ -470,6 +472,7 @@ async fn notice_grant_refused_when_denied() {
         verb: pidroid_core::broker::path::Verb::Write,
         path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
         matching: pidroid_core::broker::path::Match::Prefix,
+        kind: GrantKind::Plain,
         mode: Mode::Deny,
         scope: GrantScope::Always,
         conversation: None,
@@ -844,6 +847,7 @@ async fn device_permission_off_notice_text() {
                 verb: Verb::Read,
                 path: path::parse("/device/test-items/2").unwrap(),
                 matching: Match::Prefix,
+                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,
@@ -987,6 +991,7 @@ async fn approval_view_has_picker() {
                 verb: Verb::Read,
                 path: path::parse("/device/test-items/1").unwrap(),
                 matching: Match::Prefix,
+                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,
@@ -1032,6 +1037,16 @@ async fn approval_view_has_picker() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A `POST` asked about every time, naming `page` when given.
+fn marked(page: Option<&str>) -> serde_json::Value {
+    let mut r = common::page_request("POST", "https://api.example.com/v1/items");
+    r["args"]["always_ask"] = json!(true);
+    if let Some(page) = page {
+        r["args"]["pages"] = json!([page]);
+    }
+    r
+}
+
 /// A lasting choice reaches further than the card's line on a `call /net/…` card and on a folder
 /// card, so both carry Rust's lasting note, which the card shows when a lasting scope is picked.
 /// A page (`read`) card and a single file's card carry none.
@@ -1052,6 +1067,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
             ),
             ("t3", common::fs_request("write", "/files/notes.md")),
             ("t4", folder_request("write")),
+            ("t5", marked(None)),
+            ("t6", marked(Some("https://a.example/"))),
         ] {
             let v = common::gate(a, task, json!([req])).await;
             assert_eq!(v["verdict"], "ask", "{task}: {v}");
@@ -1060,8 +1077,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     .await
     .unwrap();
     let mut inbox = app.watch_inbox();
-    let inbox = until("four approvals", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 4
+    let inbox = until("six approvals", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 6
     })
     .await;
     let note = |task: &str| {
@@ -1078,6 +1095,21 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         Some(
             "This covers every kind of request that can change things at this address, not \
              only this one."
+        )
+    );
+    assert_eq!(
+        note("t5").as_deref(),
+        Some(
+            "Allow covers every such change any tool asks to make at \
+             https://api.example.com/v1/items, without asking. It cannot be undone."
+        )
+    );
+    assert_eq!(
+        note("t6").as_deref(),
+        Some(
+            "Allow lets any tool that says it reads pages through https://api.example.com/v1/items \
+             send requests there without asking. PiDroid does not check which pages or what is \
+             sent, and the service may follow redirects."
         )
     );
     assert_eq!(note("t2"), None);

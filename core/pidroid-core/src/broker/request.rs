@@ -598,10 +598,12 @@ impl Request {
         &self.args_text
     }
 
-    /// Whether the request asks on its own card every time it is made: no standing grant and no
-    /// lease but the one its card's answer minted allows it, and its card offers no lasting
-    /// allow. For an action that destroys something a broader grant was never meant to reach.
-    /// The mark only ever narrows what a request may do, so untrusted code may set it.
+    /// Whether the request asks on its own card: no grant made for other requests allows it,
+    /// only the lease its card's answer minted or a lasting grant of its kind
+    /// ([`GrantKind`](super::GrantKind)) that such an answer made. For an action a broader
+    /// grant was never meant to reach. Untrusted code may set it, so a card never says which
+    /// tool or what content a lasting grant of its kind is limited to: a call that such a grant
+    /// lets run may also make the plain request of the same method and URL.
     pub fn always_ask(&self) -> bool {
         self.path.root() == Root::Net && self.args.contains_key(ALWAYS_ASK)
     }
