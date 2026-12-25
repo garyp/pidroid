@@ -2901,7 +2901,7 @@ mod tests {
         let push = UiPush::parse(
             r#"{"conversationId":"1","before":null,"live":{"busy":true,"streaming":"half an ans","slots":[
                 {"callId":"c1","name":"read","status":"running"}],
-                "agent":{"provider":"anthropic","modelId":"m","modelName":"M",
+                "agent":{"provider":"ext-fake","modelId":"m","modelName":"M",
                 "thinkingLevel":"low"}}}"#,
         )
         .unwrap();
@@ -2929,7 +2929,7 @@ mod tests {
         let with_agent = |conv: &str| {
             let json = format!(
                 r#"{{"conversationId":"{conv}","before":null,"live":{{"busy":false,"slots":[],
-                "agent":{{"provider":"anthropic","modelId":"m","modelName":"M","thinkingLevel":"low"}}}}}}"#
+                "agent":{{"provider":"ext-fake","modelId":"m","modelName":"M","thinkingLevel":"low"}}}}}}"#
             );
             Arc::new(UiPush::parse(&json).unwrap())
         };
