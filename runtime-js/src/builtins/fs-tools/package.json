@@ -6,7 +6,9 @@
     "toolViews": {
       "read": { "displayName": "Read file", "icon": "file", "summary": "{args.path}" },
       "write": { "displayName": "Write file", "icon": "file", "summary": "{args.path}" },
-      "edit": { "displayName": "Edit file", "icon": "file", "summary": "{args.path}" }
+      "edit": { "displayName": "Edit file", "icon": "file", "summary": "{args.path}" },
+      "delete_file": { "displayName": "Delete file", "icon": "file", "summary": "{args.path}" },
+      "move_file": { "displayName": "Move file", "icon": "file", "summary": "{args.from} → {args.to}" }
     }
   }
 }

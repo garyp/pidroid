@@ -1018,7 +1018,7 @@ mod tests {
     fn describes_templates_like_the_card() {
         assert_eq!(
             describe(&json!({"verb": "write", "file": "{args.path}"})),
-            "Change files at {args.path}"
+            "Change or delete files at {args.path}"
         );
         assert_eq!(
             describe(&json!({"verb": "read", "path": "/net/https/example.a/"})),

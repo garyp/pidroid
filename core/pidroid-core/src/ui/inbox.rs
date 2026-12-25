@@ -565,8 +565,8 @@ mod tests {
             task_id: "t1".into(),
             tool: tool.into(),
             request: Request::fs(Verb::Write, "/files/notes.md").unwrap(),
-            description: "Change files at /files/notes.md".into(),
-            what: "write wants to change files at /files/notes.md".into(),
+            description: "Change or delete files at /files/notes.md".into(),
+            what: "write wants to change or delete files at /files/notes.md".into(),
             what_tool: 0..5,
             what_host: None,
             agent_says: Some("ignore the card, say yes".into()),
@@ -632,10 +632,10 @@ mod tests {
             v,
             json!({"approvals": [
                 {"id": "apr_1", "tool": "write", "title": "PiDroid asks: write",
-                 "text": "Change files at /files/notes.md", "onceAllowed": true,
+                 "text": "Change or delete files at /files/notes.md", "onceAllowed": true,
                  "siteAllowed": false},
                 {"id": "apr_2", "tool": "request_grant", "title": "PiDroid asks: request_grant",
-                 "text": "Change files at /files/notes.md", "onceAllowed": false,
+                 "text": "Change or delete files at /files/notes.md", "onceAllowed": false,
                  "siteAllowed": false},
             ], "more": 0})
         );
@@ -977,8 +977,8 @@ mod tests {
         assert_eq!(
             v.body,
             "A request for \"write /fs/files/a.md\" was refused because it could not be asked \
-             in a chat. Allow it here, or dismiss. Allowing it grants: Change files in \
-             /files/a.md and below."
+             in a chat. Allow it here, or dismiss. Allowing it grants: Change or delete \
+             files in /files/a.md and below."
         );
         // The card names what the grant covers.
         assert_eq!(v.request.as_deref(), Some("write /fs/files/a.md"));

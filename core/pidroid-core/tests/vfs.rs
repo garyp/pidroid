@@ -697,6 +697,220 @@ async fn folder_grant_covers_rename_and_remove() {
     assert!(!f.vfs_dir().join("files/proj/e").exists());
 }
 
+/// `vfs_move` moves files and folders, creating the destination's missing parent folders.
+#[tokio::test]
+async fn move_moves_files_and_folders() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"a").await.unwrap();
+    f.write("/workspace/d/sub/b", b"b").await.unwrap();
+    let mv = |from: &str, to: &str| f.call("vfs_move", json!({"from": from, "to": to}));
+    mv("/workspace/a", "/workspace/new/deeper/a").await.unwrap();
+    mv("/workspace/d", "/workspace/e").await.unwrap();
+    let ws = f.vfs_dir().join("workspace");
+    assert_eq!(std::fs::read(ws.join("new/deeper/a")).unwrap(), b"a");
+    assert_eq!(std::fs::read(ws.join("e/sub/b")).unwrap(), b"b");
+    assert!(!ws.join("a").exists() && !ws.join("d").exists());
+}
+
+/// A move never replaces what is at the destination, and a failed one leaves both paths, and the
+/// folder tree, as they were.
+#[tokio::test]
+async fn move_never_overwrites() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"a").await.unwrap();
+    f.write("/workspace/b", b"b").await.unwrap();
+    f.write("/workspace/d/x", b"x").await.unwrap();
+    let ws = f.vfs_dir().join("workspace");
+    std::fs::create_dir(ws.join("empty")).unwrap();
+    let mv = |from: &str, to: &str| f.call("vfs_move", json!({"from": from, "to": to}));
+    for (from, to) in [
+        ("/workspace/a", "/workspace/b"),
+        ("/workspace/a", "/workspace/a"),
+        ("/workspace/a", "/workspace/d"),
+        ("/workspace/d", "/workspace/empty"),
+    ] {
+        assert_err(
+            mv(from, to).await,
+            "invalid",
+            &format!("{to}: already exists"),
+        );
+    }
+    assert_eq!(std::fs::read(ws.join("a")).unwrap(), b"a");
+    assert_eq!(std::fs::read(ws.join("b")).unwrap(), b"b");
+    assert!(ws.join("d/x").is_file() && ws.join("empty").is_dir());
+    assert_err(
+        mv("/workspace/missing", "/workspace/n/m").await,
+        "not_found",
+        "",
+    );
+    assert!(!ws.join("n").exists());
+    assert_err(
+        mv("/workspace/d", "/workspace/d/inner/d").await,
+        "invalid",
+        "/workspace/d: a folder cannot be moved into itself",
+    );
+    assert!(!ws.join("d/inner").exists());
+}
+
+/// Mount roots and moves between mounts are refused before any card or grant counts.
+#[tokio::test]
+async fn move_stays_inside_one_mount() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"a").await.unwrap();
+    let mv = |from: &str, to: &str| f.call("vfs_move", json!({"from": from, "to": to}));
+    assert_err(
+        mv("/workspace/a", "/files/a").await,
+        "permission_denied",
+        "/workspace/a: cannot be moved to another top-level folder (/files)",
+    );
+    for (from, to) in [("/workspace", "/workspace/x"), ("/workspace/a", "/files")] {
+        assert_err(mv(from, to).await, "permission_denied", "");
+    }
+    assert!(f.vfs_dir().join("workspace/a").is_file());
+}
+
+/// A move writes both paths: it needs `write` on each.
+#[tokio::test]
+async fn move_needs_write_on_both_paths() {
+    let f = Fixture::new().await;
+    let files = f.vfs_dir().join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("a"), b"a").unwrap();
+    let mv = || f.call("vfs_move", json!({"from": "/files/a", "to": "/files/b"}));
+    for granted in ["/files/a", "/files/b"] {
+        let id = f
+            .agent
+            .grants()
+            .set(GrantSpec {
+                matching: Match::Exact,
+                ..fs_grant(Verb::Write, granted, Mode::Allow, GrantScope::Always)
+            })
+            .unwrap();
+        assert_err(mv().await, "permission_denied", "CapabilityRequired");
+        f.agent.grants().revoke(id).unwrap();
+    }
+    assert!(files.join("a").is_file() && !files.join("b").exists());
+    assert_err(
+        f.call(
+            "vfs_move",
+            json!({"from": "/extensions/a", "to": "/extensions/b"}),
+        )
+        .await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+}
+
+/// Permission to write a folder's own path is not permission to take away what is in it: a
+/// recursive remove and a folder move need `write` on `<folder>/`, which a grant below the
+/// folder covers and an exact grant on it does not.
+#[tokio::test]
+async fn an_exact_folder_grant_does_not_cover_its_contents() {
+    let f = Fixture::new().await;
+    let proj = f.vfs_dir().join("files/proj");
+    std::fs::create_dir_all(proj.join("d")).unwrap();
+    std::fs::write(proj.join("d/a"), b"a").unwrap();
+    for path in ["/files/proj/d", "/files/proj/e"] {
+        f.agent
+            .grants()
+            .set(GrantSpec {
+                matching: Match::Exact,
+                ..fs_grant(Verb::Write, path, Mode::Allow, GrantScope::Always)
+            })
+            .unwrap();
+    }
+    let remove = || {
+        f.call(
+            "vfs_remove",
+            json!({"path": "/files/proj/d", "recursive": true}),
+        )
+    };
+    let mv = || {
+        f.call(
+            "vfs_move",
+            json!({"from": "/files/proj/d", "to": "/files/proj/e"}),
+        )
+    };
+    let refused = "CapabilityRequired: write /fs/files";
+    assert_err(remove().await, "permission_denied", refused);
+    assert_err(mv().await, "permission_denied", refused);
+    // `vfs_rename` takes the contents along too, also out to a folder that is written freely.
+    for to in ["/files/proj/e", "/workspace/d"] {
+        let args = json!({"from": "/files/proj/d", "to": to});
+        assert_err(
+            f.call("vfs_rename", args).await,
+            "permission_denied",
+            refused,
+        );
+    }
+    assert!(proj.join("d/a").is_file());
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            matching: Match::Exact,
+            ..common::spec(
+                Verb::Write,
+                path::fs_contents("/files/proj/d").unwrap(),
+                Mode::Allow,
+                GrantScope::Always,
+            )
+        })
+        .unwrap();
+    mv().await.unwrap();
+    assert!(proj.join("e/a").is_file());
+}
+
+/// `*` is an ordinary file name: permission to write that file is not permission for the
+/// folder's contents.
+#[tokio::test]
+async fn a_file_named_star_is_a_file() {
+    let f = Fixture::new().await;
+    let proj = f.vfs_dir().join("files/proj");
+    std::fs::create_dir_all(proj.join("d")).unwrap();
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            matching: Match::Exact,
+            ..fs_grant(
+                Verb::Write,
+                "/files/proj/d/*",
+                Mode::Allow,
+                GrantScope::Always,
+            )
+        })
+        .unwrap();
+    f.write("/files/proj/d/*", b"x").await.unwrap();
+    assert_err(
+        f.call(
+            "vfs_remove",
+            json!({"path": "/files/proj/d", "recursive": true}),
+        )
+        .await,
+        "permission_denied",
+        "CapabilityRequired",
+    );
+    assert!(proj.join("d/*").is_file());
+}
+
+/// A move onto itself, and one through a file, are refused as what they are.
+#[tokio::test]
+async fn move_names_what_is_wrong() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"a").await.unwrap();
+    f.write("/workspace/b", b"b").await.unwrap();
+    let mv = |from: &str, to: &str| f.call("vfs_move", json!({"from": from, "to": to}));
+    assert_err(
+        mv("/workspace/a", "/workspace/./a").await,
+        "invalid",
+        "/workspace/a: already exists",
+    );
+    assert_err(
+        mv("/workspace/a", "/workspace/b/c").await,
+        "not_directory",
+        "",
+    );
+}
+
 /// A lease covers the host calls that name its tool call, and only those (ruling O9).
 #[tokio::test]
 async fn lease_needs_its_call() {
@@ -1272,7 +1486,8 @@ async fn shared_write_mkdir_remove() {
     let s = Shared::new().await;
     s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     let mut k = String::new();
-    for path in ["/shared/docs/d", "/shared/docs/d/b.txt"] {
+    // `d/` is what a recursive remove of `d` asks for.
+    for path in ["/shared/docs/d", "/shared/docs/d/b.txt", "/shared/docs/d/"] {
         k = lease(
             &s.f.agent,
             "t1",
@@ -1369,6 +1584,12 @@ async fn shared_refusals_and_ambiguity() {
         )
         .await,
     );
+    for to in ["/shared/docs/b.txt", "/workspace/b.txt"] {
+        not_supported(
+            s.f.call("vfs_move", json!({"from": "/shared/docs/a.txt", "to": to}))
+                .await,
+        );
+    }
     not_supported(
         s.f.call(
             "vfs_truncate",

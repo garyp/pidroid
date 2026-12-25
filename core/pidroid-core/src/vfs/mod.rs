@@ -21,7 +21,7 @@
 //! | Function | Request |
 //! |---|---|
 //! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_grep_file`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `read /fs/…` |
-//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_flush_dir`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `write /fs/…` |
+//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_flush_dir`, `vfs_rename` and `vfs_move` (both sides), `vfs_mkdir`, `vfs_remove` | `write /fs/…`; a folder taken away with what it holds needs `write` on its contents (`/fs<folder>/`) |
 //! | `vfs_temp` | `write /fs/workspace/…` |
 //! | `vfs_glob_match` | none (touches no file) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
@@ -257,6 +257,7 @@ impl Vfs {
         add("vfs_flush", ops::flush);
         add("vfs_flush_dir", ops::flush_dir);
         add("vfs_rename", ops::rename);
+        add("vfs_move", ops::move_entry);
         add("vfs_mkdir", ops::mkdir);
         add("vfs_remove", ops::remove);
         add("vfs_canonical", ops::canonical);
@@ -369,6 +370,22 @@ impl Vfs {
         call: Option<&str>,
     ) -> Result<(), FsError> {
         let req = Request::fs(op.verb(), &r.vfs).map_err(|e| FsError::invalid(e.to_string()))?;
+        self.authorize_request(req, call)
+    }
+
+    /// `write` on what the folder `r` holds ([`Request::fs_contents`]): permission to take it
+    /// away (a recursive remove, a folder move or rename).
+    pub(crate) fn authorize_contents(
+        &self,
+        r: &Resolved,
+        call: Option<&str>,
+    ) -> Result<(), FsError> {
+        let req = Request::fs_contents(FsOp::Write.verb(), &r.vfs)
+            .map_err(|e| FsError::invalid(e.to_string()))?;
+        self.authorize_request(req, call)
+    }
+
+    fn authorize_request(&self, req: Request, call: Option<&str>) -> Result<(), FsError> {
         let key = format!("CapabilityRequired: {req}");
         // Asking, and whether this host call already waited on `req` (it files no second card).
         let asking = ASKING.with_borrow(|a| a.as_ref().map(|asked| !asked.contains(&key)));

@@ -59,6 +59,7 @@ vfs_info
 vfs_list
 vfs_list_files
 vfs_mkdir
+vfs_move
 vfs_open_reader
 vfs_reader_close
 vfs_reader_info

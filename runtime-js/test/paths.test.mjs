@@ -13,12 +13,13 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paths-"));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const out = path.join(dir, "paths.mjs");
 await bundleNode({ contents: 'export * from "./src/paths.ts";\n', out });
-const { fsPath, netPath, netOriginPath, mcpPath, modelPath, schedulePath, SURFACES_PATH } = await import(pathToFileURL(out).href);
+const { fsContentsPath, fsPath, netPath, netOriginPath, mcpPath, modelPath, schedulePath, SURFACES_PATH } = await import(pathToFileURL(out).href);
 
 const vectors = JSON.parse(fs.readFileSync("../core/schema/tests/path-vectors.json", "utf8"));
 
 const builders = {
   fs: input => fsPath(input),
+  fsContents: input => fsContentsPath(input),
   net: input => netPath(input),
   netOrigin: input => netOriginPath(input),
   mcp: ([server, tool]) => mcpPath(server, tool),
@@ -33,7 +34,7 @@ test("build vectors match Rust", () => {
     if (!builder) continue;
     checked++;
     const what = JSON.stringify(row);
-    if (row.error && row.kind === "fs") {
+    if (row.error && row.kind.startsWith("fs")) {
       // Outside every mount: no fs path, so no request (preflight H3).
       assert.equal(builder(row.input), undefined, what);
     } else if (row.error) {
