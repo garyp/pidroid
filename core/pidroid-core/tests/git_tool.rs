@@ -275,7 +275,10 @@ async fn a_clone_asks_once_for_its_folder() {
 
     assert_eq!(submit(&agent, 0).await, SubmitOutcome::Parked);
     let what = answer_the_card(&agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
-    assert_eq!(what, format!("Create and change files in {repo}"));
+    assert_eq!(
+        what,
+        format!("Create and change files in {repo} and its subfolders")
+    );
 
     let pending = agent.approvals().pending().unwrap();
     assert!(pending.is_empty(), "{pending:?}");

@@ -1566,7 +1566,7 @@ impl Broker {
             }
         }
         self.end_waiters(|w| w.task == task_id);
-        self.lock_made().remove(task_id);
+        self.made.forget(task_id);
         let now = self.clock.now_ms();
         let (ended, cancelled) = self.policy.with_tx(|tx| {
             let ended = crate::ui_runs::RunRoutes::end_in(tx, task_id)?;

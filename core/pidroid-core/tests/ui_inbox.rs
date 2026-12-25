@@ -1031,11 +1031,11 @@ async fn approval_view_has_picker() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Task 10 (design "Card copy"): a `call /net/…` card carries Rust's lasting note, which the
-/// card shows under the scope help line when a lasting scope is picked; a page (`read`) card
-/// and an fs card carry none.
+/// A lasting choice reaches further than the card's line on a `call /net/…` card and on a folder
+/// card, so both carry Rust's lasting note, which the card shows when a lasting scope is picked.
+/// A page (`read`) card and a single file's card carry none.
 #[tokio::test]
-async fn lasting_note_only_on_net_call() {
+async fn lasting_note_on_net_call_and_folder_cards() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = running(dir.path(), &server).await;
@@ -1050,6 +1050,7 @@ async fn lasting_note_only_on_net_call() {
                 common::page_request("GET", "https://www.example.com/a"),
             ),
             ("t3", common::fs_request("write", "/files/notes.md")),
+            ("t4", folder_request("write")),
         ] {
             let v = common::gate(a, task, json!([req])).await;
             assert_eq!(v["verdict"], "ask", "{task}: {v}");
@@ -1058,8 +1059,8 @@ async fn lasting_note_only_on_net_call() {
     .await
     .unwrap();
     let mut inbox = app.watch_inbox();
-    let inbox = until("three approvals", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 3
+    let inbox = until("four approvals", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 4
     })
     .await;
     let note = |task: &str| {
@@ -1080,7 +1081,20 @@ async fn lasting_note_only_on_net_call() {
     );
     assert_eq!(note("t2"), None);
     assert_eq!(note("t3"), None);
+    assert_eq!(
+        note("t4").as_deref(),
+        Some(
+            "Covers any tool that creates or changes files in this folder, not only this \
+             operation."
+        )
+    );
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+fn folder_request(verb: &str) -> serde_json::Value {
+    let mut request = common::fs_request(verb, "/files/repo");
+    request["args"] = json!({"folder": true, "op": "clone"});
+    request
 }
 
 /// P16 (design "Settings → Keys"): each origin a secret is sent to has its `net` origin path,

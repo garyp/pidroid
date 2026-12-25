@@ -119,6 +119,12 @@ fn bold(lead: &str, bold: &str) -> (String, Option<Range<usize>>) {
     )
 }
 
+/// [`bold`] for a folder request, which covers the folders below `folder` too.
+fn bold_folder(lead: &str, folder: &str) -> (String, Option<Range<usize>>) {
+    let (text, range) = bold(lead, folder);
+    (format!("{text} and its subfolders"), range)
+}
+
 /// The line after "`<tool>` wants to" for `verb` on `path` (the request's or a template's), its
 /// bold part's range in it: a `net` request names `url`'s host (else the path's), with
 /// `<host> (<pinned IP>)` and "a device on your local network" when `pinned`.
@@ -136,10 +142,10 @@ fn line(
             match verb {
                 Verb::Write => match path.contents_of() {
                     Some(folder) => bold("delete or move everything in ", folder),
-                    None if folder => bold("create and change files in ", vfs),
+                    None if folder => bold_folder("create and change files in ", vfs),
                     None => bold("change or delete files at ", vfs),
                 },
-                _ if folder => bold("read the files in ", vfs),
+                _ if folder => bold_folder("read the files in ", vfs),
                 _ => bold("read ", vfs),
             }
         }

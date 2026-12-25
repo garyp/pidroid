@@ -1,7 +1,7 @@
 //! Grants: what they cover, how they are stored, and which one decides a request (Phase 6
 //! design "Grants", "Matching", "Precedence"; B1, B2, B5, B35).
 //!
-//! A grant is a verb and a path, matched `prefix` or `exact` ([`path::covers`]), with a mode
+//! A grant is a verb and a path, matched `prefix`, `exact` or `files` ([`path::covers`]), with a mode
 //! (allow, ask, deny), a scope (`once`, `conversation`, `1h`, `always`), the conversation of a
 //! `conversation` grant (a thread root id), a label (an item grant's display name), and, on a
 //! Once lease only, the pin of its card's arguments ([`Request::args_text`]).

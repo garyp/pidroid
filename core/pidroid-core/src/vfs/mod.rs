@@ -405,7 +405,7 @@ impl Vfs {
         let Ok(disk) = r.disk() else {
             return false;
         };
-        if !self.broker.made(call, &r.vfs) {
+        if !self.made_by(call, &r.vfs) {
             return false;
         }
         if !contents {
@@ -424,7 +424,7 @@ impl Vfs {
                     return false;
                 };
                 let child = format!("{vfs}/{name}");
-                if !self.broker.made(call, &child) {
+                if !self.made_by(call, &child) {
                     return false;
                 }
                 let Ok(kind) = entry.file_type() else {
@@ -458,7 +458,7 @@ impl Vfs {
         }
         for (path, at) in missing.into_iter().rev() {
             match std::fs::create_dir(path) {
-                Ok(()) => self.broker.note_made(call, at),
+                Ok(()) => self.note_made(call, at),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
                 Err(e) => return Err(e),
             }
@@ -466,16 +466,24 @@ impl Vfs {
         Ok(())
     }
 
+    /// Whether the live call `call` names created `vfs` (`broker::made`).
+    fn made_by(&self, call: Option<&str>, vfs: &str) -> bool {
+        self.broker
+            .call_task(call)
+            .is_some_and(|task| self.broker.made.has(&task, vfs))
+    }
+
     pub(crate) fn note_made(&self, call: Option<&str>, vfs: &str) {
-        self.broker.note_made(call, vfs);
+        self.broker.made.note(|| self.broker.call_task(call), vfs);
     }
 
     pub(crate) fn disown(&self, call: Option<&str>, vfs: &str) {
-        self.broker.disown(call, vfs);
+        let task = self.broker.call_task(call);
+        self.broker.made.disown(task.as_deref(), vfs);
     }
 
     pub(crate) fn unmake(&self, vfs: &str) {
-        self.broker.unmake(vfs);
+        self.broker.made.unmake(vfs);
     }
 
     /// [`Vfs::authorize`] of a `write` that removes what `r` names, which permission to write

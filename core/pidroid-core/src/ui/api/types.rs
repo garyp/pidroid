@@ -490,8 +490,10 @@ pub struct UiApproval {
     /// without keys.
     pub keys_note: Option<String>,
     /// Rust's line the card adds under the scope help line while a lasting scope (This
-    /// conversation, 1 hour, Always) is picked: a lasting `call /net/…` grant covers every
-    /// method but `GET`/`HEAD` at its path (design "Card copy", B4). `None` on every other card.
+    /// conversation, 1 hour, Always) is picked, when the grant reaches further than the card's
+    /// line: a lasting `call /net/…` grant covers every method but `GET`/`HEAD` at its path
+    /// (design "Card copy", B4), and a lasting folder grant covers any tool and operation.
+    /// `None` on every other card.
     pub lasting_note: Option<String>,
     /// A picker card's heading (design "The generic picker"); `None` on every other card.
     pub choices_title: Option<String>,
@@ -833,7 +835,7 @@ pub struct UiGrant {
     pub verb: String,
     /// The resource path, shown in monospace under the sentence.
     pub path: String,
-    /// `prefix` or `exact`.
+    /// `prefix`, `exact` or `files` (a folder's files, never their removal).
     pub matching: String,
     /// Rust's sentence for the grant, the row's first line ("Read files in `/files/notes` and
     /// below").

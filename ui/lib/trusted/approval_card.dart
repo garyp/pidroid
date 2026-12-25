@@ -457,8 +457,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 textAlign: TextAlign.end,
                 style: label,
               ),
-            // Rust's note for a lasting `call /net` grant: it covers every request that can
-            // change things there, not only this one.
+            // Rust's note for a lasting grant that reaches further than the card's line.
             if (a.lastingNote case final note? when lasting)
               Text(
                 note,

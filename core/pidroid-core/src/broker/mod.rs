@@ -20,12 +20,13 @@ pub mod capability;
 pub mod card;
 mod clock;
 mod grants;
+mod made;
 pub mod path;
 pub mod request;
 pub mod site;
 pub mod wire;
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -226,8 +227,8 @@ pub(crate) enum NoticeGrant {
 }
 
 pub struct Broker {
-    /// The VFS paths each live tool call has created (task id to paths), for [`Broker::made`].
-    made: Mutex<HashMap<String, BTreeSet<String>>>,
+    /// What each live tool call has created in the VFS.
+    pub(crate) made: made::Made,
     policy: Arc<PolicyStore>,
     defaults: Defaults,
     clock: Arc<dyn Clock>,
@@ -448,50 +449,9 @@ impl Broker {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    fn lock_made(&self) -> std::sync::MutexGuard<'_, HashMap<String, BTreeSet<String>>> {
-        self.made.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Records that the live call `call` names created `vfs`, so taking it away again is part
-    /// of what the call was allowed to do.
-    pub(crate) fn note_made(&self, call: Option<&str>, vfs: &str) {
-        // Held across the lookup: a call that ends meanwhile forgets after this records.
-        let mut made = self.lock_made();
-        if let Some(task) = call.and_then(|t| self.lease_task(t)) {
-            made.entry(task).or_default().insert(vfs.to_owned());
-        }
-    }
-
-    /// Whether the live call `call` names created `vfs` ([`Broker::note_made`]).
-    pub(crate) fn made(&self, call: Option<&str>, vfs: &str) -> bool {
-        let Some(task) = call.and_then(|t| self.lease_task(t)) else {
-            return false;
-        };
-        self.lock_made().get(&task).is_some_and(|m| m.contains(vfs))
-    }
-
-    /// Forgets that any call created `vfs` or what is below it: it has been removed or moved,
-    /// and whatever takes its place is not theirs.
-    pub(crate) fn unmake(&self, vfs: &str) {
-        // `0` follows `/`, so the range is every path below `vfs`.
-        let (from, to) = (format!("{vfs}/"), format!("{vfs}0"));
-        for made in self.lock_made().values_mut() {
-            made.remove(vfs);
-            let below: Vec<String> = made.range(from.clone()..to.clone()).cloned().collect();
-            for path in below {
-                made.remove(&path);
-            }
-        }
-    }
-
-    /// Forgets that any call but `call`'s created the file `vfs`: it changed its content.
-    pub(crate) fn disown(&self, call: Option<&str>, vfs: &str) {
-        let mine = call.and_then(|t| self.lease_task(t));
-        for (task, made) in self.lock_made().iter_mut() {
-            if Some(task) != mine.as_ref() {
-                made.remove(vfs);
-            }
-        }
+    /// The task of the live tool call `call` names, by its lease token.
+    pub(crate) fn call_task(&self, call: Option<&str>) -> Option<String> {
+        call.and_then(|t| self.lease_task(t))
     }
 
     /// A counter bumped whenever the pending approvals change: an approval is created,

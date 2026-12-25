@@ -16,7 +16,8 @@ only, so every file the tool then writes asks on its own card.
 - **Grant match `files`:** what any answer to a folder card mints (once or lasting), with no args pin. It covers the
   folder and what is below, never a removal and never a contents path. A `prefix` grant still covers everything.
   An `exact` grant never covers a folder request: it covers one path.
-- **Card:** "`git` wants to create and change files in /files/repo". Grant sentence: "Create and change files in
+- **Card:** "`git` wants to create and change files in /files/repo and its subfolders". A lasting choice adds a note that it covers any tool and
+  operation there. Grant sentence: "Create and change files in
   /files/repo and below".
 - **How long:** a `files` once lease lasts until its call ends, capped at 24 hours, not the 10 minutes of other leases
   (a long clone would ask again).
