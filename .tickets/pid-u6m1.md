@@ -25,4 +25,12 @@ Research report (pid-8w56, 2026-12-25): docs/superpowers/references/2026-12-25-l
 
 **2026-12-25T12:45:57Z**
 
-Owner decisions (2026-12-25) on the research report (section 2): build Tensor NPU support in, public releases included, behind a user disclaimer while the licensing question (LiteRT #13409) is open; engines run in a separate :engine process; LiteRT-LM and llama.cpp libraries (with the litert GPU/NPU runtime libraries) approved as dependencies; the owner's Pixel 11 Pro XL has 16 GB; first version text only, designed so image input is an easy follow-up (report section 7.1); audio and speculative decoding deferred. Not ruled on: UIDT vs DownloadManager, copying Ensu code, allowing the blocked doc sites. The NPU disclaimer wording needs owner approval.
+Owner decisions (2026-12-25) on the research report (section 2): build Tensor NPU support in, public releases included, behind a user disclaimer while the licensing question (LiteRT #13409) is open; engines run in a separate :engine process; LiteRT-LM and llama.cpp libraries (with the litert GPU/NPU runtime libraries) approved as dependencies; the owner's Pixel 11 Pro XL has 16 GB; first version text only, designed so image input is an easy follow-up (report section 7.1); audio and speculative decoding deferred. Not ruled on: UIDT vs DownloadManager, copying Ensu code. The NPU disclaimer wording needs owner approval.
+
+**2026-12-25T12:56:26Z**
+
+Research report updated (2026-12-25): model survey and new catalog (MiniCPM5-2B replaces Qwen3.5 2B; LFM3 and Nanbeige4.3 wait for llama-cpp-2 0.1.162), Google AI Edge Gallery comparison, GPU first with CPU fallback and NPU later (our reading of the owner's 'We can start with GPU'). See report sections 1, 2 and 5.
+
+**2026-12-25T13:00:48Z**
+
+Google's LiteRT docs (developers.google.com) list 8192 context for Gemma 4 E2B on Tensor G6, while the published G6 file read shows 4096 at most: settle on the phone. The owner said search summaries are fine for device specs.
