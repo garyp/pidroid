@@ -26,3 +26,7 @@ Failed again in the full workspace pass on 2026-12-22 (28 s; a loaded host where
 **2026-12-24T20:45:09Z**
 
 2026-12-24: failed once in the 2.1.0 release run of the full suite (2759/2760), passed 3/3 alone.
+
+**2026-12-25T00:51:04Z**
+
+2026-12-25: failed once in a full local run of PR 197 (2782/2783), passed 3/3 alone.
