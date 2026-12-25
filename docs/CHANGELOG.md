@@ -5,14 +5,18 @@
 **Permissions that changed**
 
 - PiDroid now asks before it reads web pages through Tinfoil's web search, and shows each address. A permission you
-  gave for web search or for a whole site does not cover it. You can choose to always allow page fetches, and remove
-  that in Settings; Tinfoil may follow redirects PiDroid cannot check. (pid-0g0f, #207, pid-ntj9)
+  gave for web search or for a whole site does not cover it. You can allow page fetches once, for a conversation,
+  for an hour or always; the card says what a lasting choice covers, and you can remove it in Settings.
+  (pid-0g0f, pid-ntj9, #207, #226)
 - If you chose "Always" for a git repository's folder, PiDroid asks once more the next time it uses git there.
   (pid-kdt0, #198)
-- An installed extension can no longer replace how another extension's or a built-in tool runs. (pid-tv97)
+- An installed extension can no longer replace how another extension's or a built-in tool runs; you are told if one
+  tries. It can still change the tool's description and input before you approve. A call that changes after you
+  approve it is refused. (pid-tv97, #222)
 - PiDroid now asks before a force push, or before deleting a branch or tag on a server. A permission to push or for
-  a whole site does not cover it. You can choose to always allow these, and remove that in Settings; they cannot be
-  undone. (pid-yh90, #184, pid-ntj9)
+  a whole site does not cover it. You can allow these once, for a conversation, for an hour or always, and remove a
+  lasting choice in Settings. A lasting choice covers any branch or tag in the repository, and these changes cannot
+  be undone. (pid-yh90, pid-ntj9, #184, #226)
 - The assistant can now delete, move and rename files and folders. If you already allowed it to change files in a
   folder, that includes deleting and moving what is in it, with no new question, and in its own workspace it never
   asks. A permission for only the folder itself does not cover its contents. An installed extension with its own
@@ -35,6 +39,7 @@
 - A proposed extension also shows in the conversation that asked for it, and very tall cards no longer keep their
   buttons greyed out once you reach the end. (pid-cq8t, pid-bip3, pid-sg92, #190, #191)
 - PiDroid tells you when an extension's command or button did not run. (pid-hmlh, #195)
+- Extensions that only wrap tools or only add background tasks now load. (pid-tv97, #222)
 
 **Updates, storage and reliability**
 
@@ -55,6 +60,9 @@
   including an empty shared one. Moves never overwrite and do not work in shared folders. (pid-fuhk, pid-omu6, #187)
 - The git tool can update an existing pull request (`updatePullRequest`). A force push or remote delete needs
   `args.url` and the full `args.remoteRef`. (pid-qwqr, pid-yh90, #184)
+- Extension guide: `beforeTool` runs before the user is asked, so its rewrites show on the card and must be the same
+  on every run. `wrapTool` on another extension's or a built-in tool can change only its description, parameters,
+  `prepareArguments` and `subject`. (pid-tv97, #222)
 - A prompt note says when the on-device source folder is older than the app. (pid-rl03, #214)
 - `tinfoil_web_fetch` is not run again after a restart, and `web_search` answer mode asks Tinfoil not to open pages.
   (pid-0g0f, #207)

@@ -13,10 +13,12 @@ PiDroid.
   limit a permission to one conversation as far as the AI is concerned, but code from an extension running in
   PiDroid could still use it from another conversation. PiDroid asks before a force push, a remote branch or tag
   delete, or a Tinfoil page fetch; see the next point.
-- **You can choose to always allow force pushes and remote deletes, or Tinfoil page fetches.** Each is a choice of
-  its own: a permission to search the web, to push normally or for a whole site never covers it. While it stands, the
-  AI does this without asking. A force push or delete cannot be undone, and a fetched page's service may follow
-  redirects PiDroid cannot check. You can remove the permission in Settings.
+- **You can allow force pushes and remote deletes, or Tinfoil page fetches, for longer than once:** for a
+  conversation, for 1 hour or always. Each is a permission of its own: one to search the web, to push normally or for
+  a whole site never covers it. While it stands, the AI does this without asking. It is not limited to one tool: an
+  extension that asks for the same kind of request at that address is covered too. A force push or delete cannot be
+  undone, and it covers any branch or tag in the repository. A page fetch permission covers any page, and Tinfoil may
+  follow redirects PiDroid cannot check. You can remove either in Settings.
 - **A site you allow can be used to send data away.** Allowing a site lets the AI open its pages, and a page's
   address can carry data: a steered AI can put what it has read into the address of a page it opens there, without
   asking you again. Requests that can change things at the site still ask separately. Allow sites once when you
@@ -28,8 +30,8 @@ PiDroid.
   its own workspace folder (`/workspace`) it does this without asking, and that folder is not in backups.
 - **The force-push question belongs to PiDroid's git tool.** A permission to push to a repository's address lets
   other code running in PiDroid, such as an extension, send a push there that overwrites history without that
-  question. PiDroid asks about a force push the AI proposes through git unless you chose to always allow it, but for
-  a remote delete the card's own line also says "force-push". Choosing to deny it for longer than once refuses later ordinary pushes to the
+  question. PiDroid asks about a force push the AI proposes through git unless you have allowed it for longer than
+  once. For a remote delete, the address on that card also ends in "force-push". Choosing to deny it for longer than once refuses later ordinary pushes to the
   whole site too.
 - **A custom provider with no key can be reached without asking.** If you add a custom AI provider that needs no
   key, a steered AI can send data to that provider's own address without a card. It reaches only that provider's
@@ -58,7 +60,7 @@ PiDroid.
 - **A lasting permission to search lets the AI choose later searches without asking.** The words of a search go to
   Tinfoil, so a steered AI can put what it has read into them.
 - **Tinfoil, not your phone, opens the pages.** PiDroid cannot see where a page redirects, so it asks before a
-  fetch, unless you chose to always allow page fetches. The card shows the addresses the AI asked for, not where they
+  fetch, unless you have allowed page fetches for longer than once. The card shows the addresses the AI asked for, not where they
   led. In answer mode PiDroid asks Tinfoil not to open pages,
   but cannot check that it does not.
 
@@ -95,6 +97,8 @@ PiDroid.
   call that an extension changes after you approve it. That stops ordinary changes, not an extension written to
   deceive PiDroid: an extension runs beside the code that reports each call, so a hostile one could make a card
   say something other than what happens, or act within permissions you have already given.
+- **The install card does not list which tools an extension changes.** The hooks and wrappers that change other
+  tools' descriptions or input show only in its code. The approval card shows the input the tool will get.
 - **The lines an install card leaves out cannot be read in the app.** When an extension or skill is too long to
   show in full, the card says "Install without seeing N lines". Install it only if you trust where it came from.
 - **An extension you install cannot mark what its tools return as outside content.** PiDroid tells the AI that
