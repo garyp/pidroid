@@ -174,15 +174,16 @@ impl ExtensionStore {
         let _ = self.skills.set(skills);
     }
 
-    /// The pending proposals, oldest first: each id with its card JSON.
-    pub fn proposals(&self) -> Result<Vec<(String, String)>, ExtError> {
+    /// The pending proposals, oldest first: each id with its card JSON and when it was staged (Unix milliseconds).
+    pub fn proposals(&self) -> Result<Vec<(String, String, i64)>, ExtError> {
         #[cfg(feature = "test-hooks")]
         self.proposal_reads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.policy.with_tx(|tx| {
-            let mut stmt =
-                tx.prepare("SELECT id, card_json FROM ext_proposals ORDER BY created_ms, id")?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut stmt = tx.prepare(
+                "SELECT id, card_json, created_ms FROM ext_proposals ORDER BY created_ms, id",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?)
     }

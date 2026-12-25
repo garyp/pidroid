@@ -1,4 +1,3 @@
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
@@ -96,18 +95,6 @@ class ConversationTitle extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
     ),
   );
-}
-
-/// [t] relative to [now], short: `now`, `5 min`, `3 h`, then the weekday within a week, the
-/// day and month within the year, else the date (`intl`'s locale formats).
-String relativeTime(DateTime t, DateTime now) {
-  final d = now.difference(t);
-  if (d.inMinutes < 1) return 'now';
-  if (d.inHours < 1) return '${d.inMinutes} min';
-  if (d.inDays < 1) return '${d.inHours} h';
-  if (d.inDays < 7) return DateFormat.E().format(t);
-  if (t.year == now.year) return DateFormat.MMMd().format(t);
-  return DateFormat.yMMMd().format(t);
 }
 
 /// Asks for a new title (Rust checks it: one plain line of at most 200 bytes).

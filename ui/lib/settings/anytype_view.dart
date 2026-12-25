@@ -281,7 +281,7 @@ class _AnytypeViewState extends State<AnytypeView>
             ArmedButtons(
               // The page holds the shield itself.
               contentKey: 'anytype-approve:$pkg',
-              builder: (context, armed) => Align(
+              builder: (context, armed, _) => Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton(
                   onPressed: armed && !_busy ? () => _approve(s) : null,

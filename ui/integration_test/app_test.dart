@@ -762,6 +762,9 @@ String shownTexts() {
       .replaceAll(RegExp(r'\s+'), ' ');
 }
 
+/// Thinking level [level] as the status line shows it.
+String levelText(String level) => level == 'off' ? 'thinking off' : level;
+
 /// Text in a [Text], a [SelectableText] or Markdown's rich text.
 Finder anyText(String text) => find.byWidgetPredicate((w) {
   final String? plain = switch (w) {
@@ -3123,7 +3126,7 @@ describe("$name", () => {
     await closeSheet(tester);
     await waitFor(
       tester,
-      anyText('${model.name} · thinking $level'),
+      anyText('${model.name} · ${levelText(level)}'),
       timeout: const Duration(seconds: 10),
     );
     await waitFor(tester, statsBadge(a.name));
@@ -3195,7 +3198,7 @@ describe("$name", () => {
     await waitAnswer(tester, before, 'Probe found');
     await waitFor(
       tester,
-      anyText('${next.name} · thinking $level'),
+      anyText('${next.name} · ${levelText(level)}'),
       timeout: const Duration(seconds: 10),
     );
   });
@@ -5421,7 +5424,7 @@ describe("$name", () => {
 
   pidroidTest('status_line_extension', (tester) async {
     // J63: the chat's status row is the `status-line` built-in's surface (slot `status`, key
-    // `model`): it shows the conversation's provider and `<model> · thinking <level>` from the
+    // `model`): it shows the conversation's provider and `<model> · <level>` from the
     // app's `/app` data, and a tap on it runs `openModelPicker`, which opens the model sheet on
     // the conversation's model. Picking through the sheet is J22's.
     final g = RustGateway();
@@ -5440,7 +5443,7 @@ describe("$name", () => {
       tester,
       find.descendant(
         of: segment,
-        matching: anyText('${model.name} · thinking ${choice.thinkingLevel}'),
+        matching: anyText('${model.name} · ${levelText(choice.thinkingLevel)}'),
       ),
       timeout: const Duration(seconds: 10),
     );

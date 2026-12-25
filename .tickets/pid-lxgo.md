@@ -1,6 +1,6 @@
 ---
 id: pid-lxgo
-status: in_progress
+status: closed
 deps: [pid-3q46]
 links: [pid-bdd1]
 created: 2026-12-19T00:00:00Z

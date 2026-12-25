@@ -1220,6 +1220,9 @@ class UiExtensionProposal {
   /// description), each `<path>: <why>`: untrusted plain text.
   final List<String> skillNotes;
 
+  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+  final PlatformInt64? createdMs;
+
   const UiExtensionProposal({
     required this.id,
     this.conversationId,
@@ -1237,6 +1240,7 @@ class UiExtensionProposal {
     required this.tests,
     required this.skills,
     required this.skillNotes,
+    this.createdMs,
   });
 
   @override
@@ -1256,7 +1260,8 @@ class UiExtensionProposal {
       diffTruncated.hashCode ^
       tests.hashCode ^
       skills.hashCode ^
-      skillNotes.hashCode;
+      skillNotes.hashCode ^
+      createdMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1278,7 +1283,8 @@ class UiExtensionProposal {
           diffTruncated == other.diffTruncated &&
           tests == other.tests &&
           skills == other.skills &&
-          skillNotes == other.skillNotes;
+          skillNotes == other.skillNotes &&
+          createdMs == other.createdMs;
 }
 
 /// One skill on an install card. `name` and `description` are Rust's parse of its `SKILL.md`
@@ -1793,7 +1799,7 @@ class UiJsGeneration {
 /// The conversation's live state. Every field is runtime-reported (the UI draws it as agent
 /// content). `streaming`, `streaming_thinking` and `failure` are cut to `MAX_UI_TEXT` like
 /// every text field, but the bytes cut from them are not counted anywhere (only slots carry
-/// `truncated_bytes`). It is the default (nothing busy) once the agent stops.
+/// `truncated_bytes`). Once the agent stops, only `agent` stays.
 class UiLive {
   /// A run is under way.
   final bool busy;
@@ -1811,8 +1817,14 @@ class UiLive {
   final String? failure;
   final List<UiSlot> slots;
 
-  /// The shown conversation's model and context use; `None` before it is known.
+  /// The shown conversation's model and context use; `None` before it is known. It outlives
+  /// the agent that reported it, until another conversation is shown.
   final UiChatAgent? agent;
+
+  /// The runtime has reported since this agent opened or this conversation was selected. It
+  /// matters only when `agent` is `None`: `false` means the model is still loading, `true`
+  /// that the conversation has none.
+  final bool loaded;
 
   const UiLive({
     required this.busy,
@@ -1822,6 +1834,7 @@ class UiLive {
     this.failure,
     required this.slots,
     this.agent,
+    required this.loaded,
   });
 
   static Future<UiLive> default_() =>
@@ -1835,7 +1848,8 @@ class UiLive {
       retryAtMs.hashCode ^
       failure.hashCode ^
       slots.hashCode ^
-      agent.hashCode;
+      agent.hashCode ^
+      loaded.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1848,7 +1862,8 @@ class UiLive {
           retryAtMs == other.retryAtMs &&
           failure == other.failure &&
           slots == other.slots &&
-          agent == other.agent;
+          agent == other.agent &&
+          loaded == other.loaded;
 }
 
 /// One MCP server for Settings → MCP servers. The token is never here: only whether
@@ -3019,6 +3034,9 @@ class UiSkillProposal {
   /// Add replaces the skill now at `/files/skills/<name>` (the card says Update).
   final bool replaces;
 
+  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+  final PlatformInt64? createdMs;
+
   const UiSkillProposal({
     required this.id,
     required this.name,
@@ -3030,6 +3048,7 @@ class UiSkillProposal {
     required this.diffTruncated,
     required this.scripts,
     required this.replaces,
+    this.createdMs,
   });
 
   @override
@@ -3043,7 +3062,8 @@ class UiSkillProposal {
       diffFromCurrent.hashCode ^
       diffTruncated.hashCode ^
       scripts.hashCode ^
-      replaces.hashCode;
+      replaces.hashCode ^
+      createdMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3059,7 +3079,8 @@ class UiSkillProposal {
           diffFromCurrent == other.diffFromCurrent &&
           diffTruncated == other.diffTruncated &&
           scripts == other.scripts &&
-          replaces == other.replaces;
+          replaces == other.replaces &&
+          createdMs == other.createdMs;
 }
 
 /// A skill staged for review in Settings → Skills: a skill of yours as its
@@ -3435,6 +3456,9 @@ class UiSourceProposal {
   /// How many changed files outside `runtime-js/src` (anywhere in the repository) the commit has; they are not installed.
   final PlatformInt64 outsideSrc;
 
+  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+  final PlatformInt64? createdMs;
+
   const UiSourceProposal({
     required this.id,
     required this.description,
@@ -3449,6 +3473,7 @@ class UiSourceProposal {
     required this.commit,
     required this.messages,
     required this.outsideSrc,
+    this.createdMs,
   });
 
   @override
@@ -3465,7 +3490,8 @@ class UiSourceProposal {
       fromCommit.hashCode ^
       commit.hashCode ^
       messages.hashCode ^
-      outsideSrc.hashCode;
+      outsideSrc.hashCode ^
+      createdMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3484,7 +3510,8 @@ class UiSourceProposal {
           fromCommit == other.fromCommit &&
           commit == other.commit &&
           messages == other.messages &&
-          outsideSrc == other.outsideSrc;
+          outsideSrc == other.outsideSrc &&
+          createdMs == other.createdMs;
 }
 
 /// A surface pinned to Home, in Home order.

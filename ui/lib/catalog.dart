@@ -284,6 +284,17 @@ class _InlineModalState extends State<_InlineModal> {
   Widget build(BuildContext context) {
     final content = widget.content;
     final scheme = Theme.of(context).colorScheme;
+    // Where the width is unbounded (a sideways-scrolling row), the stretch is to the screen's.
+    return LimitedBox(
+      maxWidth: MediaQuery.sizeOf(context).width,
+      child: _body(content, scheme),
+    );
+  }
+
+  Widget _body(
+    ComponentNode<ComponentImplementation>? content,
+    ColorScheme scheme,
+  ) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,

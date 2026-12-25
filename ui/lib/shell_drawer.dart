@@ -6,6 +6,7 @@ import 'conversation/conversation_list_page.dart';
 import 'conversation/model_picker.dart' show newConversationWithPick;
 import 'gateway/gateway.dart';
 import 'host.dart';
+import 'relative_time.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
 

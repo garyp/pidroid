@@ -796,6 +796,7 @@ pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
             })
             .collect(),
         agent: feed.agent.and_then(agent_from),
+        loaded: true,
     }
 }
 

@@ -119,7 +119,8 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
     return ArmedButtons(
       shieldHost: widget.host,
       contentKey: _contentKey(p),
-      builder: (context, armed) => TrustedFrame(
+      armsAtEnd: true,
+      builder: (context, armed, _) => TrustedFrame(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

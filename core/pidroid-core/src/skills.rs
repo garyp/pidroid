@@ -2003,6 +2003,7 @@ impl Skills {
         let mut id = [0u8; 12];
         getrandom::fill(&mut id).map_err(|e| format!("random: {e}"))?;
         let view = UiSkillProposal {
+            created_ms: Some(crate::policy::now_ms()),
             id: hex(&id),
             name: name.to_owned(),
             description: review.description,

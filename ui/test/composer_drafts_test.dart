@@ -175,13 +175,13 @@ void main() {
     final g = FakeGateway();
     await _start(tester, g, FakeHost());
     await _show(tester, g, '7');
-    g.liveController.add(const UiLive(busy: true, slots: []));
+    g.liveController.add(const UiLive(busy: true, slots: [], loaded: true));
     await tester.pump();
     // A turn not started by this draft (or parked on an approval) takes a follow-up.
     expect(find.byTooltip('Send'), findsOneWidget);
     await _tap(tester, 'Stop');
     expect(g.calls, contains('stopTurn(7)'));
-    g.liveController.add(const UiLive(busy: false, slots: []));
+    g.liveController.add(const UiLive(busy: false, slots: [], loaded: true));
     await tester.pump();
     expect(find.byTooltip('Stop'), findsNothing);
   });
@@ -266,7 +266,7 @@ void main() {
     final g = FakeGateway();
     await _start(tester, g, FakeHost());
     await _show(tester, g, '7');
-    g.liveController.add(const UiLive(busy: true, slots: []));
+    g.liveController.add(const UiLive(busy: true, slots: [], loaded: true));
     await tester.pump();
     g.hold = Completer<void>();
     await _tap(tester, 'Stop');

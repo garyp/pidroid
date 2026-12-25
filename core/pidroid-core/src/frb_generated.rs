@@ -5565,6 +5565,7 @@ impl SseDecode for crate::ui::api::types::UiExtensionProposal {
         let mut var_skills =
             <Vec<crate::ui::api::types::UiExtensionSkill>>::sse_decode(deserializer);
         let mut var_skillNotes = <Vec<String>>::sse_decode(deserializer);
+        let mut var_createdMs = <Option<i64>>::sse_decode(deserializer);
         return crate::ui::api::types::UiExtensionProposal {
             id: var_id,
             conversation_id: var_conversationId,
@@ -5582,6 +5583,7 @@ impl SseDecode for crate::ui::api::types::UiExtensionProposal {
             tests: var_tests,
             skills: var_skills,
             skill_notes: var_skillNotes,
+            created_ms: var_createdMs,
         };
     }
 }
@@ -5829,6 +5831,7 @@ impl SseDecode for crate::ui::api::types::UiLive {
         let mut var_failure = <Option<String>>::sse_decode(deserializer);
         let mut var_slots = <Vec<crate::ui::api::types::UiSlot>>::sse_decode(deserializer);
         let mut var_agent = <Option<crate::ui::api::types::UiChatAgent>>::sse_decode(deserializer);
+        let mut var_loaded = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiLive {
             busy: var_busy,
             streaming: var_streaming,
@@ -5837,6 +5840,7 @@ impl SseDecode for crate::ui::api::types::UiLive {
             failure: var_failure,
             slots: var_slots,
             agent: var_agent,
+            loaded: var_loaded,
         };
     }
 }
@@ -6362,6 +6366,7 @@ impl SseDecode for crate::ui::api::types::UiSkillProposal {
         let mut var_diffTruncated = <i64>::sse_decode(deserializer);
         let mut var_scripts = <i64>::sse_decode(deserializer);
         let mut var_replaces = <bool>::sse_decode(deserializer);
+        let mut var_createdMs = <Option<i64>>::sse_decode(deserializer);
         return crate::ui::api::types::UiSkillProposal {
             id: var_id,
             name: var_name,
@@ -6373,6 +6378,7 @@ impl SseDecode for crate::ui::api::types::UiSkillProposal {
             diff_truncated: var_diffTruncated,
             scripts: var_scripts,
             replaces: var_replaces,
+            created_ms: var_createdMs,
         };
     }
 }
@@ -6538,6 +6544,7 @@ impl SseDecode for crate::ui::api::types::UiSourceProposal {
         let mut var_commit = <String>::sse_decode(deserializer);
         let mut var_messages = <Vec<String>>::sse_decode(deserializer);
         let mut var_outsideSrc = <i64>::sse_decode(deserializer);
+        let mut var_createdMs = <Option<i64>>::sse_decode(deserializer);
         return crate::ui::api::types::UiSourceProposal {
             id: var_id,
             description: var_description,
@@ -6552,6 +6559,7 @@ impl SseDecode for crate::ui::api::types::UiSourceProposal {
             commit: var_commit,
             messages: var_messages,
             outside_src: var_outsideSrc,
+            created_ms: var_createdMs,
         };
     }
 }
@@ -7553,6 +7561,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExtensionProposa
             self.tests.into_into_dart().into_dart(),
             self.skills.into_into_dart().into_dart(),
             self.skill_notes.into_into_dart().into_dart(),
+            self.created_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7887,6 +7896,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiLive {
             self.failure.into_into_dart().into_dart(),
             self.slots.into_into_dart().into_dart(),
             self.agent.into_into_dart().into_dart(),
+            self.loaded.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8548,6 +8558,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkillProposal {
             self.diff_truncated.into_into_dart().into_dart(),
             self.scripts.into_into_dart().into_dart(),
             self.replaces.into_into_dart().into_dart(),
+            self.created_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8752,6 +8763,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSourceProposal {
             self.commit.into_into_dart().into_dart(),
             self.messages.into_into_dart().into_dart(),
             self.outside_src.into_into_dart().into_dart(),
+            self.created_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10103,6 +10115,7 @@ impl SseEncode for crate::ui::api::types::UiExtensionProposal {
         <String>::sse_encode(self.tests, serializer);
         <Vec<crate::ui::api::types::UiExtensionSkill>>::sse_encode(self.skills, serializer);
         <Vec<String>>::sse_encode(self.skill_notes, serializer);
+        <Option<i64>>::sse_encode(self.created_ms, serializer);
     }
 }
 
@@ -10274,6 +10287,7 @@ impl SseEncode for crate::ui::api::types::UiLive {
         <Option<String>>::sse_encode(self.failure, serializer);
         <Vec<crate::ui::api::types::UiSlot>>::sse_encode(self.slots, serializer);
         <Option<crate::ui::api::types::UiChatAgent>>::sse_encode(self.agent, serializer);
+        <bool>::sse_encode(self.loaded, serializer);
     }
 }
 
@@ -10640,6 +10654,7 @@ impl SseEncode for crate::ui::api::types::UiSkillProposal {
         <i64>::sse_encode(self.diff_truncated, serializer);
         <i64>::sse_encode(self.scripts, serializer);
         <bool>::sse_encode(self.replaces, serializer);
+        <Option<i64>>::sse_encode(self.created_ms, serializer);
     }
 }
 
@@ -10743,6 +10758,7 @@ impl SseEncode for crate::ui::api::types::UiSourceProposal {
         <String>::sse_encode(self.commit, serializer);
         <Vec<String>>::sse_encode(self.messages, serializer);
         <i64>::sse_encode(self.outside_src, serializer);
+        <Option<i64>>::sse_encode(self.created_ms, serializer);
     }
 }
 

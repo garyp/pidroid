@@ -92,6 +92,19 @@ UiConversation conversation(
   conversationId: conversationId,
 );
 
+/// The components of the `status-line` built-in's segment
+/// (`runtime-js/src/builtins/status-line/index.ts`).
+const statusSegment = r'''[
+  {"id":"root","component":"Button","variant":"borderless","child":"row",
+   "action":{"functionCall":{"@call":"openModelPicker","args":{}}}},
+  {"id":"row","component":"Row","align":"center","children":["provider","line"],
+   "@accessibility":{"label":{"@path":"/app/conversation/statusSpoken"}}},
+  {"id":"provider","component":"Text","variant":"caption","@accessibility":{"hidden":true},
+   "text":{"@path":"/app/conversation/providerLabel"}},
+  {"id":"line","component":"Text","variant":"caption","@accessibility":{"hidden":true},
+   "text":{"@call":"formatString","args":{"value":"${/app/conversation/folderPrefix}${/app/conversation/modelLabel}${/app/conversation/statsSuffix}"}}}
+]''';
+
 UiLive live({
   List<UiSlot> slots = const [],
   String? streaming,
@@ -99,6 +112,7 @@ UiLive live({
   int? retryAtMs,
   String? failure,
   UiChatAgent? agent,
+  bool loaded = true,
 }) => UiLive(
   busy: slots.isNotEmpty || streaming != null,
   streaming: streaming,
@@ -107,6 +121,7 @@ UiLive live({
   failure: failure,
   slots: slots,
   agent: agent,
+  loaded: loaded,
 );
 
 UiApproval fsApproval({
@@ -117,6 +132,7 @@ UiApproval fsApproval({
   bool alwaysAllowed = true,
   String tool = 'write',
   String? conversationId,
+  int createdMs = 1764200000000,
 }) => UiApproval(
   id: id,
   conversationId: conversationId,
@@ -128,7 +144,7 @@ UiApproval fsApproval({
   whatHostAt: 0,
   fields: const [],
   agentSays: 'I am saving the meeting notes you dictated.',
-  createdMs: 1764200000000,
+  createdMs: createdMs,
   onceAllowed: onceAllowed,
   conversationAllowed: conversationAllowed,
   alwaysAllowed: alwaysAllowed,
@@ -294,6 +310,7 @@ UiApproval pinnedSameOriginApproval() => pageApproval(
 
 /// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.
 UiExtensionProposal updateProposal({
+  int? createdMs,
   String? description =
       'Greets someone by name and saves the greeting to a file.',
   String? diff,
@@ -304,6 +321,7 @@ UiExtensionProposal updateProposal({
   String? conversationId,
   String? callId,
 }) => UiExtensionProposal(
+  createdMs: createdMs,
   id: 'prop_1',
   conversationId: conversationId,
   callId: callId,
@@ -389,6 +407,7 @@ UiChatAgent chatAgent({
 
 /// A source-change card with three files, a diff and passed smoke steps.
 UiSourceProposal sourceProposal({
+  int? createdMs,
   String id = 'src_1',
   String description = 'Greets the user by name in the first reply.',
   int truncated = 0,
@@ -399,6 +418,7 @@ UiSourceProposal sourceProposal({
   List<String> messages = const ['Greet the user by name'],
   int outsideSrc = 0,
 }) => UiSourceProposal(
+  createdMs: createdMs,
   id: id,
   description: description,
   files:

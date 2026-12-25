@@ -382,7 +382,7 @@ pub struct UiSlot {
 /// The conversation's live state. Every field is runtime-reported (the UI draws it as agent
 /// content). `streaming`, `streaming_thinking` and `failure` are cut to `MAX_UI_TEXT` like
 /// every text field, but the bytes cut from them are not counted anywhere (only slots carry
-/// `truncated_bytes`). It is the default (nothing busy) once the agent stops.
+/// `truncated_bytes`). Once the agent stops, only `agent` stays.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiLive {
     /// A run is under way.
@@ -396,8 +396,13 @@ pub struct UiLive {
     /// Why the newest run ended without an answer (`"<reason>: <detail>"`).
     pub failure: Option<String>,
     pub slots: Vec<UiSlot>,
-    /// The shown conversation's model and context use; `None` before it is known.
+    /// The shown conversation's model and context use; `None` before it is known. It outlives
+    /// the agent that reported it, until another conversation is shown.
     pub agent: Option<UiChatAgent>,
+    /// The runtime has reported since this agent opened or this conversation was selected. It
+    /// matters only when `agent` is `None`: `false` means the model is still loading, `true`
+    /// that the conversation has none.
+    pub loaded: bool,
 }
 
 /// The shown conversation's model, thinking level and context use. Runtime-reported, so the UI
@@ -612,6 +617,8 @@ pub struct UiSourceProposal {
     pub messages: Vec<String>,
     /// How many changed files outside `runtime-js/src` (anywhere in the repository) the commit has; they are not installed.
     pub outside_src: i64,
+    /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+    pub created_ms: Option<i64>,
 }
 
 /// One kept generation of PiDroid's own code (Settings, PiDroid's own code).
@@ -689,6 +696,9 @@ pub struct UiSkillProposal {
     pub scripts: i64,
     /// Add replaces the skill now at `/files/skills/<name>` (the card says Update).
     pub replaces: bool,
+    /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+    #[serde(default)]
+    pub created_ms: Option<i64>,
 }
 
 /// An extension's install card, built in Rust from the staged snapshot. Every
@@ -728,6 +738,8 @@ pub struct UiExtensionProposal {
     /// Skills the extension holds but that are left out (a name clash inside it, no
     /// description), each `<path>: <why>`: untrusted plain text.
     pub skill_notes: Vec<String>,
+    /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+    pub created_ms: Option<i64>,
 }
 
 /// One skill on an install card. `name` and `description` are Rust's parse of its `SKILL.md`

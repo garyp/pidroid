@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/app_catalog.dart';
+import 'package:pidroid/charts/charts_catalog.dart';
 import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/ui_slots.dart';
 import 'package:pidroid/shell.dart';
@@ -94,16 +95,265 @@ void main() {
   test('app_data_status_line_parts', () {
     Map<String, Object?> conv(Map<String, Object?> d) =>
         d['conversation']! as Map<String, Object?>;
-    final none = conv(appData(null, busy: false));
+    final none = conv(appData(null, busy: false, loaded: true));
     expect(none['folderPrefix'], '');
     expect(none['statsSuffix'], '');
     expect(none['modelLabel'], 'Choose model');
+    final loading = conv(appData(null, busy: false, loaded: false));
+    expect(loading['modelLabel'], 'Loading model…');
+    expect(loading['statusSpoken'], 'Loading model…');
     final some = conv(
-      appData(chatAgent(folder: '/files/repos/pidroid'), busy: false),
+      appData(
+        chatAgent(folder: '/files/repos/pidroid'),
+        busy: false,
+        loaded: true,
+      ),
     );
     expect(some['folderPrefix'], 'pidroid · ');
-    expect(some['statsSuffix'], ' · thinking off · 12.3k / 1M');
-    expect(conv(appData(chatAgent(), busy: false))['folderPrefix'], '');
+    expect(some['statsSuffix'], ' · thinking off · 1%');
+    expect(
+      some['statusSpoken'],
+      'Anthropic, folder pidroid, Claude Haiku 5.5, thinking off, '
+      '12.3k of 1M context tokens used',
+    );
+    expect(
+      conv(appData(chatAgent(), busy: false, loaded: true))['folderPrefix'],
+      '',
+    );
+  });
+
+  test('app_data_context_percentage', () {
+    String suffix(int? tokens, int? window) {
+      final data = appData(
+        chatAgent(
+          thinkingLevel: 'low',
+          contextTokens: tokens,
+          contextWindow: window,
+        ),
+        busy: false,
+        loaded: true,
+      );
+      return (data['conversation']! as Map)['statsSuffix'] as String;
+    }
+
+    expect(suffix(22, 1000000), ' · low · <1%');
+    expect(suffix(0, 1000000), ' · low · 0%');
+    expect(suffix(150000, 200000), ' · low · 75%');
+    expect(suffix(null, 200000), ' · low');
+    expect(suffix(12345, null), ' · low · 12.3k');
+  });
+
+  testWidgets('status_row_is_one_line_that_scrolls_sideways', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const name =
+        'A model with a really very long name that cannot fit on screen';
+    for (final scale in [1.0, 2.0]) {
+      await tester.pumpWidget(
+        host(
+          MediaQuery(
+            data: MediaQueryData(
+              size: const Size(360, 800),
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: UiSlotRow(
+              conversationId: '1',
+              slots: slotsOf(
+                status: [
+                  UiSlotSurface(
+                    slot: 'status',
+                    ext: 'status-line',
+                    key: 'model',
+                    catalogId: pidroidAppCatalogId,
+                    componentsJson: statusSegment,
+                    dataJson: '{}',
+                  ),
+                  textSurface('status', 'b', 'Beta'),
+                ],
+              ),
+              live: live(
+                agent: chatAgent(modelName: name, thinkingLevel: 'low'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final line = find.textContaining(name);
+      // One line of caption text, however long.
+      expect(tester.getSize(line).height, lessThan(24 * scale));
+      expect(tester.getSize(line).width, greaterThan(360));
+      // One touch target high, plus the row's thin margin and border.
+      expect(
+        tester.getSize(find.byType(UiSlotRow)).height,
+        lessThanOrEqualTo(48 * scale + 8),
+      );
+      final before = tester.getTopLeft(line).dx;
+      await tester.drag(find.byType(UiSlotRow), const Offset(-200, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(line).dx, lessThan(before));
+      // The next segment keeps its place after this one.
+      expect(find.text('Beta'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a_short_status_row_starts_at_the_leading_edge', (tester) async {
+    await tester.pumpWidget(
+      host(
+        SizedBox(
+          width: 600,
+          child: Column(
+            children: [
+              UiSlotRow(
+                conversationId: '1',
+                slots: slotsOf(status: [textSurface('status', 'a', 'Alpha')]),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.byType(AgentContentFrame)).dx, 12);
+  });
+
+  testWidgets('status_row_takes_a_wide_extension_surface', (tester) async {
+    final wide = UiSlotSurface(
+      slot: 'statusLine',
+      ext: 'ext',
+      key: 'line',
+      catalogId: pidroidAppCatalogId,
+      componentsJson: jsonEncode([
+        {
+          'id': 'root',
+          'component': 'Column',
+          'align': 'stretch',
+          'children': ['row', 'rule'],
+        },
+        {
+          'id': 'row',
+          'component': 'Row',
+          'children': ['a', 'b'],
+        },
+        {'id': 'a', 'component': 'Text', 'text': 'Left', 'weight': 1},
+        {'id': 'b', 'component': 'Text', 'text': 'Right', 'weight': 1},
+        {'id': 'rule', 'component': 'Divider'},
+      ]),
+      dataJson: '{}',
+    );
+    await tester.pumpWidget(
+      host(
+        UiSlotRow(
+          conversationId: '1',
+          slots: slotsOf(statusLine: wide),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Left'), findsOneWidget);
+    expect(find.text('Right'), findsOneWidget);
+  });
+
+  testWidgets('status_row_takes_stretching_extension_widgets', (tester) async {
+    UiSlotSurface surface(String key, List<Map<String, Object?>> parts) =>
+        UiSlotSurface(
+          slot: 'status',
+          ext: 'ext',
+          key: key,
+          catalogId: pidroidAppCatalogId,
+          componentsJson: jsonEncode(parts),
+          dataJson: '{}',
+        );
+    await tester.pumpWidget(
+      host(
+        UiSlotRow(
+          conversationId: '1',
+          slots: slotsOf(
+            status: [
+              surface('modal', [
+                {
+                  'id': 'root',
+                  'component': 'Modal',
+                  'trigger': 'open',
+                  'content': 'body',
+                },
+                {
+                  'id': 'open',
+                  'component': 'Button',
+                  'child': 'label',
+                  'action': {
+                    'event': {'name': 'noop'},
+                  },
+                },
+                {'id': 'label', 'component': 'Text', 'text': 'Open'},
+                {'id': 'body', 'component': 'Text', 'text': 'Inside'},
+              ]),
+              surface('chart', [
+                {
+                  '@catalogId': chartsCatalogId,
+                  'id': 'root',
+                  'component': 'Chart',
+                  'kind': 'bar',
+                  'description': 'two bars',
+                  'series': [
+                    {
+                      'label': 'y',
+                      'points': [
+                        {'x': 'a', 'y': 1},
+                        {'x': 'b', 'y': 2},
+                      ],
+                    },
+                  ],
+                },
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Inside'), findsOneWidget);
+  });
+
+  testWidgets('status_row_reads_in_full_to_a_screen_reader', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      host(
+        gateway: gateway,
+        UiSlotRow(
+          conversationId: '1',
+          slots: slotsOf(
+            status: [
+              UiSlotSurface(
+                slot: 'status',
+                ext: 'status-line',
+                key: 'model',
+                catalogId: pidroidAppCatalogId,
+                componentsJson: statusSegment,
+                dataJson: '{}',
+              ),
+            ],
+          ),
+          live: live(agent: chatAgent(thinkingLevel: 'low')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.bySemanticsLabel(RegExp('thinking low, 12.3k of 1M context tokens')),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp(r'· low ·')), findsNothing);
+    semantics.dispose();
   });
 
   testWidgets('status_segments_render_side_by_side', (tester) async {

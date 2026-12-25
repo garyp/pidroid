@@ -97,6 +97,7 @@ Future<void> showModelPicker(
     provider: current?.provider,
     modelId: current?.modelId,
     level: current?.thinkingLevel,
+    contextUsed: _contextUsed(current),
     apply: (key, level) => gateway.configureConversation(
       conversationId,
       provider: key.provider,
@@ -108,6 +109,15 @@ Future<void> showModelPicker(
         gateway.setConversationFolder(conversationId, folder),
   ),
 );
+
+/// The exact context use of [agent]'s conversation; null while it is unknown.
+String? _contextUsed(UiChatAgent? agent) {
+  final tokens = agent?.contextTokens?.toInt();
+  if (tokens == null) return null;
+  final window = agent?.contextWindow?.toInt();
+  final of = window == null ? '' : ' of ${formatTokens(window)}';
+  return 'Context used: ${formatTokens(tokens)}$of tokens';
+}
 
 /// The folder a conversation runs in when none is chosen.
 const defaultFolder = '/workspace';
@@ -309,6 +319,7 @@ class _ModelSheet extends StatefulWidget {
     this.modelId,
     this.level,
     this.message,
+    this.contextUsed,
     this.offerDefault = _OfferDefault.never,
     this.folder,
     this.setFolder,
@@ -332,6 +343,9 @@ class _ModelSheet extends StatefulWidget {
   final String? provider;
   final String? modelId;
   final String? level;
+
+  /// The line saying how much of the context window the conversation uses.
+  final String? contextUsed;
 
   /// Why a pick is required (Rust's `model_unavailable` text).
   final String? message;
@@ -680,6 +694,8 @@ class _ModelSheetState extends State<_ModelSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text('Choose model', style: theme.textTheme.titleLarge),
+          if (widget.contextUsed case final used?)
+            Text(used, style: theme.textTheme.bodySmall),
           if (_folder case final folder?)
             ListTile(
               contentPadding: EdgeInsets.zero,
