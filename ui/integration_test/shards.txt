@@ -74,3 +74,6 @@
 # chain plan: `slot_tap_on_action` taps the plan widget `extension_command_dialog` leaves; the first stops the app and
 # runs on in the next start (`handOver` in app_test.dart).
 15 extension_command_dialog,slot_tap_on_action
+
+# Unmeasured: a first estimate. Stops the app and runs on in the next start.
+90 approved_input_holds

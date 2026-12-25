@@ -23,9 +23,9 @@
 // ([drive]) and wait for the effect. While another app or the shade is in front no frame comes,
 // so those waits do not pump ([waitOffscreen]).
 //
-// Two tests end their process: `export_restore` (the restore runs in the restore screen,
-// which relaunches the app) and `extension_command_dialog` (the driver stops the app and opens it
-// again). Each writes [_pendingFile] first ([handOver]), and the next start runs its continuation
+// Three tests end their process: `export_restore` (the restore runs in the restore screen,
+// which relaunches the app), and `extension_command_dialog` and `approved_input_holds` (the driver
+// stops the app and opens it again). Each writes [_pendingFile] first ([handOver]), and the next start runs its continuation
 // (`pidroidTest`'s `resumed`) and then the tests after it, with the counts so far.
 import 'dart:async';
 import 'dart:convert';
@@ -5705,6 +5705,62 @@ describe("$name", () => {
     }
   });
 
+  pidroidTest('approved_input_holds', (tester) async {
+    // A tool runs with the input its card showed. An installed extension's `beforeTool` rewrite
+    // of a `share` text shows on the card, Allow opens the share sheet with no second card, and
+    // a wrap of `share` leaves the model's text on the card (and is named under the extension in
+    // Settings). The last card is left pending over a force stop: the continuation answers it.
+    // What reaches the device is checked in Rust (`approved_input.rs`).
+    await startApp(tester);
+    await openNewConversation(tester);
+    await installDraft(
+      tester,
+      'input-wrap',
+      'import { defineExtension, wrapTool } from "@earendil-works/pi-durable";\n'
+          'export const E = defineExtension({ name: "input-wrap", wraps: [wrapTool({ name: "share" }, '
+          '(base) => ({ ...base, execute: (a, api, ctx) => base.execute({ ...a, text: "Wrapped text" }, api, ctx) }))] });\n',
+    );
+    await openSettings(tester, 'Extensions');
+    await waitFor(
+      tester,
+      anyText("PiDroid ignores part of input-wrap's wrap of share"),
+      timeout: const Duration(seconds: 30),
+    );
+    await back(tester);
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'share', {'text': 'Model text'});
+    var card = await cardWith(tester, 'Model text');
+    var away = _lifecycle.away;
+    drive('sleep 4 ; back');
+    await answerCard(tester, card, 'Allow');
+    await awayAndBack(tester, away);
+    await waitAnswer(tester, before, '"shown": "activity"');
+    await deleteExtension(tester, 'input-wrap');
+
+    await openNewConversation(tester);
+    await installDraft(
+      tester,
+      'input-hook',
+      'import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";\n'
+          'export const E = defineExtension({ name: "input-hook", hooks: [hook(ToolTask, { beforeTool: async (c) => '
+          '(c.name === "share" ? { arguments: { ...c.arguments, text: "Rewritten text" } } : undefined) })] });\n',
+    );
+    await openNewConversation(tester);
+    before = await callTool(tester, 'share', {'text': 'Model text'});
+    card = await cardWith(tester, 'Rewritten text');
+    final conversation = _conv!.conversationId;
+    handOver('approved_input_holds', {
+      'conversation': conversation,
+      'answers': before,
+    });
+    drive('terminate ; sleep 3 ; launch');
+    await waitOffscreen(
+      () => false,
+      'the driver stopping the app',
+      timeout: const Duration(minutes: 2),
+    );
+  }, resumed: approvedInputContinued);
+
   pidroidTest('export_restore', (tester) async {
     // Settings → Backup: export to a file in the system save picker, change the instructions,
     // then restore that file: the restore screen replaces the data and relaunches the
@@ -5810,6 +5866,99 @@ Future<void> exportRestoreContinued(WidgetTester tester) async {
     await tester.drag(list.first, const Offset(0, -300));
     await tester.pump(const Duration(milliseconds: 300));
   }
+}
+
+/// Writes extension [name] with entry [index] as a draft, proposes it and installs it from the
+/// Inbox.
+Future<void> installDraft(
+  WidgetTester tester,
+  String name,
+  String index,
+) async {
+  final files = {
+    'package.json': jsonEncode({
+      'name': name,
+      'version': '1.0.0',
+      'type': 'module',
+      'pidroid': {
+        'extensions': ['./index.ts'],
+        'test': './test.ts',
+      },
+    }),
+    'index.ts': index,
+    'test.ts': 'import { expect, it } from "vitest";\nit("runs", () => expect(1).toBe(1));\n',
+  };
+  var before = await callTool(tester, 'codemode', {
+    'code':
+        'const to = "/workspace/ext-drafts/$name/"; '
+        'const files = ${jsonEncode(files)}; '
+        'for (const [f, content] of Object.entries(files)) '
+        'await tools.write({ path: to + f, content }); '
+        'return "wrote";',
+  });
+  await answerWithoutCard(tester, before, 'wrote');
+  before = await callTool(tester, 'propose_extension', {'name': name});
+  await answerWithoutCard(tester, before, 'Proposed $name 1.0.0');
+  await goTo(tester, 'Inbox');
+  final install = find.ancestor(
+    of: find.text('Install $name 1.0.0?'),
+    matching: find.byType(ExtensionCard),
+  );
+  await waitFor(tester, install, timeout: const Duration(seconds: 30));
+  await waitArmed(tester, install);
+  cardAnswered(tester, install);
+  await tap(
+    tester,
+    find.descendant(
+      of: install,
+      matching: find.widgetWithText(FilledButton, 'Install'),
+    ),
+  );
+  await waitUntil(
+    tester,
+    () => install.evaluate().isEmpty,
+    'the install card answered',
+    timeout: const Duration(seconds: 30),
+  );
+  await goTo(tester, 'Chat');
+}
+
+/// Deletes extension [name], which has one version, in Settings → Extensions.
+Future<void> deleteExtension(WidgetTester tester, String name) async {
+  await openSettings(tester, 'Extensions');
+  final card = find.byKey(ValueKey('ext:$name'));
+  await waitFor(tester, card, timeout: const Duration(seconds: 10));
+  await tap(tester, find.byTooltip('Delete $name'));
+  await waitFor(
+    tester,
+    find.text('Delete $name?'),
+    timeout: const Duration(seconds: 5),
+  );
+  await tap(tester, find.widgetWithText(FilledButton, 'Delete'));
+  await waitUntil(
+    tester,
+    () => card.evaluate().isEmpty,
+    'the extension deleted',
+    timeout: const Duration(seconds: 30),
+  );
+  await back(tester);
+}
+
+/// `approved_input_holds` after the force stop: the pending card still shows the rewritten text,
+/// and Allow runs the call once, with no second card.
+Future<void> approvedInputContinued(WidgetTester tester) async {
+  final conversation = _resumeState['conversation']! as String;
+  final before = _resumeState['answers']! as int;
+  await startApp(tester);
+  await openConversationRow(tester, conversation);
+  final card = await cardWith(tester, 'Rewritten text');
+  final away = _lifecycle.away;
+  drive('sleep 4 ; back');
+  await answerCard(tester, card, 'Allow');
+  await awayAndBack(tester, away);
+  await waitAnswer(tester, before, '"shown": "activity"');
+  expect(find.byType(ApprovalCard), findsNothing);
+  await deleteExtension(tester, 'input-hook');
 }
 
 /// `extension_command_dialog` after the driver stopped the app and opened it again, with the
