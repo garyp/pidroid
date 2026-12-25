@@ -187,6 +187,15 @@ async fn agent_calling_all(
     calls: Vec<(&str, Value)>,
     web: &ScriptedServer,
 ) -> Agent {
+    start(config_calling_all(dir, calls, web).await).await
+}
+
+/// The config of `agent_calling_all`'s agent, for a test that restarts it.
+async fn config_calling_all(
+    dir: &std::path::Path,
+    calls: Vec<(&str, Value)>,
+    web: &ScriptedServer,
+) -> AgentConfig {
     let mut scripts = vec![script(&tool_calls_sse(&[(
         "tool_search",
         json!({"query": "web_search tinfoil_web_fetch"}),
@@ -208,7 +217,7 @@ async fn agent_calling_all(
         .unwrap();
     drop(data);
     std::mem::forget(model);
-    start(cfg).await
+    cfg
 }
 
 /// Answers every pending card Allow with `scope`; returns their paths.
@@ -345,5 +354,44 @@ async fn a_search_grant_never_covers_a_fetch() {
     let result = tool_results(&agent).await.pop().unwrap();
     assert!(result.contains("CapabilityDenied"), "{result}");
     assert_eq!(web.requests().len(), sent, "nothing went out for the fetch");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A fetch cut off by a restart is not run again: a rerun would skip the gate that asks about the pages, and its `POST`
+/// could go out on a lasting search permission with no card. The call ends `interrupted`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_cut_off_by_a_restart_is_not_run_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = refusing_enclave().await;
+    let cfg = config_calling_all(
+        dir.path(),
+        vec![(
+            "tinfoil_web_fetch",
+            json!({"urls": ["https://a.example/p"]}),
+        )],
+        &web,
+    )
+    .await;
+    let agent = start(cfg.clone()).await;
+    let outcome = within("submit", agent.submit("go", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    // The fetch's card; the call then runs and waits on the attestation fetch's.
+    allow_all(&agent, GrantScope::Once).await;
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(wake.waiting_on_user, "{wake:?}");
+    within("close", agent.close()).await.unwrap();
+
+    let agent = start(cfg).await;
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.waiting_on_user, "{wake:?}");
+    let result = tool_results(&agent).await.pop().unwrap();
+    assert!(
+        result.contains("Tool tinfoil_web_fetch was interrupted"),
+        "{result}"
+    );
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert!(web.requests().is_empty(), "the call did not run again");
     within("close", agent.close()).await.unwrap();
 }

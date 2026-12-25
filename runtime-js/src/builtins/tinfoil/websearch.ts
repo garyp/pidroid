@@ -15,7 +15,8 @@
 //
 // `tinfoil_web_fetch` sends the same transport request as a `results` search, `POST /mcp`, and the grants are keyed by
 // request, not by tool, so it declares its own: marked to ask every time and naming the pages (`readsPages`). No
-// permission given for searching covers a fetch, and a fetch's card allows that call alone.
+// permission given for searching covers a fetch, and a fetch's card allows that call alone. A fetch cut off by a
+// restart is not run again.
 //
 // What comes back is text from the open web: both tools declare `untrustedContent`, which has the approvals extension
 // frame it for the model. The server's own prompt-injection screening and PII masking of queries are asked for on every
@@ -438,7 +439,9 @@ export function webSearchTools(env: WebSearchEnv) {
       urls: arr(str({ maxLength: 2000 }), { minItems: 1, maxItems: MAX_FETCH_URLS, description: "http or https URLs." }),
       max_content_chars: opt(int({ minimum: 500, maximum: MAX_PAGE_CHARS, description: `Characters kept per page (default ${DEFAULT_PAGE_CHARS}).` })),
     }),
-    replay: "safe",
+    // Unsafe: a rerun after a restart skips the gate that declares the pages, so a lasting search permission would
+    // cover its `POST /mcp` with no card.
+    replay: "unsafe",
     // Offered once `tool_search` loads it; the extension's prompt section points the model there while a key is stored.
     deferred: true,
     outputLimits: { maxBytes: 262_144 },

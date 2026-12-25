@@ -23,3 +23,7 @@ A grant given for a search does not cover a fetch: fetch declares its own reques
 **2026-12-25T10:12:46Z**
 
 2026-12-25: implemented on claude/project-thread-26aauc: every tinfoil_web_fetch call declares its own request (always_ask, with the pages), and answer-mode search opens no page. Release note (for the PR and release notes, not docs/CHANGELOG.md): "Tinfoil page fetches now ask each time. A permission given for web search no longer covers them." The journey web_search_asks_first is extended but not yet run on an emulator (plan Task 5 step 2); close after it passes. Lasting grants made on a 2.1.0 fetch card are POST /mcp grants: they stay and cover search only.
+
+**2026-12-25T10:47:18Z**
+
+2026-12-25 (code review): tinfoil_web_fetch was replay "safe", so a rerun after process death skipped the gate and its POST /mcp could go out on a lasting search grant with no card. Now replay "unsafe" (test a_fetch_cut_off_by_a_restart_is_not_run_again).
