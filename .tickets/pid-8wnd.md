@@ -1,6 +1,6 @@
 ---
 id: pid-8wnd
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T09:41:39Z
@@ -17,3 +17,9 @@ A render_ui made by a codemode script (tools.render_ui) cannot update the surfac
 
 A script's render_ui updates the pinned copy, from a user message and from a scheduled run, in Rust integration tests and on an emulator; another extension's lease is still refused by surface_apply.
 
+
+## Notes
+
+**2026-12-25T11:07:34Z**
+
+Fixed in PR 206. Emulator (2026-12-25): on the fixed debug build a script updated the pinned surface on Home from a user message and from a scheduled run; on 2.1.0 the refusal reproduced, and deleteSurface plus create in one direct render_ui call kept and updated the pin.
