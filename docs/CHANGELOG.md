@@ -10,17 +10,17 @@
   (pid-0g0f, pid-ntj9, #207, #226)
 - If you chose "Always" for a git repository's folder, PiDroid asks once more the next time it uses git there.
   (pid-kdt0, #198)
-- An installed extension can no longer replace how another extension's or a built-in tool runs; you are told if one
-  tries. It can still change the tool's description and input before you approve. A call that changes after you
-  approve it is refused. (pid-tv97, #222)
+- An installed extension can no longer take over how PiDroid's tools, or another extension's tools, work; you are
+  told if one tries. It can still change what you are asked to approve before you see it. If that changes after you
+  approve, PiDroid refuses it. (pid-tv97, #222)
 - PiDroid now asks before a force push, or before deleting a branch or tag on a server. A permission to push or for
   a whole site does not cover it. You can allow these once, for a conversation, for an hour or always, and remove a
   lasting choice in Settings. A lasting choice covers any branch or tag in the repository, and these changes cannot
   be undone. (pid-yh90, pid-ntj9, #184, #226)
-- The assistant can now delete, move and rename files and folders. If you already allowed it to change files in a
-  folder, that includes deleting and moving what is in it, with no new question, and in its own workspace it never
-  asks. A permission for only the folder itself does not cover its contents. An installed extension with its own
-  `delete_file` or `move_file` tool is turned off, and a notice tells you what to do. (pid-fuhk, pid-omu6, #187)
+- The assistant can now delete, move and rename files and folders. There is no trash. If you already allowed it to
+  change a file, or the files in a folder, it can now delete and move them without asking again, and in its own
+  workspace it never asks. An installed extension with its own tool for this (`delete_file` or `move_file`) is
+  turned off, and a notice tells you what to do. (pid-fuhk, pid-omu6, #187)
 - Cloning a git repository asks once for the folder instead of once for every file. (pid-kdt0, #198)
 
 **Chat and Inbox**
@@ -28,7 +28,8 @@
 - Send, Stop and your unsent message now belong to each conversation, so a busy conversation no longer blocks the
   others. Unsent messages are kept when the app closes, and a refused `/` command keeps what you typed. (pid-wweb,
   pid-pviu, pid-lk8i, pid-ogbf, #185, #197)
-- Links in messages open when you tap them, after PiDroid asks. (pid-tshl, #186)
+- Links in messages now open when you tap them. PiDroid asks first unless you have already allowed that link or
+  site. (pid-tshl, #186)
 - Tap the chat's title to rename the conversation. (pid-mx7t, #194)
 - The chat's status line is now one compact line, and no longer flashes "Choose model" when you return to a
   conversation. (pid-lxgo, pid-bdd1, #210)
@@ -51,8 +52,8 @@
   tries with a notice. (pid-gykd, #189)
 - PiDroid still starts when your phone's storage is full, or tells you it is full and lets you retry. A full disk no
   longer sets your code changes aside. (pid-prs1, pid-wsio, #199, #205)
-- A scheduled or scripted update refreshes its pinned copy on Home again. (pid-8wnd, #206)
-- Exported bug reports catch more cases of a saved key. (pid-cogk, #196)
+- Screens pinned to Home update again when a schedule or script changes them. (pid-8wnd, #206)
+- Exported bug reports now catch more copies of your saved keys. (pid-cogk, #196)
 
 ### For the agent
 

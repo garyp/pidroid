@@ -23,16 +23,17 @@ PiDroid.
   address can carry data: a steered AI can put what it has read into the address of a page it opens there, without
   asking you again. Requests that can change things at the site still ask separately. Allow sites once when you
   can.
-- **Allowing changes at an address covers every kind of change there.** If you allow requests that can change
-  things at an address for this conversation, for 1 hour or always, the permission covers every kind of such
-  request at that address, not only the one the card showed.
-- **Permission to change files includes deleting and moving them.** The AI deletes for good: there is no trash. In
+- **Allowing changes at an address covers almost every kind of change there.** If you allow requests that can change
+  things at an address for this conversation, for 1 hour or always, the permission covers every kind of such request
+  at that address, not only the one the card showed. Force pushes, remote deletes and Tinfoil page fetches are the
+  exception: they need their own permission.
+- **Permission to “change or delete” files includes moving them too.** The AI deletes for good: there is no trash. In
   its own workspace folder (`/workspace`) it does this without asking, and that folder is not in backups.
 - **The force-push question belongs to PiDroid's git tool.** A permission to push to a repository's address lets
   other code running in PiDroid, such as an extension, send a push there that overwrites history without that
   question. PiDroid asks about a force push the AI proposes through git unless you have allowed it for longer than
-  once. For a remote delete, the address on that card also ends in "force-push". Choosing to deny it for longer than once refuses later ordinary pushes to the
-  whole site too.
+  once. For a remote delete, the address on that card also ends in "force-push". Choosing to deny it for longer than
+  once also refuses later pushes, fetches and clones for that whole site.
 - **A custom provider with no key can be reached without asking.** If you add a custom AI provider that needs no
   key, a steered AI can send data to that provider's own address without a card. It reaches only that provider's
   server, nothing else.
@@ -63,6 +64,8 @@ PiDroid.
   fetch, unless you have allowed page fetches for longer than once. The card shows the addresses the AI asked for, not where they
   led. In answer mode PiDroid asks Tinfoil not to open pages,
   but cannot check that it does not.
+- **A lasting Deny on a page fetch card also blocks Tinfoil search.** Deny it for one request, or remove the Deny in
+  Settings.
 
 ## Spending
 
@@ -197,7 +200,6 @@ PiDroid.
 - **Restoring a backup made by an earlier version makes no copy first.** When you restore a backup from an earlier
   version of PiDroid, its conversations are updated to this version's storage with no copy made, because the backup
   file you restored from is the copy. Keep that file until you have checked your conversations.
-
 - **A backup that includes keys is only as safe as its passphrase.** Anyone with the file and the passphrase gets
   your keys and sign-ins. PiDroid accepts a short passphrase, so choose a long one.
 - **Restore only backups you trust.** A restore can turn on the extensions and changes to PiDroid's code that the
