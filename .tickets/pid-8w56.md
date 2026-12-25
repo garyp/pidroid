@@ -1,6 +1,6 @@
 ---
 id: pid-8w56
-status: closed
+status: in_progress
 deps: []
 links: []
 created: 2026-12-25T11:52:06Z
@@ -35,3 +35,7 @@ Reopened: the user can download any Hugging Face model (owner, 2026-12-25). Docs
 **2026-12-25T14:27:15Z**
 
 Reopened to record the owner's answer on GPU and engine processes (2026-12-25). Docs only.
+
+**2026-12-25T14:38:08Z**
+
+Reopened: llama.cpp GPU support on the phone, MTP support, gated models left out (owner, 2026-12-25). Docs only.
