@@ -1,6 +1,6 @@
 ---
 id: pid-kvo8
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T22:51:01Z
@@ -16,3 +16,9 @@ The release phone checks for clone, push, pull request and force push need no ph
 
 A debug build on an emulator runs the clone, push, open and edit pull request and force push checks against the mock; the release build cannot be pointed at another host; reviewed.
 
+
+## Notes
+
+**2026-12-25T23:51:57Z**
+
+Ran on an x86_64 debug APK (commit 5b31cad) on a run.cloud emulator against the mock: clone, push, open and edit a pull request, force push (main unchanged, warning and Always note as written), freeze steps six times with a card pending (no ANR), and the search and page fetch cards. Left for a real account or service: Tinfoil replies, search results, answer mode, a fetched page, and GitHub accepting a real token.

@@ -28,3 +28,4 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Typing into a run.cloud emulator](runcloud-typing.md): type_text drops text at a colon; set the clipboard and paste with Control+V instead
 - [An arm64 APK crashes at startup on run.cloud](arm64-on-runcloud.md): a translation artifact (JNI jboolean upper bits), not an app bug; test x86_64
 - [Getting a model reply in the debug app by hand](emulator-chat-reply.md): save the key `test-key` and use `pidroid-call:` to script the mock's reply on a run.cloud emulator
+- [Tunnel to a run.cloud emulator](runcloud-tunnel.md): tunnel.mjs and mock-github.mjs: GitHub checks without an account; needs *.run.cloud
