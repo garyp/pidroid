@@ -1,6 +1,6 @@
 ---
 id: pid-8w56
-status: closed
+status: in_progress
 deps: []
 links: []
 created: 2026-12-25T11:52:06Z
@@ -17,3 +17,9 @@ Owner request (2026-12-25): research only, no build yet. A report of recommendat
 
 Report merged and linked from pid-u6m1; no app code changed.
 
+
+## Notes
+
+**2026-12-25T12:43:16Z**
+
+Reopened to record the owner's answers to the report's section 2 (2026-12-25) and add what image input needs later. Docs only.
