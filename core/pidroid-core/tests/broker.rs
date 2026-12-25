@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 
 use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::card::{card_description, card_details, card_what};
 use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
 use pidroid_core::broker::site::{domain_of, subdomain_origin};
 use pidroid_core::broker::{
@@ -2908,4 +2909,50 @@ fn an_always_ask_lease_covers_the_plain_request_of_its_call() {
         )
         .is_err());
     assert!(b.authorize(&plain, None, None).is_err());
+}
+
+/// A fetch card states what Rust knows (the request's method and URL), then each page as the
+/// tool's claim, in full.
+#[test]
+fn a_pages_card_names_each_page_as_the_tools_claim() {
+    let one = fetch_req(&["https://a.example/p?q=1"]);
+    let w = card_what("fetch_tool", &one, None);
+    assert_eq!(
+        w.text,
+        "fetch_tool wants to send a request to s.test, and says it will read this page"
+    );
+    assert_eq!(&w.text[w.host.unwrap()], "s.test");
+    let row = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+    assert_eq!(
+        card_details(&one, None),
+        [
+            row("method", "POST"),
+            row("url", "https://s.test/mcp"),
+            row("tool says it reads", "https://a.example/p?q=1"),
+        ]
+    );
+    // An address as long as the fetch tool takes is shown whole.
+    let long = format!("https://a.example/{}", "x".repeat(2000 - 18));
+    assert_eq!(long.len(), 2000);
+    let two = fetch_req(&[&long, "https://b.example/"]);
+    let w = card_what("fetch_tool", &two, None);
+    assert_eq!(
+        w.text,
+        "fetch_tool wants to send a request to s.test, and says it will read these 2 pages"
+    );
+    assert_eq!(
+        card_details(&two, None)[2..],
+        [
+            row("tool says it reads", &long),
+            row("tool says it reads", "https://b.example/"),
+        ]
+    );
+    assert_eq!(
+        card_description(&one, None),
+        "Send a request to s.test that the tool says reads a page"
+    );
+    assert_eq!(
+        card_description(&two, None),
+        "Send a request to s.test that the tool says reads 2 pages"
+    );
 }
