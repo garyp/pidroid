@@ -64,6 +64,9 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+/** The commands that fetch into the repository, whose fetch is undone if it fails ([`undoableFetch`]). */
+const UNDONE = new Set(["fetch", "pull", "fastForward"]);
+
 /** What a lasting allow of [`destructivePushRequest`] reaches, as its card says it. */
 const DESTRUCTIVE_COVERS = "force push to, or delete, any branch or tag in this repository";
 
@@ -228,8 +231,8 @@ const INDEXING = new Set(["Receiving objects", "Resolving deltas"]);
  * A progress callback that reports to the tool call's details, at most about every 200 ms, and lets the runtime
  * pause. isomorphic-git indexes a fetched pack in pure JavaScript with no I/O, and the runtime stops JavaScript that
  * runs for more than a couple of seconds of CPU without returning to it. isomorphic-git awaits this callback between
- * steps of that work, so returning a timer's promise there keeps each run short. A cancelled call stops indexing there too; the other phases
- * include the server's messages, which isomorphic-git does not wait for, so nothing is thrown for them.
+ * steps of that work, so returning a timer's promise there keeps each run short. A cancelled call stops indexing there too. Nothing is thrown
+ * for other phases: they include the server's messages, whose callbacks isomorphic-git does not wait for.
  */
 function progressTo(report: (value: { phase: string; loaded: number; total?: number }) => Promise<void>, signal: AbortSignal) {
   let last = 0;
@@ -360,7 +363,7 @@ const tool = defineTool({
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
       const run = async () => {
         if (op === "add") return addKeepingSymlinks(git as any, { ...base, ...options });
-        if (op !== "fetch" && op !== "pull") return (git as any)[op]({ ...base, ...options });
+        if (!UNDONE.has(op)) return (git as any)[op]({ ...base, ...options });
         const fetched = undoableFetch(fs.promises, `${dir}/.git`);
         try {
           return await (git as any)[op]({ ...base, ...options, fs: { promises: fetched.promises } });

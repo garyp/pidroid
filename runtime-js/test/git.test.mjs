@@ -38,8 +38,8 @@ let n = 0;
 const fresh = () => path.join(tmp, `d${n++}`);
 
 /** Runs the tool; `text` is the output, `value` the parsed result when it is JSON. */
-async function run(op, dir, args, ctx = {}) {
-  const res = await tool.execute({ op, dir, ...(args === undefined ? {} : { args }) }, { env, details: async () => {} }, ctx);
+async function run(op, dir, args, ctx = {}, on = env) {
+  const res = await tool.execute({ op, dir, ...(args === undefined ? {} : { args }) }, { env: on, details: async () => {} }, ctx);
   const text = res.output.map(o => o.text).join("");
   let value;
   try {
@@ -657,7 +657,7 @@ function fetchState(dir) {
   };
 }
 
-for (const op of ["fetch", "pull"]) {
+for (const op of ["fetch", "pull", "fastForward"]) {
   test(`an_interrupted_${op}_leaves_the_repository_as_it_was_and_can_be_retried`, async () => {
     const dir = fresh();
     await run("clone", dir, { url });
@@ -708,4 +708,56 @@ test("a_cancelled_clone_leaves_no_folder", async () => {
     ),
   );
   assert.equal(fs.existsSync(dir), false);
+});
+
+test("a_fetch_cancelled_while_indexing_leaves_no_pack_and_the_old_boundary", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await pushUpstream("indexing-cancelled");
+  const before = fetchState(dir);
+  const abort = new AbortController();
+  const context = m.withAbortSignal(abort.signal, m.BACKGROUND_CONTEXT);
+  // Cancels as soon as the fetch has written its pack, which leaves indexing it.
+  let during;
+  const watched = Object.create(env);
+  watched.writeFile = async (file, data, ctx) => {
+    const written = await env.writeFile(file, data, ctx);
+    if (file.endsWith(".pack")) {
+      during = fetchState(dir);
+      abort.abort(new Error("cancelled"));
+    }
+    return written;
+  };
+  await assert.rejects(run("fetch", dir, { url, ref: "main", depth: 1 }, context, watched));
+  assert.notEqual(during.shallow, before.shallow);
+  assert.ok(during.packs.length > before.packs.length);
+  assert.deepEqual(fetchState(dir), before);
+});
+
+test("an_interrupted_pruning_fetch_restores_a_ref_that_a_folder_of_refs_replaced", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  const upstream = fresh();
+  await run("clone", upstream, { url });
+  await run("branch", upstream, { ref: "topic", checkout: true });
+  await run("push", upstream, { url });
+  await run("fetch", dir, { url, singleBranch: false });
+  const read = () => fs.readFileSync(path.join(dir, ".git/refs/remotes/origin/topic"), "utf8");
+  const before = read();
+  // The remote replaces `topic` with a branch under `topic/`.
+  const removed = await run("push", upstream, { url, ref: "topic", remoteRef: "refs/heads/topic", delete: true });
+  assert.equal(removed.isError, false, removed.text);
+  await run("checkout", upstream, { ref: "main" });
+  await run("deleteBranch", upstream, { ref: "topic" });
+  await run("branch", upstream, { ref: "topic/two", checkout: true });
+  fs.writeFileSync(path.join(upstream, "topic-two"), "two\n");
+  await run("add", upstream, { filepath: "topic-two" });
+  await run("commit", upstream, { message: "two" });
+  const pushed = await run("push", upstream, { url });
+  assert.equal(pushed.isError, false, pushed.text);
+  const r = await withCutFetch(c => c.error(new Error("connection lost")), () =>
+    run("fetch", dir, { url, singleBranch: false, prune: true }));
+  assert.equal(r.isError, true, r.text);
+  assert.doesNotMatch(r.text, /could not be undone/);
+  assert.equal(read(), before);
 });

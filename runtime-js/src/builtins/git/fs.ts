@@ -45,14 +45,39 @@ export function undoableFetch(fs: IsoGitFsPromises, gitdir: string): { promises:
     },
     async undo(cleanup) {
       if (complete) return;
+      const failures: unknown[] = [];
+      // What the fetch created goes first, with the folders that leaves empty: a ref can have replaced a folder of
+      // refs, or the reverse, and the old one cannot come back while it is there.
       for (const [path, held] of before) {
-        if (held !== undefined) await cleanup.writeFile(path, held);
-        else await cleanup.unlink(path).catch(e => {
-          if (e?.code !== "ENOENT") throw e;
-        });
+        if (held !== undefined) continue;
+        try {
+          await cleanup.unlink(path);
+        } catch (e) {
+          if ((e as { code?: string }).code !== "ENOENT") failures.push(e);
+          continue;
+        }
+        for (let dir = parent(path); dir.startsWith(`${gitdir}/refs/remotes/`); dir = parent(dir)) {
+          if (!(await cleanup.rmdir(dir).then(() => true, () => false))) break;
+        }
       }
+      for (const [path, held] of before) {
+        if (held === undefined) continue;
+        try {
+          // A folder emptied by the fetch may stand where the file was.
+          await cleanup.rmdir(path).catch(() => {});
+          await cleanup.mkdir(parent(path)).catch(() => {});
+          await cleanup.writeFile(path, held);
+        } catch (e) {
+          failures.push(e);
+        }
+      }
+      if (failures.length > 0) throw failures[0];
     },
   };
+}
+
+function parent(path: string): string {
+  return path.slice(0, path.lastIndexOf("/"));
 }
 
 // Keeping symlinks symlinks: the file system isomorphic-git runs on has none, so a path the index has as a symlink is
