@@ -39,3 +39,7 @@ Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it ha
 **2026-12-26T14:49:46Z**
 
 The draft step ran successfully on GitHub Actions in the 2.2.0 build (Release run 51928608962), so creating a draft works. Only the replace and failed-upload paths are untried.
+
+**2026-12-26T16:23:13Z**
+
+2026-12-26 (tooling lane, after pid-1z0z): not run. Claude Code's auto mode refused the command that would push the temporary workflow, as destructive. The 2.2.0 draft build has since run the step's create path on a runner; replace and failed-upload cleanup are still untried. Stays open.

@@ -46,9 +46,9 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
 
   `scripts/changelog-section.sh <version>` prints the release notes' text. A `versionName` already on `main` but never
   released gets its entry the same way, followed by a manual "Release" run with `publish`.
-- [ ] **No older draft.** Before bumping, publish or delete every unpublished draft
-  (`gh api repos/garyp/pidroid/releases --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"'`; delete with
-  `gh api -X DELETE repos/garyp/pidroid/releases/<id>`). A draft of an older version published after a newer release
+- [ ] **No older draft.** Before bumping, check for unpublished drafts
+  (`gh api repos/garyp/pidroid/releases --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"'`) and ask the owner to
+  publish or delete each one on the repository's Releases page: a cloud session cannot write releases. A draft of an older version published after a newer release
   could be offered by Obtainium as the latest, and the upgrade test does not count an unpublished version.
 - [ ] **Version.** A PR sets `versionName` in `ui/android/app/build.gradle.kts` to the new version, with no GitHub
   Release yet. `versionCode` follows from it (major * 10000 + minor * 100 + patch), higher than every earlier release.
@@ -77,6 +77,12 @@ published: for a failed release run, or after a fix to the code of a draft. A ne
 older one, notes and all. Delete the draft of a version you give up.
 
 ## 3. Publish (while the draft builds)
+
+Only the owner can publish: a cloud session is refused ("releases is not permitted for this session type"). Ask for
+both of the owner's steps in one message, as soon as the draft is saved:
+
+1. Try the signed draft on the phone: export a backup, install the APK over the last release, and send a message.
+2. Tap "Publish release" once you say the released commit's tests have passed.
 
 The released commit is the one the "Release" run built: the version PR's merge commit
 (`gh api repos/garyp/pidroid/pulls/<pr> --jq .merge_commit_sha`), or, after a manual run with `publish`, that run's
@@ -114,8 +120,8 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
   The commit must equal the full SHA of the commit the upgrade test ran on (`git rev-parse HEAD` there). If it
   differs, do not publish: test that commit, or build a new draft. The files must include `pidroid-<version>.apk` and
   `pidroid-<version>-symbols.zip`, both `uploaded`; otherwise build a new draft. Then publish, which creates the tag
-  `v<version>` (Obtainium then sees the release): the owner taps "Publish release", or the agent runs
-  `gh api -X PATCH repos/garyp/pidroid/releases/<id> -F draft=false`.
+  `v<version>` (Obtainium then sees the release): when every check above has passed and the owner's phone trial is good,
+  tell the owner to tap "Publish release" on the draft.
 
 ## 4. After the release
 
