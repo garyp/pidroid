@@ -38,3 +38,9 @@ Limit: Rust checks the request the runtime declares, not the sealed body: pid-ps
 **2026-12-26T18:38:24Z**
 
 2026-12-26: emulator journeys set_key_boots, web_search_asks_first passed (2 of 2) against the mock: the page-opening search's card shows and Deny ends the call. The page list is shown by runtime-js tests only: the device has no mock enclave to answer a search.
+
+**2026-12-26 (review fixes)**
+
+A search that opens pages sends max_fetch_chars 20000, since the router's markers carry each page's text in
+sources[].snippet (confidential-model-router toolruntime/events.go), and reads an answer of up to 16M characters.
+Not tried against the real service (pid-tfxo).

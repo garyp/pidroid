@@ -9,8 +9,8 @@
 // `web_search` has two modes. `results`: the query goes to the server's `search` and the hits come back for the calling
 // model to read. `answer`: the query is the prompt of a Tinfoil chat model, sent to the inference enclave with
 // `web_search_options` set, and the model's answer and its citations come back (docs.tinfoil.sh/guides/web-search.md).
-// The chat model opens no page unless the call sets `open_pages`; then Tinfoil's router reports each page it opened in
-// markers ahead of the answer, and the result lists them.
+// The chat model opens no page unless the call sets `open_pages`; then Tinfoil's router names the pages in markers ahead
+// of the answer, and the result lists them as reported: nothing here can check what the service loaded.
 //
 // Either way the query leaves the phone for a server that is not the calling model's provider, so each call declares a
 // `net` request and the user is asked first (the card's "agent says" line gives mode, query and model). The schema
@@ -56,11 +56,20 @@ const MAX_PAGE_CHARS = 50_000;
  * limit is not documented; a query over it comes back as the server's error.
  */
 const MAX_QUERY_CHARS = 2000;
-/** Most characters kept of an opened page's address, and most addresses listed. */
+/** Most characters kept of an opened page's address, and of all the listed ones, which leaves room for the answer. */
 const MAX_OPENED_URL_CHARS = 2000;
-const MAX_OPENED_URLS = 100;
-/** Most bytes read of a chat answer. */
-const MAX_ANSWER_BYTES = 1_000_000;
+const MAX_OPENED_LIST_CHARS = 8000;
+/** The characters of each page Tinfoil's service reads for a search that opens pages (its default is 50,000). */
+const SEARCH_PAGE_CHARS = 20_000;
+/**
+ * Most characters read of a chat answer. One that could open pages is far larger: its markers carry each opened page's
+ * text (`sources[].snippet`), for up to ten rounds of tool calls, JSON-escaped twice
+ * (github.com/tinfoilsh/confidential-model-router, `toolruntime/events.go`).
+ */
+const MAX_ANSWER_CHARS = 1_000_000;
+const MAX_OPEN_ANSWER_CHARS = 16_000_000;
+/** Added to the error of a search that could open pages and failed after it may have been sent. */
+const MAY_HAVE_OPENED = "Tinfoil's service may have opened web pages before this failed.";
 /** How long one MCP request may take: a fetch of several large pages is slow. */
 const REQUEST_TIMEOUT_MS = 120_000;
 
@@ -235,39 +244,71 @@ function reportedCost(metrics: string | null, searchPrice: number): { total?: nu
 }
 
 /**
- * One progress marker at the start of an answer's content. Tinfoil's router writes them ahead of the model's text, and
- * its JSON escapes `<`, so a payload holds no closing tag (docs.tinfoil.sh/guides/web-search.md, "Streaming progress
- * markers").
+ * Progress markers. Tinfoil's router writes them ahead of the model's text, and its JSON escapes `<`, so a payload holds
+ * no closing tag (docs.tinfoil.sh/guides/web-search.md, "Streaming progress markers").
  */
-const LEADING_MARKER = /^\n?<tinfoil-event>([\s\S]*?)<\/tinfoil-event>\n?/;
+const MARKER_OPEN = "<tinfoil-event>";
+const MARKER_CLOSE = "</tinfoil-event>";
 
 /**
- * `content` without its leading progress markers, and the pages they say the search opened: each address once, with
- * whether opening it failed. Only leading markers count: one further on is the model's own text.
+ * The pages a search reports: each web address once, with whether opening it failed (`undefined` while no outcome is
+ * reported), and the other addresses it named.
  */
-function takeMarkers(content: string): { rest: string; pages: Map<string, boolean> } {
-  const pages = new Map<string, boolean>();
-  let rest = content;
-  for (let found = LEADING_MARKER.exec(rest); found !== null; found = LEADING_MARKER.exec(rest)) {
-    rest = rest.slice(found[0].length);
+type Opened = { pages: Map<string, boolean | undefined>; others: Set<string> };
+
+/** `url` as one line of an `http(s)` address, or `undefined` if it is not one. */
+function webAddress(url: string): string | undefined {
+  const line = url.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+  if (!URL.canParse(line)) return undefined;
+  const parsed = new URL(line);
+  return /^https?:$/.test(parsed.protocol) ? parsed.href : undefined;
+}
+
+/**
+ * `content` without its leading progress markers, and the pages they name. Only leading markers count: one further on is
+ * the model's own text. A page reported as opened stays so, whatever else is reported for its address.
+ */
+function takeMarkers(content: string): { rest: string; opened: Opened } {
+  const opened: Opened = { pages: new Map(), others: new Set() };
+  let at = 0;
+  for (;;) {
+    const start = content.startsWith("\n", at) ? at + 1 : at;
+    if (!content.startsWith(MARKER_OPEN, start)) break;
+    const end = content.indexOf(MARKER_CLOSE, start + MARKER_OPEN.length);
+    if (end < 0) break;
+    at = end + MARKER_CLOSE.length;
+    if (content[at] === "\n") at++;
     try {
-      const event: unknown = JSON.parse(found[1] ?? "");
-      const action = isRecord(event) && isRecord(event.action) ? event.action : undefined;
-      if (action?.type === "open_page" && typeof action.url === "string") {
-        pages.set(action.url, (event as Record<string, unknown>).status === "failed");
+      const event: unknown = JSON.parse(content.slice(start + MARKER_OPEN.length, end));
+      if (!isRecord(event) || !isRecord(event.action)) continue;
+      const { type, url } = event.action;
+      if (type !== "open_page" || typeof url !== "string") continue;
+      const address = webAddress(url);
+      if (address === undefined) opened.others.add(url);
+      else {
+        const before = opened.pages.get(address);
+        opened.pages.set(address, event.status === "completed" ? false : event.status === "failed" ? (before ?? true) : before);
       }
     } catch {
       // A marker that is not JSON names no page.
     }
   }
-  return { rest, pages };
+  return { rest: content.slice(at), opened };
 }
 
-/** The opened pages as the result lists them, ahead of the answer so that no cut drops them. */
-function openedList(pages: Map<string, boolean>): string {
-  if (pages.size === 0) return "Tinfoil reported no opened pages.";
-  const lines = [...pages].slice(0, MAX_OPENED_URLS).map(([url, failed], i) => `${i + 1}. ${cut(url, MAX_OPENED_URL_CHARS)}${failed ? " (failed)" : ""}`);
-  if (pages.size > MAX_OPENED_URLS) lines.push(`and ${pages.size - MAX_OPENED_URLS} more`);
+/** The reported pages as the result lists them, ahead of the answer and within their own budget, so no cut drops either. */
+function openedList({ pages, others }: Opened): string {
+  if (pages.size === 0 && others.size === 0) return "Tinfoil reported no opened pages.";
+  const lines: string[] = [];
+  let length = 0;
+  for (const [url, failed] of pages) {
+    const line = `${lines.length + 1}. ${cut(url, MAX_OPENED_URL_CHARS)}${failed ? " (failed)" : ""}`;
+    length += line.length + 1;
+    if (length > MAX_OPENED_LIST_CHARS) break;
+    lines.push(line);
+  }
+  const left = pages.size - lines.length + others.size;
+  if (left > 0) lines.push(`${left} more not listed.`);
   return `Pages Tinfoil's service opened:\n${lines.join("\n")}`;
 }
 
@@ -279,8 +320,9 @@ function renderAnswer(body: unknown, opened: boolean): string {
   const choices = isRecord(body) && Array.isArray(body.choices) ? body.choices : [];
   const message = isRecord(choices[0]) && isRecord(choices[0].message) ? choices[0].message : undefined;
   const raw = typeof message?.content === "string" ? message.content : "";
-  const { rest: content, pages } = opened ? takeMarkers(raw) : { rest: raw, pages: new Map<string, boolean>() };
-  const lead = opened ? `${openedList(pages)}\n\n` : "";
+  const marked = opened ? takeMarkers(raw) : undefined;
+  const content = marked?.rest ?? raw;
+  const lead = marked === undefined ? "" : `${openedList(marked.opened)}\n\n`;
   const sources: string[] = [];
   const annotations = Array.isArray(message?.annotations) ? message.annotations : [];
   for (const a of annotations) {
@@ -355,11 +397,15 @@ async function answer(
     user_cache_secret: env.cacheSecret(),
     // `false` keeps the model to the search results; `true`, the server's default, lets it open pages
     // (docs.tinfoil.sh/guides/web-search.md, "Search tuning fields").
-    web_search_options: { external_web_access: open, ...(Object.keys(filters).length > 0 ? { filters } : {}) },
+    web_search_options: {
+      external_web_access: open,
+      ...(open ? { max_fetch_chars: SEARCH_PAGE_CHARS } : {}),
+      ...(Object.keys(filters).length > 0 ? { filters } : {}),
+    },
   });
   const response = await env.inference.fetch(`${env.inferenceOrigin}/v1/chat/completions`, {
     method: "POST",
-    // The events header has the router name each page it opens.
+    // The events header has the router name the pages it opens.
     headers: {
       "content-type": "application/json",
       "x-tinfoil-request-usage-metrics": "true",
@@ -368,13 +414,15 @@ async function answer(
     body,
     ...(signal !== undefined ? { signal } : {}),
   });
-  const raw = (await response.text()).slice(0, MAX_ANSWER_BYTES);
-  if (!response.ok) return { text: `Tinfoil answered ${response.status}: ${cut(raw, 1000)}`, isError: true };
+  const failed = (why: string) => ({ text: open ? `${why} ${MAY_HAVE_OPENED}` : why, isError: true as const });
+  const raw = await response.text();
+  if (!response.ok) return failed(`Tinfoil answered ${response.status}: ${cut(raw, 1000)}`);
+  if (raw.length > (open ? MAX_OPEN_ANSWER_CHARS : MAX_ANSWER_CHARS)) return failed("Tinfoil's answer was too large to read.");
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { text: "Tinfoil's answer was not JSON.", isError: true };
+    return failed("Tinfoil's answer was not JSON.");
   }
   const usage = usageOf(parsed, listed, reportedCost(response.headers.get("x-tinfoil-usage-metrics"), env.searchPrice()));
   return { text: renderAnswer(parsed, open), ...(usage !== undefined ? { usage } : {}) };
@@ -432,7 +480,8 @@ export function webSearchTools(env: WebSearchEnv) {
     "web_search",
     args => {
       if (!env.keyStored() || misplacedOpenPages(args)) return [];
-      if (args.mode !== "answer" || typeof args.query !== "string") return [mcp()];
+      // The mode and `open_pages` alone choose the declared request, as they do the request sent.
+      if (args.mode !== "answer") return [mcp()];
       const chat = netRequest("POST", `${env.inferenceOrigin}/v1/chat/completions`);
       return [mayOpenPages(args) ? opensPages(chat) : chat];
     },
@@ -457,7 +506,7 @@ export function webSearchTools(env: WebSearchEnv) {
       "Set `open_pages` to true (answer mode only) only when search excerpts are not enough: Tinfoil's service then opens " +
       "web pages of its model's choosing. Those pages are not asked about and PiDroid cannot check them beforehand, and a " +
       "harmful page could lead that model to put details of the query into an address it opens. The user is asked about " +
-      "such a search apart from plain ones, unless they have allowed it. The result lists the pages opened. " +
+      "such a search apart from plain ones, unless they have allowed it. The result lists the pages Tinfoil reports. " +
       `\`model\` (answer mode only) names that model; default ${DEFAULT_ANSWER_MODEL}, others such as llama3-3-70b or gemma4-31b. ` +
       "Write a short, specific query without private details.",
     parameters: obj({
@@ -500,7 +549,7 @@ export function webSearchTools(env: WebSearchEnv) {
         const { data, text: raw } = payloadOf(result);
         return text(cut(data !== undefined ? renderSearch(data) : raw, MAX_OUTPUT_CHARS));
       } catch (e) {
-        return text(`Web search failed: ${reasonOf(e)}`, true);
+        return text(`Web search failed: ${reasonOf(e)}${mayOpenPages(args) ? `. ${MAY_HAVE_OPENED}` : ""}`, true);
       }
     },
   });

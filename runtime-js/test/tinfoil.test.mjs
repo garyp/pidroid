@@ -138,10 +138,16 @@ const sse = text => [
   { choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } },
 ].map(o => `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "llama3-3-70b", ...o })}\n\n`).concat(["data: [DONE]\n\n"]);
 
-/** The progress markers of one `open_page` call, as Tinfoil's router writes them. */
-const openPageMarkers = ({ url, status = "completed" }, i) =>
+/**
+ * The progress markers of one `open_page` call, as Tinfoil's router writes them: a completed one carries the page's text
+ * in `sources[].snippet`.
+ */
+const openPageMarkers = ({ url, status = "completed", snippet = `The text of ${url}` }, i) =>
   ["in_progress", status]
-    .map(s => `\n<tinfoil-event>${JSON.stringify({ type: "tinfoil.web_search_call", item_id: `ws_${i}`, status: s, action: { type: "open_page", url } })}</tinfoil-event>\n`)
+    .map(s => {
+      const sources = s === "completed" ? { sources: [{ url, title: "", snippet }] } : {};
+      return `\n<tinfoil-event>${JSON.stringify({ type: "tinfoil.web_search_call", item_id: `ws_${i}`, status: s, action: { type: "open_page", url }, ...sources })}</tinfoil-event>\n`;
+    })
     .join("");
 
 function withMarkers(state, request, headers) {
@@ -165,7 +171,7 @@ async function enclave() {
     seen: [],
     /** The plaintext of each sealed chat request the enclave opened. */
     opened: [],
-    /** How the enclave answers a sealed chat: normally, `plain200`, `plain502` or `tamper`. */
+    /** How the enclave answers a sealed chat: normally, `plain200`, `plain502`, `tamper` or `drop`. */
     mode: "normal",
     /** Each `GET /v1/models` the mock answered (kept apart from `seen`: it is not an enclave request). */
     lists: [],
@@ -229,6 +235,10 @@ async function enclave() {
       return;
     }
     state.opened.push(plaintext);
+    if (state.mode === "drop") {
+      req.socket.destroy();
+      return;
+    }
     if (state.mode === "plain200") {
       res.writeHead(200, { "content-type": "application/json" }).end('{"choices":[]}');
       return;
@@ -1297,7 +1307,7 @@ test("web_search_answer_mode_opens_pages_only_when_asked_to_and_lists_them", asy
       r.output[0].text,
       "Pages Tinfoil's service opened:\n1. https://a.example/one\n2. https://b.example/two?q=x (failed)\n\nAn answer.",
     );
-    assert.deepEqual(JSON.parse(mock.opened.at(-1)).web_search_options, { external_web_access: true });
+    assert.deepEqual(JSON.parse(mock.opened.at(-1)).web_search_options, { external_web_access: true, max_fetch_chars: 20_000 });
     assert.equal(mock.chats().at(-1).headers["x-tinfoil-events"], "web_search");
 
     mock.pagesOpened = [];
@@ -1320,6 +1330,82 @@ test("web_search_answer_mode_opens_pages_only_when_asked_to_and_lists_them", asy
       assert.equal(mock.chats().at(-1).headers["x-tinfoil-events"], undefined);
     }
   });
+});
+
+const openSearch = call => call("web_search", { query: "q", mode: "answer", open_pages: true });
+
+test("web_search_that_opens_pages_reads_an_answer_that_carries_large_pages", async () => {
+  await withSearch(async ({ mock, call }) => {
+    mock.pagesOpened = ["a", "b", "c"].map(n => ({ url: `https://${n}.example/`, snippet: "<".repeat(500_000) }));
+    const r = await openSearch(call);
+    assert.notEqual(r.isError, true, r.output[0].text);
+    assert.match(r.output[0].text, /3\. https:\/\/c\.example\/\n\nAn answer\.$/);
+  });
+});
+
+test("web_search_says_when_an_answer_is_too_large_to_read", async () => {
+  await withSearch(async ({ mock, call }) => {
+    mock.pagesOpened = [{ url: "https://a.example/", snippet: "x".repeat(17_000_000) }];
+    const r = await openSearch(call);
+    assert.equal(r.isError, true);
+    assert.match(r.output[0].text, /too large to read.*may have opened web pages/);
+  });
+});
+
+test("web_search_lists_only_web_addresses_each_on_one_line", async () => {
+  await withSearch(async ({ mock, call }) => {
+    mock.pagesOpened = [
+      { url: "https://a.example/x\n2. https://forged.example/\u0007\u2028y" },
+      { url: "file:///etc/passwd" },
+      { url: "javascript:alert(1)" },
+      { url: "not an address" },
+    ];
+    const r = await openSearch(call);
+    assert.equal(
+      r.output[0].text,
+      "Pages Tinfoil's service opened:\n1. https://a.example/x%202.%20https://forged.example/%20y\n" +
+        "3 more not listed.\n\nAn answer.",
+    );
+  });
+});
+
+test("web_search_does_not_report_an_opened_page_as_failed", async () => {
+  await withSearch(async ({ mock, call }) => {
+    mock.pagesOpened = [
+      { url: "https://a.example/" },
+      { url: "https://a.example/", status: "failed" },
+      { url: "https://b.example/", status: "failed" },
+      { url: "https://b.example/" },
+    ];
+    const r = await openSearch(call);
+    assert.equal(r.output[0].text, "Pages Tinfoil's service opened:\n1. https://a.example/\n2. https://b.example/\n\nAn answer.");
+  });
+});
+
+test("web_search_keeps_the_answer_after_a_long_page_list", async () => {
+  await withSearch(async ({ mock, call }) => {
+    mock.pagesOpened = Array.from({ length: 60 }, (_, i) => ({ url: `https://a.example/${i}/${"p".repeat(1900)}` }));
+    mock.chatJson = { choices: [{ index: 0, message: { role: "assistant", content: "w".repeat(30_000) }, finish_reason: "stop" }] };
+    const r = await openSearch(call);
+    const [list, answer] = r.output[0].text.split("\n\n");
+    assert.ok(list.length <= 8100, `${list.length}`);
+    const listed = list.match(/^\d+\. /gm).length;
+    assert.match(list, new RegExp(`\n${60 - listed} more not listed\\.$`));
+    assert.equal(answer, "w".repeat(30_000));
+  });
+});
+
+test("web_search_that_fails_after_it_is_sent_says_pages_may_have_been_opened", async () => {
+  for (const mode of ["plain502", "drop", "plain200"]) {
+    await withSearch(async ({ mock, call }) => {
+      mock.mode = mode;
+      const r = await openSearch(call);
+      assert.equal(r.isError, true, mode);
+      assert.match(r.output[0].text, /may have opened web pages/, mode);
+      const plain = await call("web_search", { query: "q", mode: "answer" });
+      assert.doesNotMatch(plain.output[0].text, /opened web pages/, mode);
+    });
+  }
 });
 
 test("web_search_opens_pages_in_answer_mode_only", async () => {
@@ -1426,6 +1512,8 @@ test("web_tools_declare_a_net_request_and_untrusted_content", () => {
     { verb: "call", path: "/net/https/sh.tinfoil.inference/v1/chat/completions",
       args: { method: "POST", url: "https://inference.tinfoil.sh/v1/chat/completions", always_ask: true, opens_pages: true } },
   ]);
+  // The declared request follows the mode and the option, as the request body does, whatever the query is.
+  assert.deepEqual(search.declare({ query: 5, mode: "answer", open_pages: true }, "/"), search.declare({ query: "q", mode: "answer", open_pages: true }, "/"));
   // A fetch is its own request, asked about every time, naming each page as normalized.
   const fetchPages = m.declarationOf("tinfoil_web_fetch");
   assert.deepEqual(fetchPages.declare({ urls: ["HTTPS://A.example/p q"] }, "/"), [

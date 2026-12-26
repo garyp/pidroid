@@ -23,9 +23,10 @@ surprise you.
 - **With Tinfoil web search, Tinfoil opens the pages, not your phone.** PiDroid cannot see where a page redirects.
   If you allow Tinfoil page fetches for longer than once, the AI can have Tinfoil open any page without asking, and
   so send data to any site.
-- **A Tinfoil search that may open web pages can leak what you searched for.** You are asked whether it may, not about
-  each page. A harmful page could lead Tinfoil's model to put details of the search into an address it opens. Tinfoil
-  screens pages for planted instructions but does not check addresses for personal data.
+- **A Tinfoil search that may open web pages can send data to any site.** The AI has Tinfoil's service open pages of
+  its choosing, and neither you nor PiDroid sees an address before it is opened. A steered AI or a harmful page can
+  put what the AI has read, or what you searched for, into one. If you allow these searches for longer than once, this
+  happens without asking.
 - **PiDroid cannot check what a Tinfoil request asks for.** It is encrypted before the check, so it rests on PiDroid's
   own code that a search opens no pages unless its card said so. Neither this nor the page list has been tried against
   the real service.
