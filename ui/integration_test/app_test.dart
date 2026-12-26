@@ -6019,8 +6019,7 @@ describe("$name", () => {
 
     final push = <String, Object?>{'url': url, 'ref': branch, 'remoteRef': ref};
     await git('push', push);
-    before = await callTool(tester, 'tool_search', {'query': 'pull request'});
-    await answerWithoutCard(tester, before, '- github:');
+    // The search above loaded `github` too: its description names the `git` tool.
     final opened = await callAllowing(tester, 'github', {
       'op': 'openPullRequest',
       'repository': 'garyp/pidroid',
