@@ -88,7 +88,8 @@ pub struct Prepared(Version);
 
 /// Built-in tools that have had another name, as (former, current). An installed extension may
 /// still look for the former one, in a hook or a wrap, and then silently stops matching.
-pub(crate) const RENAMED_TOOLS: [(&str, &str); 2] = [("delete_file", "delete"), ("move_file", "move")];
+pub(crate) const RENAMED_TOOLS: [(&str, &str); 2] =
+    [("delete_file", "delete"), ("move_file", "move")];
 
 impl Prepared {
     /// The [`RENAMED_TOOLS`] whose former name the code (its test files apart) spells out.
@@ -96,7 +97,8 @@ impl Prepared {
         let part_of_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
         let spells = |js: &str, name: &str| {
             js.match_indices(name).any(|(at, _)| {
-                !js[..at].ends_with(part_of_name) && !js[at + name.len()..].starts_with(part_of_name)
+                !js[..at].ends_with(part_of_name)
+                    && !js[at + name.len()..].starts_with(part_of_name)
             })
         };
         RENAMED_TOOLS
