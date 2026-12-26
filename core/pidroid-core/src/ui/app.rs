@@ -2512,7 +2512,7 @@ impl App {
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let store = agent.extensions().clone();
-        let versions = tokio::task::spawn_blocking(move || store.versions())
+        let versions = tokio::task::spawn_blocking(move || store.all_versions())
             .await
             .map_err(|e| AppError::Failed(format!("reading the extensions: {e}")))?
             .map_err(ext_error)?;
@@ -2814,7 +2814,7 @@ impl App {
                 return Vec::new();
             }
         };
-        match store.versions() {
+        match store.all_versions() {
             Ok(versions) => {
                 self.installed
                     .send_replace(Arc::new(extension_views(&versions, |n| {

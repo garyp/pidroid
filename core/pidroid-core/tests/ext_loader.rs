@@ -121,7 +121,7 @@ async fn start(cfg: AgentConfig) -> Agent {
 fn version(agent: &Agent, name: &str) -> ExtensionVersion {
     agent
         .extensions()
-        .versions()
+        .all_versions()
         .unwrap()
         .into_iter()
         .find(|v| v.name == name)
@@ -361,7 +361,7 @@ async fn tool_name_collision_refused() {
     assert_turned_off(
         &agent,
         "collider",
-        "it failed to load: PiDroid has its own write tool. Ask the agent to rename this \
+        "it failed to load: PiDroid has its own write tool. Ask the assistant to rename this \
          extension's tool and install it again.",
     );
     let outcome = within("submit", agent.submit("write it", "r1", None))
@@ -384,17 +384,46 @@ async fn tool_name_collision_refused() {
 #[tokio::test]
 async fn an_extension_with_a_file_tool_name_is_turned_off_and_kept() {
     let dir = tempfile::tempdir().unwrap();
-    install(dir.path(), &[with_tool("notes", "delete_file", "")]);
+    install(dir.path(), &[with_tool("notes", "delete", "")]);
     let model = model(&[]).await;
     let agent = start(test_config(dir.path(), &model.origin())).await;
     assert_turned_off(
         &agent,
         "notes",
-        "PiDroid has its own delete_file tool. Ask the agent to rename this extension's tool \
+        "PiDroid has its own delete tool. Ask the assistant to rename this extension's tool \
          and install it again.",
     );
     assert_eq!(version(&agent, "notes").version, "1.0.0");
     within("close", agent.close()).await.unwrap();
+}
+
+/// An extension that looks for a tool by the name it had in PiDroid 2.2.0 keeps running and the
+/// user is told, once, that the check no longer matches.
+#[tokio::test]
+async fn an_extension_naming_a_renamed_tool_is_named_in_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    install(
+        dir.path(),
+        &[with_tool(
+            "guard",
+            "check",
+            r#"export const GUARDED = ["delete_file"];"#,
+        )],
+    );
+    let model = model(&[]).await;
+    let cfg = test_config(dir.path(), &model.origin());
+    let reason = "guard mentions delete_file, which is now delete. Anything in it that looks \
+                  for the old name no longer matches. Ask the assistant to update it.";
+    for _ in 0..2 {
+        let agent = start(cfg.clone()).await;
+        let v = version(&agent, "guard");
+        assert!(v.active);
+        assert_eq!(v.load_error.as_deref(), Some(reason));
+        assert_eq!(failed_notices(&agent), [("guard".into(), reason.into())]);
+        let notice = agent.notices().unwrap().pop().unwrap();
+        assert_eq!(notice.detail["outdated"], true, "nothing of it was stopped");
+        within("close", agent.close()).await.unwrap();
+    }
 }
 
 /// Review Focus 2: `prelude` trips the runtime at load. The start restarts the runtime once
@@ -536,6 +565,66 @@ async fn unattributed_trips_skip_extensions() {
     within("close", agent.close()).await.unwrap();
     let agent = start(cfg).await;
     assert!(has_greeter(&agent).await, "loaded again on the next start");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Gives installed extension `from` the name `to` on disk and in the store, as if `to` had been
+/// free when it was installed and a newer PiDroid then added a built-in of that name.
+fn rename_installed(dir: &Path, from: &str, to: &str) {
+    let files = dir.join("vfs/extensions");
+    std::fs::rename(files.join(from), files.join(to)).unwrap();
+    let n = rusqlite::Connection::open(dir.join("policy/policy.db"))
+        .unwrap()
+        .execute(
+            "UPDATE extensions SET name = ?2, manifest_json = replace(manifest_json, ?3, ?4) \
+             WHERE name = ?1",
+            [
+                from,
+                to,
+                &format!("\"name\":\"{from}\""),
+                &format!("\"name\":\"{to}\""),
+            ],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// A new built-in that takes an installed extension's name turns off that extension only, keeps
+/// its files and says why once; it can be deleted but not turned on.
+#[tokio::test]
+async fn an_extension_with_a_built_in_name_is_the_only_one_left_off() {
+    let dir = tempfile::tempdir().unwrap();
+    install(
+        dir.path(),
+        &[fixture("greeter"), with_tool("notes", "note", "")],
+    );
+    rename_installed(dir.path(), "notes", "git");
+    let model = model(&[]).await;
+    let cfg = test_config(dir.path(), &model.origin());
+    let reason = "PiDroid now has its own extension called git, so yours is off. Its files and \
+                  data are kept. Ask the assistant to install it under another name.";
+    for _ in 0..2 {
+        let agent = start(cfg.clone()).await;
+        let loaded = agent.debug_extensions().await.unwrap();
+        assert!(loaded.contains_key("greeter"), "{loaded:?}");
+        assert_turned_off(&agent, "git", reason);
+        assert_eq!(failed_notices(&agent), [("git".into(), reason.into())]);
+        within("close", agent.close()).await.unwrap();
+    }
+    assert!(dir
+        .path()
+        .join("vfs/extensions/git/1.0.0/index.ts")
+        .is_file());
+    let agent = start(cfg).await;
+    let err = agent.activate("git", "1.0.0").await.unwrap_err();
+    assert!(err.to_string().contains(reason), "{err}");
+    agent.delete_extension("git", None).await.unwrap();
+    assert!(agent
+        .extensions()
+        .versions()
+        .unwrap()
+        .iter()
+        .all(|v| v.name != "git"));
     within("close", agent.close()).await.unwrap();
 }
 

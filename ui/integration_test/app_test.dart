@@ -2885,7 +2885,7 @@ void journeys() {
   });
 
   pidroidTest('delete_and_move_files', (tester) async {
-    // The `move_file` and `delete_file` tools in /files, where each write asks: a move asks for both paths,
+    // The `move` and `delete` tools in /files, where each write asks: a move asks for both paths,
     // a folder goes only with `recursive` and on a card that names its contents, a script reaches
     // both tools, and what cannot happen asks nothing.
     await startApp(tester);
@@ -2906,7 +2906,7 @@ void journeys() {
       await waitAnswer(tester, before, 'Successfully wrote');
     }
 
-    var before = await callTool(tester, 'move_file', {
+    var before = await callTool(tester, 'move', {
       'from': '$dir/a.txt',
       'to': '$dir/b.txt',
     });
@@ -2914,12 +2914,12 @@ void journeys() {
     await allow('change or delete files at $dir/b.txt');
     await waitAnswer(tester, before, 'Moved');
 
-    before = await callTool(tester, 'delete_file', {'path': '$dir/folder'});
+    before = await callTool(tester, 'delete', {'path': '$dir/folder'});
     await allow('change or delete files at $dir/folder');
     await waitToolFailed(tester, before);
 
     const contents = 'delete or move everything in $dir/folder';
-    before = await callTool(tester, 'delete_file', {
+    before = await callTool(tester, 'delete', {
       'path': '$dir/folder',
       'recursive': true,
     });
@@ -2935,8 +2935,8 @@ void journeys() {
 
     before = await callTool(tester, 'codemode', {
       'code':
-          'await tools.move_file({ from: "$dir/b.txt", to: "$dir/kept/c.txt" }); '
-          'await tools.delete_file({ path: "$dir/folder", recursive: true }); '
+          'await tools.move({ from: "$dir/b.txt", to: "$dir/kept/c.txt" }); '
+          'await tools.delete({ path: "$dir/folder", recursive: true }); '
           'return "tidied";',
     });
     await allow('change or delete files at $dir/b.txt');
@@ -2950,12 +2950,12 @@ void journeys() {
       throw StateError('not moved and deleted: $left');
     }
 
-    before = await callTool(tester, 'delete_file', {
+    before = await callTool(tester, 'delete', {
       'path': '/files',
       'recursive': true,
     });
     await answerWithoutCard(tester, before, 'mount root');
-    before = await callTool(tester, 'move_file', {
+    before = await callTool(tester, 'move', {
       'from': '$dir/kept/c.txt',
       'to': '/workspace/c.txt',
     });
@@ -2964,7 +2964,7 @@ void journeys() {
       before = await callTool(tester, 'write', {'path': file, 'content': 'x'});
       await answerWithoutCard(tester, before, 'Successfully wrote');
     }
-    before = await callTool(tester, 'move_file', {
+    before = await callTool(tester, 'move', {
       'from': '/workspace/dm-1.txt',
       'to': '/workspace/dm-2.txt',
     });
@@ -3920,8 +3920,8 @@ describe("$name", () => {
     if (File('$_testdocs/meadow/new.txt').existsSync()) {
       throw StateError('the denied write happened');
     }
-    // `delete_file` here: a denied one leaves the file, a folder (even an empty one) goes only with
-    // `recursive`, and `move_file` is refused without a card.
+    // `delete` here: a denied one leaves the file, a folder (even an empty one) goes only with
+    // `recursive`, and `move` is refused without a card.
     const notes = '/shared/testdocs/meadow/notes.txt';
     const spare = '$_testdocs/meadow/spare.txt';
     File(spare).writeAsStringSync('x');
@@ -3932,7 +3932,7 @@ describe("$name", () => {
       String answer, {
       bool recursive = false,
     }) async {
-      final before = await callTool(tester, 'delete_file', {
+      final before = await callTool(tester, 'delete', {
         'path': path,
         if (recursive) 'recursive': true,
       });
@@ -3962,7 +3962,7 @@ describe("$name", () => {
     if (!File('$_testdocs/meadow/notes.txt').existsSync()) {
       throw StateError('a denied folder delete ran');
     }
-    before = await callTool(tester, 'move_file', {
+    before = await callTool(tester, 'move', {
       'from': notes,
       'to': '/shared/testdocs/meadow/moved.txt',
     });

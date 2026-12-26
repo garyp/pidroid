@@ -391,3 +391,37 @@ async fn local_keyed_ext_provider_lists_models_once_keyed() {
     assert!(listed.contains(&"ext-lan/m1".to_string()), "{listed:?}");
     agent.close().await.unwrap();
 }
+
+/// An extension left off because a built-in has its name declares nothing any more: its
+/// replacement under another name can declare the same provider and serves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_left_off_extension_leaves_its_provider_to_its_replacement() {
+    let server = ScriptedServer::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[demo()]);
+    let files = dir.path().join("vfs/extensions");
+    std::fs::rename(files.join("demo"), files.join("git")).unwrap();
+    rusqlite::Connection::open(dir.path().join("policy/policy.db"))
+        .unwrap()
+        .execute(
+            "UPDATE extensions SET name = 'git', \
+             manifest_json = replace(manifest_json, '\"name\":\"demo\"', '\"name\":\"git\"')",
+            [],
+        )
+        .unwrap();
+    let mut replacement = demo();
+    for path in ["package.json", "index.ts"] {
+        let text = String::from_utf8(replacement.files[path].clone())
+            .unwrap()
+            .replace("name\":\"demo\"", "name\":\"mine\"")
+            .replace("name: \"demo\"", "name: \"mine\"");
+        replacement.files.insert(path.into(), text.into_bytes());
+    }
+    install(dir.path(), &[replacement]);
+    let agent = start_debug(dir.path(), &server).await;
+    assert!(runtime_providers(&agent).await.contains("ext-free"));
+    within("activate", agent.activate("mine", "1.0.0"))
+        .await
+        .unwrap();
+    agent.close().await.unwrap();
+}

@@ -236,7 +236,7 @@ export function installExtension(
     const owner = seen.has(tool) ? name : toolOwner(r, tool, name);
     // A built-in's tool: the person reads this on the notice, so it says what to do.
     if (owner !== undefined && owner !== name && !installed.has(owner) && !runtimeInstalled.has(owner)) {
-      throw new Error(`PiDroid has its own ${tool} tool. Ask the agent to rename this extension's tool and install it again.`);
+      throw new Error(`PiDroid has its own ${tool} tool. Ask the assistant to rename this extension's tool and install it again.`);
     }
     if (owner !== undefined) throw new Error(`tool "${tool}" is already provided by ${owner}`);
     seen.add(tool);

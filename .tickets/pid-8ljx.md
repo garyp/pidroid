@@ -1,6 +1,6 @@
 ---
 id: pid-8ljx
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: []
 created: 2026-12-26T08:17:36Z
