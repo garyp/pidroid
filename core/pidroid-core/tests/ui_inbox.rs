@@ -1130,7 +1130,7 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         note("t8").as_deref(),
         Some(
             "Allow covers later AI runs in this conversation, not reminders. Each run may cost \
-             money. Deny blocks both."
+             money. Deny blocks AI runs only."
         )
     );
     assert_eq!(

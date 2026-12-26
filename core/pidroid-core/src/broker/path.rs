@@ -337,7 +337,7 @@ pub fn schedules(conversation_id: &str) -> Result<ResourcePath, PathError> {
 /// `/schedules/<conversationId>/run`: scheduled work that runs the agent, unattended and at a
 /// cost. It is the [target](super::Request::target) of a schedule request with a `prompt`, so
 /// an allow of [`schedules`] does not reach it, while a deny or ask grant there, the family root,
-/// does.
+/// does. A deny of this path leaves reminders alone.
 pub fn schedule_runs(conversation_id: &str) -> Result<ResourcePath, PathError> {
     let conversation = schedules(conversation_id)?;
     Ok(ResourcePath(format!("{}/run", conversation.0)))

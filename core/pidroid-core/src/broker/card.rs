@@ -443,8 +443,9 @@ pub fn grant_sentence(g: &Grant) -> String {
         ),
         Root::Ui => "Update its surface".into(),
         Root::Schedules => match g.mode {
-            Mode::Allow if *path == path.family_root() => "Schedule reminders for later",
-            Mode::Allow => "Schedule AI runs for later, which may cost money",
+            // The run path, allowed or denied.
+            _ if *path != path.family_root() => "Schedule AI runs for later, which may cost money",
+            Mode::Allow => "Schedule reminders for later",
             _ => "Schedule reminders and AI runs for later",
         }
         .into(),

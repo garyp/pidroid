@@ -1003,7 +1003,7 @@ impl Broker {
             }
             let target = request.target();
             let (path, matching) = if !allow {
-                (target.family_root(), Match::Prefix)
+                (deny_path(target), Match::Prefix)
             } else if subdomains {
                 match subdomain_offer(&request, local, pinned) {
                     Some((_, domain)) => (domain, Match::Prefix),
@@ -1415,6 +1415,16 @@ fn lasting_offered(req: &Request) -> bool {
 /// runs and spends unattended.
 fn always_offered(req: &Request) -> bool {
     req.target().family_root().root() != Root::Schedules
+}
+
+/// The path an answered `Deny` of a request for `target` covers, by prefix: the family root,
+/// or for scheduled work the target itself, so a deny of agent runs leaves reminders alone
+/// while one of reminders, on the path above, covers the runs too.
+fn deny_path(target: &ResourcePath) -> ResourcePath {
+    match target.root() {
+        Root::Schedules => target.clone(),
+        _ => target.family_root(),
+    }
 }
 
 /// The path and match a lasting `Allow` of `req` grants (not a site answer): see

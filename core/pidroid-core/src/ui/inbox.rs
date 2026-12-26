@@ -458,12 +458,12 @@ fn always_ask_note(req: &Request) -> String {
     }
 }
 
-/// What a lasting answer on a schedule card covers. Reminders and agent runs are allowed apart
-/// and denied together.
+/// What a lasting answer on a schedule card covers. Reminders and agent runs are allowed apart.
+/// A deny of reminders blocks both; a deny of agent runs blocks those alone.
 const LASTING_REMINDER_NOTE: &str =
     "Allow covers later reminders in this conversation, not AI runs. Deny blocks both.";
 const LASTING_RUN_NOTE: &str = "Allow covers later AI runs in this conversation, not reminders. \
-     Each run may cost money. Deny blocks both.";
+     Each run may cost money. Deny blocks AI runs only.";
 
 /// What the card says while a lasting scope is picked, when the grant reaches further than the
 /// card's line.

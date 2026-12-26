@@ -995,20 +995,45 @@ fn an_agent_run_is_allowed_once_on_its_card() {
     assert_eq!(verdict(b, "t2", &run), "ask");
 }
 
+const DENIALS: [GrantScope; 3] = [
+    GrantScope::Conversation,
+    GrantScope::OneHour,
+    GrantScope::Always,
+];
+
 #[test]
-fn a_lasting_deny_on_either_card_refuses_both() {
-    for answered in [schedule("a"), run_schedule("a")] {
-        for scope in [
-            GrantScope::Conversation,
-            GrantScope::OneHour,
-            GrantScope::Always,
-        ] {
-            let f = fixture();
-            let b = &f.broker;
-            answer_in(b, "t1", "5", &answered, ApprovalAnswer::Deny(scope));
-            assert_eq!(verdict(b, "t2", &schedule("b")), "deny", "{scope:?}");
-            assert_eq!(verdict(b, "t3", &run_schedule("b")), "deny", "{scope:?}");
+fn a_lasting_deny_on_a_reminder_card_refuses_both() {
+    for scope in DENIALS {
+        let f = fixture();
+        let b = &f.broker;
+        answer_in(b, "t1", "5", &schedule("a"), ApprovalAnswer::Deny(scope));
+        assert_eq!(verdict(b, "t2", &schedule("b")), "deny", "{scope:?}");
+        for (n, run) in run_schedules().iter().enumerate() {
+            assert_eq!(verdict(b, &format!("r{n}"), run), "deny", "{scope:?}");
         }
+    }
+}
+
+#[test]
+fn a_lasting_deny_on_an_agent_run_card_refuses_agent_runs_only() {
+    for scope in DENIALS {
+        let f = fixture();
+        let b = &f.broker;
+        answer_in(b, "t1", "5", &run_schedule("a"), ApprovalAnswer::Deny(scope));
+        for (n, run) in run_schedules().iter().enumerate() {
+            assert_eq!(verdict(b, &format!("r{n}"), run), "deny", "{scope:?}");
+        }
+        assert_eq!(verdict(b, "t2", &schedule("b")), "ask", "{scope:?}");
+        // A reminder allowed afterwards runs; the agent runs stay denied.
+        answer_in(
+            b,
+            "t3",
+            "5",
+            &schedule("c"),
+            ApprovalAnswer::Allow(GrantScope::Conversation),
+        );
+        assert_eq!(verdict(b, "t4", &schedule("d")), "allow", "{scope:?}");
+        assert_eq!(verdict(b, "t5", &run_schedule("b")), "deny", "{scope:?}");
     }
 }
 
@@ -1047,18 +1072,11 @@ fn the_run_path_is_derived_from_the_prompt() {
     for bad in ["/schedules/5/x", "/schedules/5/run/x", "/schedules/run"] {
         assert!(path::parse(bad).is_err(), "{bad}");
     }
-    // A deny or ask grant sits at the family root, which covers both.
+    // Of the grants below the family root, only a deny is taken.
     let f = fixture();
-    assert!(f
-        .broker
-        .admin()
-        .set(conversation_spec(
-            Verb::Write,
-            "/schedules/5/run",
-            Mode::Deny,
-            "5"
-        ))
-        .is_err());
+    let below = |mode| conversation_spec(Verb::Write, "/schedules/5/run", mode, "5");
+    assert!(f.broker.admin().set(below(Mode::Ask)).is_err());
+    f.broker.admin().set(below(Mode::Deny)).unwrap();
 }
 
 #[test]
@@ -1099,6 +1117,14 @@ fn schedule_cards_and_grant_sentences_name_what_they_cover() {
             "6",
         ))
         .unwrap();
+    b.admin()
+        .set(conversation_spec(
+            Verb::Write,
+            "/schedules/7/run",
+            Mode::Deny,
+            "7",
+        ))
+        .unwrap();
     let mut sentences: Vec<String> = b
         .admin()
         .list()
@@ -1110,6 +1136,7 @@ fn schedule_cards_and_grant_sentences_name_what_they_cover() {
     assert_eq!(
         sentences,
         [
+            "Schedule AI runs for later, which may cost money",
             "Schedule AI runs for later, which may cost money",
             "Schedule reminders and AI runs for later",
             "Schedule reminders for later",

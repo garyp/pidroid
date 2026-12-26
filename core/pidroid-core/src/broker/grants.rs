@@ -486,7 +486,8 @@ fn verb_fits(root: Root, verb: Verb) -> bool {
 /// - only an approval mints a lease, so no `once` scope here;
 /// - a `conversation` grant names its thread (a conversation id), and only it names one;
 /// - the verb applies to the path's root;
-/// - deny and ask grants only at a family root, by prefix;
+/// - deny and ask grants only at a family root, by prefix, apart from a deny of scheduled agent
+///   runs ([`path::schedule_runs`]);
 /// - a "site and subdomains" path (the domain form) only by prefix;
 /// - no allow where the default is a final deny (`write /fs/inbox`, …);
 /// - device: a path under a declared source; a source that is never granted lasting (share)
@@ -546,7 +547,9 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
     }
     let family = p.family_root();
     if spec.mode != Mode::Allow {
-        if *p != family || spec.matching != Match::Prefix {
+        // Below a schedule's family root there is only its run path.
+        let runs = root == Root::Schedules && spec.mode == Mode::Deny;
+        if (*p != family && !runs) || spec.matching != Match::Prefix {
             return Err(format!(
                 "a deny or ask grant is only at a family root ({verb} {family}), by prefix"
             ));

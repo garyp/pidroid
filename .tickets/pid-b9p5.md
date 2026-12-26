@@ -22,7 +22,7 @@ A permission given for a reminder does not allow scheduling an agent run, with a
 
 **2026-12-26T15:03:34Z**
 
-Fixed: Rust grants a schedule with a `prompt` on /schedules/<conversation>/run (docs/superpowers/plans/2026-12-26-schedule-run-permission.md). Release note (for the PR and release notes, not docs/CHANGELOG.md): "Reminders and scheduled AI runs are now allowed separately. A permission given for scheduled work in 2.2.0 covers reminders only, so the next AI run asks; a lasting Deny still blocks both."
+Fixed: Rust grants a schedule with a `prompt` on /schedules/<conversation>/run (docs/superpowers/plans/2026-12-26-schedule-run-permission.md). Release note (for the PR and release notes, not docs/CHANGELOG.md): "Reminders and scheduled AI runs are now allowed separately. A permission given for scheduled work in 2.2.0 covers reminders only, so the next AI run asks; a lasting Deny given in 2.2.0 still blocks both. From now on, denying an AI run blocks AI runs only, and denying a reminder blocks both."
 
 **2026-12-26T16:44:59Z**
 
