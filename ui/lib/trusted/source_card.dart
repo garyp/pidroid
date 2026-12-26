@@ -174,7 +174,7 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
                     Text(
                       key: const ValueKey('source-left-out'),
                       p.leftOutWaiting
-                          ? "This doesn't build on your earlier change below, which is still waiting to be checked after the update. Installing this one stops that check and leaves the earlier change out."
+                          ? "This doesn't build on your earlier change below, which is still waiting to be checked after the update. Installing this one stops that check, and whatever of it isn't in this one is left out."
                           : "This doesn't build on your installed change below. Installing this one replaces it, and whatever of it isn't in this one is lost.",
                       style: body?.copyWith(color: scheme.error),
                     ),

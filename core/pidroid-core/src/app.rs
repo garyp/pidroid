@@ -1339,7 +1339,7 @@ impl App {
                     agent.secret_changes(),
                     agent.source_proposals().subscribe(),
                     agent.run_input_changes(),
-                    agent.watch_conversations(),
+                    agent.wake_state(),
                 ));
                 // A new agent is never paused: a notice an earlier process left is stale.
                 match agent.notices() {
@@ -1378,7 +1378,7 @@ impl App {
             secrets,
             source,
             runs,
-            conversations,
+            wake,
         )) = inbox_changes
         {
             self.spawn_inbox(
@@ -1390,7 +1390,7 @@ impl App {
                 secrets,
                 source,
                 runs,
-                conversations,
+                wake,
             );
         }
         self.reapply().await;

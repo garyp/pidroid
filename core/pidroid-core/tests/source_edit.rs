@@ -598,9 +598,15 @@ async fn the_card_says_which_installed_or_waiting_change_a_proposal_leaves_out()
     let dir = tempfile::tempdir().unwrap();
     let (agent, _s) = start(
         dir.path(),
-        vec![propose("first"), propose("second"), propose("third")],
+        vec![
+            propose("first"),
+            propose("second"),
+            propose("third"),
+            propose("fourth"),
+        ],
     )
     .await;
+    let shipped = std::fs::read(working_copy(dir.path()).join("runtime-js").join(FILE)).unwrap();
     commit_append(dir.path(), FILE, "\n// by the agent\n");
     let id = install_change(dir.path(), "Louder beeps", b"// louder\n");
     step(&agent, 0).await;
@@ -629,6 +635,15 @@ async fn the_card_says_which_installed_or_waiting_change_a_proposal_leaves_out()
     std::fs::write(work.join("runtime-js").join(FILE), "// louder\n").unwrap();
     git(&work, &["commit", "-q", "-am", "Carry it"]);
     step(&agent, 2).await;
+    assert_eq!(card_of(&agent).leaves_out, None);
+
+    // A change the base already has is not lost by a commit that leaves its file as shipped.
+    install_change(dir.path(), "Now in PiDroid", &shipped);
+    std::fs::write(work.join("runtime-js").join(FILE), &shipped).unwrap();
+    std::fs::write(work.join("runtime-js/src/extra.ts"), "export {};\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "Another file"]);
+    step(&agent, 3).await;
     assert_eq!(card_of(&agent).leaves_out, None);
     within("close", agent.close()).await.unwrap();
 }

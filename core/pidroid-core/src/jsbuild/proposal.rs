@@ -29,7 +29,7 @@ use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
 use super::card::{card, LeftOut, SourceCard};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
-use super::overlay::{Overlay, OverlayEntry, OverlayError};
+use super::overlay::{hex_sha256, Overlay, OverlayEntry, OverlayError};
 use super::proposal_store::{ProposalStore, State};
 use super::reconcile::check_waiting;
 use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
@@ -798,9 +798,13 @@ pub(crate) fn propose_commit(
 
 /// The change of the user's that installing `proposed` would lose: the one running, or else the one still waiting to be
 /// checked against an updated PiDroid. None when `proposed` descends from the commit that change was installed from, or
-/// has each of its files as that change does. An update's carried-over commits are such a change, so a branch without
-/// them is caught here.
-fn left_out(root: &Path, proposed: &ProposedCommit) -> Option<LeftOut> {
+/// has each of its files as that change does, in its overlay or already in the base (`manifest`). An update's
+/// carried-over commits are such a change, so a branch without them is caught here.
+pub(super) fn left_out(
+    root: &Path,
+    manifest: &BaseManifest,
+    proposed: &ProposedCommit,
+) -> Option<LeftOut> {
     let store = GenerationStore::peek(root)?;
     let (id, waiting) = match store.active_generation() {
         Some(id) => (id, false),
@@ -816,18 +820,20 @@ fn left_out(root: &Path, proposed: &ProposedCommit) -> Option<LeftOut> {
         let to = ObjectId::from_hex(proposed.commit.as_bytes()).ok()?;
         git::is_ancestor(&repo, from, to, MAX_COMMITS).ok()
     };
-    let same = |a: &OverlayEntry, b: Option<&OverlayEntry>| match (a, b) {
+    // A path the proposal's overlay does not name has what the base has.
+    let same = |path: &str, a: &OverlayEntry| match (a, proposed.overlay.files.get(path)) {
         (OverlayEntry::Deleted { .. }, Some(OverlayEntry::Deleted { .. })) => true,
+        (OverlayEntry::Deleted { .. }, None) => !manifest.files.contains_key(path),
         (
             OverlayEntry::Edited { bytes: a, .. } | OverlayEntry::New { bytes: a },
             Some(OverlayEntry::Edited { bytes: b, .. } | OverlayEntry::New { bytes: b }),
         ) => a == b,
+        (OverlayEntry::Edited { bytes, .. } | OverlayEntry::New { bytes }, None) => {
+            manifest.files.get(path) == Some(&hex_sha256(bytes))
+        }
         _ => false,
     };
-    let kept = overlay
-        .files
-        .iter()
-        .all(|(path, entry)| same(entry, proposed.overlay.files.get(path)));
+    let kept = overlay.files.iter().all(|(path, entry)| same(path, entry));
     if kept || built_on() == Some(true) {
         return None;
     }
@@ -1008,7 +1014,8 @@ pub(crate) fn propose_host_fn(
                 .map(|s| json!({"name": s.name, "ok": s.ok}))
                 .collect();
             let (at, proposed) = (root.clone(), p.staged.proposed.clone());
-            built.leaves_out = blocking(move || Ok(left_out(&at, &proposed))).await?;
+            let manifest = p.manifest;
+            built.leaves_out = blocking(move || Ok(left_out(&at, &manifest, &proposed))).await?;
             let mut out = p.summary;
             out["smoke"] = Value::Array(smoke);
             if !proposals.publish(p.seq, built, report)? {
@@ -1029,6 +1036,8 @@ struct Prepared {
     base: Tree,
     /// The source the user runs now, which the card diffs against.
     effective: Tree,
+    /// The installed base's manifest.
+    manifest: BaseManifest,
     /// `{digest, commit, files, bytes, changes, outside_src}`.
     summary: Value,
 }
@@ -1104,10 +1113,11 @@ fn prepare(
         seq,
         staged,
         store: GenerationStore::peek_or_empty(root),
-        base_commit: eff.manifest.repo_commit,
+        base_commit: eff.manifest.repo_commit.clone(),
         base,
         effective: eff.tree,
         summary,
+        manifest: eff.manifest,
     })
 }
 

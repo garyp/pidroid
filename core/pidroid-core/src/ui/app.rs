@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
 
-use crate::agent::{Agent, AgentError, SubmitOutcome};
+use crate::agent::{Agent, AgentError, SubmitOutcome, WakeState};
 use crate::app::UI_OPEN_PREFIX;
 use crate::app::{model_unavailable, unavailable_model};
 use crate::app::{App, AppError, AppStatus, McpKeys};
@@ -2707,12 +2707,12 @@ impl App {
         mut secrets: watch::Receiver<u64>,
         mut source: watch::Receiver<u64>,
         mut run_inputs: watch::Receiver<u64>,
-        mut conversations: watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>>,
+        mut wake: watch::Receiver<WakeState>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
             // Both at first: a change made before this task first ran is not missed.
-            let (mut inbox, mut home) = (true, true);
+            let (mut inbox, mut home, mut folder) = (true, true, true);
             loop {
                 let Some(a) = app.upgrade() else { return };
                 if inbox {
@@ -2731,14 +2731,13 @@ impl App {
                     surfaces.borrow_and_update();
                     a.reload_home();
                 }
-                // The source folder changes only as the agent works, which moves its conversation in the list: an item
-                // that says it is behind goes once it has caught up (and its dismissal bumps `notices`).
-                if conversations.has_changed().unwrap_or(false) {
-                    conversations.borrow_and_update();
+                // The source folder changes as the agent works, or at start: an item that says it is behind goes once
+                // it has caught up (and its dismissal bumps `notices`).
+                if folder {
                     a.drop_caught_up_notices().await;
                 }
                 drop(a);
-                (inbox, home) = (false, false);
+                (inbox, home, folder) = (false, false, false);
                 tokio::select! {
                     r = approvals.changed() => if r.is_err() { return } else { inbox = true },
                     r = notices.changed() => if r.is_err() { return } else { inbox = true },
@@ -2749,9 +2748,10 @@ impl App {
                     r = skills.changed() => if r.is_err() { return } else { inbox = true },
                     // A saved key added or removed: a notice's key note follows it (C22).
                     r = secrets.changed() => if r.is_err() { return } else { inbox = true },
-                    r = conversations.changed() => {
+                    // A turn ended, or a sleeping one parked.
+                    r = wake.changed() => {
                         if r.is_err() { return }
-                        conversations.mark_changed();
+                        folder = !wake.borrow_and_update().active;
                     },
                     // A source-change card shown, replaced, answered or dropped.
                     r = source.changed() => if r.is_err() { return } else { inbox = true },
@@ -2765,12 +2765,10 @@ impl App {
         });
     }
 
-    /// [`Agent::drop_caught_up_notices`] on the running agent, if any.
+    /// [`Agent::drop_caught_up_notices`] on the running agent, if any. A suspended one is not reopened.
     async fn drop_caught_up_notices(&self) {
-        let slot = self.slot().await;
-        let Ok(agent) = self.running(&slot) else {
-            return;
-        };
+        let slot = self.agent.read().await;
+        let Some(agent) = slot.as_ref() else { return };
         if let Err(e) = agent.drop_caught_up_notices().await {
             log::error!(target: LOG, "dismissing a caught-up source folder item: {e}");
         }
