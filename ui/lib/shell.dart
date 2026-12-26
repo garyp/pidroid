@@ -7,7 +7,12 @@ import 'catalog.dart' show SurfaceServices;
 import 'composer.dart';
 import 'composer_drafts.dart';
 import 'conversation/conversation_list_page.dart'
-    show ConversationTitle, renameConversation;
+    show
+        ConversationChoice,
+        ConversationListPage,
+        ConversationTitle,
+        renameConversation,
+        requestConversation;
 import 'conversation/conversation_page.dart';
 import 'conversation/ui_slots.dart';
 import 'conversation/model_picker.dart'
@@ -132,8 +137,10 @@ class _PidroidShellState extends State<PidroidShell> {
   /// The drawer is open (`Scaffold.onDrawerChanged`).
   bool _drawerOpen = false;
 
-  /// The conversations (for Chat's title) and the one Rust shows last (`null`: none yet).
-  List<UiConversationMeta> _conversations = const [];
+  /// The conversations (for Chat's title and the Chats list) and the one Rust shows last
+  /// (`null`: none yet).
+  final _conversationList = ValueNotifier<List<UiConversationMeta>>(const []);
+  List<UiConversationMeta> get _conversations => _conversationList.value;
   String? _current;
 
   /// Each conversation's composer draft: here, so they survive Settings and tab switches. The
@@ -233,6 +240,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _slotsSub?.cancel();
     _liveSub?.cancel();
     _drafts.dispose();
+    _conversationList.dispose();
     super.dispose();
   }
 
@@ -289,7 +297,7 @@ class _PidroidShellState extends State<PidroidShell> {
       if (c.conversationId.isNotEmpty) _show(c.conversationId);
     }, onError: (Object _) {});
     _conversationsSub = _gateway.conversations().listen(
-      (rows) => setState(() => _conversations = rows),
+      (rows) => setState(() => _conversationList.value = rows),
       onError: (Object _) {},
     );
     _liveSub = _gateway.live().listen(
@@ -369,6 +377,41 @@ class _PidroidShellState extends State<PidroidShell> {
   /// The request failed (`chat:<id>` refused, or no new conversation): Rust still shows the
   /// conversation before.
   void _requestFailed() => setState(() => _pending = null);
+
+  /// Opens the full-screen conversation list and shows what the user picks there. With no
+  /// conversation to list, goes to Chat, where the first message starts one.
+  Future<void> _showChats() async {
+    if (_conversations.isEmpty) {
+      setState(() => _tab = ShellTab.chat);
+      return;
+    }
+    final choice = await Navigator.of(context).push(
+      MaterialPageRoute<ConversationChoice>(
+        builder: (_) => ConversationListPage(
+          gateway: _gateway,
+          conversations: _conversationList,
+          shownId: _current,
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    final id = choice.id;
+    await requestConversation(
+      ScaffoldMessenger.maybeOf(context),
+      id,
+      id == null
+          ? () => newConversationWithPick(context, _gateway, host: widget.host)
+          : () async {
+              await _gateway.openConversation(id);
+              return id;
+            },
+      onRequest: _requesting,
+      onRequestFailed: _requestFailed,
+      onOpen: (_) {
+        if (mounted) setState(() => _tab = ShellTab.chat);
+      },
+    );
+  }
 
   void _resubscribeIfDetached() {
     if (_attached) return;
@@ -849,6 +892,7 @@ class _PidroidShellState extends State<PidroidShell> {
         editsWaiting: _editsWaiting,
         shownId: _current,
         onDestination: (tab) => setState(() => _tab = tab),
+        onChats: () => unawaited(_showChats()),
         onOpen: (_) => setState(() => _tab = ShellTab.chat),
         onRequest: _requesting,
         onRequestFailed: _requestFailed,

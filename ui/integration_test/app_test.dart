@@ -599,8 +599,34 @@ Future<void> drawerClosed(WidgetTester tester) => waitUntil(
 /// `Chat`, `Settings`) in it.
 Future<void> goTo(WidgetTester tester, String destination) async {
   await openDrawer(tester);
-  await tap(tester, inDrawer(find.text(destination)));
+  final label = destination == 'Chat' ? 'Chats' : destination;
+  await tap(tester, inDrawer(find.text(label)));
   await drawerClosed(tester);
+  if (destination != 'Chat') return;
+  // Chats opens the list when there is anything to list: pick the shown conversation there.
+  await tester.pump(const Duration(milliseconds: 500)); // the page transition
+  final page = find.byType(ConversationListPage);
+  if (page.evaluate().isEmpty) return;
+  final id = _conv?.conversationId ?? '';
+  var row = find.descendant(of: page, matching: find.byKey(ValueKey(id)));
+  if (id.isEmpty) {
+    row = find
+        .descendant(of: page, matching: find.byType(ConversationTile))
+        .first;
+  } else {
+    // The list is lazy: an older conversation may be off screen.
+    await scrollTo(
+      tester,
+      row,
+      find.descendant(of: page, matching: find.byType(ListView)),
+    );
+  }
+  await tap(tester, row);
+  await waitUntil(
+    tester,
+    () => page.evaluate().isEmpty,
+    'the conversation list closed',
+  );
 }
 
 /// The app bar's title shows [title].
@@ -3414,7 +3440,8 @@ describe("$name", () => {
   });
 
   pidroidTest('conversations_manage', (tester) async {
-    // Rename, pin and search in the drawer (typed on the device keyboard), open one, system
+    // Rename and pin in the drawer, search in the Chats list (typed on the device keyboard),
+    // open one, system
     // Back (the drawer closes first, then Chat goes Home), and switch to another.
     await startApp(tester);
     await openDrawer(tester);
@@ -3499,15 +3526,23 @@ describe("$name", () => {
     }
     // Search: typed by the device keyboard (the field's own input path).
     await openDrawer(tester);
-    await tap(tester, inDrawer(find.byType(SearchBar)));
+    await tap(tester, inDrawer(find.text('Chats')));
+    await drawerClosed(tester);
+    await waitFor(tester, find.byType(ConversationListPage));
+    await tester.pump(const Duration(milliseconds: 500));
+    final found = find.descendant(
+      of: find.byType(ConversationListPage),
+      matching: find.byType(ListTile),
+    );
+    await tap(tester, find.byType(SearchBar));
     final away = _lifecycle.away;
     drive('sleep 2 ; type rden');
     await waitUntil(
       tester,
       () =>
-          rows.evaluate().length == 1 &&
+          found.evaluate().length == 1 &&
           find
-              .descendant(of: rows, matching: anyText('Garden plans'))
+              .descendant(of: found, matching: anyText('Garden plans'))
               .evaluate()
               .isNotEmpty,
       'the search leaving the one matching row (of $count)',

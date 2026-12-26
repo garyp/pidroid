@@ -188,7 +188,7 @@ void main() {
     for (final label in [
       'Home',
       'Inbox',
-      'Chat',
+      'Chats',
       'Settings',
       'New conversation',
     ]) {
@@ -197,9 +197,10 @@ void main() {
         findsOneWidget,
       );
     }
+    // The search is the full-screen list's.
     expect(
       find.descendant(of: drawer, matching: find.byType(SearchBar)),
-      findsOneWidget,
+      findsNothing,
     );
     // The titles are the runtime's text: plain, in the agent box.
     for (final title in ['Trip **plans**', 'Groceries']) {

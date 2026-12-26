@@ -6,8 +6,6 @@ import 'conversation/conversation_list_page.dart';
 import 'conversation/model_picker.dart' show newConversationWithPick;
 import 'gateway/gateway.dart';
 import 'host.dart';
-import 'relative_time.dart';
-import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
 
 /// The shell's destinations, in drawer order (was `_Tab`).
@@ -15,11 +13,10 @@ enum ShellTab { home, inbox, chat, settings }
 
 /// The shell's navigation drawer (Material 3 [NavigationDrawer] in [Scaffold.drawer], as in
 /// Flutter 3.50.1's `navigation_drawer.dart` example): the header, Home, Inbox (with a
-/// badge counting what waits in it), Chat and Settings, then **New conversation**, a search field that filters
-/// the titles here case-insensitively, and one row per conversation, pinned first (then Rust's
-/// order, the most recently updated first), with its title, its relative updated time and a
-/// pin icon, and a waiting icon while an extension's dialog for it is showing or queued. A long
-/// press on a row offers **Rename** and **Pin**/**Unpin** ([conversationActions]).
+/// badge counting what waits in it), Chats and Settings, then **New conversation** and one
+/// [ConversationTile] per conversation ([orderedConversations]). Chats opens the full-screen
+/// list ([onChats]), which has the search. A long press on a row offers **Rename** and
+/// **Pin**/**Unpin** ([conversationActions]).
 ///
 /// The list and the selection live in Rust ([Gateway.conversations],
 /// [Gateway.openConversation]); a tap opens the conversation there, then calls [onOpen].
@@ -36,6 +33,7 @@ class ShellDrawer extends StatefulWidget {
     this.editsWaiting = false,
     required this.shownId,
     required this.onDestination,
+    required this.onChats,
     required this.onOpen,
     this.onRequest,
     this.onRequestFailed,
@@ -55,6 +53,9 @@ class ShellDrawer extends StatefulWidget {
   final String? shownId;
   final ValueChanged<ShellTab> onDestination;
 
+  /// Called for the Chats destination.
+  final VoidCallback onChats;
+
   /// Called with a conversation's id once Rust shows it (a row, or New conversation).
   final void Function(String id) onOpen;
 
@@ -72,7 +73,6 @@ class ShellDrawer extends StatefulWidget {
 
 class _ShellDrawerState extends State<ShellDrawer> {
   List<UiConversationMeta> _rows = const [];
-  String _query = '';
   StreamSubscription<List<UiConversationMeta>>? _sub;
 
   Gateway get _gateway => widget.gateway;
@@ -97,41 +97,32 @@ class _ShellDrawerState extends State<ShellDrawer> {
     if (mounted) Scaffold.maybeOf(context)?.closeDrawer();
   }
 
-  /// Asks Rust to show a conversation ([open]); [id] `null`: a new one. A refusal shows Rust's
-  /// message (`model_unavailable` for a new one, the default model gone, after the user
-  /// cancelled the required picker: [newConversationWithPick]).
-  Future<void> _request(String? id, Future<String> Function() open) async {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    widget.onRequest?.call(id);
-    final String shown;
-    try {
-      shown = await open();
-    } catch (e) {
-      widget.onRequestFailed?.call();
-      _close();
-      messenger?.showSnackBar(
-        SnackBar(content: Text(e is UiError ? e.message : '$e')),
+  /// [requestConversation], then the drawer closes, after a refusal too.
+  Future<void> _request(String? id, Future<String> Function() open) =>
+      requestConversation(
+        ScaffoldMessenger.maybeOf(context),
+        id,
+        open,
+        onRequest: widget.onRequest,
+        onRequestFailed: () {
+          widget.onRequestFailed?.call();
+          _close();
+        },
+        onOpen: (shown) {
+          widget.onOpen(shown);
+          _close();
+        },
       );
-      return;
-    }
-    widget.onOpen(shown);
-    _close();
-  }
 
   void _destination(int i) {
-    widget.onDestination(ShellTab.values[i]);
     _close();
+    final tab = ShellTab.values[i];
+    tab == ShellTab.chat ? widget.onChats() : widget.onDestination(tab);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final query = _query.toLowerCase();
-    final rows = [
-      for (final pinned in [true, false])
-        for (final r in _rows)
-          if (r.pinned == pinned && r.title.toLowerCase().contains(query)) r,
-    ];
     final now = DateTime.now();
     final waiting = widget.waiting;
     return NavigationDrawer(
@@ -163,7 +154,7 @@ class _ShellDrawerState extends State<ShellDrawer> {
         const NavigationDrawerDestination(
           icon: Icon(Icons.chat_bubble_outline),
           selectedIcon: Icon(Icons.chat_bubble),
-          label: Text('Chat'),
+          label: Text('Chats'),
         ),
         NavigationDrawerDestination(
           icon: Badge(
@@ -194,44 +185,13 @@ class _ShellDrawerState extends State<ShellDrawer> {
             label: const Text('New conversation'),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: SearchBar(
-            hintText: 'Search conversations',
-            leading: const Icon(Icons.search),
-            elevation: const WidgetStatePropertyAll(0),
-            onChanged: (q) => setState(() => _query = q),
-          ),
-        ),
-        for (final r in rows)
-          ListTile(
+        for (final r in orderedConversations(_rows))
+          ConversationTile(
             key: ValueKey(r.id),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 28),
+            row: r,
             selected: r.id == widget.shownId,
-            title: r.title.isEmpty
-                ? const Text('Untitled')
-                : ConversationTitle(r.title),
-            subtitle: Text(
-              relativeTime(
-                DateTime.fromMillisecondsSinceEpoch(r.updatedMs.toInt()),
-                now,
-              ),
-            ),
-            trailing: r.waiting || r.pinned
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (r.waiting)
-                        Icon(
-                          Icons.pending_actions,
-                          color: theme.colorScheme.primary,
-                          semanticLabel: 'Waiting for you',
-                        ),
-                      if (r.pinned)
-                        const Icon(Icons.push_pin, semanticLabel: 'Pinned'),
-                    ],
-                  )
-                : null,
+            now: now,
+            padding: const EdgeInsets.symmetric(horizontal: 28),
             onTap: () => _request(r.id, () async {
               await _gateway.openConversation(r.id);
               return r.id;
