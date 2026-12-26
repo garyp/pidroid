@@ -72,8 +72,8 @@ function said(json: any): string {
   return text === "" ? "" : `: ${cut(text, MAX_ERROR_CHARS)}`;
 }
 
-/** Sends `body` to `url` on the API; returns the parsed 2xx answer, and refuses anything else with what GitHub said. */
-export async function send(context: Context, method: "POST" | "PATCH", url: string, body: unknown): Promise<any> {
+/** Sends a request (with `body`, if any) to `url` on the API; returns the parsed 2xx answer, and refuses anything else with what GitHub said. */
+export async function send(context: Context, method: "GET" | "POST" | "PATCH", url: string, body?: unknown): Promise<any> {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -84,9 +84,9 @@ export async function send(context: Context, method: "POST" | "PATCH", url: stri
         "x-github-api-version": "2022-11-28",
         // GitHub refuses a request with none.
         "user-agent": "PiDroid",
-        "content-type": "application/json",
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: context.abortSignal,
     });
   } catch (e) {
@@ -102,5 +102,5 @@ export async function send(context: Context, method: "POST" | "PATCH", url: stri
     res.status === 401 || res.status === 403
       ? " Check the GitHub token in Settings → Secrets: it needs Contents and Pull requests, read and write, on the repository."
       : "";
-  throw new Refused(`GitHub answered ${res.status} to ${method} ${url.slice(API.length)}${said(json)}.${hint}`, res.status);
+  throw new Refused(`GitHub answered ${res.status} to ${method} ${url.slice(API.length).split("?")[0]}${said(json)}.${hint}`, res.status);
 }

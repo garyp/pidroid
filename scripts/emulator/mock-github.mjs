@@ -47,7 +47,7 @@ async function api(req, res, url) {
   if (req.method === "GET") {
     const head = url.searchParams.get("head");
     const base = url.searchParams.get("base");
-    return answer(res, 200, pulls.filter(p => `${OWNER}:${p.head}` === head && p.base === base));
+    return answer(res, 200, pulls.filter(p => `${OWNER}:${p.head}` === head && (base === null || p.base === base)));
   }
   const fields = await body(req);
   if (req.method === "POST" && number === undefined) {

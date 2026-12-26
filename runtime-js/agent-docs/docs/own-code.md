@@ -53,7 +53,8 @@ Your commits stay in the repository on the phone, and nothing needs a network or
 them, push a branch with the `git` tool's `push`. Then open a pull request with the `github` tool:
 `op: "openPullRequest"` with `repository` (`owner/name`, from `origin`'s address), `head` (the branch you pushed),
 `base` (the default branch, usually `main`), `title` and `body`. To change an open pull request's title or description,
-use `op: "updatePullRequest"` with `repository`, `number`, and `title` and/or `body`. Both tools use the user's GitHub
+use `op: "updatePullRequest"` with `repository`, `number`, and `title` and/or `body`; if you don't know the number,
+`op: "findPullRequest"` with `repository` and `head` gives it. Both tools use the user's GitHub
 token (Settings → Secrets), and the user approves what they reach on cards. The remote must have the commit your work is
 based on (the `pidroid-base-*` tag names it). When it lacks it, `fetch` `origin/main`, check it out on a new branch and
 `cherryPick` your commits onto it first, oldest first.

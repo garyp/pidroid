@@ -165,3 +165,32 @@ test("a_git_suffix_is_dropped_and_a_bare_error_names_its_field", async () => {
     },
   );
 });
+
+test("finding_the_open_pull_request_of_a_branch_is_one_read", async () => {
+  await withGitHub(
+    () => [200, [{ html_url: "https://github.com/o/demo/pull/9", number: 9, title: "T" }]],
+    async seen => {
+      const r = await run({ op: "findPullRequest", repository: "o/demo", head: "topic" });
+      assert.equal(r.isError, false, r.text);
+      assert.deepEqual(r.value, { openPullRequests: [{ url: "https://github.com/o/demo/pull/9", number: 9, title: "T" }] });
+      assert.deepEqual(
+        seen.map(s => [s.method, s.url, s.body]),
+        [["GET", "https://api.github.com/repos/o/demo/pulls?head=o%3Atopic&state=open", undefined]],
+      );
+    },
+  );
+});
+
+test("a_fork_branch_and_base_are_passed_through_and_declared", async () => {
+  const args = { op: "findPullRequest", repository: "o/demo", head: "me:topic", base: "main" };
+  const url = "https://api.github.com/repos/o/demo/pulls?head=me%3Atopic&base=main&state=open";
+  assert.deepEqual(declared(args).map(r => [r.verb, r.args.method, r.args.url]), [["read", "GET", url]]);
+  await withGitHub(
+    () => [200, []],
+    async seen => {
+      const r = await run(args);
+      assert.deepEqual(r.value, { openPullRequests: [] });
+      assert.equal(seen[0].url, url);
+    },
+  );
+});

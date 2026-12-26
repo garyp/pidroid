@@ -8,7 +8,7 @@ Owner, 2026-12-26: separate the GitHub features from the `git` tool. Opening a p
   nothing from the `git` built-in, and `git` nothing from it (owner decision 35).
 - `git` talks the git protocol to any host. It keeps the github.com sign-in for pushes: that is transport.
 - `github` talks to `api.github.com` and never reads a folder or pushes. It takes explicit arguments: `op`
-  (`openPullRequest`, `updatePullRequest`), `repository` (`owner/name`), `head`, `base`, `number`, `title`, `body`.
+  (`openPullRequest`, `updatePullRequest`, `findPullRequest`), `repository` (`owner/name`), `head`, `base`, `number`, `title`, `body`.
   `base` is required, so opening needs no request to find the default branch.
 - Opening is one request (`POST /repos/<owner>/<name>/pulls`), so one card. A 422 (for example the branch already
   has an open pull request) is returned as GitHub said it, with no second request to look the pull request up.

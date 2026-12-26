@@ -1108,7 +1108,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   checkout the APK was built from, on the emulator's loopback through `scripts/emulator/tunnel.mjs`
   (`scripts/emulator-selftest.sh` sets both up; needs `*.run.cloud`); a dummy GitHub token; a new conversation.
 - **Steps:** with the `git` tool in `/files/repos/pidroid`: branch `journey-share` from the `pidroid-base-*` tag, edit
-  and commit; `push`; the `github` tool's `openPullRequest` and `updatePullRequest`; `commit` with `amend`, then `push` with
+  and commit; `push`; the `github` tool's `openPullRequest`, `updatePullRequest` and `findPullRequest`; `commit` with `amend`, then `push` with
   `force: true`. Each card is allowed once.
 - **Expected:** the mock has the branch and pull request 1; a card of the edit says
   `Update pull request #1 of garyp/pidroid`; a card of the force push says it may not be reversible and

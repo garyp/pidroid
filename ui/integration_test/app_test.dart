@@ -6054,6 +6054,15 @@ describe("$name", () => {
       throw StateError('no card said which pull request: $edited');
     }
 
+    await callAllowing(tester, 'github', {
+      'op': 'findPullRequest',
+      'repository': 'garyp/pidroid',
+      'head': branch,
+    });
+    if (!toolOutput('github').contains('/garyp/pidroid/pull/1')) {
+      throw StateError('the open pull request: ${toolOutput('github')}');
+    }
+
     await git('commit', {'message': 'Journey: amended', 'amend': true});
     final forced = await callAllowing(tester, 'git', {
       'op': 'push',
