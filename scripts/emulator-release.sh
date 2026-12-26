@@ -51,7 +51,7 @@ DEBUG_PKG=app.pidroid.debug
 
 # What an APK is built from (code, bundled documents, toolchain pins): a saved set holds while none
 # of this differs from its tag.
-CODE=(core runtime-js ui scripts/build-android-libs.sh scripts/android-env.sh scripts/gen-notices.mjs
+CODE=(core runtime-js ui scripts/build-android-libs.sh scripts/android-env.sh scripts/gen-notices.mjs scripts/notices LICENSE
   docs/CHANGELOG.md docs/release/known-limits.md rust-toolchain.toml mise.toml mise.lock)
 if [ -n "${PIDROID_RELEASE_APKS:-}" ]; then
   APKS="$PIDROID_RELEASE_APKS"

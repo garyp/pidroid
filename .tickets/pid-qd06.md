@@ -1,6 +1,6 @@
 ---
 id: pid-qd06
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: []
 created: 2026-12-26T09:08:17Z
@@ -30,3 +30,7 @@ Every shipped npm, Rust, Android and vendored component has its license text and
 **2026-12-26T09:19:18Z**
 
 Also left from the Phase 4b plan's license step (now that PiDroid is Apache-2.0, pid-lkix): a PiDroid entry in the About page's notices, and deciding whether cargo deny should check licenses (core/deny.toml, Phase 4 Decision 24).
+
+**2026-12-26T15:34:27Z**
+
+Done: scripts/gen-notices.mjs credits every package and fails the build on a gap; cargo deny now checks licenses. Checked on a run.cloud emulator (debug x86_64).
