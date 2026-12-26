@@ -1019,7 +1019,13 @@ fn a_lasting_deny_on_an_agent_run_card_refuses_agent_runs_only() {
     for scope in DENIALS {
         let f = fixture();
         let b = &f.broker;
-        answer_in(b, "t1", "5", &run_schedule("a"), ApprovalAnswer::Deny(scope));
+        answer_in(
+            b,
+            "t1",
+            "5",
+            &run_schedule("a"),
+            ApprovalAnswer::Deny(scope),
+        );
         for (n, run) in run_schedules().iter().enumerate() {
             assert_eq!(verdict(b, &format!("r{n}"), run), "deny", "{scope:?}");
         }
