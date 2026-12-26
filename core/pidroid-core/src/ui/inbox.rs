@@ -438,6 +438,9 @@ const LASTING_FOLDER_READ_NOTE: &str =
 /// What a lasting allow of an always-ask request ([`Request::always_ask`]) covers, and its
 /// risk.
 fn always_ask_note(req: &Request) -> String {
+    if let Some(repo) = req.force_push_repo() {
+        return push_note(req, repo);
+    }
     let url = req.url().unwrap_or_default();
     let note = if req.pages().is_empty() {
         format!(
@@ -456,6 +459,21 @@ fn always_ask_note(req: &Request) -> String {
         Some(covers) => format!("{note}\nThe tool says: \u{201c}{covers}\u{201d}"),
         None => note,
     }
+}
+
+/// What a lasting answer on the card of a git push covers ([`Request::force_push_repo`]). A Deny
+/// blocks every `call` at the host, and git sends a fetch as a `POST` too.
+fn push_note(req: &Request, repo: &str) -> String {
+    let host = req
+        .path()
+        .display_host()
+        .unwrap_or_else(|| "this host".into());
+    format!(
+        "Allow covers every force push to, and every delete of, any branch or tag in {repo}, by \
+         any tool, without asking. Such changes may not be reversible. Deny blocks every push, \
+         fetch and clone at {host}, and anything else that can change things there, not only \
+         this push. You can remove either in Settings."
+    )
 }
 
 /// What a lasting answer on a schedule card covers. Reminders and agent runs are allowed apart.

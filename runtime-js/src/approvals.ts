@@ -158,6 +158,23 @@ export function readsPages(request: Request, pages: string[]): Request {
   return { ...marked, args: { ...marked.args, pages } };
 }
 
+/** A branch or tag (its full name) that a git push deletes, or moves by force. */
+export type RefChange = { op: "delete" | "force"; ref: string };
+
+/**
+ * What a git push to the repository at `url` that makes `changes` needs the user's answer for, besides its ordinary
+ * requests (Rust `Request::git_push`): Rust reads the push itself and lets it go only under an answer to exactly this
+ * request. Throws as [`netRequest`] does.
+ */
+export function gitPushRequest(url: string, changes: RefChange[]): Request {
+  const repo = new URL(url);
+  repo.search = "";
+  repo.hash = "";
+  repo.pathname = `${repo.pathname.replace(/\/+$/, "")}/force-push`;
+  const marked = alwaysAsk(netRequest("POST", repo.href));
+  return { ...marked, args: { ...marked.args, push: changes.map(({ op, ref }) => ({ op, ref })) } };
+}
+
 /** `call /mcp/<server>/<tool>` with the call's arguments. */
 export function mcpRequest(server: string, tool: string, args: JsonObject): Request {
   return { verb: "call", path: mcpPath(server, tool), args };

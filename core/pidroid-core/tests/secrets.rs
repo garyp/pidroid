@@ -663,6 +663,7 @@ fn presets_bind() {
         )],
         body: None,
         provider_tag: None,
+        git_ancestry: Vec::new(),
     };
     check_and_substitute(&mut req, &[(b, "v".into())]).unwrap();
     assert_eq!(req.headers[0].value, "Bearer v");
@@ -738,6 +739,7 @@ fn request(headers: &[(&str, &str)]) -> PreparedRequest {
             .collect(),
         body: None,
         provider_tag: None,
+        git_ancestry: Vec::new(),
     }
 }
 

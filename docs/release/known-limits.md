@@ -16,8 +16,8 @@ surprise you.
 - **Permissions are broad.** A permission covers every tool the AI runs, including extensions, and one to change
   things at an address covers almost every kind of change there.
 - **Force pushes and remote deletes cannot be undone.** If you allow them for longer than once, the AI can overwrite
-  or delete any branch or tag in that repository without asking. Code allowed to push there, such as an extension,
-  can do so even without that permission.
+  or delete any branch or tag in that repository without asking. PiDroid checks git pushes only: a permission to
+  change things at `api.github.com` can delete or overwrite a branch through GitHub's API without that card.
 - **The AI deletes files for good.** There is no trash, and a permission to "change or delete" files covers moving
   them too. In its own `/workspace` folder, which is not backed up, the AI deletes without asking.
 - **With Tinfoil web search, Tinfoil opens the pages, not your phone.** PiDroid cannot see where a page redirects.

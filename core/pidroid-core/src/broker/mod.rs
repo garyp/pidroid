@@ -49,7 +49,7 @@ use grants::Leases;
 pub(crate) use grants::{mode_str, validate_spec};
 pub use grants::{Grant, GrantAdmin, GrantKind, GrantScope, GrantSpec};
 use path::{Match, Root};
-pub use request::{Request, RequestError};
+pub use request::{RefChange, RefOp, Request, RequestError};
 
 use crate::device::decl;
 use crate::egress::EgressError;
