@@ -1,7 +1,7 @@
 //! The codemode VM (plan 2c, option A′): one script of upstream pi-codemode on a native rquickjs
 //! runtime of its own, on its own `pidroid-codemode` thread.
 //!
-//! This is a port of pi-codemode 1.11.0's `dist/runtime/vm.js` (`startVm`, L122–292), with the
+//! This is a port of pi-codemode 1.12.0's `dist/runtime/vm.js` (`startVm`, L122–292), with the
 //! interrupt accounting of `dist/runtime/inline.js` (`inlineLauncher`, L15–53). The JS that runs
 //! is upstream's own: `PRELUDE_SOURCE` (`dist/runtime/prelude-source.js`), byte for byte, whose
 //! only native function is `bridge`. Messages are upstream's protocol
@@ -38,7 +38,7 @@ use rquickjs::context::EvalOptions;
 use rquickjs::function::{Rest, This};
 use rquickjs::{qjs, Coerced, Context, Ctx, FromJs, Function, Object, Persistent, Runtime, Value};
 
-/// pi-codemode 1.11.0's `PRELUDE_SOURCE`, copied by `build.rs` from what `runtime-js/build.mjs`
+/// pi-codemode 1.12.0's `PRELUDE_SOURCE`, copied by `build.rs` from what `runtime-js/build.mjs`
 /// wrote (`dist/codemode-prelude.js`).
 pub const PRELUDE_SOURCE: &str = include_str!(env!("PIDROID_CODEMODE_PRELUDE"));
 /// The determinism layer, evaluated before the prelude in deterministic mode.

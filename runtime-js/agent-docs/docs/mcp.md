@@ -1,4 +1,4 @@
-> Adapted from the pi-coding-agent 1.11.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
+> Adapted from the pi-coding-agent 1.12.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
 
 # MCP servers
 

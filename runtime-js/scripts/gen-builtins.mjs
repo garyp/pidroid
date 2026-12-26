@@ -3,7 +3,7 @@
 // Usage, from runtime-js/: `node scripts/gen-builtins.mjs` (writes) or `node scripts/gen-builtins.mjs --check` (writes
 // nothing; exits 1 naming each file that would change). `npm run gen:builtins` runs the first.
 //
-// It loads every provider factory pi-ai 1.11.0 registers (`dist/providers/all.js`: one `import { xProvider } from
+// It loads every provider factory pi-ai 1.12.0 registers (`dist/providers/all.js`: one `import { xProvider } from
 // "./x.js"` per factory, and `builtinProviders()` calls each) and calls each one. Every model is judged, of every type
 // (chat, classifier and image: `provider.getAllModels?.() ?? provider.getModels()`, pi-ai 1.8.0 `dist/models.d.ts`
 // L98), since codemode reaches the classifier and image models of a shipped factory (spec "Models of every type").
@@ -49,7 +49,7 @@ import { writeIfChanged } from "./write-if-changed.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PI_AI = path.join(root, "node_modules/@earendil-works/pi-ai");
-const PI_AI_VERSION = "1.11.0";
+const PI_AI_VERSION = "1.12.0";
 
 /**
  * The pi-ai APIs PiDroid supports: each has an `ApiPreset` (Rust) and runs on QuickJS (plan 2g Task 1). The five chat
