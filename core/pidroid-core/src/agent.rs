@@ -2973,6 +2973,12 @@ impl Agent {
             .into_iter()
             .find(|v| v.name == name && v.version == version)
             .ok_or_else(|| ExtError::NotFound(format!("version {version} of {name}")))?;
+        if crate::ext::is_reserved_name(name) {
+            return Err(AgentError::Extension(ExtError::Invalid(format!(
+                "{name} {version}: {}",
+                name_taken(name)
+            ))));
+        }
         // An id another extension (or a built-in) declares cannot be served twice.
         if let Err(clash) = crate::providers::extension::check_provider_clash(
             &self.settings.extensions,
@@ -5355,6 +5361,11 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         {
             continue;
         }
+        // This build has a built-in of the name: only this extension is left off.
+        if crate::ext::is_reserved_name(&v.name) {
+            turn_off(settings, &v, &name_taken(&v.name));
+            continue;
+        }
         // Tested against other bundled packages: the re-test pass loads it once its tests
         // pass again (spec §7.7), never untested.
         if is_stale(&v) {
@@ -5587,6 +5598,14 @@ fn renamed_tool_warning(name: &str, former: &[(&str, &str)], own: &[String]) -> 
         old.join(" and "),
         new.join(" and "),
     ))
+}
+
+/// Why an installed extension named like one of this build's built-ins stays off.
+fn name_taken(name: &str) -> String {
+    format!(
+        "PiDroid now has its own extension called {name}, so yours is off. Its files and data are \
+         kept. Ask the agent to install it under another name."
+    )
 }
 
 /// Whether `v`'s tests last passed against other bundled packages than these

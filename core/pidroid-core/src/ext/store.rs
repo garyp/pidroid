@@ -721,16 +721,9 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
 
 fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
     let (name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp) = row;
+    // A reserved name is not corruption: a newer PiDroid's built-in may take an installed
+    // extension's name. The agent leaves that extension off ([`super::is_reserved_name`]).
     let manifest = check_row(&name, &version, &digest, &manifest_json)
-        .and_then(|m| {
-            if super::is_reserved_name(&name) {
-                Err(format!(
-                    "name: {name:?} is the name of a built-in or reserved extension"
-                ))
-            } else {
-                Ok(m)
-            }
-        })
         .map_err(|e| PolicyError::Corrupt(format!("extension {name:?} {version:?}: {e}")))?;
     Ok(ExtensionVersion {
         name,
@@ -747,7 +740,7 @@ fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
 /// Checks an `extensions` row, which may come from a restored archive: its manifest must parse
 /// and name exactly the row's name and version (so both are valid path components), and the
 /// digest must be 64 lowercase hex digits. Returns the manifest. It does not check the name against the build's
-/// built-ins, which a restore runs too early to know ([`to_version`] does when the row is read).
+/// built-ins: a version whose name a built-in has stays stored, and the agent leaves it off.
 pub(crate) fn check_row(
     name: &str,
     version: &str,

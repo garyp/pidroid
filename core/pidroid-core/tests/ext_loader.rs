@@ -566,6 +566,66 @@ async fn unattributed_trips_skip_extensions() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Gives installed extension `from` the name `to` on disk and in the store, as if `to` had been
+/// free when it was installed and a newer PiDroid then added a built-in of that name.
+fn rename_installed(dir: &Path, from: &str, to: &str) {
+    let files = dir.join("vfs/extensions");
+    std::fs::rename(files.join(from), files.join(to)).unwrap();
+    let n = rusqlite::Connection::open(dir.join("policy/policy.db"))
+        .unwrap()
+        .execute(
+            "UPDATE extensions SET name = ?2, manifest_json = replace(manifest_json, ?3, ?4) \
+             WHERE name = ?1",
+            [
+                from,
+                to,
+                &format!("\"name\":\"{from}\""),
+                &format!("\"name\":\"{to}\""),
+            ],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// A new built-in that takes an installed extension's name turns off that extension only, keeps
+/// its files and says why once; it can be deleted but not turned on.
+#[tokio::test]
+async fn an_extension_with_a_built_in_name_is_the_only_one_left_off() {
+    let dir = tempfile::tempdir().unwrap();
+    install(
+        dir.path(),
+        &[fixture("greeter"), with_tool("notes", "note", "")],
+    );
+    rename_installed(dir.path(), "notes", "git");
+    let model = model(&[]).await;
+    let cfg = test_config(dir.path(), &model.origin());
+    let reason = "PiDroid now has its own extension called git, so yours is off. Its files and \
+                  data are kept. Ask the agent to install it under another name.";
+    for _ in 0..2 {
+        let agent = start(cfg.clone()).await;
+        let loaded = agent.debug_extensions().await.unwrap();
+        assert!(loaded.contains_key("greeter"), "{loaded:?}");
+        assert_turned_off(&agent, "git", reason);
+        assert_eq!(failed_notices(&agent), [("git".into(), reason.into())]);
+        within("close", agent.close()).await.unwrap();
+    }
+    assert!(dir
+        .path()
+        .join("vfs/extensions/git/1.0.0/index.ts")
+        .is_file());
+    let agent = start(cfg).await;
+    let err = agent.activate("git", "1.0.0").await.unwrap_err();
+    assert!(err.to_string().contains(reason), "{err}");
+    agent.delete_extension("git", None).await.unwrap();
+    assert!(agent
+        .extensions()
+        .versions()
+        .unwrap()
+        .iter()
+        .all(|v| v.name != "git"));
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Fix round 1, ruling 4: an unreadable extensions table (a row that does not parse, or one
 /// the start-up sweep cannot read) loads no extension, with a notice; the start succeeds.
 #[tokio::test]
