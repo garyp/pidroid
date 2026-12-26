@@ -1,6 +1,6 @@
 ---
 id: pid-hmlh
-status: in_progress
+status: closed
 deps: [pid-3q46]
 links: []
 created: 2026-12-19T00:00:00Z
@@ -25,3 +25,7 @@ A command or tap run whose gate refuses it fails silently: runtime-js/src/builti
 **2026-12-24T21:50:00Z**
 
 Picked for 2.2.0 (product, 2026-12-24). The code has moved: the refused branch is in runtime-js/src/runs/lifecycle.ts (runHandler, `gate.kind !== "run"`), and the route is bound in core/pidroid-core/src/broker/approvals.rs through RunRoutes::bind (core/pidroid-core/src/ui_runs.rs). Showing the run as Failed in its row is pid-j75v, not this ticket. No stored format changes. PRs 184, 187 and 188 touch the two Rust files in other places, and pid-kdt0 probably approvals.rs, so keep edits small.
+
+**2026-12-26T14:49:46Z**
+
+Done in PR #195, released in v2.2.0: Rust words the snackbar, naming only a built-in or installed extension; tests cover an expired and a lost route; shown once on a run.cloud emulator (with a build that refused every route; the lost-process path by test only).

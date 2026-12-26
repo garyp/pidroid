@@ -6,7 +6,6 @@ links: []
 created: 2026-12-25T02:54:49Z
 type: feature
 priority: 3
-parent: pid-40lr
 tags: [core, daily-reliability]
 ---
 # Keep an approved change until there is room to install it
@@ -17,3 +16,9 @@ With storage full, an approved source change is lost if its version cannot be wr
 
 A change approved while storage is full installs after space is freed, without a new proposal.
 
+
+## Notes
+
+**2026-12-26T14:49:46Z**
+
+Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.

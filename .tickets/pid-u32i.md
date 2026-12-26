@@ -6,7 +6,6 @@ links: []
 created: 2026-12-25T02:54:49Z
 type: bug
 priority: 3
-parent: pid-40lr
 tags: [core, flaky]
 ---
 # Flaky: some integration tests fail when cargo test runs them in one process
@@ -17,3 +16,9 @@ Seen 2026-12-25 with cargo test --features test-hooks --test integration over so
 
 The named tests pass when run with the others, or the cause is recorded.
 
+
+## Notes
+
+**2026-12-26T14:49:46Z**
+
+Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.

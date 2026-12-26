@@ -1,11 +1,10 @@
 ---
 id: pid-1xts
-status: in_progress
+status: open
 deps: []
 links: []
 created: 2026-12-25T01:13:12Z
 type: task
-parent: pid-40lr
 priority: 2
 external-ref: gh-200
 tags: [tooling]
@@ -32,3 +31,11 @@ Finish this before the 2.2.0 release build (before the 2.2.0 version PR merges).
 **2026-12-26T08:50:54Z**
 
 2026-12-26: trial skipped before 2.2.0: the real draft build runs the same step, a failure costs one manual rerun, and the trial would leave a branch the owner must delete. Stays open, priority 2; it no longer gates 2.2.0.
+
+**2026-12-26T14:49:46Z**
+
+Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.
+
+**2026-12-26T14:49:46Z**
+
+The draft step ran successfully on GitHub Actions in the 2.2.0 build (Release run 51928608962), so creating a draft works. Only the replace and failed-upload paths are untried.

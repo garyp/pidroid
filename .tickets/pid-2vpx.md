@@ -6,7 +6,6 @@ links: []
 created: 2026-12-24T17:17:57Z
 type: bug
 priority: 2
-parent: pid-40lr
 tags: [ui, tests, daily-reliability]
 ---
 # Look into one app freeze on a run.cloud emulator (ANR on Back with the keyboard up)
@@ -81,3 +80,7 @@ Seen once more on a run.cloud emulator (2026-12-25), on a v2.1.0 debug APK: "PiD
 **2026-12-26T07:56:00Z**
 
 Owner, 2026-12-26: checks before 2.2.0 are skipped ("I'm ok skipping those checks and just validating the release build later"), so the release-build and phone check in the acceptance criteria does not gate 2.2.0; priority lowered to 2. Another project thread reported no freeze in six rounds on a run.cloud emulator, debug build of main plus PR 229.
+
+**2026-12-26T14:49:46Z**
+
+Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.
