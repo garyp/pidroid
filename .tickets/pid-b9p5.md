@@ -1,12 +1,13 @@
 ---
 id: pid-b9p5
 status: open
-deps: []
+deps: [pid-40lr]
 links: []
 created: 2026-12-25T10:12:46Z
 type: bug
 priority: 1
-tags: [security, core, runtime-js]
+parent: pid-2jly
+tags: [security, core, runtime-js, conversation-and-approvals]
 ---
 # A lasting answer on a reminder's schedule card also covers scheduled agent runs
 

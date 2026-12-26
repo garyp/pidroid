@@ -1,13 +1,14 @@
 ---
 id: pid-2jgo
 status: open
-deps: [pid-xefg]
+deps: [pid-xefg, pid-40lr]
 links: []
 created: 2026-12-13T03:26:17Z
 type: feature
 priority: 2
 external-ref: gh-113
-tags: [phase-7, ux, security]
+parent: pid-2jly
+tags: [phase-7, ux, security, conversation-and-approvals]
 ---
 # Opening a pull request shows about six network cards
 

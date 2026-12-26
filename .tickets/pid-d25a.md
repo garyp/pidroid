@@ -1,13 +1,13 @@
 ---
 id: pid-d25a
 status: open
-deps: []
+deps: [pid-40lr]
 links: []
 created: 2026-12-24T18:31:32Z
 type: feature
 priority: 2
-parent: pid-40lr
-tags: [core, ux, daily-reliability]
+parent: pid-2jly
+tags: [core, ux, conversation-and-approvals]
 ---
 # Keep waiting code edits in mind when a new change is proposed
 

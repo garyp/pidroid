@@ -1,12 +1,13 @@
 ---
 id: pid-b99w
 status: open
-deps: []
+deps: [pid-40lr]
 links: []
 created: 2026-12-19T16:36:24Z
 type: bug
 priority: 2
-tags: [runtime-js, tooling, core, owner-observations]
+parent: pid-2jly
+tags: [runtime-js, tooling, core, owner-observations, conversation-and-approvals]
 ---
 # A shallow clone of this repository cannot complete on the device
 

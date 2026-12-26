@@ -6,7 +6,8 @@ links: [pid-tv97, pid-uh8i]
 created: 2026-12-25T22:14:45Z
 type: feature
 priority: 2
-tags: [security, runtime-js]
+parent: pid-2jly
+tags: [security, runtime-js, conversation-and-approvals]
 ---
 # Let an installed extension's wrapTool run code around another tool
 

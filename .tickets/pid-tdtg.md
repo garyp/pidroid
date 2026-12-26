@@ -1,12 +1,13 @@
 ---
 id: pid-tdtg
 status: open
-deps: []
+deps: [pid-40lr]
 links: [pid-tv97]
 created: 2026-12-25T13:02:45Z
 type: feature
 priority: 2
-tags: [security, core, runtime-js]
+parent: pid-2jly
+tags: [security, core, runtime-js, conversation-and-approvals]
 ---
 # Enforce git's force push and remote delete in Rust egress
 

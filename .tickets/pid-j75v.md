@@ -1,12 +1,13 @@
 ---
 id: pid-j75v
 status: open
-deps: [pid-3q46]
+deps: [pid-3q46, pid-40lr]
 links: []
 created: 2026-12-19T00:00:00Z
 type: bug
 priority: 2
-tags: [phase-8, review, core, ui, ux]
+parent: pid-2jly
+tags: [phase-8, review, core, ui, ux, conversation-and-approvals]
 ---
 # Show failed runs as failed in the run row, not Done
 
