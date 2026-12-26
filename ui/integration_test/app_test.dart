@@ -5908,7 +5908,7 @@ describe("$name", () => {
   pidroidTest('share_own_change', (tester) async {
     // J67: the sharing half of a change to PiDroid's own code, against a mock GitHub that holds the shipped commit: a
     // branch from that commit, a commit, a push that opens a pull request, an edit of the pull request, then an
-    // amended commit force pushed over the branch. The push and the pull request ask; the force push asks on its own.
+    // amended commit force pushed over the branch. The push asks, and the force push asks on its own.
     final port = await _debug.invokeMethod<int>('githubMockPort') ?? 0;
     if (port == 0) {
       throw StateError(
@@ -5938,7 +5938,9 @@ describe("$name", () => {
         ?.group(0);
     if (tag == null) throw StateError('no base tag: ${toolOutput('git')}');
     // The shipped commit, whatever earlier journeys committed on the folder's branch.
-    await git('branch', {'ref': branch, 'object': tag, 'checkout': true});
+    await git('branch', {'ref': branch, 'object': tag});
+    // Forced: `branch` leaves the work tree and index alone, and they may hold those commits.
+    await git('checkout', {'ref': branch, 'force': true});
     await callAllowing(tester, 'edit', {
       'path': '$repo/runtime-js/$file',
       'edits': [
@@ -5950,6 +5952,14 @@ describe("$name", () => {
     });
     await git('add', {'filepath': 'runtime-js/$file'});
     await git('commit', {'message': 'Journey: share $file'});
+    await git('resolveRef', {'ref': 'HEAD'});
+    final committed = RegExp(r'[0-9a-f]{40}')
+        .firstMatch(toolOutput('git'))
+        ?.group(0);
+    await git('readBlob', {'oid': committed, 'filepath': 'runtime-js/$file'});
+    if (!toolOutput('git').contains('shared from this phone')) {
+      throw StateError('the commit does not hold the edit');
+    }
 
     final push = <String, Object?>{'url': url, 'ref': branch, 'remoteRef': ref};
     final opened = await callAllowing(tester, 'git', {
@@ -5965,7 +5975,12 @@ describe("$name", () => {
     }
     var state = await githubMockState(port);
     final pushed = (state['refs'] as Map)[ref];
-    if (pushed == null) throw StateError('the branch is not there: $state');
+    if (pushed != committed) {
+      throw StateError('the branch is not the commit $committed: $state');
+    }
+    if (!opened.any((c) => c.contains('change things at api.github.com'))) {
+      throw StateError('the pull request opened without its card: $opened');
+    }
 
     final edited = await callAllowing(tester, 'git', {
       'op': 'updatePullRequest',

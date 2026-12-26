@@ -364,30 +364,31 @@ wait_line() {
 start_github_mock() {
   local sdk="$RUNCLOUD_DIR/sdk" chisel="$RUNCLOUD_DIR/chisel-$CHISEL_VERSION" mock_port port
   if [ ! -d "$sdk/node_modules/@run-cloud/sdk" ]; then
-    npm i --prefix "$sdk" "@run-cloud/sdk@$RUNCLOUD_SDK_VERSION" >&2
+    npm i --prefix "$sdk" "@run-cloud/sdk@$RUNCLOUD_SDK_VERSION" >&2 || return 1
   fi
   if [ ! -x "$chisel" ]; then
     curl -sSfL -o "$chisel.gz" \
-      "https://github.com/jpillora/chisel/releases/download/v$CHISEL_VERSION/chisel_${CHISEL_VERSION}_linux_amd64.gz"
-    echo "$CHISEL_SHA256  $chisel.gz" | sha256sum -c - >&2
-    gunzip -f "$chisel.gz"
-    chmod +x "$chisel"
+      "https://github.com/jpillora/chisel/releases/download/v$CHISEL_VERSION/chisel_${CHISEL_VERSION}_linux_amd64.gz" || return 1
+    echo "$CHISEL_SHA256  $chisel.gz" | sha256sum -c - >&2 || return 1
+    gunzip -f "$chisel.gz" || return 1
+    chmod +x "$chisel" || return 1
   fi
-  GITHUB_DIR="$(mktemp -d)"
+  GITHUB_DIR="$(mktemp -d)" || return 1
   node "$ROOT/scripts/emulator/mock-github.mjs" 0 dummy-token garyp/pidroid "$ROOT" >"$GITHUB_DIR/mock.log" 2>&1 &
   GITHUB_PIDS=$!
-  mock_port="$(wait_line "$GITHUB_DIR/mock.log" 's|^mock GitHub on http://127.0.0.1:\([0-9]*\)/.*|\1|p' "$!")"
+  mock_port="$(wait_line "$GITHUB_DIR/mock.log" 's|^mock GitHub on http://127.0.0.1:\([0-9]*\)/.*|\1|p' "$!")" || return 1
   RUNCLOUD_SDK="$sdk/node_modules/@run-cloud/sdk" CHISEL="$chisel" \
     node "$ROOT/scripts/emulator/tunnel.mjs" "$EMU" "$mock_port" >"$GITHUB_DIR/tunnel.log" 2>&1 &
   GITHUB_PIDS="$GITHUB_PIDS $!"
-  port="$(wait_line "$GITHUB_DIR/tunnel.log" 's/^TUNNEL \([0-9]*\)$/\1/p' "$!")"
-  "$RC" android open-url --id "$EMU" "pidroid-debug://github-mock?port=$port" >&2
+  port="$(wait_line "$GITHUB_DIR/tunnel.log" 's/^TUNNEL \([0-9]*\)$/\1/p' "$!")" || return 1
+  "$RC" android open-url --id "$EMU" "pidroid-debug://github-mock?port=$port" >&2 || return 1
   sleep 3
-  "$RC" android terminate-app "$EMU" "$PACKAGE" >&2
+  "$RC" android terminate-app "$EMU" "$PACKAGE" >&2 || return 1
   echo "mock GitHub: device port $port" >&2
 }
 if [ "$SUITE" = ui ] && { [ -z "${UI_ONLY:-}" ] || [[ ",$UI_ONLY," == *,share_own_change,* ]]; }; then
-  start_github_mock
+  # A failure here fails J67 alone ("no mock GitHub"), not the other journeys of the run.
+  start_github_mock || echo "WARNING: no mock GitHub; share_own_change will fail" >&2
 fi
 
 # Before the first launch, for every suite (C4, C12): MainActivity asks for POST_NOTIFICATIONS

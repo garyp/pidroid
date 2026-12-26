@@ -93,5 +93,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname.startsWith("/repos/")) return void api(req, res, url).catch(e => answer(res, 400, { message: String(e) }));
   smartHttp(req, res, url);
 });
+// Removes the fixture's temporary repositories.
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => git.close().then(() => process.exit()));
 server.listen(port, "127.0.0.1", () =>
   console.log(`mock GitHub on http://127.0.0.1:${server.address().port}/${OWNER}/${REPO}`));
