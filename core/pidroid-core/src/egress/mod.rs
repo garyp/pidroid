@@ -1668,7 +1668,8 @@ impl Inner {
 
     /// The rule for git pushes ([`push`]), for a hop to `origin` that its own check allowed: one that deletes or
     /// overwrites a branch or tag also needs the user's answer for exactly that
-    /// ([`Request::git_push`]); one that cannot be read is refused.
+    /// ([`Request::git_push`]); one that cannot be read is refused. `cancelled` turning `true` ends
+    /// the reading and the wait for the answer.
     async fn authorize_push(
         &self,
         req: &mut PreparedRequest,
@@ -1694,14 +1695,20 @@ impl Inner {
             provider_tag: None,
             git_ancestry: std::mem::take(&mut req.git_ancestry),
         };
+        let aborts = cancelled.as_deref().cloned();
+        let aborted = move || aborts.as_ref().is_some_and(|rx| *rx.borrow());
+        let stop = aborted.clone();
         let (taken, read) = tokio::task::spawn_blocking(move || {
-            let read = push::destructive(&taken);
+            let read = push::destructive(&taken, &stop);
             (taken, read)
         })
         .await
         .map_err(|e| refuse(format!("this git push could not be read: {e}")))?;
         req.body = taken.body;
         req.git_ancestry = taken.git_ancestry;
+        if aborted() {
+            return Err(EgressError::Aborted("fetch was aborted".into()));
+        }
         if let Some(changes) = read.map_err(refuse)? {
             self.ask(&changes, who, None, cancelled).await?;
         }

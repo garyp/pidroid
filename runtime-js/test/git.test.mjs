@@ -17,6 +17,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-tool-"));
 await bundleNode({
   contents: [
     'export { Git } from "./src/builtins/git/index.ts";',
+    'export { ancestry } from "./src/builtins/git/ancestry.ts";',
     'export { describeDerived } from "./src/derived.ts";',
     'export { declarationOf, toolTraits } from "./src/approvals.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
@@ -285,6 +286,26 @@ test("a_push_carries_the_commits_that_prove_it_a_fast_forward", async () => {
   // A forced push claims nothing.
   assert.equal((await run("push", dir, { ref: "main", remoteRef: "refs/heads/main", url, force: true })).isError, false);
   assert.equal(sent(), undefined);
+});
+
+test("the_search_for_a_fast_forwards_commits_ends", async () => {
+  let reads = 0;
+  const oid = i => i.toString(16).padStart(40, "0");
+  // A history without end: commit `i` is a child of `i + 1`.
+  const git = {
+    readObject: async ({ oid: id }) => {
+      reads++;
+      return { type: "commit", object: Buffer.from(`tree ${oid(0)}\nparent ${oid(parseInt(id, 16) + 1)}\n\nx\n`) };
+    },
+  };
+  const repo = { fs: {}, dir: "/", cache: {} };
+  assert.equal(provenBy(await m.ancestry(git, repo, oid(6), oid(1), 5)).length, 5);
+  reads = 0;
+  assert.equal(await m.ancestry(git, repo, oid(7), oid(1), 5), undefined);
+  assert.equal(reads, 5);
+  reads = 0;
+  assert.equal(await m.ancestry(git, repo, "f".repeat(40), oid(1)), undefined);
+  assert.equal(reads, 10_000);
 });
 
 test("a_force_push_or_delete_says_which_branch_on_its_card", () => {

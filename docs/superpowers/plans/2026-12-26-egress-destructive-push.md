@@ -96,7 +96,9 @@ to old-id is proof whoever supplies it. Rust takes commits from two places:
 - [x] A push is recognised by its decoded path's last segment, its content type, or a body that starts with a ref command.
 - [x] Every hop: after the ordinary check allows it and before any secret is read, `destructive` runs on the blocking
   pool; `Some(request)` goes to `Broker::ask`.
-- [x] Bounds: a commit of at most 1 MiB, 512 MiB inflated in all, 8 MiB of ancestry. Past them: not proven.
+- [x] Bounds, for the whole push: a commit of at most 1 MiB, 512 MiB inflated, 8 MiB of ancestry in all its headers,
+  262,144 commits and parents kept, 2,097,152 parents followed. Past them: not proven. More than 1000 commands, or more
+  than 20 destructive ones: refused. An aborted fetch ends the reading.
 - [x] Integration tests against `git http-backend`, by raw `fetch_open`: a delete and a non-fast-forward are refused with
   a grant for the whole host and the ref stays; a fast-forward passes; gzip and escaped paths do not bypass; a lasting
   grant and a Once answer cover what they name.
@@ -107,7 +109,8 @@ to old-id is proof whoever supplies it. Rust takes commits from two places:
 `agent-docs/docs/extensions.md`; test `runtime-js/test/git.test.mjs`, `core/pidroid-core/tests/git_tool.rs`.
 
 - [x] `gitPushRequest(url, changes)` in `approvals.ts` builds Task 1's request; the tool declares it for `force` and `delete`.
-- [x] `ancestry(git, {fs, dir, cache}, from, to)` returns the header's value, or `undefined` (no chain, or over 4 MiB);
+- [x] `ancestry(git, {fs, dir, cache}, from, to)` returns the header's value, or `undefined` (no chain, over 4 MiB, or not within
+  10,000 commits);
   `onPrePush` calls it for an update that is not forced.
 - [x] Runtime test: a fast-forward of `main` onto a pushed branch asks nothing.
 

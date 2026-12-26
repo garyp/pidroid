@@ -74,7 +74,7 @@ const PUSH: &str = "push";
 const FORCE_PUSH: &str = "/force-push";
 
 /// Most refs one git push request may name.
-const MAX_PUSH_REFS: usize = 20;
+pub(crate) const MAX_PUSH_REFS: usize = 20;
 
 /// Longest name of a ref in a git push request, in characters.
 const MAX_REF_CHARS: usize = 300;

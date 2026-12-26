@@ -9,6 +9,8 @@ export const ANCESTRY_HEADER = "x-pidroid-git-ancestry";
 
 /** The most bytes of commits given; a longer chain is not, so the push is asked about. */
 const MAX_BYTES = 4 * 1024 * 1024;
+/** The most commits looked at for a chain; a push whose old tip lies further back is asked about. */
+const MAX_COMMITS = 10_000;
 
 const ZERO = /^0+$/;
 
@@ -32,20 +34,21 @@ function base64(parts: Uint8Array[]): string {
 /**
  * The header's value for an update of a ref from commit `from` to commit `to`: a shortest chain of commits between
  * them, each as git stores it. `undefined` when there is none to give: the ref is new or unchanged, the repository does
- * not hold a chain, or it is too long.
+ * not hold a chain, it is too long, or it was not found among the newest `limit` commits.
  */
 export async function ancestry(
   g: typeof git,
   repo: { fs: any; dir: string; cache: object },
   from: string,
   to: string,
+  limit = MAX_COMMITS,
 ): Promise<string | undefined> {
   if (from === to || ZERO.test(from) || ZERO.test(to)) return undefined;
   /** Each commit read, and the one it was reached from. */
   const commits = new Map<string, Uint8Array>();
   const child = new Map<string, string>();
   const queue = [to];
-  for (let i = 0; i < queue.length; i++) {
+  for (let i = 0; i < Math.min(queue.length, limit); i++) {
     const oid = queue[i];
     let object: Uint8Array;
     try {
