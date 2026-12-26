@@ -1,6 +1,6 @@
 ---
 id: pid-b9p5
-status: open
+status: in_progress
 deps: [pid-40lr]
 links: []
 created: 2026-12-25T10:12:46Z
