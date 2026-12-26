@@ -105,7 +105,7 @@ Packages (`maven.pkg.github.com/garyp/anytype-kotlin`, `ui/android/settings.grad
 with `read:packages` even to download: put `gpr.user` and `gpr.key` in `~/.gradle/gradle.properties`, or set
 `GITHUB_TOKEN` (CI does). In a cloud session the proxy injects the credential. Nothing from Anytype is committed here.
 
-`scripts/gen-notices.mjs` lists the library's license files from its AAR in Gradle's cache, when the AAR has any.
+The AAR holds no license file, so the About page's notices take the text from `scripts/notices/`.
 
 ## Build
 

@@ -1,4 +1,6 @@
 import java.util.Properties
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 
 plugins {
     id("com.android.application")
@@ -344,17 +346,33 @@ val copyDebugAssets = tasks.register<CopyDebugAssets>("copyDebugAssets") {
 }
 
 // The About page's third-party notices, known limits and changelog (scripts/gen-notices.mjs), Flutter assets that
-// are not committed: written before Flutter bundles the assets. The script reads license files from Android libraries' AARs in Gradle's cache,
-// so the task takes the release classpath's Anytype artifacts as inputs, which downloads them first. Ordered after
-// the Rust builds, which may run `npm ci` too, without depending on them.
+// are not committed: written before Flutter bundles the assets. Ordered after the Rust builds, which may run `npm ci`
+// too, without depending on them.
 val generateNotices = tasks.register<Exec>("generateNotices") {
-    inputs.files(
-        configurations.named("releaseRuntimeClasspath").map { classpath ->
-            classpath.incoming.artifactView {
-                componentFilter { it is ModuleComponentIdentifier && it.group == "io.anytype.apibridge" }
-            }.files
-        },
-    )
+    // The libraries the release APK is built from, transitive ones included: each needs a license notice.
+    val libraries = configurations.named("releaseRuntimeClasspath")
+        .flatMap { it.incoming.resolutionResult.rootComponent }
+        .map { root ->
+            val seen = mutableSetOf<ResolvedComponentResult>()
+            val queue = ArrayDeque(listOf(root))
+            while (queue.isNotEmpty()) {
+                val component = queue.removeFirst()
+                if (!seen.add(component)) continue
+                component.dependencies.filterIsInstance<ResolvedDependencyResult>()
+                    .filterNot { it.isConstraint }
+                    .forEach { queue.add(it.selected) }
+            }
+            seen.mapNotNull { it.id as? ModuleComponentIdentifier }
+                .map { "${it.group}:${it.module}:${it.version}" }
+                .sorted()
+                .joinToString("\n")
+        }
+    val list = layout.buildDirectory.file("notices/android-libraries.txt")
+    inputs.property("libraries", libraries)
+    doFirst {
+        list.get().asFile.apply { parentFile.mkdirs() }.writeText(libraries.get() + "\n")
+    }
+    argumentProviders.add { listOf("--android-libraries", list.get().asFile.absolutePath) }
     commandLine("node", repoRoot.resolve("scripts/gen-notices.mjs").absolutePath)
     mustRunAfter(buildRustDebug, buildRustRelease)
 }

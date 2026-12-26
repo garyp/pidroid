@@ -134,5 +134,3 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
 
 PiDroid has no security policy or vulnerability channel yet (owner, 2026-12-21). Before other people use it, add
 them: a `SECURITY.md` or GitHub private vulnerability reporting, and a target time for fixed releases.
-The app must then carry the Anytype bridge client's license (Any Source Available License 1.0) in its third-party
-notices: `scripts/gen-notices.mjs` lists it once the client's AAR holds its `LICENSE.md`.

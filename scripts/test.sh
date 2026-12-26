@@ -194,11 +194,11 @@ audit_unreachable() {
 }
 
 if section deny; then
-  # core/deny.toml: advisories (yanked crates fail), bans and sources; licenses are not checked.
+  # core/deny.toml: advisories (yanked crates fail), bans, sources and licenses.
   # The fetch is a separate step so that "no network" is told apart from a finding. `cargo fetch` brings in the crates of
   # every target (Android, Windows), which the offline check reads and a host build does not download.
   if cargo deny fetch db && cargo fetch --locked; then
-    cargo deny --offline check advisories bans sources
+    cargo deny --offline check advisories bans sources licenses
   else
     audit_unreachable "cargo deny"
   fi

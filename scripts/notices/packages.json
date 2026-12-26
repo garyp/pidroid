@@ -1,0 +1,182 @@
+[
+  {
+    "npm": "^@aws-sdk/(credential-provider-http|nested-clients)$",
+    "file": "aws-sdk-js-v3.txt",
+    "source": "https://github.com/aws/aws-sdk-js-v3"
+  },
+  {
+    "npm": "^@earendil-works/(chord|pi-ai|pi-codemode|pi-durable|pi-mcp|pi-schema|pi-telemetry)$",
+    "file": "pi.txt",
+    "source": "https://github.com/earendil-works/pi"
+  },
+  {
+    "crate": "^age(-core)?$",
+    "file": "rage.txt",
+    "source": "https://github.com/str4d/rage"
+  },
+  {
+    "crate": "^base-encode$",
+    "file": "base-encode.txt",
+    "source": "https://github.com/janispritzkau/rust-base-encode"
+  },
+  {
+    "crate": "^(base64-simd|uuid-simd|vsimd)$",
+    "file": "nugine-simd.txt",
+    "source": "https://github.com/Nugine/simd"
+  },
+  {
+    "crate": "^cookie-factory$",
+    "file": "cookie-factory.txt",
+    "source": "https://github.com/rust-bakery/cookie-factory"
+  },
+  {
+    "crate": "^dart-sys$",
+    "file": "dart-sys.txt",
+    "source": "https://github.com/dart-sys/dart-sys"
+  },
+  {
+    "crate": "^defmt$",
+    "file": "defmt.txt",
+    "source": "https://github.com/knurling-rs/defmt"
+  },
+  {
+    "crate": "^fast-glob$",
+    "file": "fast-glob.txt",
+    "source": "https://github.com/oxc-project/fast-glob"
+  },
+  {
+    "crate": "^fluent-langneg$",
+    "file": "fluent-langneg.txt",
+    "source": "https://github.com/projectfluent/fluent-langneg-rs"
+  },
+  {
+    "crate": "^flutter_rust_bridge(_macros)?$",
+    "file": "flutter_rust_bridge.txt",
+    "source": "https://github.com/fzyzcjy/flutter_rust_bridge"
+  },
+  {
+    "crate": "^jni(-macros)?$",
+    "file": "jni-rs.txt",
+    "source": "https://github.com/jni-rs/jni-rs"
+  },
+  {
+    "crate": "^jni-sys-macros$",
+    "file": "jni-sys.txt",
+    "source": "https://github.com/jni-rs/jni-sys"
+  },
+  {
+    "crate": "^jsonschema-(graph|macros|macros-core|regex|value)$",
+    "file": "jsonschema.txt",
+    "source": "https://github.com/Stranger6667/jsonschema"
+  },
+  {
+    "crate": "^lazy-regex-proc_macros$",
+    "file": "lazy-regex.txt",
+    "source": "https://github.com/Canop/lazy-regex"
+  },
+  {
+    "crate": "^nodejs-built-in-modules$",
+    "file": "nodejs-built-in-modules.txt",
+    "source": "https://github.com/oxc-project/nodejs-built-in-modules"
+  },
+  {
+    "crate": "^(oxc|oxc_(allocator|ast|ast_macros|ast_visit|codegen|compat|data_structures|diagnostics|ecmascript|estree|isolated_declarations|mangler|minifier|parser|regular_expression|semantic|span|str|syntax|transformer|transformer_plugins|traverse))$",
+    "file": "oxc.txt",
+    "source": "https://github.com/oxc-project/oxc"
+  },
+  {
+    "crate": "^oxc-browserslist$",
+    "file": "oxc-browserslist.txt",
+    "source": "https://github.com/oxc-project/oxc-browserslist"
+  },
+  {
+    "crate": "^oxc_resolver$",
+    "file": "oxc-resolver.txt",
+    "source": "https://github.com/oxc-project/oxc-resolver"
+  },
+  {
+    "crate": "^(rolldown(_.*)?|string_wizard)$",
+    "file": "rolldown.txt",
+    "source": "https://github.com/rolldown/rolldown"
+  },
+  {
+    "crate": "^rquickjs-(core|macro|sys)$",
+    "file": "rquickjs.txt",
+    "source": "https://github.com/DelSkayn/rquickjs"
+  },
+  {
+    "crate": "^rustls-platform-verifier-android$",
+    "file": "rustls-platform-verifier.txt",
+    "source": "https://github.com/rustls/rustls-platform-verifier"
+  },
+  {
+    "npm": "^standardwebhooks$",
+    "file": "standard-webhooks.txt",
+    "source": "https://github.com/standard-webhooks/standard-webhooks"
+  },
+  {
+    "crate": "^ts-rs(-macros)?$",
+    "file": "ts-rs.txt",
+    "source": "https://github.com/Aleph-Alpha/ts-rs"
+  },
+  {
+    "crate": "^typespace$",
+    "file": "typespace.txt",
+    "source": "https://github.com/oxidecomputer/typespace"
+  },
+  {
+    "crate": "^typify(-impl)?$",
+    "file": "typify.txt",
+    "source": "https://github.com/oxidecomputer/typify"
+  },
+  {
+    "crate": "^intl_pluralrules$",
+    "file": "intl_pluralrules.txt",
+    "source": "https://github.com/zbraniecki/pluralrules"
+  },
+  {
+    "crate": "^io_tee$",
+    "file": "io_tee.txt",
+    "source": "https://github.com/TheOnlyMrCat/io_tee"
+  },
+  {
+    "crate": "^typedmap$",
+    "file": "typedmap.txt",
+    "source": "https://github.com/kodieg/typedmap"
+  },
+  {
+    "npm": "^clean-git-ref$",
+    "file": "clean-git-ref.txt",
+    "source": "https://github.com/TheSavior/clean-git-ref"
+  },
+  {
+    "npm": "^data-uri-to-buffer$",
+    "file": "data-uri-to-buffer.txt",
+    "source": "https://github.com/TooTallNate/node-data-uri-to-buffer"
+  },
+  {
+    "npm": "^proxy-agent-negotiate$",
+    "file": "proxy-agent-negotiate.txt",
+    "source": "https://github.com/TooTallNate/proxy-agents"
+  },
+  {
+    "npm": "^diff3$",
+    "file": "diff3.txt",
+    "source": "https://github.com/axosoft/diff3"
+  },
+  {
+    "npm": "^minimisted$",
+    "file": "minimisted.txt",
+    "source": "https://github.com/kt3k/minimisted"
+  },
+  {
+    "android": "^io\\.anytype\\.apibridge:",
+    "file": "anytype.txt",
+    "source": "https://github.com/anyproto/anytype-kotlin/blob/main/LICENSE.md"
+  },
+  {
+    "android": "^com\\.getkeepsafe\\.relinker:relinker$",
+    "file": "relinker.txt",
+    "source": "https://github.com/KeepSafe/ReLinker"
+  }
+]
