@@ -6051,8 +6051,7 @@ fn record_warning(
         .set_load_error(&v.name, &v.version, text)?;
     if let Some(w) = warning {
         let kind = if w.stopped { "stopped" } else { "outdated" };
-        let detail =
-            json!({"name": v.name, "version": v.version, "reason": w.text, kind: true});
+        let detail = json!({"name": v.name, "version": v.version, "reason": w.text, kind: true});
         if let Err(e) = settings
             .policy
             .add_notice(NoticeKind::ExtensionFailed, detail)
