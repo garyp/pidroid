@@ -1,6 +1,6 @@
 ---
 id: pid-2vpx
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-24T17:17:57Z
