@@ -1,6 +1,6 @@
 ---
 id: pid-d25a
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: []
 created: 2026-12-24T18:31:32Z

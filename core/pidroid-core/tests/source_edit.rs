@@ -587,7 +587,10 @@ fn install_change(dir: &Path, description: &str, bytes: &[u8]) -> u64 {
         snapshot_digest: "d".into(),
         description: description.into(),
     };
-    GenerationStore::open(dir).unwrap().install(&o, meta).unwrap()
+    GenerationStore::open(dir)
+        .unwrap()
+        .install(&o, meta)
+        .unwrap()
 }
 
 #[tokio::test]
@@ -602,15 +605,24 @@ async fn the_card_says_which_installed_or_waiting_change_a_proposal_leaves_out()
     let id = install_change(dir.path(), "Louder beeps", b"// louder\n");
     step(&agent, 0).await;
     let left = card_of(&agent).leaves_out.clone().expect("left out");
-    assert_eq!((left.description.as_str(), left.waiting), ("Louder beeps", false));
+    assert_eq!(
+        (left.description.as_str(), left.waiting),
+        ("Louder beeps", false)
+    );
 
     // The same change, set aside to be checked against an updated PiDroid.
-    GenerationStore::open(dir.path()).unwrap().activate(None).unwrap();
+    GenerationStore::open(dir.path())
+        .unwrap()
+        .activate(None)
+        .unwrap();
     let record = dir.path().join("js/overlay/reconcile-deferred.json");
     std::fs::write(&record, id.to_string()).unwrap();
     step(&agent, 1).await;
     let left = card_of(&agent).leaves_out.clone().expect("left out");
-    assert_eq!((left.description.as_str(), left.waiting), ("Louder beeps", true));
+    assert_eq!(
+        (left.description.as_str(), left.waiting),
+        ("Louder beeps", true)
+    );
 
     // A commit that has the change's files loses nothing.
     let work = working_copy(dir.path());

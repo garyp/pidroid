@@ -26,6 +26,7 @@ use gix::ObjectId;
 use serde::{Deserialize, Serialize};
 
 use super::git::{self, GitError};
+use super::source::BaseManifest;
 use super::repo;
 use crate::disk_space::DiskSpace;
 
@@ -153,6 +154,19 @@ pub fn clear_notice(root: &Path) {
             log::warn!(target: "pidroid::jsbuild", "recording that the source folder's item was filed: {e}");
         }
     }
+}
+
+/// Whether the source folder's `HEAD` is or descends from the commit PiDroid shipped, as the data directory `root`
+/// records it: the folder is no longer behind.
+pub fn caught_up(root: &Path, vfs_files: &Path) -> bool {
+    let Some(shipped) = std::fs::read(root.join("js").join("base").join("manifest.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<BaseManifest>(&b).ok())
+        .and_then(|m| parse(&m.repo_commit).ok())
+    else {
+        return false;
+    };
+    open_copy(&work_dir(vfs_files)).is_some_and(|repository| descends(&repository, shipped))
 }
 
 /// Whether the source folder's `HEAD` has the carried-over commits: it is or descends from the commit at

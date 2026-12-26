@@ -1339,6 +1339,7 @@ impl App {
                     agent.secret_changes(),
                     agent.source_proposals().subscribe(),
                     agent.run_input_changes(),
+                    agent.watch_conversations(),
                 ));
                 // A new agent is never paused: a notice an earlier process left is stale.
                 match agent.notices() {
@@ -1368,11 +1369,28 @@ impl App {
             // The status did not change; the waker task picks up the new wake state.
             self.kick.send_replace(());
         }
-        if let Some((approvals, notices, surfaces, extensions, skills, secrets, source, runs)) =
-            inbox_changes
+        if let Some((
+            approvals,
+            notices,
+            surfaces,
+            extensions,
+            skills,
+            secrets,
+            source,
+            runs,
+            conversations,
+        )) = inbox_changes
         {
             self.spawn_inbox(
-                approvals, notices, surfaces, extensions, skills, secrets, source, runs,
+                approvals,
+                notices,
+                surfaces,
+                extensions,
+                skills,
+                secrets,
+                source,
+                runs,
+                conversations,
             );
         }
         self.reapply().await;

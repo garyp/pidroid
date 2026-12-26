@@ -2707,6 +2707,7 @@ impl App {
         mut secrets: watch::Receiver<u64>,
         mut source: watch::Receiver<u64>,
         mut run_inputs: watch::Receiver<u64>,
+        mut conversations: watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
@@ -2730,6 +2731,12 @@ impl App {
                     surfaces.borrow_and_update();
                     a.reload_home();
                 }
+                // The source folder changes only as the agent works, which moves its conversation in the list: an item
+                // that says it is behind goes once it has caught up (and its dismissal bumps `notices`).
+                if conversations.has_changed().unwrap_or(false) {
+                    conversations.borrow_and_update();
+                    a.drop_caught_up_notices().await;
+                }
                 drop(a);
                 (inbox, home) = (false, false);
                 tokio::select! {
@@ -2742,6 +2749,10 @@ impl App {
                     r = skills.changed() => if r.is_err() { return } else { inbox = true },
                     // A saved key added or removed: a notice's key note follows it (C22).
                     r = secrets.changed() => if r.is_err() { return } else { inbox = true },
+                    r = conversations.changed() => {
+                        if r.is_err() { return }
+                        conversations.mark_changed();
+                    },
                     // A source-change card shown, replaced, answered or dropped.
                     r = source.changed() => if r.is_err() { return } else { inbox = true },
                     // An extension run's dialog shown, answered or gone: the slots carry it.
@@ -2752,6 +2763,17 @@ impl App {
                 }
             }
         });
+    }
+
+    /// [`Agent::drop_caught_up_notices`] on the running agent, if any.
+    async fn drop_caught_up_notices(&self) {
+        let slot = self.slot().await;
+        let Ok(agent) = self.running(&slot) else {
+            return;
+        };
+        if let Err(e) = agent.drop_caught_up_notices().await {
+            log::error!(target: LOG, "dismissing a caught-up source folder item: {e}");
+        }
     }
 
     /// Reads the Inbox from the running agent and publishes it, telling the platform when the
