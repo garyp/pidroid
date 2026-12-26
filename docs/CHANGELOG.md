@@ -8,8 +8,8 @@
   gave for web search or for a whole site does not cover it. You can allow page fetches once, for a conversation,
   for an hour or always; the card says what a lasting choice covers, and you can remove it in Settings.
   (pid-0g0f, pid-ntj9, #207, #226)
-- If you chose "Always" for a git repository's folder, PiDroid asks once more the next time it uses git there.
-  (pid-kdt0, #198)
+- If you chose "Always" for a git repository's folder, that choice covered only the folder itself, not the files in
+  it. PiDroid now asks once for the folder and everything in it the next time it uses git there. (pid-kdt0, #198)
 - An installed extension can no longer take over how PiDroid's tools, or another extension's tools, work; you are
   told if one tries. It can still change what you are asked to approve before you see it. If that changes after you
   approve, PiDroid refuses it. (pid-tv97, #222)
@@ -17,10 +17,12 @@
   a whole site does not cover it. You can allow these once, for a conversation, for an hour or always, and remove a
   lasting choice in Settings. A lasting choice covers any branch or tag in the repository, and these changes cannot
   be undone. (pid-yh90, pid-ntj9, #184, #226)
-- The assistant can now delete, move and rename files and folders. There is no trash. If you already allowed it to
-  change a file, or the files in a folder, it can now delete and move them without asking again, and in its own
-  workspace it never asks. An installed extension with its own tool for this (`delete_file` or `move_file`) is
-  turned off, and a notice tells you what to do. (pid-fuhk, pid-omu6, #187)
+- PiDroid now has built-in tools `delete_file` and `move_file`, next to the ones that read and write files. They
+  work on files and folders, and also rename them. There is no trash. If you already allowed the assistant to change
+  a file, or the files in a folder, it can now delete and move them without asking again, and in its own workspace it
+  never asks. If an extension you installed has a tool with one of those two names, PiDroid's tool takes the name:
+  the whole extension is turned off at the next start. Its files are kept, and a notice tells you to have its tool
+  renamed and install it again. (pid-fuhk, pid-omu6, #187)
 - Cloning a git repository asks once for the folder instead of once for every file. (pid-kdt0, #198)
 
 **Chat and Inbox**
@@ -65,14 +67,13 @@
   on every run. `wrapTool` on another extension's or a built-in tool can change only its description, parameters,
   `prepareArguments` and `subject`. (pid-tv97, #222)
 - A prompt note says when the on-device source folder is older than the app. (pid-rl03, #214)
-- `tinfoil_web_fetch` is not run again after a restart, and `web_search` answer mode asks Tinfoil not to open pages.
+- `tinfoil_web_fetch` is not run again after a restart. `web_search` answer mode answers from search results and
+  asks Tinfoil's server not to load web pages itself; reading a page is `tinfoil_web_fetch`, which asks first.
   (pid-0g0f, #207)
 
 ### Internal
 
-- Bundled versions are unchanged from 2.1.0: pi-ai, Pi Durable, pi-mcp and pi-codemode 1.11.0; A2UI agent 0.4.0, web
-  core 0.18.0 and Flutter renderer 0.8.0; webpki-roots 1.0.12; Flutter 3.50.4; rquickjs 0.15. The Dart `markdown`
-  package is 7.4.0, and `clock` is now a direct dependency. (#186, #208)
+- Bundled versions changed since 2.1.0: the Dart `markdown` package is now 7.4.0. (#186)
 - The JS interface is version 8 (`vfs_move`, `ui_run_refused`). Data written by 2.1.0 is migrated on update.
   (pid-fuhk, pid-hmlh, pid-m6u3, pid-lk8i, #187, #188, #195, #197)
 - A shorter release process, with a fixed update rehearsal script and steadier device journeys. (pid-puys, #192,

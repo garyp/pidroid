@@ -34,7 +34,8 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   - `### For you`: changes the user can see or notice.
   - `### For the agent`: changes PiDroid's own agent can see or use (tools, extension APIs, prompts) that are not
     already under "For you".
-  - `### Internal`: everything else worth recording, with the bundled versions (pi-ai, Pi Durable, webpki-roots).
+  - `### Internal`: everything else worth recording, with any bundled versions that changed since the last release
+    (such as pi-ai, Pi Durable, webpki-roots); don't list unchanged ones.
 
   Omit an empty section. Summarize: no list of commits or PRs. End each entry with the tickets and PRs it comes
   from, as `(pid-ab12, #123)`: those that apply, one or both.

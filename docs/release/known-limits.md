@@ -63,8 +63,9 @@ PiDroid.
 - **Tinfoil, not your phone, opens the pages.** PiDroid cannot see where a page redirects, so it asks before a
   fetch, unless you have allowed page fetches for longer than once. The card shows the addresses the AI asked for, not
   where they led.
-- **In answer mode PiDroid asks Tinfoil not to open web pages.** This has not been checked against the real service,
-  and PiDroid cannot tell if a page was opened.
+- **Search's answer mode answers from search results.** PiDroid asks Tinfoil's server not to load web pages itself
+  in this mode; reading a page is `tinfoil_web_fetch`, which asks first. This has not been checked against the real
+  service, and PiDroid cannot tell if a page was loaded.
 - **A lasting Deny on a page fetch card also blocks Tinfoil search.** Deny it for one request, or remove the Deny in
   Settings.
 
@@ -75,7 +76,7 @@ PiDroid.
   and model: a few hundred requests to a large model can cost many dollars. Set a spending limit at your provider
   too.
 - **The daily budget covers AI providers only.** Calls to MCP servers and to sites you allowed, and Tinfoil's
-  searches and page fetches (other than answer mode), are not counted, though Tinfoil may charge for them.
+  searches (other than answer mode) and page fetches, are not counted, though Tinfoil may charge for them.
   An MCP server that fronts a paid service, or passes your requests on to an AI model, can spend money that the
   budget does not see.
 
