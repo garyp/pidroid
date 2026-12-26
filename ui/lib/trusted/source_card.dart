@@ -70,6 +70,8 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
     p.commit,
     p.messages,
     p.outsideSrc.toString(),
+    p.leftOut,
+    p.leftOutWaiting,
   ]);
 
   @override
@@ -167,6 +169,23 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
                     capped: false,
                     child: Text(p.description, style: body),
                   ),
+                  if (p.leftOut case final earlier?) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      key: const ValueKey('source-left-out'),
+                      p.leftOutWaiting
+                          ? "This doesn't build on your earlier change below, which is still waiting to be checked after the update. Installing this one stops that check, and whatever of it isn't in this one is left out."
+                          : "This doesn't build on your installed change below. Installing this one replaces it, and whatever of it isn't in this one is lost.",
+                      style: body?.copyWith(color: scheme.error),
+                    ),
+                    const SizedBox(height: 4),
+                    // What the assistant called that change.
+                    AgentContentFrame(
+                      key: const ValueKey('source-left-out-change'),
+                      capped: false,
+                      child: Text(earlier, style: body),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Text('Commit ${p.commit}', style: label),
                   if (p.messages.isNotEmpty) ...[

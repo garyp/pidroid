@@ -6577,6 +6577,8 @@ impl SseDecode for crate::ui::api::types::UiSourceProposal {
         let mut var_messages = <Vec<String>>::sse_decode(deserializer);
         let mut var_outsideSrc = <i64>::sse_decode(deserializer);
         let mut var_createdMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_leftOut = <Option<String>>::sse_decode(deserializer);
+        let mut var_leftOutWaiting = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiSourceProposal {
             id: var_id,
             description: var_description,
@@ -6592,6 +6594,8 @@ impl SseDecode for crate::ui::api::types::UiSourceProposal {
             messages: var_messages,
             outside_src: var_outsideSrc,
             created_ms: var_createdMs,
+            left_out: var_leftOut,
+            left_out_waiting: var_leftOutWaiting,
         };
     }
 }
@@ -8820,6 +8824,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSourceProposal {
             self.messages.into_into_dart().into_dart(),
             self.outside_src.into_into_dart().into_dart(),
             self.created_ms.into_into_dart().into_dart(),
+            self.left_out.into_into_dart().into_dart(),
+            self.left_out_waiting.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10844,6 +10850,8 @@ impl SseEncode for crate::ui::api::types::UiSourceProposal {
         <Vec<String>>::sse_encode(self.messages, serializer);
         <i64>::sse_encode(self.outside_src, serializer);
         <Option<i64>>::sse_encode(self.created_ms, serializer);
+        <Option<String>>::sse_encode(self.left_out, serializer);
+        <bool>::sse_encode(self.left_out_waiting, serializer);
     }
 }
 

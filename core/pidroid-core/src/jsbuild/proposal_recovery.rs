@@ -15,7 +15,7 @@ use super::card::card;
 use super::generations::GenerationStore;
 use super::git;
 use super::proposal::{
-    commit_overlay, load_effective, ProposedCommit, SourceProposals, StagedSource,
+    commit_overlay, left_out, load_effective, ProposedCommit, SourceProposals, StagedSource,
 };
 use super::proposal_store::{Row, State};
 use super::repo::store_dir;
@@ -187,7 +187,12 @@ pub(crate) async fn evaluate_again(
     }
     let built = match report.failure_text() {
         Some(why) => Err(why),
-        None => card(staged, &effective.tree, &base, &report, &staged.base_commit),
+        None => {
+            card(staged, &effective.tree, &base, &report, &staged.base_commit).map(|mut card| {
+                card.leaves_out = left_out(root, &effective.manifest, &staged.proposed);
+                card
+            })
+        }
     };
     match built {
         Ok(built) => match proposals.publish(*seq, built, report) {

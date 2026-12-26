@@ -425,6 +425,8 @@ UiSourceProposal sourceProposal({
   String commit = '0a1b2c3d4e5f',
   List<String> messages = const ['Greet the user by name'],
   int outsideSrc = 0,
+  String? leftOut,
+  bool leftOutWaiting = false,
 }) => UiSourceProposal(
   createdMs: createdMs,
   id: id,
@@ -472,4 +474,6 @@ UiSourceProposal sourceProposal({
   commit: commit,
   messages: messages,
   outsideSrc: outsideSrc,
+  leftOut: leftOut,
+  leftOutWaiting: leftOutWaiting,
 );

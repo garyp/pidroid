@@ -2431,6 +2431,31 @@ impl Agent {
         self.call("usage", json!([])).await
     }
 
+    /// Dismisses the Inbox items that say the source folder is behind once it no longer is.
+    pub async fn drop_caught_up_notices(&self) -> Result<(), PolicyError> {
+        let behind: Vec<i64> = self
+            .notices()?
+            .into_iter()
+            .filter(|n| n.kind == NoticeKind::SourceUpdate && n.detail["result"] == "behind")
+            .map(|n| n.id)
+            .collect();
+        if behind.is_empty() {
+            return Ok(());
+        }
+        let data = self.settings.data_dir.clone();
+        let caught_up = tokio::task::spawn_blocking(move || {
+            crate::jsbuild::follow::caught_up(data.root(), &data.vfs_root().join("files"))
+        })
+        .await
+        .unwrap_or(false);
+        if caught_up {
+            for id in behind {
+                self.dismiss_notice(id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The Inbox notices (refusals, budgets), newest first.
     pub fn notices(&self) -> Result<Vec<Notice>, PolicyError> {
         self.settings.policy.notices()
