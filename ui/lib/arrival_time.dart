@@ -4,15 +4,23 @@ import 'package:clock/clock.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../relative_time.dart';
+import 'relative_time.dart';
 
-/// When an Inbox entry arrived ([atMs], Unix milliseconds): its age ([relativeTime]), kept
+/// When an Inbox entry arrived or a conversation message was sent ([atMs], Unix
+/// milliseconds): its age ([relativeTime]), kept
 /// current while it shows, and on a tap the exact date and time. Both follow the phone's locale
 /// and time zone; the time is 24 hour when the phone is set so, else as the locale writes it.
 class ArrivalTime extends StatefulWidget {
-  const ArrivalTime(this.atMs, {super.key});
+  const ArrivalTime(
+    this.atMs, {
+    super.key,
+    this.alignment = AlignmentDirectional.centerEnd,
+  });
 
   final int atMs;
+
+  /// Where the age sits across its row.
+  final AlignmentGeometry alignment;
 
   @override
   State<ArrivalTime> createState() => _ArrivalTimeState();
@@ -43,11 +51,11 @@ class _ArrivalTimeState extends State<ArrivalTime> {
         : date.add_jm();
     final theme = Theme.of(context);
     return Align(
-      alignment: AlignmentDirectional.centerEnd,
+      alignment: widget.alignment,
       child: Tooltip(
         message: exact.format(at),
         triggerMode: TooltipTriggerMode.tap,
-        // Over its own card's top, not the buttons of the card above.
+        // Under the age, clear of what is above it (on an Inbox card, the buttons above).
         preferBelow: true,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),

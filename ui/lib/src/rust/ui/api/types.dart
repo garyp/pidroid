@@ -1640,6 +1640,11 @@ class UiItem {
   /// for other kinds. Runtime-reported, like the rest.
   final bool redacted;
 
+  /// When a user item was sent, or an assistant item's response ended, in Unix
+  /// milliseconds; `None` for other kinds, and for an entry without a usable time.
+  /// Runtime-reported, like the rest.
+  final PlatformInt64? atMs;
+
   /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`). An
   /// assistant entry's cuts, its thinking's included, count on its assistant item, or on its
   /// first tool item when it has none.
@@ -1656,6 +1661,7 @@ class UiItem {
     this.skill,
     this.template,
     required this.redacted,
+    this.atMs,
     required this.truncatedBytes,
   });
 
@@ -1671,6 +1677,7 @@ class UiItem {
       skill.hashCode ^
       template.hashCode ^
       redacted.hashCode ^
+      atMs.hashCode ^
       truncatedBytes.hashCode;
 
   @override
@@ -1688,6 +1695,7 @@ class UiItem {
           skill == other.skill &&
           template == other.template &&
           redacted == other.redacted &&
+          atMs == other.atMs &&
           truncatedBytes == other.truncatedBytes;
 }
 

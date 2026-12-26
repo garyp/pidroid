@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 // The Material library flutter_markdown_plus builds on: its selectable text is this type.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' as markdown show SelectableText;
@@ -5,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/arrival_time.dart';
 import 'package:pidroid/conversation/compact_row.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/thinking_row.dart';
@@ -700,6 +703,53 @@ void main() {
     );
     expect(find.text('Waiting for you'), findsOneWidget);
     expect(find.text('Sleeping'), findsNothing);
+  });
+
+  testWidgets('prompts_and_replies_show_their_age', (tester) async {
+    final at = DateTime.now()
+        .subtract(const Duration(minutes: 5))
+        .millisecondsSinceEpoch;
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'hi', atMs: at),
+        assistantItem('a1', 'Looking.', atMs: at),
+        toolItem('c1'),
+        assistantItem('a2', 'Done.', atMs: at),
+        userItem('u2', 'from before times'),
+      ]),
+    );
+    // One under the prompt and one under the reply's last text.
+    expect(find.text('5 min'), findsNWidgets(2));
+    final done = find.textContaining('Done.', findRichText: true);
+    final ages = find.byType(ArrivalTime);
+    expect(
+      ages
+          .evaluate()
+          .map((e) => tester.getTopLeft(find.byWidget(e.widget)).dy)
+          .reduce(math.max),
+      greaterThan(tester.getTopLeft(done.first).dy),
+    );
+    // A tap shows the date and time.
+    await tester.tap(find.text('5 min').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('${DateTime.now().year}'), findsOneWidget);
+  });
+
+  testWidgets('a_reply_still_being_made_has_no_time_yet', (tester) async {
+    final at = DateTime.now().millisecondsSinceEpoch;
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'hi', atMs: at),
+        assistantItem('a1', 'Looking.', atMs: at),
+      ]),
+      state: const UiLive(busy: true, slots: [], loaded: true),
+      settle: false,
+    );
+    expect(find.byType(ArrivalTime), findsOneWidget);
   });
 
   testWidgets('thinking_row_expands', (tester) async {

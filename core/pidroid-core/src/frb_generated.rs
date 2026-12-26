@@ -5742,6 +5742,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
         let mut var_skill = <Option<String>>::sse_decode(deserializer);
         let mut var_template = <Option<String>>::sse_decode(deserializer);
         let mut var_redacted = <bool>::sse_decode(deserializer);
+        let mut var_atMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_truncatedBytes = <i64>::sse_decode(deserializer);
         return crate::ui::api::types::UiItem {
             key: var_key,
@@ -5754,6 +5755,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
             skill: var_skill,
             template: var_template,
             redacted: var_redacted,
+            at_ms: var_atMs,
             truncated_bytes: var_truncatedBytes,
         };
     }
@@ -7781,6 +7783,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiItem {
             self.skill.into_into_dart().into_dart(),
             self.template.into_into_dart().into_dart(),
             self.redacted.into_into_dart().into_dart(),
+            self.at_ms.into_into_dart().into_dart(),
             self.truncated_bytes.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -10219,6 +10222,7 @@ impl SseEncode for crate::ui::api::types::UiItem {
         <Option<String>>::sse_encode(self.skill, serializer);
         <Option<String>>::sse_encode(self.template, serializer);
         <bool>::sse_encode(self.redacted, serializer);
+        <Option<i64>>::sse_encode(self.at_ms, serializer);
         <i64>::sse_encode(self.truncated_bytes, serializer);
     }
 }
