@@ -18,6 +18,29 @@ class StagedAttachment {
   final String mime;
 }
 
+/// The extensions the runtime sends as images (runtime-js/src/builtins/attachments).
+const _imageExtensions = {
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'bmp',
+  'heic',
+  'heif',
+  'avif',
+};
+
+/// Whether [f] reaches the model as an image: by its extension, else by the picker's type of
+/// one of the same kinds (the runtime reads such a file's first bytes).
+bool _sentAsImage(StagedAttachment f) {
+  final extension = f.name.split('.').last.toLowerCase();
+  final mime = f.mime.toLowerCase();
+  return _imageExtensions.contains(extension) ||
+      (mime.startsWith('image/') &&
+          _imageExtensions.contains(mime.substring('image/'.length)));
+}
+
 /// One conversation's draft and send state. The shell owns one per conversation
 /// ([ComposerDrafts] in composer_drafts.dart), so each outlives the composer (which Settings
 /// hides), tab switches and conversation switches.
@@ -400,8 +423,7 @@ class _ComposerWidgetState extends State<Composer> {
                               ),
                           ],
                         ),
-                        if (!widget.modelTakesImages &&
-                            files.any((f) => f.mime.startsWith('image/')))
+                        if (!widget.modelTakesImages && files.any(_sentAsImage))
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: Text(

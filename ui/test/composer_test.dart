@@ -265,6 +265,27 @@ void main() {
     expect(composerText(tester).text, 'half a thought');
   });
 
+  testWidgets('the_notice_follows_the_conversations_model', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'b.png', path: '/stage/att2', mime: 'image/png'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
+    await pickFiles(tester);
+    final notice = find.textContaining("This model can't see images.");
+    for (final (images, shown) in [
+      (false, findsOneWidget),
+      (null, findsNothing),
+      (true, findsNothing),
+    ]) {
+      gateway.liveController.add(live(agent: chatAgent(images: images)));
+      await tester.pumpAndSettle();
+      expect(notice, shown, reason: 'images: $images');
+    }
+  });
+
   testWidgets('attachments_sent_and_cleared', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost()
@@ -995,6 +1016,26 @@ void main() {
     state.attachments.value = [paper];
     await tester.pump();
     expect(notice, findsNothing);
+    // Not an image to the runtime: it goes as a path, with no note.
+    state.attachments.value = [
+      const StagedAttachment(
+        name: 'icon.svg',
+        vfsPath: '/inbox/attachments/1/icon.svg',
+        mime: 'image/svg+xml',
+      ),
+    ];
+    await tester.pump();
+    expect(notice, findsNothing);
+    // An image by its extension, whatever the picker called it.
+    state.attachments.value = [
+      const StagedAttachment(
+        name: 'scan.PNG',
+        vfsPath: '/inbox/attachments/1/scan.PNG',
+        mime: 'application/octet-stream',
+      ),
+    ];
+    await tester.pump();
+    expect(notice, findsOneWidget);
     state.attachments.value = [paper, photo];
     await tester.pump();
     expect(notice, findsOneWidget);

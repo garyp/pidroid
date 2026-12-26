@@ -605,6 +605,13 @@ test("agent_stats_from_docs_and_usage", () => {
   });
 });
 
+test("agent_says_whether_the_model_takes_images", () => {
+  const textOnly = () => ({ name: "M", contextWindow: 1, images: false });
+  assert.equal(shapeAgent({ docs, entries: [] }, textOnly).images, false);
+  // A model the catalog does not know: unknown, not "no".
+  assert.equal("images" in shapeAgent({ docs, entries: [] }, () => undefined), false);
+});
+
 test("agent_reports_the_stored_folder", () => {
   const withCwd = { "pi.agent": { ...docs["pi.agent"], cwd: "/files/repos/x" } };
   assert.equal(shapeAgent({ docs: withCwd, entries: [] }, describe).folder, "/files/repos/x");
