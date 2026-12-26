@@ -89,14 +89,19 @@
 - Run tests and emulator runs in the session itself rather than triggering CI jobs by hand: it is much faster and
   costs no CI minutes (owner, 2026-12-24).
 - A task runs only the tests relevant to its change (focused `cargo nextest` targets, `npm test`, the affected
-  Flutter tests). The full `scripts/test.sh` and the emulator journeys run at the end of each phase, and at
-  intermediate milestones in bigger phases.
+  Flutter tests).
+- Before a merge, run only the usual PR CI checks (`.github/workflows/ci.yml`) that the changed files need, locally.
+  The full `scripts/test.sh`, the emulator journeys and the upgrade (update) check are for the release
+  (`docs/release/checklist.md`), unless the PR changes something that specifically needs one of them (owner,
+  2026-12-26).
 - `scripts/test.sh` fails when Flutter or the Android SDK is missing (it skips those steps only with `--skip-flutter` /
   `--skip-android`). Flutter and the cargo tools come from mise: `mise install` once, `mise run setup-flutter` once per
   checkout (it writes `ui/android/local.properties`), then run everything through `mise exec --` (a cloud environment
   with Flutter already on PATH needs no mise). The Android SDK and NDK come from `mise run setup-android`; `ANDROID_HOME`
   comes from your environment (mise's plugin sets it when you leave it unset), and `ANDROID_NDK_HOME` follows from it.
-  Make sure both are set before the phase-end run and any emulator run.
+  Make sure both are set before a full run and any emulator run.
+- For a feature that talks to a real service, also do a quick check against the real server, even after the mock tests
+  pass. Keep what the owner has to do for it to the minimum (owner, 2026-12-26).
 
 ## Autonomy between phases (owner, 2026-12-04)
 
@@ -131,6 +136,12 @@
 
 - `docs/CHANGELOG.md` is written only when a release is cut, never with each PR: see "Changelog" in
   `docs/release/checklist.md`.
+
+## Known limits (owner, 2026-12-26)
+
+- `docs/release/known-limits.md` lists only the major unresolved issues and the things that would surprise the user
+  (mainly security, privacy, data loss and money), in short plain entries without internals.
+- It is not the bug backlog: minor bugs and unexpected behaviour a user is unlikely to notice go in tickets only.
 
 ## Git (owner, 2026-12-14)
 

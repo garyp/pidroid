@@ -17,3 +17,9 @@ Owner, 2026-12-25: "Yes refresh the known limits as part of the release process.
 
 The 2.2.0 version PR has docs/release/known-limits.md checked against every change since v2.0.0, and updated where limits were added, changed or are gone.
 
+
+## Notes
+
+**2026-12-26T08:47:45Z**
+
+Owner, 2026-12-26: docs/release/known-limits.md now lists only major or surprising limits. The list was cut from 81 entries to 19; removed gaps are in tickets (pid-saob, pid-3vtt, pid-kzvg, pid-ck42 and the existing ones).

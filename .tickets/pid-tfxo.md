@@ -75,3 +75,7 @@ Owner, 2026-12-25, released 2.1.0: a results-mode search showed one approval car
 **2026-12-25T11:21:10Z**
 
 Before 2.2.0 is released (product manager, 2026-12-25): on a 2.2.0 build with a real Tinfoil key, check that answer mode with external_web_access: false opens no page, along with the fetch card and its single approval. The other checks above may follow.
+
+**2026-12-26T07:56:00Z**
+
+Owner, 2026-12-26: the checks with the PiDroid dev app are skipped for 2.2.0 ("In this instance I'm ok skipping those checks and just validating the release build later"). This ticket stays open for later and no longer gates 2.2.0, including the 2026-12-25 pre-release check (answer mode opens no page; the fetch card and its single approval).

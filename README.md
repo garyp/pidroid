@@ -151,8 +151,8 @@ trusted side, conversation profiles, a conversation tree, sub-agents, per-messag
 UI design review, per-conversation surface panes, binary files and projects. On-device models (Phase 3) are
 deferred.
 
-Open work is tracked as tickets in `.tickets/`; run `scripts/tk ready` to see what can start. What a user accepts
-by running PiDroid (prompt injection, budget limits, MCP trust and more) is listed in
+Open work is tracked as tickets in `.tickets/`; run `scripts/tk ready` to see what can start. The main risks and
+surprises a user accepts by running PiDroid (prompt injection, budget limits, MCP trust and more) are listed in
 [docs/release/known-limits.md](docs/release/known-limits.md).
 
 ## Contributing

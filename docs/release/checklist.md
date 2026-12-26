@@ -34,13 +34,15 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   - `### For you`: changes the user can see or notice.
   - `### For the agent`: changes PiDroid's own agent can see or use (tools, extension APIs, prompts) that are not
     already under "For you".
-  - `### Internal`: everything else worth recording, with the bundled versions (pi-ai, Pi Durable, webpki-roots).
+  - `### Internal`: everything else worth recording, with any bundled versions that changed since the last release
+    (such as pi-ai, Pi Durable, webpki-roots); don't list unchanged ones.
 
   Omit an empty section. Summarize: no list of commits or PRs. End each entry with the tickets and PRs it comes
   from, as `(pid-ab12, #123)`: those that apply, one or both.
 
   In the same PR, the agent checks `docs/release/known-limits.md` against the same changes and updates it for limits
-  added, changed or gone.
+  added, changed or gone. It is a short list of the major unresolved issues and the things that would surprise the
+  user (see "Known limits" in `AGENTS.md`), not the bug backlog: minor bugs go in tickets only.
 
   `scripts/changelog-section.sh <version>` prints the release notes' text. A `versionName` already on `main` but never
   released gets its entry the same way, followed by a manual "Release" run with `publish`.

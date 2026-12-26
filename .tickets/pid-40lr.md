@@ -62,3 +62,11 @@ Every P1 child is closed and meets the conditions above.
 **2026-12-25T14:00:00Z**
 
 2.2.0 release notes (pid-tv97): "An extension can no longer replace how another extension's or a built-in tool runs. It can still change the tool's description and input before you approve. A change made after you approve is refused."
+
+**2026-12-26T07:56:00Z**
+
+Owner, 2026-12-26, on the checks with the PiDroid dev app before 2.2.0: "I want to do as little as absolutely needed ... In this instance I'm ok skipping those checks and just validating the release build later." pid-cqll is closed unchecked; pid-tfxo stays open and pid-2vpx is priority 2, neither gating 2.2.0. For future features, a quick check against the real server stays the rule (CLAUDE.md, "Testing cadence").
+
+**2026-12-26T08:50:54Z**
+
+2026-12-26: pid-1xts (draft release step trial) no longer gates 2.2.0; it is priority 2 and stays open.

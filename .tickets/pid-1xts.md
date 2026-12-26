@@ -6,7 +6,7 @@ links: []
 created: 2026-12-25T01:13:12Z
 type: task
 parent: pid-40lr
-priority: 0
+priority: 2
 external-ref: gh-200
 tags: [tooling]
 ---
@@ -28,3 +28,7 @@ Needs the owner's agreement first: the trial creates a draft release on the real
 **2026-12-25T11:08:44Z**
 
 Finish this before the 2.2.0 release build (before the 2.2.0 version PR merges). Owner, 2026-12-25: reacted with a thumbs-up to the question whether to run this trial once billing is fixed. The temporary workflow is written and reviewed but not pushed: draft-trial/draft-trial.yml and README.md in the project's shared files. It runs from a throwaway branch (claude/draft-release-trial) under a trial-not-a-release-<run id> tag, never publishes and deletes only its own drafts. Wait until Actions runs again. Cloud sessions cannot delete branches, so the owner removes the branch afterwards. Check release.yml on main is unchanged since a8e8822c before running.
+
+**2026-12-26T08:50:54Z**
+
+2026-12-26: trial skipped before 2.2.0: the real draft build runs the same step, a failure costs one manual rerun, and the trial would leave a branch the owner must delete. Stays open, priority 2; it no longer gates 2.2.0.

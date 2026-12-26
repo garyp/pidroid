@@ -20,3 +20,7 @@ open_pull_request declares no net capability (declared requests are exact paths)
 **2026-12-26T08:20:38Z**
 
 2026-12-26: plan with pid-gbuu. The architect's view there: once pull requests are a github tool with explicit repository, head and base, opening one is one request and so one card; the push keeps its own cards. This ticket's text describes the removed open_pull_request tool and needs updating when the work starts. One card for push and pull request together is out of scope (it would change the approval core).
+
+**2026-12-26T08:47:45Z**
+
+Owner, 2026-12-26: docs/release/known-limits.md now lists only major or surprising limits. The several network cards entry was removed from it; this ticket is the record.
