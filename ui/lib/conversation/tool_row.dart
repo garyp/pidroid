@@ -49,6 +49,8 @@ class _ToolRowState extends State<ToolRow> {
 
   /// `pending`, `running`, `sleeping`, `waiting`, `done` or `error`.
   String get _status {
+    // A call with a card under it waits for the user, though its task reports `sleeping`.
+    if (widget.row.approvals.isNotEmpty) return 'waiting';
     final slot = widget.row.slot;
     if (slot != null) return slot.status;
     final tool = widget.row.item?.tool;

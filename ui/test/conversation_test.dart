@@ -688,6 +688,20 @@ void main() {
     expect(find.byTooltip('Running'), findsOneWidget);
   });
 
+  testWidgets('a_call_with_a_card_says_it_waits_for_you', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([toolItem('c1', done: false)]),
+      state: live(
+        slots: [slot('c1', taskId: 'task_1', status: 'sleeping')],
+      ),
+      approvals: [fsApproval(taskId: 'task_1')],
+    );
+    expect(find.text('Waiting for you'), findsOneWidget);
+    expect(find.text('Sleeping'), findsNothing);
+  });
+
   testWidgets('thinking_row_expands', (tester) async {
     await pumpChat(
       tester,
