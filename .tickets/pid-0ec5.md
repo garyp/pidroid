@@ -1,6 +1,6 @@
 ---
 id: pid-0ec5
-status: open
+status: in_progress
 deps: [pid-40lr]
 links: [pid-xc34]
 created: 2026-12-18T15:03:36Z
