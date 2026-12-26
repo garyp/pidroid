@@ -189,14 +189,28 @@ impl ExtensionStore {
     }
 
     /// Every installed version, by name, then install order.
+    ///
+    /// A name this build reserves (a built-in added since it was installed) is left out: nothing
+    /// of it runs, routes or shows. [`ExtensionStore::all_versions`] has it, for managing it.
     pub fn versions(&self) -> Result<Vec<ExtensionVersion>, ExtError> {
+        Ok(without_reserved(self.all_versions()?))
+    }
+
+    /// Every stored version, by name then install order, reserved names included.
+    pub fn all_versions(&self) -> Result<Vec<ExtensionVersion>, ExtError> {
         self.query(&format!(
             "SELECT {COLUMNS} FROM extensions ORDER BY name, seq"
         ))
     }
 
-    /// The active versions, in the order each name was first installed.
+    /// The active versions, in the order each name was first installed, reserved names left out
+    /// as [`ExtensionStore::versions`] does.
     pub fn active(&self) -> Result<Vec<ExtensionVersion>, ExtError> {
+        Ok(without_reserved(self.all_active()?))
+    }
+
+    /// [`ExtensionStore::active`] with reserved names, for the load that turns those off.
+    pub(crate) fn all_active(&self) -> Result<Vec<ExtensionVersion>, ExtError> {
         self.query(&format!(
             "SELECT {COLUMNS} FROM extensions e WHERE active = 1 ORDER BY \
              (SELECT MIN(seq) FROM extensions f WHERE f.name = e.name)"
@@ -693,6 +707,12 @@ impl ExtensionStore {
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.write.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// `versions` less those whose name this build reserves ([`super::is_reserved_name`]).
+fn without_reserved(mut versions: Vec<ExtensionVersion>) -> Vec<ExtensionVersion> {
+    versions.retain(|v| !super::is_reserved_name(&v.name));
+    versions
 }
 
 type Row = (

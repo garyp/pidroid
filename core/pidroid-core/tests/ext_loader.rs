@@ -121,7 +121,7 @@ async fn start(cfg: AgentConfig) -> Agent {
 fn version(agent: &Agent, name: &str) -> ExtensionVersion {
     agent
         .extensions()
-        .versions()
+        .all_versions()
         .unwrap()
         .into_iter()
         .find(|v| v.name == name)
@@ -413,7 +413,7 @@ async fn an_extension_naming_a_renamed_tool_is_named_in_a_notice() {
     let model = model(&[]).await;
     let cfg = test_config(dir.path(), &model.origin());
     let reason = "guard mentions delete_file, which is now delete. Anything in it that looks \
-                  for the old name no longer matches. Ask the agent to update it.";
+                  for the old name no longer matches. Ask the assistant to update it.";
     for _ in 0..2 {
         let agent = start(cfg.clone()).await;
         let v = version(&agent, "guard");
@@ -602,7 +602,7 @@ async fn an_extension_with_a_built_in_name_is_the_only_one_left_off() {
     let model = model(&[]).await;
     let cfg = test_config(dir.path(), &model.origin());
     let reason = "PiDroid now has its own extension called git, so yours is off. Its files and \
-                  data are kept. Ask the agent to install it under another name.";
+                  data are kept. Ask the assistant to install it under another name.";
     for _ in 0..2 {
         let agent = start(cfg.clone()).await;
         let loaded = agent.debug_extensions().await.unwrap();

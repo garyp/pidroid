@@ -2969,7 +2969,7 @@ impl Agent {
         let v = self
             .settings
             .extensions
-            .versions()?
+            .all_versions()?
             .into_iter()
             .find(|v| v.name == name && v.version == version)
             .ok_or_else(|| ExtError::NotFound(format!("version {version} of {name}")))?;
@@ -3088,7 +3088,7 @@ impl Agent {
         let (going, staying): (Vec<_>, Vec<_>) = self
             .settings
             .extensions
-            .versions()?
+            .all_versions()?
             .into_iter()
             .filter(|v| v.name == name)
             .partition(|v| version.is_none_or(|x| v.version == x));
@@ -5341,7 +5341,7 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
     }
     let active = match &settings.extensions_unreadable {
         Some(e) => Err(e.clone()),
-        None => settings.extensions.active().map_err(|e| e.to_string()),
+        None => settings.extensions.all_active().map_err(|e| e.to_string()),
     };
     let active = match active {
         Ok(active) => active,
@@ -5492,7 +5492,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             )
         }
     };
-    let former = prepared.former_tool_names();
+    let former = prepared.former_tool_names(&crate::jsbuild::derived::current().renamed_tools);
     let install = parts.modules.inner().add(prepared);
     let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
     let rt = parts.rt.clone();
@@ -5578,11 +5578,11 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
 /// What to tell the user when `name`'s code names a built-in tool by a former name (`former`,
 /// [`crate::ext::loader::Prepared::former_tool_names`]). A tool it defines itself under that
 /// name (`own`) is its own business.
-fn renamed_tool_warning(name: &str, former: &[(&str, &str)], own: &[String]) -> Option<String> {
+fn renamed_tool_warning(name: &str, former: &[(String, String)], own: &[String]) -> Option<String> {
     let (old, new): (Vec<_>, Vec<_>) = former
         .iter()
         .filter(|(old, _)| !own.iter().any(|t| t == old))
-        .copied()
+        .map(|(old, new)| (old.as_str(), new.as_str()))
         .unzip();
     if old.is_empty() {
         return None;
@@ -5593,7 +5593,7 @@ fn renamed_tool_warning(name: &str, former: &[(&str, &str)], own: &[String]) -> 
     };
     Some(format!(
         "{name} mentions {}, which {were} {}. Anything in it that looks for the old {names} \
-         no longer matches. Ask the agent to update it.",
+         no longer matches. Ask the assistant to update it.",
         old.join(" and "),
         new.join(" and "),
     ))
@@ -5628,7 +5628,7 @@ impl Warning {
 fn name_taken(name: &str) -> String {
     format!(
         "PiDroid now has its own extension called {name}, so yours is off. Its files and data are \
-         kept. Ask the agent to install it under another name."
+         kept. Ask the assistant to install it under another name."
     )
 }
 

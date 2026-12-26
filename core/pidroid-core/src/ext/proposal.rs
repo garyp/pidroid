@@ -705,7 +705,16 @@ fn edit(vfs: &Vfs, store: &ExtensionStore, caller: &Caller, json: &str) -> Resul
         );
     }
     if super::is_reserved_name(name) {
-        return Err(format!("{name} is built into PiDroid and cannot be edited"));
+        // An installed extension of a name a newer PiDroid took keeps its files.
+        let kept = store.all_versions().map_err(|e| e.to_string())?;
+        let hint = if kept.iter().any(|v| v.name == name) {
+            format!("; the installed one's files are readable under /extensions/{name}/")
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "{name} is built into PiDroid and cannot be edited{hint}"
+        ));
     }
     let path = format!("/workspace/ext-drafts/{name}");
     let resolved = vfs

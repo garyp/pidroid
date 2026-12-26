@@ -66,6 +66,7 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
     let mut errors = Vec::new();
     let mut views = serde_json::Map::new();
     let mut providers = serde_json::Map::new();
+    let mut renamed_tools = std::collections::BTreeMap::new();
     for dir in &dirs {
         let pkg: Option<serde_json::Value> =
             match tree.files.get(&format!("{prefix}{dir}/package.json")) {
@@ -109,6 +110,18 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         ) {
             providers.insert(format!("{name}@{version}"), v.clone());
         }
+        if let Some(renamed) = pkg
+            .as_ref()
+            .and_then(|p| p.pointer("/pidroid/renamedTools"))
+        {
+            type Names = std::collections::BTreeMap<String, String>;
+            match serde_json::from_value::<Names>(renamed.clone()) {
+                Ok(renamed) => renamed_tools.extend(renamed),
+                Err(e) => errors.push(format!(
+                    "built-in {dir}: pidroid.renamedTools is not an object of names: {e}"
+                )),
+            }
+        }
     }
     if !errors.is_empty() {
         return Err(BuildError::Other(format!(
@@ -135,6 +148,7 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         other_extensions,
         tool_views: serde_json::Value::Object(views),
         providers: serde_json::Value::Object(providers),
+        renamed_tools,
         versions,
     })
 }
