@@ -8,7 +8,8 @@ surprise you.
 
 - **Prompt injection is not solved.** A web page, a file, a calendar invitation or anything else the AI reads can
   carry instructions that steer it. PiDroid limits what a steered AI can do, but it cannot tell good instructions
-  from bad ones.
+  from bad ones. PiDroid asks for keys and passwords only in Settings, so never type one into something the AI shows
+  you in a conversation.
 - **Anything you let the AI reach can be used to send data away.** A steered AI can put what it has read into a page
   address at a site you allowed, a search you allowed for longer than once, a read-only MCP tool that runs without
   asking, or a request to a custom provider that needs no key. Allow things once when you can.
@@ -19,8 +20,10 @@ surprise you.
   can do so even without that permission.
 - **The AI deletes files for good.** There is no trash, and a permission to "change or delete" files covers moving
   them too. In its own `/workspace` folder, which is not backed up, the AI deletes without asking.
-- **Tinfoil, not your phone, opens web pages.** PiDroid cannot see where a page redirects. Search's answer mode asks
-  Tinfoil not to load pages, but this has not been checked against the real service.
+- **With Tinfoil web search, Tinfoil opens the pages, not your phone.** PiDroid cannot see where a page redirects.
+  If you allow Tinfoil page fetches for longer than once, the AI can have Tinfoil open any page without asking, and
+  so send data to any site. Search's answer mode asks Tinfoil not to load pages, but this has not been checked against
+  the real service.
 - **Your provider key or sign-in opens your whole account there to the AI,** for example the provider's file
   storage, not only its chat models.
 - **"Allow read-only tools without asking" trusts the MCP server.** The server says which tools are read-only, and
@@ -29,8 +32,8 @@ surprise you.
 ## Spending
 
 - **The daily budget is not a limit in money.** By default it stops AI provider calls after 300 requests or 100 MB a
-  day, which can still cost many dollars, and it does not count MCP servers, sites or Tinfoil searches and page
-  fetches. Set a spending limit at your provider too.
+  day, which can still cost many dollars, and it does not count MCP servers, sites, or Tinfoil's page fetches and
+  searches (except answer mode). Set a spending limit at your provider too.
 - **A reminder permission also covers scheduled AI runs.** If you allow reminders for longer than once, the AI can
   schedule runs of itself that happen while you are not watching, and cost money.
 
