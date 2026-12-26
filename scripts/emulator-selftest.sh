@@ -20,6 +20,10 @@
 # sets up what it needs itself (`ensureKey`, seeded conversations, ...), so any subset runs, except
 # the chains in ui/integration_test/shards.txt, whose tests build on each other: a chain runs whole.
 #
+# J67 (`share_own_change`) needs a mock GitHub on the emulator: a run with it (the full `ui` run's shard, or `UI_ONLY`
+# naming it) starts scripts/emulator/mock-github.mjs and tunnel.mjs, downloading `@run-cloud/sdk` and chisel into
+# $RUNCLOUD_DIR once. It needs `*.run.cloud` reachable and a linux_amd64 host.
+#
 # The own-code journeys (J55-J57, docs/testing/user-journeys.md) and the cold-start timing line run alone with
 # `QUIET_S=300 UI_ONLY=edit_builtin,broken_edit,looping_edit_watchdog,cold_start_timing scripts/emulator-selftest.sh ui`; the timing line is
 # the `INFO cold_start:` line (and `INFO edit_builtin: the candidate was built ...` is the first build of an edit). They
@@ -326,12 +330,66 @@ echo "emulator $EMU" >&2
 LOG="$(mktemp)"
 cleanup() {
   if [ -n "${LOGS_PID:-}" ]; then kill "$LOGS_PID" 2>/dev/null || true; fi
+  if [ -n "${GITHUB_PIDS:-}" ]; then
+    kill $GITHUB_PIDS 2>/dev/null || true
+    echo "== the mock GitHub's requests ==" >&2
+    tail -40 "$GITHUB_DIR/mock.log" >&2
+    rm -rf "$GITHUB_DIR"
+  fi
   echo "== delete the emulator $EMU ==" >&2
   "$RC" android delete "$EMU" >&2 || echo "WARNING: delete $EMU failed; delete it by hand" >&2
   if [ -n "${KEEP_LOGCAT:-}" ] && [ -n "${RAW:-}" ]; then cp "$RAW" "$KEEP_LOGCAT" && echo "logcat kept in $KEEP_LOGCAT" >&2; fi
   rm -f "$LOG" "${RAW:-}" "${DRIVE_LOG:-}"
 }
 trap cleanup EXIT
+
+# J67 (`share_own_change`) pushes to github.com: a mock on this machine stands in, seeded from this checkout (the
+# APK's shipped commit), and a tunnel puts it on the emulator's 127.0.0.1. The port is set before the first launch,
+# as the app reads it when its process starts.
+CHISEL_VERSION=1.11.5
+CHISEL_SHA256=2506226c4710a3c8d3b332f83d0f3b412fe2a8436b710ea0dbec44b288ab309b # linux_amd64.gz
+RUNCLOUD_SDK_VERSION=0.86.0
+# wait_line <file> <sed expression> <pid>: the first match, while <pid> lives, for up to 90 s.
+wait_line() {
+  local i found
+  for ((i = 0; i < 90; i++)); do
+    found="$(sed -n "$2" "$1" | head -1)"
+    if [ -n "$found" ]; then echo "$found"; return 0; fi
+    kill -0 "$3" 2>/dev/null || break
+    sleep 1
+  done
+  cat "$1" >&2
+  return 1
+}
+start_github_mock() {
+  local sdk="$RUNCLOUD_DIR/sdk" chisel="$RUNCLOUD_DIR/chisel-$CHISEL_VERSION" mock_port port
+  if [ ! -d "$sdk/node_modules/@run-cloud/sdk" ]; then
+    npm i --prefix "$sdk" "@run-cloud/sdk@$RUNCLOUD_SDK_VERSION" >&2 || return 1
+  fi
+  if [ ! -x "$chisel" ]; then
+    curl -sSfL -o "$chisel.gz" \
+      "https://github.com/jpillora/chisel/releases/download/v$CHISEL_VERSION/chisel_${CHISEL_VERSION}_linux_amd64.gz" || return 1
+    echo "$CHISEL_SHA256  $chisel.gz" | sha256sum -c - >&2 || return 1
+    gunzip -f "$chisel.gz" || return 1
+    chmod +x "$chisel" || return 1
+  fi
+  GITHUB_DIR="$(mktemp -d)" || return 1
+  node "$ROOT/scripts/emulator/mock-github.mjs" 0 dummy-token garyp/pidroid "$ROOT" >"$GITHUB_DIR/mock.log" 2>&1 &
+  GITHUB_PIDS=$!
+  mock_port="$(wait_line "$GITHUB_DIR/mock.log" 's|^mock GitHub on http://127.0.0.1:\([0-9]*\)/.*|\1|p' "$!")" || return 1
+  RUNCLOUD_SDK="$sdk/node_modules/@run-cloud/sdk" CHISEL="$chisel" \
+    node "$ROOT/scripts/emulator/tunnel.mjs" "$EMU" "$mock_port" >"$GITHUB_DIR/tunnel.log" 2>&1 &
+  GITHUB_PIDS="$GITHUB_PIDS $!"
+  port="$(wait_line "$GITHUB_DIR/tunnel.log" 's/^TUNNEL \([0-9]*\)$/\1/p' "$!")" || return 1
+  "$RC" android open-url --id "$EMU" "pidroid-debug://github-mock?port=$port" >&2 || return 1
+  sleep 3
+  "$RC" android terminate-app "$EMU" "$PACKAGE" >&2 || return 1
+  echo "mock GitHub: device port $port" >&2
+}
+if [ "$SUITE" = ui ] && { [ -z "${UI_ONLY:-}" ] || [[ ",$UI_ONLY," == *,share_own_change,* ]]; }; then
+  # A failure here fails J67 alone ("no mock GitHub"), not the other journeys of the run.
+  start_github_mock || echo "WARNING: no mock GitHub; share_own_change will fail" >&2
+fi
 
 # Before the first launch, for every suite (C4, C12): MainActivity asks for POST_NOTIFICATIONS
 # while it is not granted, and that dialog must not cover the run; the `notify` suite posts.

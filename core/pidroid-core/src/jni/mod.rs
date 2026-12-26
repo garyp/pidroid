@@ -156,9 +156,10 @@ pub(crate) fn builtin_mock_rewrites(to: &str) -> Vec<(String, String)> {
     origins.into_iter().map(|o| (o, to.to_string())).collect()
 }
 
-/// `{"dataDir","cacheDir","paused","mockOrigin"?,"anytypeTestPin"?}`. `anytypeTestPin` exists in
-/// a test-hooks build only, so any other build refuses a config that carries it (preflight F12),
-/// and its library holds no such name (`scripts/test.sh` checks).
+/// `{"dataDir","cacheDir","paused","mockOrigin"?,"anytypeTestPin"?,"githubMockOrigin"?}`.
+/// `anytypeTestPin` and `githubMockOrigin` exist in a test-hooks build only, so any other build
+/// refuses a config that carries one (preflight F12), and its library holds neither name
+/// (`scripts/release-check.sh` checks).
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InitConfig {
@@ -172,6 +173,19 @@ struct InitConfig {
     /// pins, so the in-APK fake bridge is trusted.
     #[cfg(feature = "test-hooks")]
     anytype_test_pin: Option<String>,
+    /// A loopback mock that stands in for GitHub, for device checks without an account.
+    #[cfg(feature = "test-hooks")]
+    github_mock_origin: Option<String>,
+}
+
+/// github.com's two origins rewritten to `to`. Egress honours only a loopback target.
+#[cfg(feature = "test-hooks")]
+fn github_mock_rewrites(to: &str) -> [(String, String); 2] {
+    [
+        crate::secrets::GITHUB_ORIGIN,
+        crate::secrets::GITHUB_GIT_ORIGIN,
+    ]
+    .map(|origin| (origin.to_string(), to.to_string()))
 }
 
 /// Installs the core unless one runs (then returns its status). Opens the key file on the
@@ -290,6 +304,10 @@ fn init(
                 .map(|origin| (origin.to_string(), to.clone())),
         );
         agent.retry_base_delay_ms = Some(100);
+    }
+    #[cfg(feature = "test-hooks")]
+    if let Some(to) = cfg.github_mock_origin.as_deref() {
+        agent.origin_rewrites.extend(github_mock_rewrites(to));
     }
     // The debug APK's agent has the test-only tools (`debug_count`, `debug_image`), so a
     // self-test's codemode script still finds them after a process restart (plan 2c Task 11,
