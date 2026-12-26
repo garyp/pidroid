@@ -1,6 +1,6 @@
 ---
 id: pid-h0te
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-26T14:40:49Z
@@ -16,3 +16,9 @@ Device journeys (ui/integration_test/app_test.dart) run only at release, so a PR
 
 The rule is recorded where implementers and reviewers read it, and names how to find the affected journeys.
 
+
+## Notes
+
+**2026-12-26T14:44:38Z**
+
+Recorded in docs/agent-memory/journey-subsets.md. No host-side search check: the two 2.2.0 failures were a format behind a predicate and arming timing, which no string search finds. scripts/pr-checks.sh prints a reminder when ui/lib or runtime-js/src change.

@@ -1,4 +1,5 @@
-# Checks on every pull request, each only when its part of the tree changed. The Rust tests run
+# Checks on every pull request, each only when its part of the tree changed (.github/ci-filters.yml).
+# Every command is a step of scripts/pr-checks.sh, which also runs these checks locally. The Rust tests run
 # their quick tier here (scripts/test.sh --quick), and the Kotlin unit tests run without the Rust
 # build; the rest of scripts/test.sh (pidroid-core's and pidroid-cli's integration tests, the
 # child-runtime and no-hooks passes, the Android build, the audits) runs in full.yml, on demand.
@@ -34,44 +35,9 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
-          filters: |
-            shared: &shared
-              - .github/workflows/ci.yml
-              - scripts/test.sh
-            core:
-              - *shared
-              - .github/actions/rust-tests/**
-              - core/**
-              - rust-toolchain.toml
-            js:
-              - *shared
-              - runtime-js/**
-              - core/bundle/**
-              - core/Cargo.lock
-              - rust-toolchain.toml
-            ui:
-              - *shared
-              - ui/lib/**
-              - ui/test/**
-              - ui/integration_test/**
-              - ui/pigeons/**
-              - ui/assets/**
-              # ui/test/about_page_test.dart renders them.
-              - docs/CHANGELOG.md
-              - docs/release/known-limits.md
-              - ui/pubspec.*
-              - ui/analysis_options.yaml
-              - mise.toml
-              - mise.lock
-            # The Kotlin unit tests also read the device-source declaration and its golden fixtures.
-            android:
-              - *shared
-              - ui/android/**
-              - ui/pubspec.*
-              - core/schema/device-sources*.json
-              - core/schema/tests/device/**
-              - mise.toml
-              - mise.lock
+          filters: .github/ci-filters.yml
+      # Fails when this file runs something scripts/pr-checks.sh, the local run of these checks, lacks.
+      - run: scripts/pr-checks.sh --self-check
 
   rust-format:
     name: rustfmt
@@ -82,9 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
-      - run: scripts/test.sh --only format --skip-flutter
-        env:
-          PIDROID_MIN_FREE_GB: "0"
+      - run: scripts/pr-checks.sh rustfmt
 
   rust-tests:
     name: Rust tests
@@ -106,25 +70,18 @@ jobs:
       - name: runtime-js checks
         if: needs.changes.outputs.js == 'true' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 20
-        working-directory: runtime-js
-        env:
-          PIDROID_BUNDLE_BIN: ${{ github.workspace }}/core/target/debug/pidroid-bundle
-        run: |
-          npm run typecheck
-          npm test
+        run: scripts/pr-checks.sh rust-runtime-js-checks
       # The core, then the tests, then the run: the cache keeps whatever was built before a failure.
       - name: Build the core
         timeout-minutes: 30
-        working-directory: core
-        run: cargo build --keep-going --workspace --features pidroid-core/test-hooks
+        run: scripts/pr-checks.sh rust-build
       # Every test binary, including those the quick tier does not run, so none fails to compile.
       - name: Build the tests
         timeout-minutes: 30
-        working-directory: core
-        run: cargo nextest run --no-run --workspace --features pidroid-core/test-hooks
+        run: scripts/pr-checks.sh rust-build-tests
       - name: Run the quick tier
         timeout-minutes: 40
-        run: scripts/test.sh --only workspace --skip-flutter --quick
+        run: scripts/pr-checks.sh rust-quick-tier
 
   runtime-js:
     name: runtime-js build and tests
@@ -149,15 +106,7 @@ jobs:
           save-if: true
       # The steps of scripts/test.sh's runtime-js section that need no pidroid-core build.
       - name: Build and test
-        working-directory: runtime-js
-        run: |
-          npm ci
-          (cd ../core && cargo build -p pidroid-bundle --features build --release)
-          npm run build
-          npm run build:conformance
-          npm run typecheck
-          npm test
-          npm run intl-audit
+        run: scripts/pr-checks.sh runtime-js
 
   flutter:
     name: Flutter format, analyze and test
@@ -181,20 +130,11 @@ jobs:
           cache: npm
           cache-dependency-path: runtime-js/package-lock.json
       - name: A2UI catalogs
-        working-directory: runtime-js
-        run: |
-          npm ci
-          npm run catalogs
+        run: scripts/pr-checks.sh flutter-catalogs
       # scripts/test.sh's ui section without the generated-code freshness checks, which need the
       # Rust toolchain and the codegen tools.
       - name: Format, analyze, test
-        working-directory: ui
-        run: |
-          flutter pub get
-          find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
-            xargs -0 dart format --output=none --set-exit-if-changed
-          flutter analyze
-          flutter test
+        run: scripts/pr-checks.sh flutter-checks
 
   kotlin:
     name: Kotlin unit tests
@@ -217,31 +157,11 @@ jobs:
           install_args: flutter android-sdk
           cache: true
           cache_key_prefix: mise-v1-kotlin
-      # No NDK: these tests build no native code. The mise tasks would otherwise install every tool in
-      # mise.toml first; only the two above are needed.
       - name: Android SDK and Flutter
-        env:
-          MISE_TASK_RUN_AUTO_INSTALL: "false"
-          PIDROID_ANDROID_NDK: "0"
-        run: |
-          mise run setup-android
-          mise run setup-flutter
-          (cd ui && flutter pub get)
+        run: scripts/pr-checks.sh kotlin-setup
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
-      # Both kinds of unit test (ui/android/TESTING.md): the plain JVM tests, then the Robolectric
-      # ones, as scripts/test.sh runs them. Neither needs the Rust libraries or the JS bundles; the
-      # dry run fails the job if a change makes either pull in the Rust build. The Robolectric run
-      # also compiles the Dart app (compileFlutterBuildDebug).
+      # The Robolectric run also compiles the Dart app (compileFlutterBuildDebug).
       - name: Unit tests
-        working-directory: ui/android
         env:
           GITHUB_TOKEN: ${{ secrets.ANYTYPE_PACKAGES_TOKEN || github.token }}
-        run: |
-          for kind in "" "-Ppidroid.robolectric"; do
-            tasks="$(./gradlew -q -m -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 $kind :app:testDebugUnitTest)"
-            if grep -n 'buildRust' <<<"$tasks"; then
-              echo "::error:::app:testDebugUnitTest ${kind:-(plain)} depends on the Rust build"
-              exit 1
-            fi
-            ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 $kind :app:testDebugUnitTest
-          done
+        run: scripts/pr-checks.sh kotlin-tests

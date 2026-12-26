@@ -18,7 +18,7 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Anytype](anytype.md): nothing from the owner's fork is committed
 - [Journey models](journey-models.md): device journeys default to a text-only model; desktop tests use Anthropic
 - [Adding an npm dependency](npm-deps-notices.md): the APK build generates the notices; test.sh holds the audit ignore list
-- [Journey subsets](journey-subsets.md): journeys build on earlier ones; a UI_ONLY subset needs its dependencies; handOver restarts
+- [Journey subsets](journey-subsets.md): a change to text, layout or approval cards runs the journeys that look for it; UI_ONLY needs dependencies
 - [Android refuses hard links](android-hard-links.md): link(2) is EACCES on device; fall back to rename_no_replace; KEEP_LOGCAT for core logs
 - [rustfmt and frb_hidden modules](rustfmt-hidden-modules.md): cargo fmt skips them; run rustfmt on the module files
 - [Prefilled base cache after a dist rebuild](prefilled-base-cache.md): npm run build makes base-cache stale; run pidroid-prefill before Rust tests that count base builds

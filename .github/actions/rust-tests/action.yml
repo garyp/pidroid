@@ -65,19 +65,7 @@ runs:
 
     # scripts/test.sh's runtime-js section without its typecheck and JS tests (the runtime-js job or the
     # Rust tests job's runtime-js checks run those). The intl audit writes dist/intl-usage.json, which
-    # tests/intl.rs reads. The bundler and the prefill tool are debug builds: they share their
-    # dependencies with the test build, where release builds would compile everything a second time,
-    # and the prefilled cache comes out the same.
+    # tests/intl.rs reads.
     - name: Build runtime-js
       shell: bash
-      working-directory: runtime-js
-      run: |
-        dist="$PWD/dist"
-        npm ci
-        (cd ../core && cargo build --keep-going -p pidroid-bundle --features build)
-        export PIDROID_BUNDLE_BIN="$PWD/../core/target/debug/pidroid-bundle"
-        npm run build
-        npm run build:conformance
-        npm run intl-audit
-        (cd ../core && cargo run -p pidroid-core --bin pidroid-prefill \
-          --features convert-child,in-process-runtime -- "$dist/base" "$dist")
+      run: scripts/pr-checks.sh rust-runtime-js

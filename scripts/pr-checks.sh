@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+# The PR checks of .github/workflows/ci.yml, run by CI step by step and locally as one command.
+# Which jobs a change needs comes from .github/ci-filters.yml, which CI reads too.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FILTERS="$ROOT/.github/ci-filters.yml"
+# The local jobs, and the steps of them that ci.yml and the rust-tests action call one by one.
+JOBS="rustfmt rust runtime-js flutter kotlin"
+STEPS="rust-runtime-js rust-runtime-js-checks rust-build rust-build-tests rust-quick-tier flutter-catalogs flutter-checks kotlin-setup kotlin-tests"
+
+usage() {
+  printf '%s\n' \
+    "usage: scripts/pr-checks.sh                 run the PR checks the branch's changes need (against origin/main)" \
+    "       scripts/pr-checks.sh --list          print those jobs without running them" \
+    "       scripts/pr-checks.sh NAME...         run these jobs or CI steps: $JOBS; $STEPS" \
+    "       scripts/pr-checks.sh --self-check    check that ci.yml runs nothing this script lacks"
+}
+
+# The patterns of filter $1, aliases expanded.
+patterns() {
+  awk -v want="$1" '
+    function add(g, v) { list[g, ++count[g]] = v }
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    /^[^[:space:]]/ {
+      name = $1; sub(/:$/, "", name)
+      if ($2 ~ /^&/) of[substr($2, 2)] = name
+      next
+    }
+    /^  - / {
+      p = $2
+      if (p ~ /^\*[a-z]/) { src = of[substr(p, 2)]; for (i = 1; i <= count[src]; i++) add(name, list[src, i]) }
+      else add(name, p)
+    }
+    END { for (i = 1; i <= count[want]; i++) print list[want, i] }
+  ' "$FILTERS"
+}
+
+# Whether path $1 matches filter $2. `**` crosses directories; `*` stays in one.
+matches() {
+  local path="$1" p re any=$'\001'
+  while IFS= read -r p; do
+    re="${p//./\\.}"
+    re="${re//\*\*/$any}"
+    re="${re//\*/[^/]*}"
+    re="${re//$any/.*}"
+    [[ "$path" =~ ^${re}$ ]] && return 0
+  done < <(patterns "$2")
+  return 1
+}
+
+# The files that differ from where the branch left origin/main, committed or not.
+changed_files() {
+  local base
+  if ! base="$(git -C "$ROOT" merge-base origin/main HEAD)"; then
+    echo "FAIL: no merge base with origin/main: run \`git fetch origin main\` (a shallow clone may need --deepen)" >&2
+    return 1
+  fi
+  git -C "$ROOT" diff --name-only --no-renames "$base"
+  git -C "$ROOT" ls-files --others --exclude-standard
+}
+
+# Sets core, js, ui and android to 1 for the filters that the changed files ($1) match.
+apply_filters() {
+  local f group
+  core="" js="" ui="" android=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    for group in core js ui android; do
+      if [ -z "${!group}" ] && matches "$f" "$group"; then printf -v "$group" 1; fi
+    done
+  done <<<"$1"
+}
+
+# The jobs ci.yml's `if:` conditions pick; `--self-check` pins those conditions.
+select_jobs() {
+  local out=()
+  if [ -n "$core" ]; then out+=(rustfmt rust); fi
+  if [ -n "$js" ] && [ -z "$core" ]; then out+=(runtime-js); fi
+  if [ -n "$ui" ] || [ -n "$js" ]; then out+=(flutter); fi
+  if [ -n "$android" ]; then out+=(kotlin); fi
+  echo "${out[*]:-}"
+}
+
+# Fails unless what was found ($2) is what this script mirrors ($3).
+expect() {
+  if [ "$2" != "$3" ]; then
+    printf 'FAIL: %s differ from what scripts/pr-checks.sh mirrors.\nexpected:\n%s\nfound:\n%s\n' "$1" "$3" "$2" >&2
+    return 1
+  fi
+}
+
+# Fails when ci.yml or the rust-tests action holds a job, condition or command that this script
+# does not mirror. A deliberate change to one of them changes the matching list here too.
+self_check() {
+  local ci="$ROOT/.github/workflows/ci.yml" action="$ROOT/.github/actions/rust-tests/action.yml" bad=0 line step
+  expect "ci.yml's jobs" \
+    "$(awk '/^jobs:/ { on = 1; next } on && /^  [a-z0-9_-]+:$/ { sub(/:$/, "", $1); print $1 }' "$ci")" \
+    "$(printf '%s\n' changes rust-format rust-tests runtime-js flutter kotlin)" || bad=1
+  # One line per `if:`, in file order.
+  expect "ci.yml's if: conditions" "$(sed -n 's/^ *if: //p' "$ci")" "$(printf '%s\n' \
+    "needs.changes.outputs.core == 'true' || github.event_name == 'workflow_dispatch'" \
+    "needs.changes.outputs.core == 'true' || github.event_name == 'workflow_dispatch'" \
+    "needs.changes.outputs.js == 'true' || github.event_name == 'workflow_dispatch'" \
+    "needs.changes.outputs.js == 'true' && needs.changes.outputs.core != 'true'" \
+    "needs.changes.outputs.ui == 'true' || needs.changes.outputs.js == 'true' || github.event_name == 'workflow_dispatch'" \
+    "needs.changes.outputs.android == 'true' || github.event_name == 'workflow_dispatch'")" || bad=1
+  expect "the filters in ci-filters.yml" "$(sed -n 's/^\([a-z_-]*\):.*/\1/p' "$FILTERS")" \
+    "$(printf '%s\n' shared core js ui android)" || bad=1
+  # Every command of ci.yml is this script, apart from installing the Rust toolchain.
+  while IFS= read -r line; do
+    case "$line" in
+      "rustup toolchain install" | "scripts/pr-checks.sh --self-check") ;;
+      "scripts/pr-checks.sh "*)
+        step="${line#scripts/pr-checks.sh }"
+        if [[ " $JOBS $STEPS " != *" $step "* ]]; then echo "FAIL: ci.yml runs the unknown step $step" >&2; bad=1; fi
+        ;;
+      *) echo "FAIL: ci.yml runs '$line' directly: make it a step of scripts/pr-checks.sh" >&2; bad=1 ;;
+    esac
+  done < <(sed -n 's/^ *\(- \)\{0,1\}run: //p' "$ci")
+  # The action frees disk space, sets the build settings and installs Rust itself; the rest is here.
+  expect "the rust-tests action's run steps" \
+    "$(awk '/^    - (name|uses):/ { name = $0; sub(/^    - (name|uses): /, "", name) } /^      run:/ { print name }' "$action")" \
+    "$(printf '%s\n' "Free disk space" "Build settings" "Rust" "Build runtime-js")" || bad=1
+  if ! grep -q '^      run: scripts/pr-checks.sh rust-runtime-js$' "$action"; then
+    echo "FAIL: the rust-tests action does not build runtime-js through scripts/pr-checks.sh" >&2
+    bad=1
+  fi
+  return "$bad"
+}
+
+# The build settings of scripts/test.sh, so each step reuses what the ones before it built.
+rust_env() {
+  export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+  export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+  export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-symbols}"
+  export PIDROID_MIN_FREE_GB="${PIDROID_MIN_FREE_GB:-0}"
+}
+
+# Runs one job or step. Each body is a subshell, so its directory and variables stay in it; `set -e`
+# holds inside as long as no caller tests the result.
+run() {
+  echo "===== $1: $(git -C "$ROOT" rev-parse --short HEAD) ====="
+  case "$1" in
+    rustfmt) (rust_env; "$ROOT/scripts/test.sh" --only format --skip-flutter) ;;
+    rust-runtime-js) (
+      # The runtime-js tree the Rust tests read. Debug host tools share their dependencies with the
+      # test build, and the prefilled bytecode cache comes out the same.
+      rust_env
+      cd "$ROOT/runtime-js"
+      dist="$ROOT/runtime-js/dist"
+      npm ci
+      (cd ../core && cargo build --keep-going -p pidroid-bundle --features build)
+      export PIDROID_BUNDLE_BIN="$ROOT/core/target/debug/pidroid-bundle"
+      npm run build
+      npm run build:conformance
+      npm run intl-audit
+      (cd ../core && cargo run -p pidroid-core --bin pidroid-prefill \
+        --features convert-child,in-process-runtime -- "$dist/base" "$dist")
+    ) ;;
+    rust-runtime-js-checks) (
+      # Before rust-build, which builds pidroid-bundle without its bundler.
+      cd "$ROOT/runtime-js"
+      export PIDROID_BUNDLE_BIN="$ROOT/core/target/debug/pidroid-bundle"
+      npm run typecheck
+      npm test
+    ) ;;
+    rust-build) (rust_env; cd "$ROOT/core"; cargo build --keep-going --workspace --features pidroid-core/test-hooks) ;;
+    # Every test binary, including those the quick tier does not run, so none fails to compile.
+    rust-build-tests) (rust_env; cd "$ROOT/core"; cargo nextest run --no-run --workspace --features pidroid-core/test-hooks) ;;
+    rust-quick-tier) (rust_env; "$ROOT/scripts/test.sh" --only workspace --skip-flutter --quick) ;;
+    rust)
+      run rust-runtime-js
+      # CI runs these in the Rust job when runtime-js is affected too; a job named by hand runs them.
+      if [ -n "${js-1}" ]; then run rust-runtime-js-checks; fi
+      run rust-build
+      run rust-build-tests
+      run rust-quick-tier
+      ;;
+    runtime-js) (
+      # For a runtime-js change that leaves core alone (else `rust` covers it).
+      rust_env
+      cd "$ROOT/runtime-js"
+      npm ci
+      (cd ../core && cargo build -p pidroid-bundle --features build --release)
+      npm run build
+      npm run build:conformance
+      npm run typecheck
+      npm test
+      npm run intl-audit
+    ) ;;
+    flutter-catalogs) (cd "$ROOT/runtime-js"; npm ci; npm run catalogs) ;;
+    flutter-checks) (
+      cd "$ROOT/ui"
+      flutter pub get
+      find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
+        xargs -0 dart format --output=none --set-exit-if-changed
+      flutter analyze
+      flutter test
+    ) ;;
+    flutter)
+      run flutter-catalogs
+      run flutter-checks
+      ;;
+    kotlin-setup) (
+      # No NDK: these tests build no native code. The mise tasks would otherwise install every tool
+      # in mise.toml first.
+      cd "$ROOT"
+      export MISE_TASK_RUN_AUTO_INSTALL=false PIDROID_ANDROID_NDK=0
+      mise run setup-android
+      mise run setup-flutter
+      cd ui
+      flutter pub get
+    ) ;;
+    kotlin-tests) (
+      # Both kinds of unit test (ui/android/TESTING.md). Neither needs the Rust libraries or the JS
+      # bundles; the dry run fails if a change makes either pull in the Rust build.
+      cd "$ROOT/ui/android"
+      for kind in "" "-Ppidroid.robolectric"; do
+        # shellcheck disable=SC2086
+        tasks="$(./gradlew -q -m -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 $kind :app:testDebugUnitTest)"
+        if grep -n 'buildRust' <<<"$tasks"; then
+          echo "::error:::app:testDebugUnitTest ${kind:-(plain)} depends on the Rust build"
+          exit 1
+        fi
+        # shellcheck disable=SC2086
+        ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 $kind :app:testDebugUnitTest
+      done
+    ) ;;
+    kotlin)
+      run kotlin-setup
+      run kotlin-tests
+      ;;
+  esac
+}
+
+LIST=0
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  --self-check)
+    self_check
+    echo "ci.yml matches scripts/pr-checks.sh"
+    exit 0
+    ;;
+  --list) LIST=1 ;;
+  -*) usage >&2; exit 2 ;;
+  *)
+    for name in "$@"; do
+      if [[ " $JOBS $STEPS " != *" $name "* ]]; then echo "FAIL: unknown job or step $name" >&2; usage >&2; exit 2; fi
+    done
+    ;;
+esac
+
+# Locally the tools come from mise when it is installed; CI's jobs set up their own.
+if [ -z "${GITHUB_ACTIONS:-}" ] && [ -z "${PIDROID_PR_CHECKS_IN_MISE:-}" ] && [ "$LIST" = 0 ]; then
+  export PATH="$PATH:$HOME/.local/bin"
+  if command -v mise >/dev/null; then
+    export MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0 CI=true PIDROID_PR_CHECKS_IN_MISE=1
+    cd "$ROOT"
+    exec mise exec -- "$ROOT/scripts/pr-checks.sh" "$@"
+  fi
+fi
+
+if [ $# -gt 0 ] && [ "$LIST" = 0 ]; then
+  for name in "$@"; do run "$name"; done
+  exit 0
+fi
+
+files="$(changed_files)"
+apply_filters "$files"
+jobs="$(select_jobs)"
+echo "PR checks for $(git -C "$ROOT" rev-parse --short HEAD): ${jobs:-none}"
+# Device journeys run only at release, so a change to what they look for is checked by hand.
+if grep -qE '^(ui/lib|runtime-js/src)/' <<<"$files"; then
+  echo "NOTE: if this changes text, layout or approval cards, run the matching device journeys:"
+  echo "      docs/agent-memory/journey-subsets.md"
+fi
+[ "$LIST" = 1 ] && exit 0
+if ! git -C "$ROOT" diff --quiet HEAD; then echo "NOTE: uncommitted changes are included"; fi
+self_check
+for name in $jobs; do run "$name"; done
+echo "===== PR checks passed: ${jobs:-none needed} ($(git -C "$ROOT" rev-parse --short HEAD)) ====="
