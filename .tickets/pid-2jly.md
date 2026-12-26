@@ -16,7 +16,9 @@ Chosen by the owner's rules for 2.2.0: every open P1 that is a product bug, then
 
 Release gate: pid-b9p5 (the one P1 bug) and pid-mbyo (promised by the owner for this release, 2026-12-25). The other children go in if they are done by then. Children carry the tag conversation-and-approvals. Work starts once 2.2.0 is released (each child depends on pid-40lr), except pid-mbyo, which is already in review and merges after the release.
 
-For every child: shown working on a run.cloud emulator, data written by 2.2.0 still opens (AGENTS.md, 'Data compatibility'), and a release-note line. The product manager judges whether it works and whether the implementer's own choices fit the product direction; the implementer lists those choices in the PR.
+For every child: shown working on a run.cloud emulator, data written by 2.2.0 still opens (AGENTS.md, 'Data compatibility'), and a release-note line.
+
+Testing before a merge stays lean (owner, 2026-12-26): only the usual PR checks for the changed files, run locally, plus the emulator run that shows the change working. Full test runs and update checks from the released 2.2.0 build belong to the release, not to each PR, unless a PR changes something that specifically needs them. 'Data written by 2.2.0 still opens' is met before a merge by the migration's own test where a stored format changes; the update on an emulator is a release check. The product manager judges whether it works and whether the implementer's own choices fit the product direction; the implementer lists those choices in the PR.
 
 ## Groups
 
