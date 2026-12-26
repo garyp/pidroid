@@ -2,7 +2,7 @@
 id: pid-mbyo
 status: in_progress
 deps: [pid-40lr]
-links: [pid-tv97, pid-uh8i]
+links: [pid-tv97, pid-uh8i, pid-o2ox]
 created: 2026-12-25T22:14:45Z
 type: feature
 priority: 2
@@ -35,3 +35,7 @@ Product acceptance (2026-12-25): accepted, with three additions: show in Setting
 **2026-12-25T23:37:57Z**
 
 2026-12-25: product accepted PR 228 at 8166be03. Before merge, after 2.2.0: (1) emulator update from the released 2.2.0 APK with a picture of the Settings row naming the wrapped tools, sent to the product manager thread; (2) scripts/test.sh on the final commit. Leave 2.2.0's 'stopped' Inbox notice alone.
+
+**2026-12-26T07:49:43Z**
+
+2026-12-26, owner: the update check from 2.2.0 moves to the release (pid-o2ox) and no longer blocks the merge; a full scripts/test.sh run is not required. Merge after 2.2.0, with the PR's CI checks green (or the affected tests rerun locally on the final commit).
