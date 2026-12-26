@@ -418,7 +418,7 @@ export function rendersOf(entry: EntryRecord): RenderDetails[] {
 }
 
 // A script's `tools.render_ui` is a nested call: its result goes back to the script and never enters the transcript
-// (pi-durable 1.11.0 `harness/types.d.ts` `executeTool`: "Its result returns here instead of entering the transcript";
+// (pi-durable 1.12.0 `harness/types.d.ts` `executeTool`: "Its result returns here instead of entering the transcript";
 // the result "retires with the caller"), so the feed could not show it. The codemode built-in therefore wraps the
 // `codemode` tool's `executeTool` (`recordCodemodeRenders`): each successful nested `render_ui` is kept for the script's
 // own later calls (its recording in `running`) and added to the script's result as `details.renders`, which the feed

@@ -4,7 +4,7 @@
 // `tools.<name>`; and the `mcp_servers` system prompt section that lists the servers (section.ts). Ported from
 // pi-coding-agent 1.8.0 `dist/extensions/mcp/index.js`: `registerTools` (L281–330: the namespace, names and
 // definitions), the `tool_call` wait (L1042–1069, `waitForServers` L503–524; `DEFAULT_STARTUP_WAIT_MS` L40) and the
-// section (L1031–1040). Upstream's namespace `aliases` is left out: Durable 1.11.0's `ToolNamespace` has none
+// section (L1031–1040). Upstream's namespace `aliases` is left out: Durable 1.12.0's `ToolNamespace` has none
 // (`dist/harness/types.d.ts` L493–498).
 //
 // Rust owns the configuration and every check (plan 2e Tasks 3 and 4): `mcp_config` lists the servers that are on and

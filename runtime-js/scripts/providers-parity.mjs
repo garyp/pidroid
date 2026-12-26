@@ -1,10 +1,10 @@
-// Records pi-coding-agent 1.11.0's custom-model defaults into test/fixtures/providers/model-from-json-1.11.0.json, which
+// Records pi-coding-agent 1.12.0's custom-model defaults into test/fixtures/providers/model-from-json-1.12.0.json, which
 // test/providers.test.mjs compares PiDroid's `customModel` (src/providers.ts) against (plan 2g Task 1). The package is
 // never a dependency: only this recorded output is committed.
 //
 // Obtain upstream as for scripts/templates-parity.mjs (any scratch directory outside the repository):
-//   npm pack @earendil-works/pi-coding-agent@1.11.0
-//   mkdir up && tar xzf earendil-works-pi-coding-agent-1.11.0.tgz -C up
+//   npm pack @earendil-works/pi-coding-agent@1.12.0
+//   mkdir up && tar xzf earendil-works-pi-coding-agent-1.12.0.tgz -C up
 //   (cd up/package && npm install --omit=dev --ignore-scripts)
 // Then, from runtime-js/:
 //   node scripts/providers-parity.mjs <path to up/package>
@@ -18,12 +18,12 @@ import { pathToFileURL } from "node:url";
 
 const packDir = process.argv[2];
 if (!packDir) {
-  console.error("usage: node scripts/providers-parity.mjs <path to the extracted, installed pi-coding-agent 1.11.0 package>");
+  console.error("usage: node scripts/providers-parity.mjs <path to the extracted, installed pi-coding-agent 1.12.0 package>");
   process.exit(2);
 }
 const pkg = JSON.parse(fs.readFileSync(path.join(packDir, "package.json"), "utf8"));
-if (pkg.name !== "@earendil-works/pi-coding-agent" || pkg.version !== "1.11.0") {
-  console.error(`expected @earendil-works/pi-coding-agent 1.11.0, found ${pkg.name} ${pkg.version}`);
+if (pkg.name !== "@earendil-works/pi-coding-agent" || pkg.version !== "1.12.0") {
+  console.error(`expected @earendil-works/pi-coding-agent 1.12.0, found ${pkg.name} ${pkg.version}`);
   process.exit(2);
 }
 const { composeModelProvider } = await import(pathToFileURL(path.resolve(packDir, "dist/core/provider-composer.js")).href);
@@ -45,7 +45,7 @@ const cases = CASES.map(({ label, model }) => {
   const [m] = provider.getModels();
   return { label, providerId: PROVIDER, baseUrl: BASE_URL, input: model, upstream: Object.fromEntries(FIELDS.map(f => [f, m[f]])) };
 });
-const out = path.resolve("test/fixtures/providers/model-from-json-1.11.0.json");
+const out = path.resolve("test/fixtures/providers/model-from-json-1.12.0.json");
 fs.mkdirSync(path.dirname(out), { recursive: true });
-fs.writeFileSync(out, JSON.stringify({ source: "@earendil-works/pi-coding-agent@1.11.0 dist/core/provider-composer.js modelFromJson", cases }, null, 2) + "\n");
+fs.writeFileSync(out, JSON.stringify({ source: "@earendil-works/pi-coding-agent@1.12.0 dist/core/provider-composer.js modelFromJson", cases }, null, 2) + "\n");
 console.log(`wrote ${out}: ${cases.length} cases`);

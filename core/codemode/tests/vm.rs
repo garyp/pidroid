@@ -1,4 +1,4 @@
-//! The codemode VM (plan 2c Task 1, the spike): upstream pi-codemode 1.11.0's prelude on a native
+//! The codemode VM (plan 2c Task 1, the spike): upstream pi-codemode 1.12.0's prelude on a native
 //! rquickjs VM with upstream's deterministic semantics.
 //!
 //! The ported cases follow upstream's `packages/codemode/test/deterministic.test.ts` (pi repo
@@ -28,7 +28,7 @@ const STARTED_AT: f64 = 1_768_471_200_000.0;
 const PINNED_SEED_ZERO: [f64; 2] = [0.6711372530266764, 0.7258461452833667];
 /// The first `Math.random()` with seed 1 (deterministic.test.ts L410).
 const PINNED_FIRST_RANDOM: f64 = 0.34227450605335275;
-/// FNV-1a (UTF-16 code units, as `vm.js` L46–54 computes `PRELUDE_HASH`) of pi-codemode 1.11.0's
+/// FNV-1a (UTF-16 code units, as `vm.js` L46–54 computes `PRELUDE_HASH`) of pi-codemode 1.12.0's
 /// `PRELUDE_SOURCE`, computed with Node from `dist/runtime/prelude-source.js`.
 const UPSTREAM_PRELUDE_HASH: &str = "2b8d5cf1";
 

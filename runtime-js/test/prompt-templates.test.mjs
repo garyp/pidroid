@@ -1,6 +1,6 @@
 // The prompt template format (plan 2f Task 1): `builtins/prompt-templates/format.ts`, a port of pi-coding-agent
 // 1.8.0's `dist/core/prompt-templates.js`. The parity cases are recorded from the real package by
-// `scripts/templates-parity.mjs` (see its header) into test/fixtures/prompt-templates/pi-1.11.0.json.
+// `scripts/templates-parity.mjs` (see its header) into test/fixtures/prompt-templates/pi-1.12.0.json.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -21,7 +21,7 @@ const F = await import(pathToFileURL(bundled).href);
 test.after(() => fs.rmSync(work, { recursive: true, force: true }));
 
 const root = path.resolve("test/fixtures/prompt-templates");
-const recorded = JSON.parse(fs.readFileSync(path.join(root, "pi-1.11.0.json"), "utf8"));
+const recorded = JSON.parse(fs.readFileSync(path.join(root, "pi-1.12.0.json"), "utf8"));
 
 test("parse_args_matches_upstream", () => {
   assert.ok(recorded.parse.length >= 12);
