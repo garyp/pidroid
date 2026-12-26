@@ -607,17 +607,21 @@ Future<void> goTo(WidgetTester tester, String destination) async {
   await tester.pump(const Duration(milliseconds: 500)); // the page transition
   final page = find.byType(ConversationListPage);
   if (page.evaluate().isEmpty) return;
-  final shown = find.descendant(
-    of: page,
-    matching: find.byWidgetPredicate(
-      (w) => w is ConversationTile && w.selected,
-    ),
-  );
-  final tiles = find.descendant(
-    of: page,
-    matching: find.byType(ConversationTile),
-  );
-  await tap(tester, shown.evaluate().isEmpty ? tiles.first : shown);
+  final id = _conv?.conversationId ?? '';
+  var row = find.descendant(of: page, matching: find.byKey(ValueKey(id)));
+  if (id.isEmpty) {
+    row = find
+        .descendant(of: page, matching: find.byType(ConversationTile))
+        .first;
+  } else {
+    // The list is lazy: an older conversation may be off screen.
+    await scrollTo(
+      tester,
+      row,
+      find.descendant(of: page, matching: find.byType(ListView)),
+    );
+  }
+  await tap(tester, row);
   await waitUntil(
     tester,
     () => page.evaluate().isEmpty,
