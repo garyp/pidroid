@@ -84,3 +84,7 @@ Owner, 2026-12-26: checks before 2.2.0 are skipped ("I'm ok skipping those check
 **2026-12-26T14:49:46Z**
 
 Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.
+
+**2026-12-26T16:47:18Z**
+
+Seen twice more on 2026-12-26 on a run.cloud emulator, debug APK of main near 41724b04 plus the own-code work (pid-b99w, pid-xeuj, pid-d25a), each recovered by waiting or relaunching. (1) 16:33 UTC, first model picker after saving a key, keyboard up, before any git or proposal call. ANR log: 194% kernel over 18 s; RenderThread 95% and 1.raster 90% kernel in the sample, memory and CPU pressure low. Same signature as the earlier trace. (2) 17:44 UTC (emulator clock), Back with the keyboard up then the drawer, after a proposal; no ANR log kept. Not from those changes: (1) ran none of their code, and neither touches the UI thread (the clone runs in the runtime process, the new check on a blocking task). main was not rerun; the table above records it freezing there.
