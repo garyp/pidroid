@@ -566,3 +566,57 @@ async fn proposing_what_already_runs_says_so() {
     );
     within("close", agent.close()).await.unwrap();
 }
+
+/// Installs `overlay` as a generation from a commit no proposal here descends from, and returns its id.
+fn install_change(dir: &Path, description: &str, bytes: &[u8]) -> u64 {
+    let m = manifest(dir);
+    let mut o = Overlay::default();
+    o.files.insert(
+        FILE.into(),
+        OverlayEntry::Edited {
+            bytes: bytes.to_vec(),
+            base_hash: m.files[FILE].clone(),
+        },
+    );
+    let meta = GenMeta {
+        base_commit: m.repo_commit.clone(),
+        commit: "1".repeat(40),
+        interface: m.interface_version,
+        created_ms: 1,
+        smoke: SmokeResults { results: vec![] },
+        snapshot_digest: "d".into(),
+        description: description.into(),
+    };
+    GenerationStore::open(dir).unwrap().install(&o, meta).unwrap()
+}
+
+#[tokio::test]
+async fn the_card_says_which_installed_or_waiting_change_a_proposal_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agent, _s) = start(
+        dir.path(),
+        vec![propose("first"), propose("second"), propose("third")],
+    )
+    .await;
+    commit_append(dir.path(), FILE, "\n// by the agent\n");
+    let id = install_change(dir.path(), "Louder beeps", b"// louder\n");
+    step(&agent, 0).await;
+    let left = card_of(&agent).leaves_out.clone().expect("left out");
+    assert_eq!((left.description.as_str(), left.waiting), ("Louder beeps", false));
+
+    // The same change, set aside to be checked against an updated PiDroid.
+    GenerationStore::open(dir.path()).unwrap().activate(None).unwrap();
+    let record = dir.path().join("js/overlay/reconcile-deferred.json");
+    std::fs::write(&record, id.to_string()).unwrap();
+    step(&agent, 1).await;
+    let left = card_of(&agent).leaves_out.clone().expect("left out");
+    assert_eq!((left.description.as_str(), left.waiting), ("Louder beeps", true));
+
+    // A commit that has the change's files loses nothing.
+    let work = working_copy(dir.path());
+    std::fs::write(work.join("runtime-js").join(FILE), "// louder\n").unwrap();
+    git(&work, &["commit", "-q", "-am", "Carry it"]);
+    step(&agent, 2).await;
+    assert_eq!(card_of(&agent).leaves_out, None);
+    within("close", agent.close()).await.unwrap();
+}

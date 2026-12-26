@@ -442,7 +442,7 @@ impl GenerationStore {
         crate::datadir::sync_dir(&dir)
     }
 
-    fn read_generation(&self, id: u64) -> io::Result<(Overlay, GenMeta)> {
+    pub(crate) fn read_generation(&self, id: u64) -> io::Result<(Overlay, GenMeta)> {
         let dir = self.gen_dir(id);
         let meta: GenMeta = serde_json::from_slice(&std::fs::read(dir.join(META_FILE))?)
             .map_err(|e| invalid(format!("generation {id} meta: {e}")))?;

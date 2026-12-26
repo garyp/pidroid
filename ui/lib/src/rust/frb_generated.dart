@@ -5562,8 +5562,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSourceProposal dco_decode_ui_source_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 14)
-      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return UiSourceProposal(
       id: dco_decode_String(arr[0]),
       description: dco_decode_String(arr[1]),
@@ -5579,6 +5579,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       messages: dco_decode_list_String(arr[11]),
       outsideSrc: dco_decode_i_64(arr[12]),
       createdMs: dco_decode_opt_box_autoadd_i_64(arr[13]),
+      leftOut: dco_decode_opt_String(arr[14]),
+      leftOutWaiting: dco_decode_bool(arr[15]),
     );
   }
 
@@ -8109,6 +8111,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_messages = sse_decode_list_String(deserializer);
     var var_outsideSrc = sse_decode_i_64(deserializer);
     var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_leftOut = sse_decode_opt_String(deserializer);
+    var var_leftOutWaiting = sse_decode_bool(deserializer);
     return UiSourceProposal(
       id: var_id,
       description: var_description,
@@ -8124,6 +8128,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       messages: var_messages,
       outsideSrc: var_outsideSrc,
       createdMs: var_createdMs,
+      leftOut: var_leftOut,
+      leftOutWaiting: var_leftOutWaiting,
     );
   }
 
@@ -10333,6 +10339,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_String(self.messages, serializer);
     sse_encode_i_64(self.outsideSrc, serializer);
     sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
+    sse_encode_opt_String(self.leftOut, serializer);
+    sse_encode_bool(self.leftOutWaiting, serializer);
   }
 
   @protected

@@ -3477,6 +3477,12 @@ class UiSourceProposal {
   /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
   final PlatformInt64? createdMs;
 
+  /// The description of an earlier change of the user's that installing this one would lose; `None` when it loses none.
+  final String? leftOut;
+
+  /// That earlier change is not running: it waits to be checked against an updated PiDroid.
+  final bool leftOutWaiting;
+
   const UiSourceProposal({
     required this.id,
     required this.description,
@@ -3492,6 +3498,8 @@ class UiSourceProposal {
     required this.messages,
     required this.outsideSrc,
     this.createdMs,
+    this.leftOut,
+    required this.leftOutWaiting,
   });
 
   @override
@@ -3509,7 +3517,9 @@ class UiSourceProposal {
       commit.hashCode ^
       messages.hashCode ^
       outsideSrc.hashCode ^
-      createdMs.hashCode;
+      createdMs.hashCode ^
+      leftOut.hashCode ^
+      leftOutWaiting.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3529,7 +3539,9 @@ class UiSourceProposal {
           commit == other.commit &&
           messages == other.messages &&
           outsideSrc == other.outsideSrc &&
-          createdMs == other.createdMs;
+          createdMs == other.createdMs &&
+          leftOut == other.leftOut &&
+          leftOutWaiting == other.leftOutWaiting;
 }
 
 /// A surface pinned to Home, in Home order.

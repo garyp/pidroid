@@ -623,6 +623,10 @@ pub struct UiSourceProposal {
     pub outside_src: i64,
     /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
     pub created_ms: Option<i64>,
+    /// The description of an earlier change of the user's that installing this one would lose; `None` when it loses none.
+    pub left_out: Option<String>,
+    /// That earlier change is not running: it waits to be checked against an updated PiDroid.
+    pub left_out_waiting: bool,
 }
 
 /// One kept generation of PiDroid's own code (Settings, PiDroid's own code).

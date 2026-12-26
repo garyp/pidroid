@@ -1834,6 +1834,8 @@ fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
         commit: c.commit.clone(),
         messages: c.messages.clone(),
         outside_src: to_i64(c.outside_src),
+        left_out: c.leaves_out.as_ref().map(|l| l.description.clone()),
+        left_out_waiting: c.leaves_out.as_ref().is_some_and(|l| l.waiting),
     }
 }
 

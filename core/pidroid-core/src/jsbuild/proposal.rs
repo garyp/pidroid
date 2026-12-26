@@ -26,11 +26,12 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
-use super::card::{card, SourceCard};
+use super::card::{card, LeftOut, SourceCard};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
 use super::overlay::{Overlay, OverlayEntry, OverlayError};
 use super::proposal_store::{ProposalStore, State};
+use super::reconcile::check_waiting;
 use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::capability::FsOp;
@@ -795,6 +796,47 @@ pub(crate) fn propose_commit(
     })
 }
 
+/// The change of the user's that installing `proposed` would lose: the one running, or else the one still waiting to be
+/// checked against an updated PiDroid. None when `proposed` descends from the commit that change was installed from, or
+/// has each of its files as that change does. An update's carried-over commits are such a change, so a branch without
+/// them is caught here.
+fn left_out(root: &Path, proposed: &ProposedCommit) -> Option<LeftOut> {
+    let store = GenerationStore::peek(root)?;
+    let (id, waiting) = match store.active_generation() {
+        Some(id) => (id, false),
+        None => (check_waiting(root)?, true),
+    };
+    let (overlay, meta) = store
+        .read_generation(id)
+        .map_err(|e| log::warn!(target: "pidroid::jsbuild", "reading generation {id}: {e}"))
+        .ok()?;
+    let built_on = || {
+        let repo = git::open_isolated(&store_dir(root)).ok()?;
+        let from = ObjectId::from_hex(meta.commit.as_bytes()).ok()?;
+        let to = ObjectId::from_hex(proposed.commit.as_bytes()).ok()?;
+        git::is_ancestor(&repo, from, to, MAX_COMMITS).ok()
+    };
+    let same = |a: &OverlayEntry, b: Option<&OverlayEntry>| match (a, b) {
+        (OverlayEntry::Deleted { .. }, Some(OverlayEntry::Deleted { .. })) => true,
+        (
+            OverlayEntry::Edited { bytes: a, .. } | OverlayEntry::New { bytes: a },
+            Some(OverlayEntry::Edited { bytes: b, .. } | OverlayEntry::New { bytes: b }),
+        ) => a == b,
+        _ => false,
+    };
+    let kept = overlay
+        .files
+        .iter()
+        .all(|(path, entry)| same(entry, proposed.overlay.files.get(path)));
+    if kept || built_on() == Some(true) {
+        return None;
+    }
+    Some(LeftOut {
+        description: meta.description,
+        waiting,
+    })
+}
+
 /// The current source: `src/` of the installed base with the active generation's overlay applied
 /// (the base alone when there is none, or when the active overlay no longer applies, which is
 /// logged), and the base's manifest. Also the active overlay, which a proposal is compared with.
@@ -955,7 +997,7 @@ pub(crate) fn propose_host_fn(
                     "The change was not proposed to the user, because the candidate did not pass: {why}\nFix the code, commit it and propose again."
                 ));
             }
-            let built =
+            let mut built =
                 card(&p.staged, &p.effective, &p.base, &report, &p.base_commit).map_err(|e| {
                     proposals.abandon(p.seq);
                     format!("The change was not proposed to the user: {e}")
@@ -965,6 +1007,8 @@ pub(crate) fn propose_host_fn(
                 .iter()
                 .map(|s| json!({"name": s.name, "ok": s.ok}))
                 .collect();
+            let (at, proposed) = (root.clone(), p.staged.proposed.clone());
+            built.leaves_out = blocking(move || Ok(left_out(&at, &proposed))).await?;
             let mut out = p.summary;
             out["smoke"] = Value::Array(smoke);
             if !proposals.publish(p.seq, built, report)? {
