@@ -361,7 +361,7 @@ async fn tool_name_collision_refused() {
     assert_turned_off(
         &agent,
         "collider",
-        "it failed to load: PiDroid has its own write tool. Ask the agent to rename this \
+        "it failed to load: PiDroid has its own write tool. Ask the assistant to rename this \
          extension's tool and install it again.",
     );
     let outcome = within("submit", agent.submit("write it", "r1", None))
@@ -390,7 +390,7 @@ async fn an_extension_with_a_file_tool_name_is_turned_off_and_kept() {
     assert_turned_off(
         &agent,
         "notes",
-        "PiDroid has its own delete tool. Ask the agent to rename this extension's tool \
+        "PiDroid has its own delete tool. Ask the assistant to rename this extension's tool \
          and install it again.",
     );
     assert_eq!(version(&agent, "notes").version, "1.0.0");
