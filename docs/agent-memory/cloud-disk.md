@@ -30,3 +30,6 @@ last-checked: 2026-12-26
   each, so one tree's build overwrites the other's test binaries, and a run tests the other branch's code. Give each
   worktree its own target with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_STRIP=symbols`
   (2026-12-26).
+- A `core/target` moved from another worktree fails to build: its build scripts keep that worktree's absolute paths
+  (`read .../schema/capabilities.schema.json: No such file or directory`). Delete `core/target/debug` and
+  `core/target/x86_64-linux-android` rather than moving them (2026-12-26).
