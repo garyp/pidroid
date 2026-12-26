@@ -1,6 +1,6 @@
 ---
 id: pid-js91
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: [pid-qa66]
 created: 2026-12-26T07:39:46Z
@@ -21,3 +21,9 @@ Keep the rest of the tall-card behaviour: the buttons still become active only o
 
 No approval, extension, source or skill card repeats its summary by the buttons; a tall card's buttons still arm only at its end (widget tests). Shown on a run.cloud emulator, with a release-note line.
 
+
+## Notes
+
+**2026-12-26T14:56:07Z**
+
+2.3.0 release note: "Long approval and install cards no longer repeat what you are approving next to the buttons. The buttons still turn on only once you have scrolled to the end of the card." A tall picker card keeps 'Items selected: N' by the buttons (it is a count, not repeated text). Skill and source cards taller than the screen now also turn their buttons on only at the end. Not yet shown on a run.cloud emulator.

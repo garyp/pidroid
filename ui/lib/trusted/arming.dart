@@ -21,8 +21,8 @@ class Arming {
 /// "Fully on screen" is checked after each frame against the screen and every enclosing
 /// viewport (no visibility package): the card's whole box shows, or, for a card taller than
 /// the space it scrolls in, it fills that space. A card with [armsAtEnd] taller than the space
-/// also counts when its end (where the buttons are) shows and takes at least half of the space;
-/// with a [summaryKey] it counts only there, with that box on screen if it can fit. A card in a hidden tab ([Visibility.of]) or
+/// counts instead only when its end (where the buttons are) shows and takes at least half of
+/// the space. A card in a hidden tab ([Visibility.of]) or
 /// under another route ([ModalRoute.isCurrentOf]) is not on screen, nor is one whose route is
 /// still animating in, nor any card while the app is not resumed: an unfinished count stops
 /// then, and starts again from the next frame in which the card is fully on screen. The check
@@ -43,15 +43,10 @@ class ArmedButtons extends StatefulWidget {
     required this.builder,
     this.shieldHost,
     this.armsAtEnd = false,
-    this.summaryKey,
   });
 
-  /// A tall card may arm when only its end shows. Only for a card whose visible end says what
-  /// is being approved in the app's or the proposal's terms.
+  /// A tall card arms only once its end, with the buttons, shows.
   final bool armsAtEnd;
-
-  /// The box by the buttons that repeats what is being approved on a tall card.
-  final GlobalKey? summaryKey;
 
   /// Where the card holds the overlay shield while it is on stage; `null`: no shield.
   final Host? shieldHost;
@@ -61,7 +56,7 @@ class ArmedButtons extends StatefulWidget {
 
   /// Builds the card; `armed` is false while its answer buttons must stay disabled. `tall`
   /// turns true, and stays so, once the card is taller than the space it scrolls in: the card
-  /// then repeats what is being approved by its buttons.
+  /// may then add by its buttons what the user can no longer see.
   final Widget Function(BuildContext context, bool armed, bool tall) builder;
 
   @override
@@ -174,8 +169,8 @@ class _ArmedButtonsState extends State<ArmedButtons>
     });
   }
 
-  /// The card's box shows whole, or, when taller than the space it is clipped to, fills it
-  /// or, as [ArmedButtons.armsAtEnd] and [ArmedButtons.summaryKey] say, shows its end.
+  /// The card's box shows whole or, when taller than the space it is clipped to, fills it;
+  /// with [ArmedButtons.armsAtEnd], a tall card shows its end instead.
   bool _fullyShown() {
     if (!_onStage) return false;
     // Not while the app is in the background or behind a system screen.
@@ -212,7 +207,7 @@ class _ArmedButtonsState extends State<ArmedButtons>
     if (space.isEmpty || card.isEmpty) return false;
     const slack = 0.5;
     if (!_tall && card.height > space.height + slack) {
-      // The buttons move when the card adds its summary: count from the frame after.
+      // The buttons may move as the card adds to them: count from the frame after.
       setState(() => _tall = true);
       return false;
     }
@@ -220,29 +215,13 @@ class _ArmedButtonsState extends State<ArmedButtons>
     if (shown.isEmpty) return false;
     if (shown.width + slack < _min(card.width, space.width)) return false;
     final tall = card.height > space.height + slack;
-    final fills = shown.height + slack >= _min(card.height, space.height);
     // Scrolled to its end, a tall card stops short of filling the space: padding or later
     // content shows below it.
-    final atEnd =
-        tall &&
-        card.bottom <= space.bottom + slack &&
-        shown.height >= space.height / 2;
-    if (!widget.armsAtEnd) return fills;
-    if (widget.summaryKey case final key? when tall) {
-      // Only where the buttons show, with what they answer beside them.
-      return atEnd && _summaryShown(key, space, card.bottom);
+    if (tall && widget.armsAtEnd) {
+      return card.bottom <= space.bottom + slack &&
+          shown.height >= space.height / 2;
     }
-    return fills || atEnd;
-  }
-
-  /// The summary does not start above `space`, unless it and what follows it, down to
-  /// [cardBottom], cannot fit there at all: its last lines, by the buttons, then suffice.
-  bool _summaryShown(GlobalKey key, Rect space, double cardBottom) {
-    final box = key.currentContext?.findRenderObject();
-    if (box is! RenderBox || !box.hasSize) return false;
-    final top = box.localToGlobal(Offset.zero).dy;
-    const slack = 0.5;
-    return top >= space.top - slack || cardBottom - top > space.height + slack;
+    return shown.height + slack >= _min(card.height, space.height);
   }
 
   static double _min(double a, double b) => a < b ? a : b;
