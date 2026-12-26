@@ -32,4 +32,4 @@ last-checked: 2026-12-26
   (2026-12-26).
 - A `core/target` moved from another worktree fails to build: its build scripts keep that worktree's absolute paths
   (`read .../schema/capabilities.schema.json: No such file or directory`). Delete `core/target/debug` and
-  `core/target/x86_64-linux-android` rather than moving them (2026-12-26).
+  `core/target/x86_64-linux-android` and `core/target/release` rather than moving them (2026-12-26).
