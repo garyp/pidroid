@@ -1,6 +1,6 @@
 ---
 id: pid-b99w
-status: open
+status: in_progress
 deps: [pid-40lr]
 links: []
 created: 2026-12-19T16:36:24Z
