@@ -1,6 +1,6 @@
 ---
 id: pid-gbuu
-status: in_progress
+status: closed
 deps: [pid-40lr, pid-adkm, pid-jbtb]
 links: [pid-2jgo]
 created: 2026-12-26T08:17:36Z
@@ -55,3 +55,7 @@ A call waiting on its card during the update does not carry over. `git` must ref
 - pid-jbtb's journey uses `args.pullRequest`, so this ticket updates its steps. Its mock server should not need to change.
 
 **Release.** Keep it in 2.3.0, not as a gate. Move it out if the design grows to grouping requests on a card, or to more GitHub features than opening and updating a pull request.
+
+**2026-12-26T17:45:09Z**
+
+Done: the github tool (openPullRequest, updatePullRequest), one card per change. share_own_change passes on a run.cloud emulator (4 git cards, 2 github).

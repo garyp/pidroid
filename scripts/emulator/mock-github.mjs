@@ -1,5 +1,5 @@
 // A stand-in for github.com and api.github.com, for device checks that need no account: git smart HTTP (the runtime
-// tests' fixture over `git http-backend`) and the few pull request calls the `git` tool makes. A debug build sends
+// tests' fixture over `git http-backend`) and the few pull request calls the `git` and `github` tools make. A debug build sends
 // its GitHub traffic here after `pidroid-debug://github-mock?port=N` (see `tunnel.mjs`).
 //
 //   node scripts/emulator/mock-github.mjs [port] [token] [owner/repo] [checkout]
@@ -47,7 +47,7 @@ async function api(req, res, url) {
   if (req.method === "GET") {
     const head = url.searchParams.get("head");
     const base = url.searchParams.get("base");
-    return answer(res, 200, pulls.filter(p => `${OWNER}:${p.head}` === head && p.base === base));
+    return answer(res, 200, pulls.filter(p => `${OWNER}:${p.head}` === head && (base === null || p.base === base)));
   }
   const fields = await body(req);
   if (req.method === "POST" && number === undefined) {

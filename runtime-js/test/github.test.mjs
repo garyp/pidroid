@@ -1,0 +1,196 @@
+// The `github` built-in: pull requests over GitHub's REST API, with a stubbed `fetch` standing in for api.github.com.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { bundleNode } from "../build-plugin.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
+
+installFakeHost();
+useHost({});
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "github-tool-"));
+await bundleNode({
+  contents: [
+    'export { GitHub } from "./src/builtins/github/index.ts";',
+    'export { describeDerived } from "./src/derived.ts";',
+    'export { declarationOf, toolTraits } from "./src/approvals.ts";',
+  ].join("\n"),
+  out: path.join(tmp, "github.mjs"),
+});
+const m = await import(pathToFileURL(path.join(tmp, "github.mjs")).href);
+const tool = m.GitHub.tools.find(t => t.name === "github");
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+/** Runs the tool; `value` is the parsed result when it is JSON. */
+async function run(args) {
+  const res = await tool.execute(args, { details: async () => {} }, {});
+  const text = res.output.map(o => o.text).join("");
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {}
+  return { text, value, isError: res.isError === true };
+}
+
+/** Stubs `fetch` with `answer()` (`[status, json]`), recording each request. */
+async function withGitHub(answer, body) {
+  const real = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (u, init = {}) => {
+    const sent = init.body === undefined ? undefined : JSON.parse(init.body);
+    seen.push({ method: init.method, url: String(u), body: sent, headers: init.headers });
+    const [status, json] = answer();
+    return new Response(JSON.stringify(json), { status });
+  };
+  try {
+    await body(seen);
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+const open = { op: "openPullRequest", repository: "o/demo", head: "topic", base: "main", title: "T" };
+const update = { op: "updatePullRequest", repository: "o/demo", number: 9, title: "T" };
+const declared = args => m.declarationOf("github").declare(args, "/files", "c");
+
+test("registered_deferred_built_in", () => {
+  assert.equal(m.GitHub.name, "github");
+  assert.equal(tool.deferred, true);
+  assert.equal(tool.replay, "unsafe");
+  assert.equal(m.toolTraits("github").untrustedContent, true);
+  assert.deepEqual(m.describeDerived().builtins.github, ["github"]);
+});
+
+test("opening_a_pull_request_is_one_request_as_the_token", async () => {
+  await withGitHub(
+    () => [201, { html_url: "https://github.com/o/demo/pull/9", number: 9, title: "T" }],
+    async seen => {
+      const r = await run({ ...open, title: " T ", body: "B" });
+      assert.equal(r.isError, false, r.text);
+      assert.deepEqual(r.value, { pullRequest: { url: "https://github.com/o/demo/pull/9", number: 9, title: "T" } });
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].method, "POST");
+      assert.equal(seen[0].url, "https://api.github.com/repos/o/demo/pulls");
+      assert.deepEqual(seen[0].body, { title: "T", head: "topic", base: "main", body: "B" });
+      assert.equal(seen[0].headers.authorization, "Bearer pidroid-secret:github-token");
+    },
+  );
+});
+
+test("updating_sends_only_what_is_given", async () => {
+  await withGitHub(
+    () => [200, { html_url: "https://github.com/o/demo/pull/9", number: 9, title: "T" }],
+    async seen => {
+      const r = await run({ op: "updatePullRequest", repository: "o/demo", number: 9, body: "" });
+      assert.equal(r.isError, false, r.text);
+      assert.deepEqual(
+        seen.map(s => [s.method, s.url, s.body]),
+        [["PATCH", "https://api.github.com/repos/o/demo/pulls/9", { body: "" }]],
+      );
+    },
+  );
+});
+
+// The method and address are what a permission saved for the pull request requests names.
+test("declares_the_one_request_and_says_what_it_does", () => {
+  const nets = reqs => reqs.map(r => `${r.verb} ${r.args.method} ${r.args.url}`);
+  assert.deepEqual(nets(declared(open)), ["call POST https://api.github.com/repos/o/demo/pulls"]);
+  assert.deepEqual(nets(declared(update)), ["call PATCH https://api.github.com/repos/o/demo/pulls/9"]);
+  for (const r of [...declared(open), ...declared(update)]) assert.deepEqual(Object.keys(r.args).sort(), ["method", "url"]);
+  const { agentSays } = m.declarationOf("github");
+  assert.equal(agentSays(open), "Open a pull request on o/demo from topic into main");
+  assert.equal(agentSays(update), "Update pull request #9 of o/demo");
+});
+
+test("bad_arguments_are_refused_with_no_request_and_no_card", async () => {
+  await withGitHub(
+    () => [500, {}],
+    async seen => {
+      for (const args of [
+        { ...open, op: "closePullRequest" },
+        { ...open, repository: "o" },
+        { ...open, repository: "o/.." },
+        { ...open, repository: "../demo" },
+        { ...open, repository: "o/demo/pulls" },
+        { ...open, repository: "o/demo?x" },
+        { ...open, head: "" },
+        { ...open, head: "a b" },
+        { ...open, base: "x".repeat(201) },
+        { ...open, base: undefined },
+        { ...open, title: "  " },
+        { ...open, number: 3 },
+        { ...update, number: 0 },
+        { ...update, number: 1.5 },
+        { ...update, title: undefined },
+        { ...update, title: " " },
+        { ...update, head: "x" },
+      ]) {
+        const r = await run(args);
+        assert.ok(r.isError, JSON.stringify(args));
+        assert.deepEqual(declared(args), [], JSON.stringify(args));
+      }
+      assert.equal(seen.length, 0);
+    },
+  );
+});
+
+test("says_what_github_said", async () => {
+  await withGitHub(
+    () => [422, { message: "Validation Failed", errors: [{ message: "A pull request already exists for o:topic." }] }],
+    async seen => {
+      const r = await run(open);
+      assert.ok(r.isError && r.text.includes("422") && r.text.includes("already exists"), r.text);
+      assert.match(r.text, /updatePullRequest/);
+      assert.equal(seen.length, 1);
+    },
+  );
+  await withGitHub(
+    () => [403, { message: "no" }],
+    async () => {
+      const r = await run(update);
+      assert.ok(r.isError && r.text.includes("403") && r.text.includes("Settings → Secrets"), r.text);
+    },
+  );
+});
+
+test("a_git_suffix_is_dropped_and_a_bare_error_names_its_field", async () => {
+  assert.equal(declared({ ...open, repository: "o/demo.git" })[0].args.url, "https://api.github.com/repos/o/demo/pulls");
+  await withGitHub(
+    () => [422, { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] }],
+    async () => {
+      const r = await run(open);
+      assert.ok(r.text.includes("head invalid"), r.text);
+    },
+  );
+});
+
+test("finding_the_open_pull_request_of_a_branch_is_one_read", async () => {
+  await withGitHub(
+    () => [200, [{ html_url: "https://github.com/o/demo/pull/9", number: 9, title: "T" }]],
+    async seen => {
+      const r = await run({ op: "findPullRequest", repository: "o/demo", head: "topic" });
+      assert.equal(r.isError, false, r.text);
+      assert.deepEqual(r.value, { openPullRequests: [{ url: "https://github.com/o/demo/pull/9", number: 9, title: "T" }] });
+      assert.deepEqual(
+        seen.map(s => [s.method, s.url, s.body]),
+        [["GET", "https://api.github.com/repos/o/demo/pulls?head=o%3Atopic&state=open", undefined]],
+      );
+    },
+  );
+});
+
+test("a_fork_branch_and_base_are_passed_through_and_declared", async () => {
+  const args = { op: "findPullRequest", repository: "o/demo", head: "me:topic", base: "main" };
+  const url = "https://api.github.com/repos/o/demo/pulls?head=me%3Atopic&base=main&state=open";
+  assert.deepEqual(declared(args).map(r => [r.verb, r.args.method, r.args.url]), [["read", "GET", url]]);
+  await withGitHub(
+    () => [200, []],
+    async seen => {
+      const r = await run(args);
+      assert.deepEqual(r.value, { openPullRequests: [] });
+      assert.equal(seen[0].url, url);
+    },
+  );
+});

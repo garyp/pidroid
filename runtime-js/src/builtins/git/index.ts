@@ -24,7 +24,6 @@ import {
   type Request,
 } from "../../approvals.ts";
 import { toolPath } from "../../tool-paths.ts";
-import { createPullRequest, isValidationError, openPullRequest, pullRequestUrl, updatePullRequest } from "./pull-request.ts";
 import { envFs } from "../../iso-fs.ts";
 import { addKeepingSymlinks, undoableFetch } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
@@ -48,11 +47,8 @@ const IDENTITY: Record<string, readonly string[]> = {
 /** Arguments the tool supplies itself; a caller may not. */
 const RESERVED = ["fs", "http", "dir", "gitdir", "onAuth", "corsProxy"];
 const AGENT = { name: "PiDroid agent", email: "agent@pidroid.invalid" };
-/** The tool's one operation that is not an isomorphic-git command. */
-const UPDATE_PR = "updatePullRequest";
 /** The most result text returned. */
 const MAX_OUTPUT_BYTES = 256 * 1024;
-const GITHUB_REMOTE = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/;
 
 class Refused extends Error {}
 
@@ -79,36 +75,30 @@ function destructivePushRequest(url: string): Request {
   return alwaysAsk(netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`), DESTRUCTIVE_COVERS);
 }
 
-/**
- * What `updatePullRequest` uses: the `PATCH` of the pull request when `args.url` names the repository, else the read of
- * `dir` its address comes from (the `PATCH` is then asked about as it is made). Nothing for arguments the call refuses.
- */
-function updateRequests(args: unknown, dir: string): Request[] {
-  const a = isObject(args) ? args : {};
-  if (typeof a.url !== "string") return fsRequest("read", dir);
-  const repo = pullRequestTarget(a.url);
-  return repo === undefined || !isNumber(a.number) ? [] : [netRequest("PATCH", pullRequestUrl(repo, a.number))];
-}
-
-/** Whether `v` can be a pull request's number. */
-function isNumber(v: unknown): v is number {
-  return Number.isSafeInteger(v) && (v as number) > 0;
-}
-
-/** The card's account of a force push, a remote delete or a pull request update; `undefined` for any other call. */
+/** The card's account of a force push or a remote delete; `undefined` for any other call. */
 function says(args: Record<string, unknown>): string | undefined {
   const a = args.args;
-  if (!isObject(a)) return undefined;
-  if (args.op === UPDATE_PR) {
-    if (!isNumber(a.number)) return undefined;
-    const repo = typeof a.url === "string" ? pullRequestTarget(a.url) : undefined;
-    return `Update pull request #${a.number}${repo === undefined ? "" : ` of ${repo}`}`;
-  }
-  if (args.op !== "push" || !(a.force || a.delete)) return undefined;
-  if (!isFullRef(a.remoteRef)) return undefined;
+  if (!isObject(a) || args.op !== "push" || !(a.force || a.delete) || !isFullRef(a.remoteRef)) return undefined;
   const tags = "refs/tags/";
   const named = a.remoteRef.startsWith(tags) ? `tag ${a.remoteRef.slice(tags.length)}` : `branch ${branchName(a.remoteRef)}`;
   return a.delete ? `Delete remote ${named}` : `Force push to ${named}`;
+}
+
+/**
+ * Why a call asks for pull request work, which is the `github` tool's, not this one's; `undefined` for any other call.
+ * Calls written for PiDroid 2.2.0 ask for it here.
+ */
+function pullRequestRefusal(op: unknown, args: unknown): string | undefined {
+  if (op === "updatePullRequest") {
+    return 'Pull requests are the `github` tool\'s: call it with op "updatePullRequest", repository (owner/name), number, and title and/or body.';
+  }
+  if (isObject(args) && args.pullRequest !== undefined) {
+    return (
+      "`git` does not open pull requests, so nothing was pushed. Push without args.pullRequest, then call the `github` " +
+      'tool with op "openPullRequest", repository (owner/name), head, base, title and body.'
+    );
+  }
+  return undefined;
 }
 
 /**
@@ -163,7 +153,8 @@ declareToolTraits("git", { untrustedContent: true });
 declareCapabilities("git", (args, cwd) => {
   if (typeof args.dir !== "string") return [];
   const dir = toolPath(args.dir, cwd);
-  if (args.op === UPDATE_PR) return updateRequests(args.args, dir);
+  // A call `execute` refuses raises no card.
+  if (pullRequestRefusal(args.op, args.args) !== undefined) return [];
   // The files a command writes are not known before it runs, so it asks for the folder.
   const command = isCommand(args.op) ? args.op : undefined;
   const requests: Request[] = [...fsFolderRequest("read", dir, command), ...fsFolderRequest("write", dir, command)];
@@ -177,22 +168,12 @@ declareCapabilities("git", (args, cwd) => {
       if (args.op === "push" && (a.force || a.delete) && destructiveRefusal(a) === undefined) {
         requests.push(destructivePushRequest(a.url));
       }
-      const pr = pullRequestTarget(a.url);
-      if (args.op === "push" && isObject(a.pullRequest) && pr !== undefined) {
-        requests.push(netRequest("POST", `https://api.github.com/repos/${pr}/pulls`));
-      }
     } catch {
       // A URL Rust would refuse is refused again when the call fetches it.
     }
   }
   return requests;
 }, says);
-
-/** `owner/name` when `url` is a github.com repository address. */
-function pullRequestTarget(url: string): string | undefined {
-  const m = GITHUB_REMOTE.exec(url);
-  return m === null ? undefined : `${m[1]}/${m[2]}`;
-}
 
 /** `bytes` as `{ text }` when it is valid UTF-8, else `{ base64 }`. */
 function bytesJson(bytes: Uint8Array): { text: string } | { base64: string } {
@@ -266,15 +247,12 @@ const tool = defineTool({
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. `push` may be forced with `args.force: true` or may delete a remote branch " +
     "with `args.delete: true`; both need `url` and `remoteRef` (the full name, refs/heads/<branch>), the user is " +
-    "asked about such a call whatever other access they have given, unless they allowed these for that repository, and the remote's branch protection still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
-    "the repository's default branch (github.com remotes only); when the branch already has an open pull request, the " +
-    "push still happens and the result gives its URL. `op: \"updatePullRequest\"` with " +
-    "`args: {number, title?, body?, url?}` changes an open pull request's title or description (`url` is the " +
-    "repository's, `origin`'s when left out). To rebase: check the new base out on a new branch " +
+    "asked about such a call whatever other access they have given, unless they allowed these for that repository, and the remote's branch protection still applies. Pull requests are not this tool's: use `github`. " +
+    "To rebase: check the new base out on a new branch " +
     "(`fetch` it first only when it is not in the repository yet), `cherryPick` each local commit onto it (oldest " +
     "first), then move the branch there.",
   parameters: obj({
-    op: str({ description: "An isomorphic-git command, such as clone, commit or push, or updatePullRequest." }),
+    op: str({ description: "An isomorphic-git command, such as clone, commit or push." }),
     dir: str({ description: "The repository's folder." }),
     args: opt(unknown({ description: "The operation's options, an object." })),
   }),
@@ -282,7 +260,9 @@ const tool = defineTool({
   replay: "unsafe",
   execute: async (input, api, context: Context) => {
     const op = input.op;
-    if (op !== UPDATE_PR && !isCommand(op)) return failure(`${JSON.stringify(op)} is not an isomorphic-git command. Use a function from https://isomorphic-git.org/docs/en/alphabetic.`);
+    const elsewhere = pullRequestRefusal(op, input.args);
+    if (elsewhere !== undefined) return failure(elsewhere);
+    if (!isCommand(op)) return failure(`${JSON.stringify(op)} is not an isomorphic-git command. Use a function from https://isomorphic-git.org/docs/en/alphabetic.`);
     const raw: unknown = input.args ?? {};
     if (!isObject(raw)) return failure("args must be an object.");
     for (const key of RESERVED) {
@@ -298,7 +278,6 @@ const tool = defineTool({
       if (!abs.ok) return failure(abs.error.message);
       const dir = abs.value;
       const options: Record<string, any> = { ...raw };
-      if (op === UPDATE_PR) return await updateTitleAndBody(context, envFs(env, context), dir, options);
       if (op === "push" && (options.force || options.delete)) {
         const why = destructiveRefusal(options);
         if (why !== undefined) return failure(why);
@@ -309,12 +288,6 @@ const tool = defineTool({
           if (remoteRef.ref === named) return true;
           throw new Refused(`The remote has no ${named}; the name matches ${remoteRef.ref}, so nothing was pushed.`);
         };
-      }
-      const pullRequest = options.pullRequest;
-      delete options.pullRequest;
-      if (pullRequest !== undefined && op !== "push") return failure("pullRequest applies to push only.");
-      if (pullRequest !== undefined && (!isObject(pullRequest) || typeof pullRequest.title !== "string" || pullRequest.title.trim() === "")) {
-        return failure("pullRequest needs a title: {title, body?}.");
       }
       const fs = envFs(env, context);
       const http = fetchHttp(signal);
@@ -358,8 +331,6 @@ const tool = defineTool({
         const out = render(null);
         return { output: [{ type: "text", text: out.text }] };
       }
-      // Everything a pull request needs is checked before the push, so a refusal leaves the remote untouched.
-      const plan = pullRequest === undefined ? undefined : await planPullRequest(http, dir, fs, options);
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
       const run = async () => {
         if (op === "add") return addKeepingSymlinks(git as any, { ...base, ...options });
@@ -376,34 +347,8 @@ const tool = defineTool({
         }
       };
       const result = await run();
-      let shown = result;
-      if (plan !== undefined) {
-        try {
-          const made = await createPullRequest(context, plan.target, {
-            title: (pullRequest as any).title.trim(),
-            head: plan.head,
-            base: plan.base,
-            ...((pullRequest as any).body === undefined ? {} : { body: (pullRequest as any).body }),
-          });
-          shown = { push: result, pullRequest: { url: String(made.html_url), base: plan.base, head: plan.head } };
-        } catch (e) {
-          if (signal.aborted) throw e;
-          // GitHub refuses a second pull request for a branch with a validation error that does not name the first.
-          const open = isValidationError(e)
-            ? await openPullRequest(context, plan.target, plan.head, plan.base).catch(() => undefined)
-            : undefined;
-          if (signal.aborted) throw e;
-          if (open === undefined) {
-            const why = e instanceof Error ? e.message : String(e);
-            const out = render({ push: result });
-            return failure(`The push succeeded but the pull request was not opened: ${why}\nPush result: ${out.text}`);
-          }
-          const url = String(open.html_url);
-          shown = { push: result, pullRequest: { url, number: open.number, alreadyOpen: true, note: ALREADY_OPEN } };
-        }
-      }
-      const out = render(shown);
-      return { output: [{ type: "text", text: out.text }], ...(out.truncated ? {} : { details: jsonSafe(shown) as any }) };
+      const out = render(result);
+      return { output: [{ type: "text", text: out.text }], ...(out.truncated ? {} : { details: jsonSafe(result) as any }) };
     } catch (e) {
       if (signal.aborted) throw e;
       const why = e instanceof Error ? e.message : String(e);
@@ -411,34 +356,6 @@ const tool = defineTool({
     }
   },
 });
-
-/** What a push that names a pull request says when its branch already has one. */
-const ALREADY_OPEN =
-  "This branch already has an open pull request, so none was opened and its title and description are unchanged. " +
-  "Use updatePullRequest to change them.";
-
-/** The arguments `updatePullRequest` takes. */
-const UPDATE_ARGS = ["url", "remote", "number", "title", "body"];
-
-/** The `updatePullRequest` operation: sets the title, the body or both of an open pull request. */
-async function updateTitleAndBody(context: Context, fs: ReturnType<typeof envFs>, dir: string, options: Record<string, any>) {
-  const unknownArg = Object.keys(options).find(k => !UPDATE_ARGS.includes(k));
-  if (unknownArg !== undefined) return failure(`updatePullRequest takes ${UPDATE_ARGS.join(", ")}, not ${unknownArg}.`);
-  const { number, title, body } = options;
-  if (!isNumber(number)) return failure("updatePullRequest needs args.number, the pull request's number.");
-  if (title === undefined && body === undefined) return failure("updatePullRequest needs args.title or args.body.");
-  if (title !== undefined && (typeof title !== "string" || title.trim() === "")) return failure("A title must be text.");
-  if (body !== undefined && typeof body !== "string") return failure("A body must be text.");
-  const url = await remoteUrl(fs, dir, options);
-  const repo = url === undefined ? undefined : pullRequestTarget(url);
-  if (repo === undefined) return failure("Pull requests are on github.com only (https://github.com/<owner>/<repo>).");
-  const made = await updatePullRequest(context, repo, number, {
-    ...(title === undefined ? {} : { title: title.trim() }),
-    ...(body === undefined ? {} : { body }),
-  });
-  const shown = { pullRequest: { url: String(made.html_url), number: made.number, title: made.title } };
-  return { output: [{ type: "text" as const, text: render(shown).text }], details: jsonSafe(shown) as any };
-}
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =
@@ -475,37 +392,6 @@ async function emptyDir(env: ExecutionEnv, dir: string, context: Context): Promi
 /** The short name of branch `ref` (`refs/heads/x` is `x`). */
 function branchName(ref: string): string {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
-}
-
-/**
- * What a pull request for a push needs, found before the push: the repository, the branch the push puts on the remote
- * and the remote's default branch (its HEAD symref, `main` if it does not say).
- */
-async function planPullRequest(
-  http: ReturnType<typeof fetchHttp>,
-  dir: string,
-  fs: ReturnType<typeof envFs>,
-  options: Record<string, any>,
-): Promise<{ target: string; head: string; base: string }> {
-  if (options.delete) throw new Refused("A pull request cannot be opened for a delete.");
-  const url = await remoteUrl(fs, dir, options);
-  const target = url === undefined ? undefined : pullRequestTarget(url);
-  if (url === undefined || target === undefined) throw new Refused("A pull request can only be opened for a github.com remote (https://github.com/<owner>/<repo>).");
-  const local: string | undefined = options.ref || (await git.currentBranch({ fs, dir, fullname: false })) || undefined;
-  // As isomorphic-git picks the remote ref: `remoteRef`, else the branch's configured upstream name, else its own.
-  const upstream = local === undefined ? undefined : await git.getConfig({ fs, dir, path: `branch.${local}.merge` });
-  const named: string | undefined = options.remoteRef || upstream || local;
-  if (named === undefined) throw new Refused("There is no branch to open a pull request from.");
-  const head = branchName(named);
-  let base = "main";
-  try {
-    const info = await git.getRemoteInfo({ http, url });
-    const symref = info.HEAD;
-    if (typeof symref === "string" && symref.startsWith("refs/heads/")) base = symref.slice("refs/heads/".length);
-  } catch {
-    // The remote did not say; `main` is the usual default.
-  }
-  return { target, head, base };
 }
 
 export const Git = defineExtension({ name: "git", tools: [tool] });
