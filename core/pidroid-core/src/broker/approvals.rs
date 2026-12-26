@@ -2194,6 +2194,7 @@ mod tests {
         for (key, value) in [
             ("covers", json!("x")),
             ("pages", json!(["https://a.test/"])),
+            ("opens_pages", json!(true)),
         ] {
             let mut r = one();
             r["args"][key] = value;
