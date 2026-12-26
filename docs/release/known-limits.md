@@ -22,7 +22,12 @@ surprise you.
   them too. In its own `/workspace` folder, which is not backed up, the AI deletes without asking.
 - **With Tinfoil web search, Tinfoil opens the pages, not your phone.** PiDroid cannot see where a page redirects.
   If you allow Tinfoil page fetches for longer than once, the AI can have Tinfoil open any page without asking, and
-  so send data to any site. Search's answer mode asks Tinfoil not to load pages, but this has not been checked against
+  so send data to any site.
+- **A Tinfoil search that may open web pages can leak what you searched for.** You are asked whether it may, not about
+  each page. A harmful page could lead Tinfoil's model to put details of the search into an address it opens. Tinfoil
+  screens pages for planted instructions but does not check addresses for personal data.
+- **PiDroid cannot check what a Tinfoil request asks for.** It is encrypted before the check, so it rests on PiDroid's
+  own code that a search opens no pages unless its card said so. Neither this nor the page list has been tried against
   the real service.
 - **Your provider key or sign-in opens your whole account there to the AI,** for example the provider's file
   storage, not only its chat models.

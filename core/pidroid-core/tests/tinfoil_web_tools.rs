@@ -357,6 +357,62 @@ async fn a_search_grant_never_covers_a_fetch() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// A lasting permission given for an answer-mode search that opens no page (`call POST /v1/chat/completions`) covers no
+/// search that may open pages: that one asks on a card of its own, which says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_search_grant_never_covers_page_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let enclave = refusing_enclave().await;
+    let mut cfg = config_calling_all(
+        dir.path(),
+        vec![
+            (
+                "web_search",
+                json!({"query": "tide times", "mode": "answer"}),
+            ),
+            (
+                "web_search",
+                json!({"query": "tide times", "mode": "answer", "open_pages": true}),
+            ),
+        ],
+        &enclave,
+    )
+    .await;
+    cfg.origin_rewrites
+        .push(("https://inference.tinfoil.sh".into(), enclave.origin()));
+    let agent = start(cfg).await;
+    let outcome = within("submit", agent.submit("go", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    // The plain search's card, given Always. The inference enclave's attestation is the provider's own request and
+    // asks nothing.
+    let cards = allow_all(&agent, GrantScope::Always).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    within("resume", agent.resume()).await.unwrap();
+    let sent = enclave.requests().len();
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert!(pending[0].request.opens_pages());
+    assert!(pending[0].always_allowed && pending[0].conversation_allowed);
+    let what = pidroid_core::broker::card::card_what("web_search", &pending[0].request, None);
+    assert!(
+        what.text.contains("may open web pages") && what.text.contains("cannot check them"),
+        "{}",
+        what.text
+    );
+    agent
+        .approvals()
+        .answer(&pending[0].id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    let result = tool_results(&agent).await.pop().unwrap();
+    assert!(result.contains("CapabilityDenied"), "{result}");
+    assert_eq!(enclave.requests().len(), sent, "nothing went out");
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Always on a fetch's own card: the next fetch raises no card of its own (the attestation document, already allowed,
 /// is fetched at once).
 #[tokio::test(flavor = "multi_thread")]

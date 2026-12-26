@@ -427,7 +427,8 @@ pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
 /// The line under a `call /net/…` card's scope help while a lasting scope is picked (design
 /// "Card copy"): its grant covers every method but `GET`/`HEAD` at that path (B4).
 const LASTING_NET_CALL_NOTE: &str =
-    "This covers every kind of request that can change things at this address, not only this one.";
+    "This covers every kind of request that can change things at this address, not only this one, \
+     except those asked about on their own cards.";
 
 /// What a lasting folder grant covers beyond the card's operation.
 const LASTING_FOLDER_WRITE_NOTE: &str =
@@ -442,7 +443,14 @@ fn always_ask_note(req: &Request) -> String {
         return push_note(req, repo);
     }
     let url = req.url().unwrap_or_default();
-    let note = if req.pages().is_empty() {
+    let note = if req.opens_pages() {
+        format!(
+            "Allow lets any tool that says so send requests to {url} that may open web pages, \
+             without asking. PiDroid does not check what is sent or which pages are opened. \
+             Searches that open no pages are allowed separately. You can remove this permission \
+             in Settings."
+        )
+    } else if req.pages().is_empty() {
         format!(
             "Allow covers every change of this kind that any tool asks to make at {url}, not \
              only this one, without asking. Such changes cannot be undone. You can remove this \

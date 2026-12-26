@@ -216,6 +216,11 @@ pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
         };
         return format!("Send a request to {host} that the tool says reads {what}");
     }
+    if let Some(host) = req.url().and_then(url_host).filter(|_| req.opens_pages()) {
+        return format!(
+            "Send a request to {host} that the tool says may open web pages you are not asked about"
+        );
+    }
     capitalize(&request_line(req, pinned).0)
 }
 
@@ -252,7 +257,8 @@ fn push_line(changes: &[RefChange]) -> String {
 
 /// [`line`] of request `req`; an always-ask request ([`Request::always_ask`]) says what is
 /// at stake, naming the same host. One that names pages ([`Request::pages`]) says the request
-/// is sent there, and that reading them is the tool's claim.
+/// is sent there, and that reading them is the tool's claim; one that may open pages
+/// ([`Request::opens_pages`]) says that too, as the tool's claim.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
     if req.path().root() == Root::Schedules {
@@ -292,6 +298,17 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
             };
             (
                 format!("{lead}{named}, and says it will read {what}"),
+                Some(lead.len()..lead.len() + named.len()),
+            )
+        }
+        Some(host) if req.opens_pages() => {
+            let lead = "send a request to ";
+            let named = &text[host];
+            (
+                format!(
+                    "{lead}{named}, and says the service there may open web pages. You will not \
+                     be asked about those pages, and PiDroid cannot check them first"
+                ),
                 Some(lead.len()..lead.len() + named.len()),
             )
         }
@@ -456,6 +473,12 @@ pub fn grant_sentence(g: &Grant) -> String {
                 GrantKind::Pages => {
                     return format!(
                         "Send requests to {} from any tool that says it reads pages there",
+                        url()
+                    )
+                }
+                GrantKind::Opens => {
+                    return format!(
+                        "Send requests to {} that may open web pages, from any tool",
                         url()
                     )
                 }

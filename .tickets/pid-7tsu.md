@@ -17,3 +17,9 @@ The text the model reads for Tinfoil's tools says the user is asked every time: 
 
 No Tinfoil tool text says the user is always asked; each says the user is asked unless they have allowed it, with a test on the description text.
 
+
+## Notes
+
+**2026-12-26T18:16:58Z**
+
+Release note: none needed on its own (wording only, covered by pid-0pui's). Done: web_search, tinfoil_web_fetch, tinfoil_status and the prompt section say the user is asked unless they have allowed it; tinfoil_tool_texts_say_the_user_is_asked_unless_they_have_allowed_it (runtime-js/test/tinfoil.test.mjs) checks it.

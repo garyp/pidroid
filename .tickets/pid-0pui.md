@@ -26,3 +26,11 @@ Remaining risk to state in known limits: a malicious page could lead Tinfoil's m
 
 The agent can ask for an answer-mode search that may open pages; its card says so; a lasting Allow for plain searches (also one saved on 2.2.0) does not cover it; the result lists the opened pages if the service reports them. Shown on a run.cloud emulator against the mock, with a release-note line and a known-limits entry.
 
+
+## Notes
+
+**2026-12-26T18:16:58Z**
+
+Release note: "Tinfoil's answer-mode web search can open web pages when the assistant asks for it. Its approval card says so, a permission given for searches does not cover it, and the result lists the pages opened." Plan: docs/superpowers/plans/2026-12-26-search-page-opening.md.
+Unconfirmed, no real Tinfoil key (pid-tfxo): that the service opens pages with external_web_access true and reports them in open_page markers on /v1/chat/completions with stream false (taken from docs.tinfoil.sh/guides/web-search.md and tinfoilsh/confidential-model-router toolruntime; tested against the mock only).
+Limit: Rust checks the request the runtime declares, not the sealed body: pid-psbi.

@@ -8,7 +8,7 @@
 //! | Root | Verbs | `args` |
 //! |---|---|---|
 //! | `fs` | read, write | none |
-//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), with which a `call` may also name `pages` ([`Request::pages`]) or what a git push does (`push`, [`Request::push`]); `path` = the path of `url`; none on an origin path |
+//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), with which a `call` may also name `pages` ([`Request::pages`]), or `opens_pages: true` ([`Request::opens_pages`]), or what a git push does (`push`, [`Request::push`]); `path` = the path of `url`; none on an origin path |
 //! | `mcp` | call | the tool call's arguments (any object) |
 //! | `model` | call | none |
 //! | `ui` | write | none |
@@ -61,6 +61,10 @@ const ALWAYS_ASK: &str = "always_ask";
 
 /// The argument of a marked `net` `call` that names the pages the call says it reads.
 const PAGES: &str = "pages";
+
+/// The argument of a marked `net` `call` that says the service it reaches may open web pages
+/// of its own choosing.
+const OPENS_PAGES: &str = "opens_pages";
 
 /// The argument of a marked `net` request that says, in the tool's words, what a lasting allow
 /// of it covers.
@@ -355,11 +359,12 @@ impl Request {
         if let Some(k) = args.keys().find(|k| {
             !matches!(
                 k.as_str(),
-                "method" | "url" | ALWAYS_ASK | PAGES | COVERS | PUSH
+                "method" | "url" | ALWAYS_ASK | PAGES | OPENS_PAGES | COVERS | PUSH
             )
         }) {
             return Err(bad(format!(
-                "a net request's args are method, url, always_ask, pages, covers and push, not {:?}",
+                "a net request's args are method, url, always_ask, pages, opens_pages, covers and \
+                 push, not {:?}",
                 k.chars().take(64).collect::<String>()
             )));
         }
@@ -398,6 +403,16 @@ impl Request {
             }
             Some(v) => Some(pages_checked(v)?),
         };
+        let opens_pages = match args.get(OPENS_PAGES) {
+            None => false,
+            Some(_) if !always_ask || verb != Verb::Call || pages.is_some() => {
+                return Err(bad(
+                    "only an always_ask call request that names no pages says opens_pages",
+                ))
+            }
+            Some(Value::Bool(true)) => true,
+            Some(_) => return Err(bad("a net request's opens_pages can only be true")),
+        };
         let covers = match args.get(COVERS) {
             None => None,
             Some(_) if !always_ask => return Err(bad("only an always_ask request says covers")),
@@ -420,8 +435,10 @@ impl Request {
             Some(_) if !always_ask || method != "POST" => {
                 return Err(bad("only an always_ask POST request names a git push"))
             }
-            Some(_) if pages.is_some() || covers.is_some() => {
-                return Err(bad("a git push request names no pages and no covers"))
+            Some(_) if pages.is_some() || opens_pages || covers.is_some() => {
+                return Err(bad(
+                    "a git push request names no pages, no opens_pages and no covers",
+                ))
             }
             Some(_) if !url.path().ends_with(FORCE_PUSH) || url.query().is_some() => {
                 return Err(bad(format!(
@@ -439,6 +456,9 @@ impl Request {
             args.insert(COVERS.into(), Value::String(covers.to_owned()));
         }
         args.insert("method".into(), Value::String(method));
+        if opens_pages {
+            args.insert(OPENS_PAGES.into(), Value::Bool(true));
+        }
         if let Some(pages) = pages {
             args.insert(PAGES.into(), Value::Array(pages));
         }
@@ -790,6 +810,12 @@ impl Request {
         self.net_arg(COVERS)
     }
 
+    /// Whether a marked `net` `call` says the service it reaches may open web pages of its own
+    /// choosing. The card says so as the tool's statement: nothing checks the request's body.
+    pub fn opens_pages(&self) -> bool {
+        self.path.root() == Root::Net && self.args.contains_key(OPENS_PAGES)
+    }
+
     /// The addresses of the pages a marked `net` `call` says it reads through its URL
     /// (normalized, in call order); empty for every other request. The card lists them as the
     /// tool's statement: nothing checks what the request's body asks for.
@@ -817,11 +843,11 @@ impl Request {
     }
 
     /// The address of the repository whose destructive pushes a lasting allow of this request
-    /// would cover: any marked request at a repository's `/force-push` that names no pages,
-    /// whether or not it says what it pushes.
+    /// would cover: any marked request at a repository's `/force-push` that names no pages
+    /// and opens none, whether or not it says what it pushes.
     pub fn force_push_repo(&self) -> Option<&str> {
         self.url()
-            .filter(|_| self.always_ask() && self.pages().is_empty())?
+            .filter(|_| self.always_ask() && self.pages().is_empty() && !self.opens_pages())?
             .strip_suffix(FORCE_PUSH)
     }
 

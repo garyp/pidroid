@@ -175,6 +175,15 @@ export function gitPushRequest(url: string, changes: RefChange[]): Request {
   return { ...marked, args: { ...marked.args, push: changes.map(({ op, ref }) => ({ op, ref })) } };
 }
 
+/**
+ * `request` (a [`netRequest`]) marked as [`alwaysAsk`] and saying that the service it reaches may open web pages of its
+ * own choosing (Rust `Request::opens_pages`), which the card says as the tool's statement.
+ */
+export function opensPages(request: Request): Request {
+  const marked = alwaysAsk(request);
+  return { ...marked, args: { ...marked.args, opens_pages: true } };
+}
+
 /** `call /mcp/<server>/<tool>` with the call's arguments. */
 export function mcpRequest(server: string, tool: string, args: JsonObject): Request {
   return { verb: "call", path: mcpPath(server, tool), args };

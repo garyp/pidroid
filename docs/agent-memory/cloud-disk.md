@@ -1,7 +1,7 @@
 ---
 name: Cloud session disk space
 description: The debug build fills the disk; what to delete and how to resume test.sh when it does
-last-checked: 2026-12-19
+last-checked: 2026-12-26
 ---
 
 - `core/target/debug` grows to about 22 GB, and the session's disk allowance is tight. Build with
@@ -26,3 +26,7 @@ last-checked: 2026-12-19
   and doctest steps: run those two by hand after fixing (2026-12-16). With ~16 GB free the test-hooks debug build plus
   the `remote` pass fills the disk: delete `core/target/debug` before `--from ui`, and the `cleanup` section (needs a
   rebuild for `cargo nextest list`) is skipped.
+- Don't share one `CARGO_TARGET_DIR` between worktrees of the repository: workspace crates get the same file names in
+  each, so one tree's build overwrites the other's test binaries, and a run tests the other branch's code. Give each
+  worktree its own target with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_STRIP=symbols`
+  (2026-12-26).

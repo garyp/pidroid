@@ -2407,6 +2407,61 @@ mod tests {
         assert_eq!(check(&b, "t4", "tool", search())["verdict"], "ask");
     }
 
+    /// The same address marked as a search in which the service may open pages.
+    fn opening_search() -> Value {
+        let mut r = marked_search();
+        r["args"]["opens_pages"] = json!(true);
+        r
+    }
+
+    #[test]
+    fn a_plain_grant_never_covers_a_search_that_may_open_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        // As a card's lasting Allow stores it: exact, on the request's own path.
+        standing(&b, Mode::Allow, "/net/https/test.search/mcp");
+        standing(&b, Mode::Allow, "/net/https/test.search/");
+        assert_eq!(check(&b, "t1", "tool", search())["verdict"], "allow");
+        assert_eq!(check(&b, "t2", "tool", opening_search())["verdict"], "ask");
+    }
+
+    #[test]
+    fn a_lasting_allow_of_page_opening_covers_its_own_kind_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let id = ask_card(&b, "t1", opening_search());
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+            .unwrap();
+        let grants = b.admin().list().unwrap();
+        assert_eq!(grants[0].kind, GrantKind::Opens);
+        assert_eq!(
+            crate::broker::card::grant_sentence(&grants[0]),
+            "Send requests to https://search.test/mcp that may open web pages, from any tool"
+        );
+        // A later such search, and the plain POST it then makes.
+        let lease = lease_of(&b, "t2", opening_search());
+        b.authorize(&parsed(search()), None, Some(&lease)).unwrap();
+        for (task, other) in [
+            ("t3", search()),
+            ("t4", marked_search()),
+            ("t5", fetch("https://a.test/")),
+        ] {
+            assert_eq!(check(&b, task, "tool", other)["verdict"], "ask", "{task}");
+        }
+    }
+
+    #[test]
+    fn other_marked_grants_do_not_cover_page_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        for (task, request) in [("t1", marked_search()), ("t2", fetch("https://a.test/"))] {
+            let id = ask_card(&b, task, request);
+            b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+                .unwrap();
+        }
+        assert_eq!(check(&b, "t3", "tool", opening_search())["verdict"], "ask");
+    }
+
     #[test]
     fn a_search_grant_and_a_site_grant_cover_no_fetch() {
         let dir = tempfile::tempdir().unwrap();
@@ -2435,7 +2490,7 @@ mod tests {
     fn settings_cannot_add_a_grant_for_always_ask_requests() {
         let dir = tempfile::tempdir().unwrap();
         let b = broker(dir.path());
-        for kind in [GrantKind::Marked, GrantKind::Pages] {
+        for kind in [GrantKind::Marked, GrantKind::Pages, GrantKind::Opens] {
             let spec = GrantSpec {
                 verb: Verb::Call,
                 path: crate::broker::path::parse("/net/https/test.search/mcp").unwrap(),
