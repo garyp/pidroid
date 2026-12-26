@@ -12,7 +12,7 @@ import { WEBSEARCH_ORIGIN, webSearchTools } from "./websearch.ts";
 /** The section's text while a key is stored (rendered as `<tinfoil_web>…</tinfoil_web>`). */
 const WEB_HINT =
   "Web search is available: the deferred tools `web_search` (search the web) and `tinfoil_web_fetch` (read pages) " +
-  "load with `tool_search`. Each use asks the user first.";
+  "load with `tool_search`. The user is asked before a use, unless they have allowed it.";
 
 /** What tests can set: the loopback enclaves' origins and fetch, and whether a key is stored. */
 type Env = Parameters<typeof createTinfoilProvider>[0] & { websearchOrigin?: string; keyStored?: () => boolean };

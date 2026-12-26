@@ -72,6 +72,8 @@ mod drafts;
 #[cfg(feature = "test-hooks")]
 mod egress;
 #[cfg(feature = "test-hooks")]
+mod egress_push;
+#[cfg(feature = "test-hooks")]
 mod egress_routes;
 #[cfg(feature = "test-hooks")]
 mod env_conformance;

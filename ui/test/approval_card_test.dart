@@ -98,7 +98,7 @@ const scopeHelp = {
 
 const lastingNote =
     'This covers every kind of request that can change things at this address, '
-    'not only this one.';
+    'not only this one, except those asked about on their own cards.';
 
 const pickerFooter =
     'What it reads is sent to your model provider. To remove access you already '

@@ -75,6 +75,13 @@ async fn git_clone_commit_push_in_the_runtime() {
             "codemode",
             git(
                 "push",
+                json!({"url": url, "ref": "feature", "remoteRef": "refs/heads/main"}),
+            ),
+        ),
+        (
+            "codemode",
+            git(
+                "push",
                 json!({"url": url, "ref": "feature", "remoteRef": "refs/heads/feature", "force": true}),
             ),
         ),
@@ -116,9 +123,13 @@ async fn git_clone_commit_push_in_the_runtime() {
     assert!(pushed.contains(r#"\"ok\":true"#), "push: {pushed}");
     println!("git timing: clone {clone_ms} ms, push {push_ms} ms");
 
+    // `main` moves onto a commit the remote already has: a fast-forward, so nothing asks.
+    let merged = step(&agent, 6).await;
+    assert!(merged.contains(r#"\"ok\":true"#), "fast-forward: {merged}");
+
     // A force push asks although the standing grant covers the whole origin.
     let before = tool_results(&agent).await.len();
-    let outcome = within("submit", agent.submit("go", "r6", None))
+    let outcome = within("submit", agent.submit("go", "r7", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked, "the force push asks");
@@ -131,10 +142,9 @@ async fn git_clone_commit_push_in_the_runtime() {
         card.agent_says.as_deref(),
         Some("Force push to branch feature")
     );
-    assert!(card.what.contains("may not be reversible"), "{}", card.what);
     assert_eq!(
-        card.request.covers(),
-        Some("force push to, or delete, any branch or tag in this repository")
+        card.what,
+        "git wants to overwrite a branch in a repository at git.test, which may not be reversible"
     );
     approvals
         .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))

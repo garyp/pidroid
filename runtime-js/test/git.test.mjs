@@ -2,6 +2,7 @@
 // loopback `git http-backend` server.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +17,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-tool-"));
 await bundleNode({
   contents: [
     'export { Git } from "./src/builtins/git/index.ts";',
+    'export { ancestry } from "./src/builtins/git/ancestry.ts";',
     'export { describeDerived } from "./src/derived.ts";',
     'export { declarationOf, toolTraits } from "./src/approvals.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
@@ -205,8 +207,17 @@ test("capabilities_name_the_directory_and_the_remote", () => {
   assert.ok(f && f.verb === "call", JSON.stringify(forced));
   // Only the destructive request is marked: the ordinary ones can be granted as usual.
   assert.deepEqual(forced.filter(r => r.args?.always_ask === true), [f]);
+  assert.deepEqual(f, {
+    verb: "call",
+    path: "/net/https/com.github/o/r.git/force-push",
+    args: { method: "POST", url: `${gh}/force-push`, always_ask: true, push: [{ op: "force", ref: "refs/heads/x" }] },
+  });
   assert.ok(!push.some(r => r.args?.always_ask !== undefined));
   const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
+  assert.deepEqual(del.find(r => r.args?.always_ask)?.args.push, [{ op: "delete", ref: "refs/heads/x" }]);
+  // The repository is named as Rust names it from the push: with no query and no closing slash.
+  const odd = declare({ op: "push", dir: "repo", args: { url: `${gh}/?a=1`, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
+  assert.equal(odd.find(r => r.args?.always_ask)?.args.url, `${gh}/force-push`);
   // A call the tool refuses raises no card for it.
   const unnamed = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
   assert.ok(!unnamed.some(r => r.args?.always_ask === true), JSON.stringify(unnamed));
@@ -233,6 +244,68 @@ test("asks_for_the_folder_so_one_answer_covers_every_file_it_writes", () => {
   const url = "https://github.com/o/r.git";
   const forced = declare({ op: "push", dir: "repo", args: { url, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
   assert.ok(forced.some(r => r.args?.folder) && forced.some(r => r.args?.always_ask), JSON.stringify(forced));
+});
+
+/** The commits in the ancestry header of the last push the server got, as `[id, parents]`. */
+function provenBy(header) {
+  let raw = Buffer.from(header, "base64");
+  const out = [];
+  while (raw.length > 0) {
+    const nul = raw.indexOf(0);
+    const end = nul + 1 + Number(raw.subarray("commit ".length, nul).toString());
+    const whole = raw.subarray(0, end);
+    const parents = [...whole.subarray(nul + 1).toString().matchAll(/^parent (\w+)$/gm)].map(p => p[1]);
+    out.push([createHash("sha1").update(whole).digest("hex"), parents]);
+    raw = raw.subarray(end);
+  }
+  return out;
+}
+
+// The loopback server stands in for egress, which reads the header and does not send it on.
+test("a_push_carries_the_commits_that_prove_it_a_fast_forward", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  const old = (await server.refs("demo")).get("refs/heads/main");
+  const commits = [];
+  await run("branch", dir, { ref: "ff", checkout: true });
+  for (const name of ["ff1", "ff2"]) {
+    fs.writeFileSync(path.join(dir, name), name);
+    await run("add", dir, { filepath: name });
+    commits.push((await run("commit", dir, { message: name })).value);
+  }
+  const sent = () => server.requests.filter(r => r.url.endsWith("/git-receive-pack")).at(-1).headers["x-pidroid-git-ancestry"];
+  // A new branch replaces nothing, so there is nothing to prove.
+  assert.equal((await run("push", dir, { ref: "ff", url })).isError, false);
+  assert.equal(sent(), undefined);
+  // `main` moves onto commits the remote has: the pack is empty, the header is the proof.
+  assert.equal((await run("push", dir, { ref: "ff", remoteRef: "refs/heads/main", url })).isError, false);
+  assert.deepEqual(provenBy(sent()), [
+    [commits[0], [old]],
+    [commits[1], [commits[0]]],
+  ]);
+  // A forced push claims nothing.
+  assert.equal((await run("push", dir, { ref: "main", remoteRef: "refs/heads/main", url, force: true })).isError, false);
+  assert.equal(sent(), undefined);
+});
+
+test("the_search_for_a_fast_forwards_commits_ends", async () => {
+  let reads = 0;
+  const oid = i => i.toString(16).padStart(40, "0");
+  // A history without end: commit `i` is a child of `i + 1`.
+  const git = {
+    readObject: async ({ oid: id }) => {
+      reads++;
+      return { type: "commit", object: Buffer.from(`tree ${oid(0)}\nparent ${oid(parseInt(id, 16) + 1)}\n\nx\n`) };
+    },
+  };
+  const repo = { fs: {}, dir: "/", cache: {} };
+  assert.equal(provenBy(await m.ancestry(git, repo, oid(6), oid(1), 5)).length, 5);
+  reads = 0;
+  assert.equal(await m.ancestry(git, repo, oid(7), oid(1), 5), undefined);
+  assert.equal(reads, 5);
+  reads = 0;
+  assert.equal(await m.ancestry(git, repo, "f".repeat(40), oid(1)), undefined);
+  assert.equal(reads, 10_000);
 });
 
 test("a_force_push_or_delete_says_which_branch_on_its_card", () => {

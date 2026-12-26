@@ -7,26 +7,27 @@
 // a push may do. Approvals govern the rest: a call declares `read` and `write` on the files in the directory and the page requests it
 // makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
 // repository does not cover pushing to it. A force push or remote delete declares one more request
-// (`destructivePushRequest`), which no other grant covers: the user is asked, unless they chose on that card to allow
-// such pushes to the remote.
+// (`gitPushRequest`), which no other grant covers: the user is asked, unless they chose on that card to allow
+// such pushes to the remote. Rust reads each push as it is sent and holds it to that answer; a push that is not forced
+// carries the commits that show it to be a fast-forward (`ancestry.ts`), so it is not taken for one.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import {
-  alwaysAsk,
   declareCapabilities,
   declareToolTraits,
   fsFolderRequest,
-  fsRequest,
+  gitPushRequest,
   netRequest,
   type Request,
 } from "../../approvals.ts";
 import { toolPath } from "../../tool-paths.ts";
 import { envFs } from "../../iso-fs.ts";
+import { ancestry } from "./ancestry.ts";
 import { addKeepingSymlinks, undoableFetch } from "./fs.ts";
-import { fetchHttp } from "./http.ts";
+import { fetchHttp, type PushProof } from "./http.ts";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
 const NOT_COMMANDS = new Set(["STAGE", "TREE", "WORKDIR", "Errors", "default"]);
@@ -63,16 +64,9 @@ function isObject(v: unknown): v is Record<string, unknown> {
 /** The commands that fetch into the repository, whose fetch is undone if it fails ([`undoableFetch`]). */
 const UNDONE = new Set(["fetch", "pull", "fastForward"]);
 
-/** What a lasting allow of [`destructivePushRequest`] reaches, as its card says it. */
-const DESTRUCTIVE_COVERS = "force push to, or delete, any branch or tag in this repository";
-
-/**
- * The request a force push or a remote branch delete declares besides its ordinary ones: `call` on the remote's address
- * with `/force-push` added, marked always asked. Nothing is ever requested there; the request exists so
- * the gate asks about the call itself. Only the gate enforces it: the push's own requests are the ordinary ones.
- */
-function destructivePushRequest(url: string): Request {
-  return alwaysAsk(netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`), DESTRUCTIVE_COVERS);
+/** The request a push that `force` or `delete` is set for declares besides its ordinary ones. */
+function destructivePushRequest(args: Record<string, unknown>): Request {
+  return gitPushRequest(args.url as string, [{ op: args.delete ? "delete" : "force", ref: args.remoteRef as string }]);
 }
 
 /** The card's account of a force push or a remote delete; `undefined` for any other call. */
@@ -119,7 +113,7 @@ function destructiveRefusal(options: Record<string, unknown>): string | undefine
   let shown = typeof url === "string" && /^https?:\/\//i.test(url);
   if (shown) {
     try {
-      destructivePushRequest(url as string);
+      netRequest("POST", url as string);
     } catch {
       shown = false;
     }
@@ -166,7 +160,7 @@ declareCapabilities("git", (args, cwd) => {
       requests.push(...remoteRequests(args.op, a.url));
       // A call `execute` refuses raises no card for it.
       if (args.op === "push" && (a.force || a.delete) && destructiveRefusal(a) === undefined) {
-        requests.push(destructivePushRequest(a.url));
+        requests.push(destructivePushRequest(a));
       }
     } catch {
       // A URL Rust would refuse is refused again when the call fetches it.
@@ -290,11 +284,19 @@ const tool = defineTool({
         };
       }
       const fs = envFs(env, context);
-      const http = fetchHttp(signal);
+      const proof: PushProof = {};
+      const http = fetchHttp(signal, proof);
       const report = progressTo(v => api.details(v, context), signal);
       // An empty `corsProxy` also stops isomorphic-git reading `http.corsProxy` from the repository's config, which would
       // send the requests to a host no card names.
       const base = { fs, http, dir, cache: {}, onProgress: report, corsProxy: "" };
+      if (op === "push" && !(options.force || options.delete)) {
+        // The library's own hook, called with both tips before anything is sent.
+        options.onPrePush = async (tips: { localRef: { oid: string }; remoteRef: { oid: string } }) => {
+          proof.ancestry = await ancestry(git, { fs, dir, cache: base.cache }, tips.remoteRef.oid, tips.localRef.oid);
+          return true;
+        };
+      }
       const identity = IDENTITY[op] ?? [];
       const author = options.author ?? AGENT;
       for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;

@@ -248,6 +248,9 @@ pub struct PreparedRequest {
     /// The provider the request names in its tag header ([`PROVIDER_TAG`]), removed from
     /// `headers` by the first hop's check ([`hop_claim`]); later hops keep it. Never sent.
     pub provider_tag: Option<String>,
+    /// The commits the request gives as proof about the git push it is ([`super::push::ANCESTRY`]), taken from
+    /// `headers` on the first hop. Never sent.
+    pub git_ancestry: Vec<String>,
 }
 
 /// The placeholder found at the first marker in `hay` (`pidroid-secret:` plus the name
@@ -632,6 +635,7 @@ mod tests {
                 .collect(),
             body: body.map(<[u8]>::to_vec),
             provider_tag: None,
+            git_ancestry: Vec::new(),
         }
     }
 

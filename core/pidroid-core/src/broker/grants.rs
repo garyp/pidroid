@@ -68,10 +68,14 @@ pub enum GrantKind {
     /// Those not marked [`Request::always_ask`]. A deny or ask grant of this kind decides
     /// marked requests too.
     Plain,
-    /// The marked requests that name no pages ([`Request::pages`]), and no other request.
+    /// The marked requests that name no pages ([`Request::pages`]) and open none
+    /// ([`Request::opens_pages`]), and no other request.
     Marked,
     /// The marked requests that name pages, and no other request.
     Pages,
+    /// The marked requests that may open pages ([`Request::opens_pages`]), and no other
+    /// request.
+    Opens,
 }
 
 impl GrantKind {
@@ -79,19 +83,21 @@ impl GrantKind {
     pub(crate) fn of(req: &Request) -> Self {
         match (req.always_ask(), req.pages().is_empty()) {
             (false, _) => Self::Plain,
-            (true, true) => Self::Marked,
             (true, false) => Self::Pages,
+            (true, true) if req.opens_pages() => Self::Opens,
+            (true, true) => Self::Marked,
         }
     }
 }
 
-/// The stored `match_kind` of a grant: its path match, or `marked` or `pages` for those
-/// kinds, which match their path exactly.
+/// The stored `match_kind` of a grant: its path match, or `marked`, `pages` or `opens` for
+/// those kinds, which match their path exactly.
 fn match_kind(matching: Match, kind: GrantKind) -> &'static str {
     match kind {
         GrantKind::Plain => matching.as_str(),
         GrantKind::Marked => "marked",
         GrantKind::Pages => "pages",
+        GrantKind::Opens => "opens",
     }
 }
 
@@ -100,6 +106,7 @@ fn parse_match_kind(s: &str) -> Option<(Match, GrantKind)> {
     match s {
         "marked" => Some((Match::Exact, GrantKind::Marked)),
         "pages" => Some((Match::Exact, GrantKind::Pages)),
+        "opens" => Some((Match::Exact, GrantKind::Opens)),
         s => Match::parse(s).map(|m| (m, GrantKind::Plain)),
     }
 }

@@ -1,6 +1,6 @@
 ---
 id: pid-tdtg
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: [pid-tv97]
 created: 2026-12-25T13:02:45Z
@@ -17,3 +17,15 @@ The force push and remote branch delete card is enforced only by the approvals g
 
 A force push or remote delete that no card was answered for is refused by Rust, with a test.
 
+
+## Notes
+
+**2026-12-26T18:13:24Z**
+
+Done as docs/superpowers/plans/2026-12-26-egress-destructive-push.md; the rule is in core/pidroid-core/src/egress/push.rs and the architecture spec section 7.3, Git pushes. Not covered: refs changed through an API such as GitHub REST or GraphQL (docs/release/known-limits.md).
+
+2.3.0 release note: "PiDroid now checks every git push itself. One that would delete or overwrite a branch or tag is sent only if you allowed it, whichever tool or extension makes it."
+
+**2026-12-26T20:12:00Z**
+
+After a security review, reading a push is bounded as a whole: at most 1000 commands and 20 destructive ones (more is refused), and limits on the ancestry headers, on the commits and parents kept and on the history walked; past those an update counts as an overwrite. Aborting the fetch ends the reading.

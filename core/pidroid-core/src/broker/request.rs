@@ -8,7 +8,7 @@
 //! | Root | Verbs | `args` |
 //! |---|---|---|
 //! | `fs` | read, write | none |
-//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), with which a `call` may also name `pages` ([`Request::pages`]); `path` = the path of `url`; none on an origin path |
+//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), with which a `call` may also name `pages` ([`Request::pages`]), or `opens_pages: true` ([`Request::opens_pages`]), or what a git push does (`push`, [`Request::push`]); `path` = the path of `url`; none on an origin path |
 //! | `mcp` | call | the tool call's arguments (any object) |
 //! | `model` | call | none |
 //! | `ui` | write | none |
@@ -62,15 +62,113 @@ const ALWAYS_ASK: &str = "always_ask";
 /// The argument of a marked `net` `call` that names the pages the call says it reads.
 const PAGES: &str = "pages";
 
+/// The argument of a marked `net` `call` that says the service it reaches may open web pages
+/// of its own choosing.
+const OPENS_PAGES: &str = "opens_pages";
+
 /// The argument of a marked `net` request that says, in the tool's words, what a lasting allow
 /// of it covers.
 const COVERS: &str = "covers";
+
+/// The argument of a marked `net` `POST` that names the refs a git push deletes or overwrites.
+const PUSH: &str = "push";
+
+/// What a git push request's address adds to the repository's: nothing is sent there, it is
+/// where the permission for such pushes is kept.
+const FORCE_PUSH: &str = "/force-push";
+
+/// Most refs one git push request may name.
+pub(crate) const MAX_PUSH_REFS: usize = 20;
+
+/// Longest name of a ref in a git push request, in characters.
+const MAX_REF_CHARS: usize = 300;
 
 /// Longest [`Request::covers`], in characters.
 const MAX_COVERS_CHARS: usize = 200;
 
 /// Most pages one request may name.
 const MAX_PAGES: usize = 20;
+
+/// What a git push does to a ref that cannot be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefOp {
+    /// Removes it.
+    Delete,
+    /// Moves it somewhere that may leave out what it held.
+    Force,
+}
+
+impl RefOp {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Delete => "delete",
+            Self::Force => "force",
+        }
+    }
+}
+
+/// One ref a git push deletes or overwrites ([`Request::push`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RefChange {
+    /// Its full name (`refs/heads/main`).
+    pub name: String,
+    pub op: RefOp,
+}
+
+/// Whether `name` is a full ref name git takes (git-check-ref-format, its character rules)
+/// that a card can show.
+fn is_ref_name(name: &str) -> bool {
+    name.strip_prefix("refs/").is_some_and(|r| !r.is_empty())
+        && name.chars().count() <= MAX_REF_CHARS
+        && !name.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+                || super::capability::card_unsafe(c)
+        })
+}
+
+/// The `push` argument `v`, in name order.
+fn push_checked(v: &Value) -> Result<Vec<RefChange>, RequestError> {
+    let list = v
+        .as_array()
+        .filter(|a| (1..=MAX_PUSH_REFS).contains(&a.len()))
+        .ok_or_else(|| bad(format!("a git push names 1 to {MAX_PUSH_REFS} refs")))?;
+    let mut out = list
+        .iter()
+        .map(|c| {
+            let c = c
+                .as_object()
+                .filter(|c| c.len() == 2)
+                .ok_or_else(|| bad("a git push's change is an op and a ref"))?;
+            let op = match c.get("op").and_then(Value::as_str) {
+                Some("delete") => RefOp::Delete,
+                Some("force") => RefOp::Force,
+                _ => return Err(bad("a git push's op is delete or force")),
+            };
+            let name = c
+                .get("ref")
+                .and_then(Value::as_str)
+                .filter(|n| is_ref_name(n))
+                .ok_or_else(|| bad("a git push's ref is not a full ref name a card can show"))?;
+            Ok(RefChange {
+                name: name.to_owned(),
+                op,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    out.sort();
+    if out.windows(2).any(|w| w[0].name == w[1].name) {
+        return Err(bad("a git push names a ref twice"));
+    }
+    Ok(out)
+}
+
+fn push_value(changes: &[RefChange]) -> Value {
+    changes
+        .iter()
+        .map(|c| serde_json::json!({"op": c.op.as_str(), "ref": c.name}))
+        .collect()
+}
 
 /// The text of an object no request writes arguments into.
 const NO_ARGS: &str = "{}";
@@ -258,12 +356,15 @@ impl Request {
             }
             return Self::plain(verb, path, args, &[Verb::Read, Verb::Call]);
         }
-        if let Some(k) = args
-            .keys()
-            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK | PAGES | COVERS))
-        {
+        if let Some(k) = args.keys().find(|k| {
+            !matches!(
+                k.as_str(),
+                "method" | "url" | ALWAYS_ASK | PAGES | OPENS_PAGES | COVERS | PUSH
+            )
+        }) {
             return Err(bad(format!(
-                "a net request's args are method, url, always_ask, pages and covers, not {:?}",
+                "a net request's args are method, url, always_ask, pages, opens_pages, covers and \
+                 push, not {:?}",
                 k.chars().take(64).collect::<String>()
             )));
         }
@@ -302,6 +403,16 @@ impl Request {
             }
             Some(v) => Some(pages_checked(v)?),
         };
+        let opens_pages = match args.get(OPENS_PAGES) {
+            None => false,
+            Some(_) if !always_ask || verb != Verb::Call || pages.is_some() => {
+                return Err(bad(
+                    "only an always_ask call request that names no pages says opens_pages",
+                ))
+            }
+            Some(Value::Bool(true)) => true,
+            Some(_) => return Err(bad("a net request's opens_pages can only be true")),
+        };
         let covers = match args.get(COVERS) {
             None => None,
             Some(_) if !always_ask => return Err(bad("only an always_ask request says covers")),
@@ -319,6 +430,23 @@ impl Request {
                     })?,
             ),
         };
+        let push = match args.get(PUSH) {
+            None => None,
+            Some(_) if !always_ask || method != "POST" => {
+                return Err(bad("only an always_ask POST request names a git push"))
+            }
+            Some(_) if pages.is_some() || opens_pages || covers.is_some() => {
+                return Err(bad(
+                    "a git push request names no pages, no opens_pages and no covers",
+                ))
+            }
+            Some(_) if !url.path().ends_with(FORCE_PUSH) || url.query().is_some() => {
+                return Err(bad(format!(
+                    "a git push request's url is the repository's with {FORCE_PUSH} added"
+                )))
+            }
+            Some(v) => Some(push_checked(v)?),
+        };
         // In key order, as the canonical text has them.
         let mut args = Map::new();
         if always_ask {
@@ -328,8 +456,14 @@ impl Request {
             args.insert(COVERS.into(), Value::String(covers.to_owned()));
         }
         args.insert("method".into(), Value::String(method));
+        if opens_pages {
+            args.insert(OPENS_PAGES.into(), Value::Bool(true));
+        }
         if let Some(pages) = pages {
             args.insert(PAGES.into(), Value::Array(pages));
+        }
+        if let Some(push) = push {
+            args.insert(PUSH.into(), push_value(&push));
         }
         args.insert("url".into(), Value::String(url.to_string()));
         let args_text = serde_json::to_string(&args).expect("a map serializes");
@@ -567,6 +701,24 @@ impl Request {
         Self::new(Verb::for_method(&upper), path, Some(Value::Object(args)))
     }
 
+    /// What a git push to the repository at `repo` (its query is left out) needs the user's
+    /// answer for: `changes`, each ref it deletes or overwrites. Always asked about, at the
+    /// repository's address with `/force-push` added.
+    pub fn git_push(repo: &url::Url, changes: &[RefChange]) -> Result<Self, RequestError> {
+        let mut url = repo.clone();
+        url.set_query(None);
+        url.set_fragment(None);
+        url.set_path(&format!(
+            "{}{FORCE_PUSH}",
+            repo.path().trim_end_matches('/')
+        ));
+        let path = path::net(&url).map_err(|e| bad(e.0))?;
+        let args = serde_json::json!({
+            "method": "POST", "url": url.as_str(), ALWAYS_ASK: true, PUSH: push_value(changes),
+        });
+        Self::new(Verb::Call, path, Some(args))
+    }
+
     /// `<verb>` on the origin path of `origin` (canonical, `scheme://host[:port]`): a request
     /// decided for the whole origin.
     pub fn net_origin(verb: Verb, origin: &str) -> Result<Self, RequestError> {
@@ -658,6 +810,12 @@ impl Request {
         self.net_arg(COVERS)
     }
 
+    /// Whether a marked `net` `call` says the service it reaches may open web pages of its own
+    /// choosing. The card says so as the tool's statement: nothing checks the request's body.
+    pub fn opens_pages(&self) -> bool {
+        self.path.root() == Root::Net && self.args.contains_key(OPENS_PAGES)
+    }
+
     /// The addresses of the pages a marked `net` `call` says it reads through its URL
     /// (normalized, in call order); empty for every other request. The card lists them as the
     /// tool's statement: nothing checks what the request's body asks for.
@@ -669,6 +827,28 @@ impl Request {
             .get(PAGES)
             .and_then(Value::as_array)
             .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect())
+    }
+
+    /// The refs a git push deletes or overwrites ([`Request::git_push`]), in name order; empty
+    /// for every other request. Egress asks for exactly these before it sends such a push, so
+    /// an answer covers no other change.
+    pub fn push(&self) -> Vec<RefChange> {
+        if self.path.root() != Root::Net {
+            return Vec::new();
+        }
+        self.args
+            .get(PUSH)
+            .and_then(|v| push_checked(v).ok())
+            .unwrap_or_default()
+    }
+
+    /// The address of the repository whose destructive pushes a lasting allow of this request
+    /// would cover: any marked request at a repository's `/force-push` that names no pages
+    /// and opens none, whether or not it says what it pushes.
+    pub fn force_push_repo(&self) -> Option<&str> {
+        self.url()
+            .filter(|_| self.always_ask() && self.pages().is_empty() && !self.opens_pages())?
+            .strip_suffix(FORCE_PUSH)
     }
 
     /// Whether a lease pinned to the arguments `pin` ([`Request::args_text`]) covers this

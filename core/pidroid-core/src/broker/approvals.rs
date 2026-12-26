@@ -821,7 +821,8 @@ impl Broker {
     ///   A source that is Once only (share) refuses it.
     /// - [`ApprovalAnswer::AllowSite`]: `read` on the origin path, prefix;
     ///   [`ApprovalAnswer::AllowSubdomains`]: `read` on the domain form ([`subdomain_offer`]).
-    /// - `Deny`: a deny at the target's family root in that scope (`Once`: a lease, P12).
+    /// - `Deny`: a deny at the target's family root in that scope (`Once`: a lease, P12); on a
+    ///   scheduled agent run's card, at the target itself, `/schedules/<conversationId>/run`.
     ///
     /// A `conversation` grant carries the approval's thread; an approval with none refuses it.
     ///
@@ -2152,6 +2153,155 @@ mod tests {
         assert_eq!(check(&b, "t2", "git", marked_push())["verdict"], "ask");
     }
 
+    fn push_request(changes: Value) -> Value {
+        let mut r = marked_push();
+        r["args"]["push"] = changes;
+        r
+    }
+
+    #[test]
+    fn a_push_request_is_checked() {
+        let of = |r: Value| Request::try_from(serde_json::from_value::<wire::Request>(r).unwrap());
+        let delete = |name: &str| json!({"op": "delete", "ref": name});
+        let r = of(push_request(json!([
+            {"op": "force", "ref": "refs/tags/v1"},
+            delete("refs/heads/x")
+        ])))
+        .unwrap();
+        // In name order, however they came: two ways to say one push are one request.
+        let names: Vec<String> = r.push().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["refs/heads/x", "refs/tags/v1"]);
+        assert_eq!(Request::from_json(&r.to_json()).unwrap(), r);
+        let repo = url::Url::parse("https://github.com/o/r.git/?q=1").unwrap();
+        assert_eq!(Request::git_push(&repo, &r.push()).unwrap(), r);
+
+        for bad in [
+            json!([]),
+            json!("refs/heads/x"),
+            json!([{"op": "create", "ref": "refs/heads/x"}]),
+            json!([{"op": "delete", "ref": "refs/heads/x", "note": "y"}]),
+            json!([delete("main")]),
+            json!([delete("refs/heads/a b")]),
+            json!([delete("refs/heads/a\u{202e}b")]),
+            json!([delete("refs/heads/x"), {"op": "force", "ref": "refs/heads/x"}]),
+            json!((0..21)
+                .map(|i| delete(&format!("refs/heads/{i}")))
+                .collect::<Vec<_>>()),
+        ] {
+            assert!(of(push_request(bad.clone())).is_err(), "{bad}");
+        }
+        let one = || push_request(json!([delete("refs/heads/x")]));
+        for (key, value) in [
+            ("covers", json!("x")),
+            ("pages", json!(["https://a.test/"])),
+            ("opens_pages", json!(true)),
+        ] {
+            let mut r = one();
+            r["args"][key] = value;
+            assert!(of(r).is_err(), "{key}");
+        }
+        let mut unmarked = one();
+        unmarked["args"]
+            .as_object_mut()
+            .unwrap()
+            .remove("always_ask");
+        assert!(of(unmarked).is_err());
+        let mut elsewhere = one();
+        elsewhere["path"] = json!("/net/https/com.github/o/r.git");
+        elsewhere["args"]["url"] = json!("https://github.com/o/r.git");
+        assert!(of(elsewhere).is_err());
+    }
+
+    #[test]
+    fn a_card_says_what_a_push_deletes_or_overwrites() {
+        let change = |op: &str, name: &str| json!({"op": op, "ref": name});
+        for (changes, says, rows) in [
+            (
+                json!([change("delete", "refs/heads/a/b")]),
+                "delete a branch",
+                vec![("branch to delete", "a/b")],
+            ),
+            (
+                json!([change("delete", "refs/tags/v1")]),
+                "delete a tag",
+                vec![("tag to delete", "v1")],
+            ),
+            (
+                json!([change("force", "refs/heads/main")]),
+                "overwrite a branch",
+                vec![("branch to overwrite", "main")],
+            ),
+            (
+                json!([
+                    change("force", "refs/tags/v1"),
+                    change("delete", "refs/heads/x")
+                ]),
+                "delete or overwrite 2 branches and tags",
+                vec![("branch to delete", "x"), ("tag to overwrite", "v1")],
+            ),
+            (
+                json!([change("delete", "refs/notes/n")]),
+                "delete a ref",
+                vec![("ref to delete", "refs/notes/n")],
+            ),
+        ] {
+            let r = parsed(push_request(changes));
+            let what = card_what("git", &r, None);
+            assert_eq!(
+                what.text,
+                format!(
+                    "git wants to {says} in a repository at github.com, which may not be \
+                     reversible"
+                )
+            );
+            assert_eq!(&what.text[what.host.unwrap()], "github.com");
+            let shown = crate::broker::card::card_details(&r, None);
+            let mut want = vec![("url", "https://github.com/o/r.git")];
+            want.extend(rows);
+            let shown: Vec<(&str, &str)> = shown
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            assert_eq!(shown, want);
+        }
+    }
+
+    /// A lasting answer to a 2.2.0 card, which named no ref, is a grant for these pushes; a Once
+    /// answer is for the refs its card named alone.
+    #[test]
+    fn a_push_is_allowed_by_its_own_card_or_a_lasting_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let delete = |name: &str| push_request(json!([{"op": "delete", "ref": name}]));
+        let x = delete("refs/heads/x");
+        let id = ask_card(&b, "t1", x.clone());
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Once))
+            .unwrap();
+        let lease = lease_of(&b, "t1", x.clone());
+        b.authorize(&parsed(x.clone()), None, Some(&lease)).unwrap();
+        for other in [
+            delete("refs/heads/y"),
+            push_request(json!([{"op": "force", "ref": "refs/heads/x"}])),
+        ] {
+            assert!(b.authorize(&parsed(other), None, Some(&lease)).is_err());
+        }
+        assert!(b.authorize(&parsed(x.clone()), None, None).is_err());
+
+        let id = ask_card(&b, "t2", marked_push());
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+            .unwrap();
+        b.authorize(&parsed(x), None, None).unwrap();
+        let grants = b.admin().list().unwrap();
+        let lasting = grants
+            .iter()
+            .find(|g| g.scope == GrantScope::Always)
+            .unwrap();
+        assert_eq!(
+            crate::broker::card::grant_sentence(lasting),
+            "Force push to, or delete, any branch or tag in https://github.com/o/r.git"
+        );
+    }
+
     fn ask_card(b: &Broker, task: &str, request: Value) -> ApprovalId {
         let v = check(b, task, "tool", request);
         assert_eq!(v["verdict"], "ask", "{v}");
@@ -2259,6 +2409,61 @@ mod tests {
         assert_eq!(check(&b, "t4", "tool", search())["verdict"], "ask");
     }
 
+    /// The same address marked as a search in which the service may open pages.
+    fn opening_search() -> Value {
+        let mut r = marked_search();
+        r["args"]["opens_pages"] = json!(true);
+        r
+    }
+
+    #[test]
+    fn a_plain_grant_never_covers_a_search_that_may_open_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        // As a card's lasting Allow stores it: exact, on the request's own path.
+        standing(&b, Mode::Allow, "/net/https/test.search/mcp");
+        standing(&b, Mode::Allow, "/net/https/test.search/");
+        assert_eq!(check(&b, "t1", "tool", search())["verdict"], "allow");
+        assert_eq!(check(&b, "t2", "tool", opening_search())["verdict"], "ask");
+    }
+
+    #[test]
+    fn a_lasting_allow_of_page_opening_covers_its_own_kind_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let id = ask_card(&b, "t1", opening_search());
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+            .unwrap();
+        let grants = b.admin().list().unwrap();
+        assert_eq!(grants[0].kind, GrantKind::Opens);
+        assert_eq!(
+            crate::broker::card::grant_sentence(&grants[0]),
+            "Send requests to https://search.test/mcp that may open web pages, from any tool"
+        );
+        // A later such search, and the plain POST it then makes.
+        let lease = lease_of(&b, "t2", opening_search());
+        b.authorize(&parsed(search()), None, Some(&lease)).unwrap();
+        for (task, other) in [
+            ("t3", search()),
+            ("t4", marked_search()),
+            ("t5", fetch("https://a.test/")),
+        ] {
+            assert_eq!(check(&b, task, "tool", other)["verdict"], "ask", "{task}");
+        }
+    }
+
+    #[test]
+    fn other_marked_grants_do_not_cover_page_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        for (task, request) in [("t1", marked_search()), ("t2", fetch("https://a.test/"))] {
+            let id = ask_card(&b, task, request);
+            b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+                .unwrap();
+        }
+        assert_eq!(check(&b, "t3", "tool", opening_search())["verdict"], "ask");
+    }
+
     #[test]
     fn a_search_grant_and_a_site_grant_cover_no_fetch() {
         let dir = tempfile::tempdir().unwrap();
@@ -2287,7 +2492,7 @@ mod tests {
     fn settings_cannot_add_a_grant_for_always_ask_requests() {
         let dir = tempfile::tempdir().unwrap();
         let b = broker(dir.path());
-        for kind in [GrantKind::Marked, GrantKind::Pages] {
+        for kind in [GrantKind::Marked, GrantKind::Pages, GrantKind::Opens] {
             let spec = GrantSpec {
                 verb: Verb::Call,
                 path: crate::broker::path::parse("/net/https/test.search/mcp").unwrap(),

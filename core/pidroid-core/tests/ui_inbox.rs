@@ -1050,6 +1050,22 @@ fn marked(page: Option<&str>) -> serde_json::Value {
     r
 }
 
+/// A git push that deletes a branch.
+fn push_request() -> serde_json::Value {
+    let mut r = common::page_request("POST", "https://git.example.com/o/r.git/force-push");
+    r["args"]["always_ask"] = json!(true);
+    r["args"]["push"] = json!([{"op": "delete", "ref": "refs/heads/old"}]);
+    r
+}
+
+/// A `POST` in which the service may open web pages.
+fn opening() -> serde_json::Value {
+    let mut r = common::page_request("POST", "https://api.example.com/v1/items");
+    r["args"]["always_ask"] = json!(true);
+    r["args"]["opens_pages"] = json!(true);
+    r
+}
+
 /// A lasting choice reaches further than the card's line on a `call /net/…` card and on a folder
 /// card, so both carry Rust's lasting note, which the card shows when a lasting scope is picked.
 /// A page (`read`) card and a single file's card carry none.
@@ -1074,6 +1090,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
             ("t6", marked(Some("https://a.example/"))),
             ("t7", schedule_request(None)),
             ("t8", schedule_request(Some("p"))),
+            ("t9", push_request()),
+            ("t10", opening()),
         ] {
             let v = common::gate(a, task, json!([req])).await;
             assert_eq!(v["verdict"], "ask", "{task}: {v}");
@@ -1082,8 +1100,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     .await
     .unwrap();
     let mut inbox = app.watch_inbox();
-    let inbox = until("eight approvals", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 8
+    let inbox = until("ten approvals", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 10
     })
     .await;
     let note = |task: &str| {
@@ -1099,7 +1117,16 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         note("t1").as_deref(),
         Some(
             "This covers every kind of request that can change things at this address, not \
-             only this one."
+             only this one, except those asked about on their own cards."
+        )
+    );
+    assert_eq!(
+        note("t10").as_deref(),
+        Some(
+            "Allow lets any tool that says so send requests to https://api.example.com/v1/items \
+             that may open web pages, without asking. PiDroid does not check what is sent or \
+             which pages are opened. Searches that open no pages are allowed separately. You can \
+             remove this permission in Settings."
         )
     );
     assert_eq!(
@@ -1118,6 +1145,16 @@ async fn lasting_note_on_net_call_and_folder_cards() {
              send requests there without asking. PiDroid does not check which pages or what is \
              sent, and the service may follow redirects. You can remove this permission in \
              Settings."
+        )
+    );
+    assert_eq!(
+        note("t9").as_deref(),
+        Some(
+            "Allow covers every force push to, and every delete of, any branch or tag in \
+             https://git.example.com/o/r.git, by any tool, without asking. Such changes may not \
+             be reversible. Deny blocks every push, fetch and clone at git.example.com, and \
+             anything else that can change things there, not only this push. You can remove either \
+             in Settings."
         )
     );
     assert_eq!(note("t2"), None);

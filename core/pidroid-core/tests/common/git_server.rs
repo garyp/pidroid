@@ -54,15 +54,19 @@ impl GitServer {
 
     /// The `authorization` header of every request the server has received so far, in order (`None` when absent).
     pub fn authorizations(&mut self) -> Vec<Option<String>> {
+        self.headers()
+            .iter()
+            .map(|h| h["authorization"].as_str().map(String::from))
+            .collect()
+    }
+
+    /// The headers of every request the server has received so far, in order.
+    pub fn headers(&mut self) -> Vec<Value> {
         writeln!(self.stdin, "requests").unwrap();
         self.stdin.flush().unwrap();
         let mut line = String::new();
         self.stdout.read_line(&mut line).unwrap();
-        serde_json::from_str::<Vec<Value>>(&line)
-            .expect("the fixture answers `requests` with a JSON line")
-            .iter()
-            .map(|h| h["authorization"].as_str().map(String::from))
-            .collect()
+        serde_json::from_str(&line).expect("the fixture answers `requests` with a JSON line")
     }
 }
 

@@ -16,14 +16,18 @@ surprise you.
 - **Permissions are broad.** A permission covers every tool the AI runs, including extensions, and one to change
   things at an address covers almost every kind of change there.
 - **Force pushes and remote deletes cannot be undone.** If you allow them for longer than once, the AI can overwrite
-  or delete any branch or tag in that repository without asking. Code allowed to push there, such as an extension,
-  can do so even without that permission.
+  or delete any branch or tag in that repository without asking. PiDroid checks git pushes only: a permission to
+  change things at `api.github.com` can delete or overwrite a branch through GitHub's API without that card.
 - **The AI deletes files for good.** There is no trash, and a permission to "change or delete" files covers moving
   them too. In its own `/workspace` folder, which is not backed up, the AI deletes without asking.
-- **With Tinfoil web search, Tinfoil opens the pages, not your phone.** PiDroid cannot see where a page redirects.
-  If you allow Tinfoil page fetches for longer than once, the AI can have Tinfoil open any page without asking, and
-  so send data to any site. Search's answer mode asks Tinfoil not to load pages, but this has not been checked against
-  the real service.
+- **Tinfoil opens the pages, not your phone, and PiDroid cannot see where they redirect.** If you allow Tinfoil page
+  fetches for longer than once, the AI can have Tinfoil open any page without asking, sending data to any site.
+- **A Tinfoil search that may open pages can send data to any site.** The AI picks the pages, and you see no address
+  before they open, so a steered AI or a harmful page can put what it read, or what you searched for, into one. If you
+  allow these searches for longer than once, this happens without asking.
+- **PiDroid cannot check what a Tinfoil request asks for, because it is encrypted before the check.** That a search
+  opens no pages unless its card said so rests on PiDroid's own code, and neither this nor the page list has been
+  tried against the real service.
 - **Your provider key or sign-in opens your whole account there to the AI,** for example the provider's file
   storage, not only its chat models.
 - **"Allow read-only tools without asking" trusts the MCP server.** The server says which tools are read-only, and

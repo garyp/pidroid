@@ -19,7 +19,7 @@ export function statusTool(enclave: Enclave, websearch: Enclave) {
     description:
       "Say whether the Tinfoil model provider's enclave and its web-search enclave passed verification (their attested " +
       "hardware and the code release they run), and which enclaves: the measurement, the release, when each was " +
-      "checked, until when that holds and the encryption used. Checks each enclave now if it has not been checked yet or its check has expired (the user is asked before the web-search enclave's attestation is fetched). Tinfoil requests are sent encrypted to those enclaves only.",
+      "checked, until when that holds and the encryption used. Checks each enclave now if it has not been checked yet or its check has expired (the user is asked before the web-search enclave's attestation is fetched, unless they have allowed it). Tinfoil requests are sent encrypted to those enclaves only.",
     parameters: obj({}),
     replay: "safe",
     execute: async (_args, _api, context) => {

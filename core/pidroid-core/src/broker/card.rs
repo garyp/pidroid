@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use super::capability::{card_arguments, Mode};
 use super::grants::{Grant, GrantKind, GrantScope};
 use super::path::{Match, ResourcePath, Root, Verb};
-use super::request::Request;
+use super::request::{RefChange, RefOp, Request};
 use crate::device::decl;
 use crate::device::kinds::{card_text, card_text_whole};
 use crate::ext::manifest::{Template, TemplateTarget};
@@ -216,12 +216,49 @@ pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
         };
         return format!("Send a request to {host} that the tool says reads {what}");
     }
+    if let Some(host) = req.url().and_then(url_host).filter(|_| req.opens_pages()) {
+        return format!(
+            "Send a request to {host} that the tool says may open web pages you are not asked about"
+        );
+    }
     capitalize(&request_line(req, pinned).0)
+}
+
+/// "a branch", "a tag" or "a ref", by the ref's full name, and its short name.
+fn ref_kind(name: &str) -> (&'static str, &str) {
+    for (prefix, kind) in [("refs/heads/", "branch"), ("refs/tags/", "tag")] {
+        if let Some(short) = name.strip_prefix(prefix).filter(|s| !s.is_empty()) {
+            return (kind, short);
+        }
+    }
+    ("ref", name)
+}
+
+/// What a git push does to `changes`: "delete a branch", "delete or overwrite 3 refs".
+fn push_line(changes: &[RefChange]) -> String {
+    let has = |op| changes.iter().any(|c| c.op == op);
+    let verb = match (has(RefOp::Delete), has(RefOp::Force)) {
+        (true, true) => "delete or overwrite",
+        (true, false) => "delete",
+        _ => "overwrite",
+    };
+    let mut kinds: Vec<&str> = changes.iter().map(|c| ref_kind(&c.name).0).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let n = changes.len();
+    match (n, kinds.as_slice()) {
+        (1, [kind]) => format!("{verb} a {kind}"),
+        (_, ["branch"]) => format!("{verb} {n} branches"),
+        (_, ["tag"]) => format!("{verb} {n} tags"),
+        (_, ["branch", "tag"]) => format!("{verb} {n} branches and tags"),
+        _ => format!("{verb} {n} refs"),
+    }
 }
 
 /// [`line`] of request `req`; an always-ask request ([`Request::always_ask`]) says what is
 /// at stake, naming the same host. One that names pages ([`Request::pages`]) says the request
-/// is sent there, and that reading them is the tool's claim.
+/// is sent there, and that reading them is the tool's claim; one that may open pages
+/// ([`Request::opens_pages`]) says that too, as the tool's claim.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
     if req.path().root() == Root::Schedules {
@@ -241,7 +278,17 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
         req.is_folder(),
     );
     let pages = req.pages().len();
+    let changes = req.push();
     match host {
+        Some(host) if !changes.is_empty() => {
+            let lead = format!("{} in a repository at ", push_line(&changes));
+            let named = &text[host];
+            let start = lead.len();
+            (
+                format!("{lead}{named}, which may not be reversible"),
+                Some(start..start + named.len()),
+            )
+        }
         Some(host) if pages > 0 => {
             let lead = "send a request to ";
             let named = &text[host];
@@ -251,6 +298,17 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
             };
             (
                 format!("{lead}{named}, and says it will read {what}"),
+                Some(lead.len()..lead.len() + named.len()),
+            )
+        }
+        Some(host) if req.opens_pages() => {
+            let lead = "send a request to ";
+            let named = &text[host];
+            (
+                format!(
+                    "{lead}{named}, and says the service there may open web pages. You will not \
+                     be asked about those pages, and PiDroid cannot check them first"
+                ),
                 Some(lead.len()..lead.len() + named.len()),
             )
         }
@@ -282,7 +340,8 @@ const PAGE_FIELD: &str = "tool says it reads";
 
 /// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
 /// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first, then
-/// each of its [`Request::pages`] as what the tool says it reads; an
+/// each of its [`Request::pages`] as what the tool says it reads; a git push that needs an
+/// answer gives the repository's address and each ref it deletes or overwrites; an
 /// `mcp` request its `arguments`; a device op the arguments its declaration's `card.fields`
 /// names, when given; every other request none (the line says it all).
 pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, String)> {
@@ -295,6 +354,19 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
                 Some(ip) => format!("{url} ({ip})"),
                 None => url.to_owned(),
             };
+            let changes = req.push();
+            if let Some(repo) = req.force_push_repo().filter(|_| !changes.is_empty()) {
+                let mut out = vec![("url".to_owned(), repo.to_owned())];
+                out.extend(changes.iter().map(|c| {
+                    let (kind, short) = ref_kind(&c.name);
+                    let what = match c.op {
+                        RefOp::Delete => "delete",
+                        RefOp::Force => "overwrite",
+                    };
+                    (format!("{kind} to {what}"), short.to_owned())
+                }));
+                return out;
+            }
             let mut out = Vec::new();
             if req.verb() == Verb::Call {
                 out.push(("method".into(), req.method().unwrap_or_default().to_owned()));
@@ -404,8 +476,17 @@ pub fn grant_sentence(g: &Grant) -> String {
                         url()
                     )
                 }
+                GrantKind::Opens => {
+                    return format!(
+                        "Send requests to {} that may open web pages, from any tool",
+                        url()
+                    )
+                }
                 GrantKind::Marked => {
-                    return format!("Make changes that cannot be undone at {}", url())
+                    if let Some(repo) = url().strip_suffix("/force-push") {
+                        return format!("Force push to, or delete, any branch or tag in {repo}");
+                    }
+                    return format!("Make changes that cannot be undone at {}", url());
                 }
                 GrantKind::Plain => {}
             }

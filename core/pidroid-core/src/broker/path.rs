@@ -495,7 +495,8 @@ impl ResourcePath {
 
     /// The family root: deny and ask granularity, and default modes (plan "Values"). `fs`:
     /// `/fs/<mount>`; `net`: the origin path; `device`: `/device/<source>`; `schedules`:
-    /// `/schedules/<conversationId>`; `mcp`, `model`, `ui`: the path itself.
+    /// `/schedules/<conversationId>`; `mcp`, `model`, `ui`: the path itself. The one deny below
+    /// a family root is of scheduled agent runs, on `/schedules/<conversationId>/run`.
     pub fn family_root(&self) -> ResourcePath {
         match self.root() {
             Root::Fs | Root::Device | Root::Schedules => {
