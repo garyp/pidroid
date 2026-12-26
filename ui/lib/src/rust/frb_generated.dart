@@ -4981,8 +4981,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiItem dco_decode_ui_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
     return UiItem(
       key: dco_decode_String(arr[0]),
       kind: dco_decode_ui_item_kind(arr[1]),
@@ -4994,7 +4994,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       skill: dco_decode_opt_String(arr[7]),
       template: dco_decode_opt_String(arr[8]),
       redacted: dco_decode_bool(arr[9]),
-      truncatedBytes: dco_decode_i_64(arr[10]),
+      atMs: dco_decode_opt_box_autoadd_i_64(arr[10]),
+      truncatedBytes: dco_decode_i_64(arr[11]),
     );
   }
 
@@ -7410,6 +7411,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_skill = sse_decode_opt_String(deserializer);
     var var_template = sse_decode_opt_String(deserializer);
     var var_redacted = sse_decode_bool(deserializer);
+    var var_atMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_truncatedBytes = sse_decode_i_64(deserializer);
     return UiItem(
       key: var_key,
@@ -7422,6 +7424,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       skill: var_skill,
       template: var_template,
       redacted: var_redacted,
+      atMs: var_atMs,
       truncatedBytes: var_truncatedBytes,
     );
   }
@@ -9854,6 +9857,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.skill, serializer);
     sse_encode_opt_String(self.template, serializer);
     sse_encode_bool(self.redacted, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.atMs, serializer);
     sse_encode_i_64(self.truncatedBytes, serializer);
   }
 

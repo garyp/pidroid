@@ -11,7 +11,7 @@ import '../trusted/extension_card.dart';
 import '../trusted/notice_card.dart';
 import '../trusted/skill_card.dart';
 import '../trusted/source_card.dart';
-import 'arrival_time.dart';
+import '../arrival_time.dart';
 
 /// The Inbox: every pending approval as its trusted card, newest first, then each extension
 /// proposal's install card (oldest first), then each skill proposal's card (oldest first), then

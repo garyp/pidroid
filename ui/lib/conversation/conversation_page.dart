@@ -9,6 +9,7 @@ import '../gateway/gateway.dart';
 import '../host.dart';
 import '../safe_markdown.dart';
 import '../shell.dart';
+import '../arrival_time.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
@@ -372,6 +373,7 @@ class _ConversationPageState extends State<ConversationPage> {
     if (conv == null) return const SizedBox.shrink();
     final rows = overlay(conv, _live, _approvals, _proposals);
     final tracks = surfaceTracks(conv);
+    final timedReplies = _timedReplies(rows);
     final status = theme.textTheme.bodySmall;
     // Tool calls and thinking with nothing under them: consecutive ones sit close together.
     final lines = <Widget>{};
@@ -385,7 +387,7 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
       for (final r in rows)
-        if (_row(r, conv, tracks) case final entry)
+        if (_timed(r, _row(r, conv, tracks), timedReplies) case final entry)
           _isActivityLine(r) ? (lines..add(entry)).last : entry,
       if (_live.retryAtMs case final at?)
         Text(
@@ -433,6 +435,48 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
         Expanded(child: _feed(entries, lines)),
+      ],
+    );
+  }
+
+  /// The keys of the assistant items that show their time: the last one with text in each
+  /// reply, except the reply still being made.
+  Set<String> _timedReplies(List<ChatRow> rows) {
+    final keys = <String>{};
+    String? last;
+    for (final row in rows) {
+      final item = row.item;
+      if (item?.kind == UiItemKind.user) {
+        if (last != null) keys.add(last);
+        last = null;
+      } else if (item?.kind == UiItemKind.assistant) {
+        last = item!.key;
+      }
+    }
+    if (last != null && !_live.busy) keys.add(last);
+    return keys;
+  }
+
+  /// [entry] with its time under it, for a prompt and for a reply in [timedReplies]. The time
+  /// is the runtime's report, drawn as a date, so it cannot word anything. Every prompt and
+  /// reply is wrapped, timed or not, so a row keeps its state when its time appears.
+  Widget _timed(ChatRow row, Widget entry, Set<String> timedReplies) {
+    final item = row.item;
+    final alignment = switch (item?.kind) {
+      UiItemKind.user => AlignmentDirectional.centerEnd,
+      UiItemKind.assistant => AlignmentDirectional.centerStart,
+      _ => null,
+    };
+    if (item == null || alignment == null) return entry;
+    final timed =
+        item.kind == UiItemKind.user || timedReplies.contains(item.key);
+    return Column(
+      key: entry.key,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        entry,
+        if (item.atMs case final atMs? when timed)
+          ArrivalTime(atMs, alignment: alignment),
       ],
     );
   }

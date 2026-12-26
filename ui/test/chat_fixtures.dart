@@ -1,16 +1,22 @@
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 /// Shared values for the conversation, overlay and Inbox tests.
-UiItem userItem(String key, String text, {String? skill, String? template}) =>
-    UiItem(
-      key: key,
-      kind: UiItemKind.user,
-      text: text,
-      skill: skill,
-      template: template,
-      redacted: false,
-      truncatedBytes: 0,
-    );
+UiItem userItem(
+  String key,
+  String text, {
+  String? skill,
+  String? template,
+  int? atMs,
+}) => UiItem(
+  atMs: atMs,
+  key: key,
+  kind: UiItemKind.user,
+  text: text,
+  skill: skill,
+  template: template,
+  redacted: false,
+  truncatedBytes: 0,
+);
 
 /// The thinking item of assistant entry [entry] (`thinking:<entry>`).
 UiItem thinkingItem(String entry, String text, {bool redacted = false}) =>
@@ -22,14 +28,16 @@ UiItem thinkingItem(String entry, String text, {bool redacted = false}) =>
       truncatedBytes: 0,
     );
 
-UiItem assistantItem(String key, String text, {String? error}) => UiItem(
-  key: key,
-  kind: UiItemKind.assistant,
-  text: text,
-  error: error,
-  redacted: false,
-  truncatedBytes: 0,
-);
+UiItem assistantItem(String key, String text, {String? error, int? atMs}) =>
+    UiItem(
+      atMs: atMs,
+      key: key,
+      kind: UiItemKind.assistant,
+      text: text,
+      error: error,
+      redacted: false,
+      truncatedBytes: 0,
+    );
 
 UiItem toolItem(
   String callId, {

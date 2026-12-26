@@ -99,6 +99,9 @@ pub enum FeedEntry {
         /// expansion. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
         #[serde(default)]
         template: Option<String>,
+        /// When it entered the conversation (Unix ms); a wrong-typed value counts as absent.
+        #[serde(default, deserialize_with = "lenient")]
+        at_ms: Option<u64>,
         /// Bytes cut or dropped by the caps (the runtime's, then Rust's).
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
@@ -117,6 +120,9 @@ pub enum FeedEntry {
         tool_calls: Vec<FeedToolCall>,
         #[serde(default)]
         error: Option<String>,
+        /// When the response ended (Unix ms), as [`FeedEntry::User`]'s.
+        #[serde(default, deserialize_with = "lenient")]
+        at_ms: Option<u64>,
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
@@ -1119,6 +1125,7 @@ impl ConvHolder {
                     origin,
                     skill,
                     template,
+                    at_ms,
                     ..
                 } => items.push(UiItem {
                     key: id.clone(),
@@ -1131,6 +1138,7 @@ impl ConvHolder {
                     skill: skill.clone(),
                     template: template.clone(),
                     redacted: false,
+                    at_ms: shown_time(*at_ms),
                     truncated_bytes: to_i64(e.truncated()),
                 }),
                 FeedEntry::Assistant {
@@ -1140,6 +1148,7 @@ impl ConvHolder {
                     thinking_redacted,
                     tool_calls,
                     error,
+                    at_ms,
                     ..
                 } => {
                     if shows_thinking(thinking.as_deref(), *thinking_redacted) {
@@ -1154,6 +1163,7 @@ impl ConvHolder {
                             skill: None,
                             template: None,
                             redacted: *thinking_redacted,
+                            at_ms: None,
                             truncated_bytes: 0,
                         });
                     }
@@ -1170,6 +1180,7 @@ impl ConvHolder {
                             skill: None,
                             template: None,
                             redacted: false,
+                            at_ms: shown_time(*at_ms),
                             truncated_bytes: to_i64(own),
                         });
                         own = 0;
@@ -1230,6 +1241,7 @@ impl ConvHolder {
                         skill: None,
                         template: None,
                         redacted: false,
+                        at_ms: None,
                         truncated_bytes: to_i64(e.truncated()),
                     });
                 }
@@ -1244,6 +1256,14 @@ impl ConvHolder {
             conversation_id: String::new(),
         }
     }
+}
+
+/// The latest time a `DateTime` holds, in Unix milliseconds (ECMA-262 §21.4.1.1).
+const MAX_TIME_MS: u64 = 8_640_000_000_000_000;
+
+/// A runtime-reported time as the UI takes it: out of a date's range counts as absent.
+fn shown_time(at_ms: Option<u64>) -> Option<i64> {
+    at_ms.filter(|t| *t <= MAX_TIME_MS).map(to_i64)
 }
 
 /// A tool item for call `call_id` of entry `entry_id` (its assistant entry, or for a result
@@ -1301,6 +1321,7 @@ fn tool_item(
         skill: None,
         template: None,
         redacted: false,
+        at_ms: None,
         truncated_bytes: to_i64(cut),
     }
 }
@@ -1324,6 +1345,33 @@ mod tests {
 
     const KIB: usize = 1024;
 
+    #[test]
+    fn times_reach_user_and_assistant_items() {
+        let entries = |at: Value| {
+            serde_json::from_value::<Vec<FeedEntry>>(json!([
+                {"id": "1", "role": "user", "text": "hi", "atMs": at},
+                {"id": "2", "role": "assistant", "text": "yo", "toolCalls": [], "atMs": 5},
+            ]))
+            .unwrap()
+        };
+        let times = |e| {
+            let mut holder = ConvHolder::default();
+            holder.replace(e, false);
+            let items = holder.snapshot().items;
+            items.iter().map(|i| i.at_ms).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            times(entries(json!(1700000000000u64))),
+            [Some(1700000000000), Some(5)]
+        );
+        // Past what a date holds, or not a number: no time, rather than a refused push.
+        assert_eq!(
+            times(entries(json!(8_640_000_000_000_001u64))),
+            [None, Some(5)]
+        );
+        assert_eq!(times(entries(json!("yesterday"))), [None, Some(5)]);
+    }
+
     fn user(id: u32, text: &str) -> FeedEntry {
         FeedEntry::User {
             id: id.to_string(),
@@ -1331,6 +1379,7 @@ mod tests {
             origin: None,
             skill: None,
             template: None,
+            at_ms: None,
             truncated_bytes: 0,
         }
     }
@@ -1343,6 +1392,7 @@ mod tests {
             thinking_redacted: false,
             tool_calls: vec![],
             error: None,
+            at_ms: None,
             truncated_bytes: 0,
         }
     }
@@ -1359,6 +1409,7 @@ mod tests {
                 args: json!({"path": "/files/notes.md"}),
             }],
             error: None,
+            at_ms: None,
             truncated_bytes: 0,
         }
     }
@@ -2146,6 +2197,7 @@ mod tests {
             thinking_redacted: false,
             tool_calls: calls,
             error: None,
+            at_ms: None,
             truncated_bytes: 0,
         };
         assert!(huge.held_bytes() > MAX_SNAPSHOT_BYTES);
