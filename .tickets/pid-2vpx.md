@@ -5,7 +5,7 @@ deps: []
 links: []
 created: 2026-12-24T17:17:57Z
 type: bug
-priority: 2
+priority: 3
 tags: [ui, tests, daily-reliability]
 ---
 # Look into one app freeze on a run.cloud emulator (ANR on Back with the keyboard up)
@@ -88,3 +88,15 @@ Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it ha
 **2026-12-26T16:47:18Z**
 
 Seen twice more on 2026-12-26 on a run.cloud emulator, debug APK of main near 41724b04 plus the own-code work (pid-b99w, pid-xeuj, pid-d25a), each recovered by waiting or relaunching. (1) 16:33 UTC, first model picker after saving a key, keyboard up, before any git or proposal call. ANR log: 194% kernel over 18 s; RenderThread 95% and 1.raster 90% kernel in the sample, memory and CPU pressure low. Same signature as the earlier trace. (2) 17:44 UTC (emulator clock), Back with the keyboard up then the drawer, after a proposal; no ANR log kept. Not from those changes: (1) ran none of their code, and neither touches the UI thread (the clone runs in the runtime process, the new check on a blocking task). main was not rerun; the table above records it freezing there.
+
+**2026-12-26T18:18:10Z**
+
+Investigation, 2026-12-26 (time-boxed). Not established either way, but likely the emulator only. No phone was tried.
+
+- Reproduced on the released v2.2.0 debug APK with no approval card, on the first tap (open the drawer) after a relaunch. Again RenderThread (Android's own, no app code) was 97% kernel, 0% user. In both kept ANR logs the spinning threads run only kernel code, which points at the emulator's virtual GPU (guest GLES through ANGLE and gfxstream to the host GPU; Flutter uses Impeller's OpenGL ES backend there). A phone has a different GPU driver.
+- Rare on v2.2.0 debug: one freeze in roughly 230 rounds of composer, Back, drawer, Back (much rarer than the PR #185 runs above, which had an approval card up).
+- Comparison, 189 rounds of the same taps on a plain Flutter app (Scaffold, drawer, text field) beside 188 on PiDroid: neither froze, so it does not say whether a plain app can.
+- Ruled out: needing an approval card; being specific to PR #185 or the own-code changes.
+- Not ruled out: a phone; a plain Flutter app; an Impeller setting.
+- Workaround: terminate and relaunch the app; the emulator itself carried on working (docs/agent-memory/runcloud-emulators.md).
+- Priority lowered to 3. Raise to 1 if it is ever seen on a real phone. No matching upstream report found.
