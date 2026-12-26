@@ -30,3 +30,7 @@ lifecycle::collision_http_server_off (60 s timeout), port_change and tier_change
 **2026-12-18T23:05:39Z**
 
 2026-12-18 phase-end test.sh (Phase 8 branch, full workspace run): tier_change_while_ready_moves_endpoint failed once at 'large.requests() all /mcp/large' with paths ["/mcp/small", "/mcp/large", "/mcp/large", "/mcp/large"]: the large tier's server got one request on the small tier's path, so a request built from the old endpoint path reached the new origin. Passed on the rerun with test.sh's settings.
+
+**2026-12-26T23:35:14Z**
+
+2.3.0 full run (2026-12-26): anytype::lifecycle::reinstall_same_endpoint_restarts_runtime_session (core/pidroid-core/tests/anytype.rs, ~line 1633) failed once. The server stayed state "failed" with "CapabilityDenied: Anytype is not connected: Reconnecting…" while anytype_state was ready, and had no tools for 20 s. It then passed 3/3 and 40/40 in stress runs. Root cause not established; it might be a real reconnect race.
