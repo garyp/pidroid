@@ -1,6 +1,6 @@
 ---
 id: pid-adkm
-status: open
+status: in_progress
 deps: [pid-40lr]
 links: []
 created: 2026-12-26T08:20:38Z
