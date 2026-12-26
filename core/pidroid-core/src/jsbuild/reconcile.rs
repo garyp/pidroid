@@ -1000,10 +1000,12 @@ pub(crate) mod test_git {
     use std::path::Path;
     use std::process::Command;
 
-    /// Runs `git` in `dir` with no user or system configuration, fixed identities and dates, and `env`.
+    /// Runs `git` in `dir` with no user or system configuration, fixed identities and dates, and `env`. No automatic
+    /// maintenance: it runs in the background and would change `.git` while a test reads it.
     pub fn run(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> String {
         let mut cmd = Command::new("git");
-        cmd.args(args)
+        cmd.args(["-c", "maintenance.auto=false"])
+            .args(args)
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
