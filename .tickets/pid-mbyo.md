@@ -1,6 +1,6 @@
 ---
 id: pid-mbyo
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: [pid-tv97, pid-uh8i, pid-o2ox]
 created: 2026-12-25T22:14:45Z
@@ -39,3 +39,7 @@ Product acceptance (2026-12-25): accepted, with three additions: show in Setting
 **2026-12-26T07:49:43Z**
 
 2026-12-26, owner: the update check from 2.2.0 moves to the release (pid-o2ox) and no longer blocks the merge; a full scripts/test.sh run is not required. Merge after 2.2.0, with the PR's CI checks green (or the affected tests rerun locally on the final commit).
+
+**2026-12-26T14:54:59Z**
+
+2026-12-26: 2.2.0 published. Rebased on main; format, runtime-js, workspace (quick tier) and Flutter checks passed locally. Merged in PR 228. Release note: 'An extension can again run its own code around another tool, for example to time or retry it. The tool still gets only what you approved.' The update check from 2.2.0 is pid-o2ox.

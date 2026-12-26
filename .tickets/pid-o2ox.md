@@ -1,12 +1,13 @@
 ---
 id: pid-o2ox
 status: open
-deps: []
+deps: [pid-40lr]
 links: [pid-mbyo]
 created: 2026-12-26T07:49:33Z
 type: chore
 priority: 2
-tags: [tests, runtime-js]
+parent: pid-2jly
+tags: [tests, runtime-js, conversation-and-approvals]
 ---
 # Check that an update from 2.2.0 lets a stopped tool wrapper run
 
