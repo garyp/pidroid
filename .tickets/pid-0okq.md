@@ -1,6 +1,6 @@
 ---
 id: pid-0okq
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: [pid-7zpp]
 created: 2026-12-18T23:15:15Z

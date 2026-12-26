@@ -57,7 +57,7 @@ export type FeedEntry =
       origin?: "action" | "error" | "scheduled";
       skill?: string;
       template?: string;
-      /** When it was sent (Unix ms, pi-ai's `timestamp`). */
+      /** When it entered the conversation (Unix ms, pi-ai's `timestamp`): a queued message, when it was placed. */
       atMs?: number;
       truncatedBytes?: number;
     }

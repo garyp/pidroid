@@ -99,7 +99,7 @@ pub enum FeedEntry {
         /// expansion. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
         #[serde(default)]
         template: Option<String>,
-        /// When it was sent (Unix ms); a wrong-typed value counts as absent.
+        /// When it entered the conversation (Unix ms); a wrong-typed value counts as absent.
         #[serde(default, deserialize_with = "lenient")]
         at_ms: Option<u64>,
         /// Bytes cut or dropped by the caps (the runtime's, then Rust's).

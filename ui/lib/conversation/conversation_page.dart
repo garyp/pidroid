@@ -458,24 +458,25 @@ class _ConversationPageState extends State<ConversationPage> {
   }
 
   /// [entry] with its time under it, for a prompt and for a reply in [timedReplies]. The time
-  /// is the runtime's report, drawn as a date, so it cannot word anything.
+  /// is the runtime's report, drawn as a date, so it cannot word anything. Every prompt and
+  /// reply is wrapped, timed or not, so a row keeps its state when its time appears.
   Widget _timed(ChatRow row, Widget entry, Set<String> timedReplies) {
     final item = row.item;
-    final atMs = item?.atMs;
-    if (item == null || atMs == null) return entry;
-    final alignment = switch (item.kind) {
+    final alignment = switch (item?.kind) {
       UiItemKind.user => AlignmentDirectional.centerEnd,
-      UiItemKind.assistant when timedReplies.contains(item.key) =>
-        AlignmentDirectional.centerStart,
+      UiItemKind.assistant => AlignmentDirectional.centerStart,
       _ => null,
     };
-    if (alignment == null) return entry;
+    if (item == null || alignment == null) return entry;
+    final timed =
+        item.kind == UiItemKind.user || timedReplies.contains(item.key);
     return Column(
       key: entry.key,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         entry,
-        ArrivalTime(atMs, alignment: alignment),
+        if (item.atMs case final atMs? when timed)
+          ArrivalTime(atMs, alignment: alignment),
       ],
     );
   }
