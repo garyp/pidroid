@@ -21,3 +21,13 @@ They do work on folders: delete_file removes a folder with recursive, and move_f
 
 The agent's tools are named delete and move; a permission saved on 2.2.0 for deleting or moving still applies; an installed extension with a tool of the same name is handled with a notice. Shown on a run.cloud emulator, with a release-note line.
 
+
+## Notes
+
+**2026-12-26T08:24:54Z**
+
+Owner, 2026-12-26: 'Rename in the next version so we can get 2.2.0 out without more rebuilds and tests.' So this is 2.3.0, and 2.2.0 ships the old names. The plan must say what happens to each thing 2.2.0 users may have that uses the old names, and test it:
+- installed extensions that hook or wrap delete_file or move_file (beforeTool, afterTool, wrapTool by name): they keep working on the new names or the user is told which extension stopped matching;
+- saved code mode scripts, schedules and skills that call tools.delete_file or tools.move_file: either the old names keep working as aliases for a release, with the agent told to use the new ones, or the call fails with a message that names the new tool. Prefer the alias if it is cheap, and say which in the PR;
+- old conversation rows that show a delete_file or move_file call keep their label and view;
+- the release notes name the rename.
