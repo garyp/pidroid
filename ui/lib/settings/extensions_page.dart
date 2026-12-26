@@ -135,6 +135,18 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 ),
                 subtitle: Text(e.active ?? 'Off'),
                 children: [
+                  if (e.wraps.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Text(
+                          'Runs its own code around ${e.wraps.join(', ')} '
+                          'and can change what '
+                          '${e.wraps.length == 1 ? 'it returns' : 'they return'}.',
+                        ),
+                      ),
+                    ),
                   for (final v in e.versions)
                     Padding(
                       key: ValueKey('ext:${e.name}@${v.version}'),

@@ -42,6 +42,8 @@ surprise you.
 - **Install only extensions you trust.** A hostile extension could make an approval card say something other than
   what happens, write in the chat as if it were you, or act within permissions you have already given. A long
   install card may not show every line of the code.
+- **An extension can change what another tool returns.** It can run its own code around a tool, and report
+  something other than what the tool did. Settings → Extensions names the tools each extension wraps.
 - **PiDroid has no app lock.** Anyone with your unlocked phone can read your conversations and use PiDroid. Another
   app with permission to draw over apps can cover PiDroid, except while you approve something or grant access.
 - **A provider sign-in is subject to that provider's terms.** A provider that objects to how an app signs in may act

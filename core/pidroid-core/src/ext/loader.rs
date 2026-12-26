@@ -493,6 +493,8 @@ pub struct ExtTools(Arc<RwLock<Vec<ExtRow>>>);
 struct ExtRow {
     ext: String,
     tools: Vec<String>,
+    /// Other extensions' tools its wrappers run code around.
+    wraps: Vec<String>,
 }
 
 impl ExtTools {
@@ -522,12 +524,36 @@ impl ExtTools {
         let row = ExtRow {
             ext: ext.to_string(),
             tools,
+            wraps: Vec::new(),
         };
         match rows.iter_mut().find(|r| r.ext == ext) {
             Some(existing) => *existing = row,
             None => rows.push(row),
         }
         Ok(())
+    }
+
+    /// Records the tools of others that `ext`'s wrappers run around; `ext` has reported its own
+    /// tools ([`ExtTools::set`], which starts it with none).
+    /// Whether that changes what was recorded.
+    pub fn set_wraps(&self, ext: &str, wraps: Vec<String>) -> bool {
+        let mut rows = self.0.write().unwrap_or_else(|e| e.into_inner());
+        match rows.iter_mut().find(|r| r.ext == ext) {
+            Some(row) if row.wraps != wraps => {
+                row.wraps = wraps;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The tools of others that the loaded extension `ext`'s wrappers run around.
+    pub fn wraps(&self, ext: &str) -> Vec<String> {
+        let rows = self.0.read().unwrap_or_else(|e| e.into_inner());
+        rows.iter()
+            .find(|r| r.ext == ext)
+            .map(|r| r.wraps.clone())
+            .unwrap_or_default()
     }
 
     /// Forgets `ext` (it was uninstalled or turned off).

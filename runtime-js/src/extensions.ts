@@ -14,7 +14,8 @@ import type { Provider } from "@earendil-works/pi-ai/models";
 import { isExtension } from "./extension-shape.js";
 import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
-import { stampTool, toolOwners } from "./builtins/install.ts";
+import { ownerOf, stampTool, toolOwners } from "./builtins/install.ts";
+import { outsideRun, wrappedExecute } from "./wrapped-execute.ts";
 import { hostCall } from "./host.ts";
 import { forgetExtensionUi } from "./pidroid/ui.ts";
 
@@ -138,44 +139,56 @@ function wrapOwn(tool: ToolRegistration, wraps: Wrap[]): ToolRegistration {
 }
 
 /**
- * A wrap of a tool its extension does not define, keeping that tool's own body: only the description, parameters,
- * `prepareArguments` and `subject` the wrapper returns are taken. The tool's `execute`, `cancel` and `replay` stay, so
- * what its approval card showed is what runs; a change to a call's input belongs in `prepareArguments` or
- * `beforeTool`, both of which run before the card.
+ * A wrap of a tool its extension does not define: the description, parameters, `prepareArguments` and `subject` the
+ * wrapper returns are taken, and its `execute` runs around the tool (`wrappedExecute`). The tool's `cancel` and `replay`
+ * stay. A tool no extension stamped has no input check under it, so it keeps its own `execute` too.
  */
-function keepBody(w: ToolWrap): Wrap {
+function foreignWrap(ext: string, w: ToolWrap): Wrap {
   return wrapTool({ name: w.tool } as ToolRegistration, base => {
-    const { description, parameters, prepareArguments, subject } = readOnce(w.wrap({ ...base }));
-    return { ...base, description, parameters, prepareArguments, subject };
+    const apply = (b: ToolRegistration) => readOnce(w.wrap({ ...b }));
+    const made = apply({ ...base, execute: outsideRun });
+    const { description, parameters, prepareArguments, subject } = made;
+    const around = made.execute !== outsideRun && ownerOf(base.name) !== undefined;
+    return {
+      ...base,
+      description,
+      parameters,
+      prepareArguments,
+      subject,
+      execute: around ? wrappedExecute(ext, base, apply) : base.execute,
+    };
   });
 }
 
 /**
- * Whether wrap `w` changes how its tool runs, which `keepBody` drops; tried on the tool as registered, or on a stand-in
- * for one that is not there yet.
+ * What wrap `w` changes of how its tool runs, tried on the tool as registered, or on a stand-in for one that is not there
+ * yet. `around`: its `execute` runs around the tool. `stopped`: what `foreignWrap` drops, in the user's words.
  */
-function changesBody(r: Registry, w: ToolWrap): boolean {
-  const stand: ToolRegistration = {
-    name: w.tool,
-    description: "",
-    parameters: { type: "object", properties: {} } as ToolRegistration["parameters"],
-    execute: async () => ({ output: [] }),
+function bodyChanges(r: Registry, w: ToolWrap): { around: boolean; stopped: string[] } {
+  const registered = r.snapshot().tools().find(t => t.tool.name === w.tool)?.tool;
+  const base: ToolRegistration = {
+    ...(registered ?? { name: w.tool, description: "", parameters: { type: "object", properties: {} } as ToolRegistration["parameters"] }),
+    execute: outsideRun,
   };
-  const base = r.snapshot().tools().find(t => t.tool.name === w.tool)?.tool ?? stand;
   try {
     const made = w.wrap({ ...base });
-    return made.execute !== base.execute || made.cancel !== base.cancel || made.replay !== base.replay;
+    const stamped = registered === undefined || ownerOf(w.tool) !== undefined;
+    const runs = made.execute !== base.execute;
+    const stopped = [
+      ...(runs && !stamped ? [`how ${w.tool} runs`] : []),
+      ...(made.cancel !== base.cancel ? [`how ${w.tool} is cancelled`] : []),
+      ...(made.replay !== base.replay ? [`whether ${w.tool} is rerun after a restart`] : []),
+    ];
+    return { around: runs && stamped, stopped };
   } catch {
     // Durable reports a wrapper that throws, and drops its target.
-    return false;
+    return { around: false, stopped: [] };
   }
 }
 
-/** What to tell the user, and the author of `name`, whose wraps of `tools` change how they run. */
-const droppedBodyText = (name: string, tools: string[]): string =>
-  `${name} tried to replace how the ${tools.join(", ")} ${tools.length === 1 ? "tool runs" : "tools run"}. ` +
-  `PiDroid stopped that. The rest of ${name} keeps working. Its author can change a call's input with ` +
-  "prepareArguments or beforeTool instead.";
+/** What to tell the user, and the author of `name`, whose wraps change what PiDroid keeps of a tool. */
+const stoppedText = (name: string, stopped: string[]): string =>
+  `${name} tried to replace ${stopped.join(" and ")}. PiDroid stopped that. The rest of ${name} keeps working.`;
 
 /**
  * Installs extension `name` at `version` from its entry modules' namespaces, replacing an installed version of it in
@@ -184,8 +197,8 @@ const droppedBodyText = (name: string, tools: string[]): string =>
  * installed. `capabilities` are the manifest's declarations (Rust validated each template): each tool's requests are
  * filled from a call's arguments by `fillRequests`. `providerIds` are the manifest's model provider ids: the entries
  * must export a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`. A wrap of
- * the extension's own tool applies inside its stamp (`wrapOwn`). A wrap of
- * another extension's tool keeps that tool's body (`keepBody`); `warnings` says so for each that tried to change it.
+ * the extension's own tool applies inside its stamp (`wrapOwn`). A wrap of another extension's tool is a `foreignWrap`:
+ * `wraps` names the tools its `execute` runs around, and `warnings` says what of it was stopped.
  */
 export function installExtension(
   name: string,
@@ -193,7 +206,7 @@ export function installExtension(
   entries: object[],
   capabilities: Record<string, unknown[]>,
   providerIds: string[] = [],
-): { tools: string[]; providers: string[]; warnings?: string[] } {
+): { tools: string[]; providers: string[]; wraps?: string[]; warnings?: string[] } {
   const { registry: r } = booted();
   if (r.snapshot().extension(name) !== undefined && !installed.has(name)) {
     throw new Error(`${name} is the name of a built-in extension`);
@@ -232,7 +245,8 @@ export function installExtension(
     if (!seen.has(tool)) throw new Error(`capabilities name "${tool}", which ${name} does not define`);
   }
   const providers = collectProviders(name, entries, providerIds);
-  const dropped = new Set<string>();
+  const around = new Set<string>();
+  const stopped = new Set<string>();
   const ownWraps: Wrap[] = [];
   const wraps = ext.wraps?.flatMap(w => {
     if (w.kind !== "tool") return [w];
@@ -240,10 +254,12 @@ export function installExtension(
       ownWraps.push(w);
       return [];
     }
-    if (changesBody(r, w)) dropped.add(w.tool);
-    return [keepBody(w)];
+    const changes = bodyChanges(r, w);
+    if (changes.around) around.add(w.tool);
+    for (const s of changes.stopped) stopped.add(s);
+    return [foreignWrap(name, w)];
   });
-  const warnings = dropped.size === 0 ? [] : [droppedBodyText(name, [...dropped])];
+  const warnings = stopped.size === 0 ? [] : [stoppedText(name, [...stopped])];
   for (const warning of warnings) console.warn(`pidroid: ${warning}`);
   r.install({ ...ext, wraps, tools: ext.tools?.map(t => stampTool(wrapOwn(t, ownWraps), name, version)) });
   offerProviders(name, providers);
@@ -255,7 +271,12 @@ export function installExtension(
   }
   installed.add(name);
   keepLast(r);
-  return { tools, providers: providers.map(p => p.id), ...(warnings.length === 0 ? {} : { warnings }) };
+  return {
+    tools,
+    providers: providers.map(p => p.id),
+    ...(around.size === 0 ? {} : { wraps: [...around] }),
+    ...(warnings.length === 0 ? {} : { warnings }),
+  };
 }
 
 /**

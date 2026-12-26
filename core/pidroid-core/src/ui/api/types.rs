@@ -790,6 +790,8 @@ pub struct UiExtension {
     pub active: Option<String>,
     /// Every installed version, in install order.
     pub versions: Vec<UiExtensionVersion>,
+    /// The tools of others that the loaded version's wrappers run code around.
+    pub wraps: Vec<String>,
 }
 
 /// One installed version of an extension.
