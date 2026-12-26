@@ -1,6 +1,6 @@
 ---
 id: pid-pu1y
-status: open
+status: in_progress
 deps: [pid-40lr]
 links: []
 created: 2026-12-15T12:56:19Z
