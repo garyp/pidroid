@@ -18,25 +18,25 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gix::bstr::ByteSlice;
 use gix::ObjectId;
+use gix::bstr::ByteSlice;
 use pidroid_bundle::Tree;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
-use super::card::{card, LeftOut, SourceCard};
+use super::candidate::{CandidateEnv, CandidateReport, evaluate_candidate};
+use super::card::{LeftOut, SourceCard, card};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
 use super::overlay::{Overlay, OverlayEntry, OverlayError};
 use super::proposal_store::{ProposalStore, State};
 use super::reconcile::check_waiting;
-use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
+use super::repo::{WORKING_COPY, base_tag, rebased_ref, store_dir};
 use super::source::{BaseManifest, BaseTree};
-use crate::broker::capability::FsOp;
 use crate::broker::Broker;
-use crate::runtime::{json_host_fn, HostFn};
+use crate::broker::capability::FsOp;
+use crate::runtime::{HostFn, json_host_fn};
 use crate::vfs::Vfs;
 
 /// The built-in allowed to call `source_propose`.
@@ -725,7 +725,7 @@ pub(crate) fn propose_commit(
     let repo = match git::open_isolated(work) {
         Ok(r) => r,
         Err(GitError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(no_repository())
+            return Err(no_repository());
         }
         Err(e) => return Err(read_failed(e)),
     };
@@ -734,7 +734,7 @@ pub(crate) fn propose_commit(
     match git::is_ancestor(&repo, shipped, tip, MAX_COMMITS) {
         Ok(true) => {}
         Ok(false) | Err(GitError::NotFound) => {
-            return Err(not_a_descendant(&repo, &base.repo_commit))
+            return Err(not_a_descendant(&repo, &base.repo_commit));
         }
         Err(e) => return Err(read_failed(e)),
     }
@@ -751,7 +751,7 @@ pub(crate) fn propose_commit(
                 "The commits since the installed version include a merge commit ({}). PiDroid reads only linear history: rebase onto the tag {} without merges and propose again.",
                 short(&id.to_string()),
                 base_tag(&base.repo_commit)
-            ))
+            ));
         }
         Err(GitError::NotFound) => return Err(not_a_descendant(&repo, &base.repo_commit)),
         Err(e) => return Err(read_failed(e)),
@@ -997,8 +997,8 @@ pub(crate) fn propose_host_fn(
                     "The change was not proposed to the user, because the candidate did not pass: {why}\nFix the code, commit it and propose again."
                 ));
             }
-            let mut built =
-                card(&p.staged, &p.effective, &p.base, &report, &p.base_commit).map_err(|e| {
+            let mut built = card(&p.staged, &p.effective, &p.base, &report, &p.base_commit)
+                .map_err(|e| {
                     proposals.abandon(p.seq);
                     format!("The change was not proposed to the user: {e}")
                 })?;
@@ -1460,10 +1460,12 @@ mod tests {
         );
         assert!(matches!(o.files["src/d.ts"], OverlayEntry::New { .. }));
         // The same trees: no overlay.
-        assert!(overlay_between(&was, &was, &manifest)
-            .unwrap()
-            .files
-            .is_empty());
+        assert!(
+            overlay_between(&was, &was, &manifest)
+                .unwrap()
+                .files
+                .is_empty()
+        );
     }
 
     #[test]

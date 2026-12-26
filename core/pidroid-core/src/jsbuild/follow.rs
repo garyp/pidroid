@@ -19,15 +19,15 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use gix::ObjectId;
 use gix::index::entry::{Flags, Mode, Stat};
 use gix::object::tree::EntryKind;
 use gix::objs::Kind;
-use gix::ObjectId;
 use serde::{Deserialize, Serialize};
 
 use super::git::{self, GitError};
-use super::source::BaseManifest;
 use super::repo;
+use super::source::BaseManifest;
 use crate::disk_space::DiskSpace;
 
 #[cfg(test)]

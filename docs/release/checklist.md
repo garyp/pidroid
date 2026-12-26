@@ -105,6 +105,7 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
   survives the update from the last release; the release starts, updated and fresh). It passes only when a run ends
   with `UPGRADE TEST PASSED`: after a stop for a hand install, `--verify` checks the stopped step alone, so do the
   steps it lists as not run too, and record them.
+  For 2.3.0 only: a "source folder is behind" Inbox item from the last release goes away once the folder is current.
 - [ ] **Publish (release-blocking: the draft is whole and of the tested commit).** The "Release" run for the released
   commit must have passed. A later run replaces the draft, so just before publishing check that no "Release" run is
   unfinished (this prints nothing):
