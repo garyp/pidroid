@@ -52,7 +52,7 @@ registerCommand("plan", {
 - **Where it shows:** the `/` button next to the composer (or `/` typed first in an empty field) opens a sheet whose **Commands** section lists every extension's commands, each with its description and its extension's name, before the prompts and skills. Choosing one runs it at once, with the text in the composer as `args` (trimmed), and clears the composer.
 - **Clashes:** a name that only one extension registers is listed bare, `/plan`. When several extensions register the same name, every one of them is listed with a suffix counted from 1 in extension load order: `/review:1`, `/review:2`.
 - **Runs:** each choice starts one run of the handler, a Durable task of PiDroid's (`pidroid.ext-run`) that belongs to the conversation. Commands run whether or not the agent is busy. The Stop button and a conversation's abort end the conversation's runs, as does disabling, uninstalling or replacing the extension.
-- **In the chat:** a command run shows as a row, "Ran /&lt;label&gt; · &lt;extension&gt;" with the text typed after it and the run's status (Running, Waiting for approval, Done). The run's approval cards attach to that row, as a tool call's cards attach to its row. The model does not see the row.
+- **In the chat:** a command run shows as a row, "Ran /&lt;label&gt; · &lt;extension&gt;" with the text typed after it and the run's status (Running, Waiting for approval, Done, Failed, Stopped). The run's approval cards attach to that row, as a tool call's cards attach to its row. The model does not see the row.
 - **The context** (`ctx`, a `RunContext`, the same for commands and taps):
 
   | Field | Meaning |

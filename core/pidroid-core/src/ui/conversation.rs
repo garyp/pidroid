@@ -22,8 +22,8 @@ use crate::vfs::path::check_folder;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
-    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiRunRow, UiSlot,
-    UiToolCall,
+    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiRunOutcome,
+    UiRunRow, UiSlot, UiToolCall,
 };
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
@@ -155,6 +155,15 @@ pub enum FeedEntry {
         args: Option<String>,
         #[serde(default)]
         action: Option<String>,
+        #[serde(default, deserialize_with = "truncated")]
+        truncated_bytes: u64,
+    },
+    /// How the run of task `task_id` ended, when it did not succeed. It makes no item: the
+    /// run's row shows it.
+    RunEnd {
+        id: String,
+        task_id: String,
+        outcome: UiRunOutcome,
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
@@ -603,6 +612,7 @@ impl FeedEntry {
                         .map(|s| s.as_ref().map_or(0, String::len))
                         .sum::<usize>()
             }
+            Self::RunEnd { id, task_id, .. } => id.len() + task_id.len(),
         }
     }
 
@@ -611,7 +621,8 @@ impl FeedEntry {
             Self::User { id, .. }
             | Self::Assistant { id, .. }
             | Self::ToolResult { id, .. }
-            | Self::Run { id, .. } => id,
+            | Self::Run { id, .. }
+            | Self::RunEnd { id, .. } => id,
         }
     }
 
@@ -627,6 +638,9 @@ impl FeedEntry {
                 truncated_bytes, ..
             }
             | Self::Run {
+                truncated_bytes, ..
+            }
+            | Self::RunEnd {
                 truncated_bytes, ..
             } => *truncated_bytes,
         }
@@ -707,6 +721,11 @@ impl FeedEntry {
                 cap_opt_text(args, cut);
                 cap_opt_id(action, cut);
             }
+            Self::RunEnd {
+                task_id,
+                truncated_bytes: cut,
+                ..
+            } => cap_id(task_id, cut),
         }
     }
 }
@@ -952,6 +971,7 @@ impl ConvHolder {
         for (i, e) in self.entries.iter().enumerate().rev() {
             let n = match e {
                 FeedEntry::User { .. } | FeedEntry::Run { .. } => 1,
+                FeedEntry::RunEnd { .. } => 0,
                 FeedEntry::ToolResult { call_id, .. } => {
                     results.insert(call_id);
                     1
@@ -1113,7 +1133,17 @@ impl ConvHolder {
                         open.insert(&c.id, i);
                     }
                 }
-                FeedEntry::User { .. } | FeedEntry::Run { .. } => {}
+                FeedEntry::User { .. } | FeedEntry::Run { .. } | FeedEntry::RunEnd { .. } => {}
+            }
+        }
+        // How each run ended, from every held entry: a row can be placed after its run's end.
+        let mut ends: HashMap<&str, UiRunOutcome> = HashMap::new();
+        for e in &self.entries {
+            if let FeedEntry::RunEnd {
+                task_id, outcome, ..
+            } = e
+            {
+                ends.entry(task_id).or_insert(*outcome);
             }
         }
         let mut items = Vec::with_capacity(shown.len());
@@ -1236,6 +1266,7 @@ impl ConvHolder {
                             },
                             command,
                             action,
+                            outcome: ends.get(task_id.as_str()).copied(),
                         }),
                         origin: None,
                         skill: None,
@@ -1245,6 +1276,7 @@ impl ConvHolder {
                         truncated_bytes: to_i64(e.truncated()),
                     });
                 }
+                FeedEntry::RunEnd { .. } => {}
             }
         }
         UiConversation {
@@ -1549,6 +1581,39 @@ mod tests {
         assert_eq!(h.oldest(), Some("1"));
         // Held ids are not added twice.
         assert!(!h.prepend_page(vec![user(1, "a")], false));
+    }
+
+    /// A run's end marks its row, also when the two are on different pages, and makes no item.
+    /// The first end of a task counts.
+    #[test]
+    fn a_run_end_marks_its_row() {
+        let entries = |v: serde_json::Value| serde_json::from_value::<Vec<FeedEntry>>(v).unwrap();
+        let outcomes = |c: &UiConversation| {
+            c.items
+                .iter()
+                .filter_map(|i| i.run.as_ref())
+                .map(|r| r.outcome)
+                .collect::<Vec<_>>()
+        };
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("1".into()),
+            entries(json!([
+                {"id": "2", "role": "run", "taskId": "8", "ext": "acme", "action": "go"},
+                {"id": "3", "role": "runEnd", "taskId": "7", "outcome": "failed"},
+                {"id": "4", "role": "runEnd", "taskId": "7", "outcome": "stopped"},
+            ])),
+        );
+        let c = h.snapshot();
+        assert_eq!(keys(&c), ["2"]);
+        assert_eq!(outcomes(&c), [None]);
+        h.prepend_page(
+            entries(json!([
+                {"id": "1", "role": "run", "taskId": "7", "ext": "acme", "command": "review"},
+            ])),
+            false,
+        );
+        assert_eq!(outcomes(&h.snapshot()), [Some(UiRunOutcome::Failed), None]);
     }
 
     #[test]

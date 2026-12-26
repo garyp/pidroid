@@ -227,6 +227,16 @@ pub struct UiRunRow {
     pub args: String,
     /// The tapped component's action name; `None` for a command.
     pub action: Option<String>,
+    /// How the run ended, once it ended without succeeding.
+    pub outcome: Option<UiRunOutcome>,
+}
+
+/// How an extension run that did not succeed ended. Runtime-reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UiRunOutcome {
+    Failed,
+    Stopped,
 }
 
 /// One tool call of a [`UiItemKind::Tool`] item, completed by its result once done. Every

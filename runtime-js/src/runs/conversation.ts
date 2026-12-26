@@ -8,7 +8,10 @@
 // model does not see, with the run's task id, so the app attaches the run's approval cards to it. The write carries
 // request id `run-<taskId>-row`, so a rerun's write is dropped too. When a run writes its row is the lifecycle's
 // business (lifecycle.ts).
-import type { SubmissionDraft } from "@earendil-works/pi-durable";
+//
+// The row of a run that failed or was stopped is followed by an entry of kind `pidroid.ext-run-end`, which the model
+// does not see either, so the app can say how the run ended. A run that succeeded adds none.
+import type { ConversationId, SubmissionDraft, Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { SendUserMessageOptions } from "../pidroid/ui.ts";
 import { USER_INPUT_KIND } from "../builtins/attachments/index.ts";
@@ -16,6 +19,24 @@ import type { RunRequest } from "./request.ts";
 
 /** The transcript entry kind of a run's row in the chat (the model does not see it). */
 export const EXT_RUN_ENTRY_KIND = "pidroid.ext-run";
+
+/** The transcript entry kind that says how a run ended (the model does not see it). */
+export const EXT_RUN_END_KIND = "pidroid.ext-run-end";
+
+/** How a run ended when it did not succeed. */
+export type RunEnd = "failed" | "stopped";
+
+/**
+ * Appends, in the commit `tx` that ends run `taskId`, how it ended, if its row is in conversation `conversationId`.
+ * A run with no row (a tap that never asked) has nothing to mark.
+ */
+export async function appendRunEnd(tx: Tx, conversationId: ConversationId, taskId: string, outcome: RunEnd): Promise<void> {
+  if ((await tx.submissionByRequest(conversationId, rowRequestId(taskId))) === undefined) return;
+  await tx.appendEntry(conversationId, { kind: EXT_RUN_END_KIND, data: { taskId, outcome } });
+}
+
+/** The request id of run `taskId`'s row. */
+const rowRequestId = (taskId: string): string => `run-${taskId}-row`;
 
 /** The data of a run's row entry: its task id and extension, and the command and its args, or the action's name. */
 function rowData(taskId: string, r: RunRequest): Record<string, string> {
@@ -52,7 +73,7 @@ export function conversationCalls(
     (rowWritten ??= conversation()
       .then(c =>
         c.submit(
-          { type: "write", requestId: `run-${taskId}-row`, entry: { kind: EXT_RUN_ENTRY_KIND, data: rowData(taskId, request) } },
+          { type: "write", requestId: rowRequestId(taskId), entry: { kind: EXT_RUN_ENTRY_KIND, data: rowData(taskId, request) } },
           rowContext,
         ),
       )

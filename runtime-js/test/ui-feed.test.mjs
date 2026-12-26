@@ -127,6 +127,24 @@ test("ext_run_entry_shapes_to_row", () => {
   assert.equal(long.truncatedBytes, 5);
 });
 
+/** How a run ended: the run's task id and the outcome; the model does not see it. */
+test("ext_run_end_entry_shapes_to_run_end", () => {
+  const end = (id, data) => ({ id, conversationId: "c", kind: "pidroid.ext-run-end", data });
+  assert.deepEqual(
+    shapeEntries([
+      end("e1", { taskId: "7", outcome: "failed" }),
+      end("e2", { taskId: "8", outcome: "stopped" }),
+      end("e3", { taskId: "9", outcome: "completed" }),
+      end("e4", { outcome: "failed" }),
+      end("e5", null),
+    ]),
+    [
+      { id: "e1", role: "runEnd", taskId: "7", outcome: "failed" },
+      { id: "e2", role: "runEnd", taskId: "8", outcome: "stopped" },
+    ],
+  );
+});
+
 /** A surface's action and error turns (Task 16): the feed shows their entry data, never the framed message. */
 test("ui_action_entry_shaped", () => {
   const turn = (id, kind, data) => ({
