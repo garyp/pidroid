@@ -86,6 +86,31 @@ struct Version {
 /// An installed version's files as JS, ready for [`ExtModules::add`].
 pub struct Prepared(Version);
 
+/// Built-in tools that have had another name, as (former, current). An installed extension may
+/// still look for the former one, in a hook or a wrap, and then silently stops matching.
+pub(crate) const RENAMED_TOOLS: [(&str, &str); 2] = [("delete_file", "delete"), ("move_file", "move")];
+
+impl Prepared {
+    /// The [`RENAMED_TOOLS`] whose former name the code (its test files apart) spells out.
+    pub(crate) fn former_tool_names(&self) -> Vec<(&'static str, &'static str)> {
+        let part_of_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let spells = |js: &str, name: &str| {
+            js.match_indices(name).any(|(at, _)| {
+                !js[..at].ends_with(part_of_name) && !js[at + name.len()..].starts_with(part_of_name)
+            })
+        };
+        RENAMED_TOOLS
+            .into_iter()
+            .filter(|(former, _)| {
+                self.0
+                    .js
+                    .iter()
+                    .any(|(path, js)| !path.contains(".test.") && spells(js, former))
+            })
+            .collect()
+    }
+}
+
 /// Transpiles the code files (`.ts`, `.js`, `.mjs`) of `snap` outside its skill directories,
 /// whose manifest is `m`, through
 /// `cache`. Blocking: run it on a blocking thread, outside the runtime's CPU slice (P12). The

@@ -384,17 +384,44 @@ async fn tool_name_collision_refused() {
 #[tokio::test]
 async fn an_extension_with_a_file_tool_name_is_turned_off_and_kept() {
     let dir = tempfile::tempdir().unwrap();
-    install(dir.path(), &[with_tool("notes", "delete_file", "")]);
+    install(dir.path(), &[with_tool("notes", "delete", "")]);
     let model = model(&[]).await;
     let agent = start(test_config(dir.path(), &model.origin())).await;
     assert_turned_off(
         &agent,
         "notes",
-        "PiDroid has its own delete_file tool. Ask the agent to rename this extension's tool \
+        "PiDroid has its own delete tool. Ask the agent to rename this extension's tool \
          and install it again.",
     );
     assert_eq!(version(&agent, "notes").version, "1.0.0");
     within("close", agent.close()).await.unwrap();
+}
+
+/// An extension that looks for a tool by the name it had in PiDroid 2.2.0 keeps running and the
+/// user is told, once, that the check no longer matches.
+#[tokio::test]
+async fn an_extension_naming_a_renamed_tool_is_named_in_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    install(
+        dir.path(),
+        &[with_tool(
+            "guard",
+            "check",
+            r#"export const GUARDED = ["delete_file"];"#,
+        )],
+    );
+    let model = model(&[]).await;
+    let cfg = test_config(dir.path(), &model.origin());
+    let reason = "guard mentions delete_file, which is now delete. Anything in it that looks \
+                  for the old name no longer matches. Ask the agent to update it.";
+    for _ in 0..2 {
+        let agent = start(cfg.clone()).await;
+        let v = version(&agent, "guard");
+        assert!(v.active);
+        assert_eq!(v.load_error.as_deref(), Some(reason));
+        assert_eq!(failed_notices(&agent), [("guard".into(), reason.into())]);
+        within("close", agent.close()).await.unwrap();
+    }
 }
 
 /// Review Focus 2: `prelude` trips the runtime at load. The start restarts the runtime once

@@ -364,8 +364,8 @@ function fsPathOrCwd(op: "read" | "write"): Declare {
 declareCapabilities("read", fsExisting("read"));
 declareCapabilities("write", fsPath("write"));
 declareCapabilities("edit", fsExisting("write"));
-declareCapabilities("delete_file", fsDelete);
-declareCapabilities("move_file", fsMove);
+declareCapabilities("delete", fsDelete);
+declareCapabilities("move", fsMove);
 // The fs-search built-in (Task 7): reads under `path`, or under the cwd without one.
 declareCapabilities("grep", fsPathOrCwd("read"));
 declareCapabilities("find", fsPathOrCwd("read"));

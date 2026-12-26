@@ -5481,6 +5481,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             )
         }
     };
+    let former = prepared.former_tool_names();
     let install = parts.modules.inner().add(prepared);
     let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
     let rt = parts.rt.clone();
@@ -5529,7 +5530,8 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             let list = |key: &str| {
                 serde_json::from_value::<Vec<String>>(installed[key].clone()).unwrap_or_default()
             };
-            let warnings = list("warnings");
+            let mut warnings = list("warnings");
+            warnings.extend(renamed_tool_warning(&v.name, &former, &list("tools")));
             match settings.ext_tools.set(&v.name, &v.version, list("tools")) {
                 Ok(()) => {
                     if settings.ext_tools.set_wraps(&v.name, list("wraps")) {
@@ -5561,6 +5563,30 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         settings.known.remove(&v.name);
     }
     outcome
+}
+
+/// What to tell the user when `name`'s code names a built-in tool by a former name (`former`,
+/// [`crate::ext::loader::Prepared::former_tool_names`]). A tool it defines itself under that
+/// name (`own`) is its own business.
+fn renamed_tool_warning(name: &str, former: &[(&str, &str)], own: &[String]) -> Option<String> {
+    let (old, new): (Vec<_>, Vec<_>) = former
+        .iter()
+        .filter(|(old, _)| !own.iter().any(|t| t == old))
+        .copied()
+        .unzip();
+    if old.is_empty() {
+        return None;
+    }
+    let (were, names) = match old.len() {
+        1 => ("is now", "name"),
+        _ => ("are now", "names"),
+    };
+    Some(format!(
+        "{name} mentions {}, which {were} {}. Anything in it that looks for the old {names} \
+         no longer matches. Ask the agent to update it.",
+        old.join(" and "),
+        new.join(" and "),
+    ))
 }
 
 /// Whether `v`'s tests last passed against other bundled packages than these

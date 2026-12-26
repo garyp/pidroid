@@ -244,7 +244,7 @@ pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     Ok(json!({}))
 }
 
-/// `vfs_move`: [`rename`] for the agent's `move_file` tool. It never replaces what is at `to`, stays
+/// `vfs_move`: [`rename`] for the agent's `move` tool. It never replaces what is at `to`, stays
 /// inside one mount, and creates the missing parent folders of `to`, removing them again if the
 /// move fails. `/shared` has no rename.
 pub(super) fn move_entry(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {

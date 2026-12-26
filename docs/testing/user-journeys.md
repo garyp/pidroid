@@ -1344,7 +1344,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J63 The status row's model segment | not (new in Phase 8; JS `status-line.test.mjs`, widget tests `ui_slots_test.dart`, `shell_test.dart`) | `ui:status_line_extension`; picking a model: `ui:model_picker_reaches_model` |
 | J64 An extension's command asks the user, across a force stop | not (new in Phase 8; desktop `ui_runs.rs`, JS `ext-run.test.mjs`, widget tests `composer_test.dart`, `run_row_test.dart`, `ui_slots_test.dart`, `shell_test.dart`) | `ui:extension_command_dialog` (driver: `terminate`, `launch`) |
 | J65 A tap on an extension's widget, with no model turn | not (new in Phase 8; desktop `ui_slots.rs`, the `plan-notes` example's own tests) | `ui:slot_tap_on_action` |
-| J66 The agent moves and deletes files | not (new with the `delete_file` and `move_file` tools; `runtime-js/test/fs-tools.test.mjs`, desktop `vfs.rs`) | `ui:delete_and_move_files` |
+| J66 The agent moves and deletes files | not (new with the `delete` and `move` tools; `runtime-js/test/fs-tools.test.mjs`, desktop `vfs.rs`) | `ui:delete_and_move_files` |
 | J67 The assistant shares a change to PiDroid's own code | not (new; JS `git.test.mjs`, desktop `git_tool.rs`) | `ui:share_own_change` (needs the mock GitHub and tunnel) |
 
 ### Run notes
