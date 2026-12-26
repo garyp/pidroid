@@ -1,6 +1,6 @@
 ---
 id: pid-qd06
-status: open
+status: in_progress
 deps: [pid-40lr]
 links: []
 created: 2026-12-26T09:08:17Z
