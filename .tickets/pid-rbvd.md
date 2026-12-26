@@ -1,13 +1,13 @@
 ---
 id: pid-rbvd
 status: open
-deps: []
+deps: [pid-40lr]
 links: []
 created: 2026-12-25T13:46:54Z
 type: task
 priority: 3
-parent: pid-40lr
-tags: [daily-reliability, core, ux]
+parent: pid-2jly
+tags: [core, ux, conversation-and-approvals]
 ---
 # Remove the source-folder 'behind' Inbox item once the folder is current
 
