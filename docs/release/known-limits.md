@@ -61,9 +61,10 @@ PiDroid.
 - **A lasting permission to search lets the AI choose later searches without asking.** The words of a search go to
   Tinfoil, so a steered AI can put what it has read into them.
 - **Tinfoil, not your phone, opens the pages.** PiDroid cannot see where a page redirects, so it asks before a
-  fetch, unless you have allowed page fetches for longer than once. The card shows the addresses the AI asked for, not where they
-  led. In answer mode PiDroid asks Tinfoil not to open pages,
-  but cannot check that it does not.
+  fetch, unless you have allowed page fetches for longer than once. The card shows the addresses the AI asked for, not
+  where they led.
+- **In answer mode PiDroid asks Tinfoil not to open web pages.** This has not been checked against the real service,
+  and PiDroid cannot tell if a page was opened.
 - **A lasting Deny on a page fetch card also blocks Tinfoil search.** Deny it for one request, or remove the Deny in
   Settings.
 

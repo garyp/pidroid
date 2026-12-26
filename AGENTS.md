@@ -97,6 +97,8 @@
   with Flutter already on PATH needs no mise). The Android SDK and NDK come from `mise run setup-android`; `ANDROID_HOME`
   comes from your environment (mise's plugin sets it when you leave it unset), and `ANDROID_NDK_HOME` follows from it.
   Make sure both are set before the phase-end run and any emulator run.
+- For a feature that talks to a real service, also do a quick check against the real server, even after the mock tests
+  pass. Keep what the owner has to do for it to the minimum (owner, 2026-12-26).
 
 ## Autonomy between phases (owner, 2026-12-04)
 

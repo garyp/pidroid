@@ -5,7 +5,7 @@ deps: []
 links: []
 created: 2026-12-24T17:17:57Z
 type: bug
-priority: 1
+priority: 2
 parent: pid-40lr
 tags: [ui, tests, daily-reliability]
 ---
@@ -77,3 +77,7 @@ Seen once more on a run.cloud emulator (2026-12-25), on a v2.1.0 debug APK: "PiD
 **2026-12-25T16:27:40Z**
 
 "PiDroid debug isn't responding" appeared twice on 2026-12-25 during the 2.1.0 to 2.2.0 upgrade check: once on main 1befc0d1 (new conversation, keyboard opening) and once on 2.1.0. No trace captured; relaunching recovered.
+
+**2026-12-26T07:56:00Z**
+
+Owner, 2026-12-26: checks before 2.2.0 are skipped ("I'm ok skipping those checks and just validating the release build later"), so the release-build and phone check in the acceptance criteria does not gate 2.2.0; priority lowered to 2. Another project thread reported no freeze in six rounds on a run.cloud emulator, debug build of main plus PR 229.
