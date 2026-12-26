@@ -1,6 +1,6 @@
 ---
 id: pid-2jgo
-status: in_progress
+status: closed
 deps: [pid-xefg, pid-40lr]
 links: [pid-gbuu]
 created: 2026-12-13T03:26:17Z
