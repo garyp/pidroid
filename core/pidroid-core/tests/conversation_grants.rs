@@ -1043,6 +1043,17 @@ fn a_lasting_deny_on_an_agent_run_card_refuses_agent_runs_only() {
     }
 }
 
+#[test]
+fn a_deny_once_on_an_agent_run_card_refuses_that_call_s_runs_only() {
+    let f = fixture();
+    let b = &f.broker;
+    let run = run_schedule("a");
+    answer_in(b, "t1", "5", &run, ApprovalAnswer::Deny(GrantScope::Once));
+    assert_eq!(verdict(b, "t1", &run), "deny");
+    assert_eq!(verdict(b, "t1", &schedule("b")), "ask");
+    assert_eq!(verdict(b, "t2", &run), "ask");
+}
+
 /// The grants release 2.2.0 stored for schedules: by prefix on `/schedules/<conversation>`,
 /// whichever card was answered.
 #[test]

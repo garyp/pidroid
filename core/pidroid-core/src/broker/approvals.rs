@@ -821,7 +821,8 @@ impl Broker {
     ///   A source that is Once only (share) refuses it.
     /// - [`ApprovalAnswer::AllowSite`]: `read` on the origin path, prefix;
     ///   [`ApprovalAnswer::AllowSubdomains`]: `read` on the domain form ([`subdomain_offer`]).
-    /// - `Deny`: a deny at the target's family root in that scope (`Once`: a lease, P12).
+    /// - `Deny`: a deny at the target's family root in that scope (`Once`: a lease, P12); on a
+    ///   scheduled agent run's card, at the target itself, `/schedules/<conversationId>/run`.
     ///
     /// A `conversation` grant carries the approval's thread; an approval with none refuses it.
     ///
