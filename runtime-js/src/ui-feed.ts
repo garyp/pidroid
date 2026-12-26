@@ -127,10 +127,12 @@ export type FeedAgent = {
   thinkingLevel: string;
   contextTokens?: number;
   contextWindow?: number;
+  /** Whether the model takes images (pi-ai's `Model.input`); absent for a model not in the catalog. */
+  images?: boolean;
   /** The conversation's folder (`pi.agent`'s `cwd`), when one is stored. */
   folder?: string;
 };
-export type ModelDescriber = (provider: string, modelId: string) => { name: string; contextWindow: number } | undefined;
+export type ModelDescriber = (provider: string, modelId: string) => { name: string; contextWindow: number; images: boolean } | undefined;
 /** `thinking`: the streaming partial's reasoning so far ({@link joinThinking}). */
 export type FeedLive = { busy: boolean; streaming?: string; thinking?: string; retryAt?: number; failure?: string; slots: FeedSlot[]; agent?: FeedAgent };
 
@@ -641,6 +643,7 @@ export function shapeAgent(
   };
   out.contextTokens = contextTokens(view.entries);
   if (info && Number.isFinite(info.contextWindow)) out.contextWindow = info.contextWindow;
+  if (info) out.images = info.images;
   if (typeof agent?.cwd === "string") out.folder = agent.cwd;
   return out;
 }

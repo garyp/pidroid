@@ -496,6 +496,10 @@ class UiChatAgent {
   final PlatformInt64? contextTokens;
   final PlatformInt64? contextWindow;
 
+  /// Whether the model takes images (images sent to any other model reach it as a note);
+  /// `None` when the runtime does not know the model.
+  final bool? images;
+
   /// The conversation's folder (its working directory) when it is not `/workspace`;
   /// runtime-reported, shown only when it is a folder a conversation may have.
   final String? folder;
@@ -508,6 +512,7 @@ class UiChatAgent {
     required this.thinkingLevel,
     this.contextTokens,
     this.contextWindow,
+    this.images,
     this.folder,
   });
 
@@ -520,6 +525,7 @@ class UiChatAgent {
       thinkingLevel.hashCode ^
       contextTokens.hashCode ^
       contextWindow.hashCode ^
+      images.hashCode ^
       folder.hashCode;
 
   @override
@@ -534,6 +540,7 @@ class UiChatAgent {
           thinkingLevel == other.thinkingLevel &&
           contextTokens == other.contextTokens &&
           contextWindow == other.contextWindow &&
+          images == other.images &&
           folder == other.folder;
 }
 

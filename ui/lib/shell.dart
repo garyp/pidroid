@@ -936,6 +936,7 @@ class _PidroidShellState extends State<PidroidShell> {
                       (_tab == ShellTab.chat &&
                           (_slots?.liveRuns.isNotEmpty ?? false)),
                   enabled: _pending == null,
+                  modelTakesImages: _live?.agent?.images != false,
                   onAttach: _attach,
                   skills: _gateway.skills,
                   templates: _gateway.promptTemplates,

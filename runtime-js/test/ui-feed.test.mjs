@@ -589,7 +589,7 @@ test("codemode_result_gets_call_summary", () => {
 });
 
 const describe = (provider, modelId) =>
-  provider === "anthropic" && modelId === "claude-haiku-5-5" ? { name: "Claude Haiku 5.5", contextWindow: 1000000 } : undefined;
+  provider === "anthropic" && modelId === "claude-haiku-5-5" ? { name: "Claude Haiku 5.5", contextWindow: 1000000, images: true } : undefined;
 const docs = { "pi.agent": { model: { provider: "anthropic", modelId: "claude-haiku-5-5" } } };
 
 test("agent_stats_from_docs_and_usage", () => {
@@ -601,7 +601,15 @@ test("agent_stats_from_docs_and_usage", () => {
     thinkingLevel: "off",
     contextTokens: 1234,
     contextWindow: 1000000,
+    images: true,
   });
+});
+
+test("agent_says_whether_the_model_takes_images", () => {
+  const textOnly = () => ({ name: "M", contextWindow: 1, images: false });
+  assert.equal(shapeAgent({ docs, entries: [] }, textOnly).images, false);
+  // A model the catalog does not know: unknown, not "no".
+  assert.equal("images" in shapeAgent({ docs, entries: [] }, () => undefined), false);
 });
 
 test("agent_reports_the_stored_folder", () => {

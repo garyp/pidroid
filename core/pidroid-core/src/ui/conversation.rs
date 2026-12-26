@@ -232,6 +232,8 @@ pub struct FeedAgent {
     pub context_tokens: Option<u64>,
     #[serde(default, deserialize_with = "lenient")]
     pub context_window: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub images: Option<bool>,
     /// `pi.agent`'s `cwd` (untrusted: shown only when [`check_folder`] passes it).
     #[serde(default)]
     pub folder: Option<String>,
@@ -785,6 +787,7 @@ fn agent_from(a: FeedAgent) -> Option<UiChatAgent> {
         thinking_level: a.thinking_level,
         context_tokens: a.context_tokens.map(count),
         context_window: a.context_window.map(count),
+        images: a.images,
         folder: a
             .folder
             .and_then(|f| check_folder(&f).ok())
@@ -1790,7 +1793,7 @@ mod tests {
             "conversationId": "1", "before": null,
             "live": {"busy": false, "slots": [], "agent": {
                 "modelId": "claude-haiku-5-5", "modelName": format!("\u{202E}{}", "x".repeat(10 * KIB)),
-                "thinkingLevel": "off", "contextTokens": -5, "contextWindow": 1e300}},
+                "thinkingLevel": "off", "contextTokens": -5, "contextWindow": 1e300, "images": false}},
         });
         let live = live_from(UiPush::parse(&push.to_string()).unwrap().live);
         let a = live.agent.unwrap();
@@ -1798,6 +1801,7 @@ mod tests {
         assert!(!a.model_name.contains('\u{202E}'));
         assert_eq!(a.context_tokens, None);
         assert_eq!(a.context_window, None);
+        assert_eq!(a.images, Some(false));
         let bad = json!({"busy": false, "slots": [], "agent": {
             "modelId": "a b", "modelName": "n", "thinkingLevel": "off"}});
         let feed: FeedLive = serde_json::from_value(bad).unwrap();

@@ -439,6 +439,9 @@ pub struct UiChatAgent {
     /// Tokens the newest answer's request used; `None` after a compaction until the next answer.
     pub context_tokens: Option<i64>,
     pub context_window: Option<i64>,
+    /// Whether the model takes images (images sent to any other model reach it as a note);
+    /// `None` when the runtime does not know the model.
+    pub images: Option<bool>,
     /// The conversation's folder (its working directory) when it is not `/workspace`;
     /// runtime-reported, shown only when it is a folder a conversation may have.
     pub folder: Option<String>,

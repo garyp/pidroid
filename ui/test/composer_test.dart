@@ -265,6 +265,27 @@ void main() {
     expect(composerText(tester).text, 'half a thought');
   });
 
+  testWidgets('the_notice_follows_the_conversations_model', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'b.png', path: '/stage/att2', mime: 'image/png'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
+    await pickFiles(tester);
+    final notice = find.textContaining("This model can't see images.");
+    for (final (images, shown) in [
+      (false, findsOneWidget),
+      (null, findsNothing),
+      (true, findsNothing),
+    ]) {
+      gateway.liveController.add(live(agent: chatAgent(images: images)));
+      await tester.pumpAndSettle();
+      expect(notice, shown, reason: 'images: $images');
+    }
+  });
+
   testWidgets('attachments_sent_and_cleared', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost()
@@ -956,6 +977,72 @@ void main() {
     expect(find.text('Stopped.'), findsNothing);
     expect(find.text("Couldn't send that; try again."), findsOneWidget);
     expect(composerText(tester).text, 'hello');
+  });
+
+  testWidgets('an_image_for_a_text_only_model_shows_a_notice', (tester) async {
+    final state = ComposerState();
+    addTearDown(state.dispose);
+    Future<void> pump({required bool modelTakesImages}) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: Composer(
+              state: state,
+              modelTakesImages: modelTakesImages,
+              onSend: (text, files, skill, template) async {},
+              onAttach: ({required media}) async {},
+              skills: () async => [],
+              templates: () async => [],
+            ),
+          ),
+        ),
+      ),
+    );
+    const photo = StagedAttachment(
+      name: 'p.jpg',
+      vfsPath: '/inbox/attachments/1/p.jpg',
+      mime: 'image/jpeg',
+    );
+    const paper = StagedAttachment(
+      name: 'a.pdf',
+      vfsPath: '/inbox/attachments/1/a.pdf',
+      mime: 'application/pdf',
+    );
+    final notice = find.textContaining("This model can't see images.");
+
+    await pump(modelTakesImages: false);
+    expect(notice, findsNothing);
+    state.attachments.value = [paper];
+    await tester.pump();
+    expect(notice, findsNothing);
+    // Not an image to the runtime: it goes as a path, with no note.
+    state.attachments.value = [
+      const StagedAttachment(
+        name: 'icon.svg',
+        vfsPath: '/inbox/attachments/1/icon.svg',
+        mime: 'image/svg+xml',
+      ),
+    ];
+    await tester.pump();
+    expect(notice, findsNothing);
+    // An image by its extension, whatever the picker called it.
+    state.attachments.value = [
+      const StagedAttachment(
+        name: 'scan.PNG',
+        vfsPath: '/inbox/attachments/1/scan.PNG',
+        mime: 'application/octet-stream',
+      ),
+    ];
+    await tester.pump();
+    expect(notice, findsOneWidget);
+    state.attachments.value = [paper, photo];
+    await tester.pump();
+    expect(notice, findsOneWidget);
+    // Sending stays allowed.
+    expect(find.byTooltip('Send'), findsOneWidget);
+    await pump(modelTakesImages: true);
+    expect(notice, findsNothing);
   });
 }
 
