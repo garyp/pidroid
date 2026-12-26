@@ -11,6 +11,8 @@ core:
   - .github/actions/rust-tests/**
   - core/**
   - rust-toolchain.toml
+  # pidroid-core's crate_rules test checks a version this pins.
+  - runtime-js/package.json
 js:
   - *shared
   - runtime-js/**

@@ -106,6 +106,18 @@ self_check() {
     "needs.changes.outputs.android == 'true' || github.event_name == 'workflow_dispatch'")" || bad=1
   expect "the filters in ci-filters.yml" "$(sed -n 's/^\([a-z_-]*\):.*/\1/p' "$FILTERS")" \
     "$(printf '%s\n' shared core js ui android)" || bad=1
+  # The filter reader takes plain paths with `*` and `**`, and aliases; CI would accept more.
+  if grep -E '^  - ' "$FILTERS" | grep -qvE '^  - (\*[a-z_-]+|[A-Za-z0-9_./*-]*[A-Za-z0-9_./-][A-Za-z0-9_./*-]*)$'; then
+    echo "FAIL: ci-filters.yml has a pattern scripts/pr-checks.sh cannot read" >&2
+    bad=1
+  fi
+  # A local run of the jobs reaches every step.
+  for step in $STEPS; do
+    if ! grep -qE "^ +(if .*then )?run $step(;|$)" "${BASH_SOURCE[0]}"; then
+      echo "FAIL: no local job runs the step $step" >&2
+      bad=1
+    fi
+  done
   # Every command of ci.yml is this script, apart from installing the Rust toolchain.
   while IFS= read -r line; do
     case "$line" in
@@ -119,7 +131,7 @@ self_check() {
   done < <(sed -n 's/^ *\(- \)\{0,1\}run: //p' "$ci")
   # The action frees disk space, sets the build settings and installs Rust itself; the rest is here.
   expect "the rust-tests action's run steps" \
-    "$(awk '/^    - (name|uses):/ { name = $0; sub(/^    - (name|uses): /, "", name) } /^      run:/ { print name }' "$action")" \
+    "$(awk '/^    - run:/ { print "(unnamed)" } /^    - (name|uses):/ { name = $0; sub(/^    - (name|uses): /, "", name) } /^      run:/ { print name }' "$action")" \
     "$(printf '%s\n' "Free disk space" "Build settings" "Rust" "Build runtime-js")" || bad=1
   if ! grep -q '^      run: scripts/pr-checks.sh rust-runtime-js$' "$action"; then
     echo "FAIL: the rust-tests action does not build runtime-js through scripts/pr-checks.sh" >&2
@@ -229,6 +241,10 @@ run() {
     kotlin)
       run kotlin-setup
       run kotlin-tests
+      ;;
+    *)
+      echo "FAIL: no commands for job or step $1" >&2
+      exit 1
       ;;
   esac
 }
