@@ -1,6 +1,6 @@
 ---
 id: pid-jbtb
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-26T07:56:06Z
@@ -17,3 +17,9 @@ Owner (2026-12-26): a journey against a mock GitHub server would help validate t
 
 UI_ONLY=share_own_change scripts/emulator-selftest.sh ui passes; the journey is in shards.txt and docs/testing/user-journeys.md.
 
+
+## Notes
+
+**2026-12-26T09:03:31Z**
+
+share_own_change passed on a run.cloud emulator; review findings fixed; format, Flutter analyze and test, Kotlin unit tests, git and tickets JS tests, the git, tickets and approved_input Rust tests and release-check-test.sh pass locally. scripts/test.sh was not run (owner, 2026-12-26: heavy tests are for releases). Merge with PR 229 after 2.2.0.

@@ -1115,6 +1115,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `Force push to branch journey-share`; the branch moved, the title changed and `main` did not.
 - **Crosses:** JS (the `git` tool, the gate) → core (egress, the sealed token, approvals) → UI (the cards) → GitHub.
 - **Not covered:** real GitHub, and fetching the real repository on the device.
+- **When:** with the full run at a release, or alone for a change to the `git` tool, GitHub access or PiDroid's own
+  source folder.
 
 ### The cold-start timing line
 
