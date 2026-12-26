@@ -244,7 +244,8 @@ Version bump, no migration.
 - **D7:** Dirty and unknown builds ship a commit that matches what they run; publishing moves the branch onto
   `origin/main` by cherry-picking.
 - **D8:** The first start grants always-allow writes on `/files/repos/pidroid`.
-- **D9:** The `github` built-in goes; the `git` built-in's push opens pull requests.
+- **D9:** The `github` built-in goes; the `git` built-in's push opens pull requests. (Reversed for pull requests on
+  2026-12-26: see `plans/2026-12-26-github-tool.md`.)
 - **D10:** The rebase, build and smoke test run in the first start's setup step before booting, as reconciliation does
   today (owner, 2026-12-16); its cut-off safety, deferral and watchdog rules stay.
 

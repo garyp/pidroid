@@ -1108,14 +1108,14 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   checkout the APK was built from, on the emulator's loopback through `scripts/emulator/tunnel.mjs`
   (`scripts/emulator-selftest.sh` sets both up; needs `*.run.cloud`); a dummy GitHub token; a new conversation.
 - **Steps:** with the `git` tool in `/files/repos/pidroid`: branch `journey-share` from the `pidroid-base-*` tag, edit
-  and commit; `push` with `args.pullRequest`; `updatePullRequest`; `commit` with `amend`, then `push` with
+  and commit; `push`; the `github` tool's `openPullRequest` and `updatePullRequest`; `commit` with `amend`, then `push` with
   `force: true`. Each card is allowed once.
 - **Expected:** the mock has the branch and pull request 1; a card of the edit says
   `Update pull request #1 of garyp/pidroid`; a card of the force push says it may not be reversible and
   `Force push to branch journey-share`; the branch moved, the title changed and `main` did not.
-- **Crosses:** JS (the `git` tool, the gate) → core (egress, the sealed token, approvals) → UI (the cards) → GitHub.
+- **Crosses:** JS (the `git` and `github` tools, the gate) → core (egress, the sealed token, approvals) → UI (the cards) → GitHub.
 - **Not covered:** real GitHub, and fetching the real repository on the device.
-- **When:** with the full run at a release, or alone for a change to the `git` tool, GitHub access or PiDroid's own
+- **When:** with the full run at a release, or alone for a change to the `git` or `github` tool, GitHub access or PiDroid's own
   source folder.
 
 ### The cold-start timing line

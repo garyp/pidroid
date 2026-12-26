@@ -119,5 +119,6 @@ write `.tickets/` in a folder of the file system (same format, ids and rules as 
   `ticket_show {dir, id}` shows a ticket (`tree:"deps"` for its dependency tree).
 - `ticket_write {dir, action, ...}` does what `scripts/tk` does: `create` (returns the id), `start`, `close`,
   `reopen`, `status`, `note`, `dep`, `undep`, `link`, `unlink`, and `set` for the fields `tk` has no command for.
-- Then `branch`, `add`, `commit` and `push` the branch with `args.pullRequest: {title, body?}` to open a pull request.
+- Then `branch`, `add`, `commit` and `push` the branch, and open a pull request with the `github` tool:
+  `{op:"openPullRequest", repository:"garyp/pidroid", head:"<branch>", base:"main", title, body?}`.
   The tools only write files; closing a ticket in the commit that finishes it is up to you.

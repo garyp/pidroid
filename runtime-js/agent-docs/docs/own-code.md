@@ -50,11 +50,13 @@ those components and needs an update for that.
 ## Send the changes to git
 
 Your commits stay in the repository on the phone, and nothing needs a network or an account to install them. To share
-them, push a branch with the `git` tool's `push`, and pass `args.pullRequest` (`{title, body?}`) to open a pull request
-against the repository's default branch. To change an open pull request's title or description, use
-`op: "updatePullRequest"` with `args: {number, title?, body?}`. Both use the user's GitHub token (Settings → Secrets)
-and the user approves each host on a card. The remote must have the commit your work is based on (the `pidroid-base-*` tag names it). When it
-lacks it, `fetch` `origin/main`, check it out on a new branch and `cherryPick` your commits onto it first, oldest first.
+them, push a branch with the `git` tool's `push`. Then open a pull request with the `github` tool:
+`op: "openPullRequest"` with `repository` (`owner/name`, from `origin`'s address), `head` (the branch you pushed),
+`base` (the default branch, usually `main`), `title` and `body`. To change an open pull request's title or description,
+use `op: "updatePullRequest"` with `repository`, `number`, and `title` and/or `body`. Both tools use the user's GitHub
+token (Settings → Secrets), and the user approves what they reach on cards. The remote must have the commit your work is
+based on (the `pidroid-base-*` tag names it). When it lacks it, `fetch` `origin/main`, check it out on a new branch and
+`cherryPick` your commits onto it first, oldest first.
 
 ## After a PiDroid update
 

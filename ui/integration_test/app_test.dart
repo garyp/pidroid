@@ -5963,7 +5963,7 @@ describe("$name", () => {
 
   pidroidTest('share_own_change', (tester) async {
     // J67: the sharing half of a change to PiDroid's own code, against a mock GitHub that holds the shipped commit: a
-    // branch from that commit, a commit, a push that opens a pull request, an edit of the pull request, then an
+    // branch from that commit, a commit, a push, a pull request opened and then edited with the `github` tool, and an
     // amended commit force pushed over the branch. The push asks, and the force push asks on its own.
     final port = await _debug.invokeMethod<int>('githubMockPort') ?? 0;
     if (port == 0) {
@@ -6018,30 +6018,36 @@ describe("$name", () => {
     }
 
     final push = <String, Object?>{'url': url, 'ref': branch, 'remoteRef': ref};
-    final opened = await callAllowing(tester, 'git', {
-      'op': 'push',
-      'dir': repo,
-      'args': {
-        ...push,
-        'pullRequest': {'title': 'Journey: share a change'},
-      },
+    await git('push', push);
+    before = await callTool(tester, 'tool_search', {'query': 'pull request'});
+    await answerWithoutCard(tester, before, '- github:');
+    final opened = await callAllowing(tester, 'github', {
+      'op': 'openPullRequest',
+      'repository': 'garyp/pidroid',
+      'head': branch,
+      'base': 'main',
+      'title': 'Journey: share a change',
     });
-    if (!toolOutput('git').contains('/garyp/pidroid/pull/1')) {
-      throw StateError('no pull request: ${toolOutput('git')}; cards: $opened');
+    if (!toolOutput('github').contains('/garyp/pidroid/pull/1')) {
+      throw StateError(
+        'no pull request: ${toolOutput('github')}; cards: $opened',
+      );
     }
     var state = await githubMockState(port);
     final pushed = (state['refs'] as Map)[ref];
     if (pushed != committed) {
       throw StateError('the branch is not the commit $committed: $state');
     }
-    if (!opened.any((c) => c.contains('change things at api.github.com'))) {
-      throw StateError('the pull request opened without its card: $opened');
+    // One card opens the pull request.
+    if (opened.length != 1) {
+      throw StateError('the pull request should ask on one card: $opened');
     }
 
-    final edited = await callAllowing(tester, 'git', {
+    final edited = await callAllowing(tester, 'github', {
       'op': 'updatePullRequest',
-      'dir': repo,
-      'args': {'number': 1, 'title': 'Journey: edited', 'url': url},
+      'repository': 'garyp/pidroid',
+      'number': 1,
+      'title': 'Journey: edited',
     });
     if (!edited.any(
       (c) => c.endsWith('| Update pull request #1 of garyp/pidroid'),
