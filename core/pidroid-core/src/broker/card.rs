@@ -224,6 +224,14 @@ pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
 /// is sent there, and that reading them is the tool's claim.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
+    if req.path().root() == Root::Schedules {
+        let what = if req.target() == req.path() {
+            "schedule a reminder for later in this conversation"
+        } else {
+            "schedule an AI run for later in this conversation, which may cost money"
+        };
+        return (what.into(), None);
+    }
     let (text, host) = line(
         req.verb(),
         req.path(),
@@ -434,7 +442,13 @@ pub fn grant_sentence(g: &Grant) -> String {
             path.as_str().trim_start_matches("/model/")
         ),
         Root::Ui => "Update its surface".into(),
-        Root::Schedules => "Schedule work for later".into(),
+        Root::Schedules => match g.mode {
+            // The run path, allowed or denied.
+            _ if *path != path.family_root() => "Schedule AI runs for later, which may cost money",
+            Mode::Allow => "Schedule reminders for later",
+            _ => "Schedule reminders and AI runs for later",
+        }
+        .into(),
         Root::Device => {
             let family = path.family_root();
             match family.as_str() {

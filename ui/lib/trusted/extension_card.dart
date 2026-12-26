@@ -108,9 +108,6 @@ class ExtensionCard extends StatefulWidget {
 
 class _ExtensionCardState extends State<ExtensionCard>
     with CutInstall<ExtensionCard> {
-  /// What is being installed, repeated by the buttons of a tall card.
-  final _summaryKey = GlobalKey();
-
   /// An answer is in flight or was given; both buttons stay disabled.
   bool _busy = false;
   bool _showAll = false;
@@ -199,8 +196,7 @@ class _ExtensionCardState extends State<ExtensionCard>
       shieldHost: widget.host,
       contentKey: (widget.held, _contentKey(p)),
       armsAtEnd: true,
-      summaryKey: _summaryKey,
-      builder: (context, armed, tall) => TrustedFrame(
+      builder: (context, armed, _) => TrustedFrame(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -374,26 +370,6 @@ class _ExtensionCardState extends State<ExtensionCard>
             if (_error case final error?) ...[
               const SizedBox(height: 8),
               Text(error, style: body?.copyWith(color: scheme.error)),
-            ],
-            if (tall) ...[
-              const SizedBox(height: 12),
-              KeyedSubtree(
-                key: _summaryKey,
-                child: Column(
-                  key: const ValueKey('tall-summary'),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (p.capabilities.isEmpty)
-                      Text('Capabilities: none', style: body),
-                    for (final c in p.capabilities)
-                      Text(_capability(c), style: body),
-                    for (final m in p.providers)
-                      for (final line in m.lines) Text(line, style: body),
-                    // Last, so the name is by the buttons however long the lists are.
-                    Text(title, style: theme.textTheme.titleSmall),
-                  ],
-                ),
-              ),
             ],
             const SizedBox(height: 12),
             // Wraps: "Install without seeing N lines" may not fit beside Reject.

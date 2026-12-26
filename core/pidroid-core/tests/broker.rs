@@ -1944,7 +1944,8 @@ fn schedule_request_asks_once_with_its_rows() {
     assert!(!card.conversation_allowed);
     assert_eq!(
         card.what,
-        "schedule_create wants to schedule work for later in this conversation"
+        "schedule_create wants to schedule an AI run for later in this conversation, which may \
+         cost money"
     );
     let rows: Vec<_> = pidroid_core::broker::card::card_details(&card.request, None);
     let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();

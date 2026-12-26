@@ -14,7 +14,7 @@ use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::path::{schedules, Verb};
+use pidroid_core::broker::path::{schedule_runs, Verb};
 use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::runtime::Message;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
@@ -730,7 +730,7 @@ async fn render_ui_from_scheduled_codemode_updates_pin() {
                 conversation: Some(conversation.clone()),
                 ..common::spec(
                     Verb::Write,
-                    schedules(&conversation).unwrap(),
+                    schedule_runs(&conversation).unwrap(),
                     Mode::Allow,
                     GrantScope::Conversation,
                 )

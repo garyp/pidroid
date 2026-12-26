@@ -133,9 +133,6 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// the user changes them. Local only: it never re-arms the card.
   late Set<String> _ticked;
 
-  /// Rust's line by the buttons, on a tall card.
-  final _summaryKey = GlobalKey();
-
   /// An answer is in flight or has been given; every button stays disabled.
   bool _busy = false;
   String? _error;
@@ -303,7 +300,6 @@ class _ApprovalCardState extends State<ApprovalCard> {
       shieldHost: widget.host,
       contentKey: ApprovalCard.contentKey(a),
       armsAtEnd: true,
-      summaryKey: _summaryKey,
       builder: (context, armed, tall) => _card(context, a, page, armed, tall),
     );
   }
@@ -496,25 +492,10 @@ class _ApprovalCardState extends State<ApprovalCard> {
               style: label,
             ),
           ],
-          // A tall card may land at its end with the line above the screen.
-          if (tall) ...[
+          // On a tall card the ticked items may be above the screen, and Allow grants them.
+          if (tall && a.choicesTitle != null) ...[
             const SizedBox(height: 12),
-            KeyedSubtree(
-              key: _summaryKey,
-              child: Column(
-                key: const ValueKey('tall-summary'),
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Directionality(
-                    textDirection: TextDirection.ltr,
-                    child: Text.rich(_what(a, line, scheme), style: line),
-                  ),
-                  // Ticked items may be above the screen, and Allow grants them.
-                  if (a.choicesTitle != null)
-                    Text('Items selected: ${_ticked.length}', style: body),
-                ],
-              ),
-            ),
+            Text('Items selected: ${_ticked.length}', style: body),
           ],
           const SizedBox(height: 12),
           // Wraps on a narrow screen: four buttons do not fit 320 dp in a row.

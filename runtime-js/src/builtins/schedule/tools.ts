@@ -108,7 +108,8 @@ export const scheduleCreate = defineTool({
   name: "schedule_create",
   description:
     "Schedule something for a later time, once: a reminder, an agent run, or both. The user approves a schedule on " +
-    "a card (an approval may cover later ones in this conversation) showing the label, time, message and prompt. Pick the use case:\n" +
+    "a card showing the label, time, message and prompt (an approval may cover later ones in this conversation: " +
+    "reminders and agent runs, which have a `prompt`, are approved separately). Pick the use case:\n" +
     "- Reminder: give only `message`. The user gets a notification and a note in this conversation; you do not run.\n" +
     "- Remind, then act when they are ready: give `message` and `prompt` with `start: \"on_open\"`. The prompt is " +
     "delivered to you when the user taps the notification (at once if it can't be shown; dropped after 7 days).\n" +

@@ -525,10 +525,12 @@ Adds on top of the foundation:
    definitions `pidroid.schedule` and `pidroid.reporter` in `Extension.tasks` (`PDH` L449), so sleeping schedules
    resume after a restart once the extension is installed (`EX/22` L210–L212).
 2. **`schedule_create` needs a card.** It declares the capability `write /schedules/<conversationId>` (the `/schedules`
-   capability root; default **ask**; scope **Once** only, a stored Allow is refused), with the label, time, message,
-   prompt, start and report as the card's concrete parameters, so the user sees exactly what will run unattended.
-   (The design first named this `schedule:create`, written before the path model.) This is the main defence against a prompt-injected agent planting
-   persistent work ([Risks](#risks) R2).
+   capability root; default **ask**; an answer may allow it once, for this conversation or for an hour, never always),
+   with the label, time, message, prompt, start and report as the card's concrete parameters, so the user sees exactly
+   what will run unattended. Agent runs (a request with a `prompt`) are granted apart from reminders
+   ([Phase 9 early slice](#phase-9-early-slice-pr-146), "Capability"). (The design first named this `schedule:create`,
+   written before the path model.) This is the main defence against a prompt-injected agent planting persistent work
+   ([Risks](#risks) R2).
 3. **The schedule task** ([F7](#f7-recurrence)): target `new` (default for recurring) creates one `scheduled` child per
    occurrence, owned by the schedule task and started from the role or the creating conversation's agent; target
    `this` (default for one-shot "remind me / continue this later") admits the prompt into the creating conversation
@@ -563,8 +565,10 @@ for `on_open` items, the fake-clock emulator journey, and showing a user Stop's 
 (passive reminder entry). An item's id is `s-<taskId of the schedule_create tool call>`, which exists before
 `createTask` returns, so a rerun of the tool call dedupes exactly. A forked conversation starts with no schedules.
 
-**Capability.** `write /schedules/<conversationId>`, default ask, Once only; a stored Allow is refused. It replaces the
-design's `schedule:create`. The card shows Label, When, Message, Prompt, Starts and Reports back, with Message and
+**Capability.** `write /schedules/<conversationId>`, default ask; an answer may allow it once, for this conversation or
+for an hour, never always. A request with a `prompt` runs the agent and is granted apart from a reminder, on
+`/schedules/<conversationId>/run` (the [architecture design](2026-11-24-pidroid-v2-architecture-design.md), "Paths").
+It replaces the design's `schedule:create`. The card shows Label, When, Message, Prompt, Starts and Reports back, with Message and
 Prompt in full. The When row marks an `at` as local (`2027-01-05 09:00 (your local time)`); an `at` with `Z`, an
 offset or seconds is refused before any card is shown, and so is a local time the clocks skip (a daylight-saving
 gap), with the nearest valid time named in the refusal. The request carries the raw local `at`
@@ -704,7 +708,7 @@ Each with the recommended ruling. "OQ" numbers are for the plans to cite.
 | OQ-8 | Can a subagent hold fewer permissions than its parent, and how? | **Yes, by narrowing only:** Durable `tools` for the tool surface, a Rust-applied capability ceiling (`grants ∩ ceiling`, deny without a card) for capabilities; never wider than the parent. |
 | OQ-9 | May the user message a running foreground subagent? | **No** in Phase 7 (Stop only); allowed once its owner task has ended. Background subagents (Phase 9) are messaged through the `subagent` tool by the agent. |
 | OQ-10 | Where does a scheduled run execute? | **A new `scheduled` child per occurrence** by default for recurring schedules; **the creating conversation** by default for one-shot reminders. |
-| OQ-11 | Does creating a schedule need an approval? | **Yes:** capability `write /schedules/<conversationId>`, ask, Once only (no lasting grant); the card shows label, when, message, prompt, start and report in full (the recurring slice adds recurrence, target and role). |
+| OQ-11 | Does creating a schedule need an approval? | **Yes:** capability `write /schedules/<conversationId>`, ask; allowed once, for this conversation or for an hour, never always, with agent runs granted apart from reminders; the card shows label, when, message, prompt, start and report in full (the recurring slice adds recurrence, target and role). |
 | OQ-12 | Should Rust keep its own registry of approved schedules and refuse unknown ones at fire time? | **No** for Phase 9: the runtime drives every wake anyway, so a registry would be advisory; revisit with Phase 11. |
 | OQ-13 | Recurrence format and time-zone math? | **The small `When` union in [F7](#f7-recurrence), computed in Rust with `jiff` 1.1.1.** No RRULE until Phase 6's calendar brings one. |
 | OQ-14 | React to time-zone changes before the next fire? | **No**: recompute at each fire; at most one occurrence shifts. |

@@ -10,6 +10,7 @@ import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/extension_card.dart';
 
+import 'approval_card_test.dart' show pickerApproval;
 import 'chat_fixtures.dart';
 import 'fake_gateway.dart';
 
@@ -577,7 +578,7 @@ void main() {
         ),
       ),
     );
-    await tester.pump(); // The tall card adds its summary.
+    await tester.pump();
     final height = tester.getSize(find.byType(ApprovalCard)).height;
     expect(height, greaterThan(300));
     // Only its last third of the screen shows: the rest is what follows it.
@@ -618,14 +619,7 @@ void main() {
     await tester.pump();
   }
 
-  Finder inSummary(Finder f) => find.descendant(
-    of: find.byKey(const ValueKey('tall-summary')),
-    matching: f,
-  );
-
-  testWidgets('tall_approval_card_repeats_its_line_by_the_buttons', (
-    tester,
-  ) async {
+  testWidgets('a_tall_approval_card_says_its_line_once', (tester) async {
     final approval = fsApproval();
     await pumpAtEnd(
       tester,
@@ -637,15 +631,10 @@ void main() {
       ),
     );
     expect(armedNow(tester), isTrue);
-    final line = inSummary(find.textContaining(approval.what));
-    expect(line, findsOneWidget);
-    expect(tester.getRect(line).top, greaterThanOrEqualTo(0));
-    expect(tester.getRect(line).bottom, lessThanOrEqualTo(300));
+    expect(find.textContaining(approval.what), findsOneWidget);
   });
 
-  testWidgets('tall_install_card_repeats_what_it_installs_by_the_buttons', (
-    tester,
-  ) async {
+  testWidgets('a_tall_install_card_says_what_it_installs_once', (tester) async {
     final p = updateProposal();
     await pumpAtEnd(
       tester,
@@ -653,18 +642,38 @@ void main() {
     );
     final install = find.widgetWithText(FilledButton, 'Install');
     expect(tester.widget<FilledButton>(install).onPressed, isNotNull);
-    final expected = [
+    final once = [
       'Update ${p.name} ${p.previous} → ${p.version}?',
       for (final c in p.capabilities) '${c.tool}: ${c.request}',
       for (final m in p.providers) ...m.lines,
     ];
-    for (final text in expected) {
-      expect(inSummary(find.textContaining(text)), findsOneWidget);
+    for (final text in once) {
+      expect(find.textContaining(text), findsOneWidget);
     }
   });
 
-  testWidgets('a_card_that_fits_says_it_once', (tester) async {
-    tester.view.physicalSize = const Size(400, 900);
+  // Ticked items may be above the screen, and Allow grants them.
+  testWidgets('a_tall_picker_card_counts_its_ticks_by_the_buttons', (
+    tester,
+  ) async {
+    await pumpAtEnd(
+      tester,
+      ApprovalCard(
+        approval: pickerApproval(),
+        host: FakeHost(),
+        onAnswer: (_, _, _) async {},
+        onPick: (_, _) async {},
+      ),
+    );
+    expect(armedNow(tester), isTrue);
+    final count = find.textContaining('Items selected: ');
+    expect(count, findsOneWidget);
+    expect(tester.getRect(count).top, greaterThanOrEqualTo(0));
+    expect(tester.getRect(count).bottom, lessThanOrEqualTo(300));
+  });
+
+  testWidgets('a_picker_card_that_fits_counts_nothing', (tester) async {
+    tester.view.physicalSize = const Size(400, 2000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -672,7 +681,7 @@ void main() {
         home: Scaffold(
           body: SingleChildScrollView(
             child: ApprovalCard(
-              approval: fsApproval(),
+              approval: pickerApproval(),
               host: FakeHost(),
               onAnswer: (_, _, _) async {},
               onPick: (_, _) async {},
@@ -683,7 +692,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(Arming.delay);
-    expect(find.byKey(const ValueKey('tall-summary')), findsNothing);
+    expect(find.textContaining('Items selected'), findsNothing);
   });
 
   testWidgets('a_tall_card_without_the_opt_in_does_not_arm_at_its_end', (
@@ -703,16 +712,11 @@ void main() {
     expect(armed, isFalse);
   });
 
-  /// A tall card whose summary of `summary` pixels ends 40 above its bottom.
-  Future<bool> armedAfter(
-    WidgetTester tester, {
-    required double summary,
-    required double fromEnd,
-  }) async {
+  // A card whose answers count only at its end: filling the screen above it is not enough.
+  testWidgets('a_tall_card_does_not_arm_above_its_end', (tester) async {
     tester.view.physicalSize = const Size(400, 300);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final key = GlobalKey();
     final scroll = ScrollController();
     var armed = false;
     await tester.pumpWidget(
@@ -720,60 +724,29 @@ void main() {
         home: Scaffold(
           body: SingleChildScrollView(
             controller: scroll,
-            child: Column(
-              children: [
-                ArmedButtons(
-                  contentKey: 1,
-                  armsAtEnd: true,
-                  summaryKey: key,
-                  builder: (context, a, _) {
-                    armed = a;
-                    return Column(
-                      children: [
-                        const SizedBox(width: 100, height: 400),
-                        SizedBox(key: key, width: 100, height: summary),
-                        const SizedBox(height: 40),
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 20),
-              ],
+            child: ArmedButtons(
+              contentKey: 1,
+              armsAtEnd: true,
+              builder: (context, a, _) {
+                armed = a;
+                return const SizedBox(width: 100, height: 700);
+              },
             ),
           ),
         ),
       ),
     );
     await tester.pump();
-    scroll.jumpTo(scroll.position.maxScrollExtent - fromEnd);
+    scroll.jumpTo(200); // It fills the screen; its end is 200 below.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(armed, isFalse);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pump();
     await tester.pump(Arming.delay);
     await tester.pump();
-    return armed;
-  }
-
-  testWidgets('a_tall_card_arms_with_its_summary_by_the_buttons', (
-    tester,
-  ) async {
-    expect(await armedAfter(tester, summary: 200, fromEnd: 0), isTrue);
-  });
-
-  testWidgets('a_tall_card_does_not_arm_with_its_summary_off_screen', (
-    tester,
-  ) async {
-    // It would fit, so the card waits until it is scrolled on screen.
-    expect(await armedAfter(tester, summary: 250, fromEnd: 0), isFalse);
-  });
-
-  testWidgets('a_tall_card_does_not_arm_above_its_end', (tester) async {
-    // It fills the screen, but what the buttons answer is not beside them.
-    expect(await armedAfter(tester, summary: 200, fromEnd: 80), isFalse);
-  });
-
-  testWidgets('a_summary_that_cannot_fit_does_not_block_the_card', (
-    tester,
-  ) async {
-    expect(await armedAfter(tester, summary: 600, fromEnd: 0), isTrue);
+    expect(armed, isTrue);
   });
 
   testWidgets('a_card_a_fraction_taller_than_its_space_still_arms', (
@@ -790,7 +763,6 @@ void main() {
             child: ArmedButtons(
               contentKey: 1,
               armsAtEnd: true,
-              summaryKey: GlobalKey(),
               builder: (context, a, _) {
                 armed = a;
                 return const SizedBox(width: 100, height: 300.25);
