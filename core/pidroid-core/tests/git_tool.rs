@@ -8,7 +8,7 @@ use common::git_server::GitServer;
 use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
 
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pidroid_core::agent::{Agent, SubmitOutcome};
 use pidroid_core::broker::capability::Mode;
@@ -376,4 +376,34 @@ async fn a_failed_clone_cleans_up_without_asking_again() {
     assert!(!dir.path().join("vfs/files/repos/demo").exists());
     assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
     within("close", agent.close()).await.unwrap();
+}
+
+/// Indexing a pack is pure JavaScript with no I/O, so it pauses to stay within the runtime's CPU slice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_whose_indexing_outlasts_the_cpu_slice_completes() {
+    let server = GitServer::start_large();
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{REMOTE}/demo.git");
+    let call = json!({"op": "clone", "dir": "/files/repos/demo", "args": {"url": url, "noCheckout": true}});
+    let code = format!("text(JSON.stringify(await tools.git({call})));");
+    let model = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![
+            script(&tool_calls_sse(&[("codemode", json!({"code": code}))])),
+            script(HELLO),
+        ],
+    )])
+    .await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.origin_rewrites
+        .push((REMOTE.into(), server.url.clone()));
+    // Well under what indexing this pack takes, well over any one step between pauses.
+    cfg.limits.cpu_slice = Duration::from_secs(1);
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    common::set_origin(&agent.grants(), REMOTE, Mode::Allow, GrantScope::Always).unwrap();
+    grant(&agent, Verb::Write, "/files");
+    grant(&agent, Verb::Read, "/files");
+
+    let cloned = step(&agent, 0).await;
+    assert!(cloned.contains("Script completed"), "clone: {cloned}");
 }
