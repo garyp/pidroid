@@ -6018,7 +6018,16 @@ describe("$name", () => {
     }
 
     final push = <String, Object?>{'url': url, 'ref': branch, 'remoteRef': ref};
+    // A push that fails answers with its error, not with a result for the branch.
+    void expectPushed() {
+      final output = toolOutput('git');
+      if (!output.contains('"$ref":{"ok":true')) {
+        throw StateError('the push failed: ${output.replaceAll('\n', ' ')}');
+      }
+    }
+
     await git('push', push);
+    expectPushed();
     // The search above loaded `github` too: its description names the `git` tool.
     final opened = await callAllowing(tester, 'github', {
       'op': 'openPullRequest',
@@ -6076,6 +6085,8 @@ describe("$name", () => {
     )) {
       throw StateError('no card for the force push: $forced');
     }
+
+    expectPushed();
 
     state = await githubMockState(port);
     final refs = state['refs'] as Map;

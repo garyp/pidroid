@@ -7,7 +7,7 @@
 // Serves `https://github.com/<owner>/<repo>` (default `mock/pidroid-check`), on 127.0.0.1 only: a repository with a
 // README, or, with `checkout`, a copy of that git work tree with `main` at its `HEAD`. Port 0 picks a free one. Every request but a fetch of the git refs and
 // objects must carry `token` (default `dummy-token`), so a check also proves the app put the saved token on the wire.
-// Logs one line per request, and the refs after every push. `GET /_state` (no token) answers the refs and pull
+// Logs one line per request, one for each cut off, and the refs after every push. `GET /_state` (no token) answers the refs and pull
 // requests.
 import http from "node:http";
 import { startGitServer } from "../../runtime-js/test/fixtures/git-server.mjs";
@@ -82,6 +82,10 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://localhost");
   const ok = signedIn(req.headers.authorization);
   console.log(req.method, req.url, ok ? "token" : req.headers.authorization ? "WRONG-TOKEN" : "no-token");
+  // A request or answer cut off on the way, as by the tunnel.
+  res.on("close", () => {
+    if (!res.writableFinished) console.log("ABORTED", req.method, req.url, req.complete ? "answer" : "request");
+  });
   if (url.pathname === "/_state") return void state().then(s => answer(res, 200, s));
   const fetching =
     url.pathname.endsWith("/git-upload-pack") ||
