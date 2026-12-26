@@ -22,9 +22,9 @@ Testing before a merge stays lean (owner, 2026-12-26): only the usual PR checks 
 
 ## Groups
 
-- Approvals: pid-b9p5, pid-mbyo, pid-tdtg, pid-2jgo, pid-mdii, pid-js91.
+- Approvals: pid-b9p5, pid-mbyo, pid-tdtg, pid-2jgo, pid-mdii, pid-js91, pid-gbuu (GitHub tool, design first, with pid-2jgo).
 - Conversation: pid-7zpp, pid-0okq, pid-0ec5, pid-j75v, pid-pu1y.
-- Own code: pid-b99w, pid-d25a, pid-xeuj, pid-rbvd.
+- Own code: pid-b99w, pid-d25a, pid-xeuj, pid-rbvd, pid-jbtb, pid-8ljx (rename delete_file and move_file).
 
 pid-b99w starts as an investigation of at most two days. If the cause is in the git library or the JavaScript engine and has no contained fix, it leaves the release with a written finding.
 
