@@ -1,6 +1,6 @@
 ---
 id: pid-0pui
-status: open
+status: in_progress
 deps: [pid-40lr]
 links: [pid-7tsu, pid-tfxo]
 created: 2026-12-26T08:41:01Z

@@ -1,6 +1,6 @@
 ---
 id: pid-mdii
-status: open
+status: in_progress
 deps: [pid-40lr]
 links: []
 created: 2026-12-25T09:33:07Z
