@@ -106,7 +106,7 @@ object DebugHooks {
      * `copyAsset {asset, path}` copies a debug asset (a test photo) to `path`, which must be in
      * the app's files or cache directory, for a journey to pick it in a system picker;
      * `download {name, asset | text}` saves one in the shared Downloads (MediaStore);
-     * `debugCall {op, args}` runs a core debug op ([DebugNative.debugCall], `args` its JSON) off
+     * `githubMockPort` returns the mock GitHub's port, 0 for none ([githubMockOrigin]); `debugCall {op, args}` runs a core debug op ([DebugNative.debugCall], `args` its JSON) off
      * the main thread and returns its JSON; `seedCalendar` writes the test calendars
      * ([CalendarSeeder.seed]) and returns their ids as JSON text.
      */
@@ -156,6 +156,10 @@ object DebugHooks {
                         result.error("failed", e.toString(), null)
                     }
                 }
+                "githubMockPort" ->
+                    result.success(
+                        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(GITHUB_MOCK_PORT, 0),
+                    )
                 "debugCall" -> {
                     val op = call.argument<String>("op")
                     val args = call.argument<String>("args")

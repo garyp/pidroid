@@ -2,9 +2,10 @@
 // tests' fixture over `git http-backend`) and the few pull request calls the `git` tool makes. A debug build sends
 // its GitHub traffic here after `pidroid-debug://github-mock?port=N` (see `tunnel.mjs`).
 //
-//   node scripts/emulator/mock-github.mjs [port] [token]
+//   node scripts/emulator/mock-github.mjs [port] [token] [owner/repo] [checkout]
 //
-// Serves `https://github.com/mock/pidroid-check`, on 127.0.0.1 only. Every request but a fetch of the git refs and
+// Serves `https://github.com/<owner>/<repo>` (default `mock/pidroid-check`), on 127.0.0.1 only: a repository with a
+// README, or, with `checkout`, a copy of that git work tree with `main` at its `HEAD`. Port 0 picks a free one. Every request but a fetch of the git refs and
 // objects must carry `token` (default `dummy-token`), so a check also proves the app put the saved token on the wire.
 // Logs one line per request, and the refs after every push. `GET /_state` (no token) answers the refs and pull
 // requests.
@@ -13,10 +14,10 @@ import { startGitServer } from "../../runtime-js/test/fixtures/git-server.mjs";
 
 const port = Number(process.argv[2] ?? 8765);
 const token = process.argv[3] ?? "dummy-token";
-const OWNER = "mock";
-const REPO = "pidroid-check";
+const [OWNER, REPO] = (process.argv[4] ?? "mock/pidroid-check").split("/");
+const from = process.argv[5];
 
-const git = await startGitServer({ repos: [REPO] });
+const git = await startGitServer({ repos: [REPO], from });
 const pulls = [];
 
 const signedIn = authorization =>
@@ -92,4 +93,5 @@ const server = http.createServer((req, res) => {
   if (url.pathname.startsWith("/repos/")) return void api(req, res, url).catch(e => answer(res, 400, { message: String(e) }));
   smartHttp(req, res, url);
 });
-server.listen(port, "127.0.0.1", () => console.log(`mock GitHub on http://127.0.0.1:${port}/${OWNER}/${REPO}`));
+server.listen(port, "127.0.0.1", () =>
+  console.log(`mock GitHub on http://127.0.0.1:${server.address().port}/${OWNER}/${REPO}`));

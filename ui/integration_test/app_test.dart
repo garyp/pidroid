@@ -477,6 +477,70 @@ Future<void> answerCard(
   );
 }
 
+/// Allows every card until the shown conversation has more than [before] answers, each for this once ([scope] is
+/// preselected), and returns what each said: its line and the agent's account of the call.
+Future<List<String>> allowUntilAnswered(
+  WidgetTester tester,
+  int before, {
+  Duration timeout = const Duration(minutes: 3),
+}) async {
+  final said = <String>[];
+  final end = DateTime.now().add(timeout);
+  while (_answers().length <= before) {
+    if (DateTime.now().isAfter(end)) {
+      throw TimeoutException('no answer; cards answered: $said', timeout);
+    }
+    final cards = find.byType(ApprovalCard);
+    if (cards.evaluate().isEmpty) {
+      await tester.pump(const Duration(milliseconds: 200));
+      continue;
+    }
+    final card = cards.first;
+    final approval = tester.widget<ApprovalCard>(card).approval;
+    said.add('${approval.what} | ${approval.agentSays ?? ''}');
+    final page = find.descendant(
+      of: card,
+      matching: find.widgetWithText(FilledButton, 'Allow page'),
+    );
+    await answerCard(
+      tester,
+      card,
+      page.evaluate().isEmpty ? 'Allow' : 'Allow page',
+    );
+    await waitUntil(
+      tester,
+      () => !tester
+          .widgetList<ApprovalCard>(find.byType(ApprovalCard))
+          .any((c) => c.approval.id == approval.id),
+      'card ${approval.what} answered',
+      timeout: const Duration(seconds: 30),
+    );
+  }
+  return said;
+}
+
+/// Sends `pidroid-call:<tool> <args>`, allows its cards, and returns what they said.
+Future<List<String>> callAllowing(
+  WidgetTester tester,
+  String tool,
+  Map<String, Object?> args,
+) async => allowUntilAnswered(tester, await callTool(tester, tool, args));
+
+/// The mock GitHub's refs and pull requests (`scripts/emulator/mock-github.mjs`, `/_state`), over the tunnel.
+Future<Map<String, Object?>> githubMockState(int port) async {
+  final client = HttpClient();
+  try {
+    final request = await client.getUrl(
+      Uri.parse('http://127.0.0.1:$port/_state'),
+    );
+    final response = await request.close();
+    final body = await utf8.decoder.bind(response).join();
+    return jsonDecode(body) as Map<String, Object?>;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 /// Shows all of [card] (a card taller than the screen fills it, buttons at the bottom), then
 /// waits out its arming (W3 C2): [Arming.delay] and one frame. Its buttons take no tap before.
 Future<void> waitArmed(WidgetTester tester, Finder card) async {
@@ -5824,6 +5888,99 @@ describe("$name", () => {
       timeout: const Duration(minutes: 2),
     );
   }, resumed: approvedInputContinued);
+
+  pidroidTest('share_own_change', (tester) async {
+    // J67: the sharing half of a change to PiDroid's own code, against a mock GitHub that holds the shipped commit: a
+    // branch from that commit, a commit, a push that opens a pull request, an edit of the pull request, then an
+    // amended commit force pushed over the branch. The push and the pull request ask; the force push asks on its own.
+    final port = await _debug.invokeMethod<int>('githubMockPort') ?? 0;
+    if (port == 0) {
+      throw StateError(
+        'no mock GitHub: run this journey through scripts/emulator-selftest.sh ui',
+      );
+    }
+    const repo = '/files/repos/pidroid';
+    const url = 'https://github.com/garyp/pidroid';
+    const branch = 'journey-share';
+    const ref = 'refs/heads/$branch';
+    const file = 'src/builtins/git/index.ts';
+    await startApp(tester);
+    await ensureKey(tester);
+    await RustGateway().setGithubToken('dummy-token');
+    final main = (await githubMockState(port))['refs'] as Map;
+    await openNewConversation(tester);
+
+    var before = await callTool(tester, 'tool_search', {
+      'query': 'isomorphic-git',
+    });
+    await answerWithoutCard(tester, before, '- git:');
+    Future<void> git(String op, Map<String, Object?> args) async =>
+        callAllowing(tester, 'git', {'op': op, 'dir': repo, 'args': args});
+    await git('listTags', {});
+    final tag = RegExp(r'pidroid-base-[0-9a-f]{12}')
+        .firstMatch(toolOutput('git'))
+        ?.group(0);
+    if (tag == null) throw StateError('no base tag: ${toolOutput('git')}');
+    // The shipped commit, whatever earlier journeys committed on the folder's branch.
+    await git('branch', {'ref': branch, 'object': tag, 'checkout': true});
+    await commitSourceEdit(
+      tester,
+      file,
+      'Run a git operation with isomorphic-git (https',
+      'Run a git operation (shared from this phone) with isomorphic-git (https',
+    );
+
+    final push = <String, Object?>{'url': url, 'ref': branch, 'remoteRef': ref};
+    final opened = await callAllowing(tester, 'git', {
+      'op': 'push',
+      'dir': repo,
+      'args': {
+        ...push,
+        'pullRequest': {'title': 'Journey: share a change'},
+      },
+    });
+    if (!toolOutput('git').contains('/garyp/pidroid/pull/1')) {
+      throw StateError('no pull request: ${toolOutput('git')}; cards: $opened');
+    }
+    var state = await githubMockState(port);
+    final pushed = (state['refs'] as Map)[ref];
+    if (pushed == null) throw StateError('the branch is not there: $state');
+
+    final edited = await callAllowing(tester, 'git', {
+      'op': 'updatePullRequest',
+      'dir': repo,
+      'args': {'number': 1, 'title': 'Journey: edited', 'url': url},
+    });
+    if (!edited.any(
+      (c) => c.endsWith('| Update pull request #1 of garyp/pidroid'),
+    )) {
+      throw StateError('no card said which pull request: $edited');
+    }
+
+    await git('commit', {'message': 'Journey: amended', 'amend': true});
+    final forced = await callAllowing(tester, 'git', {
+      'op': 'push',
+      'dir': repo,
+      'args': {...push, 'force': true},
+    });
+    if (!forced.any(
+      (c) =>
+          c.contains('may not be reversible') &&
+          c.endsWith('| Force push to branch $branch'),
+    )) {
+      throw StateError('no card for the force push: $forced');
+    }
+
+    state = await githubMockState(port);
+    final refs = state['refs'] as Map;
+    final title = ((state['pulls'] as List).single as Map)['title'];
+    if (refs[ref] == pushed ||
+        refs['refs/heads/main'] != main['refs/heads/main'] ||
+        title != 'Journey: edited') {
+      throw StateError('the mock is not as expected: $state');
+    }
+    await git('checkout', {'ref': 'main'});
+  });
 
   pidroidTest('export_restore', (tester) async {
     // Settings → Backup: export to a file in the system save picker, change the instructions,
