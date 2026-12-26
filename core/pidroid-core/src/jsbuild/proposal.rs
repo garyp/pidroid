@@ -26,11 +26,12 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
-use super::card::{card, SourceCard};
+use super::card::{card, LeftOut, SourceCard};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
-use super::overlay::{Overlay, OverlayEntry, OverlayError};
+use super::overlay::{hex_sha256, Overlay, OverlayEntry, OverlayError};
 use super::proposal_store::{ProposalStore, State};
+use super::reconcile::check_waiting;
 use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::capability::FsOp;
@@ -724,7 +725,7 @@ pub(crate) fn propose_commit(
     let repo = match git::open_isolated(work) {
         Ok(r) => r,
         Err(GitError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(no_repository())
+            return Err(no_repository());
         }
         Err(e) => return Err(read_failed(e)),
     };
@@ -733,7 +734,7 @@ pub(crate) fn propose_commit(
     match git::is_ancestor(&repo, shipped, tip, MAX_COMMITS) {
         Ok(true) => {}
         Ok(false) | Err(GitError::NotFound) => {
-            return Err(not_a_descendant(&repo, &base.repo_commit))
+            return Err(not_a_descendant(&repo, &base.repo_commit));
         }
         Err(e) => return Err(read_failed(e)),
     }
@@ -750,7 +751,7 @@ pub(crate) fn propose_commit(
                 "The commits since the installed version include a merge commit ({}). PiDroid reads only linear history: rebase onto the tag {} without merges and propose again.",
                 short(&id.to_string()),
                 base_tag(&base.repo_commit)
-            ))
+            ));
         }
         Err(GitError::NotFound) => return Err(not_a_descendant(&repo, &base.repo_commit)),
         Err(e) => return Err(read_failed(e)),
@@ -792,6 +793,53 @@ pub(crate) fn propose_commit(
         commit: tip.to_string(),
         messages,
         outside_src,
+    })
+}
+
+/// The change of the user's that installing `proposed` would lose: the one running, or else the one still waiting to be
+/// checked against an updated PiDroid. None when `proposed` descends from the commit that change was installed from, or
+/// has each of its files as that change does, in its overlay or already in the base (`manifest`). An update's
+/// carried-over commits are such a change, so a branch without them is caught here.
+pub(super) fn left_out(
+    root: &Path,
+    manifest: &BaseManifest,
+    proposed: &ProposedCommit,
+) -> Option<LeftOut> {
+    let store = GenerationStore::peek(root)?;
+    let (id, waiting) = match store.active_generation() {
+        Some(id) => (id, false),
+        None => (check_waiting(root)?, true),
+    };
+    let (overlay, meta) = store
+        .read_generation(id)
+        .map_err(|e| log::warn!(target: "pidroid::jsbuild", "reading generation {id}: {e}"))
+        .ok()?;
+    let built_on = || {
+        let repo = git::open_isolated(&store_dir(root)).ok()?;
+        let from = ObjectId::from_hex(meta.commit.as_bytes()).ok()?;
+        let to = ObjectId::from_hex(proposed.commit.as_bytes()).ok()?;
+        git::is_ancestor(&repo, from, to, MAX_COMMITS).ok()
+    };
+    // A path the proposal's overlay does not name has what the base has.
+    let same = |path: &str, a: &OverlayEntry| match (a, proposed.overlay.files.get(path)) {
+        (OverlayEntry::Deleted { .. }, Some(OverlayEntry::Deleted { .. })) => true,
+        (OverlayEntry::Deleted { .. }, None) => !manifest.files.contains_key(path),
+        (
+            OverlayEntry::Edited { bytes: a, .. } | OverlayEntry::New { bytes: a },
+            Some(OverlayEntry::Edited { bytes: b, .. } | OverlayEntry::New { bytes: b }),
+        ) => a == b,
+        (OverlayEntry::Edited { bytes, .. } | OverlayEntry::New { bytes }, None) => {
+            manifest.files.get(path) == Some(&hex_sha256(bytes))
+        }
+        _ => false,
+    };
+    let kept = overlay.files.iter().all(|(path, entry)| same(path, entry));
+    if kept || built_on() == Some(true) {
+        return None;
+    }
+    Some(LeftOut {
+        description: meta.description,
+        waiting,
     })
 }
 
@@ -955,8 +1003,8 @@ pub(crate) fn propose_host_fn(
                     "The change was not proposed to the user, because the candidate did not pass: {why}\nFix the code, commit it and propose again."
                 ));
             }
-            let built =
-                card(&p.staged, &p.effective, &p.base, &report, &p.base_commit).map_err(|e| {
+            let mut built = card(&p.staged, &p.effective, &p.base, &report, &p.base_commit)
+                .map_err(|e| {
                     proposals.abandon(p.seq);
                     format!("The change was not proposed to the user: {e}")
                 })?;
@@ -965,6 +1013,9 @@ pub(crate) fn propose_host_fn(
                 .iter()
                 .map(|s| json!({"name": s.name, "ok": s.ok}))
                 .collect();
+            let (at, proposed) = (root.clone(), p.staged.proposed.clone());
+            let manifest = p.manifest;
+            built.leaves_out = blocking(move || Ok(left_out(&at, &manifest, &proposed))).await?;
             let mut out = p.summary;
             out["smoke"] = Value::Array(smoke);
             if !proposals.publish(p.seq, built, report)? {
@@ -985,6 +1036,8 @@ struct Prepared {
     base: Tree,
     /// The source the user runs now, which the card diffs against.
     effective: Tree,
+    /// The installed base's manifest.
+    manifest: BaseManifest,
     /// `{digest, commit, files, bytes, changes, outside_src}`.
     summary: Value,
 }
@@ -1060,10 +1113,11 @@ fn prepare(
         seq,
         staged,
         store: GenerationStore::peek_or_empty(root),
-        base_commit: eff.manifest.repo_commit,
+        base_commit: eff.manifest.repo_commit.clone(),
         base,
         effective: eff.tree,
         summary,
+        manifest: eff.manifest,
     })
 }
 

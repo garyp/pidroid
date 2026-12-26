@@ -3,6 +3,7 @@ name = "pidroid-convert-wire"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # The converter's wire format (plan 1d Tasks 8b, 11b), alone: pidroid-core reads converted text
 # and prepared images with it and never links the converter (pidroid-convert: html2text, image)

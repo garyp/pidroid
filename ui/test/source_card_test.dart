@@ -76,6 +76,30 @@ void main() {
     );
   });
 
+  testWidgets('source_card_says_which_change_it_leaves_out', (tester) async {
+    await pumpCard(tester, sourceProposal(), FakeGateway());
+    expect(find.byKey(const ValueKey('source-left-out')), findsNothing);
+    await pumpCard(
+      tester,
+      sourceProposal(leftOut: 'Louder <b>beeps</b>'),
+      FakeGateway(),
+    );
+    expect(
+      find.textContaining('Installing this one replaces it'),
+      findsOneWidget,
+    );
+    expect(framed(find.text('Louder <b>beeps</b>')), isTrue);
+    await pumpCard(
+      tester,
+      sourceProposal(leftOut: 'Louder beeps', leftOutWaiting: true),
+      FakeGateway(),
+    );
+    expect(
+      find.textContaining('still waiting to be checked after the update'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('source_card_shows_files_smoke_and_idle_line', (tester) async {
     await pumpCard(tester, sourceProposal(), FakeGateway());
     expect(find.byType(TrustedFrame), findsOneWidget);

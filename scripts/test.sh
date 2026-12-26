@@ -127,14 +127,14 @@ if section runtime-js; then
   npm ci
   # The JS build is the `pidroid-bundle` CLI (core/bundle, Rolldown); build it first (the npm build would build it
   # on first use, but a failure here names the crate).
-  (cd "$ROOT/core" && cargo build -p pidroid-bundle --features build --release)
+  (cd "$ROOT/core" && cargo build -p pidroid-bundle --features build)
   # Build first: the tests read dist/ (the catalogs the core embeds, the agent and base bundles).
   npm run build
   npm run build:conformance
   # The prefilled bytecode cache, before any build of pidroid-core: its build.rs packs
   # runtime-js/dist/base-cache into the base archive, and `jsbuild::source::tests::prefilled_entry_is_seeded_and_hit`
   # needs it there. The host tool builds the base as the phone does (Rolldown and QuickJS in process).
-  (cd "$ROOT/core" && cargo run --release -p pidroid-core --bin pidroid-prefill \
+  (cd "$ROOT/core" && cargo run -p pidroid-core --bin pidroid-prefill \
     --features convert-child,in-process-runtime -- "$ROOT/runtime-js/dist/base" "$ROOT/runtime-js/dist")
   npm run typecheck
   npm test
@@ -194,11 +194,11 @@ audit_unreachable() {
 }
 
 if section deny; then
-  # core/deny.toml: advisories (yanked crates fail), bans and sources; licenses are not checked.
+  # core/deny.toml: advisories (yanked crates fail), bans, sources and licenses.
   # The fetch is a separate step so that "no network" is told apart from a finding. `cargo fetch` brings in the crates of
   # every target (Android, Windows), which the offline check reads and a host build does not download.
   if cargo deny fetch db && cargo fetch --locked; then
-    cargo deny --offline check advisories bans sources
+    cargo deny --offline check advisories bans sources licenses
   else
     audit_unreachable "cargo deny"
   fi

@@ -125,9 +125,21 @@ pub struct SourceCard {
     pub messages: Vec<String>,
     /// How many files outside `runtime-js/src`, anywhere in the repository, the commit changes. They are not installed.
     pub outside_src: u64,
+    /// An earlier change of the user's that this one is not built on, so that installing it loses it.
+    #[serde(default)]
+    pub leaves_out: Option<LeftOut>,
     /// When the card was built, in Unix milliseconds; `None` in a stored card that has none.
     #[serde(default)]
     pub created_ms: Option<i64>,
+}
+
+/// The change of the user's that a proposed one leaves out ([`SourceCard::leaves_out`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LeftOut {
+    /// What the agent said that change was for, as its own card showed it.
+    pub description: String,
+    /// It is not running: it waits to be checked against an updated PiDroid ([`super::reconcile::check_waiting`]).
+    pub waiting: bool,
 }
 
 /// What the running code calls itself in a provider entry's `Changed from …` line.
@@ -258,6 +270,7 @@ pub fn card(
         })
         .collect();
     Ok(SourceCard {
+        leaves_out: None,
         created_ms: Some(crate::policy::now_ms()),
         id: id()?,
         description: cut_chars(staged.description.trim(), MAX_DESCRIPTION_CHARS),

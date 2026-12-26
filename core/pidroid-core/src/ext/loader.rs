@@ -86,6 +86,34 @@ struct Version {
 /// An installed version's files as JS, ready for [`ExtModules::add`].
 pub struct Prepared(Version);
 
+impl Prepared {
+    /// The entries of `renamed` (a built-in tool's former name to its current one) whose former
+    /// name the code (its test files apart) spells out: a hook or a wrap looking for it silently
+    /// stops matching.
+    pub(crate) fn former_tool_names(
+        &self,
+        renamed: &BTreeMap<String, String>,
+    ) -> Vec<(String, String)> {
+        let part_of_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let spells = |js: &str, name: &str| {
+            js.match_indices(name).any(|(at, _)| {
+                !js[..at].ends_with(part_of_name)
+                    && !js[at + name.len()..].starts_with(part_of_name)
+            })
+        };
+        renamed
+            .iter()
+            .filter(|(former, _)| {
+                self.0
+                    .js
+                    .iter()
+                    .any(|(path, js)| !path.contains(".test.") && spells(js, former))
+            })
+            .map(|(former, current)| (former.clone(), current.clone()))
+            .collect()
+    }
+}
+
 /// Transpiles the code files (`.ts`, `.js`, `.mjs`) of `snap` outside its skill directories,
 /// whose manifest is `m`, through
 /// `cache`. Blocking: run it on a blocking thread, outside the runtime's CPU slice (P12). The
@@ -493,6 +521,8 @@ pub struct ExtTools(Arc<RwLock<Vec<ExtRow>>>);
 struct ExtRow {
     ext: String,
     tools: Vec<String>,
+    /// Other extensions' tools its wrappers run code around.
+    wraps: Vec<String>,
 }
 
 impl ExtTools {
@@ -522,12 +552,36 @@ impl ExtTools {
         let row = ExtRow {
             ext: ext.to_string(),
             tools,
+            wraps: Vec::new(),
         };
         match rows.iter_mut().find(|r| r.ext == ext) {
             Some(existing) => *existing = row,
             None => rows.push(row),
         }
         Ok(())
+    }
+
+    /// Records the tools of others that `ext`'s wrappers run around; `ext` has reported its own
+    /// tools ([`ExtTools::set`], which starts it with none).
+    /// Whether that changes what was recorded.
+    pub fn set_wraps(&self, ext: &str, wraps: Vec<String>) -> bool {
+        let mut rows = self.0.write().unwrap_or_else(|e| e.into_inner());
+        match rows.iter_mut().find(|r| r.ext == ext) {
+            Some(row) if row.wraps != wraps => {
+                row.wraps = wraps;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The tools of others that the loaded extension `ext`'s wrappers run around.
+    pub fn wraps(&self, ext: &str) -> Vec<String> {
+        let rows = self.0.read().unwrap_or_else(|e| e.into_inner());
+        rows.iter()
+            .find(|r| r.ext == ext)
+            .map(|r| r.wraps.clone())
+            .unwrap_or_default()
     }
 
     /// Forgets `ext` (it was uninstalled or turned off).
@@ -661,6 +715,7 @@ mod tests {
             catalogs: embedded_catalogs(),
         };
         let stat = StaticDerived {
+            renamed_tools: Default::default(),
             builtin_dirs: names(&["device"]),
             other_extensions: BTreeMap::new(),
             tool_views: serde_json::json!({}),

@@ -6,8 +6,8 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 
 - [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and resuming test.sh with --from
 - [Cloud session toolchain gaps](cloud-toolchain.md): Android SDK missing: `mise run setup-android`; nextest, deny may be missing; add the Maven mirror init script before any Android build
-- [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running; the debug package is app.pidroid.debug; paste composer text; rerun after a stuck state save
-- [GitHub access](github-access.md): only `gh api` REST works; tag pushes and branch deletes are blocked
+- [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running; the debug package is app.pidroid.debug; paste composer text; rerun after a stuck state save; relaunch after an "isn't responding" freeze
+- [GitHub access](github-access.md): only `gh api` REST works; tag pushes, branch deletes and release publishing are blocked
 - [GitHub Actions](github-actions.md): read runs and logs with gh api; test workflows with a temporary branch push trigger
 - [Timing tests and load](test-timing.md): warm lazy globals before a clock; wait for events with gate.rs, not sleeps; nextest CPU budgets
 - [Feature-gated tests](feature-gated-tests.md): default runs skip them; a new host fn breaks a pinned fixture; a schema bump needs a 2.0.0 migration
@@ -18,7 +18,7 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Anytype](anytype.md): nothing from the owner's fork is committed
 - [Journey models](journey-models.md): device journeys default to a text-only model; desktop tests use Anthropic
 - [Adding an npm dependency](npm-deps-notices.md): the APK build generates the notices; test.sh holds the audit ignore list
-- [Journey subsets](journey-subsets.md): journeys build on earlier ones; a UI_ONLY subset needs its dependencies; handOver restarts
+- [Journey subsets](journey-subsets.md): a change to text, layout or approval cards runs the journeys that look for it; UI_ONLY needs dependencies
 - [Android refuses hard links](android-hard-links.md): link(2) is EACCES on device; fall back to rename_no_replace; KEEP_LOGCAT for core logs
 - [rustfmt and frb_hidden modules](rustfmt-hidden-modules.md): cargo fmt skips them; run rustfmt on the module files
 - [Prefilled base cache after a dist rebuild](prefilled-base-cache.md): npm run build makes base-cache stale; run pidroid-prefill before Rust tests that count base builds
@@ -28,3 +28,4 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Typing into a run.cloud emulator](runcloud-typing.md): type_text drops text at a colon; set the clipboard and paste with Control+V instead
 - [An arm64 APK crashes at startup on run.cloud](arm64-on-runcloud.md): a translation artifact (JNI jboolean upper bits), not an app bug; test x86_64
 - [Getting a model reply in the debug app by hand](emulator-chat-reply.md): save the key `test-key` and use `pidroid-call:` to script the mock's reply on a run.cloud emulator
+- [Tunnel to a run.cloud emulator](runcloud-tunnel.md): tunnel.mjs and mock-github.mjs: GitHub checks without an account; needs *.run.cloud

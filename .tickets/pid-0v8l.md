@@ -1,6 +1,6 @@
 ---
 id: pid-0v8l
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-24T17:50:39Z
@@ -35,3 +35,7 @@ Also (product review of PR 197): on the updated release build, leave a draft wit
 **2026-12-25T13:02:45Z**
 
 policy.db is now version 16 (approvals.input_digest, pid-tv97): the upgrade check covers it too.
+
+**2026-12-26T07:56:00Z**
+
+Closed 2026-12-26: the fixture datadir-2.1.0, its tests (core/pidroid-core/tests/backup.rs) and the checklist line are on main (PR 221). The emulator checks passed on 2026-12-25 on 5c900c12 (the upgrade, both kinds of pending proposal, a carried-over code change, a draft with an attachment); only ticket files changed on main since then. The one edge case found is pid-61hl. No real phone or real provider was used.

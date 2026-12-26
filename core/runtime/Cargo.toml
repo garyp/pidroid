@@ -3,6 +3,7 @@ name = "pidroid-runtime"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 build = "build.rs"
 
 # The JS runtime (Phase 4 Task 3): QuickJS, PiDroid's Web API shims, the boundary encoding and the

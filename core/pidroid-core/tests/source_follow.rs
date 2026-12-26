@@ -107,4 +107,12 @@ async fn a_start_files_one_item_for_a_folder_left_behind() {
         within("close", agent.close()).await.unwrap();
     }
     assert_eq!(git(&work, &["rev-parse", "main"]), mine);
+    // The item stays while the folder is behind, and goes once it has caught up.
+    let agent = start(dir.path()).await;
+    agent.drop_caught_up_notices().await.unwrap();
+    assert_eq!(update_notices(&agent).len(), 1);
+    git(&work, &["update-ref", "refs/heads/main", &shipped]);
+    agent.drop_caught_up_notices().await.unwrap();
+    assert_eq!(update_notices(&agent), [] as [Value; 0]);
+    within("close", agent.close()).await.unwrap();
 }

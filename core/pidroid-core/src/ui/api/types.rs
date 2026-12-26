@@ -227,6 +227,16 @@ pub struct UiRunRow {
     pub args: String,
     /// The tapped component's action name; `None` for a command.
     pub action: Option<String>,
+    /// How the run ended, once it ended without succeeding.
+    pub outcome: Option<UiRunOutcome>,
+}
+
+/// How an extension run that did not succeed ended. Runtime-reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UiRunOutcome {
+    Failed,
+    Stopped,
 }
 
 /// One tool call of a [`UiItemKind::Tool`] item, completed by its result once done. Every
@@ -313,6 +323,10 @@ pub struct UiItem {
     /// A [`UiItemKind::Thinking`] item whose entry has reasoning the provider redacted; `false`
     /// for other kinds. Runtime-reported, like the rest.
     pub redacted: bool,
+    /// When a user item was sent, or an assistant item's response ended, in Unix
+    /// milliseconds; `None` for other kinds, and for an entry without a usable time.
+    /// Runtime-reported, like the rest.
+    pub at_ms: Option<i64>,
     /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`). An
     /// assistant entry's cuts, its thinking's included, count on its assistant item, or on its
     /// first tool item when it has none.
@@ -619,6 +633,10 @@ pub struct UiSourceProposal {
     pub outside_src: i64,
     /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
     pub created_ms: Option<i64>,
+    /// The description of an earlier change of the user's that installing this one would lose; `None` when it loses none.
+    pub left_out: Option<String>,
+    /// That earlier change is not running: it waits to be checked against an updated PiDroid.
+    pub left_out_waiting: bool,
 }
 
 /// One kept generation of PiDroid's own code (Settings, PiDroid's own code).
@@ -790,6 +808,8 @@ pub struct UiExtension {
     pub active: Option<String>,
     /// Every installed version, in install order.
     pub versions: Vec<UiExtensionVersion>,
+    /// The tools of others that the loaded version's wrappers run code around.
+    pub wraps: Vec<String>,
 }
 
 /// One installed version of an extension.

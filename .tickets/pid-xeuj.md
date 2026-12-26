@@ -1,13 +1,13 @@
 ---
 id: pid-xeuj
-status: open
-deps: []
+status: closed
+deps: [pid-40lr]
 links: []
 created: 2026-12-25T13:58:14Z
 type: task
 priority: 2
-parent: pid-40lr
-tags: [daily-reliability, core, runtime-js]
+parent: pid-2jly
+tags: [core, runtime-js, conversation-and-approvals]
 ---
 # Say when a proposal descends from the shipped commit but lacks the carried-over edits
 

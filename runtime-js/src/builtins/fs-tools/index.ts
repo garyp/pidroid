@@ -1,9 +1,9 @@
-// The `fs-tools` extension: upstream `read`, `write` and `edit`, used as-is (spec §7.7), and PiDroid's `delete_file` and
-// `move_file`. They work on the conversation's environment, which is `VfsExecutionEnv` (`HarnessOptions.env`); there is no
+// The `fs-tools` extension: upstream `read`, `write` and `edit`, used as-is (spec §7.7), and PiDroid's `delete` and
+// `move`. They work on the conversation's environment, which is `VfsExecutionEnv` (`HarnessOptions.env`); there is no
 // `bash`.
 //
-// Why `delete_file` and `move_file` are our own: neither pi-durable 1.11.0 (`dist/tools/`) nor pi-coding-agent 1.11.0
-// (`dist/core/tools/`) ships one. `delete_file` is `ExecutionEnv.remove`; `move_file` is `VfsExecutionEnv.moveFile`, because
+// Why `delete` and `move` are our own: neither pi-durable 1.11.0 (`dist/tools/`) nor pi-coding-agent 1.11.0
+// (`dist/core/tools/`) ships one. `delete` is `ExecutionEnv.remove`; `move` is `VfsExecutionEnv.moveFile`, because
 // `ExecutionEnv.renameFile` replaces its destination.
 //
 // `read` gets the host-backed image processor (plan 1d Task 11, 1d-R25; pi-durable README "Tools":
@@ -68,7 +68,7 @@ function report(done: Result<void, FileError>, text: string) {
 }
 
 const remove = defineTool({
-  name: "delete_file",
+  name: "delete",
   subject: ({ path }) => ({ path }),
   description:
     "Delete a file, or a folder and everything in it with recursive: true. This cannot be undone. A top-level folder such as /files cannot be deleted.",
@@ -81,7 +81,7 @@ const remove = defineTool({
 });
 
 const move = defineTool({
-  name: "move_file",
+  name: "move",
   subject: ({ from, to }) => ({ from, to }),
   description:
     "Move or rename a file or folder. Missing parent folders of the destination are created. It never overwrites: the call fails if the destination exists. Both paths must be in the same top-level folder (for example /files or /workspace); shared folders are not supported.",

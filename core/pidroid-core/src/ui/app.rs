@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
 
-use crate::agent::{Agent, AgentError, SubmitOutcome};
+use crate::agent::{Agent, AgentError, SubmitOutcome, WakeState};
 use crate::app::UI_OPEN_PREFIX;
 use crate::app::{model_unavailable, unavailable_model};
 use crate::app::{App, AppError, AppStatus, McpKeys};
@@ -17,7 +17,7 @@ use crate::broker::capability::Mode;
 use crate::broker::Request;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
-use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
+use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
 use crate::media::{MediaError, MediaKind};
 use crate::models::{check_choice, AgentChoice};
@@ -1834,11 +1834,16 @@ fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
         commit: c.commit.clone(),
         messages: c.messages.clone(),
         outside_src: to_i64(c.outside_src),
+        left_out: c.leaves_out.as_ref().map(|l| l.description.clone()),
+        left_out_waiting: c.leaves_out.as_ref().is_some_and(|l| l.waiting),
     }
 }
 
 /// `versions` (by name, then install order) grouped by name.
-fn extension_views(versions: &[ExtensionVersion]) -> Vec<UiExtension> {
+fn extension_views(
+    versions: &[ExtensionVersion],
+    wraps: impl Fn(&str) -> Vec<String>,
+) -> Vec<UiExtension> {
     let mut out: Vec<UiExtension> = Vec::new();
     for v in versions {
         if out.last().is_none_or(|e| e.name != v.name) {
@@ -1846,6 +1851,7 @@ fn extension_views(versions: &[ExtensionVersion]) -> Vec<UiExtension> {
                 name: v.name.clone(),
                 active: None,
                 versions: Vec::new(),
+                wraps: wraps(&v.name),
             });
         }
         let e = out.last_mut().expect("pushed above");
@@ -2506,12 +2512,13 @@ impl App {
     /// The installed extensions, by name, each with its versions in install order.
     pub async fn extensions(&self) -> Result<Vec<UiExtension>, AppError> {
         let slot = self.slot().await;
-        let store = self.running(&slot)?.extensions().clone();
-        let versions = tokio::task::spawn_blocking(move || store.versions())
+        let agent = self.running(&slot)?;
+        let store = agent.extensions().clone();
+        let versions = tokio::task::spawn_blocking(move || store.all_versions())
             .await
             .map_err(|e| AppError::Failed(format!("reading the extensions: {e}")))?
             .map_err(ext_error)?;
-        Ok(extension_views(&versions))
+        Ok(extension_views(&versions, |n| agent.extension_wraps(n)))
     }
 
     /// The installed extensions ([`App::extensions`]), then each change while the agent runs.
@@ -2700,11 +2707,12 @@ impl App {
         mut secrets: watch::Receiver<u64>,
         mut source: watch::Receiver<u64>,
         mut run_inputs: watch::Receiver<u64>,
+        mut wake: watch::Receiver<WakeState>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
             // Both at first: a change made before this task first ran is not missed.
-            let (mut inbox, mut home) = (true, true);
+            let (mut inbox, mut home, mut folder) = (true, true, true);
             loop {
                 let Some(a) = app.upgrade() else { return };
                 if inbox {
@@ -2723,8 +2731,13 @@ impl App {
                     surfaces.borrow_and_update();
                     a.reload_home();
                 }
+                // The source folder changes as the agent works, or at start: an item that says it is behind goes once
+                // it has caught up (and its dismissal bumps `notices`).
+                if folder {
+                    a.drop_caught_up_notices().await;
+                }
                 drop(a);
-                (inbox, home) = (false, false);
+                (inbox, home, folder) = (false, false, false);
                 tokio::select! {
                     r = approvals.changed() => if r.is_err() { return } else { inbox = true },
                     r = notices.changed() => if r.is_err() { return } else { inbox = true },
@@ -2735,6 +2748,11 @@ impl App {
                     r = skills.changed() => if r.is_err() { return } else { inbox = true },
                     // A saved key added or removed: a notice's key note follows it (C22).
                     r = secrets.changed() => if r.is_err() { return } else { inbox = true },
+                    // A turn ended, or a sleeping one parked.
+                    r = wake.changed() => {
+                        if r.is_err() { return }
+                        folder = !wake.borrow_and_update().active;
+                    },
                     // A source-change card shown, replaced, answered or dropped.
                     r = source.changed() => if r.is_err() { return } else { inbox = true },
                     // An extension run's dialog shown, answered or gone: the slots carry it.
@@ -2745,6 +2763,15 @@ impl App {
                 }
             }
         });
+    }
+
+    /// [`Agent::drop_caught_up_notices`] on the running agent, if any. A suspended one is not reopened.
+    async fn drop_caught_up_notices(&self) {
+        let slot = self.agent.read().await;
+        let Some(agent) = slot.as_ref() else { return };
+        if let Err(e) = agent.drop_caught_up_notices().await {
+            log::error!(target: LOG, "dismissing a caught-up source folder item: {e}");
+        }
     }
 
     /// Reads the Inbox from the running agent and publishes it, telling the platform when the
@@ -2768,7 +2795,7 @@ impl App {
                 return;
             }
         };
-        let proposals = self.extension_views(agent.extensions());
+        let proposals = self.extension_views(agent);
         let bindings = agent.secret_bindings();
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
@@ -2790,7 +2817,8 @@ impl App {
     /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
     /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
     /// boot (they got the built-ins' alone while the agent was down).
-    fn extension_views(&self, store: &Arc<ExtensionStore>) -> Vec<UiExtensionProposal> {
+    fn extension_views(&self, agent: &Agent) -> Vec<UiExtensionProposal> {
+        let store = agent.extensions();
         let key = (Arc::as_ptr(store) as usize, store.generation());
         let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((ptr, generation, cards)) = cache.as_ref() {
@@ -2808,10 +2836,12 @@ impl App {
                 return Vec::new();
             }
         };
-        match store.versions() {
+        match store.all_versions() {
             Ok(versions) => {
                 self.installed
-                    .send_replace(Arc::new(extension_views(&versions)));
+                    .send_replace(Arc::new(extension_views(&versions, |n| {
+                        agent.extension_wraps(n)
+                    })));
             }
             Err(e) => log::error!(target: LOG, "reading the installed extensions: {e}"),
         }

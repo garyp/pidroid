@@ -15,6 +15,9 @@ object DebugHooks {
     /** No mock: the agent talks to the real provider. */
     fun beforeInit(app: Application): String? = null
 
+    /** The device build always talks to the real GitHub. */
+    fun githubMockOrigin(context: Context): String? = null
+
     /** No self-tests. */
     fun afterInit(app: Application) {}
 

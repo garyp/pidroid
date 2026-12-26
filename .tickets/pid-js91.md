@@ -1,12 +1,13 @@
 ---
 id: pid-js91
-status: open
-deps: []
+status: in_progress
+deps: [pid-40lr]
 links: [pid-qa66]
 created: 2026-12-26T07:39:46Z
 type: chore
 priority: 2
-tags: [ui, ux]
+parent: pid-2jly
+tags: [ui, ux, conversation-and-approvals]
 ---
 # Remove the repeated summary from tall approval and extension cards
 

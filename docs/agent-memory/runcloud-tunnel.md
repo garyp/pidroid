@@ -1,0 +1,13 @@
+---
+name: Reaching a server on the dev machine from a run.cloud emulator
+description: scripts/emulator/tunnel.mjs puts a local port on the emulator's 127.0.0.1; mock-github.mjs stands in for GitHub
+last-checked: 2026-12-25
+---
+
+- `scripts/emulator/tunnel.mjs <simulator id> <port>` (its header lists what it needs) uses `@run-cloud/sdk`'s
+  `connectMetroTunnel`; checked with SDK 0.86.0 and chisel 1.11.5. It carries any HTTP traffic, git included.
+- The cloud environment must allow `*.run.cloud`: each emulator has its own `android-prod-NN-chisel.run.cloud` host.
+- Open one tunnel per emulator: a second one on the same session failed authentication; start a new emulator instead.
+- For GitHub: run `scripts/emulator/mock-github.mjs`, open `pidroid-debug://github-mock?port=<TUNNEL port>`, restart
+  the debug app, and save `dummy-token` under Settings → Secrets (type it: Control+V did not paste into that field).
+- The GitHub tools are only reachable from a script: `pidroid-call:codemode` with `await tools.git(...)`.

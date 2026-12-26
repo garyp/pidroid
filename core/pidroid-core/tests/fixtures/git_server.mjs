@@ -1,7 +1,9 @@
 // A loopback git smart-HTTP server for the Rust `git_tool` and `tickets_tool` tests: the Node fixture of the runtime
 // tests, with a repository `demo` of 300 files in 15 folders and two tickets in `.tickets/`. Prints `{"url": ...}` on
 // stdout when it is listening and exits when stdin closes. A line `requests` on stdin is answered with one JSON line:
-// the headers of every request so far.
+// the headers of every request so far. With the argument `large`, `demo` also holds 1500 files of text that does not
+// compress well, so its pack takes seconds of CPU to index.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { startGitServer } from "../../../../runtime-js/test/fixtures/git-server.mjs";
@@ -14,6 +16,11 @@ const server = await startGitServer({
       fs.mkdirSync(dir, { recursive: true });
       const lines = Array.from({ length: 80 }, (_, n) => `export const v${i}_${n} = ${i * n}; // file ${i}, line ${n}`);
       fs.writeFileSync(path.join(dir, `file-${i}.ts`), lines.join("\n") + "\n");
+    }
+    if (process.argv.includes("large")) {
+      const dir = path.join(work, "large");
+      fs.mkdirSync(dir);
+      for (let i = 0; i < 1500; i++) fs.writeFileSync(path.join(dir, `${i}.txt`), crypto.randomBytes(6000).toString("base64"));
     }
     // Tickets in tk's layout, for the `tickets_tool` test.
     const tickets = path.join(work, ".tickets");

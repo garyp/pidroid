@@ -19,6 +19,7 @@ UiItem runItem(
   String ext = 'acme',
   String args = '',
   String? action,
+  UiRunOutcome? outcome,
 }) => UiItem(
   key: key,
   kind: UiItemKind.run,
@@ -29,6 +30,7 @@ UiItem runItem(
     command: action == null ? 'review' : null,
     args: args,
     action: action,
+    outcome: outcome,
   ),
   redacted: false,
   truncatedBytes: 0,
@@ -126,6 +128,27 @@ void main() {
       tester.getTopLeft(find.byType(ApprovalCard)).dy,
       greaterThan(tester.getTopLeft(find.text('Ran /review:2 · acme')).dy),
     );
+  });
+
+  for (final (outcome, words) in [
+    (UiRunOutcome.failed, 'Failed'),
+    (UiRunOutcome.stopped, 'Stopped'),
+  ]) {
+    testWidgets('ended_run_reads_${words.toLowerCase()}', (tester) async {
+      await pumpRuns(
+        tester,
+        FakeGateway(),
+        items: [runItem('5', '9', outcome: outcome)],
+      );
+      expect(find.text(words), findsOneWidget);
+      expect(find.text('Done'), findsNothing);
+    });
+  }
+
+  test('a_live_or_waiting_run_outranks_its_outcome', () {
+    final run = runItem('5', '9', outcome: UiRunOutcome.failed).run!;
+    expect(runRowStatus(run, const [], const ['9']), RunRowStatus.running);
+    expect(runRowStatus(run, [runCard('9')], const []), RunRowStatus.waiting);
   });
 
   testWidgets('ended_run_reads_done', (tester) async {

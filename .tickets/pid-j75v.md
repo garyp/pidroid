@@ -1,12 +1,13 @@
 ---
 id: pid-j75v
-status: open
-deps: [pid-3q46]
+status: closed
+deps: [pid-3q46, pid-40lr]
 links: []
 created: 2026-12-19T00:00:00Z
 type: bug
 priority: 2
-tags: [phase-8, review, core, ui, ux]
+parent: pid-2jly
+tags: [phase-8, review, core, ui, ux, conversation-and-approvals]
 ---
 # Show failed runs as failed in the run row, not Done
 
@@ -16,10 +17,18 @@ tags: [phase-8, review, core, ui, ux]
 
 ## Acceptance Criteria
 
-A run whose handler throws shows "Failed" in its row, and an aborted run shows "Stopped" (a widget test for each status). A change to the stored format follows AGENTS.md "Data compatibility": migrate run rows written by 2.1.0.
+A run whose handler throws shows "Failed" in its row, and an aborted run shows "Stopped" (a widget test for each status). The outcome is an added transcript entry (`pidroid.ext-run-end`), so no stored format changes and nothing is migrated.
 
 ## Notes
 
 **2026-12-24T15:46:39Z**
 
 2.0.0 is released and run rows ship in 2.1.0, so the acceptance criteria ask for a migration from 2.1.0.
+
+**2026-12-26T07:58:47Z**
+
+2026-12-26 (2.3.0 planning): this ships after 2.2.0, so the migration is from the format 2.2.0 writes (AGENTS.md, Data compatibility: one migration from the last release). Before the merge, the migration's own test is enough; the update on an emulator is a release check (owner, 2026-12-26).
+
+**2026-12-26T16:55:00Z**
+
+The run task appends `pidroid.ext-run-end` in the commit that ends a failed or stopped run with a row. The policy.db schema is unchanged. Runs that failed on 2.2.0 or earlier keep reading Done, because their outcome was never stored: say so in the release notes.

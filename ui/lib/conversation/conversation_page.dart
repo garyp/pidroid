@@ -9,6 +9,7 @@ import '../gateway/gateway.dart';
 import '../host.dart';
 import '../safe_markdown.dart';
 import '../shell.dart';
+import '../arrival_time.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
@@ -372,7 +373,10 @@ class _ConversationPageState extends State<ConversationPage> {
     if (conv == null) return const SizedBox.shrink();
     final rows = overlay(conv, _live, _approvals, _proposals);
     final tracks = surfaceTracks(conv);
+    final timedReplies = _timedReplies(rows);
     final status = theme.textTheme.bodySmall;
+    // Tool calls and thinking with nothing under them: consecutive ones sit close together.
+    final lines = <Widget>{};
     final entries = <Widget>[
       if (conv.canLoadEarlier)
         Center(
@@ -382,7 +386,9 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final r in rows) _row(r, conv, tracks),
+      for (final r in rows)
+        if (_timed(r, _row(r, conv, tracks), timedReplies) case final entry)
+          _isActivityLine(r) ? (lines..add(entry)).last : entry,
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -428,17 +434,79 @@ class _ConversationPageState extends State<ConversationPage> {
             live: live,
           ),
         ),
-        Expanded(child: _feed(entries)),
+        Expanded(child: _feed(entries, lines)),
       ],
     );
   }
 
-  Widget _feed(List<Widget> entries) {
+  /// The keys of the assistant items that show their time: the last one with text in each
+  /// reply, except the reply still being made.
+  Set<String> _timedReplies(List<ChatRow> rows) {
+    final keys = <String>{};
+    String? last;
+    for (final row in rows) {
+      final item = row.item;
+      if (item?.kind == UiItemKind.user) {
+        if (last != null) keys.add(last);
+        last = null;
+      } else if (item?.kind == UiItemKind.assistant) {
+        last = item!.key;
+      }
+    }
+    if (last != null && !_live.busy) keys.add(last);
+    return keys;
+  }
+
+  /// [entry] with its time under it, for a prompt and for a reply in [timedReplies]. The time
+  /// is the runtime's report, drawn as a date, so it cannot word anything. Every prompt and
+  /// reply is wrapped, timed or not, so a row keeps its state when its time appears.
+  Widget _timed(ChatRow row, Widget entry, Set<String> timedReplies) {
+    final item = row.item;
+    final alignment = switch (item?.kind) {
+      UiItemKind.user => AlignmentDirectional.centerEnd,
+      UiItemKind.assistant => AlignmentDirectional.centerStart,
+      _ => null,
+    };
+    if (item == null || alignment == null) return entry;
+    final timed =
+        item.kind == UiItemKind.user || timedReplies.contains(item.key);
+    return Column(
+      key: entry.key,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        entry,
+        if (item.atMs case final atMs? when timed)
+          ArrivalTime(atMs, alignment: alignment),
+      ],
+    );
+  }
+
+  /// Whether [row] shows only a slim line: thinking, or a tool call with no card or surface.
+  bool _isActivityLine(ChatRow row) {
+    if (row.streaming != null) return false;
+    if (row.approvals.isNotEmpty || row.extensions.isNotEmpty) return false;
+    final item = row.item;
+    if (item == null) return true;
+    return switch (item.kind) {
+      UiItemKind.thinking => true,
+      UiItemKind.tool =>
+        renderUiCall(item) == null && codemodeRenders(item) == null,
+      _ => false,
+    };
+  }
+
+  Widget _feed(List<Widget> entries, Set<Widget> lines) {
     return ListView.separated(
       reverse: true,
       padding: const EdgeInsets.all(12),
       itemCount: entries.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      // Index 0 is the newest entry: the gap after i is between it and the one before it.
+      separatorBuilder: (_, i) {
+        final at = entries.length - 1 - i;
+        final close =
+            lines.contains(entries[at]) && lines.contains(entries[at - 1]);
+        return SizedBox(height: close ? 0 : 8);
+      },
       itemBuilder: (context, i) => entries[entries.length - 1 - i],
       // Keep each row's State when rows are added: a row's index shifts, its key does not
       // (api.flutter.dev `ListView.builder` `findItemIndexCallback`).

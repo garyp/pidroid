@@ -93,6 +93,9 @@ pub struct Derived {
     /// A built-in that declares none has no entry.
     pub providers: BTreeMap<String, Vec<ExtProviderDecl>>,
     pub skills: Vec<SkillFiles>,
+    /// The built-ins' `pidroid.renamedTools`: a tool's former name to its current one.
+    #[serde(default)]
+    pub renamed_tools: BTreeMap<String, String>,
 }
 
 /// Why a build's derived facts were refused. The text is shown to whoever edited the tree.
@@ -373,6 +376,7 @@ impl Derived {
             import_map,
             api_stamp,
             tool_views: stat.tool_views,
+            renamed_tools: stat.renamed_tools,
             providers,
             skills: js.skills,
         })
@@ -474,6 +478,7 @@ pub(crate) mod fixtures {
     /// What the tree says: the two directories, a view for `alpha`, one package.
     pub fn stat() -> StaticDerived {
         StaticDerived {
+            renamed_tools: BTreeMap::new(),
             builtin_dirs: vec!["alpha".into(), "beta".into()],
             other_extensions: BTreeMap::from([(
                 "tool-search".to_owned(),

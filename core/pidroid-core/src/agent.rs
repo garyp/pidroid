@@ -2431,6 +2431,31 @@ impl Agent {
         self.call("usage", json!([])).await
     }
 
+    /// Dismisses the Inbox items that say the source folder is behind once it no longer is.
+    pub async fn drop_caught_up_notices(&self) -> Result<(), PolicyError> {
+        let behind: Vec<i64> = self
+            .notices()?
+            .into_iter()
+            .filter(|n| n.kind == NoticeKind::SourceUpdate && n.detail["result"] == "behind")
+            .map(|n| n.id)
+            .collect();
+        if behind.is_empty() {
+            return Ok(());
+        }
+        let data = self.settings.data_dir.clone();
+        let caught_up = tokio::task::spawn_blocking(move || {
+            crate::jsbuild::follow::caught_up(data.root(), &data.vfs_root().join("files"))
+        })
+        .await
+        .unwrap_or(false);
+        if caught_up {
+            for id in behind {
+                self.dismiss_notice(id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The Inbox notices (refusals, budgets), newest first.
     pub fn notices(&self) -> Result<Vec<Notice>, PolicyError> {
         self.settings.policy.notices()
@@ -2763,6 +2788,12 @@ impl Agent {
         &self.settings.extensions
     }
 
+    /// The tools of others that loaded extension `name`'s wrappers run around
+    /// ([`crate::ext::loader::ExtTools::wraps`]).
+    pub fn extension_wraps(&self, name: &str) -> Vec<String> {
+        self.settings.ext_tools.wraps(name)
+    }
+
     /// The skills' review record and Settings view ([`crate::skills::Skills`]); its methods
     /// block on file I/O.
     pub fn skills(&self) -> &Arc<crate::skills::Skills> {
@@ -2963,10 +2994,16 @@ impl Agent {
         let v = self
             .settings
             .extensions
-            .versions()?
+            .all_versions()?
             .into_iter()
             .find(|v| v.name == name && v.version == version)
             .ok_or_else(|| ExtError::NotFound(format!("version {version} of {name}")))?;
+        if crate::ext::is_reserved_name(name) {
+            return Err(AgentError::Extension(ExtError::Invalid(format!(
+                "{name} {version}: {}",
+                name_taken(name)
+            ))));
+        }
         // An id another extension (or a built-in) declares cannot be served twice.
         if let Err(clash) = crate::providers::extension::check_provider_clash(
             &self.settings.extensions,
@@ -3076,7 +3113,7 @@ impl Agent {
         let (going, staying): (Vec<_>, Vec<_>) = self
             .settings
             .extensions
-            .versions()?
+            .all_versions()?
             .into_iter()
             .filter(|v| v.name == name)
             .partition(|v| version.is_none_or(|x| v.version == x));
@@ -5329,7 +5366,7 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
     }
     let active = match &settings.extensions_unreadable {
         Some(e) => Err(e.clone()),
-        None => settings.extensions.active().map_err(|e| e.to_string()),
+        None => settings.extensions.all_active().map_err(|e| e.to_string()),
     };
     let active = match active {
         Ok(active) => active,
@@ -5349,6 +5386,11 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         {
             continue;
         }
+        // This build has a built-in of the name: only this extension is left off.
+        if crate::ext::is_reserved_name(&v.name) {
+            turn_off(settings, &v, &name_taken(&v.name));
+            continue;
+        }
         // Tested against other bundled packages: the re-test pass loads it once its tests
         // pass again (spec §7.7), never untested.
         if is_stale(&v) {
@@ -5357,7 +5399,7 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         }
         match load_version(settings, parts, &v).await {
             Loaded::Ok { warning } => {
-                if let Err(e) = record_warning(settings, &v, warning.as_deref()) {
+                if let Err(e) = record_warning(settings, &v, warning.as_ref()) {
                     log::error!(target: "pidroid::agent", "recording a load error: {e}");
                 }
             }
@@ -5422,7 +5464,7 @@ impl Drop for Activating<'_> {
 enum Loaded {
     /// It loaded. `warning`: what the runtime ignores of it, for its author; Settings shows it
     /// as the version's load error.
-    Ok { warning: Option<String> },
+    Ok { warning: Option<Warning> },
     /// It failed on its own: the reason for its load error and notice.
     Failed(String),
     /// Not loaded this time, through no fault of its own (the converter was busy, timed out or
@@ -5475,6 +5517,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             )
         }
     };
+    let former = prepared.former_tool_names(&crate::jsbuild::derived::current().renamed_tools);
     let install = parts.modules.inner().add(prepared);
     let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
     let rt = parts.rt.clone();
@@ -5518,16 +5561,23 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     .await;
     let outcome = match loaded {
         Ok(Ok(result)) => {
-            // `installExtension`'s `{tools, providers, warnings?}`.
+            // `installExtension`'s `{tools, providers, wraps?, warnings?}`.
             let installed = serde_json::from_str::<Value>(&result.json).unwrap_or_default();
             let list = |key: &str| {
                 serde_json::from_value::<Vec<String>>(installed[key].clone()).unwrap_or_default()
             };
             let warnings = list("warnings");
+            let renamed = renamed_tool_warning(&v.name, &former, &list("tools"));
             match settings.ext_tools.set(&v.name, &v.version, list("tools")) {
-                Ok(()) => Loaded::Ok {
-                    warning: (!warnings.is_empty()).then(|| ext_error_text(&warnings.join(" "))),
-                },
+                Ok(()) => {
+                    if settings.ext_tools.set_wraps(&v.name, list("wraps")) {
+                        // The installed list shows them: have it published again.
+                        settings.extensions.touch();
+                    }
+                    Loaded::Ok {
+                        warning: Warning::of(&warnings, renamed.as_deref()),
+                    }
+                }
                 Err(reason) => {
                     // Its install ran, so the runtime still offers its tools: take them out
                     // again, as a turn-off does.
@@ -5548,6 +5598,63 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         settings.known.remove(&v.name);
     }
     outcome
+}
+
+/// What to tell the user when `name`'s code names a built-in tool by a former name (`former`,
+/// [`crate::ext::loader::Prepared::former_tool_names`]). A tool it defines itself under that
+/// name (`own`) is its own business.
+fn renamed_tool_warning(name: &str, former: &[(String, String)], own: &[String]) -> Option<String> {
+    let (old, new): (Vec<_>, Vec<_>) = former
+        .iter()
+        .filter(|(old, _)| !own.iter().any(|t| t == old))
+        .map(|(old, new)| (old.as_str(), new.as_str()))
+        .unzip();
+    if old.is_empty() {
+        return None;
+    }
+    let (were, names) = match old.len() {
+        1 => ("is now", "name"),
+        _ => ("are now", "names"),
+    };
+    Some(format!(
+        "{name} mentions {}, which {were} {}. Anything in it that looks for the old {names} \
+         no longer matches. Ask the assistant to update it.",
+        old.join(" and "),
+        new.join(" and "),
+    ))
+}
+
+/// What to tell the user about a version that loaded.
+struct Warning {
+    text: String,
+    /// The runtime refused something the extension does; otherwise its code only looks out of
+    /// date.
+    stopped: bool,
+}
+
+impl Warning {
+    /// The runtime's `refused` warnings, then `outdated`. Each part is cut on its own
+    /// ([`ext_error_text`]), so a long one never cuts off the other.
+    fn of(refused: &[String], outdated: Option<&str>) -> Option<Warning> {
+        let stopped = !refused.is_empty();
+        let parts: Vec<String> = stopped
+            .then(|| ext_error_text(&refused.join(" ")))
+            .into_iter()
+            .chain(outdated.map(ext_error_text))
+            .collect();
+        (!parts.is_empty()).then(|| Warning {
+            text: parts.join(" "),
+            stopped,
+        })
+    }
+}
+
+/// Why an installed extension named like one of this build's built-ins stays off.
+fn name_taken(name: &str) -> String {
+    format!(
+        "PiDroid now has its own extension called {name}, so yours is off. Its files and data are \
+         kept. Ask the assistant to install it under another name."
+    )
 }
 
 /// Whether `v`'s tests last passed against other bundled packages than these
@@ -5655,7 +5762,7 @@ async fn hot_load(
             } else {
                 Ok(())
             }
-            .and_then(|()| record_warning(settings, v, warning.as_deref()));
+            .and_then(|()| record_warning(settings, v, warning.as_ref()));
             drop(parts);
             stored.map_err(AgentError::from)
         }
@@ -5958,17 +6065,18 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
 fn record_warning(
     settings: &Settings,
     v: &ExtensionVersion,
-    warning: Option<&str>,
+    warning: Option<&Warning>,
 ) -> Result<(), ExtError> {
-    if v.load_error.as_deref() == warning {
+    let text = warning.map(|w| w.text.as_str());
+    if v.load_error.as_deref() == text {
         return Ok(());
     }
     settings
         .extensions
-        .set_load_error(&v.name, &v.version, warning)?;
-    if let Some(reason) = warning {
-        let detail =
-            json!({"name": v.name, "version": v.version, "reason": reason, "stopped": true});
+        .set_load_error(&v.name, &v.version, text)?;
+    if let Some(w) = warning {
+        let kind = if w.stopped { "stopped" } else { "outdated" };
+        let detail = json!({"name": v.name, "version": v.version, "reason": w.text, kind: true});
         if let Err(e) = settings
             .policy
             .add_notice(NoticeKind::ExtensionFailed, detail)

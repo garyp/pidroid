@@ -6,7 +6,6 @@ links: [pid-m6u3, pid-78vj]
 created: 2026-12-24T17:49:10Z
 type: chore
 priority: 3
-parent: pid-40lr
 tags: [core, review, daily-reliability]
 ---
 # Close small gaps left by durable proposals
@@ -20,3 +19,9 @@ Minor findings from the review of pid-m6u3 (core/pidroid-core):
 - The notice for a delayed build is titled 'A code change was not installed'.
 - The Inbox badge does not count source cards (see pid-78vj). Resolved by pid-78vj: the badge counts every proposal.
 
+
+## Notes
+
+**2026-12-26T14:49:46Z**
+
+Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.

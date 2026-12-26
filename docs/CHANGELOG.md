@@ -1,3 +1,85 @@
+## 2.2.0
+
+### For you
+
+**Permissions that changed**
+
+- PiDroid now asks before it reads web pages through Tinfoil's web search, and shows each address. A permission you
+  gave for web search or for a whole site does not cover it. You can allow page fetches once, for a conversation,
+  for an hour or always; the card says what a lasting choice covers, and you can remove it in Settings.
+  (pid-0g0f, pid-ntj9, #207, #226)
+- If you chose "Always" for a git repository's folder, that choice covered only the folder itself, not the files in
+  it. PiDroid now asks once for the folder and everything in it the next time it uses git there. (pid-kdt0, #198)
+- An installed extension can no longer take over how PiDroid's tools, or another extension's tools, work; you are
+  told if one tries. It can still change what you are asked to approve before you see it. If that changes after you
+  approve, PiDroid refuses it. (pid-tv97, #222)
+- PiDroid now asks before a force push, or before deleting a branch or tag on a server. A permission to push or for
+  a whole site does not cover it. You can allow these once, for a conversation, for an hour or always, and remove a
+  lasting choice in Settings. A lasting choice covers any branch or tag in the repository, and these changes cannot
+  be undone. (pid-yh90, pid-ntj9, #184, #226)
+- PiDroid now has built-in tools `delete_file` and `move_file`, next to the ones that read and write files. They
+  work on files and folders, and also rename them. There is no trash. If you already allowed the assistant to change
+  a file, or the files in a folder, it can now delete and move them without asking again, and in its own workspace it
+  never asks. If an extension you installed has a tool with one of those two names, PiDroid's tool takes the name:
+  the whole extension is turned off at the next start. Its files are kept, and a notice tells you to have its tool
+  renamed and install it again. (pid-fuhk, pid-omu6, #187)
+- Cloning a git repository asks once for the folder instead of once for every file. (pid-kdt0, #198)
+
+**Chat and Inbox**
+
+- Send, Stop and your unsent message now belong to each conversation, so a busy conversation no longer blocks the
+  others. Unsent messages are kept when the app closes, and a refused `/` command keeps what you typed. (pid-wweb,
+  pid-pviu, pid-lk8i, pid-ogbf, #185, #197)
+- Links in messages now open when you tap them. PiDroid asks first unless you have already allowed that link or
+  site. (pid-tshl, #186)
+- Tap the chat's title to rename the conversation. (pid-mx7t, #194)
+- The chat's status line is now one compact line, and no longer flashes "Choose model" when you return to a
+  conversation. (pid-lxgo, pid-bdd1, #210)
+- The Inbox shows when each entry arrived (tap it for the exact date), and its badge counts proposals as well as
+  approvals. (pid-w41x, pid-78vj, #194, #208)
+- Waiting proposals are no longer lost when PiDroid restarts, and a proposed code change now reliably shows up.
+  (pid-prqv, pid-m6u3, #188)
+- A proposed extension also shows in the conversation that asked for it, and very tall cards no longer keep their
+  buttons greyed out once you reach the end. (pid-cq8t, pid-bip3, pid-sg92, #190, #191)
+- PiDroid tells you when an extension's command or button did not run. (pid-hmlh, #195)
+- Extensions that only wrap tools or only add background tasks now load. (pid-tv97, #222)
+
+**Updates, storage and reliability**
+
+- Your changes to PiDroid's own code are now carried over by updates that used to set them aside, as long as they
+  still work. Changes an earlier update set aside stay off; ask the assistant to propose them again. (pid-88od, #202)
+- After an app update, an untouched copy of PiDroid's source on your phone moves to the new version. If it holds
+  work of your own, it is left alone and PiDroid tells you. (pid-rl03, #214)
+- If a check of your code changes cannot run after an update, PiDroid shows it is waiting and gives up after three
+  tries with a notice. (pid-gykd, #189)
+- PiDroid still starts when your phone's storage is full, or tells you it is full and lets you retry. A full disk no
+  longer sets your code changes aside. (pid-prs1, pid-wsio, #199, #205)
+- Screens pinned to Home update again when a schedule or script changes them. (pid-8wnd, #206)
+- Exported bug reports now catch more copies of your saved keys. (pid-cogk, #196)
+
+### For the agent
+
+- New tools `delete_file` and `move_file`, also usable from scripts. A folder needs `recursive: true` to be deleted,
+  including an empty shared one. Moves never overwrite and do not work in shared folders. (pid-fuhk, pid-omu6, #187)
+- The git tool can update an existing pull request (`updatePullRequest`). A force push or remote delete needs
+  `args.url` and the full `args.remoteRef`. (pid-qwqr, pid-yh90, #184)
+- Extension guide: `beforeTool` runs before the user is asked, so its rewrites show on the card and must be the same
+  on every run. `wrapTool` on another extension's or a built-in tool can change only its description, parameters,
+  `prepareArguments` and `subject`. (pid-tv97, #222)
+- A prompt note says when the on-device source folder is older than the app. (pid-rl03, #214)
+- `tinfoil_web_fetch` is not run again after a restart. `web_search` answer mode answers from search results and
+  asks Tinfoil's server not to load web pages itself; reading a page is `tinfoil_web_fetch`, which asks first.
+  (pid-0g0f, #207)
+
+### Internal
+
+- Bundled versions changed since 2.1.0: the Dart `markdown` package is now 7.4.0. (#186)
+- The JS interface is version 8 (`vfs_move`, `ui_run_refused`). Data written by 2.1.0 is migrated on update.
+  (pid-fuhk, pid-hmlh, pid-m6u3, pid-lk8i, #187, #188, #195, #197)
+- A shorter release process, with a fixed update rehearsal script and steadier device journeys. (pid-puys, #192,
+  #200, #215)
+- Research and plans for running models on the phone. (pid-8w56, #211, #212, #213, #216)
+
 ## 2.1.0
 
 ### For you

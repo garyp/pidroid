@@ -1,12 +1,13 @@
 ---
 id: pid-b99w
-status: open
-deps: []
+status: closed
+deps: [pid-40lr]
 links: []
 created: 2026-12-19T16:36:24Z
 type: bug
 priority: 2
-tags: [runtime-js, tooling, core, owner-observations]
+parent: pid-2jly
+tags: [runtime-js, tooling, core, owner-observations, conversation-and-approvals]
 ---
 # A shallow clone of this repository cannot complete on the device
 
@@ -19,3 +20,9 @@ Wanted: a shallow clone or fetch of this repository completes on the device in a
 Pointers: the git tool runs isomorphic-git inside the runtime's QuickJS (runtime-js/src/builtins/git/index.ts, fs.ts); the transfer is one pack download with no resume. The exact cause (tool deadline, QuickJS throughput, memory, pack size) is for the implementer to establish; fix it one way or another as the owner says.
 
 Acceptance: from the phone, a fresh shallow clone of garyp/pidroid completes and supports log, checkout and commit; memory stays within the app's budget; an interrupted fetch can be retried without repairing the repository by hand.
+
+## Notes
+
+**2026-12-26T16:46:44Z**
+
+Cause: indexing a fetched pack is pure JS with no I/O, so it outlasted the runtime's 2 s CPU slice, which restarts the runtime. The git tool now pauses between isomorphic-git's indexing steps; a failed fetch/pull/fastForward is undone. Verified on a run.cloud emulator against the mock GitHub (a copy of this repository): clone, log, branch, commit. Larger histories: pid-zupe.

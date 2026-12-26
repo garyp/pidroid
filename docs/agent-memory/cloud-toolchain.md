@@ -55,6 +55,8 @@ last-checked: 2026-12-23
   also answered 429 on 2026-12-19. Fix in the same session-local Gradle home: add that URL to the init script's
   redirect list, and put `pidroid.robolectricRepo=https://maven-central.storage-download.googleapis.com/maven2` in
   `$GRADLE_USER_HOME/gradle.properties` (the build reads that property for Robolectric's run-time jars).
+- `scripts/pr-checks.sh` (the PR checks, run locally) uses mise when it is installed. Its Kotlin job needs the Maven
+  mirror above, and a second run also the Robolectric redirect.
 - The codemode and sandbox tests need the `pidroid-codemode` and `pidroid-runtime` (test-hooks) binaries built first
   when run outside `test.sh`.
 - `mise exec` tries to install any missing tool first; nextest comes from GitHub's API, which can answer 403 here, and

@@ -22,8 +22,8 @@ use crate::vfs::path::check_folder;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
-    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiRunRow, UiSlot,
-    UiToolCall,
+    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiRunOutcome,
+    UiRunRow, UiSlot, UiToolCall,
 };
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
@@ -99,6 +99,9 @@ pub enum FeedEntry {
         /// expansion. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
         #[serde(default)]
         template: Option<String>,
+        /// When it entered the conversation (Unix ms); a wrong-typed value counts as absent.
+        #[serde(default, deserialize_with = "lenient")]
+        at_ms: Option<u64>,
         /// Bytes cut or dropped by the caps (the runtime's, then Rust's).
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
@@ -117,6 +120,9 @@ pub enum FeedEntry {
         tool_calls: Vec<FeedToolCall>,
         #[serde(default)]
         error: Option<String>,
+        /// When the response ended (Unix ms), as [`FeedEntry::User`]'s.
+        #[serde(default, deserialize_with = "lenient")]
+        at_ms: Option<u64>,
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
@@ -149,6 +155,15 @@ pub enum FeedEntry {
         args: Option<String>,
         #[serde(default)]
         action: Option<String>,
+        #[serde(default, deserialize_with = "truncated")]
+        truncated_bytes: u64,
+    },
+    /// How the run of task `task_id` ended, when it did not succeed. It makes no item: the
+    /// run's row shows it.
+    RunEnd {
+        id: String,
+        task_id: String,
+        outcome: UiRunOutcome,
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
@@ -597,6 +612,7 @@ impl FeedEntry {
                         .map(|s| s.as_ref().map_or(0, String::len))
                         .sum::<usize>()
             }
+            Self::RunEnd { id, task_id, .. } => id.len() + task_id.len(),
         }
     }
 
@@ -605,7 +621,8 @@ impl FeedEntry {
             Self::User { id, .. }
             | Self::Assistant { id, .. }
             | Self::ToolResult { id, .. }
-            | Self::Run { id, .. } => id,
+            | Self::Run { id, .. }
+            | Self::RunEnd { id, .. } => id,
         }
     }
 
@@ -621,6 +638,9 @@ impl FeedEntry {
                 truncated_bytes, ..
             }
             | Self::Run {
+                truncated_bytes, ..
+            }
+            | Self::RunEnd {
                 truncated_bytes, ..
             } => *truncated_bytes,
         }
@@ -701,6 +721,11 @@ impl FeedEntry {
                 cap_opt_text(args, cut);
                 cap_opt_id(action, cut);
             }
+            Self::RunEnd {
+                task_id,
+                truncated_bytes: cut,
+                ..
+            } => cap_id(task_id, cut),
         }
     }
 }
@@ -946,6 +971,7 @@ impl ConvHolder {
         for (i, e) in self.entries.iter().enumerate().rev() {
             let n = match e {
                 FeedEntry::User { .. } | FeedEntry::Run { .. } => 1,
+                FeedEntry::RunEnd { .. } => 0,
                 FeedEntry::ToolResult { call_id, .. } => {
                     results.insert(call_id);
                     1
@@ -1107,7 +1133,17 @@ impl ConvHolder {
                         open.insert(&c.id, i);
                     }
                 }
-                FeedEntry::User { .. } | FeedEntry::Run { .. } => {}
+                FeedEntry::User { .. } | FeedEntry::Run { .. } | FeedEntry::RunEnd { .. } => {}
+            }
+        }
+        // How each run ended, from every held entry: a row can be placed after its run's end.
+        let mut ends: HashMap<&str, UiRunOutcome> = HashMap::new();
+        for e in &self.entries {
+            if let FeedEntry::RunEnd {
+                task_id, outcome, ..
+            } = e
+            {
+                ends.entry(task_id).or_insert(*outcome);
             }
         }
         let mut items = Vec::with_capacity(shown.len());
@@ -1119,6 +1155,7 @@ impl ConvHolder {
                     origin,
                     skill,
                     template,
+                    at_ms,
                     ..
                 } => items.push(UiItem {
                     key: id.clone(),
@@ -1131,6 +1168,7 @@ impl ConvHolder {
                     skill: skill.clone(),
                     template: template.clone(),
                     redacted: false,
+                    at_ms: shown_time(*at_ms),
                     truncated_bytes: to_i64(e.truncated()),
                 }),
                 FeedEntry::Assistant {
@@ -1140,6 +1178,7 @@ impl ConvHolder {
                     thinking_redacted,
                     tool_calls,
                     error,
+                    at_ms,
                     ..
                 } => {
                     if shows_thinking(thinking.as_deref(), *thinking_redacted) {
@@ -1154,6 +1193,7 @@ impl ConvHolder {
                             skill: None,
                             template: None,
                             redacted: *thinking_redacted,
+                            at_ms: None,
                             truncated_bytes: 0,
                         });
                     }
@@ -1170,6 +1210,7 @@ impl ConvHolder {
                             skill: None,
                             template: None,
                             redacted: false,
+                            at_ms: shown_time(*at_ms),
                             truncated_bytes: to_i64(own),
                         });
                         own = 0;
@@ -1225,14 +1266,17 @@ impl ConvHolder {
                             },
                             command,
                             action,
+                            outcome: ends.get(task_id.as_str()).copied(),
                         }),
                         origin: None,
                         skill: None,
                         template: None,
                         redacted: false,
+                        at_ms: None,
                         truncated_bytes: to_i64(e.truncated()),
                     });
                 }
+                FeedEntry::RunEnd { .. } => {}
             }
         }
         UiConversation {
@@ -1244,6 +1288,14 @@ impl ConvHolder {
             conversation_id: String::new(),
         }
     }
+}
+
+/// The latest time a `DateTime` holds, in Unix milliseconds (ECMA-262 §21.4.1.1).
+const MAX_TIME_MS: u64 = 8_640_000_000_000_000;
+
+/// A runtime-reported time as the UI takes it: out of a date's range counts as absent.
+fn shown_time(at_ms: Option<u64>) -> Option<i64> {
+    at_ms.filter(|t| *t <= MAX_TIME_MS).map(to_i64)
 }
 
 /// A tool item for call `call_id` of entry `entry_id` (its assistant entry, or for a result
@@ -1301,6 +1353,7 @@ fn tool_item(
         skill: None,
         template: None,
         redacted: false,
+        at_ms: None,
         truncated_bytes: to_i64(cut),
     }
 }
@@ -1324,6 +1377,33 @@ mod tests {
 
     const KIB: usize = 1024;
 
+    #[test]
+    fn times_reach_user_and_assistant_items() {
+        let entries = |at: Value| {
+            serde_json::from_value::<Vec<FeedEntry>>(json!([
+                {"id": "1", "role": "user", "text": "hi", "atMs": at},
+                {"id": "2", "role": "assistant", "text": "yo", "toolCalls": [], "atMs": 5},
+            ]))
+            .unwrap()
+        };
+        let times = |e| {
+            let mut holder = ConvHolder::default();
+            holder.replace(e, false);
+            let items = holder.snapshot().items;
+            items.iter().map(|i| i.at_ms).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            times(entries(json!(1700000000000u64))),
+            [Some(1700000000000), Some(5)]
+        );
+        // Past what a date holds, or not a number: no time, rather than a refused push.
+        assert_eq!(
+            times(entries(json!(8_640_000_000_000_001u64))),
+            [None, Some(5)]
+        );
+        assert_eq!(times(entries(json!("yesterday"))), [None, Some(5)]);
+    }
+
     fn user(id: u32, text: &str) -> FeedEntry {
         FeedEntry::User {
             id: id.to_string(),
@@ -1331,6 +1411,7 @@ mod tests {
             origin: None,
             skill: None,
             template: None,
+            at_ms: None,
             truncated_bytes: 0,
         }
     }
@@ -1343,6 +1424,7 @@ mod tests {
             thinking_redacted: false,
             tool_calls: vec![],
             error: None,
+            at_ms: None,
             truncated_bytes: 0,
         }
     }
@@ -1359,6 +1441,7 @@ mod tests {
                 args: json!({"path": "/files/notes.md"}),
             }],
             error: None,
+            at_ms: None,
             truncated_bytes: 0,
         }
     }
@@ -1498,6 +1581,39 @@ mod tests {
         assert_eq!(h.oldest(), Some("1"));
         // Held ids are not added twice.
         assert!(!h.prepend_page(vec![user(1, "a")], false));
+    }
+
+    /// A run's end marks its row, also when the two are on different pages, and makes no item.
+    /// The first end of a task counts.
+    #[test]
+    fn a_run_end_marks_its_row() {
+        let entries = |v: serde_json::Value| serde_json::from_value::<Vec<FeedEntry>>(v).unwrap();
+        let outcomes = |c: &UiConversation| {
+            c.items
+                .iter()
+                .filter_map(|i| i.run.as_ref())
+                .map(|r| r.outcome)
+                .collect::<Vec<_>>()
+        };
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("1".into()),
+            entries(json!([
+                {"id": "2", "role": "run", "taskId": "8", "ext": "acme", "action": "go"},
+                {"id": "3", "role": "runEnd", "taskId": "7", "outcome": "failed"},
+                {"id": "4", "role": "runEnd", "taskId": "7", "outcome": "stopped"},
+            ])),
+        );
+        let c = h.snapshot();
+        assert_eq!(keys(&c), ["2"]);
+        assert_eq!(outcomes(&c), [None]);
+        h.prepend_page(
+            entries(json!([
+                {"id": "1", "role": "run", "taskId": "7", "ext": "acme", "command": "review"},
+            ])),
+            false,
+        );
+        assert_eq!(outcomes(&h.snapshot()), [Some(UiRunOutcome::Failed), None]);
     }
 
     #[test]
@@ -2146,6 +2262,7 @@ mod tests {
             thinking_redacted: false,
             tool_calls: calls,
             error: None,
+            at_ms: None,
             truncated_bytes: 0,
         };
         assert!(huge.held_bytes() > MAX_SNAPSHOT_BYTES);

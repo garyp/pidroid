@@ -339,9 +339,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Steps:** the drawer → **New conversation**; a turn; the drawer again; long press a row →
   **Pin**; long press → **Rename**; open the row; system Back with the drawer open, then again;
-  type in the drawer's search field; open another row.
+  the drawer → **Chats**, and type in the full-screen list's search field; open another row.
 - **Expected:** each conversation shows only its own entries; the renamed title in the drawer and
-  the app bar; the pinned row first with its pin icon; the search filters the titles; system Back
+  the app bar; the pinned row first with its pin icon; the list's search filters the titles; system Back
   closes an open drawer first, then goes from Chat to Home, never out of the app.
 - **Crosses:** UI → frb (`new_conversation`, `open_conversation`, `set_conversation_meta`,
   `watch_conversations`) → core → JS (`conversation-meta`, Durable conversations).
@@ -1102,6 +1102,22 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   (routing to the owning extension) → JS (the `pidroid.ext-run` task, `onAction`, `updateSlot`) → core slot store →
   UI.
 
+### J67. The assistant shares a change to PiDroid's own code
+
+- **Preconditions:** a mock GitHub (`scripts/emulator/mock-github.mjs`) whose `garyp/pidroid` is a copy of the
+  checkout the APK was built from, on the emulator's loopback through `scripts/emulator/tunnel.mjs`
+  (`scripts/emulator-selftest.sh` sets both up; needs `*.run.cloud`); a dummy GitHub token; a new conversation.
+- **Steps:** with the `git` tool in `/files/repos/pidroid`: branch `journey-share` from the `pidroid-base-*` tag, edit
+  and commit; `push` with `args.pullRequest`; `updatePullRequest`; `commit` with `amend`, then `push` with
+  `force: true`. Each card is allowed once.
+- **Expected:** the mock has the branch and pull request 1; a card of the edit says
+  `Update pull request #1 of garyp/pidroid`; a card of the force push says it may not be reversible and
+  `Force push to branch journey-share`; the branch moved, the title changed and `main` did not.
+- **Crosses:** JS (the `git` tool, the gate) → core (egress, the sealed token, approvals) → UI (the cards) → GitHub.
+- **Not covered:** real GitHub, and fetching the real repository on the device.
+- **When:** with the full run at a release, or alone for a change to the `git` tool, GitHub access or PiDroid's own
+  source folder.
+
 ### The cold-start timing line
 
 Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_pipeline <b> ms, load <c2> ms),
@@ -1328,7 +1344,8 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J63 The status row's model segment | not (new in Phase 8; JS `status-line.test.mjs`, widget tests `ui_slots_test.dart`, `shell_test.dart`) | `ui:status_line_extension`; picking a model: `ui:model_picker_reaches_model` |
 | J64 An extension's command asks the user, across a force stop | not (new in Phase 8; desktop `ui_runs.rs`, JS `ext-run.test.mjs`, widget tests `composer_test.dart`, `run_row_test.dart`, `ui_slots_test.dart`, `shell_test.dart`) | `ui:extension_command_dialog` (driver: `terminate`, `launch`) |
 | J65 A tap on an extension's widget, with no model turn | not (new in Phase 8; desktop `ui_slots.rs`, the `plan-notes` example's own tests) | `ui:slot_tap_on_action` |
-| J66 The agent moves and deletes files | not (new with the `delete_file` and `move_file` tools; `runtime-js/test/fs-tools.test.mjs`, desktop `vfs.rs`) | `ui:delete_and_move_files` |
+| J66 The agent moves and deletes files | not (new with the `delete` and `move` tools; `runtime-js/test/fs-tools.test.mjs`, desktop `vfs.rs`) | `ui:delete_and_move_files` |
+| J67 The assistant shares a change to PiDroid's own code | not (new; JS `git.test.mjs`, desktop `git_tool.rs`) | `ui:share_own_change` (needs the mock GitHub and tunnel) |
 
 ### Run notes
 

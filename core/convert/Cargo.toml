@@ -3,6 +3,7 @@ name = "pidroid-convert"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # Untrusted content conversion (plan 1d Tasks 8b, 11b): HTML to text for `web_fetch`, image
 # decoding, scaling and re-encoding for the model, and extensions' TypeScript to JavaScript (plan

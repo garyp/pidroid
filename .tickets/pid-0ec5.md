@@ -1,12 +1,13 @@
 ---
 id: pid-0ec5
-status: open
-deps: []
+status: closed
+deps: [pid-40lr]
 links: [pid-xc34]
 created: 2026-12-18T15:03:36Z
 type: feature
 priority: 2
-tags: [ui, ux, owner-observations]
+parent: pid-2jly
+tags: [ui, ux, owner-observations, conversation-and-approvals]
 ---
 # Add a full-screen conversation list with search
 

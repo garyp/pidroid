@@ -57,10 +57,11 @@ test("shapes_user_assistant_tool", () => {
     { id: "e5", conversationId: "c", kind: "app.note", data: { x: 1 } },
   ];
   assert.deepEqual(shapeEntries(entries), [
-    { id: "e1", role: "user", text: "write it" },
+    { id: "e1", role: "user", text: "write it", atMs: 1 },
     {
       id: "e2",
       role: "assistant",
+      atMs: 1,
       text: "On it.",
       thinking: "hmm",
       toolCalls: [{ id: "toolu_1", name: "write", args: { path: "/files/notes.md", content: "hi" } }],
@@ -75,7 +76,7 @@ test("shapes_user_assistant_tool", () => {
       isError: false,
     },
   ]);
-  assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain" }]);
+  assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain", atMs: 1 }]);
 });
 
 /** Stored image references (`image-budget`) never show: dropped from user input, `[image]` in tool results. */
@@ -126,6 +127,24 @@ test("ext_run_entry_shapes_to_row", () => {
   assert.equal(long.truncatedBytes, 5);
 });
 
+/** How a run ended: the run's task id and the outcome; the model does not see it. */
+test("ext_run_end_entry_shapes_to_run_end", () => {
+  const end = (id, data) => ({ id, conversationId: "c", kind: "pidroid.ext-run-end", data });
+  assert.deepEqual(
+    shapeEntries([
+      end("e1", { taskId: "7", outcome: "failed" }),
+      end("e2", { taskId: "8", outcome: "stopped" }),
+      end("e3", { taskId: "9", outcome: "completed" }),
+      end("e4", { outcome: "failed" }),
+      end("e5", null),
+    ]),
+    [
+      { id: "e1", role: "runEnd", taskId: "7", outcome: "failed" },
+      { id: "e2", role: "runEnd", taskId: "8", outcome: "stopped" },
+    ],
+  );
+});
+
 /** A surface's action and error turns (Task 16): the feed shows their entry data, never the framed message. */
 test("ui_action_entry_shaped", () => {
   const turn = (id, kind, data) => ({
@@ -144,10 +163,10 @@ test("ui_action_entry_shaped", () => {
       turn("x1", "pidroid.ui-action", { surfaceKey: "form" }),
     ]),
     [
-      { id: "a1", role: "user", text: "Saved it", origin: "action" },
-      { id: "a2", role: "user", text: "Action: save", origin: "action" },
-      { id: "a3", role: "user", text: "Action: save", origin: "action" },
-      { id: "e1", role: "user", text: "Surface error: VALIDATION_FAILED", origin: "error" },
+      { id: "a1", role: "user", text: "Saved it", origin: "action", atMs: 1 },
+      { id: "a2", role: "user", text: "Action: save", origin: "action", atMs: 1 },
+      { id: "a3", role: "user", text: "Action: save", origin: "action", atMs: 1 },
+      { id: "e1", role: "user", text: "Surface error: VALIDATION_FAILED", origin: "error", atMs: 1 },
     ],
   );
 });
@@ -163,8 +182,8 @@ test("scheduled_input_is_shaped_from_its_data", () => {
   };
   const bare = { ...input, id: "s2", data: { scheduleId: "x", label: "Backup", dueAt: 5 } };
   assert.deepEqual(shapeEntries([input, bare]), [
-    { id: "s1", role: "user", text: "Scheduled: Water plants\n\nTime to water", origin: "scheduled" },
-    { id: "s2", role: "user", text: "Scheduled: Backup", origin: "scheduled" },
+    { id: "s1", role: "user", text: "Scheduled: Water plants\n\nTime to water", origin: "scheduled", atMs: 1 },
+    { id: "s2", role: "user", text: "Scheduled: Backup", origin: "scheduled", atMs: 1 },
   ]);
 });
 
@@ -229,9 +248,9 @@ test("assistant_thinking_shaped", () => {
   assert.equal(both.thinking, "Plan: greet.\n\nThen sign off.");
   assert.equal(both.thinkingRedacted, true);
   assert.equal(both.truncatedBytes, undefined);
-  assert.deepEqual(redactedOnly, { id: "b", role: "assistant", text: "Hi.", thinkingRedacted: true, toolCalls: [] });
-  assert.deepEqual(none, { id: "c", role: "assistant", text: "Hi.", toolCalls: [] });
-  assert.deepEqual(empty, { id: "d", role: "assistant", text: "Hi.", toolCalls: [] });
+  assert.deepEqual(redactedOnly, { id: "b", role: "assistant", text: "Hi.", thinkingRedacted: true, toolCalls: [], atMs: 1 });
+  assert.deepEqual(none, { id: "c", role: "assistant", text: "Hi.", toolCalls: [], atMs: 1 });
+  assert.deepEqual(empty, { id: "d", role: "assistant", text: "Hi.", toolCalls: [], atMs: 1 });
 
   // Over MAX_UI_TEXT: cut at a character boundary and counted; lone surrogates become U+FFFD (P13).
   const big = "é".repeat(KIB * KIB); // 2 MiB of UTF-8
@@ -659,12 +678,12 @@ test("user_entry_carries_template", () => {
     input("2", { attachments: [], skill: { name: "notes" }, template: { name: "t" } }, `${block}\n\nDo x then y`),
     input("3", { attachments: [], template: { name: "n".repeat(MAX_UI_ID + 10) } }, "z"),
   ]);
-  assert.deepEqual(t, { id: "1", role: "user", text: "Do x then y", template: "t" });
-  assert.deepEqual(both, { id: "2", role: "user", text: "Do x then y", skill: "notes", template: "t" });
+  assert.deepEqual(t, { id: "1", role: "user", text: "Do x then y", template: "t", atMs: 1 });
+  assert.deepEqual(both, { id: "2", role: "user", text: "Do x then y", skill: "notes", template: "t", atMs: 1 });
   assert.equal(odd.template.length, MAX_UI_ID);
   // A template name that is not a string is not shown.
   const [bad] = shapeEntries([input("4", { attachments: [], template: { name: 7 } }, "z")]);
-  assert.deepEqual(bad, { id: "4", role: "user", text: "z" });
+  assert.deepEqual(bad, { id: "4", role: "user", text: "z", atMs: 1 });
 });
 
 // A script's `tools.render_ui` surfaces ride in its result's `details.renders`: when the call rows push the details over
@@ -705,4 +724,16 @@ test("codemode_row_target_is_literal_and_one_line", () => {
   const calls = [call({ path: "/p/__init__.py" }, 1), call({ query: "a\n\n# b  `c`" }, 2), call({ path: "" }, 3)];
   const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
   assert.deepEqual(done.details.calls.map(c => c.args), ["`/p/__init__.py`", "`` a # b `c` ``", "`{}`"]);
+});
+
+
+test("atMs_is_when_the_prompt_was_sent_and_when_the_reply_ended", () => {
+  const [sent, reply, untimed] = shapeEntries([
+    { ...user("u", "hi"), model: [{ role: "user", content: "hi", timestamp: 1000 }] },
+    assistant("a", [{ type: "text", text: "yo" }], { timestamp: 2000, durationMs: 500.4 }),
+    { ...user("o", "old"), model: [{ role: "user", content: "old" }] },
+  ]);
+  assert.equal(sent.atMs, 1000);
+  assert.equal(reply.atMs, 2500);
+  assert.equal("atMs" in untimed, false);
 });

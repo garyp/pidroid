@@ -15,9 +15,19 @@ pub struct GitServer {
 
 impl GitServer {
     pub fn start() -> GitServer {
+        GitServer::with_args(&[])
+    }
+
+    /// A server whose repository also holds enough data that indexing its pack takes seconds.
+    pub fn start_large() -> GitServer {
+        GitServer::with_args(&["large"])
+    }
+
+    fn with_args(args: &[&str]) -> GitServer {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/git_server.mjs");
         let mut child = Command::new("node")
             .arg(script)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

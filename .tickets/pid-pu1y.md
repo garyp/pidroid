@@ -1,12 +1,13 @@
 ---
 id: pid-pu1y
-status: open
-deps: []
+status: in_progress
+deps: [pid-40lr]
 links: []
 created: 2026-12-15T12:56:19Z
 type: feature
 priority: 2
-tags: [ui, ux]
+parent: pid-2jly
+tags: [ui, ux, conversation-and-approvals]
 ---
 # Tell the user when an attached image goes to a model that cannot see images
 

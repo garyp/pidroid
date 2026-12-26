@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/host.dart' show StagedFile;
+import 'package:pidroid/conversation/conversation_list_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
@@ -48,20 +49,83 @@ void expectOnChat() {
   expect(appBarText('Home'), findsNothing);
 }
 
+/// The open drawer's Chats: the full-screen list.
+Future<void> openChats(WidgetTester tester) async {
+  await tester.tap(inDrawer('Chats'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('search_filters', (tester) async {
+  testWidgets('list_shows_whole_titles_and_searches_them', (tester) async {
     final gateway = FakeGateway();
+    const long =
+        'Plan the long trip to Rome with every museum, train and restaurant';
     await pumpList(tester, gateway, [
-      meta('1', 'Trip to Rome'),
+      meta('1', long),
       meta('2', 'Groceries'),
-      meta('3', 'rome notes'),
+      meta('3', 'rome notes', pinned: true),
     ]);
-    expect(find.text('Groceries'), findsOneWidget);
+    await openChats(tester);
+    final page = find.byType(ConversationListPage);
+    Finder onPage(String t) =>
+        find.descendant(of: page, matching: find.text(t));
+    expect(tester.widget<Text>(onPage(long)).maxLines, isNull);
+    // Pinned first, as in the drawer.
+    expect(
+      tester.getTopLeft(onPage('rome notes')).dy,
+      lessThan(tester.getTopLeft(onPage(long)).dy),
+    );
     await tester.enterText(find.byType(SearchBar), 'ROME');
     await tester.pump();
-    expect(find.text('Trip to Rome'), findsOneWidget);
-    expect(find.text('rome notes'), findsOneWidget);
-    expect(find.text('Groceries'), findsNothing);
+    expect(onPage(long), findsOneWidget);
+    expect(onPage('rome notes'), findsOneWidget);
+    expect(onPage('Groceries'), findsNothing);
+    await tester.enterText(find.byType(SearchBar), 'zzz');
+    await tester.pump();
+    expect(onPage('No conversation titles match.'), findsOneWidget);
+  });
+
+  testWidgets('list_opens_the_tapped_conversation', (tester) async {
+    final gateway = FakeGateway();
+    await pumpList(tester, gateway, [meta('1', 'Trip'), meta('2', 'Food')]);
+    await openChats(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ConversationListPage),
+        matching: find.text('Food'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('openConversation(2)'));
+    expect(find.byType(ConversationListPage), findsNothing);
+    expectOnChat();
+  });
+
+  testWidgets('back_from_the_list_returns_to_where_the_user_was', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await pumpList(tester, gateway, [meta('1', 'Trip')]);
+    await openChats(tester);
+    // A later push to the list shows on the open page.
+    gateway.conversationsController.add([meta('1', 'Trip'), meta('2', 'Food')]);
+    await tester.pumpAndSettle();
+    expect(find.text('Food'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(ConversationListPage), findsNothing);
+    expect(appBarText('Home'), findsOneWidget);
+    expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('list_starts_a_new_conversation', (tester) async {
+    final gateway = FakeGateway();
+    await pumpList(tester, gateway, [meta('1', 'Trip')]);
+    await openChats(tester);
+    await tester.tap(find.text('New conversation'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains(startsWith('newConversation')));
+    expectOnChat();
   });
 
   testWidgets('titles_are_agent_text', (tester) async {

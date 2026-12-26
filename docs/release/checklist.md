@@ -34,19 +34,21 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   - `### For you`: changes the user can see or notice.
   - `### For the agent`: changes PiDroid's own agent can see or use (tools, extension APIs, prompts) that are not
     already under "For you".
-  - `### Internal`: everything else worth recording, with the bundled versions (pi-ai, Pi Durable, webpki-roots).
+  - `### Internal`: everything else worth recording, with any bundled versions that changed since the last release
+    (such as pi-ai, Pi Durable, webpki-roots); don't list unchanged ones.
 
   Omit an empty section. Summarize: no list of commits or PRs. End each entry with the tickets and PRs it comes
   from, as `(pid-ab12, #123)`: those that apply, one or both.
 
   In the same PR, the agent checks `docs/release/known-limits.md` against the same changes and updates it for limits
-  added, changed or gone.
+  added, changed or gone. It is a short list of the major unresolved issues and the things that would surprise the
+  user (see "Known limits" in `AGENTS.md`), not the bug backlog: minor bugs go in tickets only.
 
   `scripts/changelog-section.sh <version>` prints the release notes' text. A `versionName` already on `main` but never
   released gets its entry the same way, followed by a manual "Release" run with `publish`.
-- [ ] **No older draft.** Before bumping, publish or delete every unpublished draft
-  (`gh api repos/garyp/pidroid/releases --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"'`; delete with
-  `gh api -X DELETE repos/garyp/pidroid/releases/<id>`). A draft of an older version published after a newer release
+- [ ] **No older draft.** Before bumping, check for unpublished drafts
+  (`gh api repos/garyp/pidroid/releases --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"'`) and ask the owner to
+  publish or delete each one on the repository's Releases page: a cloud session cannot write releases. A draft of an older version published after a newer release
   could be offered by Obtainium as the latest, and the upgrade test does not count an unpublished version.
 - [ ] **Version.** A PR sets `versionName` in `ui/android/app/build.gradle.kts` to the new version, with no GitHub
   Release yet. `versionCode` follows from it (major * 10000 + minor * 100 + patch), higher than every earlier release.
@@ -72,9 +74,20 @@ to one with no `v<versionName>` tag, the "Release" workflow (`.github/workflows/
 A manual run ("Run workflow", from any branch) builds and checks the same APK as a workflow artifact (kept 7 days),
 with no release. With `publish` set, on `main`, it drafts the release of the current `versionName` if that is not
 published: for a failed release run, or after a fix to the code of a draft. A new draft replaces the version's
-older one, notes and all. Delete the draft of a version you give up.
+older one, notes and all. Ask the owner to delete the draft of a version you give up.
 
 ## 3. Publish (while the draft builds)
+
+Only the owner can publish: a cloud session is refused ("releases is not permitted for this session type"). Ask for
+both of the owner's steps in one message, as soon as the draft is saved:
+
+1. Try the signed draft on the phone: export a backup, install the APK over the last release, and send a message.
+   For 2.3.0 only, also ask it to clone https://github.com/garyp/pidroid into a new folder, show the last commit and
+   commit a small change (with a GitHub token saved while the repository is private): the emulator checks of the shallow
+   clone use a mock GitHub.
+2. Tap "Publish release" once the agent says the released commit's tests have passed.
+
+A new draft replaces the tried one, so it needs a new phone trial.
 
 The released commit is the one the "Release" run built: the version PR's merge commit
 (`gh api repos/garyp/pidroid/pulls/<pr> --jq .merge_commit_sha`), or, after a manual run with `publish`, that run's
@@ -92,6 +105,7 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
   survives the update from the last release; the release starts, updated and fresh). It passes only when a run ends
   with `UPGRADE TEST PASSED`: after a stop for a hand install, `--verify` checks the stopped step alone, so do the
   steps it lists as not run too, and record them.
+  For 2.3.0 only: a "source folder is behind" Inbox item from the last release goes away once the folder is current.
 - [ ] **Publish (release-blocking: the draft is whole and of the tested commit).** The "Release" run for the released
   commit must have passed. A later run replaces the draft, so just before publishing check that no "Release" run is
   unfinished (this prints nothing):
@@ -112,8 +126,8 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
   The commit must equal the full SHA of the commit the upgrade test ran on (`git rev-parse HEAD` there). If it
   differs, do not publish: test that commit, or build a new draft. The files must include `pidroid-<version>.apk` and
   `pidroid-<version>-symbols.zip`, both `uploaded`; otherwise build a new draft. Then publish, which creates the tag
-  `v<version>` (Obtainium then sees the release): the owner taps "Publish release", or the agent runs
-  `gh api -X PATCH repos/garyp/pidroid/releases/<id> -F draft=false`.
+  `v<version>` (Obtainium then sees the release): when every check above has passed and the owner's phone trial is good,
+  tell the owner to tap "Publish release" on the draft.
 
 ## 4. After the release
 
@@ -130,7 +144,5 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
 
 ## Before a wider release
 
-PiDroid has no security policy, vulnerability channel or license yet (owner, 2026-12-21). Before other people use it,
-add them: a `SECURITY.md` or GitHub private vulnerability reporting, a target time for fixed releases, and a license.
-The app must then carry the Anytype bridge client's license (Any Source Available License 1.0) in its third-party
-notices: `scripts/gen-notices.mjs` lists it once the client's AAR holds its `LICENSE.md`.
+PiDroid has no security policy or vulnerability channel yet (owner, 2026-12-21). Before other people use it, add
+them: a `SECURITY.md` or GitHub private vulnerability reporting, and a target time for fixed releases.

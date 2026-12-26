@@ -76,6 +76,13 @@ async function entriesOf(harness, id) {
   return page.items;
 }
 
+/** The data of the run-end entries, which the model does not see. */
+function ends(entries) {
+  const found = entries.filter(e => e.kind === "pidroid.ext-run-end");
+  for (const e of found) assert.equal(e.model, undefined);
+  return found.map(e => e.data);
+}
+
 const tap = (ext, name, context = {}) => ({
   kind: "action",
   ext,
@@ -122,12 +129,65 @@ test("throwing_handler_ends_run_with_error", async () => {
     throw new Error("kaput");
   });
   try {
-    const { settled, taskId } = await run(tap("acme", "go"));
+    const { settled, taskId, entries } = await run(tap("acme", "go"));
     assert.equal(settled.state.outcome.status, "failed", JSON.stringify(settled));
     assert.match(settled.state.outcome.error.message, /kaput/);
+    // A tap that asked nothing has no row, so there is nothing to mark.
+    assert.deepEqual(entries, []);
     assert.deepEqual(calls.ui_run_notice, [{ call: "lease-1", message: "kaput", level: "error", failed: true }]);
     assert.deepEqual(calls.broker_task_ended, [{ taskId }]);
   } finally {
+    m.forgetExtensionUi("acme");
+  }
+});
+
+for (const [how, handler, expected] of [
+  ["throws", async () => { throw new Error("kaput"); }, "failed"],
+  ["succeeds", async () => {}, undefined],
+]) {
+  test(`a_command_run_that_${how}_${expected ?? "adds_no_end"}`, async () => {
+    host();
+    m.bind("acme").registerCommand("review", { description: "Review", handler });
+    try {
+      const { taskId, entries } = await run(command("acme", "review", ""));
+      assert.deepEqual(ends(entries), expected === undefined ? [] : [{ taskId, outcome: expected }]);
+    } finally {
+      m.forgetExtensionUi("acme");
+    }
+  });
+}
+
+test("an_aborted_command_run_is_marked_stopped", async () => {
+  const calls = host();
+  let started;
+  const running = new Promise(resolve => (started = resolve));
+  m.bind("acme").registerCommand("review", {
+    description: "Review",
+    handler: async () => {
+      started();
+      await new Promise(() => {});
+    },
+  });
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const registry = m.createRegistry();
+  registry.install(m.RunExtension);
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    const taskId = await m.startRun(harness, conversation.id, command("acme", "review", ""), "route-1");
+    harness.resume();
+    await running;
+    await harness.abortTask(taskId, ctx);
+    await harness.waitForTask(taskId, ctx);
+    while (calls.broker_task_ended.length === 0) await settle();
+    assert.deepEqual(ends(await entriesOf(harness, conversation.id)), [{ taskId: String(taskId), outcome: "stopped" }]);
+  } finally {
+    await harness.close(ctx);
     m.forgetExtensionUi("acme");
   }
 });
@@ -271,6 +331,26 @@ test("command_run_writes_row_entry", async () => {
     assert.deepEqual(rows[0].data, { taskId: String(settled.id), ext: "acme", command: "review", args: "the diff" });
     // The model does not see it.
     assert.equal(rows[0].model, undefined);
+  } finally {
+    m.forgetExtensionUi("acme");
+    await settle();
+  }
+});
+
+test("stopping_a_run_parked_on_a_dialog_marks_it_stopped", async () => {
+  const calls = dialogHost();
+  m.bind("acme").registerCommand("review", {
+    description: "Review",
+    handler: async (_args, c) => void (await c.ui.confirm("Go?", "Review now?")),
+  });
+  try {
+    const settled = await dialogRun(command("acme", "review", ""), async (harness, taskId) => {
+      await calls.shown(1);
+      await settle();
+      await harness.abortTask(taskId, ctx);
+    });
+    assert.equal(settled.state.outcome.status, "aborted", JSON.stringify(settled));
+    assert.deepEqual(ends(settled.entries), [{ taskId: String(settled.id), outcome: "stopped" }]);
   } finally {
     m.forgetExtensionUi("acme");
     await settle();

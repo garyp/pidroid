@@ -1,12 +1,13 @@
 ---
 id: pid-mdii
-status: open
-deps: []
+status: in_progress
+deps: [pid-40lr]
 links: []
 created: 2026-12-25T09:33:07Z
 type: chore
 priority: 3
-tags: [ux, security, runtime-js]
+parent: pid-2jly
+tags: [ux, security, runtime-js, conversation-and-approvals]
 ---
 # Make the force-push card say what it will do and what a lasting Deny covers
 

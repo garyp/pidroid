@@ -1,7 +1,7 @@
 ---
 name: run.cloud emulator cleanup
-description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, pasting text into the composer, and a stuck state save
-last-checked: 2026-12-25
+description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, pasting text into the composer, a stuck state save and the "isn't responding" freeze
+last-checked: 2026-12-26
 ---
 
 The runcloud CLI is installed in `~/.cache/pidroid-runcloud` (setup in `AGENTS.md` › "run.cloud"). Emulators are
@@ -21,3 +21,7 @@ On a v2.1.0 build, a source card taller than the screen does not enable Install 
 (pid-bip3). Scroll until the card fills the screen, wait a few seconds, then scroll down to the end; no patched build
 is needed (2026-12-25).
 A new install starts no agent, and seeds no source folder, until a key is saved (2026-12-25).
+
+PiDroid sometimes freezes with "PiDroid debug isn't responding" (RenderThread spinning in the kernel), most likely the
+emulator's graphics. Terminate and relaunch the app on the same emulator, then carry on; don't treat it as your change's
+bug without other evidence. Details and traces: ticket pid-2vpx (2026-12-26).

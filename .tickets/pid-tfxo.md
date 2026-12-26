@@ -2,11 +2,10 @@
 id: pid-tfxo
 status: open
 deps: []
-links: [pid-jlkp, pid-0g0f]
+links: [pid-jlkp, pid-0g0f, pid-0pui]
 created: 2026-12-17T14:44:50Z
 type: task
 priority: 2
-parent: pid-40lr  # Daily reliability and small fixes (2.2.0)
 tags: [ext-providers, tinfoil, owner, tests]
 ---
 # Live check of web_search and web_fetch with a real Tinfoil key
@@ -75,3 +74,11 @@ Owner, 2026-12-25, released 2.1.0: a results-mode search showed one approval car
 **2026-12-25T11:21:10Z**
 
 Before 2.2.0 is released (product manager, 2026-12-25): on a 2.2.0 build with a real Tinfoil key, check that answer mode with external_web_access: false opens no page, along with the fetch card and its single approval. The other checks above may follow.
+
+**2026-12-26T07:56:00Z**
+
+Owner, 2026-12-26: the checks with the PiDroid dev app are skipped for 2.2.0 ("In this instance I'm ok skipping those checks and just validating the release build later"). This ticket stays open for later and no longer gates 2.2.0, including the 2026-12-25 pre-release check (answer mode opens no page; the fetch card and its single approval).
+
+**2026-12-26T14:49:46Z**
+
+Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.

@@ -10,7 +10,7 @@
 // (`destructivePushRequest`), which no other grant covers: the user is asked, unless they chose on that card to allow
 // such pushes to the remote.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { type Context } from "@earendil-works/chord/context";
+import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
@@ -26,7 +26,7 @@ import {
 import { toolPath } from "../../tool-paths.ts";
 import { createPullRequest, isValidationError, openPullRequest, pullRequestUrl, updatePullRequest } from "./pull-request.ts";
 import { envFs } from "../../iso-fs.ts";
-import { addKeepingSymlinks } from "./fs.ts";
+import { addKeepingSymlinks, undoableFetch } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -63,6 +63,9 @@ function failure(text: string) {
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
+
+/** The commands that fetch into the repository, whose fetch is undone if it fails ([`undoableFetch`]). */
+const UNDONE = new Set(["fetch", "pull", "fastForward"]);
 
 /** What a lasting allow of [`destructivePushRequest`] reaches, as its card says it. */
 const DESTRUCTIVE_COVERS = "force push to, or delete, any branch or tag in this repository";
@@ -219,14 +222,31 @@ function render(value: unknown): { text: string; truncated: boolean } {
   return { text: `${head}\n[truncated: the result is ${bytes.length} bytes; only the first ${MAX_OUTPUT_BYTES} are shown]`, truncated: true };
 }
 
-/** A progress callback that reports to the tool call's details, at most about every 200 ms. */
-function progressTo(report: (value: { phase: string; loaded: number; total?: number }) => Promise<void>) {
+/** The longest isomorphic-git runs between pauses ([`progressTo`]). */
+const PAUSE_EVERY_MS = 100;
+/** The progress phases of indexing a pack, which isomorphic-git does itself and waits for the callback of. */
+const INDEXING = new Set(["Receiving objects", "Resolving deltas"]);
+
+/**
+ * A progress callback that reports to the tool call's details, at most about every 200 ms, and lets the runtime
+ * pause. isomorphic-git indexes a fetched pack in pure JavaScript with no I/O, and the runtime stops JavaScript that
+ * runs for more than a couple of seconds of CPU without returning to it. isomorphic-git awaits this callback between
+ * steps of that work, so returning a timer's promise there keeps each run short. A cancelled call stops indexing there too. Nothing is thrown
+ * for other phases: they include the server's messages, whose callbacks isomorphic-git does not wait for.
+ */
+function progressTo(report: (value: { phase: string; loaded: number; total?: number }) => Promise<void>, signal: AbortSignal) {
   let last = 0;
-  return (e: { phase: string; loaded: number; total?: number }) => {
+  let paused = 0;
+  return (e: { phase: string; loaded: number; total?: number }): Promise<void> | undefined => {
+    if (INDEXING.has(e.phase)) signal.throwIfAborted();
     const now = Date.now();
-    if (now - last < 200) return;
-    last = now;
-    report({ phase: e.phase, loaded: e.loaded, ...(e.total === undefined ? {} : { total: e.total }) }).catch(() => {});
+    if (now - last >= 200) {
+      last = now;
+      report({ phase: e.phase, loaded: e.loaded, ...(e.total === undefined ? {} : { total: e.total }) }).catch(() => {});
+    }
+    if (now - paused < PAUSE_EVERY_MS) return undefined;
+    paused = now;
+    return new Promise(resolve => setTimeout(resolve, 0));
   };
 }
 
@@ -298,7 +318,7 @@ const tool = defineTool({
       }
       const fs = envFs(env, context);
       const http = fetchHttp(signal);
-      const report = progressTo(v => api.details(v, context));
+      const report = progressTo(v => api.details(v, context), signal);
       // An empty `corsProxy` also stops isomorphic-git reading `http.corsProxy` from the repository's config, which would
       // send the requests to a host no card names.
       const base = { fs, http, dir, cache: {}, onProgress: report, corsProxy: "" };
@@ -327,7 +347,8 @@ const tool = defineTool({
           await git.clone({ ...base, ...options } as any);
         } catch (e) {
           // Only what the clone made is removed: the folder if it was new, else the contents of the empty folder.
-          const cleaned = existing.value ? await emptyDir(env, dir, context) : await env.remove(dir, { recursive: true, force: true }, context);
+          const cleanup = withoutAbortSignal(context);
+          const cleaned = existing.value ? await emptyDir(env, dir, cleanup) : await env.remove(dir, { recursive: true, force: true }, cleanup);
           if (!cleaned.ok) {
             const why = e instanceof Error ? e.message : String(e);
             throw new Refused(`${why} The partial clone in ${dir} could not be removed: ${cleaned.error.message}`);
@@ -340,7 +361,21 @@ const tool = defineTool({
       // Everything a pull request needs is checked before the push, so a refusal leaves the remote untouched.
       const plan = pullRequest === undefined ? undefined : await planPullRequest(http, dir, fs, options);
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
-      const result = op === "add" ? await addKeepingSymlinks(git as any, { ...base, ...options }) : await (git as any)[op]({ ...base, ...options });
+      const run = async () => {
+        if (op === "add") return addKeepingSymlinks(git as any, { ...base, ...options });
+        if (!UNDONE.has(op)) return (git as any)[op]({ ...base, ...options });
+        const fetched = undoableFetch(fs.promises, `${dir}/.git`);
+        try {
+          return await (git as any)[op]({ ...base, ...options, fs: { promises: fetched.promises } });
+        } catch (e) {
+          await fetched.undo(envFs(env, withoutAbortSignal(context)).promises).catch(failed => {
+            const why = e instanceof Error ? e.message : String(e);
+            throw new Refused(`${why} What the fetch had written could not be undone: ${failed instanceof Error ? failed.message : failed}`);
+          });
+          throw e;
+        }
+      };
+      const result = await run();
       let shown = result;
       if (plan !== undefined) {
         try {

@@ -2615,8 +2615,8 @@ mod lifecycle {
     }
 
     /// Phase 4b Task 4 (class F, preflight G23): the accepted residual "a local-network MCP
-    /// server whose name points back at this phone can reach Anytype's port" (`known-limits.md`;
-    /// Anytype rulings L197). A server marked "On my local network" whose host resolves to
+    /// server whose name points back at this phone can reach Anytype's port" (Anytype rulings
+    /// L197). A server marked "On my local network" whose host resolves to
     /// loopback gets the unfiltered resolver for its endpoint, so its hop reaches Anytype's
     /// socket; it never carries the Anytype key (the key's placeholder is refused off Anytype's
     /// own endpoint, and nothing is substituted), so Anytype refuses it.

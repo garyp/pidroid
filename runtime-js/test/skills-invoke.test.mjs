@@ -80,12 +80,12 @@ test("feed_shows_chip_and_typed_text_only", () => {
   const plain = userInput("u5", [{ type: "text", text: "<skill name=\"x\" location=\"y\">\nz\n</skill>\n\nhi" }], { attachments: [] });
   const shaped = shapeEntries([typed, bare, attached, odd, plain]);
   assert.deepEqual(shaped, [
-    { id: "u1", role: "user", text: "summarise it", skill: "notes" },
-    { id: "u2", role: "user", text: "", skill: "notes" },
-    { id: "u3", role: "user", text: "Attached file: /inbox/attachments/2/s/a.txt (3 bytes)", skill: "notes" },
-    { id: "u4", role: "user", text: "", skill: "notes" },
+    { id: "u1", role: "user", text: "summarise it", skill: "notes", atMs: 1 },
+    { id: "u2", role: "user", text: "", skill: "notes", atMs: 1 },
+    { id: "u3", role: "user", text: "Attached file: /inbox/attachments/2/s/a.txt (3 bytes)", skill: "notes", atMs: 1 },
+    { id: "u4", role: "user", text: "", skill: "notes", atMs: 1 },
     // Without `data.skill` the text is shown as it is.
-    { id: "u5", role: "user", text: "<skill name=\"x\" location=\"y\">\nz\n</skill>\n\nhi" },
+    { id: "u5", role: "user", text: "<skill name=\"x\" location=\"y\">\nz\n</skill>\n\nhi", atMs: 1 },
   ]);
   for (const s of shaped.slice(0, 4)) assert.ok(!s.text.includes("SECRET-BODY"), s.text);
 });

@@ -10,6 +10,7 @@
 // directly: the runner is not an extension an owner can turn off.
 export { EXT_RUN_TASK, RunExtension, answerRun, runsWaitingOnCards, startRun } from "./lifecycle.ts";
 export type { UiAnswer } from "./lifecycle.ts";
-export { EXT_RUN_ENTRY_KIND } from "./conversation.ts";
+export { EXT_RUN_END_KIND, EXT_RUN_ENTRY_KIND } from "./conversation.ts";
+export type { RunEnd } from "./conversation.ts";
 export { runRequest } from "./request.ts";
 export type { ActionRequest, CommandRequest, RunRequest } from "./request.ts";

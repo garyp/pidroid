@@ -20,7 +20,8 @@ import type { Message } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
-import { EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
+import { EXT_RUN_END_KIND, EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
+import type { RunEnd } from "./runs/index.ts";
 import { codeSpan } from "./markdown.ts";
 
 /** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
@@ -57,6 +58,8 @@ export type FeedEntry =
       origin?: "action" | "error" | "scheduled";
       skill?: string;
       template?: string;
+      /** When it entered the conversation (Unix ms, pi-ai's `timestamp`): a queued message, when it was placed. */
+      atMs?: number;
       truncatedBytes?: number;
     }
   | {
@@ -67,6 +70,15 @@ export type FeedEntry =
       thinkingRedacted?: true;
       toolCalls: FeedToolCall[];
       error?: string;
+      /** When the response ended (pi-ai's `timestamp` plus `durationMs`; its start when it reports no duration). */
+      atMs?: number;
+      truncatedBytes?: number;
+    }
+  | {
+      id: string;
+      role: "runEnd";
+      taskId: string;
+      outcome: RunEnd;
       truncatedBytes?: number;
     }
   | {
@@ -193,6 +205,14 @@ function runEntry(e: EntryRecord, cut: Cut): FeedEntry | undefined {
   }
   if (typeof d.action === "string") return { ...base, action: cut.id(d.action), ...cut.field };
   return undefined;
+}
+
+/** How a run ended (kind `EXT_RUN_END_KIND`, data `{taskId, outcome}`), which the app shows on the run's row. */
+function runEndEntry(e: EntryRecord, cut: Cut): FeedEntry | undefined {
+  const d = e.data as Record<string, unknown> | null | undefined;
+  if (d === null || typeof d !== "object" || typeof d.taskId !== "string") return undefined;
+  if (d.outcome !== "failed" && d.outcome !== "stopped") return undefined;
+  return { id: String(e.id), role: "runEnd", taskId: cut.id(d.taskId), outcome: d.outcome, ...cut.field };
 }
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -457,14 +477,22 @@ function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[
   return { calls, callSummary: callSummary(children.length) };
 }
 
+/** `atMs` for message `m`: its `timestamp`, plus how long the response took; nothing for a message without one. */
+function sentAt(m: { timestamp?: number; durationMs?: number } | undefined): { atMs?: number } {
+  if (m?.timestamp === undefined) return {};
+  return { atMs: Math.round(m.timestamp + (m.durationMs ?? 0)) };
+}
+
 /** One entry shaped for the feed (or, with other `caps`, the Markdown export); undefined for kinds it does not show. */
 export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEntry | undefined {
   const cut = new Cut(caps);
   if (e.kind === EXT_RUN_ENTRY_KIND) return runEntry(e, cut);
+  if (e.kind === EXT_RUN_END_KIND) return runEndEntry(e, cut);
   if (e.kind === SCHEDULED_INPUT_KIND || e.kind === SCHEDULED_NOTICE_KIND) {
     const text = scheduledText(e);
     if (text === undefined) return undefined;
-    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...cut.field };
+    const at = sentAt(e.model?.[0]);
+    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...at, ...cut.field };
   }
   const m = e.model?.[0];
   if (!m) return undefined;
@@ -472,7 +500,7 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const text = uiTurnText(e);
     if (text === undefined) return undefined;
     const origin = e.kind === UI_ACTION_KIND ? "action" : "error";
-    return { id: String(e.id), role: "user", text: cut.text(text), origin, ...cut.field };
+    return { id: String(e.id), role: "user", text: cut.text(text), origin, ...sentAt(m), ...cut.field };
   }
   if ((e.kind === USER || e.kind === USER_INPUT) && m.role === "user") {
     // With attachments, the text's path lines name every image, so the image blocks are not marked again.
@@ -482,10 +510,10 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const template = name === undefined ? {} : { template: cut.id(name) };
     if (skill !== undefined) {
       const text = cut.text(afterSkillBlock(joined));
-      return { id: String(e.id), role: "user", text, skill: cut.id(skill), ...template, ...cut.field };
+      return { id: String(e.id), role: "user", text, skill: cut.id(skill), ...template, ...sentAt(m), ...cut.field };
     }
     const text = cut.text(joined);
-    return { id: String(e.id), role: "user", text, ...template, ...cut.field };
+    return { id: String(e.id), role: "user", text, ...template, ...sentAt(m), ...cut.field };
   }
   if (e.kind === ASSISTANT && m.role === "assistant") {
     const text = cut.text(joinText(m.content as readonly Block[], false));
@@ -508,6 +536,7 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
       ...redacted,
       toolCalls,
       ...(error === undefined ? {} : { error }),
+      ...sentAt(m),
       ...cut.field,
     };
   }
@@ -745,6 +774,7 @@ const MESSAGE_KINDS = new Set([
   ASSISTANT,
   TOOL_RESULT,
   EXT_RUN_ENTRY_KIND,
+  EXT_RUN_END_KIND,
 ]);
 
 /** Whether `e` shapes to a feed entry. */
