@@ -1,6 +1,6 @@
 ---
 id: pid-1z0z
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-26T14:40:49Z
