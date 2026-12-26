@@ -66,8 +66,8 @@ class RunRow extends StatelessWidget {
     final theme = Theme.of(context);
     final args = oneLine(run.args);
     // The icon and the status words are PiDroid's; the headline and args are what the runtime
-    // wrote, so they sit in the agent box. Failed and Stopped rest on the runtime's report:
-    // it can mark a run so, but cannot make a failed one read Done.
+    // wrote, so they sit in the agent box. Failed and Stopped, like the headline, rest on what
+    // the runtime reported.
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(

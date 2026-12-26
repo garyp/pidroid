@@ -337,6 +337,26 @@ test("command_run_writes_row_entry", async () => {
   }
 });
 
+test("stopping_a_run_parked_on_a_dialog_marks_it_stopped", async () => {
+  const calls = dialogHost();
+  m.bind("acme").registerCommand("review", {
+    description: "Review",
+    handler: async (_args, c) => void (await c.ui.confirm("Go?", "Review now?")),
+  });
+  try {
+    const settled = await dialogRun(command("acme", "review", ""), async (harness, taskId) => {
+      await calls.shown(1);
+      await settle();
+      await harness.abortTask(taskId, ctx);
+    });
+    assert.equal(settled.state.outcome.status, "aborted", JSON.stringify(settled));
+    assert.deepEqual(ends(settled.entries), [{ taskId: String(settled.id), outcome: "stopped" }]);
+  } finally {
+    m.forgetExtensionUi("acme");
+    await settle();
+  }
+});
+
 test("action_run_writes_row_only_when_asking", async () => {
   const calls = host();
   // A tap whose run asks nothing leaves no row.
