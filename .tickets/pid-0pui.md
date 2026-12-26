@@ -1,6 +1,6 @@
 ---
 id: pid-0pui
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: [pid-7tsu, pid-tfxo]
 created: 2026-12-26T08:41:01Z
@@ -34,3 +34,7 @@ The agent can ask for an answer-mode search that may open pages; its card says s
 Release note: "Tinfoil's answer-mode web search can open web pages when the assistant asks for it. Its approval card says so, a permission given for searches does not cover it, and the result lists the pages opened." Plan: docs/superpowers/plans/2026-12-26-search-page-opening.md.
 Unconfirmed, no real Tinfoil key (pid-tfxo): that the service opens pages with external_web_access true and reports them in open_page markers on /v1/chat/completions with stream false (taken from docs.tinfoil.sh/guides/web-search.md and tinfoilsh/confidential-model-router toolruntime; tested against the mock only).
 Limit: Rust checks the request the runtime declares, not the sealed body: pid-psbi.
+
+**2026-12-26T18:38:24Z**
+
+2026-12-26: emulator journeys set_key_boots, web_search_asks_first passed (2 of 2) against the mock: the page-opening search's card shows and Deny ends the call. The page list is shown by runtime-js tests only: the device has no mock enclave to answer a search.

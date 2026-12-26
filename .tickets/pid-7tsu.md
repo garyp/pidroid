@@ -1,6 +1,6 @@
 ---
 id: pid-7tsu
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: [pid-0pui]
 created: 2026-12-26T08:26:28Z
