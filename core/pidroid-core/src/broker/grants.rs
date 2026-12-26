@@ -166,6 +166,11 @@ impl Grant {
         if self.matching == Match::Files && req.removes() {
             return false;
         }
+        // A schedule's allow is for its own path alone: one on the conversation's path,
+        // whatever its match, is for reminders, never for the agent runs below it.
+        if self.mode == Mode::Allow && self.path.root() == Root::Schedules && self.path != *target {
+            return false;
+        }
         if pinned && self.matching == Match::Prefix && self.path.is_domain_form() {
             return false;
         }

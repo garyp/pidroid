@@ -563,8 +563,10 @@ for `on_open` items, the fake-clock emulator journey, and showing a user Stop's 
 (passive reminder entry). An item's id is `s-<taskId of the schedule_create tool call>`, which exists before
 `createTask` returns, so a rerun of the tool call dedupes exactly. A forked conversation starts with no schedules.
 
-**Capability.** `write /schedules/<conversationId>`, default ask, Once only; a stored Allow is refused. It replaces the
-design's `schedule:create`. The card shows Label, When, Message, Prompt, Starts and Reports back, with Message and
+**Capability.** `write /schedules/<conversationId>`, default ask; an answer may allow it once, for this conversation or
+for an hour, never always. A request with a `prompt` runs the agent and is granted apart from a reminder, on
+`/schedules/<conversationId>/run` (the [architecture design](2026-11-24-pidroid-v2-architecture-design.md), "Paths").
+It replaces the design's `schedule:create`. The card shows Label, When, Message, Prompt, Starts and Reports back, with Message and
 Prompt in full. The When row marks an `at` as local (`2027-01-05 09:00 (your local time)`); an `at` with `Z`, an
 offset or seconds is refused before any card is shown, and so is a local time the clocks skip (a daylight-saving
 gap), with the nearest valid time named in the refusal. The request carries the raw local `at`

@@ -34,8 +34,6 @@ surprise you.
 - **The daily budget is not a limit in money.** By default it stops AI provider calls after 300 requests or 100 MB a
   day, which can still cost many dollars, and it does not count MCP servers, sites, or Tinfoil's page fetches and
   searches (except answer mode). Set a spending limit at your provider too.
-- **A reminder permission also covers scheduled AI runs.** If you allow reminders for longer than once, the AI can
-  schedule runs of itself that happen while you are not watching, and cost money.
 
 ## Extensions, your phone and other apps
 

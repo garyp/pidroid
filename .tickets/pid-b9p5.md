@@ -1,6 +1,6 @@
 ---
 id: pid-b9p5
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: []
 created: 2026-12-25T10:12:46Z
@@ -17,3 +17,9 @@ schedule_create declares write /schedules/<conversation> for both a reminder and
 
 A permission given for a reminder does not allow scheduling an agent run, with a test.
 
+
+## Notes
+
+**2026-12-26T15:03:34Z**
+
+Fixed: Rust grants a schedule with a `prompt` on /schedules/<conversation>/run (docs/superpowers/plans/2026-12-26-schedule-run-permission.md). Release note (for the PR and release notes, not docs/CHANGELOG.md): "Reminders and scheduled AI runs are now allowed separately. A permission given for scheduled work in 2.2.0 covers reminders only, so the next AI run asks; a lasting Deny still blocks both."

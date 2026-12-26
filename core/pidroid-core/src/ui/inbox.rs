@@ -458,6 +458,13 @@ fn always_ask_note(req: &Request) -> String {
     }
 }
 
+/// What a lasting answer on a schedule card covers. Reminders and agent runs are allowed apart
+/// and denied together.
+const LASTING_REMINDER_NOTE: &str =
+    "Allow covers later reminders in this conversation, not AI runs. Deny blocks both.";
+const LASTING_RUN_NOTE: &str = "Allow covers later AI runs in this conversation, not reminders. \
+     Each run may cost money. Deny blocks both.";
+
 /// What the card says while a lasting scope is picked, when the grant reaches further than the
 /// card's line.
 fn lasting_note(p: &PendingApproval) -> Option<String> {
@@ -469,6 +476,13 @@ fn lasting_note(p: &PendingApproval) -> Option<String> {
 
 /// [`lasting_note`] of a request that may be allowed by a prefix or exact grant.
 fn fixed_lasting_note(p: &PendingApproval) -> Option<&'static str> {
+    if p.request.path().root() == Root::Schedules {
+        return Some(if p.request.target() == p.request.path() {
+            LASTING_REMINDER_NOTE
+        } else {
+            LASTING_RUN_NOTE
+        });
+    }
     if p.request.is_folder() {
         return Some(match p.request.verb() {
             Verb::Read => LASTING_FOLDER_READ_NOTE,

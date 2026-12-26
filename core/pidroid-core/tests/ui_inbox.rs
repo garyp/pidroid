@@ -1072,6 +1072,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
             ("t4", folder_request("write")),
             ("t5", marked(None)),
             ("t6", marked(Some("https://a.example/"))),
+            ("t7", schedule_request(None)),
+            ("t8", schedule_request(Some("p"))),
         ] {
             let v = common::gate(a, task, json!([req])).await;
             assert_eq!(v["verdict"], "ask", "{task}: {v}");
@@ -1080,8 +1082,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     .await
     .unwrap();
     let mut inbox = app.watch_inbox();
-    let inbox = until("six approvals", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 6
+    let inbox = until("eight approvals", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 8
     })
     .await;
     let note = |task: &str| {
@@ -1121,6 +1123,17 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     assert_eq!(note("t2"), None);
     assert_eq!(note("t3"), None);
     assert_eq!(
+        note("t7").as_deref(),
+        Some("Allow covers later reminders in this conversation, not AI runs. Deny blocks both.")
+    );
+    assert_eq!(
+        note("t8").as_deref(),
+        Some(
+            "Allow covers later AI runs in this conversation, not reminders. Each run may cost \
+             money. Deny blocks both."
+        )
+    );
+    assert_eq!(
         note("t4").as_deref(),
         Some(
             "Allow covers any tool that creates or changes files in this folder, not only this \
@@ -1128,6 +1141,14 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         )
     );
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+fn schedule_request(prompt: Option<&str>) -> serde_json::Value {
+    let mut args = json!({"label": "x", "when": "in 2h"});
+    if let Some(prompt) = prompt {
+        args["prompt"] = json!(prompt);
+    }
+    json!({"verb": "write", "path": "/schedules/42", "args": args})
 }
 
 fn folder_request(verb: &str) -> serde_json::Value {

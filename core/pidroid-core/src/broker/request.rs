@@ -12,6 +12,7 @@
 //! | `mcp` | call | the tool call's arguments (any object) |
 //! | `model` | call | none |
 //! | `ui` | write | none |
+//! | `schedules` | write | the schedule's (`label`, `when`, …); a `prompt` makes it an agent run ([`Request::target`]) |
 //! | `device` | the op's | the source's declared arguments, `op` included ([`decl::validate_args`]) |
 //!
 //! Every request keeps the text of its `args` ([`Request::args_text`]): what the card shows and a
@@ -440,10 +441,22 @@ impl Request {
                 return Err(bad(format!("a schedule request needs a {required}")));
             }
         }
+        // The arguments, not the caller, say whether the agent runs: a request is made on the
+        // conversation's path, and one with a prompt is granted on its run path.
+        if path != path.family_root() {
+            return Err(bad(format!("a schedule is requested on {}", path.family_root())));
+        }
+        let target = match args.contains_key("prompt") {
+            true => {
+                let conversation = path.as_str().trim_start_matches("/schedules/");
+                path::schedule_runs(conversation).map_err(|e| bad(e.0))?
+            }
+            false => path.clone(),
+        };
         let args_text = serde_json::to_string(&args).expect("a map serializes");
         Ok(Self {
             verb,
-            target: path.clone(),
+            target,
             path,
             args,
             args_text,
@@ -610,8 +623,9 @@ impl Request {
         &self.path
     }
 
-    /// The path grants are matched against: [`Request::path`], or a templated device op's
-    /// filled path (`/device/open/https/com.example/`).
+    /// The path grants are matched against: [`Request::path`], a templated device op's
+    /// filled path (`/device/open/https/com.example/`), or the run path of a schedule with a
+    /// prompt ([`path::schedule_runs`]).
     pub fn target(&self) -> &ResourcePath {
         &self.target
     }

@@ -1463,7 +1463,8 @@ fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), St
                 (req.path().clone(), Match::Prefix)
             }
         }
-        Root::Mcp | Root::Model | Root::Ui | Root::Schedules => (req.path().clone(), Match::Prefix),
+        Root::Mcp | Root::Model | Root::Ui => (req.path().clone(), Match::Prefix),
+        Root::Schedules => (target.clone(), Match::Exact),
     })
 }
 
