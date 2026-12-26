@@ -94,6 +94,7 @@ class Composer extends StatefulWidget {
     this.onStop,
     this.busy = false,
     this.enabled = true,
+    this.modelTakesImages = true,
   });
 
   final ComposerState state;
@@ -124,6 +125,10 @@ class Composer extends StatefulWidget {
   /// Off while a conversation switch is in flight: neither Send nor Stop can be tapped, since
   /// the conversation they would act on is changing.
   final bool enabled;
+
+  /// False when the conversation's model is known to take no images: a staged image then
+  /// shows a notice, since the model gets a note in its place.
+  final bool modelTakesImages;
 
   /// The skills as Settings lists them; the picker offers those whose state is `on`.
   final Future<List<UiSkill>> Function() skills;
@@ -395,6 +400,17 @@ class _ComposerWidgetState extends State<Composer> {
                               ),
                           ],
                         ),
+                        if (!widget.modelTakesImages &&
+                            files.any((f) => f.mime.startsWith('image/')))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              "This model can't see images. It will get a note "
+                              'in place of the picture. Pick another model to '
+                              'send the picture itself.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
                       ],
                     ),
                   ),

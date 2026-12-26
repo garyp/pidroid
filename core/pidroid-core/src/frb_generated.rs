@@ -5248,6 +5248,7 @@ impl SseDecode for crate::ui::api::types::UiChatAgent {
         let mut var_thinkingLevel = <String>::sse_decode(deserializer);
         let mut var_contextTokens = <Option<i64>>::sse_decode(deserializer);
         let mut var_contextWindow = <Option<i64>>::sse_decode(deserializer);
+        let mut var_images = <Option<bool>>::sse_decode(deserializer);
         let mut var_folder = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiChatAgent {
             provider: var_provider,
@@ -5257,6 +5258,7 @@ impl SseDecode for crate::ui::api::types::UiChatAgent {
             thinking_level: var_thinkingLevel,
             context_tokens: var_contextTokens,
             context_window: var_contextWindow,
+            images: var_images,
             folder: var_folder,
         };
     }
@@ -7161,6 +7163,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiChatAgent {
             self.thinking_level.into_into_dart().into_dart(),
             self.context_tokens.into_into_dart().into_dart(),
             self.context_window.into_into_dart().into_dart(),
+            self.images.into_into_dart().into_dart(),
             self.folder.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -9978,6 +9981,7 @@ impl SseEncode for crate::ui::api::types::UiChatAgent {
         <String>::sse_encode(self.thinking_level, serializer);
         <Option<i64>>::sse_encode(self.context_tokens, serializer);
         <Option<i64>>::sse_encode(self.context_window, serializer);
+        <Option<bool>>::sse_encode(self.images, serializer);
         <Option<String>>::sse_encode(self.folder, serializer);
     }
 }

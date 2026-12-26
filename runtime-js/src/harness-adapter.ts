@@ -541,7 +541,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   bootModels = models;
   setModelDescriber((provider, modelId) => {
     const m = models.getModel(provider, modelId);
-    return m ? { name: m.name, contextWindow: m.contextWindow } : undefined;
+    return m ? { name: m.name, contextWindow: m.contextWindow, images: m.input.includes("image") } : undefined;
   });
   // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (a created
   // conversation included) can enable scheduling, which clears the count once a task progresses.

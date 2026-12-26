@@ -1,6 +1,6 @@
 ---
 id: pid-pu1y
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: []
 created: 2026-12-15T12:56:19Z
@@ -17,3 +17,7 @@ A photo attached in a conversation on a text-only model (e.g. ant-ling's Ling-3.
 
 Attaching an image on a model without image input shows a notice before sending
 
+
+**2026-12-26T17:35:00Z**
+
+The composer shows a notice under the attachment chips while an image is staged and the conversation's model takes no images. Sending stays allowed. The feed reports the model's image input (`images` on the agent stats).

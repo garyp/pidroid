@@ -957,6 +957,52 @@ void main() {
     expect(find.text("Couldn't send that; try again."), findsOneWidget);
     expect(composerText(tester).text, 'hello');
   });
+
+  testWidgets('an_image_for_a_text_only_model_shows_a_notice', (tester) async {
+    final state = ComposerState();
+    addTearDown(state.dispose);
+    Future<void> pump({required bool modelTakesImages}) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: Composer(
+              state: state,
+              modelTakesImages: modelTakesImages,
+              onSend: (text, files, skill, template) async {},
+              onAttach: ({required media}) async {},
+              skills: () async => [],
+              templates: () async => [],
+            ),
+          ),
+        ),
+      ),
+    );
+    const photo = StagedAttachment(
+      name: 'p.jpg',
+      vfsPath: '/inbox/attachments/1/p.jpg',
+      mime: 'image/jpeg',
+    );
+    const paper = StagedAttachment(
+      name: 'a.pdf',
+      vfsPath: '/inbox/attachments/1/a.pdf',
+      mime: 'application/pdf',
+    );
+    final notice = find.textContaining("This model can't see images.");
+
+    await pump(modelTakesImages: false);
+    expect(notice, findsNothing);
+    state.attachments.value = [paper];
+    await tester.pump();
+    expect(notice, findsNothing);
+    state.attachments.value = [paper, photo];
+    await tester.pump();
+    expect(notice, findsOneWidget);
+    // Sending stays allowed.
+    expect(find.byTooltip('Send'), findsOneWidget);
+    await pump(modelTakesImages: true);
+    expect(notice, findsNothing);
+  });
 }
 
 /// A [FakeGateway] whose submit lasts until [turn] completes.

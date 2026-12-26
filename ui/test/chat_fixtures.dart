@@ -402,6 +402,7 @@ UiChatAgent chatAgent({
   int? contextTokens = 12345,
   int? contextWindow = 1000000,
   String? folder,
+  bool? images = true,
 }) => UiChatAgent(
   provider: 'anthropic',
   providerName: 'Anthropic',
@@ -410,6 +411,7 @@ UiChatAgent chatAgent({
   thinkingLevel: thinkingLevel,
   contextTokens: contextTokens,
   contextWindow: contextWindow,
+  images: images,
   folder: folder,
 );
 

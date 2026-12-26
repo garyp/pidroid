@@ -589,7 +589,7 @@ test("codemode_result_gets_call_summary", () => {
 });
 
 const describe = (provider, modelId) =>
-  provider === "anthropic" && modelId === "claude-haiku-5-5" ? { name: "Claude Haiku 5.5", contextWindow: 1000000 } : undefined;
+  provider === "anthropic" && modelId === "claude-haiku-5-5" ? { name: "Claude Haiku 5.5", contextWindow: 1000000, images: true } : undefined;
 const docs = { "pi.agent": { model: { provider: "anthropic", modelId: "claude-haiku-5-5" } } };
 
 test("agent_stats_from_docs_and_usage", () => {
@@ -601,6 +601,7 @@ test("agent_stats_from_docs_and_usage", () => {
     thinkingLevel: "off",
     contextTokens: 1234,
     contextWindow: 1000000,
+    images: true,
   });
 });
 
