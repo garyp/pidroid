@@ -1,18 +1,22 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../src/rust/ui/api/types.dart';
+import 'compact_row.dart';
 import 'overlay.dart';
 import 'tool_view.dart';
 
-/// A tool call (spec §7.6): a status icon, then the tool's name and a one-line argument
-/// summary. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
+/// A tool call (spec §7.6), as one slim line so that the conversation's prompts and replies
+/// stand out: a status icon, then the tool's name and a one-line argument summary (a tap on
+/// them expands the call), and the status in words unless the call is pending or done. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
 /// and summary line instead, and its `components`, if any, in a [ToolViewSurface].
 /// Expanded, the header wraps instead of being cut, and under it come the tool's own name
 /// (when a view renames it) and one line per argument ([argsLines], as upstream's expanded
 /// `formatToolCallWithArgs`), then the text output (monospace, selectable) and the
-/// [detailsFacts] line; raw `details` JSON is never shown. All but the status icon and the
-/// expand button is runtime-reported and sits in an [AgentContentFrame].
+/// [detailsFacts] line; raw `details` JSON is never shown. All but the status icon and word
+/// and the expand button is runtime-reported and sits in an [AgentContentFrame].
 class ToolRow extends StatefulWidget {
   const ToolRow({
     super.key,
@@ -45,6 +49,8 @@ class _ToolRowState extends State<ToolRow> {
 
   /// `pending`, `running`, `sleeping`, `waiting`, `done` or `error`.
   String get _status {
+    // A call with a card under it waits for the user, though its task reports `sleeping`.
+    if (widget.row.approvals.isNotEmpty) return 'waiting';
     final slot = widget.row.slot;
     if (slot != null) return slot.status;
     final tool = widget.row.item?.tool;
@@ -108,144 +114,202 @@ class _ToolRowState extends State<ToolRow> {
       _ => (Icons.schedule, 'Pending', scheme.onSurfaceVariant),
     };
     final canExpand = output.isNotEmpty || facts != null || args.isNotEmpty;
-    // The status icon and the expand button are PiDroid's; everything else is what the
-    // runtime reported, so it sits in the agent box.
-    return Card.outlined(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    final labelled = switch (_status) {
+      'done' || 'pending' => false,
+      _ => true,
+    };
+    void toggle() => setState(() => _expanded = !_expanded);
+    final header = InkWell(
+      onTap: canExpand ? toggle : null,
+      child: LayoutBuilder(
+        builder: (context, constraints) => Row(
           children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 14),
-              child: Tooltip(
-                message: tip,
-                child: Icon(icon, size: 20, color: color),
+            if (view != null) ...[
+              Icon(
+                toolViewIcon(view.icon),
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+            ],
+            // The name takes what it needs, up to 60 % of the room left when there is a
+            // summary, which gets the rest.
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth:
+                    math.max(
+                      0,
+                      constraints.maxWidth - (view == null ? 8 : 30),
+                    ) *
+                    (summary.isEmpty ? 1 : 0.6),
+              ),
+              child: Text(
+                view?.displayName ?? name,
+                maxLines: headerLines,
+                overflow: headerOverflow,
+                style: theme.textTheme.labelLarge,
               ),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: AgentContentFrame(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          if (view != null) ...[
-                            Icon(
-                              toolViewIcon(view.icon),
-                              size: 18,
+              child: Text(
+                summary,
+                maxLines: headerLines,
+                overflow: headerOverflow,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    // The status icon and word and the expand button are PiDroid's; everything else is what
+    // the runtime reported, so it sits in the agent box. A collapsed call is one line.
+    // Collapsed, the whole line expands on a tap, its margins and status included. The
+    // header's own InkWell is what a screen reader and the keyboard use.
+    return InkWell(
+      onTap: canExpand && !_expanded ? toggle : null,
+      excludeFromSemantics: true,
+      canRequestFocus: false,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 16,
+            height: compactRowHeight,
+            child: Tooltip(
+              message: tip,
+              // A spinner while running, so that a live call stands out from the finished
+              // ones without expanding.
+              child: _status == 'running'
+                  ? Center(
+                      widthFactor: 1,
+                      child: SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: color,
+                        ),
+                      ),
+                    )
+                  : Icon(icon, size: 16, color: color),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: AgentContentFrame(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    header,
+                    // Expanded, the whole call comes directly under the header, above
+                    // the view's components.
+                    if (_expanded)
+                      for (final (i, line) in [
+                        if (view != null && view.displayName != name) name,
+                        ...args,
+                      ].indexed)
+                        Padding(
+                          padding: EdgeInsets.only(top: i == 0 ? 4 : 0),
+                          child: SelectableText(
+                            line,
+                            style: mono?.copyWith(
                               color: scheme.onSurfaceVariant,
                             ),
-                            const SizedBox(width: 6),
-                          ],
-                          Flexible(
-                            child: Text(
-                              view?.displayName ?? name,
-                              maxLines: headerLines,
-                              overflow: headerOverflow,
-                              style: theme.textTheme.titleSmall,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              summary,
-                              maxLines: headerLines,
-                              overflow: headerOverflow,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      // Expanded, the whole call comes directly under the header, above
-                      // the view's components.
-                      if (_expanded)
-                        for (final (i, line) in [
-                          if (view != null && view.displayName != name) name,
-                          ...args,
-                        ].indexed)
-                          Padding(
-                            padding: EdgeInsets.only(top: i == 0 ? 4 : 0),
-                            child: SelectableText(
-                              line,
-                              style: mono?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                      if (truncated > 0)
-                        Text(
-                          '$truncated bytes not shown',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
                           ),
                         ),
-                      if (view != null && hasComponents)
+                    if (truncated > 0)
+                      Text(
+                        '$truncated bytes not shown',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    if (view != null && hasComponents)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: ToolViewSurface(
+                          view: view,
+                          call: UiToolCall(
+                            callId: tool?.callId ?? slot?.callId ?? '',
+                            name: name,
+                            argsJson: tool?.argsJson,
+                            done: tool?.done ?? false,
+                            isError: tool?.isError ?? false,
+                            detailsJson: details,
+                          ),
+                          status: _status,
+                          output: output,
+                          surfaceKey:
+                              view.builtin ||
+                                  (widget.active?.contains(
+                                        '${view.ext}@${view.ver}',
+                                      ) ??
+                                      true)
+                              ? item?.key ?? 'tool:${slot?.callId ?? ''}'
+                              : null,
+                          conversationId: widget.conversationId,
+                        ),
+                      ),
+                    if (_expanded) ...[
+                      if (output.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
-                          child: ToolViewSurface(
-                            view: view,
-                            call: UiToolCall(
-                              callId: tool?.callId ?? slot?.callId ?? '',
-                              name: name,
-                              argsJson: tool?.argsJson,
-                              done: tool?.done ?? false,
-                              isError: tool?.isError ?? false,
-                              detailsJson: details,
+                          child: SelectableText(output, style: mono),
+                        ),
+                      if (facts != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            facts,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
                             ),
-                            status: _status,
-                            output: output,
-                            surfaceKey:
-                                view.builtin ||
-                                    (widget.active?.contains(
-                                          '${view.ext}@${view.ver}',
-                                        ) ??
-                                        true)
-                                ? item?.key ?? 'tool:${slot?.callId ?? ''}'
-                                : null,
-                            conversationId: widget.conversationId,
                           ),
                         ),
-                      if (_expanded) ...[
-                        if (output.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: SelectableText(output, style: mono),
-                          ),
-                        if (facts != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              facts,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                      ],
                     ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (labelled)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: compactRowHeight,
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.3,
+                ),
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  // The icon's tooltip already names the status to a screen reader.
+                  child: ExcludeSemantics(
+                    child: Text(
+                      tip,
+                      style: theme.textTheme.labelSmall?.copyWith(color: color),
+                    ),
                   ),
                 ),
               ),
             ),
-            if (canExpand)
-              IconButton(
-                tooltip: _expanded ? 'Hide output' : 'Show output',
-                icon: Icon(_expanded ? Icons.expand_less : Icons.expand_more),
-                onPressed: () => setState(() => _expanded = !_expanded),
-              )
-            else
-              const SizedBox(width: 48, height: 48),
-          ],
-        ),
+          if (canExpand)
+            CompactExpandButton(
+              expanded: _expanded,
+              tooltip: _expanded ? 'Hide output' : 'Show output',
+              onPressed: toggle,
+            )
+          else
+            const SizedBox(width: compactRowHeight),
+        ],
       ),
     );
   }

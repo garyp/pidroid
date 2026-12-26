@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/conversation/compact_row.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/thinking_row.dart';
 import 'package:pidroid/conversation/tool_row.dart';
@@ -27,6 +28,8 @@ Future<void> pumpChat(
   UiLive? state,
   List<UiApproval> approvals = const [],
   FakeHost? host,
+  // False for a running call, whose spinner never settles.
+  bool settle = true,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -45,7 +48,12 @@ Future<void> pumpChat(
       skills: const [],
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+    await tester.pump();
+  }
   // The page loads the tool views once; the tests look at the calls after it.
   gateway.calls.remove('toolViews');
 }
@@ -561,6 +569,7 @@ void main() {
         slots: [slot('c7', name: 'fetch', status: 'running')],
         streaming: 'Thinking out loud',
       ),
+      settle: false,
     );
     expect(find.text('fetch'), findsOneWidget);
     expect(
@@ -593,6 +602,104 @@ void main() {
         tester.getTopLeft(find.textContaining('Hello', findRichText: true)).dy,
       ),
     );
+  });
+
+  testWidgets('tool_calls_and_thinking_are_slim_lines', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        thinkingItem('a1', 'Plan: **greet**.'),
+        toolItem('c1', argsJson: '{"path":"/files/a"}', text: 'first'),
+        toolItem('c2', argsJson: '{"path":"/files/b"}', isError: true),
+      ]),
+    );
+    final rows = find.byType(ToolRow);
+    expect(rows, findsNWidgets(2));
+    for (final row in [rows.first, rows.last, find.byType(ThinkingRow)]) {
+      expect(
+        tester.getSize(row).height,
+        lessThanOrEqualTo(compactRowHeight + 8),
+      );
+    }
+    // Consecutive lines touch: the thin agent boxes' own padding separates them. The feed
+    // is reversed, so the newer call is found first.
+    final (older, newer) = (rows.last, rows.first);
+    expect(
+      tester.getTopLeft(older).dy,
+      tester.getBottomLeft(find.byType(ThinkingRow)).dy,
+    );
+    expect(tester.getTopLeft(newer).dy, tester.getBottomLeft(older).dy);
+    // Done says nothing more than its icon; a failure says so without expanding.
+    expect(find.text('Done'), findsNothing);
+    expect(find.text('Failed'), findsOneWidget);
+    // A tap anywhere on the line expands it: here on its top margin.
+    await tester.tapAt(tester.getTopLeft(older) + const Offset(60, 1));
+    await tester.pumpAndSettle();
+    expect(find.text('first'), findsOneWidget);
+    await tester.tap(find.text('Thinking'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Plan:', findRichText: true), findsWidgets);
+  });
+
+  testWidgets('slim_lines_fit_a_narrow_screen_with_large_text', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final gateway = FakeGateway()
+      ..nextToolViews = const [
+        UiToolView(
+          ext: 'fs-tools',
+          ver: '1.0.0',
+          tool: 'read',
+          displayName: 'Read a file with a long name',
+          icon: 'file',
+          summary: '{args.path}',
+          builtin: true,
+        ),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        thinkingItem('a1', 'Plan.'),
+        toolItem('c1', name: 'read', argsJson: '{"path":"/a/b"}', done: false),
+      ]),
+      state: live(
+        slots: [slot('c1', name: 'read', status: 'waiting')],
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('Waiting for you'), findsOneWidget);
+  });
+
+  testWidgets('running_call_spins_without_expanding', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([toolItem('c1', done: false)]),
+      state: live(slots: [slot('c1', status: 'running')]),
+      settle: false,
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('Running'), findsOneWidget);
+    expect(find.byTooltip('Running'), findsOneWidget);
+  });
+
+  testWidgets('a_call_with_a_card_says_it_waits_for_you', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([toolItem('c1', done: false)]),
+      state: live(
+        slots: [slot('c1', taskId: 'task_1', status: 'sleeping')],
+      ),
+      approvals: [fsApproval(taskId: 'task_1')],
+    );
+    expect(find.text('Waiting for you'), findsOneWidget);
+    expect(find.text('Sleeping'), findsNothing);
   });
 
   testWidgets('thinking_row_expands', (tester) async {
