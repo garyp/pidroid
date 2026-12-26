@@ -1,7 +1,7 @@
 ---
 name: GitHub Actions from cloud sessions
 description: Read runs and job logs with gh api; workflow_dispatch needs main; test a workflow with a temporary branch push trigger
-last-checked: 2026-12-23
+last-checked: 2026-12-26
 ---
 
 - `gh api repos/garyp/pidroid/actions/runs?branch=<b>`, `.../runs/<id>/jobs` and `.../actions/jobs/<id>/logs` work,
@@ -24,3 +24,5 @@ last-checked: 2026-12-23
   (`cargo nextest archive -p <small crate>`) answer most questions.
 - The runner's Android SDK (`$ANDROID_HOME`) has `sdkmanager` under `cmdline-tools/latest/bin`, not on `PATH`
   (2026-12-22).
+- The runner's git is newer than a session's (2.56 against 2.43, 2026-12-26) and runs maintenance in the background,
+  which broke tests that compare `.git` and passed locally. A test that runs `git` sets `maintenance.auto=false`.
