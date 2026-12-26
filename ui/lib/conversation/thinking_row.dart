@@ -2,11 +2,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../safe_markdown.dart';
+import 'compact_row.dart';
 
 /// The model's thinking (app-test fix-ups Task 3), collapsed until the user expands it.
 ///
-/// The header is PiDroid's chrome: a `psychology_outlined` icon, `Thinking` (`Thinking…`
-/// while [streaming]) and the expand button. Expanded, [text] (runtime-reported Markdown)
+/// The header is one slim line of PiDroid's chrome, expanded by a tap anywhere on it: a
+/// `psychology_outlined` icon, `Thinking` (`Thinking…` while [streaming]) and the expand
+/// button. Expanded, [text] (runtime-reported Markdown)
 /// shows in an [AgentContentFrame], italic and in `onSurfaceVariant` as upstream draws
 /// thinking (pi-coding-agent 1.8.0 `assistant-message.js` L141–149: the `thinkingText`
 /// color, italic), then, when [redacted], PiDroid's note that the provider redacted some.
@@ -34,6 +36,8 @@ class ThinkingRow extends StatefulWidget {
 class _ThinkingRowState extends State<ThinkingRow> {
   bool _expanded = false;
 
+  void _toggle() => setState(() => _expanded = !_expanded);
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -41,22 +45,28 @@ class _ThinkingRowState extends State<ThinkingRow> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Icon(Icons.psychology_outlined, size: 18, color: muted),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                widget.streaming ? 'Thinking…' : 'Thinking',
-                style: theme.textTheme.labelLarge?.copyWith(color: muted),
-              ),
+        InkWell(
+          onTap: _toggle,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: compactRowHeight),
+            child: Row(
+              children: [
+                Icon(Icons.psychology_outlined, size: 16, color: muted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    widget.streaming ? 'Thinking…' : 'Thinking',
+                    style: theme.textTheme.labelLarge?.copyWith(color: muted),
+                  ),
+                ),
+                CompactExpandButton(
+                  expanded: _expanded,
+                  tooltip: _expanded ? 'Hide thinking' : 'Show thinking',
+                  onPressed: _toggle,
+                ),
+              ],
             ),
-            IconButton(
-              tooltip: _expanded ? 'Hide thinking' : 'Show thinking',
-              icon: Icon(_expanded ? Icons.expand_less : Icons.expand_more),
-              onPressed: () => setState(() => _expanded = !_expanded),
-            ),
-          ],
+          ),
         ),
         if (_expanded) ...[
           if (widget.text.isNotEmpty)

@@ -1,6 +1,6 @@
 ---
 id: pid-7zpp
-status: in_progress
+status: closed
 deps: [pid-40lr]
 links: [pid-lh4b, pid-0okq]
 created: 2026-12-18T14:54:02Z
@@ -21,3 +21,9 @@ Related: pid-lh4b (tool views seeing the row's expanded state). The Markdown exp
 
 Acceptance: a normal multi-tool turn shows the prompts, replies and surfaces with tool calls as compact rows rather than one card each; tapping a row shows all arguments, output and details as today; running, failed and waiting states remain visible without expanding.
 
+
+## Notes
+
+**2026-12-26T15:03:18Z**
+
+Done: each tool call and thinking block is one slim line (ui/lib/conversation/compact_row.dart, tool_row.dart, thinking_row.dart). Own choices, accepted by product review: 36 dp lines, no expand-all, no grouping of calls.

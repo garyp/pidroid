@@ -373,6 +373,8 @@ class _ConversationPageState extends State<ConversationPage> {
     final rows = overlay(conv, _live, _approvals, _proposals);
     final tracks = surfaceTracks(conv);
     final status = theme.textTheme.bodySmall;
+    // Tool calls and thinking with nothing under them: consecutive ones sit close together.
+    final lines = <Widget>{};
     final entries = <Widget>[
       if (conv.canLoadEarlier)
         Center(
@@ -382,7 +384,9 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final r in rows) _row(r, conv, tracks),
+      for (final r in rows)
+        if (_row(r, conv, tracks) case final entry)
+          _isActivityLine(r) ? (lines..add(entry)).last : entry,
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -428,17 +432,37 @@ class _ConversationPageState extends State<ConversationPage> {
             live: live,
           ),
         ),
-        Expanded(child: _feed(entries)),
+        Expanded(child: _feed(entries, lines)),
       ],
     );
   }
 
-  Widget _feed(List<Widget> entries) {
+  /// Whether [row] shows only a slim line: thinking, or a tool call with no card or surface.
+  bool _isActivityLine(ChatRow row) {
+    if (row.streaming != null) return false;
+    if (row.approvals.isNotEmpty || row.extensions.isNotEmpty) return false;
+    final item = row.item;
+    if (item == null) return true;
+    return switch (item.kind) {
+      UiItemKind.thinking => true,
+      UiItemKind.tool =>
+        renderUiCall(item) == null && codemodeRenders(item) == null,
+      _ => false,
+    };
+  }
+
+  Widget _feed(List<Widget> entries, Set<Widget> lines) {
     return ListView.separated(
       reverse: true,
       padding: const EdgeInsets.all(12),
       itemCount: entries.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      // Index 0 is the newest entry: the gap after i is between it and the one before it.
+      separatorBuilder: (_, i) {
+        final at = entries.length - 1 - i;
+        final close =
+            lines.contains(entries[at]) && lines.contains(entries[at - 1]);
+        return SizedBox(height: close ? 0 : 8);
+      },
       itemBuilder: (context, i) => entries[entries.length - 1 - i],
       // Keep each row's State when rows are added: a row's index shifts, its key does not
       // (api.flutter.dev `ListView.builder` `findItemIndexCallback`).
