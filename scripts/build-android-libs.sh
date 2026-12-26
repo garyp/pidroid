@@ -10,7 +10,8 @@
 # <abi>/libpidroid_codemode.so and <abi>/libpidroid_runtime.so, and nothing else (a dependency's cdylib such as
 # liboxc_sourcemap-*.so, which cargo-ndk copies too, is removed); <abis> is comma-separated (arm64-v8a,x86_64).
 # With `test-hooks` the library is built with that feature (the debug APK); without it, with
-# no features (the device build). Both are --release builds.
+# no features (the device build). Both are --release builds. The host tools that run here first (the bundler and the
+# prefill) are debug builds: they write the same bytes and compile several times faster.
 set -euo pipefail
 
 if [ $# -lt 2 ] || [ $# -gt 3 ] || { [ $# -eq 3 ] && [ "$3" != test-hooks ]; }; then
@@ -25,6 +26,10 @@ if [ $# -eq 3 ]; then
 fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/android-env.sh"
+# For the debug host tools, as scripts/test.sh sets them: no debug info or incremental caches.
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-symbols}"
 : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME, or ANDROID_HOME with the NDK installed under it (r30, 30.0.16248370)}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
@@ -49,7 +54,7 @@ fi
 # Android cargo step, so the core's build embeds it; the host binary is never packaged. The output is left untouched when
 # nothing changed, so a rebuild with no JS change does not rebuild the core.
 cd "$ROOT/core"
-cargo run --release -p pidroid-core --bin pidroid-prefill --features convert-child,in-process-runtime -- \
+cargo run -p pidroid-core --bin pidroid-prefill --features convert-child,in-process-runtime -- \
   "$ROOT/runtime-js/dist/base" "$ROOT/runtime-js/dist"
 [ -f "$ROOT/runtime-js/dist/base-cache/version" ] || { echo "build-android-libs: the prefill wrote no base-cache" >&2; exit 1; }
 

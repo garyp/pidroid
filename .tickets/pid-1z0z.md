@@ -1,6 +1,6 @@
 ---
 id: pid-1z0z
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-26T14:40:49Z
@@ -16,3 +16,9 @@ The 2.2.0 draft build (Release run 51928608962, 2026-12-26) took 85 minutes, 73 
 
 The cause of the cold build is recorded, and either the build is measurably shorter or a note says why it can't be.
 
+
+## Notes
+
+**2026-12-26T15:53:25Z**
+
+Cause (from the run logs; the cache API is refused in cloud sessions, so eviction is inferred): the release's Rust and mise caches were saved on main and gone two days later, while each PR run saved up to ~4.4 GB of the repository's 10 GB. PR checks no longer save the mise caches. The host tools (bundler and prefill) build in debug: locally, cold, 4.9 min instead of 12.6, with identical prefill and bundle output; on the runner they took about 33 of the 73 build minutes. Check the next release run's Build time.

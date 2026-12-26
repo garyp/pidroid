@@ -193,7 +193,7 @@ run() {
       rust_env
       cd "$ROOT/runtime-js"
       npm ci
-      (cd ../core && cargo build -p pidroid-bundle --features build --release)
+      (cd ../core && cargo build -p pidroid-bundle --features build)
       npm run build
       npm run build:conformance
       npm run typecheck

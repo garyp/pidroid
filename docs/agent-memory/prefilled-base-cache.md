@@ -9,5 +9,5 @@ last-checked: 2026-12-19
   archive", and tests that count converter calls fail: `source_install rollback_to_base_only_and_to_an_older_generation`
   asserts 2 builds and sees 3 (the base is built once more).
 - Fix: run the prefill as `scripts/test.sh` does, then rebuild the tests:
-  `cd core && cargo run --release -p pidroid-core --bin pidroid-prefill --features convert-child,in-process-runtime --
-  ../runtime-js/dist/base ../runtime-js/dist` (it needs a release build of pidroid-core, which is slow when cold).
+  `cd core && cargo run -p pidroid-core --bin pidroid-prefill --features convert-child,in-process-runtime --
+  ../runtime-js/dist/base ../runtime-js/dist` (it builds pidroid-core, which is slow when cold).
