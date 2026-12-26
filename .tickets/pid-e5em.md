@@ -26,3 +26,7 @@ From the final review and its re-review:
 **2026-12-16T12:06:19Z**
 
 M7 is obsolete: write_parked and src-parked are gone (the first-start replay, pid-2n3p).
+
+**2026-12-26T08:47:45Z**
+
+Owner, 2026-12-26: docs/release/known-limits.md now lists only major or surprising limits. M8 is covered by its 'Restore only backups you trust' entry; nothing more to record.

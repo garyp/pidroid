@@ -137,6 +137,12 @@
 - `docs/CHANGELOG.md` is written only when a release is cut, never with each PR: see "Changelog" in
   `docs/release/checklist.md`.
 
+## Known limits (owner, 2026-12-26)
+
+- `docs/release/known-limits.md` lists only the major unresolved issues and the things that would surprise the user
+  (mainly security, privacy, data loss and money), in short plain entries without internals.
+- It is not the bug backlog: minor bugs and unexpected behaviour a user is unlikely to notice go in tickets only.
+
 ## Git (owner, 2026-12-14)
 
 - To bring a PR branch up to date with main, rebase it onto main; don't merge main into it.

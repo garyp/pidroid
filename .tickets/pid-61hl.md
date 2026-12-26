@@ -22,3 +22,7 @@ A pending card with no input_digest does not stay beside the card for the rewrit
 **2026-12-25T23:31:51Z**
 
 For a release after 2.2.0. Listed in docs/release/known-limits.md (Extensions and skills).
+
+**2026-12-26T08:47:45Z**
+
+Owner, 2026-12-26: docs/release/known-limits.md now lists only major or surprising limits. The second approval card entry was removed from it; this ticket is the record.

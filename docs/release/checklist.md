@@ -41,7 +41,8 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   from, as `(pid-ab12, #123)`: those that apply, one or both.
 
   In the same PR, the agent checks `docs/release/known-limits.md` against the same changes and updates it for limits
-  added, changed or gone.
+  added, changed or gone. It is a short list of the major unresolved issues and the things that would surprise the
+  user (see "Known limits" in `AGENTS.md`), not the bug backlog: minor bugs go in tickets only.
 
   `scripts/changelog-section.sh <version>` prints the release notes' text. A `versionName` already on `main` but never
   released gets its entry the same way, followed by a manual "Release" run with `publish`.
