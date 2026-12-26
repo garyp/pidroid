@@ -444,7 +444,10 @@ impl Request {
         // The arguments, not the caller, say whether the agent runs: a request is made on the
         // conversation's path, and one with a prompt is granted on its run path.
         if path != path.family_root() {
-            return Err(bad(format!("a schedule is requested on {}", path.family_root())));
+            return Err(bad(format!(
+                "a schedule is requested on {}",
+                path.family_root()
+            )));
         }
         let target = match args.contains_key("prompt") {
             true => {
