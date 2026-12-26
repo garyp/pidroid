@@ -1,6 +1,6 @@
 ---
 id: pid-9lnh
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T08:27:37Z
@@ -23,3 +23,7 @@ The 2.2.0 version PR has docs/release/known-limits.md checked against every chan
 **2026-12-26T08:47:45Z**
 
 Owner, 2026-12-26: docs/release/known-limits.md now lists only major or surprising limits. The list was cut from 81 entries to 19; removed gaps are in tickets (pid-saob, pid-3vtt, pid-kzvg, pid-ck42 and the existing ones).
+
+**2026-12-26T14:49:46Z**
+
+Done in PR #227 (the 2.2.0 changelog and known limits), released in v2.2.0.

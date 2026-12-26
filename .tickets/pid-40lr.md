@@ -1,6 +1,6 @@
 ---
 id: pid-40lr
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-24T15:46:38Z
@@ -70,3 +70,7 @@ Owner, 2026-12-26, on the checks with the PiDroid dev app before 2.2.0: "I want 
 **2026-12-26T08:50:54Z**
 
 2026-12-26: pid-1xts (draft release step trial) no longer gates 2.2.0; it is priority 2 and stays open.
+
+**2026-12-26T14:49:46Z**
+
+2.2.0 released on 2026-12-26, tag v2.2.0 (188fcb44cfb7f59b548b5246dd23abcc368f55be). Unfinished and moved out of this epic (no parent): pid-1xts, pid-2vpx, pid-tfxo, pid-7lb3, pid-ef0m, pid-fj19, pid-ftvn, pid-ipil, pid-u32i, pid-unzz. pid-cqll was closed unchecked (see the note above).
