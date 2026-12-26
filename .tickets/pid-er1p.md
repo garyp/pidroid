@@ -1,6 +1,6 @@
 ---
 id: pid-er1p
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-26T18:21:16Z
