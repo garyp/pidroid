@@ -1,5 +1,5 @@
 // A stand-in for github.com and api.github.com, for device checks that need no account: git smart HTTP (the runtime
-// tests' fixture over `git http-backend`) and the few pull request calls the `git` tool makes. A debug build sends
+// tests' fixture over `git http-backend`) and the few pull request calls the `git` and `github` tools make. A debug build sends
 // its GitHub traffic here after `pidroid-debug://github-mock?port=N` (see `tunnel.mjs`).
 //
 //   node scripts/emulator/mock-github.mjs [port] [token] [owner/repo] [checkout]

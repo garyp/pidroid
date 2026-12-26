@@ -60,11 +60,15 @@ async function readJson(res: Response): Promise<any> {
   }
 }
 
-/** What GitHub's error answer says: its `message`, then each of its `errors`' messages. */
+/** What GitHub's error answer says: its `message`, then each of its `errors`. */
 function said(json: any): string {
   const errors: unknown[] = Array.isArray(json?.errors) ? json.errors : [];
-  const parts = [json?.message, ...errors.map(e => (e as { message?: unknown } | null)?.message)];
-  const text = parts.filter(p => typeof p === "string").join(" ");
+  const details = errors.map(e => {
+    const { message, field, code } = (e ?? {}) as Record<string, unknown>;
+    // A validation error may give only which field it refused, and how.
+    return typeof message === "string" ? message : [field, code].filter(p => typeof p === "string").join(" ");
+  });
+  const text = [json?.message, ...details].filter(p => typeof p === "string" && p !== "").join(" ");
   return text === "" ? "" : `: ${cut(text, MAX_ERROR_CHARS)}`;
 }
 

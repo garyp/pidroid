@@ -116,6 +116,8 @@ test("bad_arguments_are_refused_with_no_request_and_no_card", async () => {
         { ...open, repository: "o/demo/pulls" },
         { ...open, repository: "o/demo?x" },
         { ...open, head: "" },
+        { ...open, head: "a b" },
+        { ...open, base: "x".repeat(201) },
         { ...open, base: undefined },
         { ...open, title: "  " },
         { ...open, number: 3 },
@@ -149,6 +151,17 @@ test("says_what_github_said", async () => {
     async () => {
       const r = await run(update);
       assert.ok(r.isError && r.text.includes("403") && r.text.includes("Settings → Secrets"), r.text);
+    },
+  );
+});
+
+test("a_git_suffix_is_dropped_and_a_bare_error_names_its_field", async () => {
+  assert.equal(declared({ ...open, repository: "o/demo.git" })[0].args.url, "https://api.github.com/repos/o/demo/pulls");
+  await withGitHub(
+    () => [422, { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] }],
+    async () => {
+      const r = await run(open);
+      assert.ok(r.text.includes("head invalid"), r.text);
     },
   );
 });

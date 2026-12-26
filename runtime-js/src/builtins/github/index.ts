@@ -35,9 +35,14 @@ function isRepository(v: unknown): v is string {
 
 const isText = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 
+/** Whether `v` can name a branch on a card: no spaces or control characters, and short enough that the card shows it. */
+const isBranch = (v: unknown): v is string => typeof v === "string" && /^[^\s\x00-\x1f\x7f]{1,200}$/.test(v);
+
 /** What `args` ask for, or why they are refused. */
 function plan(args: Record<string, unknown>): Plan | string {
-  const { op, repository, head, base, number, title, body } = args;
+  const { op, head, base, number, title, body } = args;
+  // As a remote's address ends it: the API's path does not take the suffix.
+  const repository = typeof args.repository === "string" ? args.repository.replace(/\.git$/, "") : args.repository;
   const takes = typeof op === "string" && Object.hasOwn(TAKES, op) ? TAKES[op] : undefined;
   if (takes === undefined) return `op is ${OPEN} or ${UPDATE}.`;
   const extra = Object.keys(args).find(k => k !== "op" && k !== "repository" && args[k] !== undefined && !takes.includes(k));
@@ -48,8 +53,8 @@ function plan(args: Record<string, unknown>): Plan | string {
   const text = { ...(title === undefined ? {} : { title: title.trim() }), ...(body === undefined ? {} : { body }) };
   const pulls = `${API}/repos/${repository}/pulls`;
   if (op === OPEN) {
-    if (!isText(head)) return `${OPEN} needs head, the branch with the changes, already pushed.`;
-    if (!isText(base)) return `${OPEN} needs base, the branch to merge into (usually the default branch).`;
+    if (!isBranch(head)) return `${OPEN} needs head, the branch with the changes, already pushed.`;
+    if (!isBranch(base)) return `${OPEN} needs base, the branch to merge into (usually the default branch).`;
     if (title === undefined) return `${OPEN} needs a title.`;
     return {
       method: "POST",
@@ -112,7 +117,7 @@ const tool = defineTool({
       // GitHub refuses a second pull request for a branch with a validation error that does not name the first.
       const hint =
         e.status === 422 && made.method === "POST"
-          ? ` If the branch already has an open pull request, change it with op: "${UPDATE}" and its number.`
+          ? ` Check that head is pushed. If the branch already has an open pull request, change that one with op: "${UPDATE}" and its number.`
           : "";
       return failure(`${e.message}${hint}`);
     }
