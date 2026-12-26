@@ -22,7 +22,7 @@ Testing before a merge stays lean (owner, 2026-12-26): only the usual PR checks 
 
 ## Groups
 
-- Approvals: pid-b9p5, pid-mbyo, pid-tdtg, pid-2jgo, pid-mdii, pid-js91, pid-gbuu (GitHub tool, design first, with pid-2jgo).
+- Approvals: pid-b9p5, pid-mbyo, pid-tdtg, pid-2jgo, pid-mdii, pid-js91, pid-gbuu (GitHub tool, with pid-2jgo, after pid-jbtb and pid-adkm), pid-adkm (a built-in name clash leaves only that extension off).
 - Conversation: pid-7zpp, pid-0okq, pid-0ec5, pid-j75v, pid-pu1y.
 - Own code: pid-b99w, pid-d25a, pid-xeuj, pid-rbvd, pid-jbtb, pid-8ljx (rename delete_file and move_file).
 
