@@ -74,7 +74,7 @@ to one with no `v<versionName>` tag, the "Release" workflow (`.github/workflows/
 A manual run ("Run workflow", from any branch) builds and checks the same APK as a workflow artifact (kept 7 days),
 with no release. With `publish` set, on `main`, it drafts the release of the current `versionName` if that is not
 published: for a failed release run, or after a fix to the code of a draft. A new draft replaces the version's
-older one, notes and all. Delete the draft of a version you give up.
+older one, notes and all. Ask the owner to delete the draft of a version you give up.
 
 ## 3. Publish (while the draft builds)
 
@@ -82,7 +82,9 @@ Only the owner can publish: a cloud session is refused ("releases is not permitt
 both of the owner's steps in one message, as soon as the draft is saved:
 
 1. Try the signed draft on the phone: export a backup, install the APK over the last release, and send a message.
-2. Tap "Publish release" once you say the released commit's tests have passed.
+2. Tap "Publish release" once the agent says the released commit's tests have passed.
+
+A new draft replaces the tried one, so it needs a new phone trial.
 
 The released commit is the one the "Release" run built: the version PR's merge commit
 (`gh api repos/garyp/pidroid/pulls/<pr> --jq .merge_commit_sha`), or, after a manual run with `publish`, that run's
