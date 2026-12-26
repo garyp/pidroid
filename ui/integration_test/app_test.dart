@@ -3213,7 +3213,7 @@ describe("$name", () => {
   pidroidTest('model_picker_reaches_model', (tester) async {
     // J22: the status row's model segment opens the model picker; the pick (an **A** model other
     // than the default J1 set) reaches the model's requests, and the segment shows A's badge and,
-    // after an answer, the model's context window.
+    // after an answer, the context use as a percentage of the model's window.
     final a = (await journeyRows(RustGateway())).a;
     final model = (await aModels())[1];
     final level = model.thinkingLevels.last;
@@ -3233,13 +3233,14 @@ describe("$name", () => {
     final before = _answers().length;
     await send(tester, 'pidroid-probe:${model.id}');
     await waitAnswer(tester, before, 'Probe found');
-    final window = formatTokens(model.contextWindow.toInt());
+    // The row gives a percentage only when the window is known (the token count alone otherwise).
+    final percentage = RegExp(r' · (<1|\d+)%$');
     await waitFor(
       tester,
       find.descendant(
         of: find.byType(UiSlotRow),
         matching: find.byWidgetPredicate(
-          (w) => w is Text && (w.data?.endsWith('/ $window') ?? false),
+          (w) => w is Text && percentage.hasMatch(w.data ?? ''),
         ),
       ),
       timeout: const Duration(seconds: 10),
