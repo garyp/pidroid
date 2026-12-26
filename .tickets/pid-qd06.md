@@ -24,3 +24,9 @@ Licenses such as MIT, BSD and Apache-2.0 require the notice text to ship with th
 
 Every shipped npm, Rust, Android and vendored component has its license text and copyright notice on the About page, including QuickJS, the Anytype AAR, AndroidX, kotlinx and the code ported from pi-coding-agent; the notices build fails when one is missing. Shown on a run.cloud emulator.
 
+
+## Notes
+
+**2026-12-26T09:19:18Z**
+
+Also left from the Phase 4b plan's license step (now that PiDroid is Apache-2.0, pid-lkix): a PiDroid entry in the About page's notices, and deciding whether cargo deny should check licenses (core/deny.toml, Phase 4 Decision 24).
