@@ -19,15 +19,14 @@ class Arming {
 /// tap, does not take that tap.
 ///
 /// "Fully on screen" is checked after each frame against the screen and every enclosing
-/// viewport (no visibility package): the card's whole box shows, or, for a card taller than
-/// the space it scrolls in, it fills that space. A card with [armsAtEnd] taller than the space
+/// viewport (no visibility package): the card's whole box shows, or, for a card taller than the
+/// space it scrolls in, it fills that space. A card with [armsAtEnd] taller than the space
 /// counts instead only when its end (where the buttons are) shows and takes at least half of
-/// the space. A card in a hidden tab ([Visibility.of]) or
-/// under another route ([ModalRoute.isCurrentOf]) is not on screen, nor is one whose route is
-/// still animating in, nor any card while the app is not resumed: an unfinished count stops
-/// then, and starts again from the next frame in which the card is fully on screen. The check
-/// runs only on frames that happen anyway; it schedules one only when the app comes back to the
-/// front.
+/// the space. A card in a hidden tab ([Visibility.of]) or under another route
+/// ([ModalRoute.isCurrentOf]) is not on screen, nor is one whose route is still animating in,
+/// nor any card while the app is not resumed: an unfinished count stops then, and starts again
+/// from the next frame in which the card is fully on screen. The check runs only on frames that
+/// happen anyway; it schedules one only when the app comes back to the front.
 ///
 /// It also holds the overlay shield ([CardShield]) on [shieldHost] while the card is on stage
 /// (its tab shows and its route is current), not merely while it is built: the shell keeps

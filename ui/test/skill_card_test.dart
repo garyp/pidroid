@@ -153,6 +153,44 @@ void main() {
     );
   });
 
+  // Add installs the whole skill: a tall card takes a tap only at its end.
+  testWidgets('a_tall_skill_card_arms_only_at_its_end', (tester) async {
+    tester.view.physicalSize = const Size(400, 300);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            controller: scroll,
+            child: SkillCard(
+              proposal: _proposal(),
+              gateway: FakeGateway(),
+              host: FakeHost(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final add = find.widgetWithText(FilledButton, 'Add');
+    VoidCallback? onAdd() => tester.widget<FilledButton>(add).onPressed;
+    // It fills the screen, with its end further down.
+    scroll.jumpTo(50);
+    expect(scroll.position.maxScrollExtent, greaterThan(100));
+    await tester.pump();
+    await tester.pump(Arming.delay * 2);
+    await tester.pump();
+    expect(onAdd(), isNull);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pump();
+    await tester.pump(Arming.delay);
+    await tester.pump();
+    expect(onAdd(), isNotNull);
+  });
+
   testWidgets('inbox_lists_skill_proposals', (tester) async {
     final gateway = FakeGateway();
     await _pump(
