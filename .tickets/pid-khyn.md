@@ -1,6 +1,6 @@
 ---
 id: pid-khyn
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-26T18:36:32Z

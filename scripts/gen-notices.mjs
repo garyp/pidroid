@@ -11,9 +11,10 @@
 //     `--android-libraries` (`group:name:version`, one a line). `io.flutter` is left to Flutter, whose
 //     `LicenseRegistry` also carries the pub packages;
 //   - COMPONENTS: what ships inside or beside those packages and no package list names.
-//   A crate's or npm package's text is the license files at its root; where it has none, scripts/notices/packages.json
-//   names the text, taken from its repository. An Android library's text comes from packages.json or ANDROID_APACHE.
-//   The build fails when anything has no license text.
+//   A crate's or npm package's text is the license files at its root. Where it has none, the text is written from
+//   what the package declares: Apache-2.0 (PiDroid's LICENSE) if it offers it, else the MIT license with its authors.
+//   An Android library's text comes from ANDROID_TEXTS. scripts/notices/ holds the texts no package data supplies.
+//   The build fails when anything else has no license text.
 // - ui/assets/about/known-limits.md: a copy of docs/release/known-limits.md, shown in the app (G3).
 // - ui/assets/about/changelog.md: a copy of docs/CHANGELOG.md, the What's new page.
 //
@@ -36,8 +37,24 @@ const LIMITS = path.join(ROOT, "ui/assets/about/known-limits.md");
 const CHANGELOG_SRC = path.join(ROOT, "docs/CHANGELOG.md");
 const CHANGELOG = path.join(ROOT, "ui/assets/about/changelog.md");
 const VENDORED = path.join(ROOT, "scripts/notices");
-// Android library groups published under Apache-2.0 (each POM's `licenses`), whose AARs and JARs carry no notice.
-const ANDROID_APACHE = /^(androidx\..+|org\.jetbrains(\..+)?|com\.google\.guava|org\.jspecify)$/;
+// The license of each Android library group, whose AARs and JARs carry no notice (each POM's `licenses`).
+const ANDROID_TEXTS = [
+  [/^(androidx\..+|org\.jetbrains(\..+)?|com\.google\.guava|org\.jspecify|com\.getkeepsafe\.relinker)$/, () => apache()],
+  // https://github.com/anyproto/anytype-kotlin/blob/main/LICENSE.md
+  [/^io\.anytype\.apibridge$/, () => vendored("anytype.txt")],
+];
+const MIT = `Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;
 const RUST_ROOTS = ["pidroid-core", "pidroid-runtime", "pidroid-convert", "pidroid-codemode"];
 const TARGET = "aarch64-linux-android";
 // A package's license files: LICENSE, LICENCE, COPYING, NOTICE, UNLICENSE and their variants
@@ -95,7 +112,7 @@ function rustPackages(crateDirs) {
     if (p.license_file && !texts.some((t) => t.name === path.basename(p.license_file))) {
       texts.push({ name: path.basename(p.license_file), text: fs.readFileSync(path.join(dir, p.license_file), "utf8").trimEnd() });
     }
-    out.push({ eco: "crate", name: p.name, label: `${p.name} ${p.version} (crate, ${p.license ?? "license not stated"})`, texts });
+    out.push({ name: p.name, license: p.license, authors: p.authors, label: `${p.name} ${p.version} (crate, ${p.license ?? "license not stated"})`, texts });
   }
   return out;
 }
@@ -123,12 +140,16 @@ function npmPackages() {
     const pkg = JSON.parse(fs.readFileSync(path.join(dep.path, "package.json"), "utf8"));
     return pkg.os !== undefined || pkg.cpu !== undefined;
   };
-  return [...found.values()].filter((p) => !forOnePlatform(p)).map(({ name, dep }) => ({
-    eco: "npm",
-    name,
-    label: `${name} ${dep.version} (npm, ${typeof dep.license === "string" ? dep.license : "license not stated"})`,
-    texts: licenseFiles(dep.path),
-  }));
+  return [...found.values()].filter((p) => !forOnePlatform(p)).map(({ name, dep }) => {
+    const { author } = JSON.parse(fs.readFileSync(path.join(dep.path, "package.json"), "utf8"));
+    return {
+      name,
+      license: typeof dep.license === "string" ? dep.license : undefined,
+      authors: [typeof author === "string" ? author : author?.name].filter(Boolean),
+      label: `${name} ${dep.version} (npm, ${typeof dep.license === "string" ? dep.license : "license not stated"})`,
+      texts: licenseFiles(dep.path),
+    };
+  });
 }
 
 /** `{label, texts}` for each Android library of the release runtime classpath. */
@@ -140,8 +161,8 @@ function androidPackages(list) {
     .filter((line) => line && !line.startsWith("io.flutter:") && !/-bom:/.test(line))
     .map((coords) => {
       const [group, name, version] = coords.split(":");
-      const texts = ANDROID_APACHE.test(group) ? [vendored("apache-2.0.txt")] : [];
-      return { eco: "android", name: `${group}:${name}`, label: `${group}:${name} ${version} (Android library)`, texts };
+      const texts = ANDROID_TEXTS.filter(([groups]) => groups.test(group)).map(([, text]) => text());
+      return { label: `${group}:${name} ${version} (Android library)`, texts };
     });
 }
 
@@ -154,14 +175,19 @@ function comment(file) {
   return { name: path.basename(file), text: text.slice(2, -2).trim() };
 }
 
-/** Gives each package without license files of its own the text scripts/notices/packages.json names for it. */
-function addVendoredTexts(packages) {
-  const entries = JSON.parse(fs.readFileSync(path.join(VENDORED, "packages.json"), "utf8"));
+const apache = () => read(path.join(ROOT, "LICENSE"));
+const mit = (holders) => ({ name: "LICENSE", text: `MIT License\n\nCopyright (c) ${holders}\n\n${MIT}` });
+
+/** Gives each crate or npm package without a license text the one its declared license and authors give. */
+function addDeclaredTexts(packages) {
   for (const p of packages) {
     // A COPYRIGHT or NOTICE file alone is not a license text.
     if (p.texts.some((t) => !/^(copyright|notice)/i.test(t.name))) continue;
-    const entry = entries.find((e) => e[p.eco] && new RegExp(e[p.eco]).test(p.name));
-    if (entry) p.texts = [...p.texts, vendored(entry.file)];
+    // The choices of an `A OR B` (or `A/B`) expression; an `AND` expression stays whole and matches neither.
+    const offered = (p.license ?? "").replace(/^\(([^()]*)\)$/, "$1").split(/\s+OR\s+|\s*\/\s*/);
+    if (offered.includes("Apache-2.0")) p.texts = [...p.texts, apache()];
+    else if (offered.includes("MIT")) p.texts = [...p.texts, mit(p.authors.join(", ") || `the ${p.name} authors`)];
+    else p.texts = [];
   }
 }
 
@@ -169,16 +195,17 @@ function addVendoredTexts(packages) {
 function components(crateDirs) {
   const crate = (name) => crateDirs.get(name) ?? fail(`no crate ${name}`);
   return [
-    ["PiDroid (Apache-2.0)", read(path.join(ROOT, "LICENSE"))],
+    ["PiDroid (Apache-2.0)", apache()],
     // Compiled from the sources inside rquickjs-sys, whose own license does not cover it.
     ["QuickJS (C, compiled into rquickjs-sys, MIT)", read(path.join(crate("rquickjs-sys"), "quickjs/LICENSE"))],
     ["QuickJS Unicode tables (Unicode-3.0)", comment(path.join(crate("rquickjs-sys"), "quickjs/libunicode-table.h"))],
-    // Code ported into these crates from other projects; the published crates leave the notices out.
+    // Code ported into these crates from other projects; the published crates leave the notices out. Each file is
+    // the repository's THIRD-PARTY-LICENSE at the pinned version.
     ["Code ported into Oxc (various)", vendored("oxc-third-party.txt")],
     ["Code ported into Rolldown (various)", vendored("rolldown-third-party.txt")],
     // The helpers of @oxc-project/runtime, embedded in rolldown_plugin_oxc_runtime.
     ["Babel runtime helpers (MIT)", vendored("babel.txt")],
-    ["Rust standard library (MIT OR Apache-2.0)", vendored("rust-std.txt"), vendored("apache-2.0.txt")],
+    ["Rust standard library (MIT OR Apache-2.0)", mit("The Rust Project Contributors"), apache()],
     // The data inside the psl crate, whose own license covers only its code.
     ["Public Suffix List, https://publicsuffix.org/list/ (data inside psl, MPL-2.0)", vendored("mpl-2.0.txt")],
     ["pi-coding-agent (code and documentation ported into PiDroid, MIT)", read(path.join(ROOT, "runtime-js/agent-docs/LICENSE-pi-coding-agent.md"))],
@@ -188,13 +215,14 @@ function components(crateDirs) {
 
 function notices(androidList) {
   const crateDirs = new Map();
-  const listed = [...rustPackages(crateDirs), ...npmPackages(), ...androidPackages(androidList)];
-  addVendoredTexts(listed);
+  const declared = [...rustPackages(crateDirs), ...npmPackages()];
+  addDeclaredTexts(declared);
+  const listed = [...declared, ...androidPackages(androidList)];
   const packages = [...listed, ...components(crateDirs)].sort((a, b) =>
     a.label < b.label ? -1 : a.label > b.label ? 1 : 0,
   );
   const bare = packages.filter((p) => !p.texts.length).map((p) => `  ${p.label}`);
-  if (bare.length) fail(`no license text (add one to scripts/notices/packages.json):\n${bare.join("\n")}`);
+  if (bare.length) fail(`no license text (see ANDROID_TEXTS and addDeclaredTexts):\n${bare.join("\n")}`);
   const ids = new Map();
   const texts = [];
   const lines = [];
