@@ -27,3 +27,7 @@ No approval, extension, source or skill card repeats its summary by the buttons;
 **2026-12-26T14:56:07Z**
 
 2.3.0 release note: "Long approval and install cards no longer repeat what you are approving next to the buttons. The buttons still turn on only once you have scrolled to the end of the card." A tall picker card keeps 'Items selected: N' by the buttons (it is a count, not repeated text). Skill and source cards taller than the screen now also turn their buttons on only at the end. Not yet shown on a run.cloud emulator.
+
+**2026-12-26T16:44:59Z**
+
+Shown on a run.cloud emulator (debug build): a tall agent-run approval card has no repeated summary by its buttons; in the Inbox they stay disabled until the card's end is shown, then turn on.
