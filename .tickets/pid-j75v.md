@@ -24,3 +24,7 @@ A run whose handler throws shows "Failed" in its row, and an aborted run shows "
 **2026-12-24T15:46:39Z**
 
 2.0.0 is released and run rows ship in 2.1.0, so the acceptance criteria ask for a migration from 2.1.0.
+
+**2026-12-26T07:58:47Z**
+
+2026-12-26 (2.3.0 planning): this ships after 2.2.0, so the migration is from the format 2.2.0 writes (AGENTS.md, Data compatibility: one migration from the last release). Before the merge, the migration's own test is enough; the update on an emulator is a release check (owner, 2026-12-26).
