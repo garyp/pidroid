@@ -4935,6 +4935,19 @@ impl SseDecode for Option<crate::ui::api::types::UiPackageReview> {
     }
 }
 
+impl SseDecode for Option<crate::ui::api::types::UiRunOutcome> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiRunOutcome>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::ui::api::types::UiRunRow> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6221,6 +6234,18 @@ impl SseDecode for crate::ui::api::types::UiRunNotice {
     }
 }
 
+impl SseDecode for crate::ui::api::types::UiRunOutcome {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::ui::api::types::UiRunOutcome::Failed,
+            1 => crate::ui::api::types::UiRunOutcome::Stopped,
+            _ => unreachable!("Invalid variant for UiRunOutcome: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::ui::api::types::UiRunRow {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6229,12 +6254,15 @@ impl SseDecode for crate::ui::api::types::UiRunRow {
         let mut var_command = <Option<String>>::sse_decode(deserializer);
         let mut var_args = <String>::sse_decode(deserializer);
         let mut var_action = <Option<String>>::sse_decode(deserializer);
+        let mut var_outcome =
+            <Option<crate::ui::api::types::UiRunOutcome>>::sse_decode(deserializer);
         return crate::ui::api::types::UiRunRow {
             task_id: var_taskId,
             ext: var_ext,
             command: var_command,
             args: var_args,
             action: var_action,
+            outcome: var_outcome,
         };
     }
 }
@@ -8360,6 +8388,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiRunNotice>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiRunOutcome {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Failed => 0.into_dart(),
+            Self::Stopped => 1.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiRunOutcome
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiRunOutcome>
+    for crate::ui::api::types::UiRunOutcome
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiRunOutcome {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiRunRow {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -8368,6 +8417,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiRunRow {
             self.command.into_into_dart().into_dart(),
             self.args.into_into_dart().into_dart(),
             self.action.into_into_dart().into_dart(),
+            self.outcome.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9706,6 +9756,16 @@ impl SseEncode for Option<crate::ui::api::types::UiPackageReview> {
     }
 }
 
+impl SseEncode for Option<crate::ui::api::types::UiRunOutcome> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiRunOutcome>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::ui::api::types::UiRunRow> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -10546,6 +10606,22 @@ impl SseEncode for crate::ui::api::types::UiRunNotice {
     }
 }
 
+impl SseEncode for crate::ui::api::types::UiRunOutcome {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::ui::api::types::UiRunOutcome::Failed => 0,
+                crate::ui::api::types::UiRunOutcome::Stopped => 1,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::ui::api::types::UiRunRow {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -10554,6 +10630,7 @@ impl SseEncode for crate::ui::api::types::UiRunRow {
         <Option<String>>::sse_encode(self.command, serializer);
         <String>::sse_encode(self.args, serializer);
         <Option<String>>::sse_encode(self.action, serializer);
+        <Option<crate::ui::api::types::UiRunOutcome>>::sse_encode(self.outcome, serializer);
     }
 }
 

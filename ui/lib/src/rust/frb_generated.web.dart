@@ -138,6 +138,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw);
 
   @protected
+  UiRunOutcome dco_decode_box_autoadd_ui_run_outcome(dynamic raw);
+
+  @protected
   UiRunRow dco_decode_box_autoadd_ui_run_row(dynamic raw);
 
   @protected
@@ -325,6 +328,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiPackageReview? dco_decode_opt_box_autoadd_ui_package_review(dynamic raw);
+
+  @protected
+  UiRunOutcome? dco_decode_opt_box_autoadd_ui_run_outcome(dynamic raw);
 
   @protected
   UiRunRow? dco_decode_opt_box_autoadd_ui_run_row(dynamic raw);
@@ -529,6 +535,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRunNotice dco_decode_ui_run_notice(dynamic raw);
+
+  @protected
+  UiRunOutcome dco_decode_ui_run_outcome(dynamic raw);
 
   @protected
   UiRunRow dco_decode_ui_run_row(dynamic raw);
@@ -739,6 +748,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRendererMessage sse_decode_box_autoadd_ui_renderer_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiRunOutcome sse_decode_box_autoadd_ui_run_outcome(
     SseDeserializer deserializer,
   );
 
@@ -986,6 +1000,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiRunOutcome? sse_decode_opt_box_autoadd_ui_run_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiRunRow? sse_decode_opt_box_autoadd_ui_run_row(SseDeserializer deserializer);
 
   @protected
@@ -1214,6 +1233,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRunNotice sse_decode_ui_run_notice(SseDeserializer deserializer);
+
+  @protected
+  UiRunOutcome sse_decode_ui_run_outcome(SseDeserializer deserializer);
 
   @protected
   UiRunRow sse_decode_ui_run_row(SseDeserializer deserializer);
@@ -1452,6 +1474,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_renderer_message(
     UiRendererMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_run_outcome(
+    UiRunOutcome self,
     SseSerializer serializer,
   );
 
@@ -1780,6 +1808,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_run_outcome(
+    UiRunOutcome? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_run_row(
     UiRunRow? self,
     SseSerializer serializer,
@@ -2072,6 +2106,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_run_notice(UiRunNotice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_run_outcome(UiRunOutcome self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_run_row(UiRunRow self, SseSerializer serializer);

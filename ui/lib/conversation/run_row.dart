@@ -5,26 +5,32 @@ import '../src/rust/ui/api/types.dart';
 import 'tool_view.dart' show oneLine;
 
 /// How an extension run's row reads its state: [waiting] while one of its approval cards
-/// is pending, [running] while its run has not ended, else [done].
-enum RunRowStatus { running, waiting, done }
+/// is pending, [running] while its run has not ended, then [failed] or [stopped] if it ended
+/// so, else [done].
+enum RunRowStatus { running, waiting, failed, stopped, done }
 
 /// The status of run [run]: its pending cards ([approvals]) first, then whether Rust still
-/// holds the run ([liveRuns], `UiSlots.liveRuns`).
+/// holds the run ([liveRuns], `UiSlots.liveRuns`), then how it ended ([UiRunRow.outcome]).
 RunRowStatus runRowStatus(
   UiRunRow run,
   List<UiApproval> approvals,
   List<String> liveRuns,
 ) {
   if (approvals.isNotEmpty) return RunRowStatus.waiting;
-  return liveRuns.contains(run.taskId)
-      ? RunRowStatus.running
-      : RunRowStatus.done;
+  if (liveRuns.contains(run.taskId)) return RunRowStatus.running;
+  return switch (run.outcome) {
+    UiRunOutcome.failed => RunRowStatus.failed,
+    UiRunOutcome.stopped => RunRowStatus.stopped,
+    null => RunRowStatus.done,
+  };
 }
 
 /// The words of [status] on the row.
 String runStatusText(RunRowStatus status) => switch (status) {
   RunRowStatus.running => 'Running',
   RunRowStatus.waiting => 'Waiting for approval',
+  RunRowStatus.failed => 'Failed',
+  RunRowStatus.stopped => 'Stopped',
   RunRowStatus.done => 'Done',
 };
 
@@ -59,8 +65,9 @@ class RunRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final args = oneLine(run.args);
-    // The icon and the status are PiDroid's (from the run's cards and Rust's record of live
-    // runs); the headline and args are what the runtime wrote, so they sit in the agent box.
+    // The icon and the status words are PiDroid's; the headline and args are what the runtime
+    // wrote, so they sit in the agent box. Failed and Stopped rest on the runtime's report:
+    // it can mark a run so, but cannot make a failed one read Done.
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(

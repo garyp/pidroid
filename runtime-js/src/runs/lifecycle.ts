@@ -35,7 +35,7 @@ import { bindCall, bindSignal, gateCall } from "../approvals.ts";
 import type { GateOutcome } from "../approvals.ts";
 import { hostCall } from "../host.ts";
 import type { NotifyLevel, RunContext } from "../pidroid/ui.ts";
-import { conversationCalls } from "./conversation.ts";
+import { appendRunEnd, conversationCalls } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
 import { dialogs } from "./dialogs.ts";
 import { memoCalls } from "./memo.ts";
@@ -213,12 +213,18 @@ export const RunTask = defineTask<RunInput, RunState, null>({
         );
         return;
       }
-      await runtime.commit(() => ({ status: "terminal", outcome: pass.outcome }), context);
+      await runtime.commit(async tx => {
+        if (pass.outcome.status === "failed") await appendRunEnd(tx, runtime.conversationId, String(task.id), "failed");
+        return { status: "terminal", outcome: pass.outcome };
+      }, context);
       await endRun(String(task.id));
     },
   },
   abort: async (task, runtime, context) => {
-    await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+    await runtime.commit(async tx => {
+      await appendRunEnd(tx, runtime.conversationId, String(task.id), "stopped");
+      return { status: "terminal", outcome: { status: "aborted" } };
+    }, context);
     await endRun(String(task.id));
   },
 });
