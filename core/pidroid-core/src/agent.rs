@@ -5374,7 +5374,7 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         }
         match load_version(settings, parts, &v).await {
             Loaded::Ok { warning } => {
-                if let Err(e) = record_warning(settings, &v, warning.as_deref()) {
+                if let Err(e) = record_warning(settings, &v, warning.as_ref()) {
                     log::error!(target: "pidroid::agent", "recording a load error: {e}");
                 }
             }
@@ -5439,7 +5439,7 @@ impl Drop for Activating<'_> {
 enum Loaded {
     /// It loaded. `warning`: what the runtime ignores of it, for its author; Settings shows it
     /// as the version's load error.
-    Ok { warning: Option<String> },
+    Ok { warning: Option<Warning> },
     /// It failed on its own: the reason for its load error and notice.
     Failed(String),
     /// Not loaded this time, through no fault of its own (the converter was busy, timed out or
@@ -5541,8 +5541,8 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             let list = |key: &str| {
                 serde_json::from_value::<Vec<String>>(installed[key].clone()).unwrap_or_default()
             };
-            let mut warnings = list("warnings");
-            warnings.extend(renamed_tool_warning(&v.name, &former, &list("tools")));
+            let warnings = list("warnings");
+            let renamed = renamed_tool_warning(&v.name, &former, &list("tools"));
             match settings.ext_tools.set(&v.name, &v.version, list("tools")) {
                 Ok(()) => {
                     if settings.ext_tools.set_wraps(&v.name, list("wraps")) {
@@ -5550,8 +5550,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
                         settings.extensions.touch();
                     }
                     Loaded::Ok {
-                        warning: (!warnings.is_empty())
-                            .then(|| ext_error_text(&warnings.join(" "))),
+                        warning: Warning::of(&warnings, renamed.as_deref()),
                     }
                 }
                 Err(reason) => {
@@ -5598,6 +5597,31 @@ fn renamed_tool_warning(name: &str, former: &[(&str, &str)], own: &[String]) -> 
         old.join(" and "),
         new.join(" and "),
     ))
+}
+
+/// What to tell the user about a version that loaded.
+struct Warning {
+    text: String,
+    /// The runtime refused something the extension does; otherwise its code only looks out of
+    /// date.
+    stopped: bool,
+}
+
+impl Warning {
+    /// The runtime's `refused` warnings, then `outdated`. Each part is cut on its own
+    /// ([`ext_error_text`]), so a long one never cuts off the other.
+    fn of(refused: &[String], outdated: Option<&str>) -> Option<Warning> {
+        let stopped = !refused.is_empty();
+        let parts: Vec<String> = stopped
+            .then(|| ext_error_text(&refused.join(" ")))
+            .into_iter()
+            .chain(outdated.map(ext_error_text))
+            .collect();
+        (!parts.is_empty()).then(|| Warning {
+            text: parts.join(" "),
+            stopped,
+        })
+    }
 }
 
 /// Why an installed extension named like one of this build's built-ins stays off.
@@ -5713,7 +5737,7 @@ async fn hot_load(
             } else {
                 Ok(())
             }
-            .and_then(|()| record_warning(settings, v, warning.as_deref()));
+            .and_then(|()| record_warning(settings, v, warning.as_ref()));
             drop(parts);
             stored.map_err(AgentError::from)
         }
@@ -6016,17 +6040,19 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
 fn record_warning(
     settings: &Settings,
     v: &ExtensionVersion,
-    warning: Option<&str>,
+    warning: Option<&Warning>,
 ) -> Result<(), ExtError> {
-    if v.load_error.as_deref() == warning {
+    let text = warning.map(|w| w.text.as_str());
+    if v.load_error.as_deref() == text {
         return Ok(());
     }
     settings
         .extensions
-        .set_load_error(&v.name, &v.version, warning)?;
-    if let Some(reason) = warning {
+        .set_load_error(&v.name, &v.version, text)?;
+    if let Some(w) = warning {
+        let kind = if w.stopped { "stopped" } else { "outdated" };
         let detail =
-            json!({"name": v.name, "version": v.version, "reason": reason, "stopped": true});
+            json!({"name": v.name, "version": v.version, "reason": w.text, kind: true});
         if let Err(e) = settings
             .policy
             .add_notice(NoticeKind::ExtensionFailed, detail)

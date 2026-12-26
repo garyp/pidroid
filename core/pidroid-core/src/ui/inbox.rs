@@ -102,6 +102,14 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                     .unwrap_or("PiDroid stopped part of an extension.")
                     .to_owned(),
             ),
+            // It is on, and its code names something this PiDroid calls otherwise.
+            None if n.detail["outdated"] == true => (
+                "An extension needs an update".into(),
+                n.detail["reason"]
+                    .as_str()
+                    .unwrap_or("An extension looks for a tool by a name PiDroid no longer uses.")
+                    .to_owned(),
+            ),
             None => {
                 let reason = n.detail["reason"].as_str().unwrap_or("it failed to load");
                 let body = format!(

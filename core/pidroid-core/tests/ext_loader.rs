@@ -420,6 +420,8 @@ async fn an_extension_naming_a_renamed_tool_is_named_in_a_notice() {
         assert!(v.active);
         assert_eq!(v.load_error.as_deref(), Some(reason));
         assert_eq!(failed_notices(&agent), [("guard".into(), reason.into())]);
+        let notice = agent.notices().unwrap().pop().unwrap();
+        assert_eq!(notice.detail["outdated"], true, "nothing of it was stopped");
         within("close", agent.close()).await.unwrap();
     }
 }

@@ -108,7 +108,10 @@ pub fn check_provider_clash(
     name: &str,
     decls: &[ExtProviderDecl],
 ) -> Result<(), String> {
-    let versions = store.versions().map_err(|e| e.to_string())?;
+    let mut versions = store.versions().map_err(|e| e.to_string())?;
+    // A version left off because a built-in has its name can never be turned on, so what it
+    // declares is free for the extension installed in its place.
+    versions.retain(|v| !crate::ext::is_reserved_name(&v.name));
     provider_clash(&crate::jsbuild::derived::current(), &versions, name, decls)?;
     let mcp = crate::mcp::McpStore::open(&store.config_dir())
         .map_err(|e| e.to_string())?
