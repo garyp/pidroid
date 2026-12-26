@@ -3,6 +3,7 @@ name = "pidroid-bundle"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # Rolldown build of PiDroid's JS tree (`runtime-js`): the same build on the phone (in the isolated
 # converter) and on the host (cache prefill). It must never depend on pidroid-core.

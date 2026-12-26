@@ -87,7 +87,7 @@ function rustPackages() {
   const out = [];
   for (const id of seen) {
     const p = byId.get(id);
-    // PiDroid's own crates have no license yet (an owner item); path crates are not third-party.
+    // PiDroid's own crates and other path crates are not third-party.
     if (meta.workspace_members.includes(id) || p.source === null) continue;
     const dir = path.dirname(p.manifest_path);
     const texts = licenseFiles(dir);

@@ -155,6 +155,12 @@ Open work is tracked as tickets in `.tickets/`; run `scripts/tk ready` to see wh
 surprises a user accepts by running PiDroid (prompt injection, budget limits, MCP trust and more) are listed in
 [docs/release/known-limits.md](docs/release/known-limits.md).
 
+## License
+
+PiDroid is licensed under the [Apache License 2.0](LICENSE). The built APK also includes Anytype's API bridge client,
+which is under its own license, the Any Source Available License 1.0. Vendored third-party files keep the licenses
+that come with them.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md) first: it holds the project's working rules (dependencies, testing cadence, code
