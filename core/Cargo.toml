@@ -6,6 +6,7 @@ members = ["pidroid-core", "pidroid-cli", "convert", "convert-wire", "codemode",
 version = "0.0.0"
 edition = "2021"
 publish = false
+license = "Apache-2.0"
 
 [workspace.dependencies]
 rquickjs = { version = "=0.15.0", features = ["parallel", "futures", "loader", "macro"] }
