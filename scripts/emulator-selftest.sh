@@ -330,7 +330,12 @@ echo "emulator $EMU" >&2
 LOG="$(mktemp)"
 cleanup() {
   if [ -n "${LOGS_PID:-}" ]; then kill "$LOGS_PID" 2>/dev/null || true; fi
-  if [ -n "${GITHUB_PIDS:-}" ]; then kill $GITHUB_PIDS 2>/dev/null || true; rm -rf "$GITHUB_DIR"; fi
+  if [ -n "${GITHUB_PIDS:-}" ]; then
+    kill $GITHUB_PIDS 2>/dev/null || true
+    echo "== the mock GitHub's requests ==" >&2
+    tail -40 "$GITHUB_DIR/mock.log" >&2
+    rm -rf "$GITHUB_DIR"
+  fi
   echo "== delete the emulator $EMU ==" >&2
   "$RC" android delete "$EMU" >&2 || echo "WARNING: delete $EMU failed; delete it by hand" >&2
   if [ -n "${KEEP_LOGCAT:-}" ] && [ -n "${RAW:-}" ]; then cp "$RAW" "$KEEP_LOGCAT" && echo "logcat kept in $KEEP_LOGCAT" >&2; fi

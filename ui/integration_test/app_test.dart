@@ -488,10 +488,26 @@ Future<List<String>> allowUntilAnswered(
   final end = DateTime.now().add(timeout);
   while (_answers().length <= before) {
     if (DateTime.now().isAfter(end)) {
-      throw TimeoutException('no answer; cards answered: $said', timeout);
+      final pending = [
+        for (final a in _inbox?.approvals ?? const <UiApproval>[]) a.what,
+      ];
+      throw TimeoutException(
+        'no answer; cards answered: $said; pending: $pending; '
+        'cards built: ${find.byType(ApprovalCard).evaluate().length}',
+        timeout,
+      );
     }
     final cards = find.byType(ApprovalCard);
     if (cards.evaluate().isEmpty) {
+      // The chat builds only what is near the screen: a card filed below it shows after a scroll to the end (the
+      // list runs upwards, so its end is offset 0).
+      if ((_inbox?.approvals ?? const []).isNotEmpty) {
+        for (final state in tester.stateList<ScrollableState>(
+          find.byType(Scrollable),
+        )) {
+          if (state.axisDirection == AxisDirection.up) state.position.jumpTo(0);
+        }
+      }
       await tester.pump(const Duration(milliseconds: 200));
       continue;
     }
@@ -5923,12 +5939,17 @@ describe("$name", () => {
     if (tag == null) throw StateError('no base tag: ${toolOutput('git')}');
     // The shipped commit, whatever earlier journeys committed on the folder's branch.
     await git('branch', {'ref': branch, 'object': tag, 'checkout': true});
-    await commitSourceEdit(
-      tester,
-      file,
-      'Run a git operation with isomorphic-git (https',
-      'Run a git operation (shared from this phone) with isomorphic-git (https',
-    );
+    await callAllowing(tester, 'edit', {
+      'path': '$repo/runtime-js/$file',
+      'edits': [
+        {
+          'oldText': 'Run a git operation with isomorphic-git (https',
+          'newText': 'Run a git operation (shared from this phone) with isomorphic-git (https',
+        },
+      ],
+    });
+    await git('add', {'filepath': 'runtime-js/$file'});
+    await git('commit', {'message': 'Journey: share $file'});
 
     final push = <String, Object?>{'url': url, 'ref': branch, 'remoteRef': ref};
     final opened = await callAllowing(tester, 'git', {
