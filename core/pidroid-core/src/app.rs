@@ -1382,15 +1382,7 @@ impl App {
         )) = inbox_changes
         {
             self.spawn_inbox(
-                approvals,
-                notices,
-                surfaces,
-                extensions,
-                skills,
-                secrets,
-                source,
-                runs,
-                wake,
+                approvals, notices, surfaces, extensions, skills, secrets, source, runs, wake,
             );
         }
         self.reapply().await;
