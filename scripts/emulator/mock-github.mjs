@@ -97,6 +97,9 @@ const server = http.createServer((req, res) => {
   if (url.pathname.startsWith("/repos/")) return void api(req, res, url).catch(e => answer(res, 400, { message: String(e) }));
   smartHttp(req, res, url);
 });
+// An idle connection is left for the app to close: it keeps one for 90 s and does not resend a push on a connection
+// that closes under it, and through the tunnel a close arrives late enough to cross the next request.
+server.keepAliveTimeout = 120_000;
 // Removes the fixture's temporary repositories.
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => git.close().then(() => process.exit()));
 server.listen(port, "127.0.0.1", () =>

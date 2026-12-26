@@ -1,14 +1,24 @@
 ---
 id: pid-er1p
-status: in_progress
+status: open
 deps: []
 links: []
 created: 2026-12-26T18:21:16Z
 type: bug
-priority: 2
+priority: 3
 tags: [tests, tooling, conversation-and-approvals]
 ---
 # share_own_change sometimes fails its first push on the emulator
 
 Two of five run.cloud runs on 2026-12-26 (pid-gbuu branch) failed with 'the branch is not the commit <oid>'. The mock GitHub logged GET info/refs?service=git-receive-pack but no POST git-receive-pack, so the push ended before the upload; the git tool's error text was not captured (the journey does not check the push result). Passing runs before and after used the same code. Next step: make the journey check the push output and keep the error, then diagnose (mock, tunnel, or git push).
 
+
+## Notes
+
+**2026-12-26T20:47:52Z**
+
+Cause: the test setup. The tunnel to the emulator runs over adb, and the adb transport sometimes drops while the first push's 8 MB upload crosses it (logcat: 'adbd: host-17: connection terminated: write failed', under 1 s before the app's error 'error sending request ... connection closed before message completed'). Seen in all 3 failing runs whose logcat was kept (idle-close runs aside); in none of the passing ones. The mock saw no POST or a cut-off one. Natural failures on 2026-12-26: 3 of 10 runs with the journey keeping the error (plus 2 of 5 earlier, logcat not kept). Not the app.
+
+A second, separate hazard in the mock is fixed: it closed idle connections after about 6 s, and a close crossing the next push fails the same way (reproduced with a 0.7 s idle close). The journey now fails with the push's own error.
+
+Left open at P3: the adb drop itself. Options: retry the push once in the journey on that error (the push never reached the mock), or make the upload smaller by seeding the mock with the device's base commit.
