@@ -1,6 +1,6 @@
 ---
 id: pid-gbuu
-status: open
+status: in_progress
 deps: [pid-40lr, pid-adkm, pid-jbtb]
 links: [pid-2jgo]
 created: 2026-12-26T08:17:36Z
