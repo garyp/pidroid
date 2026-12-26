@@ -13,8 +13,8 @@
   permission for plain searches does not cover it, and the result lists the pages Tinfoil reports. This has not been
   tried against the real service. (pid-0pui, pid-7tsu, #265)
 - An extension can again run its own code around another tool, for example to time or retry it. The tool still gets
-  only what you approved, and anything else the extension does needs a permission you already gave for good. Settings
-  → Extensions names the tools it wraps. (pid-mbyo, #228)
+  only what you approved, and anything else the extension does there needs a lasting permission you have already given.
+  Settings → Extensions names the tools it wraps. (pid-mbyo, #228)
 - Pull requests are now made by a separate GitHub tool. Your saved permissions still apply, and opening one asks with
   one card after the push. (pid-gbuu, pid-2jgo, #261)
 
@@ -23,18 +23,15 @@
 - Tool calls and thinking are now one slim line each; tap one to see the details. (pid-7zpp, #246)
 - Prompts and replies show when they were sent; tap for the exact time. (pid-0okq, #249)
 - A new full-screen list shows all your conversations, with title search. (pid-0ec5, #251)
-- A failed or stopped extension command now says so instead of "Done". Runs from before the update still read "Done".
-  (pid-j75v, #256)
+- A failed or stopped extension command now says so instead of "Done". (pid-j75v, #256)
 - PiDroid tells you when you attach an image on a model that cannot see images. (pid-pu1y, #260)
 
 **Other**
 
 - A long conversation at high or max thinking could get stuck: summarizing older messages failed, and then every
   later message failed too. This is fixed. (pid-c65p, #266)
-- The model lists changed. Removed: from Hugging Face, Nemotron-3-Nano-30B and Inkling-Small; from OpenRouter,
-  Ling-3.0-flash, Nemotron-3-Nano-30B, Inkling-Small and the free Scaledown Toolcall-fast; from OpenCode and OpenCode
-  Go, subq-savant-1.4-free; from Vercel AI Gateway, both Kimi-K2.7-Code models. A conversation that used one asks you
-  to pick another. (pid-c65p, #266)
+- Some models are gone from the provider lists (several free and small ones on Hugging Face, OpenRouter, OpenCode and
+  Vercel AI Gateway); a conversation that used one asks you to pick another. (pid-c65p, #266)
 - The `delete_file` and `move_file` tools are now `delete` and `move`. Extensions and scripts that use the old names
   need the new ones. An installed extension with its own `delete`, `move` or `github` tool is turned off, and you are
   told; its files are kept. (pid-8ljx, pid-adkm, #253, #261)
