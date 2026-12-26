@@ -90,7 +90,8 @@
   costs no CI minutes (owner, 2026-12-24).
 - A task runs only the tests relevant to its change (focused `cargo nextest` targets, `npm test`, the affected
   Flutter tests).
-- Before a merge, run only the usual PR CI checks (`.github/workflows/ci.yml`) that the changed files need, locally.
+- Before a merge, run only the usual PR CI checks (`.github/workflows/ci.yml`) that the changed files need, locally:
+  `scripts/pr-checks.sh` picks and runs them (`--list` shows which).
   The full `scripts/test.sh`, the emulator journeys and the upgrade (update) check are for the release
   (`docs/release/checklist.md`), unless the PR changes something that specifically needs one of them (owner,
   2026-12-26).

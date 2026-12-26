@@ -23,21 +23,22 @@ export const PUBLIC_BUILTINS = BUILD_CONFIG.publicBuiltins;
 
 let binary;
 /**
- * The `pidroid-bundle` binary, built (release, feature `build`) on first use in this process. `cargo build` is a no-op
+ * The `pidroid-bundle` binary, built (debug, feature `build`) on first use in this process: a debug build writes
+ * the same bundles and compiles several times faster than a release one. `cargo build` is a no-op
  * when it is current; `PIDROID_BUNDLE_BIN` names a ready binary instead (CI, or a build already run).
  */
 export async function bundlerBinary() {
   if (process.env.PIDROID_BUNDLE_BIN) return process.env.PIDROID_BUNDLE_BIN;
   binary ??= (async () => {
     const manifest = path.join(HERE, "..", "core", "Cargo.toml");
-    const args = ["build", "-q", "-p", "pidroid-bundle", "--features", "build", "--release", "--manifest-path", manifest];
+    const args = ["build", "-q", "-p", "pidroid-bundle", "--features", "build", "--manifest-path", manifest];
     try {
       await run("cargo", args, { maxBuffer: 1 << 26 });
     } catch (e) {
       throw new Error(`cargo ${args.join(" ")} failed:\n${e.stderr ?? e.message}`);
     }
     const { stdout } = await run("cargo", ["metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest], { maxBuffer: 1 << 26 });
-    return path.join(JSON.parse(stdout).target_directory, "release", "pidroid-bundle");
+    return path.join(JSON.parse(stdout).target_directory, "debug", "pidroid-bundle");
   })();
   return binary;
 }

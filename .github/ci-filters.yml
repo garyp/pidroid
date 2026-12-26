@@ -1,0 +1,44 @@
+# The parts of the tree that each PR check runs for. ci.yml gives this file to dorny/paths-filter, and
+# scripts/pr-checks.sh reads it to pick the same jobs locally. The script's reader takes only this
+# shape: `name:` (with an optional anchor), then `  - pattern` or `  - *name` lines and comments.
+shared: &shared
+  - .github/workflows/ci.yml
+  - .github/ci-filters.yml
+  - scripts/pr-checks.sh
+  - scripts/test.sh
+core:
+  - *shared
+  - .github/actions/rust-tests/**
+  - core/**
+  - rust-toolchain.toml
+  # pidroid-core's crate_rules test checks a version this pins.
+  - runtime-js/package.json
+js:
+  - *shared
+  - runtime-js/**
+  - core/bundle/**
+  - core/Cargo.lock
+  - rust-toolchain.toml
+ui:
+  - *shared
+  - ui/lib/**
+  - ui/test/**
+  - ui/integration_test/**
+  - ui/pigeons/**
+  - ui/assets/**
+  # ui/test/about_page_test.dart renders them.
+  - docs/CHANGELOG.md
+  - docs/release/known-limits.md
+  - ui/pubspec.*
+  - ui/analysis_options.yaml
+  - mise.toml
+  - mise.lock
+# The Kotlin unit tests also read the device-source declaration and its golden fixtures.
+android:
+  - *shared
+  - ui/android/**
+  - ui/pubspec.*
+  - core/schema/device-sources*.json
+  - core/schema/tests/device/**
+  - mise.toml
+  - mise.lock

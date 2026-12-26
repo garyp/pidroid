@@ -74,9 +74,16 @@ filter = 'test(=runtime_remote::turn_times_cross_check)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 threads-required = "num-cpus"
 
-# The quick tier (`scripts/test.sh --quick`, which PR CI runs): every package's unit tests and the
-# integration tests of the small crates. pidroid-core's and pidroid-cli's integration tests start
-# agents and take about 70 min in all on a 2-vCPU runner, so they run only in the full suite. The default
-# profile's settings and overrides still apply.
+# The quick tier (`scripts/test.sh --quick`, which PR CI runs): every package's unit tests, the
+# integration tests of the small crates, and pidroid-core's guard tests. The rest of pidroid-core's and
+# pidroid-cli's integration tests start agents and take about 70 min in all on a 2-vCPU runner, so they
+# run only in the full suite. The default profile's settings and overrides still apply.
+#
+# A guard test checks the source tree, the dependency graph or shared vectors: it starts no agent, needs
+# nothing built beyond the test binary and takes seconds. Add each new one to this list.
 [profile.quick]
-default-filter = 'not ((package(pidroid-core) | package(pidroid-cli)) & kind(test))'
+default-filter = '''
+  not ((package(pidroid-core) | package(pidroid-cli)) & kind(test))
+    | (package(pidroid-core) & kind(test)
+      & test(/^(crate_rules|device_decl|mcp_oauth_rules|no_rolldown_in_core|paths|provider_neutral)::/))
+'''

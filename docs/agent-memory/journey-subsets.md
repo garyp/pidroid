@@ -1,9 +1,15 @@
 ---
 name: Journey subsets
-description: device journeys build on earlier ones; a UI_ONLY subset must include what they depend on; handOver restarts
-last-checked: 2026-12-19
+description: before merging a change to text, layout or approval cards, run the journeys that look for it; a UI_ONLY subset needs its dependencies; handOver restarts
+last-checked: 2026-12-26
 ---
 
+- Journeys run only at release, so a PR that changes what one looks for breaks main unnoticed. Before merging a
+  change to user-visible text, widget structure or keys, an approval card, or when something on screen can be tapped,
+  search `ui/integration_test/app_test.dart` for the text, widget class, key or card you changed, and for the helpers
+  that use it. Run the matching journeys with `UI_ONLY` on an emulator. `scripts/pr-checks.sh` prints a reminder.
+- No host-side search catches this reliably: a new text format behind a regex or predicate (the status row's
+  context use) or a change in when a button arms (tall cards) has no string to match. Search by widget and card too.
 - The journeys in `ui/integration_test/app_test.dart` share one app install and run in file order, and some read
   what an earlier one left. `new_conversation_isolated` opens the `hello` conversation and waits for the
   `Sign in to your account` surface, which `render_ui_inline_and_pin` makes; without it, it times out after 5 s.
