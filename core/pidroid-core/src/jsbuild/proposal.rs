@@ -18,25 +18,25 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gix::ObjectId;
 use gix::bstr::ByteSlice;
+use gix::ObjectId;
 use pidroid_bundle::Tree;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::watch;
 
-use super::candidate::{CandidateEnv, CandidateReport, evaluate_candidate};
-use super::card::{LeftOut, SourceCard, card};
+use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
+use super::card::{card, LeftOut, SourceCard};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
 use super::overlay::{Overlay, OverlayEntry, OverlayError};
 use super::proposal_store::{ProposalStore, State};
 use super::reconcile::check_waiting;
-use super::repo::{WORKING_COPY, base_tag, rebased_ref, store_dir};
+use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
-use crate::broker::Broker;
 use crate::broker::capability::FsOp;
-use crate::runtime::{HostFn, json_host_fn};
+use crate::broker::Broker;
+use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
 /// The built-in allowed to call `source_propose`.
@@ -1460,12 +1460,10 @@ mod tests {
         );
         assert!(matches!(o.files["src/d.ts"], OverlayEntry::New { .. }));
         // The same trees: no overlay.
-        assert!(
-            overlay_between(&was, &was, &manifest)
-                .unwrap()
-                .files
-                .is_empty()
-        );
+        assert!(overlay_between(&was, &was, &manifest)
+            .unwrap()
+            .files
+            .is_empty());
     }
 
     #[test]
