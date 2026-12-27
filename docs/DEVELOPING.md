@@ -15,6 +15,10 @@ Requirements:
 - Node.js 22.21+ or 24.5+
 - [mise](https://mise.jdx.dev/) for Flutter 3.50.4 and the cargo tools (`mise.toml`)
 - Android SDK and NDK 30.0.16248370 (`mise run setup-android` installs them); the app targets Android 16+ (minSdk 36)
+- JDK 17 or newer
+- For the Android build, your own GitHub token with `read:packages`: Gradle downloads Anytype's API bridge client
+  from GitHub Packages, which refuses anonymous downloads. Set `GITHUB_TOKEN`, or `gpr.user` and `gpr.key` in
+  `~/.gradle/gradle.properties` (see [ui/android/README.md](../ui/android/README.md))
 - About 25 GB free disk for a full test run
 
 ```bash
