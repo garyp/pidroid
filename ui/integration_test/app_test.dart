@@ -6107,7 +6107,7 @@ describe("$name", () => {
     });
     if (!forced.any(
       (c) =>
-          c.contains('use a permission of git at') &&
+          c.contains('use a permission of git to send a request') &&
           c.endsWith('| Force push to branch $branch'),
     )) {
       throw StateError('no card for the force push: $forced');

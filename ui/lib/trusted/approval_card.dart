@@ -404,16 +404,20 @@ class _ApprovalCardState extends State<ApprovalCard> {
                   const SizedBox(height: 12),
                   Text('The tool says', style: label),
                   const SizedBox(height: 4),
-                  _Quoted(
-                    key: const ValueKey('tool-says'),
-                    children: [
-                      Text(says.title, style: quoted),
-                      for (final f in says.rows) ...[
-                        const SizedBox(height: 8),
-                        Text(f.name, style: label),
-                        SelectableText(f.value, style: quoted),
+                  // Clipped: stacked combining marks can paint past a line's box, over
+                  // the card's own words.
+                  ClipRect(
+                    child: _Quoted(
+                      key: const ValueKey('tool-says'),
+                      children: [
+                        Text(says.title, style: quoted),
+                        for (final f in says.rows) ...[
+                          const SizedBox(height: 8),
+                          Text(f.name, style: label),
+                          SelectableText(f.value, style: quoted),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ],
                 if (a.agentSays case final says?) ...[

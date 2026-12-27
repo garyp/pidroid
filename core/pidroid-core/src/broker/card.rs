@@ -240,10 +240,14 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
         (Some(host), Some(named)) => {
             let lead = match pinned {
                 Some(_) => format!(
-                    "use a permission of {} at a device on your local network: ",
+                    "use a permission of {} to send a request that may not be reversible to a \
+                     device on your local network: ",
                     named.ext
                 ),
-                None => format!("use a permission of {} at ", named.ext),
+                None => format!(
+                    "use a permission of {} to send a request that may not be reversible to ",
+                    named.ext
+                ),
             };
             let at = &text[host];
             (

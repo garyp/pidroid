@@ -1176,7 +1176,7 @@ async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
     let net = card("net");
     assert_eq!(
         net.what,
-        "git wants to use a permission of git at api.example.com"
+        "git wants to use a permission of git to send a request that may not be reversible to api.example.com"
     );
     assert_eq!(net.what_host.as_deref(), Some("api.example.com"));
     let says = net.tool_says.clone().unwrap();

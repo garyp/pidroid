@@ -405,7 +405,7 @@ async fn a_plain_search_grant_never_covers_page_opening() {
     let what = pidroid_core::broker::card::card_what("web_search", &pending[0].request, None);
     assert_eq!(
         what.text,
-        "web_search wants to use a permission of tinfoil at inference.tinfoil.sh"
+        "web_search wants to use a permission of tinfoil to send a request that may not be reversible to inference.tinfoil.sh"
     );
     agent
         .approvals()

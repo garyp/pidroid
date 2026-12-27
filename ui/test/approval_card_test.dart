@@ -660,7 +660,9 @@ void main() {
   testWidgets('named_card_keeps_the_tools_words_apart', (tester) async {
     final answers = <(bool, UiScope, UiReach)>[];
     final long = 'https://a.example/${'x' * (500 - 18)}';
-    const what = 'web wants to use a permission of web at websearch.example';
+    const what =
+        'web wants to use a permission of web to send a request that may not be reversible to '
+        'websearch.example';
     const note = 'A lasting Allow covers everything web asks under this name.';
     const deny = 'A lasting Deny blocks every request to websearch.example.';
     const covers = '“any page it opens”';

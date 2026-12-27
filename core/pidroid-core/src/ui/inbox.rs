@@ -443,7 +443,9 @@ const LASTING_FOLDER_READ_NOTE: &str =
 /// extension asks under that name, whatever its card showed.
 fn always_ask_note(req: &Request) -> String {
     let url = req.url();
-    match (req.named(), url) {
+    // A named permission is kept on the address's path, whatever the query.
+    let at = url.map(|u| u.split_once('?').map_or(u, |(a, _)| a));
+    match (req.named(), at) {
         (Some(n), Some(url)) => format!(
             "A lasting Allow covers everything {} asks under this name at {url}, without \
              asking, not only the rows shown. You can remove this permission in Settings.",

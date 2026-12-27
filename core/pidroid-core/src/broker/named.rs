@@ -62,13 +62,16 @@ fn bad(msg: impl Into<String>) -> RequestError {
     RequestError(msg.into())
 }
 
-/// `v` as text a card can show: 1 to `max` characters, not all spaces, none of them
+/// Characters that draw as nothing without being spaces or format characters.
+const BLANK: [char; 5] = ['\u{115f}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{ffa0}'];
+
+/// `v` as text a card can show: 1 to `max` characters, not all spaces or blanks, none of them
 /// [card-unsafe](card_unsafe).
 fn text(what: &str, v: Option<&Value>, max: usize) -> Result<String, RequestError> {
     v.and_then(Value::as_str)
         .filter(|s| {
             (1..=max).contains(&s.chars().count())
-                && !s.trim().is_empty()
+                && !s.chars().all(|c| c.is_whitespace() || BLANK.contains(&c))
                 && !s.chars().any(card_unsafe)
         })
         .map(str::to_owned)

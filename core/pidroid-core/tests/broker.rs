@@ -2779,12 +2779,12 @@ fn a_named_card_names_the_extension_and_the_host() {
     let w = card_what("fetch_tool", &net, None);
     assert_eq!(
         w.text,
-        "fetch_tool wants to use a permission of web at s.test"
+        "fetch_tool wants to use a permission of web to send a request that may not be reversible to s.test"
     );
     assert_eq!(&w.text[w.host.unwrap()], "s.test");
     assert_eq!(
         card_description(&net, None),
-        "Use a permission of web at s.test"
+        "Use a permission of web to send a request that may not be reversible to s.test"
     );
     let row = |n: &str, v: &str| (n.to_owned(), v.to_owned());
     assert_eq!(
