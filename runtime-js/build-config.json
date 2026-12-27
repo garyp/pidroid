@@ -36,6 +36,11 @@
       "file": "node_modules/isomorphic-git/index.js",
       "find": "const targetSize = readVarIntLE(reader);",
       "replace": "const targetSize = readVarIntLE(reader); checkObjectSize(targetSize);"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "o.oid = await shasum(GitObject.wrap({ type, object }));\n        } catch (err) {",
+      "replace": "o.oid = await shasum(GitObject.wrap({ type, object }));\n        } catch (err) {\n          if (err.name === 'ObjectTooLargeError') throw err"
     }
   ],
   "inject": [

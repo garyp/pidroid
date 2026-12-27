@@ -12,16 +12,17 @@ import { execFileSync } from "node:child_process";
 import { startGitServer } from "../../../../runtime-js/test/fixtures/git-server.mjs";
 
 /**
- * Adds `bomb.bin` to `main` of the bare repository `bare`: 300 MiB of zeros, stored in one pack as a delta of a 1 MiB
- * blob, so that `upload-pack` sends the delta as it is.
+ * Adds `bomb.bin` to `main` of the bare repository `bare`: 300 MiB of zeros, stored in one pack as a delta of a 9 MiB
+ * blob (too large for isomorphic-git to keep while it indexes, so it builds the delta in its second pass), so that `upload-pack` sends the delta as it is.
  */
 function addDeltaBomb(bare) {
   const git = (args, input) => execFileSync("git", args, { cwd: bare, input, maxBuffer: 1 << 26, env: { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com" } });
   const id = args => git(args[0], args[1]).toString().trim();
-  const base = Buffer.alloc(1 << 20);
+  const base = Buffer.alloc(9 << 20);
+  const copy = 1 << 20;
   const copies = 300;
-  const hash = crypto.createHash("sha1").update(`blob ${copies * base.length}\0`);
-  for (let i = 0; i < copies; i++) hash.update(base);
+  const hash = crypto.createHash("sha1").update(`blob ${copies * copy}\0`);
+  for (let i = 0; i < copies; i++) hash.update(base.subarray(0, copy));
   const bomb = hash.digest("hex");
   // The base is in the tree too: a delta is reused only when its base is sent.
   const baseId = crypto.createHash("sha1").update(`blob ${base.length}\0`).update(base).digest("hex");
@@ -54,8 +55,8 @@ function addDeltaBomb(bare) {
     return entry(types[type], git(["cat-file", type, oid]));
   });
   const baseEntry = entry(3, base);
-  // Copy the whole base, `copies` times: opcode 0xc0 takes the third byte of the size (0x10 << 16).
-  const delta = Buffer.concat([varint(base.length), varint(copies * base.length), Buffer.from(Array(copies).fill([0xc0, 0x10]).flat())]);
+  // Copy the base's first MiB `copies` times: opcode 0xc0 takes the third byte of the size (0x10 << 16).
+  const delta = Buffer.concat([varint(base.length), varint(copies * copy), Buffer.from(Array(copies).fill([0xc0, 0x10]).flat())]);
   // A type 6 (ofs-delta) entry gives its base as the distance back to it, under 128 here.
   if (baseEntry.length >= 0x4000) throw new Error("the base entry is too long for a two-byte offset");
   const back = baseEntry.length < 128 ? [baseEntry.length] : [0x80 | ((baseEntry.length >> 7) - 1), baseEntry.length & 0x7f];

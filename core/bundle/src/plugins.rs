@@ -164,7 +164,8 @@ impl Plugin for PidroidModules {
 }
 
 /// `patches`: the text replacements in dependencies' files (build-config.json). The build fails when a file it
-/// loads no longer holds a patch's text exactly once, so an update of the package cannot drop a patch unnoticed.
+/// loads does not hold a patch's text exactly once, so an edit to that file cannot drop a patch unnoticed. A patch
+/// whose file is not loaded does nothing; tests of the patched behaviour cover a file that moves.
 #[derive(Debug)]
 pub struct SourcePatches {
     pub config: Arc<BuildConfig>,

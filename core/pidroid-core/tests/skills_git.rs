@@ -148,7 +148,7 @@ async fn an_oversized_object_fails_the_fetch_and_the_runtime_keeps_running() {
     assert_eq!(found.review.unwrap().name, "trip-notes");
 }
 
-/// An object that a small delta expands past the runtime's heap is refused too.
+/// So is an object that a small delta expands past the cap, here past the runtime's heap too.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_oversized_delta_fails_the_fetch_and_the_runtime_keeps_running() {
     let bomb = GitServer::start_with("delta-bomb");
