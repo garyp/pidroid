@@ -19,3 +19,9 @@ Do the brainstorm with the owner, then write the spec, with the architect involv
 
 A spec in docs/superpowers/specs, reviewed by the architect and approved by the owner, with the build split into tickets under pid-sov5.
 
+
+## Notes
+
+**2026-12-27T02:27:06Z**
+
+2026-12-27: pid-1at8 (request inspectors) is part of this design. Owner question to settle here: keep the Rust push guard until the trusted side exists (architect and product manager both recommend keeping it), or remove it once pid-nwc3 lands and accept the 2.2.0 limit again.
