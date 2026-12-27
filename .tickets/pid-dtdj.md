@@ -1,8 +1,8 @@
 ---
 id: pid-dtdj
-status: in_progress
+status: closed
 deps: []
-links: []
+links: [pid-k9ex]
 created: 2026-12-27T11:22:18Z
 type: bug
 priority: 1
@@ -50,3 +50,7 @@ Emulator check (2026-12-27, 411 dp): a nested call waiting for approval, under a
 **2026-12-27T14:54:08Z**
 
 Review findings fixed. Shortened arguments are labelled; a running call's long values are cut inside the JSON (`argsCut`); cut arguments of a finished call are closed again for the summary; a reported `waiting` reads "Waiting" (on script and direct rows too, which also settles pid-c1uu); a nested call waiting for approval shows only the hand. At 360 dp such a row shows its whole name but only a few characters of the summary: the script line's "Waiting for you" column narrows the nested rows too.
+
+**2026-12-27T16:18:57Z**
+
+Accepted by product on emulator screenshots (2026-12-27). Follow-ups: pid-k9ex, pid-ymrd.

@@ -17,3 +17,9 @@ The chat's nested call rows (pid-dtdj) read a row's details.calls, built in runt
 
 A long script's running, waiting and failed calls stay listed, live and after it finishes, with the details still bounded.
 
+
+## Notes
+
+**2026-12-27T16:18:57Z**
+
+Product (2026-12-27, accepting pid-dtdj): while a script is still running, the ten rows shown should favour the newest calls, so the user sees what is happening now and not only the first ten.
