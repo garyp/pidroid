@@ -127,7 +127,7 @@ class SearchExcerpt extends StatelessWidget {
     }
     spans.add(TextSpan(text: text.substring(at)));
     return Padding(
-      padding: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.only(top: 2),
       child: AgentContentFrame(
         capped: false,
         child: Text.rich(

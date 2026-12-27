@@ -178,17 +178,20 @@ class ConversationTile extends StatelessWidget {
   /// The title wraps in full rather than being cut to one line.
   final bool fullTitle;
 
-  /// A search's matching message, under the time.
+  /// A search's matching message, under the title.
   final Widget? excerpt;
 
   @override
   Widget build(BuildContext context) => ListTile(
     contentPadding: padding,
     selected: selected,
-    title: row.title.isEmpty
-        ? const Text('Untitled')
-        : ConversationTitle(row.title, full: fullTitle),
-    subtitle: _subtitle(),
+    title: _title(),
+    subtitle: Text(
+      relativeTime(
+        DateTime.fromMillisecondsSinceEpoch(row.updatedMs.toInt()),
+        now,
+      ),
+    ),
     trailing: row.waiting || row.pinned
         ? Row(
             mainAxisSize: MainAxisSize.min,
@@ -208,19 +211,17 @@ class ConversationTile extends StatelessWidget {
     onLongPress: onLongPress,
   );
 
-  Widget _subtitle() {
-    final time = Text(
-      relativeTime(
-        DateTime.fromMillisecondsSinceEpoch(row.updatedMs.toInt()),
-        now,
-      ),
-    );
+  /// The title, with a search's excerpt directly under it.
+  Widget _title() {
+    final title = row.title.isEmpty
+        ? const Text('Untitled')
+        : ConversationTitle(row.title, full: fullTitle);
     final excerpt = this.excerpt;
     return excerpt == null
-        ? time
+        ? title
         : Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [time, excerpt],
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [title, excerpt],
           );
   }
 }

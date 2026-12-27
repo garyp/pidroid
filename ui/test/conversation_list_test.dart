@@ -145,6 +145,11 @@ void main() {
       ];
       expect(bold, ['Medlar']);
       expect(excerpt.maxLines, 2);
+      // Under its title, above the time.
+      expect(
+        top(tester, 'Assistant: The Medlar is ripe'),
+        lessThan(tester.getTopLeft(onPage('1970').last).dy),
+      );
     });
 
     testWidgets('titles_alone_have_no_heading', (tester) async {

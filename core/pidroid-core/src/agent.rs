@@ -2253,6 +2253,12 @@ impl Agent {
         &self,
         query: &str,
     ) -> Result<UiConversationSearch, AgentError> {
+        // The runtime searches nothing longer; a longer one is not carried to it.
+        let query = if query.encode_utf16().count() > MAX_SEARCH_CHARS {
+            ""
+        } else {
+            query
+        };
         let v = self.call("searchConversations", json!([query])).await?;
         parse_search(&v).map_err(AgentError::BadResult)
     }
@@ -6388,6 +6394,9 @@ fn applied(export: &str, v: Value) -> Result<AgentChoice, AgentError> {
 
 /// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
 /// the runtime.
+/// The longest search query, in UTF-16 units (`searchConversations` in the runtime).
+const MAX_SEARCH_CHARS: usize = 200;
+
 fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
     match id {
         Some(id) if !valid_conversation_id(id) => Err(AgentError::BadResult(format!(
