@@ -811,3 +811,32 @@ async fn out_of_memory_a_script_can_still_catch() {
     let tiny = within(rt.call("m", "tiny", "[]".into())).await;
     assert_eq!(tiny.unwrap().json, r#""null""#);
 }
+
+/// Cyclic garbage an earlier call left behind does not count against the cap. QuickJS runs its
+/// collector when the heap passes 1.5 times what the last collection left, which can lie above
+/// the cap, and it never collects because an allocation failed.
+#[tokio::test]
+async fn garbage_from_an_earlier_call_is_collected_before_the_cap() {
+    // `hold(n)` keeps `n` MiB alive in reference cycles until it returns, so only the collector
+    // frees them.
+    let source = r#"export function hold(mib){
+        const all = [];
+        for (let i = 0; i < mib; i++) { const o = { buf: new ArrayBuffer(1 << 20) }; o.self = o; all.push(o); }
+        return all.length;
+    }"#;
+    // Filling most of the heap, then filling it again; and filling it to within the sixteenth
+    // that counts as "at the cap". The sizes are ones where the engine's own collection points
+    // miss: its thresholds depend only on what was allocated.
+    for (cap, calls) in [(40, [35, 25]), (40, [37, 1])] {
+        let rt = RuntimeHandle::spawn(limits(cap * MIB, 2000), HashMap::new()).unwrap();
+        rt.load_module("m", source.into()).await.unwrap();
+        for mib in calls {
+            let out = within(rt.call("m", "hold", format!("[{mib}]").into())).await;
+            assert_eq!(
+                out.map(|m| m.json),
+                Ok(mib.to_string()),
+                "cap {cap} {calls:?}"
+            );
+        }
+    }
+}
