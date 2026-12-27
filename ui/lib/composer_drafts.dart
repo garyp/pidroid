@@ -81,6 +81,9 @@ class _Draft {
   bool _applying = false;
   bool _disposed = false;
 
+  /// The returned sends already merged into the draft, whether or not storing it has worked yet.
+  final _merged = <String>{};
+
   /// The writes so far, one after another.
   Future<void> _writes = Future.value();
 
@@ -146,16 +149,21 @@ class _Draft {
     _applying = true;
     state.putBack([
       for (final s in sends)
-        (
-          text: s.text,
-          attachments: [
-            for (final a in s.attachments)
-              StagedAttachment(name: a.name, vfsPath: a.vfsPath, mime: a.mime),
-          ],
-          skill: s.skill,
-          template: s.template,
-          templateHint: null,
-        ),
+        if (_merged.add(s.id))
+          (
+            text: s.text,
+            attachments: [
+              for (final a in s.attachments)
+                StagedAttachment(
+                  name: a.name,
+                  vfsPath: a.vfsPath,
+                  mime: a.mime,
+                ),
+            ],
+            skill: s.skill,
+            template: s.template,
+            templateHint: null,
+          ),
     ]);
     _applying = false;
     written = true;

@@ -93,6 +93,12 @@ fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, A
         Ok(SubmitOutcome::Parked) => UiSubmitStatus::Parked,
         Ok(SubmitOutcome::Dropped) => UiSubmitStatus::Dropped,
         Ok(SubmitOutcome::Withdrawn) => UiSubmitStatus::Withdrawn,
+        Ok(SubmitOutcome::Interrupted) => {
+            return Ok(UiSubmitResult {
+                status: UiSubmitStatus::Failed,
+                error: Some("PiDroid restarted during the reply.".into()),
+            })
+        }
         Err(e) => match super::app::run_failure(&e) {
             Some(reason) if reason == "aborted" || reason.starts_with("aborted: ") => {
                 UiSubmitStatus::Stopped

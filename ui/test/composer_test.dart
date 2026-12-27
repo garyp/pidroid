@@ -927,8 +927,8 @@ void main() {
     expect(composerText(tester).text, isEmpty);
   });
 
-  // A stop that discards the runtime ends the submit with an error: the user ended it, so it
-  // reads `Stopped.`, not a failure, and nothing is put back.
+  // A send that throws after Stop was never stored: it reads `Stopped.`, not a failure, and the
+  // message goes back into the composer.
   testWidgets('stop_discard_reads_stopped', (tester) async {
     final turn = Completer<UiSubmitResult>();
     final gateway = _TurnGateway(turn);
@@ -946,7 +946,7 @@ void main() {
     expect(find.byTooltip('Send'), findsOneWidget);
     expect(find.text("Couldn't send that; try again."), findsNothing);
     expect(find.text('Stopped.'), findsOneWidget);
-    expect(composerText(tester).text, isEmpty);
+    expect(composerText(tester).text, 'hello');
   });
 
   // Final review (T4 B-M3): a Stop request that fails does not mark the send as stopped, so a

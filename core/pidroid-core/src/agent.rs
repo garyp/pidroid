@@ -660,6 +660,8 @@ pub enum SubmitOutcome {
     /// Taken out of the queue (Stop, Take back) before it reached the transcript
     /// ([`Agent::submit_input`] only).
     Withdrawn,
+    /// Stored, then the runtime ended before the outcome was known (a composer send only).
+    Interrupted,
 }
 
 /// Told once a submission is admitted: stored, whatever becomes of its run.

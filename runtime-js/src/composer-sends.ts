@@ -112,7 +112,10 @@ export async function forgetSends(harness: Harness, conversation: Conversation, 
 
 /** Take back: withdraws a waiting send. False when it has already been placed. */
 export async function takeBackSend(harness: Harness, conversation: Conversation, id: string): Promise<boolean> {
-  if (!(await stored(harness, conversation)).some(item => item.id === id)) return false;
+  // Not in the document: the composer has taken it back already, if it was ever withdrawn.
+  if (!(await stored(harness, conversation)).some(item => item.id === id)) {
+    return (await stateOf(harness, id, false)) === "returned";
+  }
   const submission = await harness.submission(Number(id) as unknown as SubmissionId, BACKGROUND_CONTEXT);
   if (!submission) return false;
   if ((await submission.abort(BACKGROUND_CONTEXT)) === "already_placed") return false;

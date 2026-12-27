@@ -1018,6 +1018,11 @@ export async function submit(
   return awaitSend(await admitSend(text, requestId, conversationId, attachments, skill, template));
 }
 
+/** The newest admission of each conversation, settled or not: sends are admitted one at a time, in call order. */
+const admissions = new Map<string, Promise<unknown>>();
+/** How often each conversation has been stopped. */
+const stopCounts = new Map<string, number>();
+
 /** An admitted composer send: what `awaitSend` waits for. */
 export type Admitted = { conversationId: string; submissionId: string };
 
@@ -1033,7 +1038,28 @@ export async function awaitSend(admitted: Admitted): Promise<SubmitOutcome> {
  * `submit`'s first half: everything up to and including the admission commit, which also records the send as composed
  * ([`prepareSend`]). Rust calls it and `awaitSend` apart, so that it knows when the message is stored.
  */
-export async function admitSend(
+export function admitSend(
+  text: string,
+  requestId: string,
+  conversationId?: string,
+  attachments?: string[],
+  skill?: string | null,
+  template?: string | null,
+): Promise<Admitted> {
+  const key = conversationId ?? "";
+  const stops = stopCounts.get(key) ?? 0;
+  // A send still being prepared when Stop is tapped is refused, so it stays in the composer instead of starting a run.
+  const checkStopped = () => {
+    if ((stopCounts.get(key) ?? 0) !== stops) throw new Error("Stopped: the message was not sent");
+  };
+  const run = () => admitNow(checkStopped, text, requestId, conversationId, attachments, skill, template);
+  const admitted = (admissions.get(key) ?? Promise.resolve()).then(run, run);
+  admissions.set(key, admitted.catch(() => {}));
+  return admitted;
+}
+
+async function admitNow(
+  checkStopped: () => void,
   text: string,
   requestId: string,
   conversationId?: string,
@@ -1086,6 +1112,7 @@ export async function admitSend(
     ...(template == null ? {} : { template }),
   });
   const id = await harness.commit(async tx => {
+    checkStopped();
     // Documents may be written before and after the admission; table writes may not come before it.
     await touch(tx, String(conversation.id), title);
     const id = await conversation.admit(tx, { type: "input", content, requestId, ...(entry ? { entry } : {}) });
@@ -1332,8 +1359,18 @@ async function outcomeOf(conversation: Conversation, submission: Submission, com
       let latest = live.value as Readonly<LiveState>;
       const check = () => {
         if (isParked(latest, waitingTasks, rerunningCalls())) parked();
+        // A message queued behind a run that failed waits for Retry or Take back, not for this call.
+        else if (composed && latest.run === undefined && latest.runFailure !== undefined) {
+          void submission.status(BACKGROUND_CONTEXT).then(
+            record => {
+              if (record.status === "queued") parked();
+            },
+            () => {},
+          );
+        }
       };
       waitingListeners.add(check);
+      if (composed) check();
       stopChecks = () => waitingListeners.delete(check);
       live.start(async call => {
         if (call.kind !== "value") return;
@@ -1648,6 +1685,7 @@ export async function debugCreateTaskOwned(): Promise<string> {
  * rest on this runtime's cooperation. `NotFound: …` for a conversation that is not listed.
  */
 export async function stopConversation(id: string): Promise<void> {
+  stopCounts.set(id, (stopCounts.get(id) ?? 0) + 1);
   await (await conversationFor(id)).abort(BACKGROUND_CONTEXT);
 }
 

@@ -764,12 +764,7 @@ void main() {
         userItem('u1', 'hi', atMs: at),
         assistantItem('a1', 'Looking.', atMs: at),
       ]),
-      state: const UiLive(
-        busy: true,
-        waiting: [],
-        slots: [],
-        loaded: true,
-      ),
+      state: const UiLive(busy: true, waiting: [], slots: [], loaded: true),
       settle: false,
     );
     expect(find.byType(ArrivalTime), findsOneWidget);
