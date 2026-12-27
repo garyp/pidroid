@@ -660,3 +660,19 @@ test("a wrapper's override reaches the methods an object has of its own", async 
     m.uninstallExtension("limits");
   }
 });
+
+test("install_extension_takes_computed_permissions_from_the_entry", async () => {
+  const registry = bootRegistry();
+  const permissions = { fetch_it: { requests: ({ host }) => [{ verb: "read", path: `/net/https/com.example.${host}/`, args: { method: "GET", url: `https://${host}.example.com/` } }], says: () => "Fetch it" } };
+  const entry = { A: ext("calc", ["fetch_it"]), permissions };
+  m.installExtension("calc", "1.0.0", [entry], {}, [], { fetch_it: ["net"] });
+  const declaration = m.declarationOf("fetch_it");
+  assert.deepEqual((await declaration.declare({ host: "api" }, "/workspace", "2")).map(r => r.args.url), ["https://api.example.com/"]);
+  assert.equal(declaration.agentSays({}), "Fetch it");
+  // A version the manifest does not list it for is refused, and the installed one stays.
+  assert.throws(() => m.installExtension("calc", "2.0.0", [entry], {}), /pidroid\.declares/);
+  assert.deepEqual(m.ownerOf("fetch_it"), { ext: "calc", ver: "1.0.0" });
+  assert.deepEqual(names(registry), ["fs-tools", "calc", "stamp"]);
+  m.uninstallExtension("calc");
+  assert.equal(m.declarationOf("fetch_it"), undefined);
+});

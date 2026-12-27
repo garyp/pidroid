@@ -15,6 +15,7 @@ import { isExtension } from "./extension-shape.js";
 import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { ownerOf, stampTool, toolOwners } from "./builtins/install.ts";
+import { collectComputed, computedDeclaration } from "./computed-permissions.ts";
 import { outsideRun, wrappedExecute } from "./wrapped-execute.ts";
 import { hostCall } from "./host.ts";
 import { forgetExtensionUi } from "./pidroid/ui.ts";
@@ -195,7 +196,8 @@ const stoppedText = (name: string, stopped: string[]): string =>
  * place. Each entry must export exactly one extension, named `name`; their tools, sections, hooks, wraps and tasks
  * are joined in entry order. Every check runs before the registry changes, so a refused version leaves the old one
  * installed. `capabilities` are the manifest's declarations (Rust validated each template): each tool's requests are
- * filled from a call's arguments by `fillRequests`. `providerIds` are the manifest's model provider ids: the entries
+ * filled from a call's arguments by `fillRequests`. A tool in `declares` computes its requests instead, in its entry's
+ * `permissions` export (computed-permissions.ts). `providerIds` are the manifest's model provider ids: the entries
  * must export a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`. A wrap of
  * the extension's own tool applies inside its stamp (`wrapOwn`). A wrap of another extension's tool is a `foreignWrap`:
  * `wraps` names the tools its `execute` runs around, and `warnings` says what of it was stopped.
@@ -206,6 +208,7 @@ export function installExtension(
   entries: object[],
   capabilities: Record<string, unknown[]>,
   providerIds: string[] = [],
+  declares: Record<string, string[]> = {},
 ): { tools: string[]; providers: string[]; wraps?: string[]; warnings?: string[] } {
   const { registry: r } = booted();
   if (r.snapshot().extension(name) !== undefined && !installed.has(name)) {
@@ -244,6 +247,7 @@ export function installExtension(
   for (const tool of Object.keys(capabilities)) {
     if (!seen.has(tool)) throw new Error(`capabilities name "${tool}", which ${name} does not define`);
   }
+  const computed = collectComputed(name, entries, tools, capabilities, declares);
   const providers = collectProviders(name, entries, providerIds);
   const around = new Set<string>();
   const stopped = new Set<string>();
@@ -268,6 +272,11 @@ export function installExtension(
     toolOwners.set(tool, { ext: name, ver: version });
     const templates = capabilities[tool];
     if (templates !== undefined) declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
+    const value = computed.get(tool);
+    if (value !== undefined) {
+      const { declare, agentSays } = computedDeclaration(tool, value, declares[tool]);
+      declareCapabilities(tool, declare, agentSays);
+    }
   }
   installed.add(name);
   keepLast(r);

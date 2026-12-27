@@ -18,6 +18,7 @@ import { withCancel } from "@earendil-works/chord/context";
 import { DEFAULT_CWD } from "../vfs-env.ts";
 import { bindCall, bindSignal, callInput, copyArgs, declareCapabilities, ensureBound, leaseOf, threadOf } from "../approvals.ts";
 import { collectProviders, fillRequests, offerProviders } from "../extensions.ts";
+import { collectComputed, computedDeclaration } from "../computed-permissions.ts";
 
 export type JsonObject = { [key: string]: JsonValue };
 
@@ -107,11 +108,12 @@ export function ownerOf(name: string): { ext: string; ver: string } | undefined 
 }
 
 /** What `installBuiltin` reads from a built-in's `package.json`. */
-export type BuiltinManifest = { version: string; pidroid?: { capabilities?: Record<string, unknown[]>; providers?: Record<string, unknown> } & Record<string, unknown> };
+export type BuiltinManifest = { version: string; pidroid?: { capabilities?: Record<string, unknown[]>; declares?: Record<string, string[]>; providers?: Record<string, unknown> } & Record<string, unknown> };
 
 /**
  * Installs built-in `extension` (named `ext`) from its `package.json` `pkg`: at its version, with every tool stamped
- * and each tool in `pidroid.capabilities` declared as an installed extension's is (`fillRequests`). `exports` is the
+ * and each tool's permissions declared as an installed extension's are: from `pidroid.capabilities` (`fillRequests`),
+ * or computed by the `permissions` export for a tool `pidroid.declares` names. `exports` is the
  * built-in's module namespace: the `Provider`s it exports must be exactly the ids `pidroid.providers` declares (the
  * same check as an installed extension's), and are offered to the runtime's `ProviderSet`.
  */
@@ -130,10 +132,16 @@ export function installBuiltin(
   for (const tool of Object.keys(capabilities)) {
     if (!tools.has(tool)) throw new Error(`built-in ${ext}: capabilities name "${tool}", which it does not define`);
   }
+  const declares = pkg.pidroid?.declares ?? {};
+  const computed = collectComputed(ext, [exports], [...tools], capabilities, declares);
   for (const t of extension.tools ?? []) toolOwners.set(t.name, { ext, ver: version });
   registry.install({ ...extension, tools: extension.tools?.map(t => stampTool(t, ext, version)) });
   for (const [tool, templates] of Object.entries(capabilities)) {
     declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
+  }
+  for (const [tool, value] of computed) {
+    const { declare, agentSays } = computedDeclaration(tool, value, declares[tool]);
+    declareCapabilities(tool, declare, agentSays);
   }
   offerProviders(ext, providers);
 }

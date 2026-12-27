@@ -26,3 +26,7 @@ A design says whether to add the API; if so, the Tinfoil built-in can declare it
 **2026-12-27T02:38:50Z**
 
 Architect (2026-12-27): shape it so it does not wait for pid-jlvo: the extension exports its declarations as a plain value, with no top-level call. That moves into pid-jlvo's object unchanged, so the built-ins are converted once. Nothing here needs the owner first.
+
+**2026-12-27T04:03:34Z**
+
+Design: docs/superpowers/specs/2026-12-27-extension-permissions-design.md (architect approved, 2026-12-27). Built: the permissions export and pidroid.declares; github converted. git and tinfoil need marked and named requests, so pid-nwc3 converts them.

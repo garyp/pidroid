@@ -13,9 +13,11 @@ useHost({});
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "github-tool-"));
 await bundleNode({
   contents: [
-    'export { GitHub } from "./src/builtins/github/index.ts";',
+    'export { GitHub, permissions } from "./src/builtins/github/index.ts";',
+    'export { computedDeclaration } from "./src/computed-permissions.ts";',
+    'export { default as pkg } from "./src/builtins/github/package.json";',
     'export { describeDerived } from "./src/derived.ts";',
-    'export { declarationOf, toolTraits } from "./src/approvals.ts";',
+    'export { toolTraits } from "./src/approvals.ts";',
   ].join("\n"),
   out: path.join(tmp, "github.mjs"),
 });
@@ -53,7 +55,9 @@ async function withGitHub(answer, body) {
 
 const open = { op: "openPullRequest", repository: "o/demo", head: "topic", base: "main", title: "T" };
 const update = { op: "updatePullRequest", repository: "o/demo", number: 9, title: "T" };
-const declared = args => m.declarationOf("github").declare(args, "/files", "c");
+// The declaration as `installBuiltin` makes it from the built-in's export and manifest.
+const declaration = m.computedDeclaration("github", m.permissions.github, m.pkg.pidroid.declares.github);
+const declared = args => declaration.declare(args, "/files", "c");
 
 test("registered_deferred_built_in", () => {
   assert.equal(m.GitHub.name, "github");
@@ -94,12 +98,12 @@ test("updating_sends_only_what_is_given", async () => {
 });
 
 // The method and address are what a permission saved for the pull request requests names.
-test("declares_the_one_request_and_says_what_it_does", () => {
+test("declares_the_one_request_and_says_what_it_does", async () => {
   const nets = reqs => reqs.map(r => `${r.verb} ${r.args.method} ${r.args.url}`);
-  assert.deepEqual(nets(declared(open)), ["call POST https://api.github.com/repos/o/demo/pulls"]);
-  assert.deepEqual(nets(declared(update)), ["call PATCH https://api.github.com/repos/o/demo/pulls/9"]);
-  for (const r of [...declared(open), ...declared(update)]) assert.deepEqual(Object.keys(r.args).sort(), ["method", "url"]);
-  const { agentSays } = m.declarationOf("github");
+  assert.deepEqual(nets((await declared(open))), ["call POST https://api.github.com/repos/o/demo/pulls"]);
+  assert.deepEqual(nets((await declared(update))), ["call PATCH https://api.github.com/repos/o/demo/pulls/9"]);
+  for (const r of [...(await declared(open)), ...(await declared(update))]) assert.deepEqual(Object.keys(r.args).sort(), ["method", "url"]);
+  const { agentSays } = declaration;
   assert.equal(agentSays(open), "Open a pull request on o/demo from topic into main");
   assert.equal(agentSays(update), "Update pull request #9 of o/demo");
 });
@@ -129,7 +133,7 @@ test("bad_arguments_are_refused_with_no_request_and_no_card", async () => {
       ]) {
         const r = await run(args);
         assert.ok(r.isError, JSON.stringify(args));
-        assert.deepEqual(declared(args), [], JSON.stringify(args));
+        assert.deepEqual((await declared(args)), [], JSON.stringify(args));
       }
       assert.equal(seen.length, 0);
     },
@@ -156,7 +160,7 @@ test("says_what_github_said", async () => {
 });
 
 test("a_git_suffix_is_dropped_and_a_bare_error_names_its_field", async () => {
-  assert.equal(declared({ ...open, repository: "o/demo.git" })[0].args.url, "https://api.github.com/repos/o/demo/pulls");
+  assert.equal((await declared({ ...open, repository: "o/demo.git" }))[0].args.url, "https://api.github.com/repos/o/demo/pulls");
   await withGitHub(
     () => [422, { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] }],
     async () => {
@@ -184,7 +188,7 @@ test("finding_the_open_pull_request_of_a_branch_is_one_read", async () => {
 test("a_fork_branch_and_base_are_passed_through_and_declared", async () => {
   const args = { op: "findPullRequest", repository: "o/demo", head: "me:topic", base: "main" };
   const url = "https://api.github.com/repos/o/demo/pulls?head=me%3Atopic&base=main&state=open";
-  assert.deepEqual(declared(args).map(r => [r.verb, r.args.method, r.args.url]), [["read", "GET", url]]);
+  assert.deepEqual((await declared(args)).map(r => [r.verb, r.args.method, r.args.url]), [["read", "GET", url]]);
   await withGitHub(
     () => [200, []],
     async seen => {

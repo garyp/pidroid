@@ -70,6 +70,12 @@
       "ext",
       "providerFetch",
       "providerKey"
+    ],
+    "permissions": [
+      "ext",
+      "netRequest",
+      "fsRequest",
+      "fsFolderRequest"
     ]
   },
   "publicBuiltins": [
