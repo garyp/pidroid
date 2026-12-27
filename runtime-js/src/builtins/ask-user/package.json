@@ -8,8 +8,7 @@
       "ask_user": {
         "displayName": "Question",
         "icon": "ui",
-        "summary": "{args.question}",
-        "components": [{ "id": "root", "component": "Text", "text": { "@path": "/details/answer" } }]
+        "summary": "{details.said}{args.question}"
       }
     }
   }

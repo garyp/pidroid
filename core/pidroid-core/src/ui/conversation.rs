@@ -140,9 +140,6 @@ pub enum FeedEntry {
         ext: Option<String>,
         #[serde(default)]
         ver: Option<String>,
-        /// When the tool finished (Unix ms), as [`FeedEntry::User`]'s.
-        #[serde(default, deserialize_with = "lenient")]
-        at_ms: Option<u64>,
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
@@ -1199,7 +1196,7 @@ impl ConvHolder {
                             skill: None,
                             template: None,
                             redacted: *thinking_redacted,
-                            at_ms: shown_time(*at_ms),
+                            at_ms: None,
                             truncated_bytes: 0,
                         });
                     }
@@ -1318,14 +1315,13 @@ fn tool_item(
         Some(FeedEntry::ToolResult { id, .. }) => Some(id.clone()),
         _ => None,
     };
-    let (text, done, is_error, details_json, ext, ver, at_ms, cut) = match result {
+    let (text, done, is_error, details_json, ext, ver, cut) = match result {
         Some(FeedEntry::ToolResult {
             text,
             details,
             is_error,
             ext,
             ver,
-            at_ms,
             truncated_bytes,
             ..
         }) => (
@@ -1335,10 +1331,9 @@ fn tool_item(
             details.as_ref().and_then(json_text),
             ext.clone(),
             ver.clone(),
-            shown_time(*at_ms),
             *truncated_bytes,
         ),
-        _ => (String::new(), false, false, None, None, None, None, 0),
+        _ => (String::new(), false, false, None, None, None, 0),
     };
     UiItem {
         key: tool_key(entry_id, call_id),
@@ -1361,7 +1356,7 @@ fn tool_item(
         skill: None,
         template: None,
         redacted: false,
-        at_ms,
+        at_ms: None,
         truncated_bytes: to_i64(cut),
     }
 }
@@ -1410,29 +1405,6 @@ mod tests {
             [None, Some(5)]
         );
         assert_eq!(times(entries(json!("yesterday"))), [None, Some(5)]);
-    }
-
-    /// A tool item carries its result's time, and a thinking item its assistant entry's.
-    #[test]
-    fn times_reach_tool_and_thinking_items() {
-        let entries = serde_json::from_value::<Vec<FeedEntry>>(json!([
-            {"id": "1", "role": "assistant", "text": "", "thinking": "hm",
-             "toolCalls": [{"id": "c", "name": "write"}, {"id": "d", "name": "write"}], "atMs": 7},
-            {"id": "2", "role": "toolResult", "callId": "c", "name": "write", "text": "ok",
-             "isError": false, "atMs": 12},
-            {"id": "3", "role": "toolResult", "callId": "x", "name": "write", "text": "ok",
-             "isError": false, "atMs": "soon"},
-        ]))
-        .unwrap();
-        let mut holder = ConvHolder::default();
-        holder.replace(entries, false);
-        let items = holder.snapshot().items;
-        assert_eq!(
-            items.iter().map(|i| i.at_ms).collect::<Vec<_>>(),
-            // The thinking, the finished call, the unfinished one, and the orphan result
-            // whose time is not a number.
-            [Some(7), Some(12), None, None]
-        );
     }
 
     fn user(id: u32, text: &str) -> FeedEntry {
@@ -1487,7 +1459,6 @@ mod tests {
             is_error: false,
             ext: None,
             ver: None,
-            at_ms: None,
             truncated_bytes: 0,
         }
     }
@@ -1737,7 +1708,6 @@ mod tests {
             is_error: false,
             ext: None,
             ver: None,
-            at_ms: None,
             truncated_bytes: 0,
         };
         let mut h = ConvHolder::default();

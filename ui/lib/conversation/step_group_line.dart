@@ -16,8 +16,8 @@ typedef StepRowBuilder = Widget Function(
 
 /// A run of steps as one quiet line that opens to the steps' rows.
 ///
-/// Folded, the failed steps and those with cards still show under the line, indented beside a
-/// rule; open, every step does, in order. A run of one step is its row alone. A row keeps its
+/// Folded, the steps the user needs ([StepGroup.visibleFolded]) still show under the line,
+/// indented beside a rule; open, every step does, in order. A run of one step is its row alone. A row keeps its
 /// state as the group grows, opens and closes while the row shows.
 class StepGroupView extends StatelessWidget {
   const StepGroupView({
@@ -83,7 +83,7 @@ class StepGroupView extends StatelessWidget {
 }
 
 /// The line of a run: what waits for the user, else the current step while in progress, else
-/// how many steps there were, and how long they took or how many failed.
+/// how many steps there were, and how many failed.
 ///
 /// The icons and counts are PiDroid's; a step's name and summary are what the runtime
 /// reported, so they sit in an [AgentContentFrame].
@@ -132,7 +132,6 @@ class _StepLine extends StatelessWidget {
       ];
     } else {
       final failed = group.failed;
-      final took = group.durationMs;
       content = [
         CompactStatusIcon(
           status: failed > 0
@@ -146,10 +145,7 @@ class _StepLine extends StatelessWidget {
           child: Text(
             [
               '${group.steps.length} steps',
-              if (failed > 0)
-                '$failed failed'
-              else if (took != null)
-                formatDuration(took),
+              if (failed > 0) '$failed failed',
             ].join(' · '),
             style: muted,
           ),

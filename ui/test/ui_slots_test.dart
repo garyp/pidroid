@@ -732,6 +732,45 @@ void main() {
     expect(find.text('Green'), findsNothing);
   });
 
+  testWidgets('a_waiting_question_shows_over_its_folded_run', (tester) async {
+    final gateway = await onChat(tester);
+    gateway.conversationController.add(
+      conversation([
+        userItem('u1', 'go'),
+        toolItem('c1'),
+        toolItem('c2', name: 'ask_user', done: false),
+      ]),
+    );
+    gateway.liveController.add(
+      live(
+        slots: [slot('c2', name: 'ask_user', status: 'sleeping')],
+      ),
+    );
+    final dialog = greenDialog();
+    gateway.emitSlots(
+      slotsOf(
+        customInput: UiCustomInput(
+          runId: dialog.runId,
+          ext: dialog.ext,
+          asker: dialog.asker,
+          fromTool: true,
+          n: dialog.n,
+          catalogId: dialog.catalogId,
+          componentsJson: dialog.componentsJson,
+          dataJson: dialog.dataJson,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    // The question is not part of the feed: it takes the composer's place, with the run
+    // folded above it.
+    expect(find.text('Green'), findsOneWidget);
+    expect(find.byType(Composer), findsNothing);
+    expect(find.byTooltip('Show steps'), findsOneWidget);
+    expect(find.text('ask_user'), findsOneWidget);
+  });
+
   // Spec §5.6: Stop cancels the conversation's runs, so it is there while one is live, beside
   // Send with no send running.
   testWidgets('stop_shows_while_a_run_is_live', (tester) async {

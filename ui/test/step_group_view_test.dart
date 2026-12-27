@@ -16,27 +16,14 @@ Future<void> openSteps(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-UiItem timedTool(String id, int atMs, {bool isError = false}) => UiItem(
-  key: 'tool:$id',
-  kind: UiItemKind.tool,
-  text: 'out $id',
-  atMs: atMs,
-  tool: UiToolCall(
-    callId: id,
-    name: 'write',
-    argsJson: '{"path":"/files/$id"}',
-    done: true,
-    isError: isError,
-  ),
-  redacted: false,
-  truncatedBytes: 0,
-);
+UiItem tool(String id) =>
+    toolItem(id, argsJson: '{"path":"/files/$id"}', text: 'out $id');
 
 List<UiItem> turn() => [
-  userItem('u1', 'tidy up', atMs: 1000),
+  userItem('u1', 'tidy up'),
   thinkingItem('a1', 'Plan.'),
-  timedTool('c1', 4000),
-  timedTool('c2', 9000),
+  tool('c1'),
+  tool('c2'),
   assistantItem('a2', 'Tidied.'),
 ];
 
@@ -45,7 +32,7 @@ void main() {
     tester,
   ) async {
     await pumpChat(tester, FakeGateway(), conv: conversation(turn()));
-    expect(find.text('3 steps · 8 s'), findsOneWidget);
+    expect(find.text('3 steps'), findsOneWidget);
     expect(find.byType(ToolRow), findsNothing);
     expect(find.byType(ThinkingRow), findsNothing);
     await openSteps(tester);
@@ -73,7 +60,7 @@ void main() {
     await tester.tap(find.textContaining('/files/c1'));
     await tester.pumpAndSettle();
     gateway.conversationController.add(
-      conversation([...turn(), userItem('u2', 'more'), timedTool('c3', 1)]),
+      conversation([...turn(), userItem('u2', 'more'), tool('c3')]),
     );
     await tester.pumpAndSettle();
     expect(find.byTooltip('Hide steps'), findsOneWidget);
@@ -85,16 +72,14 @@ void main() {
 
   testWidgets('a run of one step is its row alone', (tester) async {
     final gateway = FakeGateway();
-    final items = [userItem('u1', 'go'), timedTool('c1', 1)];
+    final items = [userItem('u1', 'go'), tool('c1')];
     await pumpChat(tester, gateway, conv: conversation(items));
     expect(find.byType(ToolRow), findsOneWidget);
     expect(find.byTooltip('Show steps'), findsNothing);
     // Expanded, it stays expanded and in view when a second step folds the run.
     await tester.tap(find.textContaining('/files/c1'));
     await tester.pumpAndSettle();
-    gateway.conversationController.add(
-      conversation([...items, timedTool('c2', 2)]),
-    );
+    gateway.conversationController.add(conversation([...items, tool('c2')]));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Hide steps'), findsOneWidget);
     expect(find.text('out c1'), findsOneWidget);
@@ -128,7 +113,7 @@ void main() {
     await pumpChat(
       tester,
       gateway,
-      conv: conversation([userItem('u1', 'go'), timedTool('c1', 1)]),
+      conv: conversation([userItem('u1', 'go'), tool('c1')]),
       state: live(
         slots: [slot('c2', name: 'fetch', status: 'running')],
       ),
@@ -189,6 +174,155 @@ void main() {
     await openSteps(tester);
     expect(find.byType(ToolRow), findsNWidgets(2));
     expect(find.byType(ApprovalCard), findsOneWidget);
+  });
+
+  testWidgets('an open run stays open when earlier steps load in front', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([tool('c3'), tool('c4')], canLoadEarlier: true),
+    );
+    await openSteps(tester);
+    gateway.conversationController.add(
+      conversation([tool('c1'), tool('c2'), tool('c3'), tool('c4')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('4 steps'), findsOneWidget);
+    expect(find.byType(ToolRow), findsNWidgets(4));
+  });
+
+  testWidgets('an open run stays open as live steps turn into held ones', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([userItem('u1', 'go')]),
+      state: live(slots: [slot('c1'), slot('c2')]),
+      settle: false,
+    );
+    await tester.tap(find.byTooltip('Show steps'));
+    await tester.pump();
+    gateway.conversationController.add(
+      conversation([
+        userItem('u1', 'go'),
+        toolItem('c1', key: 'tool:a1:c1'),
+        toolItem('c2', key: 'tool:a1:c2'),
+      ]),
+    );
+    gateway.liveController.add(live());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide steps'), findsOneWidget);
+    expect(find.byType(ToolRow), findsNWidgets(2));
+    // Closed again, it stays closed as the feed moves on.
+    await tester.tap(find.byTooltip('Hide steps'));
+    await tester.pumpAndSettle();
+    gateway.conversationController.add(
+      conversation([
+        userItem('u1', 'go'),
+        toolItem('c1', key: 'tool:a1:c1'),
+        toolItem('c2', key: 'tool:a1:c2'),
+        tool('c3'),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Show steps'), findsOneWidget);
+    expect(find.byType(ToolRow), findsNothing);
+  });
+
+  testWidgets('a cut notice is not folded away', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        tool('c1'),
+        toolItem('c2', truncatedBytes: 12),
+        tool('c3'),
+      ]),
+    );
+    expect(find.text('3 steps'), findsOneWidget);
+    expect(find.text('12 bytes not shown'), findsOneWidget);
+  });
+
+  testWidgets('an answered question stays in view, and a tap shows it whole', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextToolViews = const [
+        UiToolView(
+          ext: 'ask-user',
+          ver: '1.0.0',
+          builtin: true,
+          tool: 'ask_user',
+          icon: 'ui',
+          displayName: 'Question',
+          summary: '{details.said}{args.question}',
+        ),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        tool('c1'),
+        tool('c2'),
+        toolItem(
+          'q',
+          name: 'ask_user',
+          argsJson: '{"question":"Which colour?"}',
+          text: 'The user answered: green',
+          detailsJson: '{"said":"green · ","_keepVisible":true}',
+        ),
+        tool('c3'),
+        tool('c4'),
+      ]),
+    );
+    expect(find.text('2 steps'), findsNWidgets(2));
+    expect(find.byType(ToolRow), findsOneWidget);
+    expect(find.text('green · Which colour?'), findsOneWidget);
+    await tester.tap(find.text('green · Which colour?'));
+    await tester.pumpAndSettle();
+    expect(find.text('question: Which colour?'), findsOneWidget);
+    expect(find.text('The user answered: green'), findsOneWidget);
+    // The keys that start with `_` are not listed as facts.
+    expect(find.textContaining('keep visible'), findsNothing);
+  });
+
+  testWidgets('a script whose call waits for approval shows with its card', (
+    tester,
+  ) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        tool('c0'),
+        tool('c1'),
+        toolItem('s', name: 'codemode', done: false),
+      ]),
+      state: live(
+        slots: [
+          slot(
+            's',
+            name: 'codemode',
+            status: 'sleeping',
+            nestedTaskIds: ['task_1'],
+            detailsJson:
+                '{"calls":[{"name":"write","status":"sleeping",'
+                '"taskId":"task_1"}]}',
+          ),
+        ],
+      ),
+      approvals: [fsApproval()],
+    );
+    expect(find.text('· waiting for you'), findsOneWidget);
+    expect(find.byType(ApprovalCard), findsOneWidget);
+    // Only the script's row shows under the line; the earlier steps are folded.
+    expect(find.byType(ToolRow), findsOneWidget);
+    expect(find.textContaining('/files/c0'), findsNothing);
+    expect(find.textContaining('/files/c1'), findsNothing);
   });
 
   testWidgets('the lines fit a narrow screen with large text', (tester) async {

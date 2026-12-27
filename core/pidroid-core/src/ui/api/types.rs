@@ -329,9 +329,9 @@ pub struct UiItem {
     /// A [`UiItemKind::Thinking`] item whose entry has reasoning the provider redacted; `false`
     /// for other kinds. Runtime-reported, like the rest.
     pub redacted: bool,
-    /// When a user item was sent, an assistant item's or thinking item's response ended, or
-    /// a tool item's call finished, in Unix milliseconds; `None` for other kinds, an
-    /// unfinished call, and an entry without a usable time. Runtime-reported, like the rest.
+    /// When a user item was sent, or an assistant item's response ended, in Unix
+    /// milliseconds; `None` for other kinds, and for an entry without a usable time.
+    /// Runtime-reported, like the rest.
     pub at_ms: Option<i64>,
     /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`). An
     /// assistant entry's cuts, its thinking's included, count on its assistant item, or on its

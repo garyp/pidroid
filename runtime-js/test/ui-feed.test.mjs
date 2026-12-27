@@ -74,10 +74,33 @@ test("shapes_user_assistant_tool", () => {
       text: "Wrote 2 bytes[image]",
       details: { n: 2 },
       isError: false,
-      atMs: 1,
     },
   ]);
   assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain", atMs: 1 }]);
+});
+
+// A result marked `_keepVisible` stays content even when its details are too large for the feed.
+test("keep_visible_survives_dropped_details", () => {
+  const [big] = shapeEntries([
+    {
+      id: "r",
+      conversationId: "c",
+      kind: "pi.tool-result",
+      model: [
+        {
+          role: "toolResult",
+          toolCallId: "t",
+          toolName: "write",
+          content: [],
+          details: { _keepVisible: true, blob: "x".repeat(70 * 1024) },
+          isError: false,
+          timestamp: 1,
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(big.details, { _keepVisible: true });
+  assert.ok(big.truncatedBytes > 0);
 });
 
 /** Stored image references (`image-budget`) never show: dropped from user input, `[image]` in tool results. */

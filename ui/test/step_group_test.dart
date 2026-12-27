@@ -17,9 +17,22 @@ const _askView = UiToolView(
   tool: 'ask_user',
   icon: 'ui',
   displayName: 'Question',
-  summary: '{args.question}',
+  summary: '{details.said}{args.question}',
+);
+
+const _chartView = UiToolView(
+  ext: 'charts',
+  ver: '1.0.0',
+  builtin: true,
+  tool: 'chart',
+  icon: 'ui',
+  displayName: 'Chart',
+  summary: '',
   componentsJson: '[{"id":"root","component":"Text","text":"?"}]',
 );
+
+/// The details of an answered question.
+const _answered = '{"said":"green · ","_keepVisible":true}';
 
 /// The entries of [conv] as short strings: a row's key, `[step, step]` for a group, `drawn:`
 /// for a script's surfaces.
@@ -61,17 +74,6 @@ List<FeedPart> groups(
 
 StepGroup only(List<FeedPart> parts) => parts.whereType<StepGroup>().single;
 
-/// A tool item that finished [atMs].
-UiItem timedTool(String id, int? atMs, {bool isError = false}) => UiItem(
-  key: 'tool:$id',
-  kind: UiItemKind.tool,
-  text: '',
-  atMs: atMs,
-  tool: UiToolCall(callId: id, name: 'write', done: true, isError: isError),
-  redacted: false,
-  truncatedBytes: 0,
-);
-
 void main() {
   test('consecutive thinking and tools make one group between texts', () {
     final conv = conversation([
@@ -95,13 +97,13 @@ void main() {
   test('content is never folded', () {
     final conv = conversation([
       toolItem('c1', name: 'render_ui', detailsJson: _render),
-      toolItem('c2', name: 'ask_user', argsJson: '{"question":"q"}'),
+      toolItem('c2', name: 'chart'),
       toolItem('c3', name: 'propose_extension'),
       toolItem('c4'),
     ]);
     final parts = shape(
       conv,
-      views: [_askView],
+      views: [_chartView],
       proposals: [updateProposal(conversationId: '1', callId: 'c3')],
     );
     expect(parts, ['tool:c1', 'tool:c2', 'tool:c3', '[tool:c4]']);
@@ -212,50 +214,96 @@ void main() {
     expect([for (final s in group.visibleFolded) rowKey(s)], ['tool:c2']);
   });
 
-  test('a run lasts from the prompt or reply before it to its last step', () {
-    int? duration(List<UiItem> items) =>
-        only(groups(conversation(items))).durationMs;
-    expect(
-      duration([
-        userItem('u1', 'go', atMs: 1000),
-        timedTool('c1', 9400),
-        timedTool('c2', 5000),
-      ]),
-      8400,
-    );
-    // Under a second, or a time missing: not said.
-    expect(
-      duration([userItem('u1', 'go', atMs: 1000), timedTool('c1', 1999)]),
-      null,
-    );
-    expect(duration([userItem('u1', 'go'), timedTool('c1', 9000)]), null);
-    expect(
-      duration([userItem('u1', 'go', atMs: 1000), timedTool('c1', null)]),
-      null,
-    );
-    expect(duration([timedTool('c1', 9000)]), null);
-  });
-
-  test('steps after surfaces count from the steps before them', () {
+  test('a result marked to keep visible is content, whatever the tool', () {
     final conv = conversation([
-      userItem('u1', 'go', atMs: 1000),
-      timedTool('c1', 3000),
-      toolItem('c2', name: 'ask_user'),
-      timedTool('c3', 10000),
+      toolItem('c1'),
+      toolItem('c2', name: 'anything', detailsJson: _answered),
+      toolItem('c3', name: 'ask_user', detailsJson: _answered),
+      toolItem('c4', name: 'ask_user', detailsJson: '{"said":"Dismissed · "}'),
+      toolItem('c5', detailsJson: '{"_keepVisible":"yes"}'),
     ]);
-    final runs = groups(
-      conv,
-      views: [_askView],
-    ).whereType<StepGroup>().toList();
-    expect([for (final g in runs) g.durationMs], [2000, 7000]);
+    expect(shape(conv, views: [_askView]), [
+      '[tool:c1]',
+      'tool:c2',
+      'tool:c3',
+      '[tool:c4 tool:c5]',
+    ]);
   });
 
-  test('formatDuration', () {
-    expect(formatDuration(1000), '1 s');
-    expect(formatDuration(8400), '8 s');
-    expect(formatDuration(59600), '1 min');
-    expect(formatDuration(65000), '1 min 5 s');
-    expect(formatDuration(3600000), '1 h');
-    expect(formatDuration(3720000), '1 h 2 min');
+  test(
+    'a call waiting for its answer is a step, in view as the current one',
+    () {
+      final conv = conversation([
+        toolItem('c1'),
+        toolItem('c2', name: 'ask_user', done: false),
+      ]);
+      final group = only(
+        groups(
+          conv,
+          views: [_askView],
+          state: live(
+            slots: [slot('c2', name: 'ask_user', status: 'sleeping')],
+          ),
+        ),
+      );
+      expect(rowKey(group.current), 'tool:c2');
+    },
+  );
+
+  test('a step with a cut notice shows when folded', () {
+    final conv = conversation([
+      toolItem('c1'),
+      toolItem('c2', truncatedBytes: 12),
+      toolItem('c3'),
+    ]);
+    expect(
+      [for (final s in only(groups(conv)).visibleFolded) rowKey(s)],
+      ['tool:c2'],
+    );
+    final live_ = only(
+      groups(
+        conversation([toolItem('c1'), toolItem('c2', done: false)]),
+        state: live(slots: [slot('c2', truncatedBytes: 3)]),
+      ),
+    );
+    expect([for (final s in live_.visibleFolded) rowKey(s)], ['tool:c2']);
+  });
+
+  group('a group is open while any of its steps was open', () {
+    bool open(List<FeedPart> parts, List<FeedPart> before) =>
+        only(parts).isOpen({for (final s in only(before).steps) rowKey(s)});
+
+    test('as earlier steps arrive in front', () {
+      final before = groups(conversation([toolItem('c3'), toolItem('c4')]));
+      final after = groups(
+        conversation([
+          toolItem('c1'),
+          toolItem('c2'),
+          toolItem('c3'),
+          toolItem('c4'),
+        ]),
+      );
+      expect(open(after, before), isTrue);
+    });
+
+    test('as live calls turn into held items', () {
+      final before = groups(
+        conversation([]),
+        state: live(slots: [slot('c1'), slot('c2')]),
+      );
+      final after = groups(
+        conversation([
+          toolItem('c1', key: 'tool:a1:c1', done: false),
+          toolItem('c2', key: 'tool:a1:c2', done: false),
+        ]),
+      );
+      expect(open(after, before), isTrue);
+    });
+
+    test('and not for other steps', () {
+      final before = groups(conversation([toolItem('c1'), toolItem('c2')]));
+      final after = groups(conversation([toolItem('c3'), toolItem('c4')]));
+      expect(open(after, before), isFalse);
+    });
   });
 }

@@ -235,6 +235,10 @@ Only slot surfaces and dialogs get the `pidroid-app` catalog. A chat surface (`r
 
 In `package.json`, `pidroid.toolViews` says how each tool's rows look in the chat. A view is `{ displayName, icon, summary, components? }`. `icon` is one of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`, `key`, `code`, `event`. `summary` is a one-line pattern with `{args.<key>}` and `{details.<key>}` placeholders (top-level strings and numbers; a missing key renders empty; cut to 120 characters). `components`, optional, is a flat A2UI v1.0 component list with one `root`, bound to the data model `{ args, details, output, status }`. Rendering is a pure function of these: no extension code runs to draw a row. Without a view, a row shows the tool name, an argument summary, its status and output.
 
+### Keeping a call in view
+
+The chat folds each run of thinking and tool calls between two pieces of the assistant's text into one line. A call that holds something for the user, such as the answer they gave to its question, can stay out of that fold: put `_keepVisible: true` in its result's `details`. Its row then shows on its own, as content, and ends the run of steps. Any tool may do this, with or without a view; the view's `summary` is what the row's one line says. Use it sparingly, since everything else folds so that the conversation stays readable. A view with `components` also keeps its calls in view. Only the transcript's calls count: a call made from a script is listed inside the script's row.
+
 ### Listing a tool's own calls
 
 A tool that makes other calls can list them in `details.calls`, live (with `api.details()`) and in its result. The chat draws each as a slim line inside the tool's row, like a direct call's. Any tool may do this; `codemode` does.

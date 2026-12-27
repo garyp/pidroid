@@ -41,9 +41,13 @@ export function surface(question: string, options: string[]) {
   };
 }
 
-const result = (text: string, question: string, answer: string) => ({
+/**
+ * The result the model reads as `text`. The row's line starts with `said`, so the answer is not cut off behind a long
+ * question; an answered question also stays in view in the chat (`_keepVisible`).
+ */
+const result = (text: string, said: string, answered: boolean) => ({
   output: [{ type: "text" as const, text }],
-  details: { question, answer },
+  details: { said: `${said} · `, ...(answered ? { _keepVisible: true } : {}) },
 });
 
 export const AskUser = defineExtension({
@@ -70,9 +74,9 @@ export const AskUser = defineExtension({
         const index = asked.answer?.context.index;
         const typed = asked.answer?.context.value;
         const answer = typeof index === "number" ? options[index] : typeof typed === "string" ? typed.trim() : undefined;
-        if (answer === undefined) return result("The user dismissed the question.", question, "Dismissed");
-        if (answer === "") return result("The user sent an empty answer.", question, "(empty)");
-        return result(`The user answered: ${answer}`, question, answer);
+        if (answer === undefined) return result("The user dismissed the question.", "Dismissed", false);
+        if (answer === "") return result("The user sent an empty answer.", "(empty)", true);
+        return result(`The user answered: ${answer}`, answer, true);
       },
     }),
   ],

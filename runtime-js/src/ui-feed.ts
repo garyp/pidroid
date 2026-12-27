@@ -103,8 +103,6 @@ export type FeedEntry =
       isError: boolean;
       ext?: string;
       ver?: string;
-      /** When the tool finished (pi-ai's `timestamp`). */
-      atMs?: number;
       truncatedBytes?: number;
     };
 /**
@@ -591,6 +589,10 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     if (details === undefined && typeof summary === "string") {
       details = (Array.isArray(renders) ? cut.json({ callSummary: summary, renders }) : undefined) ?? { callSummary: summary };
     }
+    // A call that stays in view in the chat (`_keepVisible`) does so with its details dropped too.
+    if (details === undefined && (own as { _keepVisible?: unknown } | undefined)?._keepVisible === true) {
+      details = { _keepVisible: true };
+    }
     return {
       id: String(e.id),
       role: "toolResult",
@@ -600,7 +602,6 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
       ...(details === undefined ? {} : { details }),
       isError: m.isError,
       ...stamp,
-      ...sentAt(m),
       ...cut.field,
     };
   }

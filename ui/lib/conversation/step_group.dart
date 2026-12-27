@@ -2,16 +2,15 @@
 ///
 /// A step is what the assistant does between two pieces of content: thinking, or a tool call
 /// with nothing for the user in it. Content is never folded: prompts, replies, extension run
-/// rows, `render_ui` surfaces (a script's included), a call whose view draws components (a
-/// question, say) and a call with an extension proposal card.
+/// rows, `render_ui` surfaces (a script's included), a call whose view draws components, a
+/// call whose details say `_keepVisible: true` and a call with an extension proposal card.
 library;
-
-import 'dart:math' as math;
 
 import '../src/rust/ui/api/types.dart';
 import 'inline_surface.dart';
 import 'nested_calls.dart';
 import 'overlay.dart';
+import 'tool_view.dart' show decodeOrNull;
 
 /// A part of the feed, in order.
 sealed class FeedPart {
@@ -37,7 +36,6 @@ class StepGroup extends FeedPart {
   const StepGroup({
     required this.key,
     required this.steps,
-    this.durationMs,
     this.inProgress = false,
   });
 
@@ -45,10 +43,6 @@ class StepGroup extends FeedPart {
   /// grows.
   final String key;
   final List<ChatRow> steps;
-
-  /// From the prompt, reply or step before the run to its last step; null when either time
-  /// is missing or it took under a second.
-  final int? durationMs;
 
   /// The run is busy and nothing follows the group yet.
   final bool inProgress;
@@ -70,13 +64,19 @@ class StepGroup extends FeedPart {
   /// Whether some step has not finished.
   bool get unfinished => steps.any((s) => !_finished.contains(stepStatus(s)));
 
+  /// Whether any step is among the [open] ones ([rowKey]s). A group is open by its steps,
+  /// not by [key], so it stays open as steps arrive on either side of it.
+  bool isOpen(Set<String> open) =>
+      steps.any((s) => _stepKeys(s).any(open.contains));
+
   /// How many steps failed.
   int get failed => steps.where(stepFailed).length;
 
-  /// The steps that show while the group is folded: the failed and those with cards.
+  /// The steps that show while the group is folded: the failed, those with cards and those
+  /// that say part of them is not shown.
   List<ChatRow> get visibleFolded => [
     for (final s in steps)
-      if (s.approvals.isNotEmpty || stepFailed(s)) s,
+      if (s.approvals.isNotEmpty || stepFailed(s) || _cut(s)) s,
   ];
 }
 
@@ -89,6 +89,25 @@ String rowKey(ChatRow row) {
   return row.streaming!.isEmpty && row.streamingThinking != null
       ? 'streaming-thinking'
       : 'streaming';
+}
+
+/// The keys [row] may have been opened under: its own, and, for a call the conversation
+/// holds, the one it had while it was only a live slot.
+List<String> _stepKeys(ChatRow row) => [
+  rowKey(row),
+  if (row.item?.tool case final tool?) 'slot:${tool.callId}',
+];
+
+bool _cut(ChatRow row) =>
+    (row.slot?.truncatedBytes ?? row.item?.truncatedBytes ?? 0) > 0;
+
+/// Whether the call's details ask for its row to stay in view, as any tool's may
+/// (runtime-js/agent-docs/docs/extension-ui.md "Keeping a call in view").
+bool _keepVisible(ChatRow row) {
+  final details = decodeOrNull(
+    row.slot != null ? row.slot!.detailsJson : row.item?.tool?.detailsJson,
+  );
+  return details is Map && details['_keepVisible'] == true;
 }
 
 /// A step's status, as [callStatus] has it; thinking runs while it streams.
@@ -111,7 +130,7 @@ bool _isStep(ChatRow row, List<UiToolView> views) {
   final item = row.item;
   if (item != null && item.kind == UiItemKind.thinking) return true;
   if (item != null && item.kind != UiItemKind.tool) return false;
-  if (row.extensions.isNotEmpty) return false;
+  if (row.extensions.isNotEmpty || _keepVisible(row)) return false;
   if (item != null && row.slot == null && renderUiCall(item) != null) {
     return false;
   }
@@ -128,25 +147,10 @@ List<FeedPart> groupSteps(
   final parts = <FeedPart>[];
   var steps = <ChatRow>[];
   var before = 'start';
-  // When the latest prompt, reply or run of steps ended.
-  int? since;
 
   void flush({bool last = false}) {
     if (steps.isEmpty) return;
-    int? end;
-    for (final s in steps) {
-      if (s.item?.atMs case final at?) end = math.max(end ?? at, at);
-    }
-    final took = since != null && end != null ? end - since! : null;
-    parts.add(
-      StepGroup(
-        key: before,
-        steps: steps,
-        durationMs: took != null && took >= 1000 ? took : null,
-        inProgress: last && busy,
-      ),
-    );
-    since = end ?? since;
+    parts.add(StepGroup(key: before, steps: steps, inProgress: last && busy));
     before = rowKey(steps.last);
     steps = [];
   }
@@ -175,9 +179,6 @@ List<FeedPart> groupSteps(
       steps.add(row);
     } else {
       content(RowEntry(row), rowKey(row));
-      if (item?.kind == UiItemKind.user || item?.kind == UiItemKind.assistant) {
-        since = item!.atMs;
-      }
     }
     // A script's `tools.render_ui` surfaces follow its row, outside any run of steps.
     if (item != null && row.slot == null && codemodeRenders(item) != null) {
@@ -186,14 +187,4 @@ List<FeedPart> groupSteps(
   }
   flush(last: true);
   return parts;
-}
-
-/// [ms] (a second or more) as `8 s`, `1 min 5 s` or `1 h 2 min`.
-String formatDuration(int ms) {
-  final seconds = (ms / 1000).round();
-  if (seconds < 60) return '$seconds s';
-  final (big, small, bigUnit, smallUnit) = seconds < 3600
-      ? (seconds ~/ 60, seconds % 60, 'min', 's')
-      : (seconds ~/ 3600, seconds % 3600 ~/ 60, 'h', 'min');
-  return small == 0 ? '$big $bigUnit' : '$big $bigUnit $small $smallUnit';
 }

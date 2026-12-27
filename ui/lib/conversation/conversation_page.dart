@@ -102,7 +102,7 @@ class _ConversationPageState extends State<ConversationPage> {
   /// as extensions do.
   final _runs = <String>{};
 
-  /// The keys of the runs of steps the user opened ([StepGroup.key]).
+  /// The row keys of the steps in the runs the user opened ([StepGroup.isOpen]).
   final _openSteps = <String>{};
 
   Gateway get _gateway => widget.gateway;
@@ -116,7 +116,7 @@ class _ConversationPageState extends State<ConversationPage> {
       ..add(
         _gateway.conversation().listen((c) {
           setState(() {
-            // Another conversation's runs have keys of their own, but for `start`.
+            // Another conversation's rows may reuse keys.
             if (_conv?.conversationId != c.conversationId) _openSteps.clear();
             _conv = c;
             _error = null;
@@ -340,10 +340,11 @@ class _ConversationPageState extends State<ConversationPage> {
         return StepGroupView(
           key: ValueKey('steps:${part.key}'),
           group: part,
-          open: _openSteps.contains(part.key),
-          onOpen: (open) => setState(
-            () => open ? _openSteps.add(part.key) : _openSteps.remove(part.key),
-          ),
+          open: part.isOpen(_openSteps),
+          onOpen: (open) => setState(() {
+            final keys = part.steps.map(rowKey);
+            open ? _openSteps.addAll(keys) : _openSteps.removeAll(keys);
+          }),
           views: _views,
           row: (row, {onExpanded}) =>
               _row(row, conv, tracks, onExpanded: onExpanded),
@@ -421,6 +422,15 @@ class _ConversationPageState extends State<ConversationPage> {
     final tracks = surfaceTracks(conv);
     final timedReplies = _timedReplies(rows);
     final status = theme.textTheme.bodySmall;
+    final parts = groupSteps(rows, views: _views, busy: _live.busy);
+    // An open run takes in the steps it has now, so that it stays open as they change.
+    final open = [
+      for (final part in parts.whereType<StepGroup>())
+        if (part.isOpen(_openSteps)) ...part.steps.map(rowKey),
+    ];
+    _openSteps
+      ..clear()
+      ..addAll(open);
     final entries = <Widget>[
       if (conv.canLoadEarlier)
         Center(
@@ -430,8 +440,7 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final part in groupSteps(rows, views: _views, busy: _live.busy))
-        _part(part, conv, tracks, timedReplies),
+      for (final part in parts) _part(part, conv, tracks, timedReplies),
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
