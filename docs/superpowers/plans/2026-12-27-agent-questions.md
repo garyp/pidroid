@@ -6,7 +6,7 @@
 **Spec:** `docs/superpowers/specs/2026-12-27-agent-questions-design.md`
 **Architecture:** A tool-side entry to the existing run dialogs, an `ask_user` built-in on top, and the dialogs listed
 in the Inbox and notified.
-**Status:** Draft until the architect has reviewed the design.
+**Status:** Approved by the Software architect (2026-12-27).
 
 ## Global constraints
 
@@ -15,7 +15,9 @@ in the Inbox and notified.
   Allow/Deny wording, framed as agent content); Cancel is always there and Stop still works. No multi-select, several
   questions at once or timeouts.
 - `ask_user` uses only public extension APIs (owner decision 35).
-- No `policy.db` schema change: a tool call's dialog is an `ext_runs` row whose `tool` does not start `run:`.
+- No `policy.db` schema change: a tool call's dialog is an `ext_runs` row. Whether a row is a run or a tool call is a
+  typed value on `RunRecord`, decided in one place. An empty `token_hash` never matches a lookup.
+- The Inbox and the notification work for any waiting dialog and name its asker; nothing is worded for `ask_user`.
 
 ## Review focus
 
@@ -30,16 +32,19 @@ in the Inbox and notified.
 
 **Files:** `core/pidroid-core/src/ui_runs.rs`, `agent.rs` (boot sweep), tests beside them.
 **Produces:** `ui_custom_show` accepts a live tool call's lease. `RunRoutes::show_input` gets the call's
-`RunRecord` and inserts the row (`token_hash = ''`) when there is none. `stored_runs()` returns runs only.
+`RunRecord` and inserts the row (`token_hash = ''`) when there is none. `stored_runs()` returns runs only. Showing
+the same call and number again returns the stored dialog (a safe tool's rerun).
 
 - [ ] Tests: a tool lease shows a dialog that `read_custom_input` returns with the tool owner's extension; the row
-      goes with `cancel_task`; the boot sweep keeps it; an unknown lease is still `BadHandle`.
+      goes with `cancel_task`; the boot sweep keeps it; an unknown lease is still `BadHandle`;
+      a second show of one call and number keeps one dialog in its place; `bind` never matches a tool call's row.
 - [ ] Implement, run `cargo nextest run -p pidroid-core ui_runs`, commit.
 
 ### Task 2: `ask` in `pidroid:ui`
 
 **Files:** `runtime-js/src/pidroid/ui.ts`, `modules.d.ts`, `runs/dialogs.ts` (share the signal and key), `build-config.json`,
-`agent-docs/docs/extension-ui.md`, `runtime-js/test/`.
+`agent-docs/docs/extension-ui.md` (also: never pass model-written components to `ask`, since dialogs get the
+`pidroid-app` catalog), `runtime-js/test/`.
 **Produces:** `ask(surface, {title?}, api, context): Promise<{park: ToolPark} | {answer: CustomAnswer | undefined}>`;
 one dialog per call in this first shape is enough for `ask_user`, numbered `ui-1`.
 
@@ -51,7 +56,7 @@ one dialog per call in this first shape is enough for `ask_user`, numbered `ui-1
 
 **Files:** `runtime-js/src/builtins/ask-user/{index.ts,package.json}`, `builtins/install.ts`, `build-config.json`
 (`publicBuiltins`, so the build refuses a private import).
-**Produces:** tool `ask_user({question: string, options?: string[]})`, `replay: "unsafe"`, no capability. Surface:
+**Produces:** tool `ask_user({question: string, options?: string[]})`, `replay: "safe"` (a woken call cut off by a restart must not lose the answer), no capability. Surface:
 the question, a button per option, a text field and Send. Result text: the answer, or
 "The user dismissed the question." Tool view "Question" with `{args.question}`.
 
@@ -62,7 +67,7 @@ the question, a button per option, a text field and Send. Result text: the answe
 
 **Files:** built-in manifest (`pidroid.askerName`), the Rust tool owner lookup, `UiCustomInput` (new field `asker`),
 `ui/lib/conversation/ui_slots.dart`.
-**Produces:** a built-in may name who asks; an installed extension's `askerName` is ignored, so none can pose as the
+**Produces:** a built-in may name who asks, read by Rust from its shipped manifest, not from anything the runtime reports; an installed extension's `askerName` is ignored, so none can pose as the
 assistant.
 
 - [ ] Tests: built-in shows "Assistant asks"; an installed extension declaring it still shows its own name.
@@ -80,7 +85,7 @@ assistant.
 ### Task 6: the notification
 
 **Files:** `core/pidroid-core/src/jni/bridge.rs`, `ui/app.rs` (`Platform::questions`), `HostBridge.kt`, new
-`notify/QuestionNotifier.kt` (channel `questions`, title "The assistant has a question", tap opens the conversation,
+`notify/QuestionNotifier.kt` (channel `questions`, title "<asker> has a question", tap opens the conversation,
 no actions), Robolectric test.
 
 - [ ] Tests: posted only in the background, cancelled when the question goes, tap intent carries the conversation id.
