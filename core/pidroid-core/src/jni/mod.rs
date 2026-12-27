@@ -545,6 +545,7 @@ pub extern "system" fn Java_app_pidroid_core_Native_submit<'caller>(
                 Ok(SubmitOutcome::Answered) => json!({ "outcome": "answered" }).to_string(),
                 Ok(SubmitOutcome::Parked) => json!({ "outcome": "parked" }).to_string(),
                 Ok(SubmitOutcome::Dropped) => json!({ "outcome": "dropped" }).to_string(),
+                Ok(SubmitOutcome::Withdrawn) => json!({ "outcome": "withdrawn" }).to_string(),
                 Err(e) => error_json(e),
             }
         }))

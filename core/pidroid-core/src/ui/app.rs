@@ -29,12 +29,7 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
-    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiExportFile,
-    UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion,
-    UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink,
-    UiProviderCard, UiQuestion, UiRendererMessage, UiRunNotice, UiSecret, UiSkill, UiSkillFetch,
-    UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft, UiDraftAttachment, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage, UiReturnedSend, UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -117,6 +112,27 @@ fn replaced_line(reason: &str) -> Option<String> {
             "Its changes were carried over; none of them is to PiDroid's own code".into()
         }
     })
+}
+
+/// A withdrawn send as the runtime reports it (`withdrawnSends`).
+#[derive(serde::Deserialize)]
+struct WithdrawnSend {
+    id: String,
+    text: String,
+    attachments: Vec<String>,
+    #[serde(default)]
+    skill: Option<String>,
+    #[serde(default)]
+    template: Option<String>,
+}
+
+/// The draft entry for attachment `path`: its name is the path's last part, and the composer needs no type beyond it.
+fn draft_attachment(path: &str) -> UiDraftAttachment {
+    UiDraftAttachment {
+        name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+        vfs_path: path.to_owned(),
+        mime: String::new(),
+    }
 }
 
 impl App {
@@ -1055,7 +1071,7 @@ impl App {
         attachments: Vec<String>,
     ) -> Result<SubmitOutcome, AppError> {
         let id = request_id()?;
-        self.submit_with(None, text, &id, &attachments, None, None)
+        self.submit_with(None, text, &id, &attachments, None, None, None)
             .await
     }
 
@@ -1083,15 +1099,94 @@ impl App {
         template: Option<String>,
     ) -> Result<SubmitOutcome, AppError> {
         let id = request_id()?;
-        self.submit_with(
-            Some(conversation),
-            text,
-            &id,
-            &attachments,
-            skill.as_deref(),
-            template.as_deref(),
-        )
-        .await
+        let held = UiDraft {
+            text: text.to_owned(),
+            attachments: attachments.iter().map(|p| draft_attachment(p)).collect(),
+            skill: skill.clone(),
+            template: template.clone(),
+            template_hint: None,
+        };
+        self.begin_send(conversation, &id, held).await?;
+        let admitted: crate::agent::Admitted<'_> = Box::pin(self.end_send(conversation, &id));
+        let result = self
+            .submit_with(
+                Some(conversation),
+                text,
+                &id,
+                &attachments,
+                skill.as_deref(),
+                template.as_deref(),
+                Some(admitted),
+            )
+            .await;
+        // Refused before admission, it is the composer's to put back.
+        if result.is_err() {
+            self.end_send(conversation, &id).await;
+        }
+        result
+    }
+
+    /// Take back: withdraws waiting send `send` of conversation `conversation_id`; `false` when it has already been
+    /// sent.
+    pub async fn take_back(&self, conversation_id: &str, send: &str) -> Result<bool, AppError> {
+        check_conversation_id(conversation_id)?;
+        let slot = self.slot().await;
+        Ok(self
+            .running(&slot)?
+            .take_back(conversation_id, send)
+            .await?)
+    }
+
+    /// The withdrawn sends of conversation `conversation_id` that its stored draft does not hold yet, in send order.
+    pub async fn returned_sends(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<UiReturnedSend>, AppError> {
+        check_conversation_id(conversation_id)?;
+        let held = self.held_sends(conversation_id).await?;
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let v = agent.withdrawn_sends(conversation_id).await?;
+        let sends: Vec<WithdrawnSend> = serde_json::from_value(v)
+            .map_err(|e| AgentError::BadResult(format!("withdrawnSends: {e}")))?;
+        let (old, new): (Vec<_>, Vec<_>) = sends.into_iter().partition(|s| held.contains(&s.id));
+        // Held already (the app was killed before the runtime was told): only forgotten.
+        if !old.is_empty() {
+            let ids: Vec<String> = old.into_iter().map(|s| s.id).collect();
+            agent.forget_withdrawn(conversation_id, &ids).await?;
+            drop(slot);
+            self.set_draft_holding(conversation_id, None, &[]).await?;
+        }
+        Ok(new
+            .into_iter()
+            .map(|s| UiReturnedSend {
+                id: s.id,
+                text: s.text,
+                attachments: s.attachments.iter().map(|p| draft_attachment(p)).collect(),
+                skill: s.skill,
+                template: s.template,
+            })
+            .collect())
+    }
+
+    /// Stores `draft`, which now holds withdrawn sends `ids`, and has the runtime forget them. A kill between the two
+    /// neither loses a message nor hands it back twice.
+    pub async fn take_returned(
+        &self,
+        conversation_id: &str,
+        draft: UiDraft,
+        ids: Vec<String>,
+    ) -> Result<(), AppError> {
+        check_conversation_id(conversation_id)?;
+        self.set_draft_holding(conversation_id, Some(&draft), &ids)
+            .await?;
+        {
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .forget_withdrawn(conversation_id, &ids)
+                .await?;
+        }
+        self.set_draft_holding(conversation_id, None, &[]).await
     }
 
     /// The prompt templates for the composer's Prompts section

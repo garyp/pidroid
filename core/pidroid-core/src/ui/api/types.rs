@@ -437,10 +437,47 @@ pub struct UiLive {
     /// The shown conversation's model and context use; `None` before it is known. It outlives
     /// the agent that reported it, until another conversation is shown.
     pub agent: Option<UiChatAgent>,
+    /// The composer's sends not yet in the transcript, in send order.
+    pub waiting: Vec<UiWaiting>,
     /// The runtime has reported since this agent opened or this conversation was selected. It
     /// matters only when `agent` is `None`: `false` means the model is still loading, `true`
     /// that the conversation has none.
     pub loaded: bool,
+}
+
+/// A message the composer sent that is not in the transcript yet. Runtime-reported, so the UI draws it as agent
+/// content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiWaiting {
+    pub id: String,
+    pub state: UiWaitingState,
+    /// The typed text, cut for display; the full text goes back to the composer on withdrawal.
+    pub text: String,
+    /// File names.
+    pub attachments: Vec<String>,
+    pub skill: Option<String>,
+    pub template: Option<String>,
+}
+
+/// Where a waiting message stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiWaitingState {
+    /// Queued behind the run under way.
+    Waiting,
+    /// Queued with no run: the run failed. Retry sends it.
+    NotSent,
+    /// Withdrawn: the composer takes it back ([`returned_sends`](super::returned_sends)).
+    Returned,
+}
+
+/// A withdrawn message in full, to put back into the composer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiReturnedSend {
+    pub id: String,
+    pub text: String,
+    pub attachments: Vec<UiDraftAttachment>,
+    pub skill: Option<String>,
+    pub template: Option<String>,
 }
 
 /// The shown conversation's model, thinking level and context use. Runtime-reported, so the UI
