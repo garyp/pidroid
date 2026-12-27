@@ -31,8 +31,8 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   has a migration (`AGENTS.md`, "Data compatibility").
 - [ ] **Changelog (release-blocking).** The agent summarizes everything since the last `v*` tag (`git fetch --tags
   origin`, then `git log --cherry-pick --right-only <tag>...origin/main`, which leaves out fixes the last release
-  already has from its own branch, and the merged PRs) as `## <version>` in `docs/CHANGELOG.md`, in the version PR, where the owner
-  reviews it:
+  already has from its own branch, and the merged PRs) as `## <version>` in `docs/CHANGELOG.md`, in the version PR,
+  where the owner reviews it:
   - `### For you`: changes the user can see or notice.
   - `### For the agent`: changes PiDroid's own agent can see or use (tools, extension APIs, prompts) that are not
     already under "For you".
@@ -87,19 +87,22 @@ build the fix from a branch off the draft's commit:
    PR also edits the version's entry in `docs/CHANGELOG.md`. A fix to code that `main` no longer has goes only on the
    branch below.
 2. Start a branch at the draft's commit (its `target_commitish`, from the command in section 3; with no draft, the
-   version PR's merge commit). A second fix starts at the second draft's commit, which has the first. Any branch will do,
-   such as the session's own:
+   version PR's merge commit). A second fix starts at the second draft's commit, which has the first. Any branch will
+   do, such as the session's own:
 
    ```sh
    git fetch origin && git checkout -B <branch> <draft commit>
    git cherry-pick <the fix's commit on main>
-   git diff --stat HEAD origin/main -- .github/workflows   # lists files: take main's, as below
-   git restore --source=origin/main --staged --worktree .github scripts/pr-checks.sh && git commit -m "Take main's workflows"
-   git push origin <branch>                                # --force-with-lease when reusing a merged branch
+   git diff --stat HEAD origin/main -- .github/workflows
+   # Only if that listed files:
+   git restore --source=origin/main --staged --worktree .github scripts/pr-checks.sh &&
+     git commit -m "Take main's workflows"
+   git push origin <branch>   # --force-with-lease when reusing a merged branch
    ```
 
-   The workflow files must be `main`'s because GitHub can refuse the workflow's token a release whose own differ. They
-   are not in the APK. Leave `versionName` alone.
+   The workflow files must be `main`'s because GitHub refuses the workflow's token a release whose own differ. They
+   are not in the APK. Leave `versionName` alone. The run's steps are `main`'s and use the commit's scripts and tool
+   pins, so the build can fail if `main`'s toolchain expects things the older commit lacks: bring those to the branch.
 3. Run `scripts/pr-checks.sh` on the branch, then run the workflow **on `main`** with `publish` and the branch's full
    commit SHA as `commit`:
 
@@ -146,8 +149,8 @@ commit, or its `commit` input when it had one (GitHub shows such a run with `mai
   steps it lists as not run too, and record them.
   For 2.3.0 only: a "source folder is behind" Inbox item from the last release goes away once the folder is current.
 - [ ] **Publish (release-blocking: the draft is whole and of the tested commit).** The "Release" run that built the
-  released commit must have passed. A later run replaces the draft, so just before publishing check that no "Release" run is
-  unfinished (this prints nothing):
+  released commit must have passed. A later run replaces the draft, so just before publishing check that no "Release"
+  run is unfinished (this prints nothing):
 
   ```sh
   gh api repos/garyp/pidroid/actions/workflows/release.yml/runs \

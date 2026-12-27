@@ -13,8 +13,8 @@ inputs:
     required: true
   save-cache:
     description: >
-      "true" to save the cargo cache. Only runs on main should: a tag or branch run's cache can be
-      restored by no other ref, and would only take room from main's.
+      "true" to save the cargo, npm, mise and Gradle caches. Only runs on main should: a tag or
+      branch run's cache can be restored by no other ref, and would only take room from main's.
     default: "false"
 
 runs:
@@ -37,7 +37,8 @@ runs:
     - uses: actions/setup-node@v7
       with:
         node-version: "22"
-        cache: npm
+        # setup-node cannot restore without saving.
+        cache: ${{ inputs.save-cache == 'true' && 'npm' || '' }}
         cache-dependency-path: runtime-js/package-lock.json
 
     # rustup reads rust-toolchain.toml (channel, components, the Android targets).
@@ -58,6 +59,7 @@ runs:
       with:
         install_args: ${{ inputs.mise-tools }}
         cache: true
+        cache_save: ${{ inputs.save-cache == 'true' }}
         cache_key_prefix: mise-v1-${{ inputs.cache-key }}
 
     # The runner exports ANDROID_NDK_HOME for its own NDK; PiDroid needs the one in
@@ -74,3 +76,5 @@ runs:
         echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >>"$GITHUB_ENV"
 
     - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+      with:
+        cache-read-only: ${{ inputs.save-cache != 'true' }}

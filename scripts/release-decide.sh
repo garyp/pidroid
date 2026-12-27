@@ -60,8 +60,9 @@ if [ "$EVENT" != push ] && [ -n "$COMMIT" ]; then
   for base in $bases; do
     git merge-base --is-ancestor "$base" "$commit" || fail "$commit does not descend from $base, the release so far"
   done
-  # GITHUB_TOKEN can be refused a release whose workflow files differ from main's (HTTP 403: creating
-  # one then takes the Workflows permission, which that token cannot have).
+  # GitHub refuses GITHUB_TOKEN a release of a commit whose workflow files differ from main's (404
+  # or 403): creating one takes the Workflows permission, which that token cannot have (REST docs,
+  # "Create a release").
   if ! git diff --quiet origin/main "$commit" -- .github/workflows; then
     fail "$commit's .github/workflows differs from main's: commit main's .github on its branch (docs/release/checklist.md)"
   fi

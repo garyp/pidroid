@@ -15,10 +15,9 @@ branch of this repository (GitHub serves fork and pull request commits from the 
 enough); it descends from the version's draft, or without a draft from the commit that set `versionName` on `main`; the
 version is unreleased and has a changelog entry in that commit; its `.github/workflows` equals `main`'s.
 
-The last one is a GitHub limit: creating a release may need the Workflows permission, which `GITHUB_TOKEN` cannot have
-([permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)).
-Projects report a 403, drafts included, when the target's workflow files differ from the default branch's
-([example](https://github.com/sisyphuslabs/doriterm/issues/4650)).
+The last one is a GitHub limit: if the target commit adds or changes a file under `.github/workflows/` relative to the
+default branch, the token must be allowed to modify workflows, which `GITHUB_TOKEN` cannot be; otherwise the call gets
+a 404 or 403 ([Create a release](https://docs.github.com/en/rest/releases/releases#create-a-release)).
 
 **Tasks:** 1. `scripts/release-decide-test.sh`, failing, then the script (moved out of `release.yml`). 2. `release.yml`:
 the input, and the chosen commit in the checkout and the draft's target. 3. `docs/release/checklist.md`.

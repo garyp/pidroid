@@ -8,7 +8,9 @@
 #   only) it drafts the release of the current versionName, e.g. after a release run that failed or
 #   a fix to a draft's code. With `commit` too, it drafts that commit instead: a fix on a branch off
 #   the draft's commit, when main holds the next release's work. The steps are still main's; the
-#   scripts and actions they call are the commit's.
+#   scripts and actions they call are the commit's. That commit's build code runs with the signing
+#   key, so anyone who can push a branch here can have it signed; a required reviewer on the
+#   `release` environment is the optional stronger control.
 name: Release
 
 on:
@@ -170,21 +172,21 @@ jobs:
           dir="${{ steps.files.outputs.dir }}"
           { scripts/changelog-section.sh "$NAME"; echo; cat "$dir/notes.md"; } >"$dir/release-notes.md"
           # A draft has no tag, so an earlier one of this version is found in the releases list
-          # (releases/tags/<tag> answers published releases only) and replaced.
+          # (releases/tags/<tag> answers published releases only). It is deleted only once the new
+          # draft is saved, so that a failed run keeps it.
           drafts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
             --jq ".[] | select(.draft and .tag_name == \"v$NAME\") | .id")"
           # The version job checked for the tag before the build, which takes long enough for an
           # older draft to have been published since. ls-remote exits 2 when there is no such ref.
-          found=0
-          git ls-remote --exit-code --tags origin "refs/tags/v$NAME" >/dev/null || found=$?
-          if [ "$found" != 2 ]; then
-            echo "::error::v$NAME was released during this run, or its tag cannot be checked (ls-remote exit $found)"
-            exit 1
-          fi
-          for id in $drafts; do
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
-            echo "replaced the earlier draft of v$NAME (release $id)" >>"$GITHUB_STEP_SUMMARY"
-          done
+          check_unreleased() {
+            local found=0
+            git ls-remote --exit-code --tags origin "refs/tags/v$NAME" >/dev/null || found=$?
+            if [ "$found" != 2 ]; then
+              echo "::error::v$NAME was released during this run, or its tag cannot be checked (ls-remote exit $found)"
+              exit 1
+            fi
+          }
+          check_unreleased
           created=0
           gh release create "v$NAME" --draft --target "$COMMIT" --title "PiDroid $NAME" \
             --notes-file "$dir/release-notes.md" "$dir"/*.apk "$dir"/*.zip || created=$?
@@ -195,10 +197,18 @@ jobs:
               --jq ".[] | select(.draft and .tag_name == \"v$NAME\" and .target_commitish == \"$COMMIT\") | .id")" ||
               echo "::warning::cannot list the releases: delete any draft of v$NAME by hand"
             for id in $partial; do
+              # An earlier draft of the same commit stays.
+              if grep -qxF "$id" <<<"$drafts"; then continue; fi
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" ||
                 echo "::warning::cannot delete the partial draft of v$NAME (release $id): delete it by hand"
             done
             echo "::error::gh release create failed (exit $created)"
             exit "$created"
           fi
+          # Publishing an earlier draft during the upload makes it the release: delete nothing then.
+          check_unreleased
+          for id in $drafts; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+            echo "replaced the earlier draft of v$NAME (release $id)" >>"$GITHUB_STEP_SUMMARY"
+          done
           echo "draft of v$NAME saved: publish it once the tests pass (docs/release/checklist.md)" >>"$GITHUB_STEP_SUMMARY"
