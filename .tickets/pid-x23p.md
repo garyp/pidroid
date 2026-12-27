@@ -5,8 +5,8 @@ deps: []
 links: []
 created: 2026-12-27T11:01:15Z
 type: chore
-priority: 3
-tags: [docs, ux]
+priority: 2
+tags: [docs, ux, release-2-4]
 ---
 # Send screenshots and own choices with the first product acceptance request
 
@@ -16,3 +16,9 @@ tags: [docs, ux]
 
 The convention is recorded in docs/agent-memory/ and indexed in MEMORY.md.
 
+
+## Notes
+
+**2026-12-27T11:02:23Z**
+
+Product ranking, 2026-12-27 (2.3.0 retrospective): in 2.4.0. Raised to P2: a few lines in agent memory, and it saves a round on most acceptance requests.

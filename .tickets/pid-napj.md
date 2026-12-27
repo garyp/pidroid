@@ -6,7 +6,7 @@ links: []
 created: 2026-12-27T11:01:14Z
 type: chore
 priority: 1
-tags: [owner, tooling, docs]
+tags: [owner, tooling, docs, release-2-4]
 ---
 # Decide whether a PR waits for CI after its local checks pass
 
@@ -20,3 +20,9 @@ Owner question: which gate, and may threads merge their own PRs on it?
 
 AGENTS.md, 'Testing cadence', says what must pass before a merge, whether to wait for CI, and who merges.
 
+
+## Notes
+
+**2026-12-27T11:02:23Z**
+
+Product ranking, 2026-12-27 (2.3.0 retrospective): in 2.4.0. P1. It needs the owner's answer; until then the coordinator merges, as the project instructions allow, after local checks pass.

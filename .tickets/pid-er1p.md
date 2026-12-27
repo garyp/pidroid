@@ -5,8 +5,8 @@ deps: []
 links: []
 created: 2026-12-26T18:21:16Z
 type: bug
-priority: 3
-tags: [tests, tooling, conversation-and-approvals]
+priority: 2
+tags: [tests, tooling, conversation-and-approvals, release-2-4]
 ---
 # share_own_change sometimes fails its first push on the emulator
 
@@ -30,3 +30,7 @@ Recurred in the 2.3.0 release checks (share_own_change, 2026-12-27) and passed o
 **2026-12-27T11:01:15Z**
 
 2.3.0 retrospective: this and pid-j4o5 each forced journey reruns during the 2.3.0 release checks. Suggest ranking it with the release tooling work for 2.4.0.
+
+**2026-12-27T11:02:23Z**
+
+Product ranking, 2026-12-27 (2.3.0 retrospective): in 2.4.0. Raised to P2 with pid-j4o5: both forced journey reruns in the 2.3.0 release checks, so fix both before the 2.4.0 release checks.
