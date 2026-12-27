@@ -70,6 +70,27 @@ async function render(input: { env?: ExecutionEnv | undefined }, context: Contex
   }
 }
 
+/** A change of the user's that installing the proposed commit would remove, as Rust reports it. */
+type LeftOut = { description: string; waiting: boolean; commit?: string };
+
+/** What the agent reads about `left`, so that it can propose again on top of that change. */
+function leftOutNote(left: LeftOut): string {
+  const state = left.waiting ? "is waiting to be checked after a PiDroid update, so it is not running" : "is installed";
+  const keep =
+    left.commit === undefined
+      ? "Its commit is not in the repository, so tell the user; they can reject the card."
+      : `Its commit is ${left.commit}. Unless the user wants it removed, ` +
+        (left.waiting
+          ? 'bring its commits and yours onto the newest pidroid-base tag as "After a PiDroid update" in ' +
+            "/resources/docs/own-code.md says (it asks the user first), and propose again, which replaces this card. " +
+            "If this warning is still there after that, do not repeat the steps: tell the user what you carried over."
+          : "start a branch from that commit, cherryPick your commits onto it and propose again, which replaces this card.");
+  return (
+    ` Warning: this proposal does not include an earlier change, ${JSON.stringify(left.description)}, which ${state}. ` +
+    `Installing it would remove that change, and the card tells the user so. ${keep}`
+  );
+}
+
 function failure(text: string) {
   return { output: [{ type: "text" as const, text }], isError: true };
 }
@@ -99,6 +120,7 @@ const proposeTool = defineTool({
       bytes: number;
       changes: { path: string; change: string }[];
       outside_src: number;
+      leaves_out?: LeftOut;
     };
     try {
       proposed = await hostCall("source_propose", {
@@ -115,13 +137,14 @@ const proposeTool = defineTool({
       proposed.outside_src > 0
         ? ` The commit also changes ${proposed.outside_src} file${proposed.outside_src === 1 ? "" : "s"} outside runtime-js/src; they are not installed.`
         : "";
+    const left = proposed.leaves_out === undefined ? "" : leftOutNote(proposed.leaves_out);
     return {
       output: [
         {
           type: "text",
           text:
             `Proposed commit ${proposed.commit.slice(0, 12)}: ${proposed.files} changed file${proposed.files === 1 ? "" : "s"} (${list}), digest ${proposed.digest}. ` +
-            `The user reviews it before anything is installed; later commits are not part of this proposal.${outside}`,
+            `The user reviews it before anything is installed; later commits are not part of this proposal.${outside}${left}`,
         },
       ],
     };

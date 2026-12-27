@@ -799,12 +799,13 @@ pub(crate) fn propose_commit(
 /// The change of the user's that installing `proposed` would lose: the one running, or else the one still waiting to be
 /// checked against an updated PiDroid. None when `proposed` descends from the commit that change was installed from, or
 /// has each of its files as that change does, in its overlay or already in the base (`manifest`). An update's
-/// carried-over commits are such a change, so a branch without them is caught here.
+/// carried-over commits are such a change, so a branch without them is caught here. Also returns the commit the
+/// change was installed from.
 pub(super) fn left_out(
     root: &Path,
     manifest: &BaseManifest,
     proposed: &ProposedCommit,
-) -> Option<LeftOut> {
+) -> Option<(LeftOut, String)> {
     let store = GenerationStore::peek(root)?;
     let (id, waiting) = match store.active_generation() {
         Some(id) => (id, false),
@@ -837,10 +838,26 @@ pub(super) fn left_out(
     if kept || built_on() == Some(true) {
         return None;
     }
-    Some(LeftOut {
+    let left = LeftOut {
         description: meta.description,
         waiting,
-    })
+    };
+    Some((left, meta.commit))
+}
+
+/// What the agent is told about a change its proposal leaves out: `{description, waiting, commit?}`. `commit` is there
+/// only when the working copy at `work` has it, so that the agent can build on it.
+fn left_out_report(work: &Path, left: &LeftOut, commit: &str) -> Value {
+    let mut report = json!({"description": left.description, "waiting": left.waiting});
+    let found = git::open_isolated(work).ok().is_some_and(|repo| {
+        ObjectId::from_hex(commit.as_bytes())
+            .ok()
+            .is_some_and(|id| git::read_commit(&repo, id).is_ok())
+    });
+    if found {
+        report["commit"] = json!(commit);
+    }
+    report
 }
 
 /// The current source: `src/` of the installed base with the active generation's overlay applied
@@ -968,11 +985,12 @@ fn check_leased(leased: Option<&str>, tool: &str, what: &str) -> Result<(), Stri
 }
 
 /// Host function `source_propose {ext, call, description, ref?}` -> `{digest, commit, files, bytes, changes,
-/// outside_src, smoke}`: reads the commit `ref` (default `HEAD`) of the repository at [`WORKING_COPY`]
+/// outside_src, smoke, leaves_out?}`: reads the commit `ref` (default `HEAD`) of the repository at [`WORKING_COPY`]
 /// ([`propose_commit`]), stages the [`ProposedCommit`] in `proposals`, and then, as `ext_propose` does for an
 /// extension's tests, **waits** for the candidate to be built and smoke tested in the sandbox ([`evaluate_candidate`]).
 /// Only a candidate that passed gets a card in the Inbox; one that failed makes no card, and the agent gets
-/// [`CandidateReport::failure_text`] as its tool error. Refused with [`NO_CHANGE`] when nothing differs from what runs.
+/// [`CandidateReport::failure_text`] as its tool error. `leaves_out` ([`left_out_report`]) is there when installing the
+/// commit would lose a change of the user's, which the card warns about. Refused with [`NO_CHANGE`] when nothing differs from what runs.
 /// Only [`PROPOSER`] may call it. It stages and shows a card and never installs: only the user's answer does, and a
 /// later proposal replaces this one.
 pub(crate) fn propose_host_fn(
@@ -1015,8 +1033,19 @@ pub(crate) fn propose_host_fn(
                 .collect();
             let (at, proposed) = (root.clone(), p.staged.proposed.clone());
             let manifest = p.manifest;
-            built.leaves_out = blocking(move || Ok(left_out(&at, &manifest, &proposed))).await?;
+            let work = p.work;
+            let lost = blocking(move || {
+                Ok(left_out(&at, &manifest, &proposed).map(|(left, commit)| {
+                    let report = left_out_report(&work, &left, &commit);
+                    (left, report)
+                }))
+            })
+            .await?;
             let mut out = p.summary;
+            if let Some((left, report)) = lost {
+                built.leaves_out = Some(left);
+                out["leaves_out"] = report;
+            }
             out["smoke"] = Value::Array(smoke);
             if !proposals.publish(p.seq, built, report)? {
                 return Err("A newer proposal replaced this one before its checks finished, so this one was not shown to the user. Propose again if you still want it.".into());
@@ -1040,6 +1069,8 @@ struct Prepared {
     manifest: BaseManifest,
     /// `{digest, commit, files, bytes, changes, outside_src}`.
     summary: Value,
+    /// The working copy the commit was read from.
+    work: PathBuf,
 }
 
 fn prepare(
@@ -1118,6 +1149,7 @@ fn prepare(
         effective: eff.tree,
         summary,
         manifest: eff.manifest,
+        work: work.to_path_buf(),
     })
 }
 

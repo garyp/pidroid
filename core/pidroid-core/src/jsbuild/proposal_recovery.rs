@@ -189,7 +189,8 @@ pub(crate) async fn evaluate_again(
         Some(why) => Err(why),
         None => {
             card(staged, &effective.tree, &base, &report, &staged.base_commit).map(|mut card| {
-                card.leaves_out = left_out(root, &effective.manifest, &staged.proposed);
+                card.leaves_out =
+                    left_out(root, &effective.manifest, &staged.proposed).map(|(left, _)| left);
                 card
             })
         }
