@@ -27,7 +27,7 @@ use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Once};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use pidroid_core::codemode::wire::{
@@ -1838,6 +1838,12 @@ fn start_answer_names_this_build() {
             "{label}: an overlong error ({} bytes)",
             err.len()
         );
+        // A refused start returns as soon as the reader hands over its verdict, which can be before
+        // the reader thread's kill has run.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while kills.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(kills.load(Ordering::SeqCst) >= 1, "{label}: never killed");
         // A header over the wire's cap is unreadable: the reader stops before any check.
         if label.contains("Started") && !label.contains("999999") {

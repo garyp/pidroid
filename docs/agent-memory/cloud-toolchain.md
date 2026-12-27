@@ -57,8 +57,10 @@ last-checked: 2026-12-27
   `$GRADLE_USER_HOME/gradle.properties` (the build reads that property for Robolectric's run-time jars).
 - `scripts/pr-checks.sh` (the PR checks, run locally) uses mise when it is installed. Its Kotlin job needs the Maven
   mirror above, and a second run also the Robolectric redirect.
-- The codemode and sandbox tests need the `pidroid-codemode` and `pidroid-runtime` (test-hooks) binaries built first
-  when run outside `test.sh`.
+- Many integration tests need the `pidroid-codemode` and `pidroid-runtime` (test-hooks) binaries built first when run
+  outside `test.sh` (scripts, sandbox jobs, a generation's check): `cargo nextest run -p pidroid-core` builds neither,
+  and a failed test's stderr says which is missing. The conformance and `intl` tests also need
+  `npm run build:conformance` and `npm run intl-audit` in `runtime-js`.
 - `mise exec` tries to install any missing tool first; nextest comes from GitHub's API, which can answer 403 here, and
   the command then fails before it runs. Set `MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0` to run with the tools
   already installed (e.g. for `scripts/emulator-selftest.sh`).

@@ -1,6 +1,6 @@
 ---
 id: pid-64iq
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-19T13:06:00Z
@@ -21,3 +21,9 @@ In the sharded emulator run of 2026-12-19 (commit 455a01b), shard 1 stopped at t
 ## Acceptance Criteria
 
 The three drives find Downloads reliably (for example 20 sharded runs without this failure), or the failure is explained and fixed.
+
+## Notes
+
+**2026-12-27T21:41:14Z**
+
+2026-12-27: most likely a tap on Show roots lost while the picker laid out (the only way 'Downloads' stays absent for 20 s seen on an emulator's picker); inferred, the failure itself was not reproduced. New drive command root <label> taps again; checked on run.cloud with the first tap dropped. Reopen if it recurs.

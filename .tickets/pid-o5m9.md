@@ -1,6 +1,6 @@
 ---
 id: pid-o5m9
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-22T03:25:22Z
@@ -20,3 +20,9 @@ tags: [tests, flaky, core, release-2-5]
 
 The test passes 20 times in a row under a loaded workspace run (or the cause is explained in a note).
 
+
+## Notes
+
+**2026-12-27T21:41:14Z**
+
+2026-12-27: the 10 s compute limit is wall time. The kill-and-resume tests now run with 120 s.

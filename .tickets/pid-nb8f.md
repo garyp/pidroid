@@ -1,6 +1,6 @@
 ---
 id: pid-nb8f
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-18T15:53:46Z
@@ -34,3 +34,7 @@ Failed again in the full workspace pass on 2026-12-22 (28 s; a loaded host where
 **2026-12-27T04:51:45Z**
 
 Failed once on 2026-12-27 (5.35 s) in a loaded run of the ext selection on the pid-jcr9 branch; passed alone (22 s).
+
+**2026-12-27T21:41:14Z**
+
+2026-12-27: the test timed the whole start against 4 s. It now holds the transpile until the start returns, so it has no clock.

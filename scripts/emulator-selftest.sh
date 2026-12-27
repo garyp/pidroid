@@ -73,7 +73,9 @@
 # `type <text>`, `key <key> [--shift]` (a keyboard key), `focus <label>` (Tab until that node,
 # or role `#<role>`, has the focus), `press <label>` (Tab until that node has the focus, then
 # Enter: for buttons whose neighbour a tap could hit, like a notification's actions),
-# `pick <label>` (a `tap` on a picker's item that must then go away, aimed again if it stays), `passphrase <text>` (the restore screen: types it and
+# `pick <label>` (a `tap` on a picker's item that must then go away, aimed again if it stays),
+# `root <label>` (opens a picker's roots drawer and taps the root <label>, opening it again when the
+# root does not show), `passphrase <text>` (the restore screen: types it and
 # checks the backup, retrying until the backup's parts are listed), `upload <file>` (a repository file into the gallery),
 # `open <url>`, `grant <service>` (run.cloud's `permissions grant` for the app, e.g. `calendar`), `sleep <s>` and `memwarn` (`simulate-memory-warning`, suite splitprobe). Before each command that sends input, a system error dialog of
 # another app ("… keeps stopping") is closed first; PiDroid's own crash or ANR dialog fails the
@@ -602,14 +604,14 @@ drive() {
     [ "$arg" = "$cmd" ] && arg=""
     echo "$(date +%T) drive $n: $cmd" >&2
     case "${cmd%% *}" in
-      home|back|shade|tap|expect|'tap?'|type|key|focus|press|pick|passphrase)
+      home|back|shade|tap|expect|'tap?'|type|key|focus|press|pick|root|passphrase)
         if [ -z "$dialog_checked" ]; then
           close_error_dialog "$n" || return 1
           dialog_checked=1
         fi ;;
     esac
     case "${cmd%% *}" in
-      home|back|launch|terminate|shade|open|upload|sleep|passphrase|tap|press|pick) dialog_checked="" ;;
+      home|back|launch|terminate|shade|open|upload|sleep|passphrase|tap|press|pick|root) dialog_checked="" ;;
     esac
     case "${cmd%% *}" in
       home) "$RC" android press-button "$EMU" home >/dev/null ;;
@@ -681,6 +683,29 @@ drive() {
           echo "DRIVE-FAIL $n: \"$arg\" still shows after 3 taps" | tee -a "$DRIVE_LOG" >&2
           return 1
         fi ;;
+      root)
+        # A tap on "Show roots" can be lost while the picker is still laying out, as a `pick`'s
+        # can; the drawer then never opens. The button stays in the tree behind an open drawer,
+        # so only the root showing tells that it opened.
+        local try shown=""
+        for try in 1 2 3; do
+          if xy="$(wait_node "Show roots")"; then
+            echo "drive $n: show roots at $xy (try $try)" >&2
+            # shellcheck disable=SC2086
+            "$RC" android tap "$EMU" $xy >/dev/null
+          fi
+          if xy="$(wait_node "$arg" 8)"; then
+            shown=1
+            break
+          fi
+        done
+        if [ -z "$shown" ]; then
+          echo "DRIVE-FAIL $n: no root \"$arg\" after 3 taps on \"Show roots\"" | tee -a "$DRIVE_LOG" >&2
+          "$RC" android accessibility-tree "$EMU" 2>/dev/null | grep -v '^ *\(group\|other\) @' | head -80 >&2 || true
+          return 1
+        fi
+        # shellcheck disable=SC2086
+        "$RC" android tap "$EMU" $xy >/dev/null ;;
       'tap?')
         # An optional tap: nothing to do when no node matches within 6 s.
         if xy="$(wait_node "$arg" 6)"; then

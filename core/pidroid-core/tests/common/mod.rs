@@ -14,6 +14,7 @@ use pidroid_core::broker::{
     ApprovalAnswer, ApprovalId, Broker, BrokerError, GrantAdmin, GrantScope, GrantSpec, Request,
     SystemClock,
 };
+use pidroid_core::codemode::ChildSpawner;
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{ExtensionStore, Snapshot};
 use pidroid_core::policy::PolicyStore;
@@ -310,7 +311,12 @@ pub fn config_without_default(dir: &Path, mock_origin: &str) -> AgentConfig {
 /// stamped, so the boot does not unpack (and seed) it again.
 pub fn without_prefilled_cache(dir: &Path) {
     let base = pidroid_core::jsbuild::install_base(dir).expect("install the base");
-    std::fs::remove_dir_all(base.dir.join("base-cache")).expect("remove base-cache/");
+    // Only a `pidroid-prefill`ed `runtime-js/dist` puts a `base-cache/` in the archive.
+    match std::fs::remove_dir_all(base.dir.join("base-cache")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("remove base-cache/: {e}"),
+    }
     for entry in std::fs::read_dir(dir.join("js/cache")).expect("the cache") {
         let path = entry.unwrap().path();
         if path.is_dir() {
@@ -319,8 +325,32 @@ pub fn without_prefilled_cache(dir: &Path) {
     }
 }
 
+/// Says which child binaries are not built. `cargo nextest run -p pidroid-core` builds neither, and
+/// without them a script fails and a generation's check does not run, which a test sees only as a
+/// missing result. The note is on stderr, which a failed test's report shows.
+fn note_missing_children() {
+    for (exe, build) in [
+        (
+            DesktopSpawner::beside_current_exe().exe(),
+            "cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks",
+        ),
+        (
+            ChildSpawner::beside_current_exe().exe(),
+            "cargo build -p pidroid-codemode --bins",
+        ),
+    ] {
+        if !exe.is_file() {
+            eprintln!(
+                "test setup: {} is not built, and this test fails if it needs it: {build}",
+                exe.display()
+            );
+        }
+    }
+}
+
 /// [`test_config`] without storing a key.
 pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
+    note_missing_children();
     let mut cfg = AgentConfig::new(dir.to_path_buf(), test_cipher(dir));
     cfg.origin_rewrites = pidroid_core::providers::builtin_origins()
         .map(|o| (o.to_string(), mock_origin.to_string()))

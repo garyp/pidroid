@@ -44,7 +44,6 @@ filter = '''
       | test(=web_fetch::hostile_html_bounded) | test(=web_fetch::binary_not_shown) | test(=web_fetch::html_converted_in_rust)
       | test(=web_fetch::redirect_loop_stops_at_limit) | test(=web_fetch::same_origin_redirect_inside_private_origin_no_card)
   | test(=attachments::hostile_images_bounded)
-  | test(=ext_loader::slow_transpile_at_load_keeps_the_version)
 '''
 test-group = "timing"
 

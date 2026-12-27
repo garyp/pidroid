@@ -1,6 +1,6 @@
 ---
 id: pid-s65u
-status: in_progress
+status: closed
 deps: [pid-ba05]
 links: []
 created: 2026-12-15T02:10:40Z
@@ -22,3 +22,7 @@ Root cause found and fixed, or the test survives repeated runs under load (e.g. 
 **2026-12-15T19:10:02Z**
 
 2026-12-15: abort_before_headers_cancels passed in every iteration of the pid-90ni stress runs (about 130 iterations with 48 busy-loop processes, --stress-count at -j96, alongside fetch_abort_cancels_card_unless_closing). Not reproduced; that test's own race (pid-90ni) is fixed, which may have been the cause of reruns passing only on retry.
+
+**2026-12-27T21:41:15Z**
+
+2026-12-27 cause: the 100 ms abort could beat the connect, leaving the test server waiting in accept. The abort now waits for the server's accept. The 300 s hang reproduced by delaying the send 500 ms.

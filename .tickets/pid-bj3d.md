@@ -1,6 +1,6 @@
 ---
 id: pid-bj3d
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-11T20:34:20Z
@@ -34,3 +34,7 @@ lifecycle::collision_http_server_off (60 s timeout), port_change and tier_change
 **2026-12-26T23:35:14Z**
 
 2.3.0 full run (2026-12-26): anytype::lifecycle::reinstall_same_endpoint_restarts_runtime_session (core/pidroid-core/tests/anytype.rs, ~line 1633) failed once. The server stayed state "failed" with "CapabilityDenied: Anytype is not connected: Reconnecting…" while anytype_state was ready, and had no tools for 20 s. It then passed 3/3 and 40/40 in stress runs. Root cause not established; it might be a real reconnect race.
+
+**2026-12-27T21:41:14Z**
+
+2026-12-27: (1) app bug, in 2.3.0 and 2.4.0: mcp_config listed the Anytype server once the link was Ready, before the endpoint was published, and the runtime kept the refused session (reinstall_same_endpoint_restarts_runtime_session; fixed in mcp/host.rs). (2) tier_change: the opt-in's reconnect checked the port after the fake bridge switched origins (test fixed). Both reproduced with injected delays. collision_http_server_off and port_change_keeps_grants_and_pins were not reproduced: they wait for a connection, so (1) may explain them, but that is not shown.

@@ -1,6 +1,6 @@
 ---
 id: pid-395t
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-14T03:15:50Z
@@ -22,3 +22,7 @@ Failed once and passed on retry in the Phase 7 phase-end run (run 6). Not invest
 **2026-12-15T03:12:33Z**
 
 2026-12-15: not reproduced: 25 stress iterations at -j96, and 12 with 48 busy-loop processes running. The earlier note about gate.rs was a suggestion; whether it applies is not established.
+
+**2026-12-27T21:41:14Z**
+
+2026-12-27 cause: a refused start returns once the reader thread sends its verdict, before that thread kills the child, and a second die() does not wait. The test now waits for the kill. Reproduced by delaying the kill 100 ms.
