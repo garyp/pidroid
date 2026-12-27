@@ -1636,3 +1636,23 @@ async fn stop_drops_a_question() {
     assert!(late.is_err(), "{late:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// A question whose stored dialog was lost while the app was closed (a restore drops it) can no
+/// longer be answered: the call is told the user dismissed it, rather than wait for ever.
+#[tokio::test]
+async fn a_question_with_no_stored_dialog_is_dismissed_at_start() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    asked(dir.path(), &app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    rusqlite::Connection::open(policy_db(dir.path()))
+        .unwrap()
+        .execute("DELETE FROM ext_runs", [])
+        .unwrap();
+    let app = running(dir.path(), &server).await;
+    let got = told(&server).await;
+    assert!(got.contains("The user dismissed the question."), "{got}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

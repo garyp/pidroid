@@ -40,7 +40,10 @@ object QuestionNotifier {
     private var app: Context? = null
     private val registered = AtomicBoolean(false)
 
-    /** Question ids whose notification already alerted: a re-post is silent. */
+    /**
+     * Question ids whose notification already alerted: a re-post is silent. An id is never
+     * reused, and one past Rust's newest five comes back silently, so none is dropped.
+     */
     private val alerted = mutableSetOf<String>()
 
     /** Once per process, on the main thread: follows the app between foreground and background. */
@@ -80,7 +83,6 @@ object QuestionNotifier {
         }
         val wanted = if (foreground) emptySet() else list.map { it.getString("id") }.toSet()
         for (s in shown) if (s.tag !in wanted) nm.cancel(s.tag, NOTIFICATION_ID)
-        synchronized(alerted) { alerted.retainAll(list.map { it.getString("id") }.toSet()) }
         if (wanted.isEmpty()) return
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Questions", NotificationManager.IMPORTANCE_HIGH).apply {

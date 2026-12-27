@@ -59,3 +59,10 @@ background posts a notification that opens it (no answer actions in the notifica
 - Is a notification wanted? Proposed: yes, for approvals' reason: the task is stuck until the user answers.
 - How is the asker headed? Today every dialog says "<extension> asks", so this one would say "ask-user asks".
   Proposed: an extension may give a display name in its manifest, and `ask_user`'s is "Assistant".
+
+## Limits
+
+- The header's asker is an integrity aid, not a boundary (owner decision 13): an installed extension's tool can call
+  `ask_user` as a nested call, and the question then reads "Assistant asks", as when the extension asks the model to ask.
+- A question's extension turned off or replaced cancels its dialog. A dialog a restore dropped is reported to the model
+  as dismissed at the next start.

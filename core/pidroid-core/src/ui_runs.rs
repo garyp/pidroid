@@ -418,6 +418,25 @@ impl RunRoutes {
         let changed = self
             .policy
             .with_tx(|tx| {
+                // Shown again (its task ran again), a dialog keeps the time it was first shown.
+                let first: Option<String> = tx
+                    .query_row(
+                        "SELECT input_json FROM ext_runs WHERE task_id = ?1 AND input_n = ?2",
+                        params![task_id, n],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let stored = match first
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .and_then(|v| v["atMs"].as_u64())
+                {
+                    Some(at) => {
+                        let mut again: Value = serde_json::from_str(&stored).unwrap_or_default();
+                        again["atMs"] = at.into();
+                        again.to_string()
+                    }
+                    None => stored.clone(),
+                };
                 Ok(tx.execute(
                     "UPDATE ext_runs SET input_json = ?3, \
                      input_seq = CASE WHEN input_n = ?2 THEN input_seq \
@@ -865,10 +884,18 @@ struct ShowSurface {
 /// run's extension or the tool's owner). An unknown or ended token, or a call of no
 /// conversation or of a tool no extension owns, is `BadHandle`; a bad surface `invalid` or
 /// `LimitExceeded`.
-pub(crate) fn custom_show_host_fn(broker: Arc<Broker>, tools: ExtTools) -> HostFn {
+/// `version_of` gives the version a tool call's row records: its installed extension's, or
+/// none for a built-in.
+pub(crate) fn custom_show_host_fn(
+    broker: Arc<Broker>,
+    tools: ExtTools,
+    version_of: impl Fn(&str) -> String + Send + Sync + 'static,
+) -> HostFn {
+    let version_of = Arc::new(version_of);
     json_host_fn(move |json: String| {
         let broker = broker.clone();
         let tools = tools.clone();
+        let version_of = version_of.clone();
         async move {
             let args: ShowArgs = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad ui_custom_show arguments: {e}"))?;
@@ -886,8 +913,8 @@ pub(crate) fn custom_show_host_fn(broker: Arc<Broker>, tools: ExtTools) -> HostF
                     let ext = tools.owner(&call.tool).ok_or(UNKNOWN)?;
                     let conversation = call.conversation.ok_or(UNKNOWN)?;
                     let record = RunRecord {
+                        version: version_of(&ext),
                         ext,
-                        version: String::new(),
                         tool: call.tool,
                         thread: call.thread.unwrap_or_else(|| conversation.clone()),
                         conversation,
@@ -919,10 +946,13 @@ pub(crate) fn custom_show_host_fn(broker: Arc<Broker>, tools: ExtTools) -> HostF
                     .record_call(&task, &run)
                     .map_err(|e| format!("SqlError: {e}"))?;
             }
-            let asker = crate::jsbuild::derived::current()
-                .asker_names
-                .get(&run.ext)
-                .cloned();
+            let derived = crate::jsbuild::derived::current();
+            // An installed extension may not read as the assistant or the app.
+            let asker = derived.asker_names.get(&run.ext).cloned().or_else(|| {
+                ["assistant", "pidroid"]
+                    .contains(&run.ext.to_lowercase().as_str())
+                    .then(|| format!("Extension {}", run.ext))
+            });
             broker.runs().show_input(
                 &task,
                 args.n,
@@ -931,6 +961,12 @@ pub(crate) fn custom_show_host_fn(broker: Arc<Broker>, tools: ExtTools) -> HostF
                 asker.as_deref(),
                 broker.clock().now_ms(),
             )?;
+            // Stop may have ended the call while this waited: its row and dialog go with it.
+            if broker.lease_call(&args.call).is_none() {
+                broker
+                    .cancel_task(&task)
+                    .map_err(|e| format!("SqlError: {e}"))?;
+            }
             Ok("{}".to_string())
         }
     })

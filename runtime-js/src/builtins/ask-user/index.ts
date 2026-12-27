@@ -69,8 +69,9 @@ export const AskUser = defineExtension({
         if (asked.park) return asked.park;
         const index = asked.answer?.context.index;
         const typed = asked.answer?.context.value;
-        const answer = typeof index === "number" ? options[index] : typeof typed === "string" ? typed.trim() : "";
-        if (!answer) return result("The user dismissed the question.", question, "Dismissed");
+        const answer = typeof index === "number" ? options[index] : typeof typed === "string" ? typed.trim() : undefined;
+        if (answer === undefined) return result("The user dismissed the question.", question, "Dismissed");
+        if (answer === "") return result("The user sent an empty answer.", question, "(empty)");
         return result(`The user answered: ${answer}`, question, answer);
       },
     }),

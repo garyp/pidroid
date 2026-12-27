@@ -130,7 +130,8 @@ class _InboxPageState extends State<InboxPage> {
             key: ValueKey('question:${q.input.runId}:${q.input.n}'),
             padding: const EdgeInsets.only(bottom: 12),
             child: _Entry(
-              atMs: q.atMs.toInt(),
+              // A dialog stored by an earlier release records no time.
+              atMs: q.atMs == BigInt.zero ? null : q.atMs.toInt(),
               card: _Question(
                 question: q,
                 gateway: gateway,
