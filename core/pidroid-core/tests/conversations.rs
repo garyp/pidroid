@@ -405,6 +405,42 @@ async fn waiting_messages_are_handed_back() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A message queued behind a run that then fails reads as not sent, and its send ends rather than waiting for a
+/// Retry that may never come.
+#[tokio::test]
+async fn a_send_behind_a_failed_run_ends() {
+    let gate = Arc::new(Notify::new());
+    let mut first = script(HELLO);
+    first.truncate(2);
+    first.push(Step::Gate(gate.clone()));
+    first.push(Step::End);
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![first, vec![Step::Status(400), Step::End]],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut live = app.watch_live();
+    let send = |text: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { app.submit_composer(FIRST, text, vec![], None, None).await })
+    };
+    let first_turn = send("first");
+    until("busy", &mut live, |l| l.busy).await;
+    let second = send("second");
+    until("second waits", &mut live, |l| l.waiting.len() == 1).await;
+    gate.notify_one();
+    assert!(within("first fails", first_turn).await.unwrap().is_err());
+    assert_eq!(
+        within("second ends", second).await.unwrap().unwrap(),
+        SubmitOutcome::Parked
+    );
+    let l = until("not sent", &mut live, |l| !l.busy && l.waiting.len() == 1).await;
+    assert_eq!(l.waiting[0].state, UiWaitingState::NotSent);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 #[tokio::test]
 async fn rename_and_pin() {
     let server = server(script(HELLO)).await;

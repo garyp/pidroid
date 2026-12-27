@@ -3,6 +3,7 @@
 //! (`crate::export`).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension as _};
 
@@ -236,7 +237,7 @@ impl App {
         conversation: &str,
         id: &str,
         draft: UiDraft,
-    ) -> Result<(), AppError> {
+    ) -> Result<Arc<PolicyStore>, AppError> {
         check(conversation)?;
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
@@ -246,7 +247,8 @@ impl App {
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_owned());
         let key = format!("{PENDING_KEY}{conversation}");
-        Ok(keys.policy().with_tx(|tx| {
+        let policy = keys.policy().clone();
+        policy.with_tx(|tx| {
             let mut list: Vec<Pending> = read_list(tx, &key)?;
             list.push(Pending {
                 id: id.to_owned(),
@@ -256,20 +258,20 @@ impl App {
                 template: draft.template,
             });
             write_list(tx, &key, &list)
-        })?)
+        })?;
+        Ok(policy)
     }
 
     /// Send `id` was admitted, or refused with an error the composer handles by putting it back itself.
-    pub(crate) async fn end_send(&self, conversation: &str, id: &str) {
-        let _boot = self.boot_lock.lock().await;
-        let slot = self.agent.read().await;
-        let ended = McpKeys::of(slot.as_ref(), &self.cfg.agent).and_then(|keys| {
-            let key = format!("{PENDING_KEY}{conversation}");
-            Ok(keys.policy().with_tx(|tx| {
-                let mut list: Vec<Pending> = read_list(tx, &key)?;
-                list.retain(|p| p.id != id);
-                write_list(tx, &key, &list)
-            })?)
+    ///
+    /// Takes neither the boot lock nor the agent's: it runs while its send holds the agent ([`App::slot`]'s rule).
+    /// `policy` is the store [`App::begin_send`] wrote to.
+    pub(crate) fn end_send(&self, policy: &PolicyStore, conversation: &str, id: &str) {
+        let key = format!("{PENDING_KEY}{conversation}");
+        let ended = policy.with_tx(|tx| {
+            let mut list: Vec<Pending> = read_list(tx, &key)?;
+            list.retain(|p| p.id != id);
+            write_list(tx, &key, &list)
         });
         if let Err(e) = ended {
             log::warn!(target: "pidroid::ui", "forgetting a sent message: {e}");

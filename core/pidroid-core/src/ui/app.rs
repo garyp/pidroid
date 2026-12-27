@@ -3,7 +3,7 @@
 //! merged and published for the UI, and the UI's composer.
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
@@ -1106,8 +1106,12 @@ impl App {
             template: template.clone(),
             template_hint: None,
         };
-        self.begin_send(conversation, &id, held).await?;
-        let admitted: crate::agent::Admitted<'_> = Box::pin(self.end_send(conversation, &id));
+        let policy = self.begin_send(conversation, &id, held).await?;
+        let stored = AtomicBool::new(false);
+        let admitted: crate::agent::Admitted<'_> = Box::pin(async {
+            stored.store(true, Ordering::SeqCst);
+            self.end_send(&policy, conversation, &id);
+        });
         let result = self
             .submit_with(
                 Some(conversation),
@@ -1120,10 +1124,19 @@ impl App {
             )
             .await;
         // Refused before admission, it is the composer's to put back.
-        if result.is_err() {
-            self.end_send(conversation, &id).await;
+        if !stored.load(Ordering::SeqCst) {
+            self.end_send(&policy, conversation, &id);
+            return result;
         }
-        result
+        // Stored, so an error must not read as "nothing was admitted": the composer would put the message back and
+        // it would be sent twice. Only the run's own outcome (`Unanswered: …`) stays an error.
+        match result {
+            Err(e) if run_failure(&e).is_none() => {
+                log::warn!(target: "pidroid::ui", "a stored message's turn ended without an outcome: {e}");
+                Ok(SubmitOutcome::Interrupted)
+            }
+            result => result,
+        }
     }
 
     /// Take back: withdraws waiting send `send` of conversation `conversation_id`; `false` when it has already been

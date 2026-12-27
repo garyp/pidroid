@@ -286,13 +286,13 @@ async fn retry_places_kept_inputs() {
     assert!(res.is_err(), "{res:?}");
     let mut live = app.watch_live();
     until("failure", &mut live, |l| l.failure.is_some() && !l.busy).await;
-    assert!(!two.is_finished(), "the kept input waits for the retry");
+    // Its send ends: it waits for a Retry that may never come.
+    let res = within("second", two).await.unwrap();
+    assert_eq!(res.unwrap(), SubmitOutcome::Parked);
 
     within("retry", app.retry_conversation(FIRST))
         .await
         .unwrap();
-    let res = within("second", two).await.unwrap();
-    assert_eq!(res.unwrap(), SubmitOutcome::Answered);
     assert_eq!(
         transcript(&app, FIRST).await,
         vec![

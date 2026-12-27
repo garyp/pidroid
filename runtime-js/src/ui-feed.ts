@@ -932,7 +932,7 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
   let lastIds: string | undefined;
   let before: string | null = null;
   /** Pushes `view`: its entries only when their ids changed since the last push. Never throws. */
-  const push = async (view: ConversationView): Promise<void> => {
+  const pushView = async (view: ConversationView): Promise<void> => {
     try {
       const next = new Map<EntryId, FeedEntry | null>();
       const entries: FeedEntry[] = [];
@@ -957,6 +957,9 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
       // Rust refused, or the runtime is closing: the next commit pushes again.
     }
   };
+  // One at a time (the watch's and a refresh), so an older view never lands last.
+  let pushing: Promise<void> = Promise.resolve();
+  const push = (view: ConversationView): Promise<void> => (pushing = pushing.then(() => pushView(view)));
   feed = { conversation, watch, push };
   // The watch calls its listener for later commits only: the current view goes first.
   await push(watch.value);

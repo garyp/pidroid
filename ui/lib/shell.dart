@@ -150,6 +150,10 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
 
   /// Withdrawn messages are going back into the composer.
   bool _takingBack = false;
+  bool _takeBackAgain = false;
+
+  /// The conversation a send is creating, so a second send before it is shown joins it.
+  Future<String>? _creating;
 
   /// Each conversation's composer draft: here, so they survive Settings and tab switches. The
   /// composer shows [_current]'s.
@@ -591,11 +595,11 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
     final UiSubmitResult result;
     try {
       if (conversation == null && _noneShown) {
-        final created = await newConversationWithPick(
+        final created = await (_creating ??= newConversationWithPick(
           context,
           _gateway,
           host: widget.host,
-        );
+        ).whenComplete(() => _creating = null));
         conversation = created;
         _drafts.adopt(draft, created);
         if (!mounted) return;
@@ -614,11 +618,8 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
     } catch (e) {
       // A stopped turn whose runtime was discarded throws; its input was admitted, and the
       // user ended it: it reads `Stopped.`, and nothing is put back.
-      if (draft.stops != stops) {
-        _tell('Stopped.');
-        return;
-      }
-      _tell(sendFailure(e));
+      // A throw means nothing was stored, so the composer puts it back, stopped or not.
+      _tell(draft.stops != stops ? 'Stopped.' : sendFailure(e));
       rethrow;
     }
     // `stopped` (Stop) is no failure: the conversation shows `Stopped.`.
@@ -673,7 +674,12 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
   /// The feed says there are some; Rust says which ones the draft does not hold yet.
   Future<void> _takeBackReturned() async {
     final conversation = _current;
-    if (conversation == null || _takingBack) return;
+    if (conversation == null) return;
+    // Asked for while one is under way (another withdrawal, another conversation): look again after it.
+    if (_takingBack) {
+      _takeBackAgain = true;
+      return;
+    }
     _takingBack = true;
     try {
       final sends = await _gateway.returnedSends(conversation);
@@ -685,6 +691,10 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
       if (kDebugMode) debugPrint('PidroidUi take back: $e');
     } finally {
       _takingBack = false;
+    }
+    if (_takeBackAgain && mounted) {
+      _takeBackAgain = false;
+      await _takeBackReturned();
     }
   }
 
