@@ -1,8 +1,12 @@
 // `pidroid:conversations`: the conversations the Chats list shows, read-only, and which of their entries hold what the
 // user and the assistant said. It is the core's public face for its list (`builtins/conversation-meta`), so an
 // extension needs no knowledge of how the list is stored or how the Harness lays conversations out.
+//
+// `search` walks the transcripts with `Tx.scanEntries` (pi-durable `dist/types.d.ts`, `Tx`), which has no text search.
+// Each scan page is its own commit and gives up the event loop, so a long history neither holds the Session line nor
+// stalls a running turn.
 import { AssistantEntry, UserEntry } from "@earendil-works/pi-durable";
-import type { DocumentReader, EntryRecord } from "@earendil-works/pi-durable";
+import type { ConversationId, Cursor, DocumentReader, EntryId, EntryRecord, Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { ConversationsDoc } from "../builtins/conversation-meta/index.ts";
 import { USER_INPUT_KIND } from "../builtins/attachments/index.ts";
@@ -14,6 +18,175 @@ const SPOKEN_KINDS = new Set([UserEntry.kind, AssistantEntry.kind, USER_INPUT_KI
 
 /** A message of the user or the assistant, in their words. */
 export type Said = { who: "user" | "assistant"; text: string };
+
+/** What reads transcripts: a tool's `api`, or the Harness. */
+export type SearchReader = Pick<DocumentReader, "snapshot"> & {
+  commit<T>(run: (tx: Tx) => Promise<T>, context: Context): Promise<T>;
+};
+
+/** A found conversation: its title, after `clean`, and the message that matched. Without `said`, the title matched. */
+export type Match = {
+  conversation: ListedConversation;
+  title: string;
+  said?: { who: Said["who"]; excerpt: string };
+};
+
+export type SearchOptions = {
+  /** The most conversations returned. */
+  limit: number;
+  /** Which of a conversation's matching messages gives the excerpt. */
+  pick: "first" | "latest";
+  /** Applied to a title or a message before it counts as a match and before an excerpt is cut. */
+  clean?: { title(text: string): Promise<string>; text(text: string): Promise<string> };
+  /** A conversation whose title is not matched and, with `before`, only its entries older than that one. */
+  bound?: { id: string; before?: EntryId };
+  /** Asked between scan pages; a true answer ends the search with what it has. */
+  superseded?: () => boolean;
+};
+
+export type SearchResult = {
+  matches: Match[];
+  /** More than `limit` conversations match. */
+  more: boolean;
+  /** The history is larger than one search loads: some of it was not searched. */
+  unsearched: boolean;
+};
+
+export const EXCERPT_CHARS = 200;
+/** The most one search loads, in UTF-16 units of entry content, spoken or not. */
+export const SEARCH_BUDGET_CHARS = 16 * 1024 * 1024;
+/** What an entry costs a search besides its content. */
+const ENTRY_COST = 500;
+const SCAN_ENTRIES = 20;
+
+/** What loading `entry` costs a search's budget. */
+function cost(entry: EntryRecord): number {
+  let chars = ENTRY_COST;
+  for (const message of entry.model ?? []) {
+    const content: unknown = message.content;
+    if (typeof content === "string") chars += content.length;
+    else if (Array.isArray(content)) {
+      for (const part of content as { text?: string; thinking?: string; data?: string }[]) {
+        chars += (part.text ?? part.thinking ?? part.data ?? "").length;
+      }
+    }
+  }
+  return chars;
+}
+
+/** The entries of conversation `id` up to entry `max`, page by page. */
+async function* entries(
+  reader: SearchReader,
+  id: string,
+  order: "ascending" | "descending",
+  max: EntryId | undefined,
+  context: Context,
+): AsyncGenerator<readonly EntryRecord[]> {
+  const conversationId = Number(id) as ConversationId;
+  const query = { conversationId, order, ...(max === undefined ? {} : { maxEntryId: max }) };
+  let cursor: Cursor | undefined;
+  do {
+    context.abortSignal?.throwIfAborted();
+    const page = await reader.commit(tx => tx.scanEntries(query, SCAN_ENTRIES, cursor), context);
+    yield page.items;
+    cursor = page.next;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  } while (cursor !== undefined);
+}
+
+/** `index` moved back so that it does not split a surrogate pair of `text`. */
+function boundary(text: string, index: number): number {
+  const code = text.charCodeAt(index - 1);
+  return code >= 0xd800 && code <= 0xdbff ? index - 1 : index;
+}
+
+/** About `EXCERPT_CHARS` of `text` around `at`, on one line. */
+function excerpt(text: string, at: number): string {
+  const start = boundary(text, Math.max(0, at - EXCERPT_CHARS / 3));
+  const end = boundary(text, Math.min(text.length, start + EXCERPT_CHARS));
+  const line = text.slice(start, end).replace(/\s+/g, " ").trim();
+  return `${start > 0 ? "…" : ""}${line}${end < text.length ? "…" : ""}`;
+}
+
+/** Where the earliest of `patterns` is in `text`, or -1 when one of them is not there. */
+function find(patterns: RegExp[], text: string): number {
+  let first = text.length;
+  for (const pattern of patterns) {
+    const at = text.search(pattern);
+    if (at < 0) return -1;
+    first = Math.min(first, at);
+  }
+  return first;
+}
+
+/**
+ * The listed conversations whose title holds every one of `words`, or one of whose messages does (`said`), the one
+ * updated last first. Case is ignored and each word is literal; no words find nothing.
+ */
+async function search(
+  reader: SearchReader,
+  words: string[],
+  context: Context,
+  { limit, pick, clean, bound, superseded }: SearchOptions,
+): Promise<SearchResult> {
+  const patterns = words.map(word => new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu"));
+  const matches: Match[] = [];
+  let budget = SEARCH_BUDGET_CHARS;
+  let more = false;
+  let unsearched = false;
+  const conversations = patterns.length === 0 ? [] : await list(reader, context);
+  for (const conversation of conversations) {
+    if (superseded?.()) break;
+    if (budget <= 0) {
+      unsearched = true;
+      break;
+    }
+    const title = clean ? await clean.title(conversation.title) : conversation.title;
+    const bounded = bound?.id === conversation.id;
+    let match: Match | undefined = !bounded && find(patterns, title) >= 0 ? { conversation, title } : undefined;
+    if (match === undefined) {
+      const before = bounded ? bound?.before : undefined;
+      const order = pick === "first" ? "ascending" : "descending";
+      scan: for await (const page of entries(reader, conversation.id, order, before, context)) {
+        for (const entry of page) {
+          if (entry.id === before) continue;
+          budget -= cost(entry);
+          const messages = said(entry);
+          if (pick === "latest") messages.reverse();
+          for (const message of messages) {
+            let at = find(patterns, message.text);
+            if (at < 0) continue;
+            // Matched again and then cut: what `clean` took out neither counts nor shows.
+            const text = clean ? await clean.text(message.text) : message.text;
+            at = find(patterns, text);
+            if (at < 0) continue;
+            match = { conversation, title, said: { who: message.who, excerpt: excerpt(text, at) } };
+            break scan;
+          }
+          if (budget <= 0) {
+            unsearched = true;
+            break scan;
+          }
+        }
+        if (superseded?.()) break;
+      }
+    }
+    if (match === undefined) continue;
+    if (matches.length === limit) {
+      more = true;
+      break;
+    }
+    matches.push(match);
+  }
+  return { matches, more, unsearched };
+}
+
+async function list(api: Pick<DocumentReader, "snapshot">, context: Context): Promise<ListedConversation[]> {
+  const doc = await api.snapshot(ConversationsDoc, context);
+  return (doc?.items ?? [])
+    .map(({ id, title, updatedMs }) => ({ id, title, updatedMs }))
+    .sort((a, b) => b.updatedMs - a.updatedMs);
+}
 
 type UserData = { origin?: unknown; skill?: { name?: unknown } } | null | undefined;
 
@@ -54,16 +227,18 @@ export function bind(ext: string): {
   isSpoken(entry: EntryRecord): boolean;
   /** The words of a spoken `entry`, one item per message, without thinking or tool calls; empty for any other entry. */
   said(entry: EntryRecord): Said[];
+  /**
+   * The listed conversations whose title holds every one of `words`, or one of whose spoken messages does, the one
+   * updated last first. A tool that searches asks the user first (`pidroid:permissions`): what it finds reaches the
+   * model.
+   */
+  search(reader: SearchReader, words: string[], context: Context, options: SearchOptions): Promise<SearchResult>;
 } {
   return {
     ext,
-    list: async (api, context) => {
-      const doc = await api.snapshot(ConversationsDoc, context);
-      return (doc?.items ?? [])
-        .map(({ id, title, updatedMs }) => ({ id, title, updatedMs }))
-        .sort((a, b) => b.updatedMs - a.updatedMs);
-    },
+    list,
     isSpoken,
     said,
+    search,
   };
 }
