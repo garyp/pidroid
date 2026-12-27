@@ -24,7 +24,7 @@ The MCP `type_text` can lose most of a string typed into PiDroid's composer. Set
 On a v2.1.0 build, a source card taller than the screen does not enable Install at the bottom of its scroll
 (pid-bip3). Scroll until the card fills the screen, wait a few seconds, then scroll down to the end; no patched build
 is needed (2026-12-25).
-A new install starts no agent, and seeds no source folder, until a key is saved (2026-12-25).
+A new install starts the agent with no key; before pid-82bs (2.4.0 and earlier) it waited for one (2026-12-27).
 
 PiDroid sometimes freezes with "PiDroid debug isn't responding" (RenderThread spinning in the kernel), most likely the
 emulator's graphics. Terminate and relaunch the app on the same emulator, then carry on; don't treat it as your change's
