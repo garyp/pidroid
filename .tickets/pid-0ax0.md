@@ -17,3 +17,9 @@ The built-in ask-user extension (pid-qyw0) reserves the name `ask-user` (core/pi
 
 The behaviour after the update is checked and the release notes cover it.
 
+
+## Notes
+
+**2026-12-27T15:18:01Z**
+
+Product, 2026-12-27: stays in 2.4.0 as a release step. The release thread checks on the 2.3.0 fixture or an emulator what the user sees when an installed extension is named ask-user or has a tool ask_user, and the changelog's 'For you' says it in one line, like the delete, move and github line in 2.3.0.
