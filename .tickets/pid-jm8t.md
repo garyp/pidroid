@@ -16,3 +16,9 @@ Seen 2026-12-27 on the published 2.3.0, right after updating from 2.2.0: opening
 
 The cause is found and fixed with a test that uses made-up data, or the owner decides to close it.
 
+
+## Notes
+
+**2026-12-27T12:25:32Z**
+
+2026-12-27, further checks with made-up data (desktop debug build, peak JS heap, cap 256 MiB). Owner: they had opened other conversations first; only an Anytype MCP server configured; no image conversations; has done git work; not seen again. On v2.3.0: opening 8 conversations of about 2.4 MiB each twice in turn stays near 20 MiB; the same after creating them on v2.2.0 and updating. All 8 running at once grew past 100 MiB (about 12 MiB each) until the debug build hit its CPU budget. One git status or log over a clone with a ~30 MiB pack peaks near 60 MiB (isomorphic-git holds the pack in the agent heap; see also pid-f95l). Not tried: an MCP server connected, git fetch or push, several git operations at once. Cause still unknown.
