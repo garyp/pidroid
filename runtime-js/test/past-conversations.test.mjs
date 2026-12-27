@@ -63,7 +63,7 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
     assert.equal(done.status, "done", JSON.stringify(done));
   }
   /** Calls `tool` from `conversation` as the model would; the result's text and error flag. */
-  async function call(conversation, tool, args) {
+  async function call(conversation, tool, args, input = { type: "input", content: "look" }) {
     let result;
     faux.setResponses([
       m.fauxAssistantMessage([m.fauxToolCall(tool, args, { id: "c1" })], { stopReason: "toolUse" }),
@@ -72,7 +72,7 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
         return m.fauxAssistantMessage("ok");
       },
     ]);
-    const done = await (await conversation.submit({ type: "input", content: "look" }, ctx)).wait(ctx);
+    const done = await (await conversation.submit(input, ctx)).wait(ctx);
     assert.equal(done.status, "done", JSON.stringify(done));
     return { text: result.content.map(c => c.text).join(""), isError: result.isError };
   }
@@ -121,6 +121,16 @@ test("a_search_does_not_find_the_request_that_started_it", async () => {
   const r = await s.call(now, "search_conversations", { query: "quince" });
   assert.ok(r.text.includes("User: the quince is ripe"), r.text);
   assert.ok(!r.text.includes("the title matches"), r.text);
+  await s.harness.close(ctx);
+});
+
+test("a_search_in_a_turn_started_by_a_tap_still_searches_the_message_before_it", async () => {
+  const s = await setup();
+  const now = await s.open();
+  await s.say(now, "the quince is ripe", "yes");
+  const tap = { type: "input", content: "tapped", entry: { kind: "pidroid.ui-action", data: { name: "go" } } };
+  const r = await s.call(now, "search_conversations", { query: "quince" }, tap);
+  assert.ok(r.text.includes("User: the quince is ripe"), r.text);
   await s.harness.close(ctx);
 });
 

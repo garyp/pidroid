@@ -6,7 +6,7 @@
 //
 // Each call asks the user first (`permissions`). What it returns is what the user and the assistant wrote, with saved
 // secret values scrubbed, as plain text. Each scan page is its own commit, so a long history never holds the Session line.
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { CompactionEntry, defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { ConversationId, Cursor, EntryRecord, ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
@@ -75,13 +75,13 @@ function cost(entry: EntryRecord): number {
   return chars;
 }
 
-/** The messages of conversation `id`, oldest first; `loaded` hears the cost of each entry read. */
-async function* messages(
+/** The entries of conversation `id`, oldest first; `loaded` hears the cost of each entry read. */
+async function* entries(
   api: ToolExecutionApi,
   id: string,
   context: Context,
   loaded: (chars: number) => void = () => {},
-): AsyncGenerator<Message> {
+): AsyncGenerator<EntryRecord> {
   const conversationId = Number(id) as ConversationId;
   let cursor: Cursor | undefined;
   do {
@@ -89,22 +89,35 @@ async function* messages(
     const page = await api.commit(tx => tx.scanEntries({ conversationId, order: "ascending" }, SCAN_ENTRIES, cursor), context);
     for (const entry of page.items) {
       loaded(cost(entry));
-      yield* spoken(entry);
+      yield entry;
     }
     cursor = page.next;
   } while (cursor !== undefined);
 }
 
-/** `all` without the turn in progress: its last user message and what follows. */
-async function* settled(all: AsyncIterable<Message>): AsyncGenerator<Message> {
-  let turn: Message[] = [];
-  for await (const message of all) {
-    if (message.who === "User") {
+/**
+ * Whether a turn can start at `entry`: it puts user-side text before the model, typed or not (a tap on a surface, a
+ * scheduled prompt). A compaction summary does too, in the middle of a turn.
+ */
+function startsTurn(entry: EntryRecord): boolean {
+  return !CompactionEntry.is(entry) && (entry.model ?? []).some(message => message.role === "user");
+}
+
+/** `all` without the turn in progress: the entry that started it and what follows. */
+async function* settled(all: AsyncIterable<EntryRecord>): AsyncGenerator<EntryRecord> {
+  let turn: EntryRecord[] = [];
+  for await (const entry of all) {
+    if (startsTurn(entry)) {
       yield* turn;
       turn = [];
     }
-    turn.push(message);
+    turn.push(entry);
   }
+}
+
+/** What was said in `all`, one item per message. */
+async function* messages(all: AsyncIterable<EntryRecord>): AsyncGenerator<Message> {
+  for await (const entry of all) yield* spoken(entry);
 }
 
 /** `index` moved back so that it does not split a surrogate pair of `text`. */
@@ -140,8 +153,8 @@ async function search(api: ToolExecutionApi, query: string, context: Context): P
     const current = conversation.id === String(api.conversationId);
     let match: string | undefined = !current && pattern.test(title) ? "(the title matches)" : undefined;
     if (match === undefined) {
-      const all = messages(api, conversation.id, context, chars => (budget -= chars));
-      for await (const message of current ? settled(all) : all) {
+      const all = entries(api, conversation.id, context, chars => (budget -= chars));
+      for await (const message of messages(current ? settled(all) : all)) {
         if (pattern.test(message.text)) {
           // Scrubbed whole and then cut, so an excerpt never holds part of a key.
           const clean = await scrub(message.text);
@@ -179,7 +192,7 @@ async function read(api: ToolExecutionApi, conversation: ListedConversation, pag
   let text = "";
   let before = 0;
   let first = true;
-  for await (const message of messages(api, conversation.id, context)) {
+  for await (const message of messages(entries(api, conversation.id, context))) {
     text += `${first ? "" : "\n\n"}${message.who}: ${await scrub(message.text)}`;
     first = false;
     if (before + text.length > to) break;
