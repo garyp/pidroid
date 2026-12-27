@@ -30,7 +30,11 @@ While an approved change waits to be installed, you cannot propose another one.
 
 The user sees a card with the commit, its message and the diff of each file against the code that runs now (edited, new
 or deleted), the build and smoke results, and how many other changed files in the commit are not installed. It says
-"Applies when the agent is idle". The user answers Install or Reject. The card has no fingerprint: this code is
+"Applies when the agent is idle". The user answers Install or Reject.
+
+If your commit does not include a change of the user's that is installed, or one waiting to be checked after an update,
+the card warns them that installing it removes that change. The tool's result says the same and names the change. Unless
+the user wants it removed, put your change on top of it and propose again. The card has no fingerprint: this code is
 untrusted, like an installed extension.
 
 On Install, PiDroid keeps exactly the commit the card showed, whatever the repository says now. It waits until no turn is

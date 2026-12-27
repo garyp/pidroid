@@ -109,6 +109,40 @@ test("propose_names_the_commit_and_what_was_read", async () => {
   }
 });
 
+const reply = extra => async () => [
+  JSON.stringify({
+    digest: "0123456789ab",
+    commit: "fedcba9876543210fedcba9876543210fedcba98",
+    files: 1,
+    bytes: 9,
+    changes: [{ path: "src/a.ts", change: "edited" }],
+    outside_src: 0,
+    ...extra,
+  }),
+  [],
+];
+
+test("a_left_out_change_is_named_with_how_to_keep_it", async () => {
+  const told = async leaves_out => {
+    useHost({ source_propose: reply(leaves_out === undefined ? {} : { leaves_out }) });
+    try {
+      return (await run("propose_source_change", { description: "x" })).text;
+    } finally {
+      useHost({});
+    }
+  };
+  const installed = await told({ description: 'Louder "beeps"\nnow', waiting: false, commit: "ab".repeat(20) });
+  assert.match(installed, /does not include an earlier change, "Louder \\"beeps\\"\\nnow", which is installed/);
+  assert.match(installed, /installing it would remove that change/i);
+  assert.match(installed, /Its commit is abababababab\./);
+  assert.match(installed, /propose again/);
+  assert.match(installed, /unless the user wants it removed/i);
+  const waiting = await told({ description: "d", waiting: true });
+  assert.match(waiting, /waiting to be checked/);
+  assert.match(waiting, /not in the repository/);
+  assert.doesNotMatch(await told(undefined), /earlier change/);
+});
+
 test("a_host_refusal_is_the_tool_error", async () => {
   useHost({
     source_propose: async () => {

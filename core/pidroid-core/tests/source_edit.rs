@@ -567,8 +567,8 @@ async fn proposing_what_already_runs_says_so() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Installs `overlay` as a generation from a commit no proposal here descends from, and returns its id.
-fn install_change(dir: &Path, description: &str, bytes: &[u8]) -> u64 {
+/// Installs `bytes` as `FILE` in a generation that records `commit`, and returns its id.
+fn install_change(dir: &Path, description: &str, bytes: &[u8], commit: &str) -> u64 {
     let m = manifest(dir);
     let mut o = Overlay::default();
     o.files.insert(
@@ -580,7 +580,7 @@ fn install_change(dir: &Path, description: &str, bytes: &[u8]) -> u64 {
     );
     let meta = GenMeta {
         base_commit: m.repo_commit.clone(),
-        commit: "1".repeat(40),
+        commit: commit.into(),
         interface: m.interface_version,
         created_ms: 1,
         smoke: SmokeResults { results: vec![] },
@@ -594,7 +594,7 @@ fn install_change(dir: &Path, description: &str, bytes: &[u8]) -> u64 {
 }
 
 #[tokio::test]
-async fn the_card_says_which_installed_or_waiting_change_a_proposal_leaves_out() {
+async fn the_card_and_the_agent_are_told_which_change_a_proposal_leaves_out() {
     let dir = tempfile::tempdir().unwrap();
     let (agent, _s) = start(
         dir.path(),
@@ -603,13 +603,18 @@ async fn the_card_says_which_installed_or_waiting_change_a_proposal_leaves_out()
             propose("second"),
             propose("third"),
             propose("fourth"),
+            propose("fifth"),
         ],
     )
     .await;
     let shipped = std::fs::read(working_copy(dir.path()).join("runtime-js").join(FILE)).unwrap();
     commit_append(dir.path(), FILE, "\n// by the agent\n");
-    let id = install_change(dir.path(), "Louder beeps", b"// louder\n");
-    step(&agent, 0).await;
+    let unknown = "1".repeat(40);
+    let id = install_change(dir.path(), "Louder beeps", b"// louder\n", &unknown);
+    let told = step(&agent, 0).await;
+    assert!(told.contains("Louder beeps"), "{told}");
+    assert!(told.contains("is installed"), "{told}");
+    assert!(told.contains("not in the repository"), "{told}");
     let left = card_of(&agent).leaves_out.clone().expect("left out");
     assert_eq!(
         (left.description.as_str(), left.waiting),
@@ -623,7 +628,8 @@ async fn the_card_says_which_installed_or_waiting_change_a_proposal_leaves_out()
         .unwrap();
     let record = dir.path().join("js/overlay/reconcile-deferred.json");
     std::fs::write(&record, id.to_string()).unwrap();
-    step(&agent, 1).await;
+    let told = step(&agent, 1).await;
+    assert!(told.contains("waiting to be checked"), "{told}");
     let left = card_of(&agent).leaves_out.clone().expect("left out");
     assert_eq!(
         (left.description.as_str(), left.waiting),
@@ -634,16 +640,30 @@ async fn the_card_says_which_installed_or_waiting_change_a_proposal_leaves_out()
     let work = working_copy(dir.path());
     std::fs::write(work.join("runtime-js").join(FILE), "// louder\n").unwrap();
     git(&work, &["commit", "-q", "-am", "Carry it"]);
-    step(&agent, 2).await;
+    let told = step(&agent, 2).await;
     assert_eq!(card_of(&agent).leaves_out, None);
+    assert!(!told.contains("Louder beeps"), "{told}");
 
     // A change the base already has is not lost by a commit that leaves its file as shipped.
-    install_change(dir.path(), "Now in PiDroid", &shipped);
+    install_change(dir.path(), "Now in PiDroid", &shipped, &unknown);
     std::fs::write(work.join("runtime-js").join(FILE), &shipped).unwrap();
     std::fs::write(work.join("runtime-js/src/extra.ts"), "export {};\n").unwrap();
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "Another file"]);
     step(&agent, 3).await;
     assert_eq!(card_of(&agent).leaves_out, None);
+
+    // A commit the working copy has is named, so the agent can build on it.
+    git(&work, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+    let theirs = commit_append(dir.path(), FILE, "\n// quieter\n");
+    let bytes = std::fs::read(work.join("runtime-js").join(FILE)).unwrap();
+    install_change(dir.path(), "Quieter beeps", &bytes, &theirs);
+    git(&work, &["checkout", "-q", "-"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "Unrelated"]);
+    std::fs::write(work.join("runtime-js/src/more.ts"), "export {};\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "More"]);
+    let told = step(&agent, 4).await;
+    assert!(told.contains(&theirs[..12]), "{told}");
     within("close", agent.close()).await.unwrap();
 }
