@@ -1,6 +1,6 @@
 ---
 id: pid-3fzc
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-27T08:05:11Z
