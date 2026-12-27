@@ -219,13 +219,15 @@ export const RunTask = defineTask<RunInput, RunState, null>({
 });
 
 /**
- * For a report that Durable ended a task itself (`task_faulted`, or `task_interrupted` for crashes): when the task is a
- * run, marks its row failed. Such a run commits no end of its own, and its row would read as done.
+ * For a report that Durable ended a task itself (`task_faulted`: its phase threw, or it was cut off too often): when the
+ * task is a run, marks its row failed and ends its lease. Such a run reaches neither of its own ends: its row would
+ * read as running until the next start, and then as done.
  */
 export async function failEndedRun(harness: Harness, r: ReportInfo): Promise<void> {
-  if ((r.kind !== "task_faulted" && r.kind !== "task_interrupted") || r.task.kind !== EXT_RUN_TASK) return;
+  if (r.kind !== "task_faulted" || r.task.kind !== EXT_RUN_TASK) return;
   const { conversationId, id } = r.task;
   await harness.commit(tx => appendRunEnd(tx, conversationId, String(id), "failed"), BACKGROUND_CONTEXT);
+  await endRun(String(id));
 }
 
 /** The Durable extension that registers the run task kind. */

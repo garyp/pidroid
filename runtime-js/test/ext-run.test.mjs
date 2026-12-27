@@ -950,8 +950,8 @@ test("memo_in_an_aborted_run_rejects_without_a_notice", async () => {
 });
 
 // A run that Durable ends itself commits no end of its own: its report marks the row.
-for (const kind of ["task_faulted", "task_interrupted"]) test(`a_run_reported_${kind}_is_marked_failed`, async () => {
-  host();
+test("a_faulted_run_is_marked_failed_and_ends_its_lease", async () => {
+  const calls = host();
   let started;
   const running = new Promise(resolve => (started = resolve));
   m.bind("acme").registerCommand("review", {
@@ -979,7 +979,9 @@ for (const kind of ["task_faulted", "task_interrupted"]) test(`a_run_reported_${
     await m.failEndedRun(harness, { kind: "task_faulted", task: { ...task, kind: "pi.tool" }, reason: "threw" });
     await m.failEndedRun(harness, { kind: "task_outdated", task: { ...task, kind: "pidroid.ext-run" }, reason: "missing_task" });
     assert.deepEqual(ends(await entriesOf(harness, conversation.id)), []);
-    await m.failEndedRun(harness, { kind, task: { ...task, kind: "pidroid.ext-run" }, reason: "restart_limit" });
+    assert.deepEqual(calls.broker_task_ended, []);
+    await m.failEndedRun(harness, { kind: "task_faulted", task: { ...task, kind: "pidroid.ext-run" }, reason: "restart_limit" });
+    assert.deepEqual(calls.broker_task_ended, [{ taskId: String(taskId) }]);
     assert.deepEqual(ends(await entriesOf(harness, conversation.id)), [{ taskId: String(taskId), outcome: "failed" }]);
     await harness.abortTask(taskId, ctx);
   } finally {
