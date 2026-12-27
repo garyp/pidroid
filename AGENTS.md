@@ -99,6 +99,8 @@
   The full `scripts/test.sh`, the emulator journeys and the upgrade (update) check are for the release
   (`docs/release/checklist.md`), unless the PR changes something that specifically needs one of them (owner,
   2026-12-26).
+- Once those local checks, equivalent to CI's, have run and passed on the PR's final commit, the thread working on it
+  merges it without waiting for CI (owner, 2026-12-27). CI still runs; fix a failure it finds on `main` at once.
 - `scripts/test.sh` fails when Flutter or the Android SDK is missing (it skips those steps only with `--skip-flutter` /
   `--skip-android`). Flutter and the cargo tools come from mise: `mise install` once, `mise run setup-flutter` once per
   checkout (it writes `ui/android/local.properties`), then run everything through `mise exec --` (a cloud environment
