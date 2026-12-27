@@ -657,7 +657,7 @@ class _ModelSheetState extends State<_ModelSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('No models. Add a key in Settings → Providers.'),
+          const Text('No models yet. Add a provider to choose one.'),
           const SizedBox(height: 8),
           FilledButton(
             onPressed: () async {
@@ -742,6 +742,12 @@ class _ModelSheetState extends State<_ModelSheet> {
     final error = TextStyle(color: theme.colorScheme.error);
     final models = _models;
     final selected = _find(_key);
+    // With no model to choose, the list's one line and its button say all there is to do.
+    final none = models != null && models.isEmpty;
+    // Not shown while the models load: it may turn out there are none to choose.
+    final message = none || (models == null && _loadError == null)
+        ? null
+        : widget.message;
     return Padding(
       padding: EdgeInsets.fromLTRB(16, _required ? 24 : 0, 16, 16),
       child: Column(
@@ -760,14 +766,14 @@ class _ModelSheetState extends State<_ModelSheet> {
               enabled: !_busy,
               onTap: _pickFolder,
             ),
-          if (widget.message case final message?)
+          if (message != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(message, style: error),
             ),
           // The current model is no longer listed (models() is the source of truth). Its id
           // is runtime-reported, so the line is PiDroid's own fixed text.
-          if (models != null && _key != null && selected == null)
+          if (models != null && !none && _key != null && selected == null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text('This model is no longer available', style: error),
@@ -801,7 +807,7 @@ class _ModelSheetState extends State<_ModelSheet> {
               ],
             ),
           ],
-          if (_required && _offerDefault == true)
+          if (_required && !none && _offerDefault == true)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: SwitchListTile(
@@ -823,17 +829,19 @@ class _ModelSheetState extends State<_ModelSheet> {
                     onPressed: () => Navigator.pop<ModelPick>(context),
                     child: const Text('Cancel'),
                   ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed:
-                        selected != null &&
-                            _level != null &&
-                            _offerDefault != null &&
-                            !_busy
-                        ? _continue
-                        : null,
-                    child: const Text('Continue'),
-                  ),
+                  if (!none) ...[
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed:
+                          selected != null &&
+                              _level != null &&
+                              _offerDefault != null &&
+                              !_busy
+                          ? _continue
+                          : null,
+                      child: const Text('Continue'),
+                    ),
+                  ],
                 ],
               ),
             ),

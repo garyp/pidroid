@@ -143,6 +143,40 @@ void main() {
     expect(find.byType(Composer), findsOneWidget);
   });
 
+  // A browser sign-in stores its key while no page of PiDroid's closes: Chat learns of it from
+  // the Inbox Rust republishes on every stored credential, and on return to the app.
+  for (final (name, signal) in [
+    (
+      'the_inbox_changes',
+      (WidgetTester t, FakeGateway g) async {
+        g.inboxController.add(twoApprovals());
+      },
+    ),
+    (
+      'the_app_resumes',
+      (WidgetTester t, FakeGateway g) async {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      },
+    ),
+  ]) {
+    testWidgets('chat_finds_a_sign_in_when_$name', (tester) async {
+      final gateway = FakeGateway()
+        ..current = const UiStatus(status: 'running', service: false)
+        ..usableProvider = false;
+      await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+      gateway.conversationController.add(conversation([], conversationId: ''));
+      await openChat(tester);
+      await tester.pumpAndSettle();
+      expect(find.byType(Composer), findsNothing);
+
+      gateway.usableProvider = true;
+      await signal(tester, gateway);
+      await tester.pumpAndSettle();
+      expect(find.byType(Composer), findsOneWidget);
+    });
+  }
+
   testWidgets('follows_status_stream', (tester) async {
     final gateway = FakeGateway();
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));

@@ -219,7 +219,12 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
   void initState() {
     super.initState();
     _subscribe();
-    _lifecycle = AppLifecycleListener(onResume: _resubscribeIfDetached);
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        _resubscribeIfDetached();
+        unawaited(_checkProviders());
+      },
+    );
     unawaited(_start());
     _routeSub = widget.host.routes().listen(_route);
   }
@@ -298,10 +303,12 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
         });
       },
     );
-    _inboxSub = _gateway.inbox().listen(
-      (inbox) => setState(() => _waiting = inboxWaiting(inbox)),
-      onError: (Object _) {},
-    );
+    // Rust republishes the Inbox when a stored credential or an extension changes, so it also
+    // says that a provider may have become usable.
+    _inboxSub = _gateway.inbox().listen((inbox) {
+      setState(() => _waiting = inboxWaiting(inbox));
+      unawaited(_checkProviders());
+    }, onError: (Object _) {});
     // An extension run's message (a tap on its surface, or its command): shown briefly, naming
     // the extension, whichever conversation the run ran in.
     _runNoticesSub = _gateway.runNotices().listen(
