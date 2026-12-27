@@ -489,7 +489,7 @@ build unless it says otherwise:
     at most 16 ms added (a miss counts only when both miss), and `M7 T first token` at most 50 ms
     added (100 after batching). The emulator's go is provisional until this run; a miss goes to
     the owner with the numbers (Decision 9).
-39. **Class D on the Pixel (Phase 4b Task 1, Decision 20; required before the tag, F30).** On the
+39. **Class D on the Pixel (Phase 4b Task 1, Decision 20; after the release, like item 40).** On the
     release APK (item 40's, once the real key exists; until then the debug build, whose extra
     exported test components are expected):
     - **Components:** list them with `adb shell dumpsys package app.pidroid | sed -n '/Activity
@@ -516,14 +516,20 @@ build unless it says otherwise:
     while the card or page shows, and the overlay is hidden meanwhile
     (`filterTouchesWhenObscured`, `setHideOverlayWindows`); after leaving the card or page, the
     overlay shows again.
-40. **The owner-signed release (Phase 4b Task 1; required before the tag, F30).** Uninstall
-    `app.pidroid.dev` (an older package) and any `app.pidroid`. Download the APK from the GitHub
-    Release (built and checked by `.github/workflows/release.yml`; `docs/release/checklist.md`),
-    `adb install` it on the Pixel and smoke-test: Home shows, one real-key turn answers,
-    and one approval card is answered. **Pass:** all three. If the emulator update test could not
+40. **The owner-signed release (Phase 4b Task 1; after the release, `docs/release/checklist.md`
+    section 4).** Download the APK from the GitHub Release (built and checked by
+    `.github/workflows/release.yml`; `docs/release/checklist.md`), install it on the Pixel over the
+    installed `app.pidroid` with `adb install -r`, which keeps the app's data, and smoke-test: Home
+    shows, one real-key turn answers, and one approval card is answered. **Pass:** all three. If the emulator update test could not
     run on either install path (F1 "D"), this item also runs the update test, and it is
     release-blocking: install a build of the next `versionCode` with `adb install -r` and check
     the conversation, a saved key and a grant are still there.
+
+    Do not uninstall first. Uninstall `app.pidroid` only if `adb` refuses the install with
+    `INSTALL_FAILED_UPDATE_INCOMPATIBLE`: the installed app is signed with another key.
+    **Uninstalling deletes all the app's data**, so export a backup first (Settings → Backup →
+    **Export…**, ticking the box for saved keys to keep them), then restore it in the installed
+    release. A dev build (`app.pidroid.dev`) is a separate package and can stay.
 
 ## Attachments
 

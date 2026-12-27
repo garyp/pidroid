@@ -13,7 +13,7 @@ tags: [release-ci, android, owner, tests]
 The owner checks the published 2.3.0 APK on the Pixel (`docs/release/checklist.md` section 4, "On the Pixel"; owner, 2026-12-27: "I published 2.3.0. I'll do the tests on the published version."). Install it over 2.2.0, without uninstalling, so the data is kept.
 
 - The update over 2.2.0: the app opens, with conversations, saved keys and lasting answers still there, and a message gets a reply.
-- `ui/android/README.md` items 38, 39, 39a and 40. Skip item 40's "Uninstall" step: it deletes the app's data.
+- `ui/android/README.md` items 38, 39, 39a and 40. Item 40 installs over the installed release, keeping the data; do not uninstall first.
 - Ask PiDroid to clone https://github.com/garyp/pidroid into a new folder, show the last commit, commit a small change and push it to a throwaway branch (the emulator checks use a mock GitHub).
 - With a real Tinfoil key: an answer-mode web_search without page opening, one with page opening, and the fetch card (details in pid-tfxo).
 - A "source folder is behind" Inbox item left by 2.2.0 goes away once the folder is current.
