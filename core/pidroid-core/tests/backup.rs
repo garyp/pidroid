@@ -51,8 +51,12 @@ const FIXTURE_2_1_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures
 /// The 2.2.0 release fixture: what the 2.1.0 one holds, the unanswered update stored with the
 /// tool call that proposed it.
 const FIXTURE_2_2_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.2.0");
+/// The 2.3.0 release fixture: what the 2.2.0 one holds, a saved GitHub token, and for each of a
+/// git push that deletes or overwrites, a page read and page opening, a saved permission, an
+/// unused Once answer and a waiting card.
+const FIXTURE_2_3_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.3.0");
 /// Every release fixture.
-const FIXTURES: [&str; 3] = [FIXTURE_2_0_0, FIXTURE_2_1_0, FIXTURE_2_2_0];
+const FIXTURES: [&str; 4] = [FIXTURE_2_0_0, FIXTURE_2_1_0, FIXTURE_2_2_0, FIXTURE_2_3_0];
 /// The fixture export's passphrase (test only).
 const FIXTURE_PASSPHRASE: &str = "fixture-passphrase-test-only";
 /// What the capture puts in the fixture, and `release_fixture_opens` finds there.
@@ -984,6 +988,68 @@ async fn release_2_2_0_fixture_opens_with_its_pending_update() {
     opens_with_pending_update(FIXTURE_2_2_0, true).await;
 }
 
+/// The 2.3.0 fixture opens: its saved permissions are named ones, its unused Once answers and
+/// waiting cards of those kinds are gone, and the token they used is kept.
+#[tokio::test]
+async fn release_2_3_0_fixture_opens_with_named_permissions() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let tmp = fixture_copy(FIXTURE_2_3_0);
+    let app = open_release(FIXTURE_2_3_0, tmp.path(), &server.origin()).await;
+    let grants = app.grants().await.unwrap();
+    let mut asked_every_time: Vec<(&str, &str, &str, &str)> = grants
+        .iter()
+        .filter(|g| {
+            g.path.contains("/force-push") || g.path.contains("org/example/") || {
+                g.path.starts_with("/net/https/org.example.search")
+                    || g.path.starts_with("/net/https/org.example.model")
+            }
+        })
+        .map(|g| {
+            (
+                g.path.as_str(),
+                g.matching.as_str(),
+                g.scope.as_str(),
+                g.sentence.as_str(),
+            )
+        })
+        .collect();
+    asked_every_time.sort_unstable();
+    assert_eq!(
+        asked_every_time,
+        [
+            (
+                "/net/https/com.github/fixture/saved.git/force-push",
+                "named:git:force-push",
+                "always",
+                "git: \u{201c}Delete or overwrite branches and tags\u{201d} (its words) at \
+                 https://github.com/fixture/saved.git/force-push",
+            ),
+            (
+                "/net/https/org.example.model-saved/v1/chat/completions",
+                "named:tinfoil:open-pages",
+                "always",
+                "tinfoil: \u{201c}Open web pages\u{201d} (its words) at \
+                 https://model-saved.example.org/v1/chat/completions",
+            ),
+            (
+                "/net/https/org.example.search-saved/mcp",
+                "named:tinfoil:fetch-pages",
+                "always",
+                "tinfoil: \u{201c}Read web pages\u{201d} (its words) at \
+                 https://search-saved.example.org/mcp",
+            ),
+        ]
+    );
+    let inbox = app.watch_inbox().borrow().clone();
+    assert!(inbox.approvals.is_empty(), "{:?}", inbox.approvals);
+    let secrets = app.secrets().await.unwrap();
+    assert!(
+        secrets.iter().any(|s| s.name == "github-token"),
+        "{secrets:?}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// Opens `fixture` and installs the greeter update it left unanswered. `has_call` says whether
 /// its release stored the tool call that proposed the update.
 async fn opens_with_pending_update(fixture: &str, has_call: bool) {
@@ -1052,6 +1118,29 @@ async fn export_archive_2_1_0_restores() {
 #[tokio::test]
 async fn export_archive_2_2_0_restores() {
     export_restores(FIXTURE_2_2_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
+}
+
+/// The same for 2.3.0's archive, whose saved permissions come back as named ones.
+#[tokio::test]
+async fn export_archive_2_3_0_restores() {
+    let archive = Path::new(FIXTURE_2_3_0).join("export.age");
+    let summary = export::inspect_archive(&archive, FIXTURE_PASSPHRASE).unwrap();
+    let mut kinds: Vec<String> = summary
+        .grants_restored
+        .iter()
+        .map(|g| g.match_text())
+        .filter(|m| m != "prefix")
+        .collect();
+    kinds.sort();
+    assert_eq!(
+        kinds,
+        [
+            "named:git:force-push",
+            "named:tinfoil:fetch-pages",
+            "named:tinfoil:open-pages"
+        ]
+    );
+    export_restores(FIXTURE_2_3_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
 }
 
 /// Restores `fixture`'s export into a fresh directory and finds a conversation starting with
@@ -1124,7 +1213,13 @@ fn format_versions_pinned() {
     );
     pinned(
         FIXTURE_2_2_0,
-        pidroid_core::policy::SCHEMA_VERSION,
+        pidroid_core::policy::RELEASE_2_3_0,
+        pidroid_core::surfaces::SURFACES_VERSION,
+        pidroid_core::export::FORMAT,
+    );
+    pinned(
+        FIXTURE_2_3_0,
+        pidroid_core::policy::RELEASE_2_3_0,
         pidroid_core::surfaces::SURFACES_VERSION,
         pidroid_core::export::FORMAT,
     );

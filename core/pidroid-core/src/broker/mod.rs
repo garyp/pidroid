@@ -23,6 +23,7 @@ mod grants;
 mod input;
 mod job;
 mod made;
+pub mod named;
 pub mod path;
 pub mod request;
 pub mod site;
@@ -37,11 +38,11 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
+pub(crate) use approvals::{ext_of_tool, Deliver, Filed};
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
     PendingApproval, REQUEST_GRANT,
 };
-pub(crate) use approvals::{Deliver, Filed};
 use capability::{default_mode, Defaults, Mode};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use clock::ManualClock;
@@ -50,8 +51,9 @@ use grants::Leases;
 pub(crate) use grants::{mode_str, validate_spec};
 pub use grants::{Grant, GrantAdmin, GrantKind, GrantScope, GrantSpec};
 pub use job::{JobScope, UserJob, USER_JOB_TOOL};
+pub use named::Named;
 use path::{Match, Root};
-pub use request::{RefChange, RefOp, Request, RequestError};
+pub use request::{Request, RequestError};
 
 use crate::device::decl;
 use crate::egress::EgressError;
@@ -253,6 +255,8 @@ pub struct Broker {
     closing: AtomicBool,
     /// What lists a choices source's items for its picker ([`Broker::set_choices`], P9).
     choices: std::sync::RwLock<Option<Arc<dyn ChoiceSource>>>,
+    /// Which extension owns each tool ([`Broker::set_ext_tools`]).
+    ext_tools: std::sync::RwLock<crate::ext::ExtTools>,
     /// The extension runs routed to the runtime and the tasks they are bound to
     /// ([`crate::ui_runs`]), in memory only.
     runs: crate::ui_runs::RunRoutes,
@@ -410,7 +414,22 @@ impl Broker {
             aborts: Mutex::default(),
             closing: AtomicBool::new(false),
             choices: std::sync::RwLock::default(),
+            ext_tools: std::sync::RwLock::default(),
         })
+    }
+
+    /// Sets which extension owns each tool: the agent's record of the loaded extensions, set
+    /// when it builds the host functions. It names the extension of a permission a call asks
+    /// for ([`named`]); until it is set, only a built-in's tools and extension runs have one.
+    pub fn set_ext_tools(&self, tools: crate::ext::ExtTools) {
+        *self.ext_tools.write().unwrap_or_else(|e| e.into_inner()) = tools;
+    }
+
+    fn ext_tools(&self) -> crate::ext::ExtTools {
+        self.ext_tools
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The extension runs' routes ([`crate::ui_runs`]): `broker_check` binds a run's lease

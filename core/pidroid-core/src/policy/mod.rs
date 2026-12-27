@@ -33,8 +33,10 @@ pub(crate) use schema::check_schema;
 pub use schema::RELEASE_2_0_0;
 /// The `policy.db` schema version PiDroid 2.1.0 writes, which this build migrates.
 pub use schema::RELEASE_2_1_0;
+/// The `policy.db` schema version PiDroid 2.2.0 and 2.3.0 write, which this build migrates.
+pub use schema::RELEASE_2_3_0;
 /// The `policy.db` schema version this build writes (`PRAGMA user_version`); it also migrates
-/// 2.0.0's and 2.1.0's.
+/// every release's.
 pub const SCHEMA_VERSION: i64 = schema::VERSION;
 
 /// How long a statement waits for another connection's lock (an export snapshot, say).

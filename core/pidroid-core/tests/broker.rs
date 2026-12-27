@@ -2755,120 +2755,58 @@ fn schedule_at_must_be_a_local_time() {
     }
 }
 
-/// The marked request of a call that reads `pages` through `https://s.test/mcp`.
+/// The request of a call that reads `pages` through `https://s.test/mcp`, under extension
+/// `web`'s permission to.
 fn fetch_req(pages: &[&str]) -> Request {
+    let rows: Vec<[&str; 2]> = pages.iter().map(|p| ["page", p]).collect();
     Request::new(
         Verb::Call,
         p("/net/https/test.s/mcp"),
-        Some(json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp", "pages": pages})),
+        Some(
+            json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp",
+                    "named": {"ext": "web", "key": "fetch-pages", "title": "Read web pages",
+                              "rows": rows}}),
+        ),
     )
     .unwrap()
 }
 
+/// A named request on an address and one with no resource say whose permission they use, and
+/// give no detail beyond what Rust knows: the extension's rows are not among the card's fields.
 #[test]
-fn a_pages_request_is_checked() {
-    let with = |verb: Verb, args: Value| Request::new(verb, p("/net/https/test.s/mcp"), Some(args));
-    let pages = |pages: Value| json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp", "pages": pages});
-    assert!(with(
-        Verb::Call,
-        json!({"method": "POST", "url": "https://s.test/mcp", "pages": ["https://a.example/"]})
-    )
-    .is_err());
-    let many: Vec<String> = (0..21).map(|i| format!("https://a.example/{i}")).collect();
-    for bad in [
-        json!([]),
-        json!(many),
-        json!("https://a.example/"),
-        json!([1]),
-        json!(["file:///x"]),
-        json!(["https://user:pw@a.example/"]),
-        json!(["https://a.example./"]),
-        json!(["not a url"]),
-    ] {
-        assert!(with(Verb::Call, pages(bad.clone())).is_err(), "{bad}");
-    }
-    assert!(with(Verb::Call, pages(json!(&many[..20]))).is_ok());
-    assert!(with(
-        Verb::Call,
-        json!({"always_ask": true, "method": "POST", "url": "https://s.test/other",
-               "pages": ["https://a.example/"]})
-    )
-    .is_err());
-    assert!(with(
-        Verb::Read,
-        json!({"always_ask": true, "method": "GET", "url": "https://s.test/mcp",
-               "pages": ["https://a.example/"]})
-    )
-    .is_err());
-    let req = with(Verb::Call, pages(json!(["HTTPS://A.example"]))).unwrap();
-    assert_eq!(req.pages(), ["https://a.example/"]);
-    assert_eq!(
-        req.args_text(),
-        r#"{"always_ask":true,"method":"POST","pages":["https://a.example/"],"url":"https://s.test/mcp"}"#
-    );
-    assert!(Request::net("POST", "https://s.test/mcp")
-        .unwrap()
-        .pages()
-        .is_empty());
-}
-
-#[test]
-fn an_opens_pages_request_is_checked() {
-    let with = |verb: Verb, args: Value| Request::new(verb, p("/net/https/test.s/mcp"), Some(args));
-    let marked = json!({"always_ask": true, "method": "POST", "opens_pages": true,
-                        "url": "https://s.test/mcp"});
-    for bad in [
-        json!({"method": "POST", "url": "https://s.test/mcp", "opens_pages": true}),
-        json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp",
-               "opens_pages": false}),
-        json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp",
-               "opens_pages": true, "pages": ["https://a.example/"]}),
-    ] {
-        assert!(with(Verb::Call, bad.clone()).is_err(), "{bad}");
-    }
-    assert!(with(
-        Verb::Read,
-        json!({"always_ask": true, "method": "GET", "url": "https://s.test/mcp",
-               "opens_pages": true})
-    )
-    .is_err());
-    let req = with(Verb::Call, marked).unwrap();
-    assert!(req.opens_pages());
-    assert_eq!(
-        req.args_text(),
-        r#"{"always_ask":true,"method":"POST","opens_pages":true,"url":"https://s.test/mcp"}"#
-    );
-    assert!(!Request::net("POST", "https://s.test/mcp")
-        .unwrap()
-        .opens_pages());
-}
-
-#[test]
-fn a_page_opening_card_says_what_it_cannot_check() {
-    let req = Request::new(
-        Verb::Call,
-        p("/net/https/test.s/mcp"),
-        Some(
-            json!({"always_ask": true, "method": "POST", "opens_pages": true,
-                    "url": "https://s.test/mcp"}),
-        ),
-    )
-    .unwrap();
-    let w = card_what("search_tool", &req, None);
+fn a_named_card_names_the_extension_and_the_host() {
+    let net = fetch_req(&["https://a.example/p?q=1"]);
+    let w = card_what("fetch_tool", &net, None);
     assert_eq!(
         w.text,
-        "search_tool wants to send a request to s.test, and says the service there may open web \
-         pages. You will not be asked about those pages, and PiDroid cannot check them first"
+        "fetch_tool wants to use a permission of web at s.test"
     );
     assert_eq!(&w.text[w.host.unwrap()], "s.test");
     assert_eq!(
-        card_description(&req, None),
-        "Send a request to s.test that the tool says may open web pages you are not asked about"
+        card_description(&net, None),
+        "Use a permission of web at s.test"
     );
+    let row = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+    assert_eq!(
+        card_details(&net, None),
+        [row("method", "POST"), row("url", "https://s.test/mcp")]
+    );
+
+    let bare = Request::new(
+        Verb::Call,
+        p("/ext/web/wipe"),
+        Some(json!({"always_ask": true,
+                    "named": {"ext": "web", "key": "wipe", "title": "Wipe", "rows": []}})),
+    )
+    .unwrap();
+    let w = card_what("wipe_tool", &bare, None);
+    assert_eq!(w.text, "wipe_tool wants to use a permission of web");
+    assert_eq!(w.host, None);
+    assert!(card_details(&bare, None).is_empty());
 }
 
 #[test]
-fn a_transport_grant_does_not_cover_a_pages_request() {
+fn a_transport_grant_does_not_cover_a_named_request() {
     for scope in [
         GrantScope::Always,
         GrantScope::Conversation,
@@ -2909,7 +2847,7 @@ fn a_transport_grant_does_not_cover_a_pages_request() {
 }
 
 #[test]
-fn a_pages_card_lease_covers_the_transport_of_its_call_only() {
+fn a_named_card_lease_covers_the_transport_of_its_call_only() {
     let f = fixture();
     let b = &f.broker;
     let k = lease(b, "t1", &fetch_req(&["https://a.example/p"]));
@@ -2966,54 +2904,6 @@ fn an_always_ask_lease_covers_the_plain_request_of_its_call() {
     assert!(b.authorize(&plain, None, None).is_err());
 }
 
-/// A fetch card states what Rust knows (the request's method and URL), then each page as the
-/// tool's claim, in full.
-#[test]
-fn a_pages_card_names_each_page_as_the_tools_claim() {
-    let one = fetch_req(&["https://a.example/p?q=1"]);
-    let w = card_what("fetch_tool", &one, None);
-    assert_eq!(
-        w.text,
-        "fetch_tool wants to send a request to s.test, and says it will read this page"
-    );
-    assert_eq!(&w.text[w.host.unwrap()], "s.test");
-    let row = |n: &str, v: &str| (n.to_owned(), v.to_owned());
-    assert_eq!(
-        card_details(&one, None),
-        [
-            row("method", "POST"),
-            row("url", "https://s.test/mcp"),
-            row("tool says it reads", "https://a.example/p?q=1"),
-        ]
-    );
-    // An address as long as the fetch tool takes is shown whole.
-    let long = format!("https://a.example/{}", "x".repeat(2000 - 18));
-    assert_eq!(long.len(), 2000);
-    let two = fetch_req(&[&long, "https://b.example/"]);
-    let w = card_what("fetch_tool", &two, None);
-    assert_eq!(
-        w.text,
-        "fetch_tool wants to send a request to s.test, and says it will read these 2 pages"
-    );
-    assert_eq!(
-        card_details(&two, None)[2..],
-        [
-            row("tool says it reads", &long),
-            row("tool says it reads", "https://b.example/"),
-        ]
-    );
-    assert_eq!(
-        card_description(&one, None),
-        "Send a request to s.test that the tool says reads a page"
-    );
-    assert_eq!(
-        card_description(&two, None),
-        "Send a request to s.test that the tool says reads 2 pages"
-    );
-}
-
-/// Released versions filed a fetch's card for the plain transport request. An answer to such
-/// a card does not allow the marked request: the call asks again, on the fetch card.
 #[test]
 fn a_plain_transport_answer_does_not_allow_a_pages_request() {
     let f = fixture();

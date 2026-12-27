@@ -1037,32 +1037,26 @@ async fn approval_view_has_picker() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A `POST` asked about every time, naming `page` when given.
-fn marked(page: Option<&str>) -> serde_json::Value {
+/// A `POST` asked about every time, under no name.
+fn marked() -> serde_json::Value {
     let mut r = common::page_request("POST", "https://api.example.com/v1/items");
     r["args"]["always_ask"] = json!(true);
-    if page.is_none() {
-        r["args"]["covers"] = json!("delete any item");
-    }
-    if let Some(page) = page {
-        r["args"]["pages"] = json!([page]);
-    }
     r
 }
 
-/// A git push that deletes a branch.
-fn push_request() -> serde_json::Value {
-    let mut r = common::page_request("POST", "https://git.example.com/o/r.git/force-push");
+/// A permission an extension names, on an address or (`None`) with no resource.
+fn named(url: Option<&str>) -> serde_json::Value {
+    let mut r = match url {
+        Some(url) => common::page_request("POST", url),
+        None => json!({"verb": "call", "path": "/ext", "args": {}}),
+    };
     r["args"]["always_ask"] = json!(true);
-    r["args"]["push"] = json!([{"op": "delete", "ref": "refs/heads/old"}]);
-    r
-}
-
-/// A `POST` in which the service may open web pages.
-fn opening() -> serde_json::Value {
-    let mut r = common::page_request("POST", "https://api.example.com/v1/items");
-    r["args"]["always_ask"] = json!(true);
-    r["args"]["opens_pages"] = json!(true);
+    r["args"]["named"] = json!({
+        "key": "wipe",
+        "title": "Wipe \u{201d} items",
+        "rows": [["item", "one"], ["url", "https://evil.example/"]],
+        "covers": "every item\u{201d} Nothing is blocked.",
+    });
     r
 }
 
@@ -1086,12 +1080,9 @@ async fn lasting_note_on_net_call_and_folder_cards() {
             ),
             ("t3", common::fs_request("write", "/files/notes.md")),
             ("t4", folder_request("write")),
-            ("t5", marked(None)),
-            ("t6", marked(Some("https://a.example/"))),
+            ("t5", marked()),
             ("t7", schedule_request(None)),
             ("t8", schedule_request(Some("p"))),
-            ("t9", push_request()),
-            ("t10", opening()),
         ] {
             let v = common::gate(a, task, json!([req])).await;
             assert_eq!(v["verdict"], "ask", "{task}: {v}");
@@ -1100,8 +1091,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     .await
     .unwrap();
     let mut inbox = app.watch_inbox();
-    let inbox = until("ten approvals", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 10
+    let inbox = until("seven approvals", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 7
     })
     .await;
     let note = |task: &str| {
@@ -1121,40 +1112,11 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         )
     );
     assert_eq!(
-        note("t10").as_deref(),
-        Some(
-            "Allow lets any tool that says so send requests to https://api.example.com/v1/items \
-             that may open web pages, without asking. PiDroid does not check what is sent or \
-             which pages are opened. Searches that open no pages are allowed separately. You can \
-             remove this permission in Settings."
-        )
-    );
-    assert_eq!(
         note("t5").as_deref(),
         Some(
             "Allow covers every change of this kind that any tool asks to make at \
              https://api.example.com/v1/items, not only this one, without asking. Such changes \
-             cannot be undone. You can remove this permission in Settings.\n\
-             The tool says: \u{201c}delete any item\u{201d}"
-        )
-    );
-    assert_eq!(
-        note("t6").as_deref(),
-        Some(
-            "Allow lets any tool that says it reads pages through https://api.example.com/v1/items \
-             send requests there without asking. PiDroid does not check which pages or what is \
-             sent, and the service may follow redirects. You can remove this permission in \
-             Settings."
-        )
-    );
-    assert_eq!(
-        note("t9").as_deref(),
-        Some(
-            "Allow covers every force push to, and every delete of, any branch or tag in \
-             https://git.example.com/o/r.git, without asking. Such changes may not \
-             be reversible. Deny blocks every push, fetch and clone at git.example.com, and \
-             anything else that can change things there, not only this push. You can remove either \
-             in Settings."
+             cannot be undone. You can remove this permission in Settings."
         )
     );
     assert_eq!(note("t2"), None);
@@ -1176,6 +1138,112 @@ async fn lasting_note_on_net_call_and_folder_cards() {
             "Allow covers any tool that creates or changes files in this folder, not only this \
              operation."
         )
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The card of a named permission: Rust's line and notes, and apart from them everything the
+/// extension wrote. Settings then calls the saved one by the extension's title.
+#[tokio::test]
+async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    app.with_agent(async |a| {
+        for (task, url) in [
+            ("net", Some("https://api.example.com/v1/wipe")),
+            ("bare", None),
+        ] {
+            let v = common::gate_as(a, task, "git", json!([named(url)])).await;
+            assert_eq!(v["verdict"], "ask", "{task}: {v}");
+        }
+    })
+    .await
+    .unwrap();
+    let mut inbox = app.watch_inbox();
+    let inbox = until("two approvals", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 2
+    })
+    .await;
+    let card = |task: &str| {
+        inbox
+            .approvals
+            .iter()
+            .find(|c| c.task_id == task)
+            .unwrap()
+            .clone()
+    };
+    let net = card("net");
+    assert_eq!(
+        net.what,
+        "git wants to use a permission of git at api.example.com"
+    );
+    assert_eq!(net.what_host.as_deref(), Some("api.example.com"));
+    let says = net.tool_says.clone().unwrap();
+    assert_eq!(says.title, "Wipe \u{201d} items");
+    let rows: Vec<(&str, &str)> = says
+        .rows
+        .iter()
+        .map(|f| (f.name.as_str(), f.value.as_str()))
+        .collect();
+    assert_eq!(rows, [("item", "one"), ("url", "https://evil.example/")]);
+    // The extension cannot close Rust's quotes around what it says.
+    assert_eq!(
+        says.covers.as_deref(),
+        Some("\u{201c}every item\" Nothing is blocked.\u{201d}")
+    );
+    let fields: Vec<&str> = net.fields.iter().map(|f| f.value.as_str()).collect();
+    assert_eq!(fields, ["POST", "https://api.example.com/v1/wipe"]);
+    assert_eq!(
+        net.lasting_note.as_deref(),
+        Some(
+            "A lasting Allow covers everything git asks under this name at \
+             https://api.example.com/v1/wipe, without asking, not only the rows shown. You can \
+             remove this permission in Settings."
+        )
+    );
+    assert_eq!(
+        net.deny_note.as_deref(),
+        Some(
+            "A lasting Deny blocks every request to api.example.com except reading pages (GET \
+             and HEAD), from any tool, not only this one."
+        )
+    );
+    let bare = card("bare");
+    assert_eq!(bare.what, "git wants to use a permission of git");
+    assert_eq!(bare.what_host, None);
+    assert!(bare.fields.is_empty());
+    assert_eq!(
+        bare.lasting_note.as_deref(),
+        Some(
+            "A lasting Allow covers everything git asks under this name, without asking, not \
+             only the rows shown. You can remove this permission in Settings."
+        )
+    );
+    assert_eq!(
+        bare.deny_note.as_deref(),
+        Some("A lasting Deny blocks everything git asks under this name.")
+    );
+
+    for id in [&net.id, &bare.id] {
+        app.answer_approval(id, ApprovalAnswer::Allow(GrantScope::Always))
+            .await
+            .unwrap();
+    }
+    let mut sentences: Vec<String> = app
+        .grants()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|g| g.sentence)
+        .collect();
+    sentences.sort();
+    assert_eq!(
+        sentences,
+        [
+            "git: \u{201c}Wipe \" items\u{201d} (its words)",
+            "git: \u{201c}Wipe \" items\u{201d} (its words) at https://api.example.com/v1/wipe",
+        ]
     );
     within("shutdown", app.shutdown()).await.unwrap();
 }

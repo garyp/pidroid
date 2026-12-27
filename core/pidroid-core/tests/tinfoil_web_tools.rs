@@ -394,13 +394,16 @@ async fn a_plain_search_grant_never_covers_page_opening() {
     let sent = enclave.requests().len();
     let pending = agent.approvals().pending().unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
-    assert!(pending[0].request.opens_pages());
+    let named = pending[0].request.named().expect("a named permission");
+    assert_eq!(
+        (named.ext.as_str(), named.key.as_str()),
+        ("tinfoil", "open-pages")
+    );
     assert!(pending[0].always_allowed && pending[0].conversation_allowed);
     let what = pidroid_core::broker::card::card_what("web_search", &pending[0].request, None);
-    assert!(
-        what.text.contains("may open web pages") && what.text.contains("cannot check them"),
-        "{}",
-        what.text
+    assert_eq!(
+        what.text,
+        "web_search wants to use a permission of tinfoil at inference.tinfoil.sh"
     );
     agent
         .approvals()

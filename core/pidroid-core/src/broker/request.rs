@@ -8,7 +8,8 @@
 //! | Root | Verbs | `args` |
 //! |---|---|---|
 //! | `fs` | read, write | none |
-//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), with which a `call` may also name `pages` ([`Request::pages`]), or `opens_pages: true` ([`Request::opens_pages`]), or what a git push does (`push`, [`Request::push`]); `path` = the path of `url`; none on an origin path |
+//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), with which a `call` may also name a permission (`named`, [`super::named`]); `path` = the path of `url`; none on an origin path |
+//! | `ext` | call | `{always_ask: true, named}` ([`super::named`]); `path` is `/ext/<named.ext>/<named.key>`, and `/ext` on the wire |
 //! | `mcp` | call | the tool call's arguments (any object) |
 //! | `model` | call | none |
 //! | `ui` | write | none |
@@ -29,6 +30,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::capability::{compact_json, is_identifier, parse_http_url};
+use super::named::{self, Named};
 use super::path::{self, ResourcePath, Root, Verb};
 use super::wire;
 use crate::device::decl;
@@ -59,116 +61,8 @@ fn bad(msg: impl Into<String>) -> RequestError {
 /// The argument of a `net` request that marks it [`Request::always_ask`].
 const ALWAYS_ASK: &str = "always_ask";
 
-/// The argument of a marked `net` `call` that names the pages the call says it reads.
-const PAGES: &str = "pages";
-
-/// The argument of a marked `net` `call` that says the service it reaches may open web pages
-/// of its own choosing.
-const OPENS_PAGES: &str = "opens_pages";
-
-/// The argument of a marked `net` request that says, in the tool's words, what a lasting allow
-/// of it covers.
-const COVERS: &str = "covers";
-
-/// The argument of a marked `net` `POST` that names the refs a git push deletes or overwrites.
-const PUSH: &str = "push";
-
-/// What a git push request's address adds to the repository's: nothing is sent there, it is
-/// where the permission for such pushes is kept.
-const FORCE_PUSH: &str = "/force-push";
-
-/// Most refs one git push request may name.
-const MAX_PUSH_REFS: usize = 20;
-
-/// Longest name of a ref in a git push request, in characters.
-const MAX_REF_CHARS: usize = 300;
-
-/// Longest [`Request::covers`], in characters.
-const MAX_COVERS_CHARS: usize = 200;
-
-/// Most pages one request may name.
-const MAX_PAGES: usize = 20;
-
-/// What a git push does to a ref that cannot be taken back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RefOp {
-    /// Removes it.
-    Delete,
-    /// Moves it somewhere that may leave out what it held.
-    Force,
-}
-
-impl RefOp {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Delete => "delete",
-            Self::Force => "force",
-        }
-    }
-}
-
-/// One ref a git push deletes or overwrites ([`Request::push`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RefChange {
-    /// Its full name (`refs/heads/main`).
-    pub name: String,
-    pub op: RefOp,
-}
-
-/// Whether `name` is a full ref name git takes (git-check-ref-format, its character rules)
-/// that a card can show.
-fn is_ref_name(name: &str) -> bool {
-    name.strip_prefix("refs/").is_some_and(|r| !r.is_empty())
-        && name.chars().count() <= MAX_REF_CHARS
-        && !name.chars().any(|c| {
-            c.is_whitespace()
-                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
-                || super::capability::card_unsafe(c)
-        })
-}
-
-/// The `push` argument `v`, in name order.
-fn push_checked(v: &Value) -> Result<Vec<RefChange>, RequestError> {
-    let list = v
-        .as_array()
-        .filter(|a| (1..=MAX_PUSH_REFS).contains(&a.len()))
-        .ok_or_else(|| bad(format!("a git push names 1 to {MAX_PUSH_REFS} refs")))?;
-    let mut out = list
-        .iter()
-        .map(|c| {
-            let c = c
-                .as_object()
-                .filter(|c| c.len() == 2)
-                .ok_or_else(|| bad("a git push's change is an op and a ref"))?;
-            let op = match c.get("op").and_then(Value::as_str) {
-                Some("delete") => RefOp::Delete,
-                Some("force") => RefOp::Force,
-                _ => return Err(bad("a git push's op is delete or force")),
-            };
-            let name = c
-                .get("ref")
-                .and_then(Value::as_str)
-                .filter(|n| is_ref_name(n))
-                .ok_or_else(|| bad("a git push's ref is not a full ref name a card can show"))?;
-            Ok(RefChange {
-                name: name.to_owned(),
-                op,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    out.sort();
-    if out.windows(2).any(|w| w[0].name == w[1].name) {
-        return Err(bad("a git push names a ref twice"));
-    }
-    Ok(out)
-}
-
-fn push_value(changes: &[RefChange]) -> Value {
-    changes
-        .iter()
-        .map(|c| serde_json::json!({"op": c.op.as_str(), "ref": c.name}))
-        .collect()
-}
+/// The path a request with no resource names a permission on, as the runtime writes it.
+const EXT_WIRE_PATH: &str = "/ext";
 
 /// The text of an object no request writes arguments into.
 const NO_ARGS: &str = "{}";
@@ -227,21 +121,6 @@ fn is_method_token(m: &str) -> bool {
         })
 }
 
-/// The `pages` argument `v`: 1 to [`MAX_PAGES`] `http(s)` URLs, normalized.
-fn pages_checked(v: &Value) -> Result<Vec<Value>, RequestError> {
-    let list = v
-        .as_array()
-        .filter(|a| (1..=MAX_PAGES).contains(&a.len()))
-        .ok_or_else(|| bad(format!("a request's pages are 1 to {MAX_PAGES} URLs")))?;
-    list.iter()
-        .map(|p| {
-            let s = p.as_str().ok_or_else(|| bad("a page must be a string"))?;
-            let url = parse_http_url("page", s).map_err(|e| bad(e.0))?;
-            Ok(Value::String(url.to_string()))
-        })
-        .collect()
-}
-
 /// `m` with every object's keys in sorted order, whatever order `serde_json` keeps (its `preserve_order` feature is
 /// on in any build that links Rolldown, by feature unification): the canonical serialization the module's
 /// text rules promise, so the same arguments are the same text in every build.
@@ -278,6 +157,7 @@ impl Request {
             Root::Ui => Self::plain(verb, path, args, &[Verb::Write]),
             Root::Device => Self::device_checked(verb, path, args),
             Root::Schedules => Self::schedule_checked(verb, path, args),
+            Root::Ext => Self::ext_checked(verb, path, args),
         }
     }
 
@@ -356,15 +236,12 @@ impl Request {
             }
             return Self::plain(verb, path, args, &[Verb::Read, Verb::Call]);
         }
-        if let Some(k) = args.keys().find(|k| {
-            !matches!(
-                k.as_str(),
-                "method" | "url" | ALWAYS_ASK | PAGES | OPENS_PAGES | COVERS | PUSH
-            )
-        }) {
+        if let Some(k) = args
+            .keys()
+            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK | named::ARG))
+        {
             return Err(bad(format!(
-                "a net request's args are method, url, always_ask, pages, opens_pages, covers and \
-                 push, not {:?}",
+                "a net request's args are method, url, always_ask and named, not {:?}",
                 k.chars().take(64).collect::<String>()
             )));
         }
@@ -396,76 +273,57 @@ impl Request {
             Some(Value::Bool(true)) => true,
             Some(_) => return Err(bad("a net request's always_ask can only be true")),
         };
-        let pages = match args.get(PAGES) {
+        let named = match args.get(named::ARG) {
             None => None,
             Some(_) if !always_ask || verb != Verb::Call => {
-                return Err(bad("only an always_ask call request names pages"))
+                return Err(bad("only an always_ask call request names a permission"))
             }
-            Some(v) => Some(pages_checked(v)?),
+            Some(v) => Some(Named::from_stored(v)?),
         };
-        let opens_pages = match args.get(OPENS_PAGES) {
-            None => false,
-            Some(_) if !always_ask || verb != Verb::Call || pages.is_some() => {
-                return Err(bad(
-                    "only an always_ask call request that names no pages says opens_pages",
-                ))
-            }
-            Some(Value::Bool(true)) => true,
-            Some(_) => return Err(bad("a net request's opens_pages can only be true")),
-        };
-        let covers = match args.get(COVERS) {
-            None => None,
-            Some(_) if !always_ask => return Err(bad("only an always_ask request says covers")),
-            Some(v) => Some(
-                v.as_str()
-                    .filter(|s| {
-                        (1..=MAX_COVERS_CHARS).contains(&s.chars().count())
-                            && !s.chars().any(super::capability::card_unsafe)
-                    })
-                    .ok_or_else(|| {
-                        bad(format!(
-                            "a request's covers is 1 to {MAX_COVERS_CHARS} characters with no \
-                             control or format character"
-                        ))
-                    })?,
-            ),
-        };
-        let push = match args.get(PUSH) {
-            None => None,
-            Some(_) if !always_ask || method != "POST" => {
-                return Err(bad("only an always_ask POST request names a git push"))
-            }
-            Some(_) if pages.is_some() || opens_pages || covers.is_some() => {
-                return Err(bad(
-                    "a git push request names no pages, no opens_pages and no covers",
-                ))
-            }
-            Some(_) if !url.path().ends_with(FORCE_PUSH) || url.query().is_some() => {
-                return Err(bad(format!(
-                    "a git push request's url is the repository's with {FORCE_PUSH} added"
-                )))
-            }
-            Some(v) => Some(push_checked(v)?),
-        };
-        // In key order, as the canonical text has them.
         let mut args = Map::new();
         if always_ask {
             args.insert(ALWAYS_ASK.into(), Value::Bool(true));
         }
-        if let Some(covers) = covers {
-            args.insert(COVERS.into(), Value::String(covers.to_owned()));
-        }
         args.insert("method".into(), Value::String(method));
-        if opens_pages {
-            args.insert(OPENS_PAGES.into(), Value::Bool(true));
-        }
-        if let Some(pages) = pages {
-            args.insert(PAGES.into(), Value::Array(pages));
-        }
-        if let Some(push) = push {
-            args.insert(PUSH.into(), push_value(&push));
+        if let Some(named) = named {
+            args.insert(named::ARG.into(), named.to_value());
         }
         args.insert("url".into(), Value::String(url.to_string()));
+        let args = sort_keys(args);
+        let args_text = serde_json::to_string(&args).expect("a map serializes");
+        Ok(Self {
+            verb,
+            target: path.clone(),
+            path,
+            args,
+            args_text,
+            removes: false,
+        })
+    }
+
+    /// A request with no resource, for a permission an extension names.
+    fn ext_checked(
+        verb: Verb,
+        path: ResourcePath,
+        args: Map<String, Value>,
+    ) -> Result<Self, RequestError> {
+        if verb != Verb::Call {
+            return Err(bad(format!("{verb} does not apply to {path}")));
+        }
+        if args.len() != 2 || args.get(ALWAYS_ASK) != Some(&Value::Bool(true)) {
+            return Err(bad(format!("{path} takes always_ask: true and named")));
+        }
+        let named = Named::from_stored(
+            args.get(named::ARG)
+                .ok_or_else(|| bad(format!("{path} takes always_ask: true and named")))?,
+        )?;
+        if path::ext(&named.ext, &named.key).map_err(|e| bad(e.0))? != path {
+            return Err(bad(format!("{path} is not the path of its permission")));
+        }
+        let mut stored = Map::new();
+        stored.insert(ALWAYS_ASK.into(), Value::Bool(true));
+        stored.insert(named::ARG.into(), named.to_value());
+        let args = sort_keys(stored);
         let args_text = serde_json::to_string(&args).expect("a map serializes");
         Ok(Self {
             verb,
@@ -783,53 +641,15 @@ impl Request {
     /// tool or what content a lasting grant of its kind is limited to: a call that such a grant
     /// lets run may also make the plain request of the same method and URL.
     pub fn always_ask(&self) -> bool {
-        self.path.root() == Root::Net && self.args.contains_key(ALWAYS_ASK)
+        matches!(self.path.root(), Root::Net | Root::Ext) && self.args.contains_key(ALWAYS_ASK)
     }
 
-    /// What the tool says a lasting allow of this marked `net` request covers; nothing checks
-    /// it.
-    pub fn covers(&self) -> Option<&str> {
-        self.net_arg(COVERS)
-    }
-
-    /// Whether a marked `net` `call` says the service it reaches may open web pages of its own
-    /// choosing. The card says so as the tool's statement: nothing checks the request's body.
-    pub fn opens_pages(&self) -> bool {
-        self.path.root() == Root::Net && self.args.contains_key(OPENS_PAGES)
-    }
-
-    /// The addresses of the pages a marked `net` `call` says it reads through its URL
-    /// (normalized, in call order); empty for every other request. The card lists them as the
-    /// tool's statement: nothing checks what the request's body asks for.
-    pub fn pages(&self) -> Vec<&str> {
-        if self.path.root() != Root::Net {
-            return Vec::new();
-        }
-        self.args
-            .get(PAGES)
-            .and_then(Value::as_array)
-            .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect())
-    }
-
-    /// The refs a git push deletes or overwrites, as the request that asks about it names them
-    /// ([`FORCE_PUSH`]), in name order; empty for every other request.
-    pub fn push(&self) -> Vec<RefChange> {
-        if self.path.root() != Root::Net {
-            return Vec::new();
-        }
-        self.args
-            .get(PUSH)
-            .and_then(|v| push_checked(v).ok())
-            .unwrap_or_default()
-    }
-
-    /// The address of the repository whose destructive pushes a lasting allow of this request
-    /// would cover: any marked request at a repository's `/force-push` that names no pages
-    /// and opens none, whether or not it says what it pushes.
-    pub fn force_push_repo(&self) -> Option<&str> {
-        self.url()
-            .filter(|_| self.always_ask() && self.pages().is_empty() && !self.opens_pages())?
-            .strip_suffix(FORCE_PUSH)
+    /// The permission an extension names with this request.
+    pub fn named(&self) -> Option<Named> {
+        matches!(self.path.root(), Root::Net | Root::Ext)
+            .then(|| self.args.get(named::ARG))
+            .flatten()
+            .and_then(|v| Named::from_stored(v).ok())
     }
 
     /// Whether a lease pinned to the arguments `pin` ([`Request::args_text`]) covers this
@@ -912,21 +732,61 @@ impl Request {
     }
 
     /// A request from its wire JSON text `text` (the gate's declaration, as the runtime wrote
-    /// it), as [`TryFrom`] converts it, except that an `mcp` request's text is the
+    /// it), asked by a tool of extension `ext` (`None` when no extension is known to own it),
+    /// as [`Request::from_wire`] converts it, except that an `mcp` request's text is the
     /// declaration's raw `args` (`{}` when absent), so its card shows them as written.
-    pub(crate) fn from_wire_text(text: &str) -> Result<Self, String> {
+    pub(crate) fn from_wire_text(text: &str, ext: Option<&str>) -> Result<Self, String> {
         #[derive(serde::Deserialize)]
         struct RawArgs {
             args: Option<Box<RawValue>>,
         }
         let w: wire::Request = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let path = path::parse(&w.path).map_err(|e| e.to_string())?;
-        if path.root() != Root::Mcp {
-            return Self::try_from(w).map_err(|e| e.to_string());
+        if w.path.as_str() != EXT_WIRE_PATH {
+            let path = path::parse(&w.path).map_err(|e| e.to_string())?;
+            if path.root() == Root::Mcp {
+                let raw: RawArgs = serde_json::from_str(text).map_err(|e| e.to_string())?;
+                let raw = raw.args.as_ref().map_or(NO_ARGS, |t| t.get());
+                return Self::from_parts(verb_of(w.verb), path, raw).map_err(|e| e.to_string());
+            }
         }
-        let raw: RawArgs = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let raw = raw.args.as_ref().map_or(NO_ARGS, |t| t.get());
-        Self::from_parts(verb_of(w.verb), path, raw).map_err(|e| e.to_string())
+        Self::from_wire(w, ext).map_err(|e| e.to_string())
+    }
+
+    /// The wire shape (the schema's `Request`): the path parsed canonical, then
+    /// [`Request::new`]. A named permission takes its extension from `ext`, and `/ext`, the
+    /// wire path of one with no resource, becomes `/ext/<extension>/<key>`; no path below
+    /// `/ext` is taken from the wire.
+    fn from_wire(w: wire::Request, ext: Option<&str>) -> Result<Self, RequestError> {
+        let verb = verb_of(w.verb);
+        let mut args = Some(Value::Object(w.args));
+        let permission = |args: &Option<Value>| -> Result<Option<Named>, RequestError> {
+            args.as_ref()
+                .and_then(|a| a.get(named::ARG))
+                .map(|v| Named::from_wire(v, ext))
+                .transpose()
+        };
+        let (path, named) = if w.path.as_str() == EXT_WIRE_PATH {
+            let named = permission(&args)?
+                .ok_or_else(|| bad(format!("{EXT_WIRE_PATH} takes a named permission")))?;
+            let path = path::ext(&named.ext, &named.key).map_err(|e| bad(e.0))?;
+            (path, Some(named))
+        } else {
+            let path = path::parse(&w.path).map_err(|e| bad(e.0))?;
+            match path.root() {
+                Root::Ext => {
+                    return Err(bad(format!("a permission is asked for on {EXT_WIRE_PATH}")))
+                }
+                Root::Net => {
+                    let named = permission(&args)?;
+                    (path, named)
+                }
+                _ => (path, None),
+            }
+        };
+        if let (Some(named), Some(Value::Object(m))) = (named, args.as_mut()) {
+            m.insert(named::ARG.into(), named.to_value());
+        }
+        Self::new(verb, path, args)
     }
 }
 
@@ -941,11 +801,9 @@ fn verb_of(v: wire::Verb) -> Verb {
 impl TryFrom<wire::Request> for Request {
     type Error = RequestError;
 
-    /// The wire shape (the schema's `Request`): the path parsed canonical, then
-    /// [`Request::new`].
+    /// [`Request::from_wire`] for no extension's tool, so it names no permission.
     fn try_from(w: wire::Request) -> Result<Self, Self::Error> {
-        let path = path::parse(&w.path).map_err(|e| bad(e.0))?;
-        Self::new(verb_of(w.verb), path, Some(Value::Object(w.args)))
+        Self::from_wire(w, None)
     }
 }
 

@@ -50,8 +50,8 @@ pub struct Manifest {
     /// `pidroid.capabilities`: each tool's request templates, validated.
     pub capabilities: BTreeMap<String, Vec<Value>>,
     /// `pidroid.declares`: for each tool whose permissions the extension computes (its entry's
-    /// `permissions` export), what those requests may ask for: `fs`, `net` (any site) or
-    /// `net:<origin>`.
+    /// `permissions` export), what those requests may ask for: `fs`, `net` (any site),
+    /// `net:<origin>` or `named:<key>` (a permission the extension names).
     pub declares: BTreeMap<String, Vec<String>>,
     /// `pidroid.toolViews` (`{}` when absent): each view checked by
     /// [`crate::a2ui::check_tool_view`].
@@ -207,7 +207,9 @@ fn declares(
                 .as_str()
                 .filter(|s| is_declared_kind(s))
                 .ok_or_else(|| {
-                    format!("{field}: {item} is not \"fs\", \"net\" or \"net:<origin>\"")
+                    format!(
+                        "{field}: {item} is not \"fs\", \"net\", \"net:<origin>\" or \"named:<key>\""
+                    )
                 })?;
             if kinds.iter().any(|k| k == kind) {
                 return Err(format!("{field}: {kind:?} twice"));
@@ -219,8 +221,12 @@ fn declares(
     Ok(out)
 }
 
-/// `fs`, `net`, or `net:` and an `http(s)` origin written as a URL serializes it.
+/// `fs`, `net`, `net:` and an `http(s)` origin written as a URL serializes it, or `named:`
+/// and a permission key.
 fn is_declared_kind(s: &str) -> bool {
+    if let Some(key) = s.strip_prefix("named:") {
+        return crate::broker::named::is_key(key);
+    }
     match s.strip_prefix("net:") {
         None => matches!(s, "fs" | "net"),
         Some(origin) => url::Url::parse(origin).is_ok_and(|u| {
@@ -591,16 +597,12 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
         }
         TemplateTarget::Path(p) => {
             if is_placeholder(p) {
-                // The path may fill to a network one, whose `pages`, `covers`, `opens_pages` and
-                // `push` arguments the card shows as statements about the call: not an extension
-                // template's to write.
-                if let Some(k) = ["pages", "covers", "opens_pages", "push"]
-                    .into_iter()
-                    .find(|k| t.args.as_ref().is_some_and(|a| a.contains_key(*k)))
-                {
+                // The path may fill to a network one, whose `named` argument is a permission the
+                // extension's code asks for (`pidroid.declares`), not a template.
+                if t.args.as_ref().is_some_and(|a| a.contains_key("named")) {
                     return Err(bad(
                         "args",
-                        format!("a request with a placeholder path cannot name {k}"),
+                        "a request with a placeholder path cannot name a permission".into(),
                     ));
                 }
                 return Ok(());

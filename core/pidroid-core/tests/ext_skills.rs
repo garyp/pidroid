@@ -13,6 +13,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use pidroid_core::agent::{Agent, AgentError};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{ApprovalAnswer, ApprovalId, GrantScope};
 use pidroid_core::ext::proposal::{card, ProposalCard, MAX_DIFF_LINES};
 use pidroid_core::ext::{api_stamp, extension_skills, read_draft, Snapshot};
 use pidroid_core::runtime::Message;
@@ -1034,6 +1036,107 @@ async fn deleting_the_active_version_turns_the_extension_off() {
         .collect();
     assert_eq!(left, [("1.0.0".to_owned(), false)]);
     assert!(listed(&agent, &server, "r2").await.is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// The named permissions of `tool`'s extension asked and answered: one card for `key` at a network
+/// address (`url` true) or with no resource.
+async fn ask_named(agent: &Agent, task: &str, tool: &str, key: &str, url: bool) -> ApprovalId {
+    let named = json!({"key": key, "title": "Do it", "rows": []});
+    let request = if url {
+        json!({"verb": "call", "path": "/net/https/test.api/do",
+               "args": {"method": "POST", "url": "https://api.test/do", "always_ask": true,
+                        "named": named}})
+    } else {
+        json!({"verb": "call", "path": "/ext", "args": {"always_ask": true, "named": named}})
+    };
+    let asked = common::gate_as(agent, task, tool, json!([request])).await;
+    let id = asked["approvalId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected ask, got {asked}"));
+    ApprovalId(id.to_string())
+}
+
+/// The grants that outlast a call: a denied card's answer for its own call is left out.
+fn granted(agent: &Agent) -> Vec<String> {
+    let mut paths: Vec<String> = agent
+        .grants()
+        .list()
+        .unwrap()
+        .iter()
+        .filter(|g| !(g.mode == Mode::Deny && g.scope == GrantScope::Once))
+        .map(|g| format!("{} {}", g.path, g.match_text()))
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[tokio::test]
+async fn deleting_an_extension_removes_its_named_permissions() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent_on(dir.path(), &server).await;
+    // Each with one tool, which its named requests are attributed by. `go` begins `gone`: each
+    // extension's permissions are its own.
+    let with_tool = |name: &str, version: &str| {
+        let mut snap = ext(name, version, None, &[]);
+        snap.files.insert(
+            "index.ts".into(),
+            format!(
+                r#"import {{ defineExtension, defineTool }} from "@earendil-works/pi-durable";
+import {{ obj }} from "@earendil-works/pi-schema";
+export const E = defineExtension({{ name: "{name}", tools: [defineTool({{ name: "{name}_tool", description: "x", parameters: obj({{}}), execute: async () => ({{ output: [] }}) }})] }});
+"#
+            )
+            .into_bytes(),
+        );
+        snap
+    };
+    install(&agent, &with_tool("go", "1.0.0")).await;
+    install(&agent, &with_tool("gone", "1.0.0")).await;
+    install(&agent, &with_tool("gone", "1.0.1")).await;
+    for (task, tool, url) in [
+        ("t1", "gone_tool", true),
+        ("t2", "gone_tool", false),
+        ("t3", "go_tool", true),
+        ("t4", "go_tool", false),
+    ] {
+        let id = ask_named(&agent, task, tool, "k", url).await;
+        within(
+            "answer",
+            agent
+                .approvals()
+                .answer(&id, ApprovalAnswer::Allow(GrantScope::Always)),
+        )
+        .await
+        .unwrap();
+    }
+    let waiting = ask_named(&agent, "t5", "gone_tool", "other", true).await;
+    let all = granted(&agent);
+    assert_eq!(all.len(), 4, "{all:?}");
+
+    // A version of it stays: its permissions do too.
+    within("delete", agent.delete_extension("gone", Some("1.0.0")))
+        .await
+        .unwrap();
+    assert_eq!(granted(&agent), all);
+    assert_eq!(agent.approvals().pending().unwrap().len(), 1);
+
+    within("delete", agent.delete_extension("gone", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        granted(&agent),
+        ["/ext/go/k named:go:k", "/net/https/test.api/do named:go:k"]
+    );
+    // Its waiting card is denied, so no later answer can allow it for a reinstall.
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    let late = agent
+        .approvals()
+        .answer(&waiting, ApprovalAnswer::Allow(GrantScope::Always))
+        .await;
+    assert!(late.is_err(), "{late:?}");
+    assert_eq!(granted(&agent).len(), 2);
     within("close", agent.close()).await.unwrap();
 }
 

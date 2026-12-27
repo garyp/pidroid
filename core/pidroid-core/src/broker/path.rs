@@ -14,6 +14,7 @@
 //! | `mcp` | `/mcp/<server>/<tool>` |
 //! | `model` | `/model/<provider>` |
 //! | `ui` | `/ui/surfaces` |
+//! | `ext` | `/ext/<extension>/<key>`, a permission with no resource ([`super::named`]); only Rust writes one |
 //! | `schedules` | `/schedules/<conversationId>`, and `/schedules/<conversationId>/run` for scheduled agent runs |
 //! | `device` | `/device/<source>[/<segment>…]`; links: `/device/open/<http(s) as net>` or `/device/open/<scheme>/<percent-encoded rest>` |
 //!
@@ -109,6 +110,7 @@ pub enum Root {
     Ui,
     Device,
     Schedules,
+    Ext,
 }
 
 impl Root {
@@ -121,6 +123,7 @@ impl Root {
             Self::Ui => "ui",
             Self::Device => "device",
             Self::Schedules => "schedules",
+            Self::Ext => "ext",
         }
     }
 
@@ -133,6 +136,7 @@ impl Root {
             Self::Ui,
             Self::Device,
             Self::Schedules,
+            Self::Ext,
         ]
         .into_iter()
         .find(|r| r.as_str() == s)
@@ -325,6 +329,16 @@ pub fn surfaces() -> ResourcePath {
     ResourcePath(SURFACES.to_owned())
 }
 
+/// `/ext/<extension>/<key>`: a permission extension `ext` names `key`, with no resource.
+pub fn ext(ext: &str, key: &str) -> Result<ResourcePath, PathError> {
+    if !super::named::is_ext(ext) || !super::named::is_key(key) {
+        return Err(bad(format!(
+            "/ext/{ext:?}/{key:?} is not an extension and a permission key"
+        )));
+    }
+    Ok(ResourcePath(format!("/ext/{ext}/{key}")))
+}
+
 /// `/schedules/<conversationId>`: work scheduled for later in one conversation. The id is a
 /// decimal conversation id, written as JavaScript's `String(n)` writes it.
 pub fn schedules(conversation_id: &str) -> Result<ResourcePath, PathError> {
@@ -414,6 +428,10 @@ pub fn parse(s: &str) -> Result<ResourcePath, PathError> {
             None => schedules(tail),
         },
         Root::Device => parse_device(tail, s),
+        Root::Ext => match tail.split('/').collect::<Vec<_>>()[..] {
+            [name, key] => ext(name, key),
+            _ => Err(bad(format!("{s:?} is not /ext/<extension>/<key>"))),
+        },
     }?;
     if built.0 != s {
         return Err(bad(format!("{s:?} is not canonical")));
@@ -495,7 +513,7 @@ impl ResourcePath {
 
     /// The family root: deny and ask granularity, and default modes (plan "Values"). `fs`:
     /// `/fs/<mount>`; `net`: the origin path; `device`: `/device/<source>`; `schedules`:
-    /// `/schedules/<conversationId>`; `mcp`, `model`, `ui`: the path itself. The one deny below
+    /// `/schedules/<conversationId>`; `mcp`, `model`, `ui`, `ext`: the path itself. The one deny below
     /// a family root is of scheduled agent runs, on `/schedules/<conversationId>/run`.
     pub fn family_root(&self) -> ResourcePath {
         match self.root() {
@@ -507,7 +525,7 @@ impl ResourcePath {
                 let end = self.segment_end(3);
                 ResourcePath(format!("{}/", &self.0[..end]))
             }
-            Root::Mcp | Root::Model | Root::Ui => self.clone(),
+            Root::Mcp | Root::Model | Root::Ui | Root::Ext => self.clone(),
         }
     }
 

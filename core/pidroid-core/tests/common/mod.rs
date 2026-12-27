@@ -428,7 +428,12 @@ pub fn grant(broker: &Arc<Broker>, origin: ResourcePath, mode: Mode, scope: Gran
 
 /// `broker_check` for tool call `task` declaring `requests` (wire JSON): the gate's verdict.
 pub async fn gate(agent: &Agent, task: &str, requests: Value) -> Value {
-    let args = json!({"taskId": task, "tool": "write", "requests": requests});
+    gate_as(agent, task, "write", requests).await
+}
+
+/// [`gate`] for a call of `tool`, whose extension a named request takes.
+pub async fn gate_as(agent: &Agent, task: &str, tool: &str, requests: Value) -> Value {
+    let args = json!({"taskId": task, "tool": tool, "requests": requests});
     let out = agent
         .debug_host_call("broker_check", Message::json(args.to_string()))
         .await

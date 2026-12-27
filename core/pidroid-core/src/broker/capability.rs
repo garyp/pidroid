@@ -287,7 +287,7 @@ pub fn default_mode(req: &Request, d: &Defaults) -> Mode {
             }
         }
         Root::Ui => Mode::Allow,
-        Root::Schedules => Mode::Ask,
+        Root::Schedules | Root::Ext => Mode::Ask,
         Root::Device => crate::device::decl::sources()
             .get(path.family_root().as_str())
             .map_or(Mode::Deny, |s| s.default_mode),

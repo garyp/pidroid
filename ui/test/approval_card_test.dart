@@ -655,34 +655,38 @@ void main() {
     expect(answers, [(true, UiScope.once, UiReach.page)]);
   });
 
-  // A request asked about every time starts at Once, and the pages a fetch says it reads are
-  // labelled as the tool's claim, each address whole.
-  testWidgets('pages_card_labels_each_page_and_starts_at_once', (tester) async {
+  // A named permission starts at Once; what the extension says of it sits apart under "The tool
+  // says", whole, and what a lasting answer does comes with a lasting duration.
+  testWidgets('named_card_keeps_the_tools_words_apart', (tester) async {
     final answers = <(bool, UiScope, UiReach)>[];
-    final long = 'https://a.example/${'x' * (2000 - 18)}';
-    const what =
-        'tinfoil_web_fetch wants to send a request to websearch.tinfoil.sh, '
-        'and says it will read these 2 pages';
+    final long = 'https://a.example/${'x' * (500 - 18)}';
+    const what = 'web wants to use a permission of web at websearch.example';
+    const note = 'A lasting Allow covers everything web asks under this name.';
+    const deny = 'A lasting Deny blocks every request to websearch.example.';
+    const covers = '“any page it opens”';
     await pumpCard(
       tester,
       UiApproval(
-        id: 'apr_pages',
-        taskId: 'task_pages',
-        tool: 'tinfoil_web_fetch',
+        id: 'apr_named',
+        taskId: 'task_named',
+        tool: 'web',
         what: what,
-        whatTool: 'tinfoil_web_fetch',
+        whatTool: 'web',
         whatToolAt: 0,
-        whatHost: 'websearch.tinfoil.sh',
-        whatHostAt: what.indexOf('websearch.tinfoil.sh'),
-        fields: [
-          const UiField(name: 'method', value: 'POST'),
-          const UiField(name: 'url', value: 'https://websearch.tinfoil.sh/mcp'),
-          UiField(name: 'tool says it reads', value: long),
-          const UiField(
-            name: 'tool says it reads',
-            value: 'https://b.example/',
-          ),
+        whatHost: 'websearch.example',
+        whatHostAt: what.indexOf('websearch.example'),
+        fields: const [
+          UiField(name: 'method', value: 'POST'),
+          UiField(name: 'url', value: 'https://websearch.example/mcp'),
         ],
+        toolSays: UiToolSays(
+          title: 'Read web pages',
+          rows: [
+            UiField(name: 'page', value: long),
+            const UiField(name: 'page', value: 'https://b.example/'),
+          ],
+          covers: covers,
+        ),
         createdMs: 1764200000000,
         onceAllowed: true,
         conversationAllowed: true,
@@ -690,6 +694,8 @@ void main() {
         siteAllowed: false,
         localNetwork: false,
         usesKeys: const [],
+        lastingNote: note,
+        denyNote: deny,
         choices: const [],
         covered: const [],
         maxPick: 0,
@@ -697,23 +703,101 @@ void main() {
       onAnswer: (a, s, r) async => answers.add((a, s, r)),
       size: const Size(400, 2900),
     );
-    expect(inCard(find.text('tool says it reads')), findsNWidgets(2));
-    expect(inCard(find.text('method')), findsNothing);
-    expect(inCard(find.text('url')), findsNothing);
-    final shown = tester
-        .widgetList<SelectableText>(inCard(find.byType(SelectableText)))
-        .toList();
-    expect(shown.map((t) => t.data), [
-      'POST',
-      'https://websearch.tinfoil.sh/mcp',
-      long,
-      'https://b.example/',
-    ]);
-    expect(shown.every((t) => t.maxLines == null), isTrue);
+    final said = find.byKey(const ValueKey('tool-says'));
+    for (final text in ['Read web pages', long, 'https://b.example/']) {
+      expect(
+        find.descendant(of: said, matching: find.text(text)),
+        findsOneWidget,
+        reason: text,
+      );
+    }
+    expect(inCard(find.text('The tool says')), findsOneWidget);
+    expect(find.descendant(of: said, matching: find.text(what)), findsNothing);
+    expect(
+      tester
+          .widgetList<SelectableText>(inCard(find.byType(SelectableText)))
+          .every((t) => t.maxLines == null),
+      isTrue,
+    );
     expect(selectedScopes(tester), {UiScope.once});
+    for (final text in [note, covers, deny]) {
+      expect(find.text(text), findsNothing, reason: text);
+    }
+
+    await tester.tap(find.byKey(const ValueKey('scope-always')));
+    await tester.pumpAndSettle();
+    final covered = find.byKey(const ValueKey('tool-covers'));
+    expect(
+      find.descendant(of: covered, matching: find.text(covers)),
+      findsOneWidget,
+    );
+    // Rust's own notes are outside the tool's boxes, in Rust's order.
+    for (final text in [note, deny]) {
+      expect(
+        find.descendant(of: covered, matching: find.text(text)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: said, matching: find.text(text)),
+        findsNothing,
+      );
+    }
+    final y = [
+      note,
+      covers,
+      deny,
+    ].map((t) => tester.getTopLeft(find.text(t)).dy);
+    expect(y.toList(), y.toList()..sort());
     await tester.tap(find.widgetWithText(FilledButton, 'Allow'));
     await tester.pumpAndSettle();
-    expect(answers, [(true, UiScope.once, UiReach.page)]);
+    expect(answers, [(true, UiScope.always, UiReach.page)]);
+  });
+
+  // What the card shows of the tool's words is part of what arming waits for.
+  test('named_content_key_covers_the_tools_words_and_the_deny_note', () {
+    UiApproval at({
+      String title = 'T',
+      String value = 'v',
+      String? covers,
+      String? deny,
+    }) => UiApproval(
+      id: 'apr_named',
+      taskId: 't',
+      tool: 'web',
+      what: 'web wants to use a permission of web',
+      whatTool: 'web',
+      whatToolAt: 0,
+      whatHostAt: 0,
+      fields: const [],
+      toolSays: UiToolSays(
+        title: title,
+        rows: [UiField(name: 'n', value: value)],
+        covers: covers,
+      ),
+      denyNote: deny,
+      createdMs: 0,
+      onceAllowed: true,
+      conversationAllowed: true,
+      alwaysAllowed: true,
+      siteAllowed: false,
+      localNetwork: false,
+      usesKeys: const [],
+      choices: const [],
+      covered: const [],
+      maxPick: 0,
+    );
+    final keys = {
+      for (final a in [
+        at(),
+        at(title: 'U'),
+        at(value: 'w'),
+        at(covers: 'c'),
+        at(deny: 'd'),
+      ])
+        ApprovalCard.contentKey(a),
+    };
+    expect(keys, hasLength(5));
+    expect(ApprovalCard.contentKey(at()), ApprovalCard.contentKey(at()));
   });
 
   testWidgets('folder_card_shows_its_operation_unlabelled', (tester) async {

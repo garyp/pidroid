@@ -6,11 +6,13 @@
 //! `conversation` grant (a thread root id), a label (an item grant's display name), and, on a
 //! Once lease only, the pin of its card's arguments ([`Request::args_text`]).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use rusqlite::{params, Connection};
 
 use super::capability::{fs_default, Mode, Mount};
+use super::named;
 use super::path::{self, Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use super::{ApprovalId, Broker, BrokerError};
@@ -63,52 +65,55 @@ impl GrantScope {
 }
 
 /// Which requests on its path a grant is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantKind {
     /// Those not marked [`Request::always_ask`]. A deny or ask grant of this kind decides
     /// marked requests too.
     Plain,
-    /// The marked requests that name no pages ([`Request::pages`]) and open none
-    /// ([`Request::opens_pages`]), and no other request.
+    /// The marked requests that name no permission ([`Request::named`]), and no other request.
     Marked,
-    /// The marked requests that name pages, and no other request.
-    Pages,
-    /// The marked requests that may open pages ([`Request::opens_pages`]), and no other
-    /// request.
-    Opens,
+    /// The requests that name permission `key` of extension `ext`, and no other request.
+    Named { ext: String, key: String },
 }
 
 impl GrantKind {
     /// The kind of grant that lasting-allows `req`.
     pub(crate) fn of(req: &Request) -> Self {
-        match (req.always_ask(), req.pages().is_empty()) {
-            (false, _) => Self::Plain,
-            (true, false) => Self::Pages,
-            (true, true) if req.opens_pages() => Self::Opens,
-            (true, true) => Self::Marked,
+        match req.named() {
+            Some(n) => Self::Named {
+                ext: n.ext,
+                key: n.key,
+            },
+            None if req.always_ask() => Self::Marked,
+            None => Self::Plain,
         }
     }
 }
 
-/// The stored `match_kind` of a grant: its path match, or `marked`, `pages` or `opens` for
+/// The stored `match_kind` of a grant: its path match, or `marked` or `named:<ext>:<key>` for
 /// those kinds, which match their path exactly.
-fn match_kind(matching: Match, kind: GrantKind) -> &'static str {
+fn match_kind(matching: Match, kind: &GrantKind) -> Cow<'static, str> {
     match kind {
-        GrantKind::Plain => matching.as_str(),
-        GrantKind::Marked => "marked",
-        GrantKind::Pages => "pages",
-        GrantKind::Opens => "opens",
+        GrantKind::Plain => matching.as_str().into(),
+        GrantKind::Marked => "marked".into(),
+        GrantKind::Named { ext, key } => format!("named:{ext}:{key}").into(),
     }
 }
 
 /// [`match_kind`] read back; `None` for text it never writes.
 fn parse_match_kind(s: &str) -> Option<(Match, GrantKind)> {
-    match s {
-        "marked" => Some((Match::Exact, GrantKind::Marked)),
-        "pages" => Some((Match::Exact, GrantKind::Pages)),
-        "opens" => Some((Match::Exact, GrantKind::Opens)),
-        s => Match::parse(s).map(|m| (m, GrantKind::Plain)),
+    if s == "marked" {
+        return Some((Match::Exact, GrantKind::Marked));
     }
+    if let Some(rest) = s.strip_prefix("named:") {
+        let (ext, key) = rest.split_once(':')?;
+        let kind = GrantKind::Named {
+            ext: ext.to_owned(),
+            key: key.to_owned(),
+        };
+        return (named::is_ext(ext) && named::is_key(key)).then_some((Match::Exact, kind));
+    }
+    Match::parse(s).map(|m| (m, GrantKind::Plain))
 }
 
 /// A stored grant.
@@ -140,8 +145,8 @@ pub struct Grant {
 
 impl Grant {
     /// How it matches, as stored: the path match, or the kind of always-ask grant.
-    pub fn match_text(&self) -> &'static str {
-        match_kind(self.matching, self.kind)
+    pub fn match_text(&self) -> String {
+        match_kind(self.matching, &self.kind).into_owned()
     }
 
     /// Whether this grant decides `req`: the same verb, and its path covers `req`'s
@@ -195,10 +200,10 @@ impl Grant {
         // request's text, mark included) or by the lasting grant of its own kind, which in turn
         // covers no other request. A deny or ask grant applies as ever.
         let unpinned_allow = self.mode == Mode::Allow && self.args_pin.is_none();
-        match self.kind {
+        match &self.kind {
             GrantKind::Plain if req.always_ask() && unpinned_allow => return false,
             GrantKind::Plain => {}
-            kind if GrantKind::of(req) != kind => return false,
+            kind if GrantKind::of(req) != *kind => return false,
             _ => {}
         }
         path::covers(&self.path, self.matching, target)
@@ -259,7 +264,7 @@ pub(crate) fn insert_grant(
         params![
             spec.verb.as_str(),
             spec.path.as_str(),
-            match_kind(spec.matching, spec.kind),
+            match_kind(spec.matching, &spec.kind),
             args_pin,
             mode_str(spec.mode),
             spec.scope.as_str(),
@@ -482,7 +487,7 @@ fn verb_fits(root: Root, verb: Verb) -> bool {
     match root {
         Root::Fs => verb != Verb::Call,
         Root::Net => verb != Verb::Write,
-        Root::Mcp | Root::Model => verb == Verb::Call,
+        Root::Mcp | Root::Model | Root::Ext => verb == Verb::Call,
         Root::Ui | Root::Schedules => verb == Verb::Write,
         Root::Device => true,
     }
@@ -540,14 +545,7 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
             ));
         }
     }
-    if spec.kind != GrantKind::Plain
-        && (spec.mode != Mode::Allow || p.root() != Root::Net || spec.matching != Match::Exact)
-    {
-        return Err(format!(
-            "only an allow of one network address is for requests asked about every time, not \
-             {what}"
-        ));
-    }
+    check_kind(spec, &what)?;
     let root = p.root();
     if !verb_fits(root, verb) {
         return Err(format!("{verb} does not apply to {p}"));
@@ -582,7 +580,37 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
         Root::Schedules if !spec.scope.in_conversation() => {
             return Err(format!("{what} is allowed in one conversation at a time"))
         }
-        Root::Schedules | Root::Net | Root::Mcp | Root::Model | Root::Ui => {}
+        Root::Schedules | Root::Net | Root::Mcp | Root::Model | Root::Ui | Root::Ext => {}
+    }
+    Ok(())
+}
+
+/// The rules of a grant's kind: one for requests asked about every time is an allow of one
+/// network address, or of one named permission's own `/ext` path; and nothing else allows an
+/// `/ext` path.
+fn check_kind(spec: &GrantSpec, what: &str) -> Result<(), String> {
+    let p = &spec.path;
+    let fits = match &spec.kind {
+        GrantKind::Plain => {
+            return match spec.mode {
+                Mode::Allow if p.root() == Root::Ext => {
+                    Err(format!("only its own card allows {what}"))
+                }
+                _ => Ok(()),
+            }
+        }
+        GrantKind::Marked => p.root() == Root::Net,
+        GrantKind::Named { ext, key } => {
+            named::is_ext(ext)
+                && named::is_key(key)
+                && (p.root() == Root::Net || path::ext(ext, key).is_ok_and(|own| own == *p))
+        }
+    };
+    if !fits || spec.mode != Mode::Allow || spec.matching != Match::Exact {
+        return Err(format!(
+            "only an allow of one network address, or of an extension's own permission, is for \
+             requests asked about every time, not {what}"
+        ));
     }
     Ok(())
 }
@@ -702,6 +730,26 @@ impl GrantAdmin {
         Ok(n)
     }
 
+    /// Removes every permission of extension `ext`: its `named:<ext>:` grants and those below
+    /// `/ext/<ext>`, each audited `GrantRevoked`.
+    pub(crate) fn revoke_extension(&self, ext: &str) -> Result<(), PolicyError> {
+        let kind = format!("named:{ext}:");
+        let path = format!("/ext/{ext}");
+        let below = format!("{path}/");
+        let matching = "WHERE substr(match_kind, 1, length(?1)) = ?1 OR path = ?2 \
+                        OR substr(path, 1, length(?3)) = ?3";
+        let removed = self.broker.policy.with_tx(|tx| {
+            let params = [&kind, &path, &below];
+            let grants = query_grants(tx, &format!("{matching} ORDER BY id"), params)?;
+            tx.execute(&format!("DELETE FROM grants {matching}"), params)?;
+            Ok(grants)
+        })?;
+        for g in removed {
+            self.revoked(g);
+        }
+        Ok(())
+    }
+
     /// Audits the removal of `g`.
     fn revoked(&self, g: Grant) {
         self.broker.policy.record(AuditEvent {
@@ -709,7 +757,7 @@ impl GrantAdmin {
             kind: AuditKind::GrantRevoked {
                 verb: g.verb.as_str().into(),
                 path: g.path.to_string(),
-                r#match: g.match_text().into(),
+                r#match: g.match_text(),
                 mode: mode_str(g.mode).into(),
                 scope: g.scope.as_str().into(),
                 conversation: g.conversation,
@@ -723,7 +771,7 @@ pub(crate) fn grant_set_audit(spec: &GrantSpec) -> AuditKind {
     AuditKind::GrantSet {
         verb: spec.verb.as_str().into(),
         path: spec.path.to_string(),
-        r#match: match_kind(spec.matching, spec.kind).into(),
+        r#match: match_kind(spec.matching, &spec.kind).into(),
         mode: mode_str(spec.mode).into(),
         scope: spec.scope.as_str().into(),
         conversation: spec.conversation.clone(),

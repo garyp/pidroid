@@ -464,6 +464,11 @@ fn capability_changes<T: PartialEq>(
 
 /// A `pidroid.declares` item as the install card describes it.
 fn describe_declared(kind: &str) -> String {
+    if let Some(key) = kind.strip_prefix("named:") {
+        return clean(&format!(
+            "Ask for a permission it names \u{201c}{key}\u{201d}, described at each call"
+        ));
+    }
     let what = match kind.strip_prefix("net:") {
         Some(origin) => format!("web requests to {origin}"),
         None if kind == "fs" => "files".into(),
