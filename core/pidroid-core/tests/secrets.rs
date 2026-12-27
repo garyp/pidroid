@@ -635,6 +635,7 @@ fn presets_bind() {
     ] {
         assert_eq!(ApiPreset::from_api(api), Some(preset));
         let slot = AuthSlot {
+            user: None,
             header: header.into(),
             prefix: prefix.into(),
         };
@@ -713,6 +714,7 @@ fn invalid_binding_refused() {
 
 fn slot(header: &str, prefix: &str) -> AuthSlot {
     AuthSlot {
+        user: None,
         header: header.into(),
         prefix: prefix.into(),
     }
@@ -869,18 +871,6 @@ fn binding_slot_rules() {
         store.set(slotted("ok", auths.clone()), VALUE).unwrap();
         assert_eq!(store.list().unwrap()[0].0.auths, auths);
     }
-}
-
-/// The GitHub token's binding (Bearer and Basic on one header) is accepted and read back whole.
-#[test]
-fn github_binding_round_trips_through_the_store() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (_policy, store) = store_at(tmp.path(), "keys");
-    let b = pidroid_core::secrets::github_binding();
-    store.set(b.clone(), VALUE).unwrap();
-    let listed = store.list().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].0, b);
 }
 
 /// An MCP server's token binding has one slot: its auth header and prefix.
@@ -1453,6 +1443,7 @@ fn unknown_kind_refused() {
 #[test]
 fn three_slots_stored_four_refused() {
     let slot = |h: &str, p: &str| AuthSlot {
+        user: None,
         header: h.into(),
         prefix: p.into(),
     };

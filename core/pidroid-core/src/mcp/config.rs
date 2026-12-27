@@ -335,7 +335,7 @@ pub fn binding(s: &McpServer) -> Option<SecretBinding> {
     Some(SecretBinding {
         name: secret_name(&s.name),
         origins: vec![origin],
-        auths: vec![AuthSlot { header, prefix }],
+        auths: vec![AuthSlot { user: None, header, prefix }],
         method: method.into(),
     })
 }

@@ -297,6 +297,7 @@ async fn hostile_script_cannot_read_secret() {
 
 fn slot(header: &str, prefix: &str) -> AuthSlot {
     AuthSlot {
+        user: None,
         header: header.into(),
         prefix: prefix.into(),
     }

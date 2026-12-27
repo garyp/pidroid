@@ -131,7 +131,7 @@ pub fn oauth_binding(b: &BuiltinProvider, m: &OAuthMethod) -> SecretBinding {
         auths: m
             .auths
             .iter()
-            .map(|(header, prefix)| AuthSlot {
+            .map(|(header, prefix)| AuthSlot { user: None,
                 header: (*header).to_string(),
                 prefix: (*prefix).to_string(),
             })

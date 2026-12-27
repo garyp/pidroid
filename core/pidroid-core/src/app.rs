@@ -580,7 +580,14 @@ pub struct App {
     mcp_stored_needs: Mutex<std::collections::HashMap<String, Option<String>>>,
     /// The Inbox's proposal cards and the store change they were read at (the store's address
     /// and [`crate::ext::ExtensionStore::generation`]): reread only when the store changed.
-    pub(crate) proposals: Mutex<Option<(usize, u64, Vec<UiExtensionProposal>)>>,
+    pub(crate) proposals: Mutex<
+        Option<(
+            usize,
+            u64,
+            Vec<crate::egress::SecretBinding>,
+            Vec<UiExtensionProposal>,
+        )>,
+    >,
     /// The tool views ([`App::tool_views`]) and the store change they were read at, as
     /// `proposals`.
     pub(crate) tool_views: Mutex<Option<ToolViewCache>>,
@@ -2652,6 +2659,17 @@ impl<'a> McpKeys<'a> {
             policy,
             dir,
         })
+    }
+
+    /// The secrets extensions declare ([`crate::ext::secrets::current_secrets`]), found as
+    /// [`Self::ext_providers`] finds its providers.
+    pub(crate) fn declared_secrets(&self) -> Vec<crate::ext::secrets::DeclaredSecret> {
+        match self {
+            Self::Agent(a) => crate::ext::secrets::current_secrets(a.extensions()),
+            Self::Offline { dir, policy, .. } => crate::ext::secrets::current_secrets(
+                &crate::ext::ExtensionStore::unswept(dir.clone(), policy.clone()),
+            ),
+        }
     }
 
     /// The model providers extensions declare ([`current_ext_providers`]): the running agent's

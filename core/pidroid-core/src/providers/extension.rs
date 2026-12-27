@@ -5,7 +5,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::OnceLock;
 
 use crate::ext::{ExtProviderDecl, ExtensionStore, ExtensionVersion};
@@ -158,29 +157,9 @@ pub(crate) fn embedded_builtin_providers() -> &'static BTreeMap<String, Vec<ExtP
     })
 }
 
-/// The built-in providers of the base archive `tgz` (a gzip tar of the build's tree): only the
-/// files `derive_static` reads (`build-config.json` and the `package.json` files) are loaded.
+/// The built-in providers of the base archive `tgz`.
 fn providers_of_archive(tgz: &[u8]) -> Result<BTreeMap<String, Vec<ExtProviderDecl>>, String> {
-    let mut files = BTreeMap::new();
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tgz));
-    for entry in archive.entries().map_err(|e| e.to_string())? {
-        let mut entry = entry.map_err(|e| e.to_string())?;
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
-        let path = entry
-            .path()
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .into_owned();
-        if path == "build-config.json" || path.ends_with("/package.json") {
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            files.insert(path, bytes);
-        }
-    }
-    let stat = pidroid_bundle::derive_static(&pidroid_bundle::Tree { files })
-        .map_err(|e| e.to_string())?;
+    let stat = crate::jsbuild::derive_archive(tgz)?;
     let serde_json::Value::Object(by_ext) = &stat.providers else {
         return Err("the built-in providers are not an object".into());
     };
@@ -225,6 +204,7 @@ mod tests {
             version: version.into(),
             digest: String::new(),
             manifest: Manifest {
+                secrets: Vec::new(),
                 name: name.into(),
                 version: version.into(),
                 description: None,

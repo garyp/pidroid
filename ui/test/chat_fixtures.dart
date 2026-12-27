@@ -356,6 +356,7 @@ UiExtensionProposal updateProposal({
     ),
   ],
   providers: providers,
+  secrets: const [],
   files: const [
     UiExtensionFile(path: 'index.ts', bytes: 420),
     UiExtensionFile(path: 'package.json', bytes: 380),
@@ -472,6 +473,7 @@ UiSourceProposal sourceProposal({
       ],
   appliesWhenIdle: true,
   providers: providers,
+  secrets: const [],
   fromCommit: 'fedcba987654',
   commit: commit,
   messages: messages,

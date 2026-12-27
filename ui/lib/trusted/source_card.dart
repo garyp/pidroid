@@ -65,6 +65,7 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
     p.appliesWhenIdle,
     [
       for (final m in p.providers) [m.change, ...m.lines],
+      for (final m in p.secrets) [m.change, ...m.lines],
     ],
     p.fromCommit,
     p.commit,
@@ -268,6 +269,30 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
                     // Rust wrote the lines; names and hosts in them come from the edited
                     // source, cleaned: plain text.
                     for (final m in p.providers) ...[
+                      for (final (i, line) in m.lines.indexed)
+                        Text(
+                          line,
+                          style: i == 0
+                              ? body?.copyWith(fontWeight: FontWeight.w600)
+                              : body,
+                        ),
+                      const SizedBox(height: 6),
+                    ],
+                  ],
+                ),
+              ),
+            if (p.secrets.isNotEmpty)
+              SelectionArea(
+                child: Column(
+                  key: const ValueKey('source-secrets'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SizedBox(height: 12),
+                    Text('Secrets', style: label),
+                    const SizedBox(height: 4),
+                    // Rust wrote the lines; labels and hosts in them come from the edited
+                    // source, cleaned: plain text.
+                    for (final m in p.secrets) ...[
                       for (final (i, line) in m.lines.indexed)
                         Text(
                           line,

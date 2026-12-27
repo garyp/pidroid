@@ -34,6 +34,7 @@ See [Examples Reference](#examples-reference) for working implementations.
 - [Available Imports](#available-imports)
   - [Tool parameter schemas](#tool-parameter-schemas)
 - [Declaring a model provider](#declaring-a-model-provider)
+- [Declaring a secret](#declaring-a-secret)
 - [Writing an Extension](#writing-an-extension)
 - [Events](#events)
 - [ExtensionContext](#extensioncontext)
@@ -302,6 +303,37 @@ pi-ai sends a model's `headers` on every request of that model. (`providerFetch(
 - Keys are only placeholders in the extension's code. `envApiKeyAuth` resolves a placeholder only once the user has stored a key (until then the provider has no auth and its requests fail with `No API key`). PiDroid swaps the placeholder for the real key on the way out, and only toward the `key.origins`. The extension never sees the key and cannot read another provider's.
 - `providerFetch(id)` from `pidroid:model` is a `fetch` that tags each request as your declared provider `id` (it throws unless the id starts with `ext-`). Use it for the requests pi-ai does not make, such as an attestation or a public model list: egress confines a tagged request to the provider's declared `origins` and sends a key only where `key.origins` allows. Once the user stores the key, egress refuses a request that names the provider by its tag alone on an origin in `key.origins` (so nothing else can talk to that origin as your provider without its key): there, put `providerKey(id)` in the key's header as the example does. `providerKey(id)` is the placeholder `pidroid-secret:provider-<id>` while the key is stored and your extension declares `id`, else `undefined`; egress swaps in the real key. On a declared origin outside `key.origins` the tag alone is enough. PiDroid does not tag the global `fetch`; a provider opts in by using this one. To send a stream's requests through your own fetch, pass it as `options.fetch` to the API's `stream` and `streamSimple`.
 - A provider with a fixed model list puts the models in `models`. For a list the service publishes, set `fetchModels`: PiDroid fetches the list when the provider registers and again whenever the stored key changes, and pi-ai runs it only once the provider's auth resolves, so a keyed provider's list is fetched once a key is stored. `refreshModelsAuth: "configured"` (set on the returned provider as above) fetches it without passing the credential, for a list that is public; the default, `"credential"`, passes the credential and needs one. If a refresh throws, pi-ai keeps the previous list.
+
+## Declaring a secret
+
+An extension that needs a key or token of its own declares it in `package.json` under `pidroid.secrets`, keyed by the secret's name. The user enters the value in Settings → Secrets. Your code never sees it: it sends the placeholder `pidroid-secret:<name>` in the declared header, and PiDroid swaps the value in, only toward the declared origins.
+
+```json
+"pidroid": {
+  "secrets": {
+    "weather-key": {
+      "label": "Weather key",
+      "hint": "Create one in your account on api.weather.example",
+      "origins": ["https://api.weather.example"],
+      "auth": [{ "header": "authorization", "prefix": "Bearer " }]
+    }
+  }
+}
+```
+
+```ts
+const res = await fetch("https://api.weather.example/today", {
+  headers: { authorization: "Bearer pidroid-secret:weather-key" },
+});
+```
+
+- The name is 1-64 lowercase letters, digits and hyphens. Names starting `provider-` or `mcp-` are PiDroid's.
+- `label` (1-40 characters) and `hint` (optional, up to 200) are shown as your extension's words.
+- `origins`: 1 to 8 `https` origins. `auth`: 1 to 3 headers, each with an optional `prefix`. A `"Basic "` prefix sends `Basic base64(<user>:<value>)`; name the user with `"user"`.
+- The header value must be exactly the prefix and the placeholder. The placeholder anywhere else, or toward another origin, fails with `PlaceholderMisuse`, and so does a request made before the user has saved a value. Catch it and tell the user to add the value in Settings → Secrets.
+- A request still needs the usual `net` permission for its site.
+- Extensions that declare one name with the same origins and headers share one value. A different destination for a name another extension declares is refused. If an update of yours changes the destination, the saved value keeps going to the old one until the user enters it again.
+- A secret is not a model provider's key: declare that with `pidroid.providers`.
 
 ## Writing an Extension
 

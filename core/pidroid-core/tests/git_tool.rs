@@ -220,7 +220,7 @@ async fn git_to_github_com_signs_in_with_the_saved_token_and_reads_without_one()
 
     agent
         .secrets()
-        .set(pidroid_core::secrets::github_binding(), "test-key")
+        .set(github_token_binding(), "test-key")
         .unwrap();
     let cloned = step(&agent, 0).await;
     assert!(!cloned.contains("rror"), "signed clone: {cloned}");
@@ -416,4 +416,14 @@ async fn a_clone_whose_indexing_outlasts_the_cpu_slice_completes() {
 
     let cloned = step(&agent, 0).await;
     assert!(cloned.contains("Script completed"), "clone: {cloned}");
+}
+
+/// The binding of the `github-token` secret, as the `git` built-in declares it.
+fn github_token_binding() -> pidroid_core::egress::SecretBinding {
+    let pkg: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../runtime-js/src/builtins/git/package.json"
+    ))
+    .unwrap();
+    let decls = pidroid_core::ext::parse_secrets(&pkg["pidroid"]["secrets"]).unwrap();
+    decls[0].binding()
 }

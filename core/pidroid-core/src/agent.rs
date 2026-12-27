@@ -3014,6 +3014,16 @@ impl Agent {
                 "{name} {version}: {clash}"
             ))));
         }
+        // Nor can one secret name stand for two destinations.
+        if let Err(clash) = crate::ext::secrets::check_secret_clash(
+            &self.settings.extensions,
+            &v.name,
+            &v.manifest.secrets,
+        ) {
+            return Err(AgentError::Extension(ExtError::Invalid(format!(
+                "{name} {version}: {clash}"
+            ))));
+        }
         // Turned on again by the user: a version turned off earlier loads again.
         self.settings
             .turned_off

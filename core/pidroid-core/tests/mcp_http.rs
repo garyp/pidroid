@@ -1335,6 +1335,7 @@ async fn oauth_entry_has_auth_field() {
         name: "mcp-docs".into(),
         origins: vec!["https://docs.test".into()],
         auths: vec![AuthSlot {
+            user: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
         }],
@@ -1436,6 +1437,7 @@ async fn agent_sees_text(refuse: impl FnOnce(&McpTestServer), need: &str) {
         name: "mcp-docs".into(),
         origins: vec!["https://docs.test".into()],
         auths: vec![AuthSlot {
+            user: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
         }],

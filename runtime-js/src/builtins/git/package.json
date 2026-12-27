@@ -3,6 +3,17 @@
   "version": "1.0.0",
   "private": true,
   "pidroid": {
+    "secrets": {
+      "github-token": {
+        "label": "GitHub token",
+        "hint": "Fine-grained token: Contents and Pull requests, read and write, on the repositories you use",
+        "origins": ["https://api.github.com", "https://github.com"],
+        "auth": [
+          { "header": "authorization", "prefix": "Bearer " },
+          { "header": "authorization", "prefix": "Basic ", "user": "x-access-token" }
+        ]
+      }
+    },
     "toolViews": {
       "git": {
         "displayName": "Git",

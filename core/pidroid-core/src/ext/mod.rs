@@ -8,6 +8,7 @@ pub mod loader;
 pub mod manifest;
 pub mod proposal;
 pub mod providers;
+pub mod secrets;
 pub mod skills;
 pub mod snapshot;
 pub mod store;
@@ -20,6 +21,7 @@ pub use loader::{
 pub use manifest::{parse_manifest, Manifest};
 pub use proposal::{propose, CapabilityChange, Change, ProposalCard};
 pub use providers::{parse_providers, ExtKey, ExtOrigin, ExtProviderDecl};
+pub use secrets::{parse_secrets, ExtSecretDecl};
 pub use skills::{extension_skills, ExtSkill, ExtSkills};
 pub use snapshot::{read_draft, read_installed, ReadError, Snapshot};
 pub use store::{ExtError, ExtensionStore, ExtensionVersion, MAX_PENDING};

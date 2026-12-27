@@ -1,5 +1,5 @@
 //! What the Rust side needs from the tree without bundling ([`derive_static`]): the built-ins' directories and
-//! tool views and providers, the extensions that are not directories, and the stamped packages' versions. It only reads JSON from
+//! tool views, providers and secrets, the extensions that are not directories, and the stamped packages' versions. It only reads JSON from
 //! the tree, so it needs no Rolldown and runs in pidroid-core on the phone (the tree's `package.json` files are
 //! part of every build's inputs).
 
@@ -10,7 +10,7 @@ use crate::{BuildError, StaticDerived, Tree};
 const BUILTINS_ROOT: &str = "src/builtins";
 const CONFIG_PATH: &str = "build-config.json";
 
-/// What the Rust side needs from the tree without bundling: each built-in's name, version, tool views and providers,
+/// What the Rust side needs from the tree without bundling: each built-in's name, version, tool views, providers and secrets,
 /// the other extensions the runtime installs (`build-config.json` `otherExtensions`), and the stamped
 /// packages' versions. Each built-in's directory name equals its `package.json` `name`, and it
 /// has a `version`, or this fails naming the directory. (The extension's own name, and the views' components
@@ -66,6 +66,7 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
     let mut errors = Vec::new();
     let mut views = serde_json::Map::new();
     let mut providers = serde_json::Map::new();
+    let mut secrets = serde_json::Map::new();
     let mut renamed_tools = std::collections::BTreeMap::new();
     for dir in &dirs {
         let pkg: Option<serde_json::Value> =
@@ -110,6 +111,12 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         ) {
             providers.insert(format!("{name}@{version}"), v.clone());
         }
+        if let (Some(name), Some(v)) = (
+            name,
+            pkg.as_ref().and_then(|p| p.pointer("/pidroid/secrets")),
+        ) {
+            secrets.insert(format!("{name}@{version}"), v.clone());
+        }
         if let Some(renamed) = pkg
             .as_ref()
             .and_then(|p| p.pointer("/pidroid/renamedTools"))
@@ -148,6 +155,7 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         other_extensions,
         tool_views: serde_json::Value::Object(views),
         providers: serde_json::Value::Object(providers),
+        secrets: serde_json::Value::Object(secrets),
         renamed_tools,
         versions,
     })

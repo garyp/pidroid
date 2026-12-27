@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use super::manifest::is_name;
 use super::providers::ExtProviderDecl;
+use super::secrets::{secret_entries, SecretCardEntry};
 use super::snapshot::{read_draft, Snapshot, EXTENSION_RULES};
 use super::store::{hex, ExtError, ExtensionStore};
 use super::tests::{ExtTests, TestError, TestReport};
@@ -94,6 +95,9 @@ pub struct ProposalCard {
     /// one drops, each in id order.
     #[serde(default)]
     pub providers: Vec<ProviderCardEntry>,
+    /// The secrets the version declares and those it drops ([`secret_entries`]).
+    #[serde(default)]
+    pub secrets: Vec<SecretCardEntry>,
     /// Each file of the snapshot with its size, in path order.
     pub files: Vec<(String, u64)>,
     /// A unified diff against the active version's files (or of the new files, whole), at most
@@ -216,6 +220,10 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .as_ref()
         .map(|v| v.manifest.providers.clone())
         .unwrap_or_default();
+    let old_secrets = previous
+        .as_ref()
+        .map(|v| v.manifest.secrets.clone())
+        .unwrap_or_default();
     let previous_version = previous.as_ref().map(|v| v.version.clone());
     let skills = super::skills::extension_skills(snap, &m)?;
     let shown = diff_detail(&old_files, &snap.files);
@@ -253,6 +261,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         digest12: hex(&snap.digest())[..12].to_string(),
         capabilities: capability_changes(&old_caps, &m.capabilities),
         providers: provider_entries(&old_providers, previous_version.as_deref(), &m.providers),
+        secrets: secret_entries(&old_secrets, previous_version.as_deref(), &m.secrets),
         files: snap
             .files
             .iter()
@@ -274,7 +283,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
 /// `origin` as the card shows it, cleaned: the host (`https://api.example.com:8443` is
 /// `api.example.com:8443`), with `http://` kept for a plain-http origin and ` (local network)`
 /// after an origin allowed to reach the local network.
-fn host_of(origin: &str, local_network: bool) -> String {
+pub(crate) fn host_of(origin: &str, local_network: bool) -> String {
     let (scheme, host) = origin.split_once("://").unwrap_or(("https", origin));
     let host = if scheme == "http" {
         format!("http://{host}")
@@ -861,6 +870,7 @@ fn read(
         .check_stage(&m.name, &m.version)
         .map_err(|e| e.to_string())?;
     crate::providers::extension::check_provider_clash(store, &m.name, &m.providers)?;
+    super::secrets::check_secret_clash(store, &m.name, &m.secrets)?;
     let anchor = caller
         .broker
         .call_attribution(args.call.as_deref())

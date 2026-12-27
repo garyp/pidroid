@@ -71,10 +71,10 @@ class FakeGateway implements Gateway {
   UiBudget? nextBudget;
   List<UiSecret> nextSecrets = [];
 
-  /// What [hasGithubToken] answers; [setGithubToken] sets it and keeps the value in [savedGithubToken] (never in
+  /// What [declaredSecrets] answers. [setDeclaredSecret] keeps the value in [savedSecrets] by name (never in
   /// [calls]).
-  bool nextHasGithubToken = false;
-  String? savedGithubToken;
+  List<UiDeclaredSecret> nextDeclaredSecrets = const [];
+  final Map<String, String> savedSecrets = {};
   String nextInstructions = '';
   List<UiToolView> nextToolViews = const [];
   List<UiExtension> nextExtensions = const [];
@@ -770,14 +770,18 @@ class FakeGateway implements Gateway {
   Future<void> removeSecret(String name) => _call('removeSecret($name)', null);
 
   @override
-  Future<void> setGithubToken(String token) async {
-    await _call('setGithubToken', null);
-    savedGithubToken = token;
-    nextHasGithubToken = true;
-  }
+  Future<List<UiDeclaredSecret>> declaredSecrets() =>
+      _call('declaredSecrets', nextDeclaredSecrets);
 
   @override
-  Future<bool> hasGithubToken() => _call('hasGithubToken', nextHasGithubToken);
+  Future<void> setDeclaredSecret(
+    String name,
+    String value,
+    List<String> origins,
+  ) async {
+    await _call('setDeclaredSecret', null);
+    savedSecrets[name] = value;
+  }
 
   @override
   Future<List<UiMcpServer>> mcpServers() => _call('mcpServers', nextMcpServers);

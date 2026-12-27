@@ -31,6 +31,7 @@ fn binding() -> SecretBinding {
             "https://websearch.tinfoil.sh".into(),
         ],
         auths: vec![AuthSlot {
+            user: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
         }],

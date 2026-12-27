@@ -290,6 +290,8 @@ pub struct StaticDerived {
     pub tool_views: serde_json::Value,
     /// `{ "<name>@<version>": <pidroid.providers> }` from each built-in that declares any.
     pub providers: serde_json::Value,
+    /// `{ "<name>@<version>": <pidroid.secrets> }` from each built-in that declares any.
+    pub secrets: serde_json::Value,
     /// The built-ins' `pidroid.renamedTools`: a tool's former name to its current one.
     pub renamed_tools: std::collections::BTreeMap<String, String>,
     /// `<package>@<version>` of the packages whose versions stamp the API (`stampedPackages`).

@@ -201,6 +201,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiCustomModel> dco_decode_list_ui_custom_model(dynamic raw);
 
   @protected
+  List<UiDeclaredSecret> dco_decode_list_ui_declared_secret(dynamic raw);
+
+  @protected
   List<UiDeviceSource> dco_decode_list_ui_device_source(dynamic raw);
 
   @protected
@@ -415,6 +418,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiDebugInfo dco_decode_ui_debug_info(dynamic raw);
+
+  @protected
+  UiDeclaredSecret dco_decode_ui_declared_secret(dynamic raw);
 
   @protected
   UiDeviceSource dco_decode_ui_device_source(dynamic raw);
@@ -833,6 +839,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiDeclaredSecret> sse_decode_list_ui_declared_secret(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiDeviceSource> sse_decode_list_ui_device_source(
     SseDeserializer deserializer,
   );
@@ -1105,6 +1116,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiDebugInfo sse_decode_ui_debug_info(SseDeserializer deserializer);
+
+  @protected
+  UiDeclaredSecret sse_decode_ui_declared_secret(SseDeserializer deserializer);
 
   @protected
   UiDeviceSource sse_decode_ui_device_source(SseDeserializer deserializer);
@@ -1586,6 +1600,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_declared_secret(
+    List<UiDeclaredSecret> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_device_source(
     List<UiDeviceSource> self,
     SseSerializer serializer,
@@ -1932,6 +1952,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_debug_info(UiDebugInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_declared_secret(
+    UiDeclaredSecret self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_device_source(

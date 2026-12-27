@@ -95,6 +95,7 @@ fn binding() -> SecretBinding {
         name: "provider-ext-tool".into(),
         origins: vec![MODEL_ORIGIN.into(), TOOL_ORIGIN.into()],
         auths: vec![AuthSlot {
+            user: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
         }],

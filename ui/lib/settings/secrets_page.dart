@@ -4,6 +4,7 @@ import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
+import 'declared_secret_card.dart';
 import 'providers_page.dart';
 import 'settings_page.dart';
 
@@ -13,9 +14,9 @@ import 'settings_page.dart';
 /// provider key (code `provider_key`) and the page shows its text; a provider's row reads
 /// `Provider key: <name>`, and tapping it opens Settings → Providers ([ProvidersPage]).
 ///
-/// Above the list is the GitHub token field: write-only (the value is hidden as it is typed, cleared
-/// once saved and never read back), sent only to api.github.com and, for git, github.com. A saved token is one row of the
-/// list like any other secret, so it is removed the same way.
+/// Above the list is one field per secret a built-in or an extension that is on declares
+/// ([DeclaredSecretCard]). A saved value is also a row of the list, so it can be removed even when nothing
+/// declares it any more.
 class SecretsPage extends StatefulWidget {
   const SecretsPage({super.key, required this.gateway, required this.host});
 
@@ -34,31 +35,22 @@ class _SecretsPageState extends State<SecretsPage> {
 
   bool _busy = false;
 
-  final _token = TextEditingController();
-  bool _hasToken = false;
-  bool _savingToken = false;
+  List<UiDeclaredSecret> _declared = const [];
 
   @override
   void initState() {
     super.initState();
-    _token.addListener(() => setState(() {}));
     _load();
-  }
-
-  @override
-  void dispose() {
-    _token.dispose();
-    super.dispose();
   }
 
   Future<void> _load() async {
     try {
       final secrets = await widget.gateway.secrets();
-      final has = await widget.gateway.hasGithubToken();
+      final declared = await widget.gateway.declaredSecrets();
       if (mounted) {
         setState(() {
           _secrets = secrets;
-          _hasToken = has;
+          _declared = declared;
         });
       }
     } on UiError catch (e) {
@@ -66,23 +58,22 @@ class _SecretsPageState extends State<SecretsPage> {
     }
   }
 
-  Future<void> _saveToken() async {
-    final token = _token.text.trim();
-    if (_savingToken || token.isEmpty) return;
-    setState(() {
-      _savingToken = true;
-      _error = null;
-    });
+  Future<bool> _save(UiDeclaredSecret secret, String value) async {
+    setState(() => _error = null);
+    var saved = true;
     try {
-      await widget.gateway.setGithubToken(token);
-      // The value goes at once: nothing on this page keeps it.
-      _token.clear();
+      await widget.gateway.setDeclaredSecret(
+        secret.name,
+        value,
+        secret.origins,
+      );
     } on UiError catch (e) {
+      saved = false;
       if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _savingToken = false);
     }
-    await _load();
+    // A refusal too: what is declared may be what changed.
+    if (mounted) await _load();
+    return saved;
   }
 
   Future<void> _remove(String name) async {
@@ -142,49 +133,6 @@ class _SecretsPageState extends State<SecretsPage> {
     return at < 0 ? origin : origin.substring(at + 3);
   }
 
-  Widget _githubCard(BuildContext context) => Card(
-    key: const ValueKey('github-token'),
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('GitHub token', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 4),
-          const Text(
-            'Fine-grained token: Contents and Pull requests, read and '
-            'write, on the repositories you use',
-          ),
-          const Text('Sent only to api.github.com and github.com (git)'),
-          if (_hasToken)
-            const Text('A token is saved. Saving another replaces it.'),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _token,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            enableInteractiveSelection: false,
-            decoration: const InputDecoration(
-              labelText: 'Token',
-              border: OutlineInputBorder(),
-            ),
-            onSubmitted: (_) => _saveToken(),
-          ),
-          Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: TextButton(
-              onPressed: _savingToken || _token.text.trim().isEmpty
-                  ? null
-                  : _saveToken,
-              child: const Text('Save token'),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
-
   @override
   Widget build(BuildContext context) {
     final secrets = _secrets;
@@ -194,7 +142,12 @@ class _SecretsPageState extends State<SecretsPage> {
         padding: const EdgeInsets.all(16),
         children: [
           if (_error case final error?) ErrorLine(error),
-          _githubCard(context),
+          for (final d in _declared)
+            DeclaredSecretCard(
+              key: ValueKey('secret-field-${d.name}'),
+              secret: d,
+              onSave: (value) => _save(d, value),
+            ),
           if (secrets != null && secrets.isEmpty)
             const Text('No secrets stored.'),
           for (final s in secrets ?? const <UiSecret>[])

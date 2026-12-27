@@ -344,10 +344,14 @@ class RustGateway implements Gateway {
   Future<void> removeSecret(String name) => api.removeSecret(name: name);
 
   @override
-  Future<void> setGithubToken(String token) => api.setGithubToken(token: token);
+  Future<List<UiDeclaredSecret>> declaredSecrets() => api.declaredSecrets();
 
   @override
-  Future<bool> hasGithubToken() => api.hasGithubToken();
+  Future<void> setDeclaredSecret(
+    String name,
+    String value,
+    List<String> origins,
+  ) => api.setDeclaredSecret(name: name, value: value, origins: origins);
 
   @override
   Future<List<UiMcpServer>> mcpServers() => api.mcpServers();

@@ -563,15 +563,22 @@ Future<List<UiSecret>> secrets() => RustLib.instance.api.crateUiApiSecrets();
 Future<void> removeSecret({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveSecret(name: name);
 
-/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com` and (for git)
-/// `https://github.com`. Write-only: the token is moved into `Zeroizing` as the call's first step and never returned or
-/// logged. `invalid`: empty, over 8 KiB or not visible ASCII.
-Future<void> setGithubToken({required String token}) =>
-    RustLib.instance.api.crateUiApiSetGithubToken(token: token);
+/// The secrets built-ins and extensions declare (never their values).
+Future<List<UiDeclaredSecret>> declaredSecrets() =>
+    RustLib.instance.api.crateUiApiDeclaredSecrets();
 
-/// Whether a GitHub token is saved (never the token).
-Future<bool> hasGithubToken() =>
-    RustLib.instance.api.crateUiApiHasGithubToken();
+/// Seals `value` as the declared secret `name`. `origins` are the destinations the page showed. Write-only: the
+/// value is moved into `Zeroizing` as the call's first step and never returned or logged. `invalid`: nothing
+/// declares `name`, the destinations differ, or the value is empty, over 8 KiB or not visible ASCII.
+Future<void> setDeclaredSecret({
+  required String name,
+  required String value,
+  required List<String> origins,
+}) => RustLib.instance.api.crateUiApiSetDeclaredSecret(
+  name: name,
+  value: value,
+  origins: origins,
+);
 
 /// The tool views (spec §7.6): the built-ins', embedded at build time, then every installed
 /// extension version's (plan 2a Task 9). Read again on each `watch_extensions` change.

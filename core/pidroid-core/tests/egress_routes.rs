@@ -59,6 +59,7 @@ fn key_binding(provider: &str, origin: &str) -> (SecretBinding, String) {
             name: secret_name(provider),
             origins: vec![origin.into()],
             auths: vec![AuthSlot {
+                user: None,
                 header: "authorization".into(),
                 prefix: "Bearer ".into(),
             }],
@@ -868,6 +869,7 @@ async fn two_providers_keys_refused() {
     };
     let mut q_key = key_binding("custom-q", CUSTOM_ORIGIN);
     q_key.0.auths = vec![AuthSlot {
+        user: None,
         header: "x-api-key".into(),
         prefix: String::new(),
     }];

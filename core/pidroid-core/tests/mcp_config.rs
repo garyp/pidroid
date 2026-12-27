@@ -299,6 +299,7 @@ async fn token_binding_origin_and_header() {
             name: "mcp-docs".into(),
             origins: vec!["https://mcp.example.com".into()],
             auths: vec![AuthSlot {
+                user: None,
                 header: "authorization".into(),
                 prefix: "Bearer ".into(),
             }],
@@ -618,6 +619,7 @@ async fn hand_set_secret_with_another_binding_is_not_the_token() {
         name: "mcp-docs".into(),
         origins: vec!["https://elsewhere.example".into()],
         auths: vec![AuthSlot {
+            user: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
         }],
@@ -905,6 +907,7 @@ fn oauth_binding() {
             name: "mcp-sentry".into(),
             origins: vec!["https://mcp.sentry.example:8443".into()],
             auths: vec![AuthSlot {
+                user: None,
                 header: "authorization".into(),
                 prefix: "Bearer ".into(),
             }],
@@ -922,6 +925,7 @@ fn oauth_binding() {
     assert_eq!(
         b.auths,
         vec![AuthSlot {
+            user: None,
             header: "x-api-key".into(),
             prefix: String::new(),
         }]

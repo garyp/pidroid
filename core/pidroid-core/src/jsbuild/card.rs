@@ -15,6 +15,7 @@ use super::candidate::{CandidateReport, SmokeStep};
 use super::derived::Derived;
 use super::overlay::hex_sha256;
 use super::proposal::StagedSource;
+use crate::ext::secrets::{secret_entries, SecretCardEntry};
 use crate::ext::proposal::{
     clean, diff_detail, provider_entries, Change, ProviderCardEntry, MAX_DESCRIPTION_CHARS,
 };
@@ -116,6 +117,9 @@ pub struct SourceCard {
     /// The built-in model providers the change adds, changes or drops, in built-in then id order (the
     /// install card's provider entries; a declaration the change leaves alone is not listed).
     pub providers: Vec<ProviderCardEntry>,
+    /// The secrets the change adds, changes or drops in the built-ins' declarations.
+    #[serde(default)]
+    pub secrets: Vec<SecretCardEntry>,
     /// The shipped commit the change is against (the APK's), at most [`COMMIT_CHARS`] characters.
     pub from_commit: String,
     /// The proposed commit, at most [`COMMIT_CHARS`] characters.
@@ -140,6 +144,32 @@ pub struct LeftOut {
     pub description: String,
     /// It is not running: it waits to be checked against an updated PiDroid ([`super::reconcile::check_waiting`]).
     pub waiting: bool,
+}
+
+/// The secret entries of the candidate's built-in declarations against the running build's.
+fn secret_changes(candidate: Option<&Derived>) -> Vec<SecretCardEntry> {
+    let Some(new) = candidate else {
+        return Vec::new();
+    };
+    let old = super::derived::current();
+    let mut names: Vec<&String> = old.secrets.keys().chain(new.secrets.keys()).collect();
+    names.sort();
+    names.dedup();
+    let none = Vec::new();
+    let mut entries: Vec<SecretCardEntry> = names
+        .into_iter()
+        .flat_map(|n| {
+            secret_entries(
+                old.secrets.get(n).unwrap_or(&none),
+                Some(RUNNING_CODE),
+                new.secrets.get(n).unwrap_or(&none),
+            )
+        })
+        .filter(|e| e.change != Change::Same)
+        .collect();
+    // Two built-ins that declare one secret alike say it once.
+    entries.dedup_by(|a, b| a.decl == b.decl && a.change == b.change);
+    entries
 }
 
 /// What the running code calls itself in a provider entry's `Changed from …` line.
@@ -289,6 +319,7 @@ pub fn card(
             .collect(),
         applies_when_idle: true,
         providers: provider_changes(report.derived.as_ref()),
+        secrets: secret_changes(report.derived.as_ref()),
         from_commit: cut_chars(commit, COMMIT_CHARS),
         commit: cut_chars(&staged.proposed.commit, COMMIT_CHARS),
         messages: staged

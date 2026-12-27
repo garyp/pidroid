@@ -126,6 +126,7 @@ class _ExtensionCardState extends State<ExtensionCard>
     ],
     [
       for (final m in p.providers) [m.change, ...m.lines],
+      for (final m in p.secrets) [m.change, ...m.lines],
     ],
     [
       for (final f in p.files) [f.path, f.bytes.toString()],
@@ -244,6 +245,29 @@ class _ExtensionCardState extends State<ExtensionCard>
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         for (final m in p.providers) ...[
+                          for (final (i, line) in m.lines.indexed)
+                            Text(
+                              line,
+                              style: i == 0
+                                  ? body?.copyWith(fontWeight: FontWeight.w600)
+                                  : body,
+                            ),
+                          const SizedBox(height: 6),
+                        ],
+                      ],
+                    ),
+                  ],
+                  if (p.secrets.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text('Secrets', style: label),
+                    const SizedBox(height: 4),
+                    // Rust wrote the lines; the labels and hosts in them are the extension's,
+                    // cleaned: plain text in the card's body style.
+                    Column(
+                      key: const ValueKey('extension-secrets'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final m in p.secrets) ...[
                           for (final (i, line) in m.lines.indexed)
                             Text(
                               line,

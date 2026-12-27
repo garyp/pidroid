@@ -213,6 +213,7 @@ void main() {
         digest12: p.digest12,
         capabilities: const [],
         providers: const [],
+        secrets: const [],
         files: p.files,
         diff: p.diff,
         diffTruncated: 0,
