@@ -20,14 +20,12 @@ surprise you.
   change things at `api.github.com` can delete or overwrite a branch through GitHub's API without that card.
 - **The AI deletes files for good.** There is no trash, and a permission to "change or delete" files covers moving
   them too. In its own `/workspace` folder, which is not backed up, the AI deletes without asking.
-- **Tinfoil opens the pages, not your phone, and PiDroid cannot see where they redirect.** If you allow Tinfoil page
-  fetches for longer than once, the AI can have Tinfoil open any page without asking, sending data to any site.
-- **A Tinfoil search that may open pages can send data to any site.** The AI picks the pages, and you see no address
-  before they open, so a steered AI or a harmful page can put what it read, or what you searched for, into one. If you
-  allow these searches for longer than once, this happens without asking.
-- **PiDroid cannot check what a Tinfoil request asks for, because it is encrypted before the check.** That a search
-  opens no pages unless its card said so rests on PiDroid's own code, and neither this nor the page list has been
-  tried against the real service.
+- **Tinfoil can send data to any site.** Tinfoil, not your phone, opens pages for the AI, and PiDroid cannot see
+  where they redirect. For a search that may open pages, you see no address first. A steered AI or a harmful page can
+  put what it read, or what you searched for, into an address. If you allow page fetches or these searches for longer
+  than once, this happens without asking.
+- **PiDroid cannot check what is inside a Tinfoil request,** because it is encrypted before the check. That a search
+  opens no pages unless its card said so rests on PiDroid's own code and has not been tried against the real service.
 - **Your provider key or sign-in opens your whole account there to the AI,** for example the provider's file
   storage, not only its chat models.
 - **"Allow read-only tools without asking" trusts the MCP server.** The server says which tools are read-only, and
@@ -63,8 +61,8 @@ surprise you.
 - **Backups and bug reports can expose secrets.** A backup with keys is only as safe as its passphrase, so choose a
   long one. A bug report holds the whole conversation and PiDroid may miss secrets in it, so read it before you
   share it.
-- **Changes to PiDroid's own code can be lost.** A new change can silently drop earlier ones that it was not built
-  on, an approved change is dropped if it cannot be saved, and a version PiDroid sets aside cannot be turned on
-  again from Settings.
+- **Changes to PiDroid's own code can be lost.** A new change can drop earlier ones that it was not built on (the
+  approval card warns you), an approved change is dropped if it cannot be saved, and a version PiDroid sets aside
+  cannot be turned on again from Settings.
 - **A crash or power cut can repeat an action.** If it comes just after the AI did something, such as calling a
   server, the AI may do it again.

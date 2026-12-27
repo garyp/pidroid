@@ -19,3 +19,9 @@ Scope check of pid-2jly (2026-12-26, from main at 391b3879): every child is clos
 
 docs/release/checklist.md is done through a saved draft release v2.3.0: section 1 (dependencies, tests, data compatibility, changelog, no older draft, version PR) and section 2 (the Release workflow run passes and saves the draft). The owner then tries it and publishes (section 3).
 
+
+## Notes
+
+**2026-12-27T02:14:11Z**
+
+Tested c58cf475 (2026-12-27). The full suite ran at 754b24cc (PR #266) with two flaky reruns; #267 (notices), merged after it, was covered by its PR checks and by the emulator and upgrade builds, not by a second full run. Emulator: all 46/46; all 61 ui journeys passed at least once across runs (share_own_change hit the pid-er1p tunnel drop). UPGRADE TEST PASSED. The licenses page lists lit and validate-color.

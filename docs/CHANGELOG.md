@@ -1,3 +1,65 @@
+## 2.3.0
+
+### For you
+
+**Permissions that changed**
+
+- PiDroid now checks every git push itself. One that would delete or overwrite a branch or tag is sent only if you
+  allowed that, whichever tool or extension makes it. The card names the branch or tag, and says what a lasting Deny
+  blocks. (pid-tdtg, pid-mdii, #265)
+- Reminders and scheduled AI runs, which can cost money, are now allowed separately. An Allow you gave in 2.2.0
+  covers reminders only, so the next AI run asks; a lasting Deny from 2.2.0 still blocks both. (pid-b9p5, #255)
+- Tinfoil's answer-mode web search can now open web pages when the assistant asks for that. The card says so, a
+  permission for plain searches does not cover it, and the result lists the pages Tinfoil reports. This has not been
+  tried against the real service. (pid-0pui, pid-7tsu, #265)
+- An extension can again run its own code around another tool, for example to time or retry it. The tool still gets
+  only what you approved, and anything else the extension does there needs a lasting permission you have already given.
+  Settings → Extensions names the tools it wraps. (pid-mbyo, #228)
+- Pull requests are now made by a separate GitHub tool. Your saved permissions still apply, and opening one asks with
+  one card after the push. (pid-gbuu, pid-2jgo, #261)
+
+**Chat**
+
+- Tool calls and thinking are now one slim line each; tap one to see the details. (pid-7zpp, #246)
+- Prompts and replies show when they were sent; tap for the exact time. (pid-0okq, #249)
+- A new full-screen list shows all your conversations, with title search. (pid-0ec5, #251)
+- A failed or stopped extension command now says so instead of "Done". (pid-j75v, #256)
+- PiDroid tells you when you attach an image on a model that cannot see images. (pid-pu1y, #260)
+
+**Other**
+
+- A long conversation at high or max thinking could get stuck: summarizing older messages failed, and then every
+  later message failed too. This is fixed. (pid-c65p, #266)
+- Some models are gone from the provider lists (several free and small ones on Hugging Face, OpenRouter, OpenCode and
+  Vercel AI Gateway); a conversation that used one asks you to pick another. (pid-c65p, #266)
+- The `delete_file` and `move_file` tools are now `delete` and `move`. Extensions and scripts that use the old names
+  need the new ones. An installed extension with its own `delete`, `move` or `github` tool is turned off, and you are
+  told; its files are kept. (pid-8ljx, pid-adkm, #253, #261)
+- The approval card warns you when a change to PiDroid's own code leaves out an earlier change of yours. The "source
+  folder is behind" Inbox item now clears itself. (pid-xeuj, pid-d25a, pid-rbvd, #257)
+- Long approval and install cards no longer repeat their summary next to the buttons. (pid-js91, #255)
+- PiDroid can now finish a shallow clone of a larger repository, including its own. (pid-b99w, #252)
+- PiDroid is now licensed under Apache-2.0, and the third-party notices in About are complete. (pid-lkix, pid-qd06,
+  pid-khyn, #244, #247, #262)
+
+### For the agent
+
+- A `github` tool opens, updates and finds pull requests. The `git` tool no longer does. (pid-gbuu, #261)
+- `delete_file` and `move_file` are renamed `delete` and `move`. (pid-8ljx, #253)
+- `web_search` has an `open_pages` option (answer mode, off by default), and tool texts no longer say the user is
+  always asked. (pid-0pui, pid-7tsu, #265)
+- Extension guide: `wrapTool` can wrap `execute` on other tools again, within limits. A push that deletes or
+  overwrites needs its own approval, and compressed or signed pushes are refused. (pid-mbyo, pid-tdtg, #228, #265)
+
+### Internal
+
+- Bundled versions changed since 2.2.0: chord, pi-ai, pi-codemode, Pi Durable, pi-mcp and pi-schema 1.12.0.
+  (pid-c65p, #266)
+- The PR checks run locally with `scripts/pr-checks.sh`, and the release build compiles its host tools faster. Only
+  the owner publishes a release. (pid-iqld, pid-1z0z, pid-cgf3, #245, #250)
+- Debug builds on an emulator can use a mock GitHub, with a journey that shares a change to PiDroid's own code.
+  (pid-kvo8, pid-jbtb, #229, #264)
+
 ## 2.2.0
 
 ### For you

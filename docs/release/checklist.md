@@ -83,8 +83,7 @@ both of the owner's steps in one message, as soon as the draft is saved:
 
 1. Try the signed draft on the phone: export a backup, install the APK over the last release, and send a message.
    For 2.3.0 only, also ask it to clone https://github.com/garyp/pidroid into a new folder, show the last commit and
-   commit a small change (with a GitHub token saved while the repository is private): the emulator checks of the shallow
-   clone use a mock GitHub.
+   commit a small change: the emulator checks of the shallow clone use a mock GitHub.
 2. Tap "Publish release" once the agent says the released commit's tests have passed.
 
 A new draft replaces the tried one, so it needs a new phone trial.
