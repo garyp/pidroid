@@ -55,7 +55,8 @@ those components and needs an update for that.
 ## Send the changes to git
 
 Your commits stay in the repository on the phone, and nothing needs a network or an account to install them. To share
-them, push a branch with the `git` tool's `push`. Then open a pull request with the `github` tool:
+them, first `fetch` `origin` (`{url, remote: "origin"}`): until you have, a push from this folder uploads the whole
+source tree, not only your changes. Then push a branch with the `git` tool's `push` and open a pull request with the `github` tool:
 `op: "openPullRequest"` with `repository` (`owner/name`, from `origin`'s address), `head` (the branch you pushed),
 `base` (the default branch, usually `main`), `title` and `body`. To change an open pull request's title or description,
 use `op: "updatePullRequest"` with `repository`, `number`, and `title` and/or `body`; if you don't know the number,

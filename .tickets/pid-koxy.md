@@ -1,6 +1,6 @@
 ---
 id: pid-koxy
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-27T13:05:01Z
@@ -12,3 +12,9 @@ tags: [core, release-2-5]
 
 The working copy /files/repos/pidroid is seeded without remote-tracking refs (core/pidroid-core/src/jsbuild/repo.rs), so isomorphic-git's push finds nothing the remote already has and uploads the whole tree (8.4 MB) for a one-line change; after a fetch (which writes origin/HEAD) the same push is a few KB. Matters for someone sharing a change on mobile data. Options: seed origin/HEAD and origin/main at the shipped commit, or tell the agent to fetch before its first push. Found fixing pid-er1p.
 
+
+## Notes
+
+**2026-12-27T19:55:59Z**
+
+Seeding origin/HEAD would not have helped once main has moved: isomorphic-git's push skips the server's current default-branch tip, which must be present locally. The agent is told to fetch before its first push instead (test: git-http.test.mjs).
