@@ -2,16 +2,21 @@
 id: pid-dzh4
 status: open
 deps: []
-links: [pid-4881]
+links: [pid-4881, pid-tfxo]
 created: 2026-12-22T12:59:18Z
 type: task
 priority: 2
 tags: [release-ci, android, owner, tests]
 ---
-# Run Pixel items 38, 39, 39a and 40 on the 2.1.0 release
+# Check the 2.3.0 release on the phone
 
-The owner installs the released 2.1.0 APK over 2.0.0 (data is kept: the policy.db and surfaces.db migrations run on a real phone) and runs ui/android/README.md items 38, 39, 39a and 40 (docs/release/checklist.md section 3).
+The owner checks the published 2.3.0 APK on the Pixel (`docs/release/checklist.md` section 4, "On the Pixel"; owner, 2026-12-27: "I published 2.3.0. I'll do the tests on the published version."). Install it over 2.2.0, without uninstalling, so the data is kept.
 
+- The update over 2.2.0: the app opens, with conversations, saved keys and lasting answers still there, and a message gets a reply.
+- `ui/android/README.md` items 38, 39, 39a and 40. Skip item 40's "Uninstall" step: it deletes the app's data.
+- Ask PiDroid to clone https://github.com/garyp/pidroid into a new folder, show the last commit, commit a small change and push it to a throwaway branch (the emulator checks use a mock GitHub).
+- With a real Tinfoil key: an answer-mode web_search without page opening, one with page opening, and the fetch card (details in pid-tfxo).
+- A "source folder is behind" Inbox item left by 2.2.0 goes away once the folder is current.
 
 ## Notes
 
@@ -34,3 +39,7 @@ Owner, 2026-12-25: tried the back gesture several times with the composer open i
 **2026-12-25T09:20:45Z**
 
 Owner, 2026-12-25, on 2.1.0: the item 40 check (old history, a reply with the saved key, a write allowed once) worked fine. 39a: no overlay app installed, so not run yet; an app opened as a bubble stayed visible over the shielded screens, which is expected (System UI draws bubbles, setHideOverlayWindows does not hide them, and a tap on one goes to the bubble, not through it). Items 38, 39 and 39a stay open.
+
+**2026-12-27T11:25:57Z**
+
+2026-12-27: retitled from the 2.1.0 Pixel check to 2.3.0 (published 2026-12-27). Carried over: items 38, 39 and 39a have not been run on any release; item 40's check passed on 2.1.0 (2026-12-25) and is run again for each release.
