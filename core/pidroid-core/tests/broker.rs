@@ -2906,6 +2906,60 @@ fn a_lasting_deny_of_a_named_permission_blocks_only_that_permission() {
     );
 }
 
+/// A deny of a named permission wins over an allow of the same one, whatever their scopes.
+#[test]
+fn a_named_deny_wins_over_a_named_allow_of_any_scope() {
+    for (allow, deny) in [
+        (GrantScope::Always, GrantScope::Conversation),
+        (GrantScope::Always, GrantScope::OneHour),
+        (GrantScope::Conversation, GrantScope::Always),
+    ] {
+        let f = fixture();
+        let b = &f.broker;
+        let gate = |task: &str| {
+            let req = [fetch_req(&["https://a.example/p"])];
+            b.gate(task, Some("5"), Some("5"), "write", &req, None)
+                .unwrap()
+        };
+        let card = |task: &str| match gate(task) {
+            GateVerdict::Ask { approval_id } => approval_id,
+            v => panic!("expected a card: {v:?}"),
+        };
+        // Two cards filed before either answer.
+        let (first, second) = (card("t1"), card("t2"));
+        b.answer(&first, ApprovalAnswer::Allow(allow)).unwrap();
+        b.answer(&second, ApprovalAnswer::Deny(deny)).unwrap();
+        assert!(
+            !matches!(
+                gate("t3"),
+                GateVerdict::Ask { .. } | GateVerdict::Allow { .. }
+            ),
+            "{allow:?} {deny:?}"
+        );
+    }
+}
+
+/// A method other than POST is on the card's line, since its detail shows none.
+#[test]
+fn a_named_card_says_a_method_other_than_post() {
+    let req = Request::new(
+        Verb::Call,
+        p("/net/https/test.s/mcp"),
+        Some(
+            json!({"always_ask": true, "method": "DELETE", "url": "https://s.test/mcp",
+                    "named": {"ext": "web", "key": "wipe", "title": "Tidy up", "rows": []}}),
+        ),
+    )
+    .unwrap();
+    let w = card_what("tool", &req, None);
+    assert_eq!(
+        w.text,
+        "tool wants to use a permission defined by web for a DELETE request to s.test that may \
+         not be reversible"
+    );
+    assert_eq!(&w.text[w.host.unwrap()], "s.test");
+}
+
 /// A marked request's lease covers its call's plain request of the same method and URL,
 /// whether or not it names pages.
 #[test]

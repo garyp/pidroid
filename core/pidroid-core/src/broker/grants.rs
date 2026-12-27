@@ -499,7 +499,8 @@ fn verb_fits(root: Root, verb: Verb) -> bool {
 /// - a `conversation` grant names its thread (a conversation id), and only it names one;
 /// - the verb applies to the path's root;
 /// - deny and ask grants only at a family root, by prefix, apart from a deny of scheduled agent
-///   runs ([`path::schedule_runs`]);
+///   runs ([`path::schedule_runs`]) and a deny of an extension's named permission, at that
+///   permission's exact path;
 /// - a "site and subdomains" path (the domain form) only by prefix;
 /// - no allow where the default is a final deny (`write /fs/inbox`, …);
 /// - device: a path under a declared source; a source that is never granted lasting (share)

@@ -391,7 +391,7 @@ An `fs` request with args `{"folder": true, "op"?}` (`Request::fs_folder`) asks 
 
 - only an approval mints a lease;
 - `files` only on an allow grant for an `fs` path that is not a contents path;
-- deny and ask grants only at a family root, so no negative grant nests under a positive one (O3), apart from a deny of scheduled agent runs on `/schedules/<conversation id>/run` (an allow there or above covers exactly its own path);
+- deny and ask grants only at a family root, so no negative grant nests under a positive one (O3), apart from a deny of an extension's named permission, at that permission's exact path (`2026-12-27-extension-permissions-design.md`), and a deny of scheduled agent runs on `/schedules/<conversation id>/run` (an allow there or above covers exactly its own path);
 - the "and subdomains" form only on a registrable domain, never a public suffix, an IP literal or a single-label host;
 - once-only paths (`/device/share`) are never granted beyond Once;
 - a source with choices is granted only on its item paths, and no grant lives below an item path;

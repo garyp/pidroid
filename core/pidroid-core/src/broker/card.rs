@@ -239,14 +239,20 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
     match (host, req.named()) {
         (Some(host), Some(named)) => {
             let at = &text[host];
+            // The card has no method field, so a method other than POST is said here: an
+            // allow runs the plain request of this method and URL.
+            let request = match req.method() {
+                Some(m) if m != "POST" => format!("a {m} request"),
+                _ => "a request".to_owned(),
+            };
             let lead = match pinned {
                 Some(_) => format!(
-                    "use a permission defined by {} for a request to a device on your local \
+                    "use a permission defined by {} for {request} to a device on your local \
                      network, ",
                     named.ext
                 ),
                 None => format!(
-                    "use a permission defined by {} for a request to ",
+                    "use a permission defined by {} for {request} to ",
                     named.ext
                 ),
             };
