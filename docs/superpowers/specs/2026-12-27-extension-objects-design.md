@@ -86,14 +86,21 @@ one"). The type is `Extension & PiDroidParts`, so a clash of types fails the typ
 `setSlot`, `updateSlot` and `ask` stay in `pidroid:ui`: they are calls made while something runs.
 `registerCommand` and `onAction` leave the module.
 
-`package.json` stays as it is. Rust reads it before any code runs, and the install card and capability checks rest on
-it.
+`package.json` stays as it is. Everything Rust reads before code runs stays there (`capabilities`, `declares`,
+`secrets`, `providers`, `toolViews`, `askerName`, `renamedTools`), and the install card and capability checks rest on
+it. `providers` and `permissions` on the object are checked against `pidroid.providers` and `pidroid.declares` as
+today. A slot in `slots` passes the same checks and attribution as `setSlot`. No field is for built-ins only.
+
+There is no start or stop field. The built-ins whose functions the harness calls (`prime`, `stop`, `changed`: skills,
+prompt-templates, mcp-http, codemode, conversation-meta) are core. A lifecycle field waits until an extension needs
+one.
 
 ### 4.2 Loading
 
-- An entry's **default export** is the extension object. Exports are not scanned. A default export that is a plain
-  Pi Durable extension is accepted as one with no PiDroid parts: it is upstream's own current style, not the old one. A manifest may still list
-  several entries; their objects are joined as today, and a command, provider or `onAction` given twice is refused.
+- An entry's **default export** is the extension object; a plain Pi Durable extension is one with no PiDroid parts.
+  With no default export, one exported plain extension is accepted, as today, so tool-only extensions keep working. A
+  manifest may still list several entries; their objects are joined as today, and a command, provider or `onAction`
+  given twice is refused.
 - `installExtension` checks everything, then swaps in the Pi Durable extension, the handlers, the providers and the
   declarations together. A refused version leaves the old one whole. `forgetExtensionUi` and the handler maps filled
   at load go away.
@@ -103,9 +110,10 @@ it.
 ### 4.3 Built-ins and core
 
 Built-ins use the same function and object (owner decision 35), and `installBuiltin` takes it. `status-line` declares
-its segment in `slots`, so `boot` stops naming it. Task kinds and the extensions the runtime makes while running (MCP
+its segment in `slots`, so `boot` stops naming it (whether `status-line`, which opens the model picker, stays an
+extension at all is pid-a2ta's question). Task kinds and the extensions the runtime makes while running (MCP
 servers) are core and stay plain Pi Durable extensions. Which built-ins are core is pid-a2ta's question; this design
-does not depend on the answer. APIs that survey finds missing are added as fields or `pidroid:*` modules.
+does not depend on the answer. The module APIs that survey finds missing are separate tickets.
 
 ### 4.4 Test sandbox and agent docs
 
@@ -117,15 +125,17 @@ does not depend on the answer. APIs that survey finds missing are added as field
 ### 4.5 Installed extensions on update
 
 `INTERFACE_VERSION` goes up, so every installed extension is re-tested at the first start after the update, as for any
-bundle update. One written in the old style fails to load and is turned off. The notice says why in plain words: "<name>
-was written for an older PiDroid. Ask the assistant to update it." Its files and versions are kept, so
-`edit_extension` can rewrite it. The release notes name the break.
+bundle update. A tool-only extension (a plain Pi Durable export) keeps working: upstream's own style is not the old
+PiDroid style, and the data rule asks us not to break what we need not. This narrows the ticket's "the old style gets
+no support" to the PiDroid parts, and is put to the owner with §3.
 
-The notice shows in the Inbox and on the extension's row in Settings. An extension exported by name only, with no
-default export, gets a notice that says to export it as the default.
+An extension that calls `registerCommand`, `onAction` or a top-level `setSlot`, or exports a `Provider` or
+`permissions` by name, needs a rewrite. It is turned off, never loaded with those parts silently missing. The notice,
+in the Inbox and on the extension's row in Settings, says: "<name> was written for an older PiDroid. Ask the assistant
+to update it." Its files and versions are kept, so `edit_extension` can rewrite it. The release notes name the break.
 
 Acceptance for the build: an old-style extension from the 2.4.0 fixture is turned off with the notice, the assistant
-rewrites it offline from the bundled docs (owner decision 34), and it turns on again.
+rewrites it offline from the bundled docs (owner decision 34), and it turns on again. A tool-only one stays on.
 
 No stored format changes: tool stamps, grants, secrets and versions are as before. Runs waiting on an old version's
 dialog end, as on any version change.
