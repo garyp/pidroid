@@ -19,7 +19,7 @@ function git(cwd, ...args) {
 /**
  * Starts the server. `repos` names the bare repositories to create, served at `<url>/<name>.git`. `seed(dir)`, if given,
  * may add more files to each repository's working tree before the seed commit. With `from`, a git directory or work
- * tree, each repository is a copy of it instead, its `main` at that repository's `HEAD`.
+ * tree, each repository is a copy of its checked-out branch instead, with `main` at that repository's `HEAD`.
  * Returns `{ url, requests, refs(repo), close() }`; `requests` records `{ method, url, headers }` for every request.
  */
 export async function startGitServer({ repos, seed, from }) {
@@ -27,7 +27,7 @@ export async function startGitServer({ repos, seed, from }) {
   for (const name of repos) {
     const bare = path.join(root, `${name}.git`);
     if (from === undefined) git(root, "init", "--bare", "--initial-branch=main", bare);
-    else git(root, "clone", "--bare", from, bare);
+    else git(root, "clone", "--bare", "--single-branch", "--no-tags", from, bare);
     git(bare, "config", "http.receivepack", "true");
     if (from !== undefined) {
       git(bare, "update-ref", "refs/heads/main", git(from, "rev-parse", "HEAD").trim());

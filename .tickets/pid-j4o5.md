@@ -1,6 +1,6 @@
 ---
 id: pid-j4o5
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-27T02:14:10Z
@@ -29,3 +29,7 @@ No journey runs before the script's own launch, or the script's launch starts fr
 **2026-12-27T11:02:23Z**
 
 Product ranking, 2026-12-27 (2.3.0 retrospective): in 2.4.0. P2, with pid-er1p, before the 2.4.0 release checks.
+
+**2026-12-27T13:05:01Z**
+
+Fixed: the UI test APK registers no test until the driver opens pidroid-debug://ui-go (debug build only), so the start run.cloud makes on install runs nothing. Checked on a run.cloud emulator with 90 s between create and the script's first step: that start logged only 'waiting for ui-go' and no test line; the journeys then passed from unused data.

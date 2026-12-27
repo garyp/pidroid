@@ -11,6 +11,7 @@ last-checked: 2026-12-26
 - For GitHub: run `scripts/emulator/mock-github.mjs`, open `pidroid-debug://github-mock?port=<TUNNEL port>`, restart
   the debug app, and save `dummy-token` under Settings → Secrets (type it: Control+V did not paste into that field).
 - The GitHub tools are only reachable from a script: `pidroid-call:codemode` with `await tools.git(...)`.
-- The tunnel runs over adb, and a large upload through it (share_own_change's first push, 8 MB) sometimes drops the adb
-  transport: the app reports "connection closed before message completed" and logcat has
-  "adbd: ... connection terminated: write failed" just before it (pid-er1p). Rerun; it is not the app.
+- The tunnel runs over adb, and a large upload through it (8 MB) sometimes drops the adb transport: the app reports
+  "connection closed before message completed" and logcat has "adbd: ... connection terminated: write failed" just
+  before it. It is not the app. Keep uploads small: a push from the seeded working copy sends the whole tree (8 MB)
+  until a `fetch` has set `origin/HEAD`, which `share_own_change` does first (2026-12-27).

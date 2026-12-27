@@ -1,6 +1,6 @@
 ---
 id: pid-er1p
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-26T18:21:16Z
@@ -34,3 +34,7 @@ Recurred in the 2.3.0 release checks (share_own_change, 2026-12-27) and passed o
 **2026-12-27T11:02:23Z**
 
 Product ranking, 2026-12-27 (2.3.0 retrospective): in 2.4.0. Raised to P2 with pid-j4o5: both forced journey reruns in the 2.3.0 release checks, so fix both before the 2.4.0 release checks.
+
+**2026-12-27T13:05:01Z**
+
+Fixed: share_own_change fetches before it pushes, so the push sends about 11 KB instead of 8.4 MB (the seeded folder has no origin/HEAD, so the whole tree went up) and the adb link no longer gets the upload that dropped it. The drop itself is run.cloud's adb tunnel, not fixable here. The journey's checks are unchanged; it no longer sends a large pack through the app's egress. The mock serves only the checkout's branch, so the fetch stays small. 4 of 4 full runs passed, no 'write failed' in logcat. Product follow-up filed: pid-koxy.

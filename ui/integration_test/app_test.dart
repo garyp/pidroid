@@ -1,7 +1,7 @@
 // The emulator UI test (plan 1c Task 10): the real app on the real core, in the debug build
 // (the in-app mock provider answers every turn). Run with `scripts/emulator-selftest.sh ui`,
-// which builds this file as the APK's entry point, launches the app and reads the `PidroidTest`
-// lines from logcat. Journey audit 2026-12-07 Part 1 dropped or moved to Rust and widget tests
+// which builds this file as the APK's entry point, opens `pidroid-debug://ui-go`, launches the app
+// and reads the `PidroidTest` lines from logcat (without that link no test runs). Journey audit 2026-12-07 Part 1 dropped or moved to Rust and widget tests
 // the journeys that tested corner cases only (docs/testing/user-journeys.md, Coverage).
 //
 // The tests run in order on one data directory (a fresh install), and each sets up what it needs
@@ -87,6 +87,11 @@ const _afterExport = '$_filesDir/pidroid/vfs/files/after-export.txt';
 /// Written before a test ends its process ([handOver]): the counts so far, the test whose
 /// continuation the next start runs, and what that continuation reads.
 final _pendingFile = File('$_filesDir/selftest/ui-pending.json');
+
+/// Written by `pidroid-debug://ui-go`, which the run's driver opens before its own launch of
+/// the app. A start without it (run.cloud opens the app as it installs it) runs no test, so the
+/// run's journeys begin on data no journey has touched.
+final _goFile = File('$_filesDir/selftest/ui-go');
 
 /// At a start after a test ended the process: that test, until it is registered again (with its
 /// continuation); the tests before it ran in the earlier process and are not registered.
@@ -1980,6 +1985,11 @@ const _journeyB = String.fromEnvironment(
 void restoreMain() => app.restoreMain();
 
 void main() {
+  if (!_goFile.existsSync() && !_pendingFile.existsSync()) {
+    // Not a `PidroidTest` line: the driver counts those as the run's own output.
+    debugPrint('ui journeys: waiting for pidroid-debug://ui-go');
+    return;
+  }
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   configureLiveBinding(binding);
   // The same startup as main(): the Rust core (already loaded by the JNI init), the charts catalog, the
@@ -6015,6 +6025,9 @@ describe("$name", () => {
     await answerWithoutCard(tester, before, '- git:');
     Future<void> git(String op, Map<String, Object?> args) async =>
         callAllowing(tester, 'git', {'op': op, 'dir': repo, 'args': args});
+    // As a clone has it: with `origin/HEAD` known, a push sends only what the remote lacks. Without it the push
+    // uploads the whole tree, and an upload that large through the run's tunnel drops the emulator's adb link.
+    await git('fetch', {'remote': 'origin', 'tags': false});
     await git('listTags', {});
     final tag = RegExp(r'pidroid-base-[0-9a-f]{12}')
         .firstMatch(toolOutput('git'))

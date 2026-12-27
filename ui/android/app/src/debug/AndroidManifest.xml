@@ -40,6 +40,7 @@
                      continues) without opening MainActivity and without running a suite. -->
                 <data android:scheme="pidroid-debug" android:host="resume" />
                 <data android:scheme="pidroid-debug" android:host="github-mock" />
+                <data android:scheme="pidroid-debug" android:host="ui-go" />
             </intent-filter>
         </activity>
         <!-- Journey J47: a fake Anytype bridge in this APK (app.pidroid.debug.anytype). Debug
