@@ -4434,6 +4434,8 @@ impl crate::jsbuild::InstallHost for AgentHost {
             log::error!(target: "pidroid::agent", "reloading secrets for the new build: {e}");
         }
         let generation = self.parts.read().await.generation;
+        // A boot that fails after a commit did says nothing about the code.
+        let failed_commits = s.diag.commit_failures();
         let restarted = restart(
             self.parts.clone(),
             self.settings.clone(),
@@ -4443,7 +4445,10 @@ impl crate::jsbuild::InstallHost for AgentHost {
         .await;
         // The built-ins' tool views came from the build: whoever reads them reads them again.
         s.extensions.touch();
-        restarted.map_err(|e| failure(e.to_string(), false))
+        restarted.map_err(|e| {
+            let storage = s.diag.commit_failures() != failed_commits;
+            failure(e.to_string(), storage)
+        })
     }
 }
 

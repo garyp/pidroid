@@ -71,6 +71,8 @@ pub struct Diag {
     /// A `storage_failed` report arrived during the current recovery attempt: its boot failed
     /// even if the boot call itself resolved.
     failed_in_recovery: AtomicBool,
+    /// Commits to the watched database that failed, ever.
+    commit_failures: AtomicU32,
     /// Test hook: commits to the watched database still to fail (`u32::MAX`: all).
     #[cfg(feature = "test-hooks")]
     fail_commits: AtomicU32,
@@ -90,6 +92,7 @@ impl Diag {
             }),
             wake: Notify::new(),
             failed_in_recovery: AtomicBool::new(false),
+            commit_failures: AtomicU32::new(0),
             #[cfg(feature = "test-hooks")]
             fail_commits: AtomicU32::new(0),
             #[cfg(feature = "test-hooks")]
@@ -269,9 +272,17 @@ impl Diag {
             .is_ok()
     }
 
+    /// How many commits to the watched database have failed: a start that fails with more of them failed on storage.
+    pub(crate) fn commit_failures(&self) -> u32 {
+        self.commit_failures.load(Ordering::Relaxed)
+    }
+
     /// The outcome of a commit to the watched database. The first success while `Running`
     /// resets the attempt count.
     pub(crate) fn committed(&self, ok: bool) {
+        if !ok {
+            self.commit_failures.fetch_add(1, Ordering::Relaxed);
+        }
         if ok {
             self.status.send_if_modified(|s| {
                 let reset = s.state == AgentState::Running && s.attempts > 0;

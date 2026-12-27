@@ -2101,3 +2101,20 @@ async fn moving_the_branch_leaves_the_replay_alone() {
     assert_eq!(notices[0]["current"], false);
     within("close", agent.close()).await.unwrap();
 }
+
+/// A restart that fails because storage does says nothing about the code, so the version stays turnable on.
+#[tokio::test]
+async fn a_restart_that_fails_on_storage_does_not_set_the_version_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), Vec::new(), Build::Base).await;
+    let id = install_empty_generation(dir.path());
+    set_offline_base(dir.path());
+    rig.agent.debug_fail_storage_commits_always(u32::MAX);
+    let failed = within("switch", rig.agent.set_js_generation(Some(id))).await;
+    assert!(failed.is_err(), "the restart failed");
+    assert_eq!(list_generations(dir.path())[0].parked, None, "{failed:?}");
+}
+
+fn set_offline_base(dir: &Path) {
+    GenerationStore::open(dir).unwrap().activate(None).unwrap();
+}
