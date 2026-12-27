@@ -15,8 +15,8 @@
     "gen:builtins": "node scripts/gen-builtins.mjs"
   },
   "dependencies": {
-    "@a2ui/agent": "0.4.0",
-    "@a2ui/web_core": "0.18.0",
+    "@a2ui/agent": "0.4.1",
+    "@a2ui/web_core": "0.19.1",
     "@earendil-works/chord": "1.12.0",
     "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-codemode": "1.12.0",
