@@ -22,9 +22,12 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
     app.set_ui_visible(true);
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     // A bidi override the user typed comes back in no excerpt.
-    within("submit", app.submit_text("plant\u{202e} the medlar", vec![]))
-        .await
-        .unwrap();
+    within(
+        "submit",
+        app.submit_text("plant\u{202e} the medlar", vec![]),
+    )
+    .await
+    .unwrap();
 
     let found = within("reply", app.search_conversations("THERE hello"))
         .await
@@ -41,7 +44,9 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
     assert!(titled.hits.is_empty(), "{titled:?}");
 
     for none in ["", "   ", "absent", &"x".repeat(201)] {
-        let found = within("none", app.search_conversations(none)).await.unwrap();
+        let found = within("none", app.search_conversations(none))
+            .await
+            .unwrap();
         assert!(found.hits.is_empty(), "{none:?}: {found:?}");
     }
     within("shutdown", app.shutdown()).await.unwrap();
