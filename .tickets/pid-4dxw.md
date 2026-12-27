@@ -6,7 +6,7 @@ links: []
 created: 2026-12-26T17:07:51Z
 type: feature
 priority: 3
-tags: [core, runtime-js, ux]
+tags: [core, runtime-js, ux, release-2-4]
 ---
 # Tell the assistant when its code change leaves out an earlier one
 

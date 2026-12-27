@@ -7,7 +7,7 @@ created: 2026-12-27T02:27:06Z
 type: task
 priority: 1
 parent: pid-sov5
-tags: [phase-10, design, security, release-2-4]
+tags: [phase-10, design, security, release-2-5]
 ---
 # Design request inspectors on the trusted side
 

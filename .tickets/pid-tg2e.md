@@ -8,18 +8,20 @@ type: epic
 priority: 1
 tags: [release-2-4]
 ---
-# Packages on the phone and the trusted-side design (2.4.0)
+# Extensions own their permissions, and new abilities (2.4.0)
 
-The release after 2.3.0. Owner decision (2026-12-27): asked whether to move the signed trusted side (pid-sov5) up, with pid-8far in the next release after 2.3.0 and the design started alongside it, the owner answered "Yes let's do that".
+The release after 2.3.0. Owner (2026-12-27): "For 2.4.0 plan some work that is meaningful (not only bug fixes and leftover follow-ups) but doesn't need my input upfront. The rest can be bumped to 2.5.0." This replaces the earlier plan for this release; the work that starts with an owner brainstorm (pid-8far, the trusted-side design pid-32cv, pid-jlvo, pid-97de) is in the 2.5.0 epic.
 
-Scope:
-- pid-8far, Phase 9: upgrading npm packages on the phone. Built in this release. It keeps its own phase epic; its children carry the tag release-2-4 as well as phase-9.
-- The design of pid-sov5, Phase 10: the signed trusted side (the design ticket under that epic). Brainstorm and spec only, with the architect. The build of pid-sov5 is not scheduled.
-- Other tickets added to this release carry the tag release-2-4. The rest of the scope is proposed in the product thread and recorded here once agreed.
+Lanes, which can run in parallel. Tickets carry the tag release-2-4.
+- Extensions own their permissions (owner direction, 2026-12-27; owner decision 35): remove the Rust push check, then pid-jcr9, pid-nwc3, pid-ntoq, in that order. pid-a2ta (the survey of built-ins, Rust side included) runs beside it with the architect, and pid-r9bs is a small fix in the same tool.
+- Past conversations: pid-n7fh (owner observation).
+- Skills from a git URL: pid-vl6x (owner observation).
+- Questions and the Inbox: pid-qyw0 (agent questions), then pid-dzvp and pid-liy3.
+- Own code: pid-4dxw.
+- Dependencies: pid-4ny3 and the recheck of pid-jgtp, when PR 276's tickets are on main.
 
-Pre-merge testing stays lean (AGENTS.md, Testing cadence). Tag: release-2-4.
+Rules for every lane: a new ability is built as a standalone extension on the public extension APIs where it can be (owner decision 35); where it would need a special permission in Rust, agree it with the permissions lane first. Open questions are decided by the lane, recorded, and shown to the owner at the end (AGENTS.md, Autonomy between phases). Pre-merge testing stays lean (AGENTS.md, Testing cadence). The gate for the release is the permissions lane up to pid-nwc3, with its migration from 2.3.0.
 
 ## Acceptance Criteria
 
-pid-8far is released, the trusted-side design is written and reviewed by the architect and the owner, and the other agreed tickets are done or moved out with a note.
-
+The gate tickets are done, the other lanes' tickets are done or moved out with a note, and the release checklist passes.

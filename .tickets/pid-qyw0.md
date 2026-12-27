@@ -6,7 +6,7 @@ links: []
 created: 2026-12-03T23:10:01Z
 type: feature
 priority: 2
-tags: [core, ui]
+tags: [core, ui, release-2-4]
 ---
 # Agent questions
 

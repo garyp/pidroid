@@ -7,7 +7,7 @@ created: 2026-12-26T17:00:37Z
 type: bug
 priority: 3
 parent: pid-2jly
-tags: [core, ui, ux, conversation-and-approvals]
+tags: [core, ui, ux, conversation-and-approvals, release-2-4]
 ---
 # Show runs Durable ends itself as failed in the run row
 

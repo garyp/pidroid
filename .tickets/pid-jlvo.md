@@ -6,7 +6,7 @@ links: []
 created: 2026-12-26T09:09:39Z
 type: feature
 priority: 2
-tags: [runtime-js, core, design, owner-observations]
+tags: [runtime-js, core, design, owner-observations, release-2-5]
 ---
 # Define a PiDroid extension as an object that the harness registers
 

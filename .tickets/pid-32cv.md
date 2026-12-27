@@ -7,7 +7,7 @@ created: 2026-12-27T01:50:30Z
 type: task
 priority: 1
 parent: pid-sov5
-tags: [phase-10, design, security, release-2-4]
+tags: [phase-10, design, security, release-2-5]
 ---
 # Design the signed trusted side: brainstorm and spec
 
@@ -25,3 +25,7 @@ A spec in docs/superpowers/specs, reviewed by the architect and approved by the 
 **2026-12-27T02:27:06Z**
 
 2026-12-27: pid-1at8 (request inspectors) is part of this design. Owner question to settle here: keep the Rust push guard until the trusted side exists (architect and product manager both recommend keeping it), or remove it once pid-nwc3 lands and accept the 2.2.0 limit again.
+
+**2026-12-27T02:38:15Z**
+
+Owner (2026-12-27): moved to 2.5.0 (epic pid-brni), since it starts with a brainstorm with the owner. The push-guard question is settled: the owner had it removed from Rust (pid-2qwm), accepting enforcement only for code going through the extension.

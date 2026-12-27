@@ -6,7 +6,7 @@ links: [pid-xc34]
 created: 2026-12-20T16:23:11Z
 type: feature
 priority: 2
-tags: [runtime-js, core, security, owner-observations]
+tags: [runtime-js, core, security, owner-observations, release-2-4]
 ---
 # Let the agent search and read past conversations, with approval
 

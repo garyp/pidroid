@@ -6,7 +6,7 @@ links: []
 created: 2026-12-25T23:51:57Z
 type: bug
 priority: 2
-tags: [runtime-js, ux]
+tags: [runtime-js, ux, release-2-4]
 ---
 # Say which pull request is being edited when updatePullRequest gets no url
 
