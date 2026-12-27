@@ -1,6 +1,6 @@
 ---
 id: pid-jlvo
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-26T09:09:39Z
@@ -49,3 +49,7 @@ Owner, 2026-12-26, answering open question 4: 'I'm ok requiring a refactor of ex
 **2026-12-27T19:45:38Z**
 
 Architect's survey (pid-a2ta, section 3): decide here whether status-line is an extension with a declared slot or core.
+
+**2026-12-27T22:33:00Z**
+
+Owner, 2026-12-27, on the decision card 'Should a PiDroid extension wrap the Pi Durable one, or take it?': chose 'Wrap it'. Design: docs/superpowers/specs/2026-12-27-extension-objects-design.md (reviewed by architect and product manager). Its reading that tool-only plain Pi Durable extensions keep working was told to the owner, who can widen the break. Build: pid-w3eh.
