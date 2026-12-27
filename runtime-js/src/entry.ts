@@ -60,6 +60,7 @@ export {
   answerRun,
   abortRuns,
   liveRuns,
+  liveToolCalls,
   debugReport,
   blockedTasks,
   abortBlockedTasks,

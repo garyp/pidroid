@@ -1,0 +1,102 @@
+{
+ "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+ "components": [
+  {
+   "id": "root",
+   "component": "Column",
+   "children": [
+    "question",
+    "option_0",
+    "option_1",
+    "field",
+    "send"
+   ]
+  },
+  {
+   "id": "question",
+   "component": "Text",
+   "text": "Which colour?"
+  },
+  {
+   "id": "option_0",
+   "component": "Button",
+   "child": "option_0_label",
+   "action": {
+    "event": {
+     "name": "choose",
+     "context": {
+      "index": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "option_0_label",
+   "component": "Text",
+   "text": "red"
+  },
+  {
+   "id": "option_1",
+   "component": "Button",
+   "child": "option_1_label",
+   "action": {
+    "event": {
+     "name": "choose",
+     "context": {
+      "index": 1
+     }
+    }
+   }
+  },
+  {
+   "id": "option_1_label",
+   "component": "Text",
+   "text": "green"
+  },
+  {
+   "id": "field",
+   "component": "TextField",
+   "label": "Or answer in your own words",
+   "value": {
+    "@path": "/value"
+   }
+  },
+  {
+   "id": "send",
+   "component": "Button",
+   "child": "send_label",
+   "action": {
+    "event": {
+     "name": "send",
+     "context": {
+      "value": {
+       "@path": "/value"
+      }
+     }
+    }
+   },
+   "checks": [
+    {
+     "condition": {
+      "@call": "regex",
+      "args": {
+       "value": {
+        "@path": "/value"
+       },
+       "pattern": "\\S"
+      }
+     },
+     "message": " "
+    }
+   ]
+  },
+  {
+   "id": "send_label",
+   "component": "Text",
+   "text": "Send"
+  }
+ ],
+ "data": {
+  "value": ""
+ }
+}

@@ -7,6 +7,7 @@ import app.pidroid.DebugHooks
 import app.pidroid.lifecycle.UserStop
 import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.notify.AwakeNotifier
+import app.pidroid.notify.QuestionNotifier
 import org.json.JSONObject
 import java.io.File
 
@@ -33,6 +34,7 @@ object Core {
         if (ready) return
         // Before the core can report approvals: the foreground/background switch (J4).
         ApprovalNotifier.register(app)
+        QuestionNotifier.register(app)
         val mockOrigin = DebugHooks.beforeInit(app)
         val config = JSONObject()
             .put("dataDir", dataDir(app).path)

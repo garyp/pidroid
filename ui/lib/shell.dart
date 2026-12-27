@@ -328,7 +328,12 @@ class _PidroidShellState extends State<PidroidShell> {
     final current = _current;
     if (current == null) return;
     _slotsSub = _gateway.uiSlots(current).listen((s) {
-      if (s.conversationId == _current) setState(() => _slots = s);
+      if (s.conversationId != _current) return;
+      // A dialog takes the composer's place: a keyboard left up would cover part of it.
+      if (s.customInput != null && _slots?.customInput == null) {
+        FocusManager.instance.primaryFocus?.unfocus();
+      }
+      setState(() => _slots = s);
     }, onError: (Object _) {});
   }
 
@@ -336,7 +341,8 @@ class _PidroidShellState extends State<PidroidShell> {
   UiCustomInput? get _customInput =>
       _tab == ShellTab.chat ? _slots?.customInput : null;
 
-  /// Cancels [input] (its close button, or Back): the run's dialog resolves with nothing. A
+  /// Cancels [input] (its close button, or Back on an extension's dialog): the dialog
+  /// resolves with nothing. A
   /// refusal (answered meanwhile, or the run ended) is not reported: Rust's next push shows
   /// what is current.
   Future<void> _cancelCustomInput(UiCustomInput input) async {
@@ -759,6 +765,7 @@ class _PidroidShellState extends State<PidroidShell> {
       gateway: _gateway,
       host: widget.host,
       onOpenConversation: (id) => _route('chat:$id'),
+      openUrl: _openSurfaceLink,
     ),
     ShellTab.chat =>
       _status.status != 'running'
@@ -821,8 +828,10 @@ class _PidroidShellState extends State<PidroidShell> {
     // Home, and Home leaves the app. A PopScope that cannot pop vetoes the route's pop before
     // its local history (the drawer's entry) is asked (`ModalRoute.popDisposition`), so it
     // can pop while the drawer is open.
-    // A run's dialog on Chat takes Back first: it is cancelled, and Chat stays.
-    final custom = _customInput;
+    // A run's dialog on Chat takes Back first: it is cancelled, and Chat stays. A tool's
+    // question does not: Back leaves it waiting, and only its close button dismisses it.
+    final shown = _customInput;
+    final custom = shown?.fromTool ?? true ? null : shown;
     return PopScope(
       canPop: _tab == ShellTab.home || _drawerOpen,
       onPopInvokedWithResult: (didPop, _) {

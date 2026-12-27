@@ -10,7 +10,9 @@ use crate::broker::path::{Match, Root, Verb};
 use crate::broker::{ApprovalAnswer, Grant, GrantKind, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
-use crate::ui::api::types::{UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice};
+use crate::ui::api::types::{
+    UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion,
+};
 
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -613,6 +615,27 @@ pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
         .collect();
     let more = pending.len().saturating_sub(MAX_NOTIFIED);
     serde_json::json!({ "approvals": list, "more": more }).to_string()
+}
+
+/// The question notifications for Android (`HostBridge.showQuestions`):
+/// `{"questions":[{"id","conversationId","title"}]}`, the newest [`MAX_NOTIFIED`] waiting
+/// questions (the Inbox lists them all). `id` is one question's own (run and dialog number);
+/// the title names who asks, and the question's text, the model's words, is never in a
+/// notification.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn question_notification_json(questions: &[UiQuestion]) -> String {
+    let list: Vec<serde_json::Value> = questions
+        .iter()
+        .take(MAX_NOTIFIED)
+        .map(|q| {
+            serde_json::json!({
+                "id": format!("{}:{}", q.input.run_id, q.input.n),
+                "conversationId": q.conversation_id,
+                "title": format!("{} has a question", q.input.asker),
+            })
+        })
+        .collect();
+    serde_json::json!({ "questions": list }).to_string()
 }
 
 /// The answer of an approval notification's action (JNI `answerApproval`): `scope` is `once`,

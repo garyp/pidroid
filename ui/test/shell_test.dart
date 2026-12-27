@@ -34,6 +34,7 @@ const tripAndGroceries = [
 ];
 
 UiInbox twoApprovals() => UiInbox(
+  questions: const [],
   approvals: [
     for (final id in ['a1', 'a2'])
       UiApproval(
@@ -301,6 +302,7 @@ void main() {
     await goTo(tester, 'Inbox');
     gateway.inboxController.add(
       UiInbox(
+        questions: const [],
         approvals: [fsApproval(conversationId: '5')],
         notices: const [],
         extensions: const [],

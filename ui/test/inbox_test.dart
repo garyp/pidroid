@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
+import 'package:pidroid/inbox/inbox_waiting.dart';
 import 'package:pidroid/settings/extensions_page.dart';
 import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
@@ -101,6 +102,7 @@ UiConversationMeta titled(String id, String title) => UiConversationMeta(
 );
 
 UiInbox inboxWith(UiApproval approval) => UiInbox(
+  questions: const [],
   approvals: [approval],
   notices: const [],
   extensions: const [],
@@ -109,7 +111,46 @@ UiInbox inboxWith(UiApproval approval) => UiInbox(
 
 final conversationRow = find.byKey(const ValueKey('approval-conversation'));
 
+UiQuestion colourQuestion() => UiQuestion(
+  conversationId: '5',
+  atMs: BigInt.from(1764200000000),
+  input: const UiCustomInput(
+    runId: '7',
+    ext: 'ask-user',
+    asker: 'Assistant',
+    fromTool: false,
+    n: 1,
+    catalogId:
+        'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+    componentsJson: '[{"id":"root","component":"Text","text":"Which colour?"}]',
+    dataJson: '{}',
+  ),
+);
+
 void main() {
+  testWidgets('question_is_shown_and_answerable_in_the_inbox', (tester) async {
+    final gateway = FakeGateway();
+    final opened = <String>[];
+    final inbox = UiInbox(
+      approvals: const [],
+      notices: const [],
+      questions: [colourQuestion()],
+      extensions: const [],
+      skills: const [],
+    );
+    expect(inboxWaiting(inbox), 1);
+    await pumpInbox(tester, gateway, inbox, onOpenConversation: opened.add);
+    gateway.conversationsController.add([titled('5', 'Trip planning')]);
+    await tester.pumpAndSettle();
+    expect(find.text('Assistant asks'), findsOneWidget);
+    expect(find.text('Nothing needs you.'), findsNothing);
+    await tester.tap(find.text('Trip planning'));
+    expect(opened, ['5']);
+    await tester.tap(find.byTooltip('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('answerCustomInput(7, 1, null)'));
+  });
+
   testWidgets('card_names_its_conversation', (tester) async {
     final gateway = FakeGateway();
     final opened = <String>[];
@@ -268,6 +309,7 @@ void main() {
       tester,
       gateway,
       UiInbox(
+        questions: const [],
         approvals: [older, newer],
         notices: [_cap, _required],
         extensions: const [],
@@ -304,6 +346,7 @@ void main() {
       tester,
       gateway,
       UiInbox(
+        questions: const [],
         approvals: [netApproval()],
         notices: const [],
         extensions: const [],
@@ -326,6 +369,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
+        questions: [],
         approvals: [],
         notices: [_required, _cap],
         extensions: [],
@@ -369,6 +413,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
+        questions: [],
         approvals: [],
         notices: [_runFailed, _cap],
         extensions: [],
@@ -434,6 +479,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
+        questions: [],
         approvals: [],
         notices: [
           UiNotice(
@@ -472,6 +518,7 @@ void main() {
       tester,
       gateway,
       UiInbox(
+        questions: const [],
         approvals: const [],
         notices: const [
           UiNotice(
@@ -513,6 +560,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
+        questions: [],
         approvals: [],
         notices: [_required],
         extensions: [],
@@ -541,6 +589,7 @@ void main() {
       tester,
       FakeGateway(),
       UiInbox(
+        questions: const [],
         approvals: [fsApproval()],
         notices: const [_required],
         extensions: const [],
@@ -561,6 +610,7 @@ void main() {
       tester,
       gateway,
       UiInbox(
+        questions: const [],
         approvals: const [],
         notices: const [_cap],
         extensions: [updateProposal()],
@@ -590,6 +640,7 @@ void main() {
       tester,
       gateway,
       UiInbox(
+        questions: const [],
         approvals: const [],
         notices: const [],
         extensions: const [],
@@ -612,6 +663,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
+        questions: [],
         approvals: [],
         notices: [_faulted, _cap],
         extensions: [],
@@ -647,6 +699,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
+        questions: [],
         approvals: [],
         notices: [_turnedOff, _cap],
         extensions: [],
@@ -670,7 +723,13 @@ void main() {
     await pumpInbox(
       tester,
       FakeGateway(),
-      const UiInbox(approvals: [], notices: [], extensions: [], skills: []),
+      const UiInbox(
+        questions: [],
+        approvals: [],
+        notices: [],
+        extensions: [],
+        skills: [],
+      ),
     );
     expect(find.text('Nothing needs you.'), findsOneWidget);
   });

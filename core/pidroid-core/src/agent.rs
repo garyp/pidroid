@@ -100,7 +100,7 @@ use crate::ui::conversation::{
     parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
     FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
-use crate::ui_runs::{RunRecord, RunRequest, RunStarted};
+use crate::ui_runs::{CallKind, RunRecord, RunRequest, RunStarted, StoredRun};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 // The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`). The bundle's code is
@@ -3469,18 +3469,23 @@ impl Agent {
         check_conversation_id(Some(conversation))?;
         let generation = self.parts.read().await.generation;
         let mut turns = self.turns.subscribe();
-        // The conversation's extension runs end too, and the dialogs they show go at once.
-        let runs: Vec<String> = self
+        // The conversation's extension runs end too, and the dialogs they and its tool calls
+        // show go at once.
+        let stored: Vec<StoredRun> = self
             .broker()
             .runs()
             .stored_runs()?
             .into_iter()
             .filter(|r| r.conversation == conversation)
+            .collect();
+        for run in &stored {
+            self.broker().cancel_task(&run.task_id)?;
+        }
+        let runs: Vec<String> = stored
+            .into_iter()
+            .filter(|r| r.kind == CallKind::Run)
             .map(|r| r.task_id)
             .collect();
-        for id in &runs {
-            self.broker().cancel_task(id)?;
-        }
         let ended = async {
             // The runtime refused the stop itself (an unknown conversation): nothing to end.
             // Otherwise it answered, or died meanwhile (which ends the turn too).
@@ -4892,6 +4897,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.run_notices.clone()),
     );
     let extensions = settings.extensions.clone();
+    let versions = settings.extensions.clone();
     host.insert(
         "ui_run_refused".into(),
         crate::ui_runs::refused_host_fn(settings.run_notices.clone(), move |ext| {
@@ -4909,7 +4915,30 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     host.insert(
         "ui_custom_show".into(),
-        crate::ui_runs::custom_show_host_fn(settings.broker.clone()),
+        crate::ui_runs::custom_show_host_fn(
+            settings.broker.clone(),
+            settings.ext_tools.clone(),
+            move |ext| {
+                if crate::jsbuild::derived::current()
+                    .builtins
+                    .contains_key(ext)
+                {
+                    // A call waiting on a built-in's dialog outlives an update of PiDroid.
+                    return String::new();
+                }
+                match versions.active() {
+                    Ok(all) => all
+                        .into_iter()
+                        .find(|v| v.name == ext)
+                        .map(|v| v.version)
+                        .unwrap_or_default(),
+                    Err(e) => {
+                        log::error!(target: "pidroid::agent", "the installed extensions: {e}");
+                        String::new()
+                    }
+                }
+            },
+        ),
     );
     host.insert(
         "ui_commands".into(),
@@ -5215,7 +5244,8 @@ async fn sweep_runs(settings: &Settings, parts: &Parts) {
     };
     for run in stored
         .iter()
-        .filter(|r| !live.iter().any(|l| l.task_id == r.task_id))
+        // `live` lists runs only: a tool call's row ends with the call.
+        .filter(|r| r.kind == CallKind::Run && !live.iter().any(|l| l.task_id == r.task_id))
     {
         if let Err(e) = settings.broker.cancel_task(&run.task_id) {
             log::error!(target: "pidroid::agent", "forgetting ended run {}: {e}", run.task_id);
@@ -5227,7 +5257,73 @@ async fn sweep_runs(settings: &Settings, parts: &Parts) {
         .map(|l| l.task_id)
         .collect();
     abort_runs(settings, parts, orphans).await;
+    sweep_tool_dialogs(settings, parts).await;
     abort_outdated_runs(settings, parts).await;
+}
+
+#[derive(serde::Deserialize)]
+struct LiveToolCall {
+    #[serde(rename = "taskId")]
+    task_id: String,
+    asking: bool,
+}
+
+/// Brings the tool calls' stored dialogs in step with the runtime's tasks at each boot: the row
+/// of a call that is gone or ended is forgotten, and a call that sleeps on a dialog with no
+/// stored one (a restore dropped it) is told the user cancelled, since nothing else can answer
+/// it.
+async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) {
+    let live = match parts
+        .rt
+        .call(MODULE, "liveToolCalls", Message::json("[]"))
+        .await
+        .and_then(json_result)
+        .map(|out| serde_json::from_str::<Vec<LiveToolCall>>(&out))
+    {
+        Ok(Ok(live)) => live,
+        Ok(Err(e)) => {
+            log::error!(target: "pidroid::agent", "liveToolCalls: {e}");
+            return;
+        }
+        Err(e) => {
+            log::warn!(target: "pidroid::agent", "listing tool calls: {e}");
+            return;
+        }
+    };
+    let runs = settings.broker.runs();
+    let stored = match runs.stored_runs() {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reading the stored dialogs: {e}");
+            return;
+        }
+    };
+    for row in stored
+        .iter()
+        .filter(|r| r.kind == CallKind::Tool && !live.iter().any(|l| l.task_id == r.task_id))
+    {
+        if let Err(e) = settings.broker.cancel_task(&row.task_id) {
+            log::error!(target: "pidroid::agent", "forgetting ended call {}: {e}", row.task_id);
+        }
+    }
+    for call in live.iter().filter(|c| c.asking) {
+        if matches!(runs.pending_input(&call.task_id), Ok(None)) {
+            // A tool call asks one question, its first.
+            answer_cancel(parts, &call.task_id, 1).await;
+        }
+    }
+}
+
+/// Delivers a cancel to dialog `n` of task `task_id`; whether the runtime took it.
+async fn answer_cancel(parts: &Parts, task_id: &str, n: u32) -> bool {
+    let args = Message::json(json!([task_id, n, null]).to_string());
+    match parts.rt.call(MODULE, "answerRun", args).await {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!(target: "pidroid::agent", "cancelling the dialog of call {task_id}: {e}");
+            false
+        }
+    }
 }
 
 /// Aborts extension runs `ids`: Rust's records end first ([`Broker::cancel_task`]: their
@@ -5247,6 +5343,26 @@ async fn abort_runs(settings: &Settings, parts: &Parts, ids: Vec<String>) {
     }
 }
 
+/// Cancels the dialog tool call `task_id` waits on, if any: the runtime gets the answer a
+/// cancel sends, and the dialog goes.
+async fn cancel_dialog(settings: &Settings, parts: &Parts, task_id: &str) {
+    let runs = settings.broker.runs();
+    let n = match runs.pending_input(task_id) {
+        Ok(Some(n)) => n,
+        Ok(None) => return,
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reading the dialog of call {task_id}: {e}");
+            return;
+        }
+    };
+    if !answer_cancel(parts, task_id, n).await {
+        return;
+    }
+    if let Err(e) = runs.clear_input(task_id, n) {
+        log::error!(target: "pidroid::agent", "clearing the dialog of call {task_id}: {e}");
+    }
+}
+
 /// Aborts every stored extension run whose extension no longer has the version it started on
 /// (spec §5.6: it was turned off, uninstalled, or another version was made active), so a rerun
 /// never replays a dialog's answers into changed code, and drops the pending routes of such
@@ -5261,17 +5377,27 @@ async fn abort_outdated_runs(settings: &Settings, parts: &Parts) {
         }
     };
     runs.forget_routes_where(|r| outdated(&r.ext, &r.version));
-    let ids = match runs.stored_runs() {
-        Ok(stored) => stored
-            .into_iter()
-            .filter(|r| outdated(&r.ext, &r.version))
-            .map(|r| r.task_id)
-            .collect(),
+    let stored = match runs.stored_runs() {
+        Ok(stored) => stored,
         Err(e) => {
             log::error!(target: "pidroid::agent", "reading the stored extension runs: {e}");
             return;
         }
     };
+    // A tool call whose extension was turned off or replaced cannot go on as it asked: its
+    // dialog is cancelled. A built-in's (no version recorded) stays.
+    for call in stored
+        .iter()
+        .filter(|r| r.kind == CallKind::Tool && !r.version.is_empty())
+        .filter(|r| outdated(&r.ext, &r.version))
+    {
+        cancel_dialog(settings, parts, &call.task_id).await;
+    }
+    let ids = stored
+        .into_iter()
+        .filter(|r| r.kind == CallKind::Run && outdated(&r.ext, &r.version))
+        .map(|r| r.task_id)
+        .collect();
     abort_runs(settings, parts, ids).await;
 }
 

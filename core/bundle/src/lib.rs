@@ -294,6 +294,8 @@ pub struct StaticDerived {
     pub secrets: serde_json::Value,
     /// The built-ins' `pidroid.renamedTools`: a tool's former name to its current one.
     pub renamed_tools: std::collections::BTreeMap<String, String>,
+    /// Each built-in's `pidroid.askerName`, by built-in name.
+    pub asker_names: std::collections::BTreeMap<String, String>,
     /// `<package>@<version>` of the packages whose versions stamp the API (`stampedPackages`).
     pub versions: Vec<String>,
 }

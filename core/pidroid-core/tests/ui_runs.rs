@@ -23,7 +23,7 @@ use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
 use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage};
 use pidroid_core::ui_runs::{
-    read_custom_input, read_live_runs, RunRecord, UiRunNotice, ROUTE_TTL_MS,
+    read_custom_input, read_live_runs, read_questions, RunRecord, UiRunNotice, ROUTE_TTL_MS,
 };
 use pidroid_core::ui_slots::{read_slots, SlotEntry, SlotName, SlotSurfaceIn};
 use pidroid_core::waker::RecordingPlatform;
@@ -1512,5 +1512,148 @@ async fn stop_with_no_turn_cancels_shown_conversations_runs() {
     })
     .await;
     assert_eq!(runs(dir.path()), 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- `ask_user` ----
+
+/// A model that calls `ask_user` and, once it has the result, answers.
+async fn asking_server() -> ScriptedServer {
+    let call = common::tool_call_sse(
+        "ask_user",
+        &json!({"question": "Which colour?", "options": ["red", "green"]}),
+    );
+    ScriptedServer::start(vec![("/v1/messages", vec![script(&call), script(HELLO)])]).await
+}
+
+/// Asks, and returns the question once it shows with the turn parked on it.
+async fn asked(dir: &Path, app: &App) -> UiCustomInput {
+    let out = within("submit", app.submit("pick a colour", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Parked);
+    shows(dir, 1).await
+}
+
+/// The tool result the model got in its second request.
+async fn told(server: &ScriptedServer) -> String {
+    within("the model's next request", async {
+        while server.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    String::from_utf8_lossy(&server.requests()[1].body).into_owned()
+}
+
+fn choose(index: u32) -> Option<Value> {
+    Some(json!({"name": "choose", "context": {"index": index}}))
+}
+
+/// The question waits across a restart of the whole app, and its answer reaches the model.
+#[tokio::test]
+async fn ask_user_is_answered_after_a_restart() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    assert_eq!(question.ext, "ask-user");
+    assert_eq!(question.asker, "Assistant");
+    assert!(question.from_tool);
+    let listed = read_questions(&policy_db(dir.path())).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].conversation_id, FIRST);
+    assert_eq!(listed[0].input, question);
+    assert!(listed[0].at_ms > 0);
+    within("the Inbox", async {
+        let mut inbox = app.watch_inbox();
+        while inbox.borrow_and_update().questions != listed {
+            inbox.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(
+        question.components_json.contains("Which colour?"),
+        "{question:?}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let app = running(dir.path(), &server).await;
+    assert_eq!(shows(dir.path(), 1).await, question);
+    within(
+        "answer",
+        app.answer_custom_input(&question.run_id, 1, choose(1)),
+    )
+    .await
+    .unwrap();
+    assert!(told(&server).await.contains("The user answered: green"));
+    assert_eq!(shown(dir.path()), None);
+    within("the call's end", async {
+        while runs(dir.path()) != 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn ask_user_takes_typed_text_and_a_cancel() {
+    for (answer, told_text) in [
+        (
+            Some(json!({"name": "send", "context": {"value": " blue "}})),
+            "The user answered: blue",
+        ),
+        (None, "The user dismissed the question."),
+    ] {
+        let server = asking_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = running(dir.path(), &server).await;
+        let question = asked(dir.path(), &app).await;
+        within(
+            "answer",
+            app.answer_custom_input(&question.run_id, 1, answer),
+        )
+        .await
+        .unwrap();
+        let got = told(&server).await;
+        assert!(got.contains(told_text), "{got}");
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stop_drops_a_question() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    let late = app
+        .answer_custom_input(&question.run_id, 1, choose(0))
+        .await;
+    assert!(late.is_err(), "{late:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A question whose stored dialog was lost while the app was closed (a restore drops it) can no
+/// longer be answered: the call is told the user dismissed it, rather than wait for ever.
+#[tokio::test]
+async fn a_question_with_no_stored_dialog_is_dismissed_at_start() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    asked(dir.path(), &app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    rusqlite::Connection::open(policy_db(dir.path()))
+        .unwrap()
+        .execute("DELETE FROM ext_runs", [])
+        .unwrap();
+    let app = running(dir.path(), &server).await;
+    let got = told(&server).await;
+    assert!(got.contains("The user dismissed the question."), "{got}");
     within("shutdown", app.shutdown()).await.unwrap();
 }

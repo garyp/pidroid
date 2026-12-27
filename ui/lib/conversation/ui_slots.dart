@@ -309,7 +309,7 @@ class UiCustomInputView extends StatelessWidget {
       children: [
         Expanded(
           child: Text(
-            '${input.ext} asks',
+            '${input.asker} asks',
             style: theme.textTheme.labelMedium,
             overflow: TextOverflow.ellipsis,
           ),

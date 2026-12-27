@@ -9,6 +9,7 @@ declare module "pidroid:surface" {
 declare module "pidroid:ui" {
   type Ui = ReturnType<typeof import("./ui.ts").bind>;
   export const ext: Ui["ext"];
+  export const ask: Ui["ask"];
   export const setSlot: Ui["setSlot"];
   export const updateSlot: Ui["updateSlot"];
   export const onAction: Ui["onAction"];

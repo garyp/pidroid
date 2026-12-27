@@ -30,6 +30,7 @@ import { GitHub } from "./builtins/github/index.ts";
 import { McpHttp } from "./builtins/mcp-http/index.ts";
 import { PromptTemplates } from "./builtins/prompt-templates/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
+import { AskUser } from "./builtins/ask-user/index.ts";
 import { Schedule } from "./builtins/schedule/index.ts";
 import { Skills } from "./builtins/skills/index.ts";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
@@ -45,6 +46,7 @@ import { WebFetch } from "./builtins/web-fetch/index.ts";
 export const BUILTINS: Record<string, unknown> = {
   a2ui: A2ui,
   approvals: Approvals,
+  "ask-user": AskUser,
   attachments: Attachments,
   calendar: Calendar,
   codemode: Codemode,

@@ -1,0 +1,16 @@
+{
+  "name": "ask-user",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "askerName": "Assistant",
+    "toolViews": {
+      "ask_user": {
+        "displayName": "Question",
+        "icon": "ui",
+        "summary": "{args.question}",
+        "components": [{ "id": "root", "component": "Text", "text": { "@path": "/details/answer" } }]
+      }
+    }
+  }
+}

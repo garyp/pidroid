@@ -62,7 +62,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
     assert.deepEqual(importMap.test[spec], await nodeNames(spec), spec);
   }
   assert.deepEqual(importMap.pidroid, {
-    ui: ["ext", "setSlot", "updateSlot", "onAction", "registerCommand"],
+    ui: ["ext", "ask", "setSlot", "updateSlot", "onAction", "registerCommand"],
     surface: ["ext", "update", "apply"],
     device: ["ext", "share", "notify", "NotificationTapped", "open", "calendar"],
     html: ["ext", "toText"],

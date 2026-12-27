@@ -59,6 +59,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { ApprovalResults } from "./builtins/approvals/results.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
+import { AskUser } from "./builtins/ask-user/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
 import { Skills, primeSkills, setBuiltinSkills, stopSkills } from "./builtins/skills/index.ts";
 import type { BuiltinSkillInfo } from "./builtins/skills/index.ts";
@@ -97,6 +98,7 @@ import { Stamp } from "./builtins/stamp/index.ts";
 import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
 import requestGrantPkg from "./builtins/request-grant/package.json";
+import askUserPkg from "./builtins/ask-user/package.json";
 import docsPkg from "./builtins/docs/package.json";
 import skillsPkg from "./builtins/skills/package.json";
 import promptTemplatesPkg from "./builtins/prompt-templates/package.json";
@@ -134,6 +136,7 @@ import {
   runsWaitingOnCards,
   startRun,
 } from "./runs/index.ts";
+import { UiAnswerSignal } from "./runs/dialogs.ts";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
@@ -476,6 +479,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "user-instructions", userInstructionsPkg, UserInstructions);
   installBuiltin(registry, "fs-search", fsSearchPkg, FsSearch);
   installBuiltin(registry, "web-fetch", webFetchPkg, WebFetch);
+  installBuiltin(registry, "ask-user", askUserPkg, AskUser);
   // On by default (plan 2c Task 3): every model PiDroid offers is a cloud model.
   installBuiltin(registry, "codemode", codemodePkg, Codemode);
   installBuiltin(registry, "device", devicePkg, Device);
@@ -1177,6 +1181,22 @@ export async function abortRuns(taskIds: string[]): Promise<void> {
       // Gone already (`Task <id> does not exist`).
     }
   }
+}
+
+/**
+ * The live tool calls, for Rust's sweep of their dialogs at boot: each one's task id, and whether it sleeps on a
+ * dialog's answer.
+ */
+export async function liveToolCalls(): Promise<{ taskId: string; asking: boolean }[]> {
+  const { harness } = booted();
+  const { tasks } = await harness.inspect(BACKGROUND_CONTEXT);
+  return tasks
+    .filter(t => t.record.kind === ToolTask.definition.name && t.record.state.status !== "terminal")
+    .map(t => {
+      const state = t.record.state;
+      const signals = state.status === "sleeping" ? JSON.stringify(state.signals ?? []) : "";
+      return { taskId: String(t.record.id), asking: signals.includes(UiAnswerSignal.name) };
+    });
 }
 
 /**

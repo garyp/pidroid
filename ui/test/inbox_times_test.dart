@@ -54,6 +54,7 @@ UiInbox _inbox({
   List<UiSkillProposal> skills = const [],
   List<UiNotice> notices = const [],
 }) => UiInbox(
+  questions: const [],
   approvals: const [],
   extensions: const [],
   skills: skills,
@@ -67,6 +68,7 @@ void main() {
     ago(Duration d) => now.subtract(d).millisecondsSinceEpoch;
     gateway.inboxController.add(
       UiInbox(
+        questions: const [],
         approvals: [fsApproval(createdMs: ago(const Duration(minutes: 5)))],
         extensions: [updateProposal(createdMs: ago(const Duration(hours: 3)))],
         source: sourceProposal(createdMs: ago(const Duration(minutes: 7))),
