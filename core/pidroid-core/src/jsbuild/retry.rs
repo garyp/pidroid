@@ -124,7 +124,16 @@ pub async fn try_again(env: &InstallEnv, id: u64) -> Result<(), InstallError> {
     }
     let switched = switch_runtime(env, Some(id), previous).await;
     settle(env, id, why, &switched).await;
-    switched
+    switched.map_err(of_a_retry)
+}
+
+/// A failed switch in the words for a version tried again, which is not "the new code".
+fn of_a_retry(e: InstallError) -> InstallError {
+    match e {
+        InstallError::StartFailed(why) => InstallError::RetryFailed(why),
+        InstallError::StartFailedRetryable(why) => InstallError::RetryFailedForNow(why),
+        e => e,
+    }
 }
 
 /// After the switch to version `id`: a check an update left waiting goes once the user's choice stays, and a version
@@ -223,7 +232,7 @@ pub(super) async fn carry_forward(env: &InstallEnv, earlier: Earlier) -> Result<
     };
     let switched = switch_runtime(env, Some(new), previous).await;
     settle(env, new, None, &switched).await;
-    switched
+    switched.map_err(of_a_retry)
 }
 
 /// [`try_again`] with no agent running: only the disk changes. The next start replays a version made for an earlier

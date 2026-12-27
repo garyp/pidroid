@@ -110,6 +110,12 @@ pub enum InstallError {
     /// As [`InstallError::StartFailed`].
     #[error("PiDroid could not start with the new code ({0}), so it went back to the code it was running before.")]
     StartFailed(String),
+    /// As [`InstallError::StartFailed`], for a version the user tried again.
+    #[error("PiDroid could not start with this version ({0}), so it went back to the code it was running before.")]
+    RetryFailed(String),
+    /// As [`InstallError::StartFailedRetryable`], for a version the user tried again.
+    #[error("PiDroid could not start with this version just now ({0}), so it went back to the code it was running before. Try again later.")]
+    RetryFailedForNow(String),
     /// The runtime would not start on the new build, and not on the old one either.
     #[error(
         "PiDroid could not start with the new code ({0}), and could not go back either ({1})."

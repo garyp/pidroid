@@ -98,6 +98,14 @@ fn switch_error(e: crate::jsbuild::InstallError) -> AppError {
     }
 }
 
+/// A set-aside reason as Settings shows it: what did not start needs no saying where the cause follows.
+fn shown_reason(reason: String) -> String {
+    match reason.strip_prefix("it did not start: ") {
+        Some(cause) if !cause.is_empty() => cause.to_string(),
+        _ => reason,
+    }
+}
+
 /// What Settings says of a version an update replaced, from the reason it was set aside with.
 fn replaced_line(reason: &str) -> Option<String> {
     use crate::jsbuild::Replaced;
@@ -2549,7 +2557,7 @@ impl App {
                 created_ms: g.meta.created_ms as i64,
                 description: g.meta.description,
                 replaced: g.parked.as_deref().and_then(replaced_line),
-                parked: g.parked,
+                parked: g.parked.map(shown_reason),
                 active: g.active,
                 waiting: waiting == Some(g.id),
             })

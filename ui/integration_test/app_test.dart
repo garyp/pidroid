@@ -5543,7 +5543,7 @@ describe("$name", () => {
     // looping change `sourceLoopInstall` makes) stays set aside and the original code keeps running; one an update
     // replaced offers no retry. The debug op `sourceSetAside` sets them aside.
     await startApp(tester);
-    const why = 'it did not start: a journey set it aside';
+    const why = 'a journey set it aside';
     final good = (await waitGenerations(
       tester,
       (l) => l.isNotEmpty && !l.any((g) => g.active),
@@ -5597,7 +5597,7 @@ describe("$name", () => {
       'the retry that fails',
       () => waitFor(
         tester,
-        find.textContaining('PiDroid could not start'),
+        find.textContaining('could not start with this version'),
         timeout: const Duration(minutes: 3),
       ),
     );

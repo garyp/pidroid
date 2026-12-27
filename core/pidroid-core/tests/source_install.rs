@@ -2130,7 +2130,7 @@ async fn a_set_aside_version_is_listed_retried_and_shown_active() {
     let cfg = test_config(dir.path(), "http://127.0.0.1:9");
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     let listed = app.js_generations();
-    assert_eq!(listed[0].parked.as_deref(), Some("it did not start: boom"));
+    assert_eq!(listed[0].parked.as_deref(), Some("boom"));
     assert_eq!(listed[0].replaced, None);
 
     app.retry_js_generation(listed[0].id).await.unwrap();
