@@ -923,16 +923,13 @@ async fn slow_transpile_at_load_keeps_the_version() {
     install(dir.path(), &[fixture("greeter")]);
     let model = ScriptedServer::start(vec![]).await;
     let mut cfg = test_config(dir.path(), &model.origin());
-    cfg.converter = Arc::new(Slow(Duration::from_secs(5)));
+    let (release, held) = std::sync::mpsc::channel();
+    cfg.converter = Arc::new(Held(std::sync::Mutex::new(held)));
     cfg.debug_ext_load_timeout = Some(Duration::from_secs(1));
-    let t0 = std::time::Instant::now();
+    // The transpile is held until after the start, so a start that waited for it would never
+    // finish (`start` fails it).
     let agent = start(cfg).await;
-    // Without the cap on the transpile, the start would wait at least 5 s.
-    assert!(
-        t0.elapsed() < Duration::from_millis(4_000),
-        "{:?}",
-        t0.elapsed()
-    );
+    drop(release);
     assert_eq!(agent.debug_boots(), 1, "no runtime restart");
     assert!(!agent
         .debug_extensions()
@@ -953,10 +950,11 @@ async fn slow_transpile_at_load_keeps_the_version() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// A converter that waits `delay` before each transpile, then runs in the desktop child.
-struct Slow(Duration);
+/// A converter that holds each transpile until the sender is dropped, then runs in the desktop
+/// child.
+struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
 
-impl Converter for Slow {
+impl Converter for Held {
     fn run(
         &self,
         op: Op,
@@ -965,7 +963,7 @@ impl Converter for Slow {
         t: Duration,
     ) -> Result<Vec<u8>, ConvertError> {
         if matches!(op, Op::Transpile { .. }) {
-            std::thread::sleep(self.0);
+            let _ = self.0.lock().unwrap().recv();
         }
         ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")).run(op, input, limit, t)
     }
