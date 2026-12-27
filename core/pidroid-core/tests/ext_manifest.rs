@@ -392,3 +392,39 @@ fn refuses_card_statements_in_request_templates() {
     with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"pages": "{args.pages}", "covers": "{args.covers}", "opens_pages": "{args.open}"}}]))
         .unwrap();
 }
+
+/// The greeter with its `greet` templates replaced by computed permissions that declare `list`.
+fn with_declares(list: Value) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let mut v = greeter_json();
+    v["pidroid"].as_object_mut().unwrap().remove("capabilities");
+    v["pidroid"]["declares"] = json!({"greet": list});
+    parse_manifest(&serde_json::to_vec(&v).unwrap()).map(|m| m.declares)
+}
+
+#[test]
+fn declares_lists_what_computed_permissions_may_ask_for() {
+    let list = json!([
+        "fs",
+        "net",
+        "net:https://api.example.com",
+        "net:http://10.0.0.2:8080"
+    ]);
+    let got = with_declares(list.clone()).unwrap();
+    assert_eq!(json!(got["greet"]), list);
+    for bad in [
+        json!([]),
+        json!("net"),
+        json!(["files"]),
+        json!(["net", "net"]),
+        json!(["net:api.example.com"]),
+        json!(["net:https://api.example.com/path"]),
+        json!(["net:HTTPS://API.example.com"]),
+        json!(["net:ftp://example.com"]),
+    ] {
+        let e = with_declares(bad.clone()).unwrap_err();
+        assert!(e.starts_with("pidroid.declares.greet"), "{bad}: {e}");
+    }
+    // A tool has templates or computed permissions, not both.
+    let e = refused(|v| v["pidroid"]["declares"] = json!({"greet": ["fs"]}));
+    assert!(e.starts_with("pidroid.declares.greet"), "{e}");
+}

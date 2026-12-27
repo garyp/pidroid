@@ -49,6 +49,10 @@ pub struct Manifest {
     pub test: String,
     /// `pidroid.capabilities`: each tool's request templates, validated.
     pub capabilities: BTreeMap<String, Vec<Value>>,
+    /// `pidroid.declares`: for each tool whose permissions the extension computes (its entry's
+    /// `permissions` export), what those requests may ask for: `fs`, `net` (any site) or
+    /// `net:<origin>`.
+    pub declares: BTreeMap<String, Vec<String>>,
     /// `pidroid.toolViews` (`{}` when absent): each view checked by
     /// [`crate::a2ui::check_tool_view`].
     pub tool_views: Value,
@@ -67,10 +71,11 @@ pub struct Manifest {
 }
 
 /// The keys `pidroid` may have.
-const PIDROID_KEYS: [&str; 6] = [
+const PIDROID_KEYS: [&str; 7] = [
     "extensions",
     "test",
     "capabilities",
+    "declares",
     "toolViews",
     "providers",
     "secrets",
@@ -137,6 +142,10 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
         None => BTreeMap::new(),
         Some(c) => capabilities(c)?,
     };
+    let declares = match pidroid.get("declares") {
+        None => BTreeMap::new(),
+        Some(d) => declares(d, &capabilities)?,
+    };
     let tool_views = match pidroid.get("toolViews") {
         None => Value::Object(Map::new()),
         Some(v) => tool_views(v)?,
@@ -156,11 +165,68 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
         entries,
         test: test.to_owned(),
         capabilities,
+        declares,
         tool_views,
         providers,
         secrets,
         pi_skills,
     })
+}
+
+/// Checks `pidroid.declares`: each tool once, with no templates in `capabilities`.
+fn declares(
+    v: &Value,
+    capabilities: &BTreeMap<String, Vec<Value>>,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let Value::Object(tools) = v else {
+        return Err("pidroid.declares: not an object".into());
+    };
+    let mut out = BTreeMap::new();
+    for (tool, list) in tools {
+        let field = format!("pidroid.declares.{tool}");
+        if !is_tool_name(tool) {
+            return Err(format!(
+                "{field}: {tool:?} is not a tool name (1-64 characters of [A-Za-z0-9_-])"
+            ));
+        }
+        mcp_reserved(&field, tool)?;
+        if capabilities.contains_key(tool) {
+            return Err(format!(
+                "{field}: the tool also has request templates in pidroid.capabilities"
+            ));
+        }
+        let Value::Array(items) = list else {
+            return Err(format!("{field}: not a list"));
+        };
+        if items.is_empty() {
+            return Err(format!("{field}: an empty list"));
+        }
+        let mut kinds: Vec<String> = Vec::new();
+        for item in items {
+            let kind = item
+                .as_str()
+                .filter(|s| is_declared_kind(s))
+                .ok_or_else(|| {
+                    format!("{field}: {item} is not \"fs\", \"net\" or \"net:<origin>\"")
+                })?;
+            if kinds.iter().any(|k| k == kind) {
+                return Err(format!("{field}: {kind:?} twice"));
+            }
+            kinds.push(kind.to_owned());
+        }
+        out.insert(tool.clone(), kinds);
+    }
+    Ok(out)
+}
+
+/// `fs`, `net`, or `net:` and an `http(s)` origin written as a URL serializes it.
+fn is_declared_kind(s: &str) -> bool {
+    match s.strip_prefix("net:") {
+        None => matches!(s, "fs" | "net"),
+        Some(origin) => url::Url::parse(origin).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https") && u.origin().ascii_serialization() == origin
+        }),
+    }
 }
 
 /// The resource keys of upstream's `pi` manifest (`RESOURCE_TYPES`, `package-manager.js` L86).

@@ -15,6 +15,7 @@ installFakeHost();
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gate-")), "gate.mjs");
 await bundleNode({
   contents: [
+    'export { declareCapabilities } from "./src/approvals.ts";',
     'export { callInput, callOf, ensureBound, gateCall, leaseOf, forgetLease, threadOf } from "./src/approvals.ts";',
     'export { stampTool } from "./src/builtins/install.ts";',
     'export { Approvals } from "./src/builtins/approvals/index.ts";',
@@ -145,4 +146,16 @@ test("a run reports its input and gets a copy of the arguments", async () => {
   assert.equal(checks[0].input, '{"args":{"a":{"c":2},"b":1},"cwd":"/workspace","owner":{"ext":"e","ver":"1"},"tool":"t"}');
   assert.deepEqual(got, { b: 1, a: { c: 2 } });
   m.forgetLease("51");
+});
+
+test("a call whose declaration fails does not run and asks the broker nothing", async () => {
+  const checks = recordingHost();
+  const { beforeTool } = m.Approvals.hooks[0].handlers;
+  m.declareCapabilities("no_declaration", async () => {
+    throw new Error("its permissions failed");
+  });
+  const ctx = context();
+  assert.deepEqual(await beforeTool({ name: "no_declaration", arguments: {} }, api(9, 41), ctx), { block: "its permissions failed" });
+  assert.deepEqual(checks, []);
+  assert.equal(m.callOf(ctx), undefined);
 });

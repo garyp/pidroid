@@ -216,6 +216,10 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .as_ref()
         .map(|v| v.manifest.capabilities.clone())
         .unwrap_or_default();
+    let old_declares = previous
+        .as_ref()
+        .map(|v| v.manifest.declares.clone())
+        .unwrap_or_default();
     let old_providers = previous
         .as_ref()
         .map(|v| v.manifest.providers.clone())
@@ -259,7 +263,14 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .as_deref()
             .map(|d| clean(&d.chars().take(MAX_DESCRIPTION_CHARS).collect::<String>())),
         digest12: hex(&snap.digest())[..12].to_string(),
-        capabilities: capability_changes(&old_caps, &m.capabilities),
+        capabilities: {
+            let mut changes = capability_changes(&old_caps, &m.capabilities, describe);
+            changes.extend(capability_changes(&old_declares, &m.declares, |k| {
+                describe_declared(k)
+            }));
+            changes.sort_by(|a, b| a.tool.cmp(&b.tool));
+            changes
+        },
         providers: provider_entries(&old_providers, previous_version.as_deref(), &m.providers),
         secrets: secret_entries(&old_secrets, previous_version.as_deref(), &m.secrets),
         files: snap
@@ -414,9 +425,10 @@ pub(crate) fn clean(s: &str) -> String {
 
 /// The declarations of each tool: the new ones in their order (`Same` if the old version
 /// declares the same template), then the old ones the new version drops (`Removed`).
-fn capability_changes(
-    old: &BTreeMap<String, Vec<Value>>,
-    new: &BTreeMap<String, Vec<Value>>,
+fn capability_changes<T: PartialEq>(
+    old: &BTreeMap<String, Vec<T>>,
+    new: &BTreeMap<String, Vec<T>>,
+    describe: impl Fn(&T) -> String,
 ) -> Vec<CapabilityChange> {
     let mut tools: Vec<&String> = new.keys().chain(old.keys()).collect();
     tools.sort();
@@ -428,7 +440,7 @@ fn capability_changes(
             old.get(tool).unwrap_or(&none),
             new.get(tool).unwrap_or(&none),
         );
-        let entry = |t: &Value, change| CapabilityChange {
+        let entry = |t: &T, change| CapabilityChange {
             tool: clean(tool),
             request: describe(t),
             change,
@@ -448,6 +460,16 @@ fn capability_changes(
         }
     }
     out
+}
+
+/// A `pidroid.declares` item as the install card describes it.
+fn describe_declared(kind: &str) -> String {
+    let what = match kind.strip_prefix("net:") {
+        Some(origin) => format!("web requests to {origin}"),
+        None if kind == "fs" => "files".into(),
+        None => "web requests to any site".into(),
+    };
+    clean(&format!("Ask for {what}, chosen at each call"))
 }
 
 /// A request template as the install card describes it: the card's line for the request
@@ -1088,6 +1110,22 @@ mod tests {
     }
 
     #[test]
+    fn declared_items_read_as_what_may_be_asked_for() {
+        assert_eq!(
+            describe_declared("fs"),
+            "Ask for files, chosen at each call"
+        );
+        assert_eq!(
+            describe_declared("net"),
+            "Ask for web requests to any site, chosen at each call"
+        );
+        assert_eq!(
+            describe_declared("net:https://a.example"),
+            "Ask for web requests to https://a.example, chosen at each call"
+        );
+    }
+
+    #[test]
     fn capability_changes_per_tool() {
         let fs = json!({"verb": "read", "file": "{args.p}"});
         let net = json!({"verb": "read", "path": "/net/https/example.a/"});
@@ -1096,7 +1134,7 @@ mod tests {
             ("gone".to_string(), vec![fs.clone()]),
         ]);
         let new = BTreeMap::from([("a".to_string(), vec![fs.clone()])]);
-        let got: Vec<(String, Change)> = capability_changes(&old, &new)
+        let got: Vec<(String, Change)> = capability_changes(&old, &new, describe)
             .into_iter()
             .map(|c| (c.tool, c.change))
             .collect();

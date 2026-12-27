@@ -211,6 +211,7 @@ mod tests {
                 entries: vec![],
                 test: String::new(),
                 capabilities: Default::default(),
+                declares: Default::default(),
                 tool_views: serde_json::json!({}),
                 providers: vec![decl(id)],
                 pi_skills: None,

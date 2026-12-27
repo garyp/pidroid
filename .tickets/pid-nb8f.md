@@ -30,3 +30,7 @@ Failed again in the full workspace pass on 2026-12-22 (28 s; a loaded host where
 **2026-12-25T00:51:04Z**
 
 2026-12-25: failed once in a full local run of PR 197 (2782/2783), passed 3/3 alone.
+
+**2026-12-27T04:51:45Z**
+
+Failed once on 2026-12-27 (5.35 s) in a loaded run of the ext selection on the pid-jcr9 branch; passed alone (22 s).

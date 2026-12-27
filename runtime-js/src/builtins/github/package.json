@@ -14,6 +14,11 @@
         ]
       }
     },
+    "declares": {
+      "github": [
+        "net:https://api.github.com"
+      ]
+    },
     "toolViews": {
       "github": {
         "displayName": "GitHub",

@@ -46,7 +46,13 @@ export const Approvals = defineExtension({
         }
         const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
         const declaration = declarationOf(call.name);
-        const requests: Request[] = declaration ? await declaration.declare(args, cwd, String(api.conversationId)) : [];
+        let requests: Request[];
+        try {
+          requests = declaration ? await declaration.declare(args, cwd, String(api.conversationId)) : [];
+        } catch (e) {
+          // An extension's computed permissions failed: the call does not run without its card.
+          return { block: e instanceof Error ? e.message : String(e) };
+        }
         // The call's conversation and its thread (design "Conversation attribution"): Rust attributes the call's host
         // calls to the thread, which "This conversation" grants key on.
         const gate = await gateCall(

@@ -26,6 +26,14 @@ declare module "pidroid:model" {
   export const providerFetch: Model["providerFetch"];
   export const providerKey: Model["providerKey"];
 }
+declare module "pidroid:permissions" {
+  type Permissions = ReturnType<typeof import("./permissions.ts").bind>;
+  export const ext: Permissions["ext"];
+  export const netRequest: Permissions["netRequest"];
+  export const fsRequest: Permissions["fsRequest"];
+  export const fsFolderRequest: Permissions["fsFolderRequest"];
+  export type Declarations = import("../computed-permissions.ts").Permissions;
+}
 declare module "pidroid:device" {
   type Device = ReturnType<typeof import("./device.ts").bind>;
   export const ext: Device["ext"];

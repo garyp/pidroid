@@ -5,7 +5,8 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { type Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
-import { declareCapabilities, declareToolTraits, netRequest } from "../../approvals.ts";
+import { netRequest, type Declarations } from "pidroid:permissions";
+import { declareToolTraits } from "../../approvals.ts";
 import { API, Refused, send } from "./api.ts";
 
 const OPEN = "openPullRequest";
@@ -82,17 +83,18 @@ function plan(args: Record<string, unknown>): Plan | string {
 
 declareToolTraits("github", { untrustedContent: true });
 
-declareCapabilities(
-  "github",
-  args => {
-    const made = plan(args);
-    return typeof made === "string" ? [] : [netRequest(made.method, made.url)];
+export const permissions: Declarations = {
+  github: {
+    requests: args => {
+      const made = plan(args);
+      return typeof made === "string" ? [] : [netRequest(made.method, made.url)];
+    },
+    says: args => {
+      const made = plan(args);
+      return typeof made === "string" ? undefined : made.says;
+    },
   },
-  args => {
-    const made = plan(args);
-    return typeof made === "string" ? undefined : made.says;
-  },
-);
+};
 
 function failure(text: string) {
   return { output: [{ type: "text" as const, text }], isError: true };

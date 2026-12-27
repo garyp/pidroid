@@ -114,7 +114,7 @@ import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
 import { Git } from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
-import { GitHub } from "./builtins/github/index.ts";
+import * as githubNs from "./builtins/github/index.ts";
 import githubPkg from "./builtins/github/package.json";
 import { Tickets } from "./builtins/tickets/index.ts";
 import ticketsPkg from "./builtins/tickets/package.json";
@@ -493,7 +493,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // `git`: isomorphic-git on a folder of the file system.
   installBuiltin(registry, "git", gitPkg, Git);
   // `github`: pull requests through GitHub's API.
-  installBuiltin(registry, "github", githubPkg, GitHub);
+  installBuiltin(registry, "github", githubPkg, githubNs.GitHub, githubNs);
   // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.
   installBuiltin(registry, "tickets", ticketsPkg, Tickets);
   // The conversation's folder, when it is not `/workspace`.

@@ -79,6 +79,8 @@ struct Version {
     entries: Vec<String>,
     /// The ids of the model providers the manifest declares: the entries must export exactly these.
     providers: Vec<String>,
+    /// The manifest's `pidroid.declares`.
+    declares: BTreeMap<String, Vec<String>>,
     /// The `pidroid.test` file run by `test:<name>@<version>` ([`ExtModules::add_test`]).
     test: Option<String>,
 }
@@ -160,6 +162,7 @@ pub fn prepare(
         js,
         entries,
         providers: m.providers.iter().map(|p| p.id.clone()).collect(),
+        declares: m.declares.clone(),
         test: None,
     }))
 }
@@ -261,10 +264,11 @@ impl ExtModules {
             .collect::<Vec<_>>()
             .join(", ");
         src += &format!(
-            "export function install(capabilities) {{ return installExtension({}, {}, [{list}], capabilities, {}); }}\n",
+            "export function install(capabilities) {{ return installExtension({}, {}, [{list}], capabilities, {}, {}); }}\n",
             q(&v.name),
             q(&v.version),
-            serde_json::to_string(&v.providers).expect("strings serialize")
+            serde_json::to_string(&v.providers).expect("strings serialize"),
+            serde_json::to_string(&v.declares).expect("strings serialize")
         );
         Some(src)
     }
@@ -745,6 +749,7 @@ mod tests {
             .collect(),
             entries: vec!["index.ts".into()],
             providers: vec!["ext-greet".into()],
+            declares: BTreeMap::from([("greet".into(), vec!["net".into()])]),
             test: None,
         }));
         m
@@ -852,7 +857,7 @@ mod tests {
             "{install}"
         );
         assert!(install.contains(
-            "installExtension(\"greeter\", \"1.0.0\", [e0], capabilities, [\"ext-greet\"])"
+            "installExtension(\"greeter\", \"1.0.0\", [e0], capabilities, [\"ext-greet\"], {\"greet\":[\"net\"]})"
         ));
         let device = m.source("pidroid:device@greeter").unwrap();
         assert!(
@@ -894,6 +899,7 @@ mod tests {
                 js: [js("index.ts"), js("test.ts")].into_iter().collect(),
                 entries: vec!["index.ts".into()],
                 providers: Vec::new(),
+                declares: BTreeMap::new(),
                 test: None,
             })
         };

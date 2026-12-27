@@ -67,6 +67,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
     device: ["ext", "share", "notify", "NotificationTapped", "open", "calendar"],
     html: ["ext", "toText"],
     model: ["ext", "providerFetch", "providerKey"],
+    permissions: ["ext", "netRequest", "fsRequest", "fsFolderRequest"],
   });
   // The bundle's `virtualModules` serves exactly these specs.
   assert.deepEqual(Object.keys(m.virtualModules).sort(), Object.keys(importMap.virtual).sort());
