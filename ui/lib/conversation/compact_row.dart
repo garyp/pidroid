@@ -71,9 +71,12 @@ class CompactStatusIcon extends StatelessWidget {
 
 /// The status in words, for every status but `done` and `pending`; empty for those two.
 class CompactStatusWord extends StatelessWidget {
-  const CompactStatusWord({super.key, required this.status});
+  const CompactStatusWord({super.key, required this.status, this.maxLines});
 
   final String status;
+
+  /// The most lines the word takes, cut past them; null wraps it.
+  final int? maxLines;
 
   /// Whether [status] is said in words.
   static bool says(String status) => status != 'done' && status != 'pending';
@@ -87,6 +90,8 @@ class CompactStatusWord extends StatelessWidget {
     return ExcludeSemantics(
       child: Text(
         style.label,
+        maxLines: maxLines,
+        overflow: maxLines == null ? null : TextOverflow.ellipsis,
         style: theme.textTheme.labelSmall?.copyWith(color: style.color),
       ),
     );
@@ -128,7 +133,11 @@ class CompactCallHeader extends StatelessWidget {
     required this.name,
     required this.summary,
     required this.expanded,
+    this.nameShare = 0.6,
   });
+
+  /// The most of the line the name takes when there is a summary.
+  final double nameShare;
 
   final IconData? icon;
   final String name;
@@ -148,13 +157,13 @@ class CompactCallHeader extends StatelessWidget {
             Icon(icon, size: 16, color: scheme.onSurfaceVariant),
             const SizedBox(width: 6),
           ],
-          // The name takes what it needs, up to 60 % of the room left when there is a
-          // summary, which gets the rest.
+          // The name takes what it needs, up to [nameShare] of the room left when there is
+          // a summary, which gets the rest.
           ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth:
                   math.max(0, constraints.maxWidth - (icon == null ? 8 : 30)) *
-                  (summary.isEmpty ? 1 : 0.6),
+                  (summary.isEmpty ? 1 : nameShare),
             ),
             child: Text(
               name,

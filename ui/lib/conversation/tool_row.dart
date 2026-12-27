@@ -11,9 +11,10 @@ import 'tool_view.dart';
 /// stand out: a status icon, then the tool's name and a one-line argument summary (a tap on
 /// them expands the call), and the status in words unless the call is pending or done. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
 /// and summary line instead, and its `components`, if any, in a [ToolViewSurface].
-/// Without `components`, the calls its details list ([parseNestedCalls]) show as slim
-/// [NestedCallRow]s: collapsed, only the running, sleeping, waiting and failed ones, at
-/// most [_maxNestedShown] and then how many more; expanded, all of them.
+/// Without `components`, the calls its details list ([parseNestedCalls]) show as slim,
+/// indented [NestedCallRow]s: all of them while the call is unfinished or expanded, and
+/// only the failed ones once it has finished and is collapsed. Past [_maxNestedShown],
+/// [_shownCalls] picks which show, and a line shows the rest.
 /// Expanded, the header wraps instead of being cut, and under it come the tool's own name
 /// (when a view renames it) and one line per argument ([argsLines], as upstream's expanded
 /// `formatToolCallWithArgs`), then the text output (monospace, selectable) and the
@@ -46,11 +47,32 @@ class ToolRow extends StatefulWidget {
   State<ToolRow> createState() => _ToolRowState();
 }
 
-/// Most nested calls a collapsed row shows.
-const _maxNestedShown = 5;
+/// Most nested calls a row shows until asked for the rest.
+const _maxNestedShown = 10;
+
+/// The [_maxNestedShown] of [candidates] (indexes into [statuses]) to show, in call order:
+/// the waiting ones first, then the failed, then the running and sleeping, then the others,
+/// the newest first within each.
+List<int> _shownCalls(List<int> candidates, List<String> statuses) {
+  int rank(int i) => switch (statuses[i]) {
+    'waiting' => 0,
+    'error' => 1,
+    'running' || 'sleeping' => 2,
+    _ => 3,
+  };
+  final ranked = [...candidates]
+    ..sort((a, b) {
+      final byRank = rank(a).compareTo(rank(b));
+      return byRank != 0 ? byRank : b.compareTo(a);
+    });
+  return ranked.take(_maxNestedShown).toList()..sort();
+}
 
 class _ToolRowState extends State<ToolRow> {
   bool _expanded = false;
+
+  /// Whether every nested call shows, past [_maxNestedShown].
+  bool _allCalls = false;
 
   /// `pending`, `running`, `sleeping`, `waiting`, `done` or `error`.
   String get _status {
@@ -104,28 +126,25 @@ class _ToolRowState extends State<ToolRow> {
         ? const <NestedCall>[]
         : parseNestedCalls(details);
     final waiting = {for (final a in row.approvals) a.taskId};
-    String statusOf(NestedCall c) =>
-        waiting.contains(c.taskId) ? 'waiting' : c.status;
-    final active = [
-      for (final (i, c) in calls.indexed)
-        if (const {
-          'running',
-          'sleeping',
-          'waiting',
-          'error',
-        }.contains(statusOf(c)))
-          i,
+    final statuses = [
+      for (final c in calls) waiting.contains(c.taskId) ? 'waiting' : c.status,
     ];
-    final shown = _expanded
-        ? [for (var i = 0; i < calls.length; i++) i]
-        : active.take(_maxNestedShown).toList();
-    final more = _expanded ? 0 : active.length - shown.length;
+    final finished = const {'done', 'error', 'cancelled'}.contains(_status);
+    final candidates = [
+      for (var i = 0; i < calls.length; i++)
+        if (_expanded || !finished || statuses[i] == 'error') i,
+    ];
+    final shown = _allCalls ? candidates : _shownCalls(candidates, statuses);
+    final more = candidates.length - shown.length;
     final canExpand =
         output.isNotEmpty ||
         facts != null ||
         args.isNotEmpty ||
         calls.isNotEmpty;
-    void toggle() => setState(() => _expanded = !_expanded);
+    void toggle() => setState(() {
+      _expanded = !_expanded;
+      if (!_expanded) _allCalls = false;
+    });
     final header = InkWell(
       onTap: canExpand ? toggle : null,
       child: CompactCallHeader(
@@ -180,21 +199,44 @@ class _ToolRowState extends State<ToolRow> {
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
-                    for (final i in shown)
-                      NestedCallRow(
-                        key: ValueKey(('call', i)),
-                        call: calls[i],
-                        status: statusOf(calls[i]),
-                        views: widget.views,
-                      ),
-                    if (more > 0)
+                    if (shown.isNotEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(left: 22, bottom: 4),
-                        child: Text(
-                          '$more more',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
+                        padding: const EdgeInsets.only(left: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final i in shown)
+                              NestedCallRow(
+                                key: ValueKey(('call', i)),
+                                call: calls[i],
+                                status: statuses[i],
+                                views: widget.views,
+                              ),
+                            if (more > 0)
+                              InkWell(
+                                onTap: () => setState(() => _allCalls = true),
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    minHeight: compactRowHeight,
+                                    minWidth: double.infinity,
+                                  ),
+                                  padding: const EdgeInsets.only(left: 22),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Show $more more',
+                                        style: theme.textTheme.labelLarge
+                                            ?.copyWith(color: scheme.primary),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     if (view != null && hasComponents)

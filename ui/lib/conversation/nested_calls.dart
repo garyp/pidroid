@@ -77,10 +77,11 @@ List<NestedCall> parseNestedCalls(String? detailsJson) {
 }
 
 /// A nested call as one slim line that looks like a direct call's (`ToolRow`): status icon,
-/// name and one-line summary. The status in words, unless done or pending, goes under them:
-/// the calling row's frame is too narrow to hold it at the end. A tap on the line shows the
-/// call's arguments, its subject when the arguments were cut, and its error. It draws no
-/// frame: it sits in the calling row's.
+/// name, one-line summary and, unless done or pending, the status in words at the end. The
+/// calling row's frame is narrow, so the summary gives way to the name, and the word takes
+/// at most [_maxWordShare] of the line. A tap on the line shows the call's arguments, its
+/// subject when the arguments were cut, and its error. It draws no frame: it sits in the
+/// calling row's.
 class NestedCallRow extends StatefulWidget {
   const NestedCallRow({
     super.key,
@@ -99,6 +100,8 @@ class NestedCallRow extends StatefulWidget {
   @override
   State<NestedCallRow> createState() => _NestedCallRowState();
 }
+
+const _maxWordShare = 0.5;
 
 class _NestedCallRowState extends State<NestedCallRow> {
   bool _expanded = false;
@@ -123,6 +126,7 @@ class _NestedCallRowState extends State<NestedCallRow> {
     final subject = args == null && call.subject != null
         ? 'subject: ${call.subject}'
         : null;
+    final says = CompactStatusWord.says(widget.status);
     return InkWell(
       onTap: _expanded ? null : _toggle,
       excludeFromSemantics: true,
@@ -143,21 +147,36 @@ class _NestedCallRowState extends State<NestedCallRow> {
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(
                         minHeight: compactRowHeight,
-                        minWidth: double.infinity,
                       ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          CompactCallHeader(
-                            icon: view == null ? null : toolViewIcon(view.icon),
-                            name: view?.displayName ?? call.name,
-                            summary: summary,
-                            expanded: _expanded,
-                          ),
-                          CompactStatusWord(status: widget.status),
-                        ],
+                      child: LayoutBuilder(
+                        builder: (context, constraints) => Row(
+                          children: [
+                            Expanded(
+                              child: CompactCallHeader(
+                                icon: view == null
+                                    ? null
+                                    : toolViewIcon(view.icon),
+                                name: view?.displayName ?? call.name,
+                                nameShare: says ? 1 : 0.6,
+                                summary: summary,
+                                expanded: _expanded,
+                              ),
+                            ),
+                            if (says) ...[
+                              const SizedBox(width: 6),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth:
+                                      constraints.maxWidth * _maxWordShare,
+                                ),
+                                child: CompactStatusWord(
+                                  status: widget.status,
+                                  maxLines: 1,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                     ),
                   ),

@@ -53,17 +53,21 @@ UiApproval approval(String taskId) => UiApproval(
   maxPick: 0,
 );
 
-/// A live script row listing [calls], at 360 dp.
+/// A script row listing [calls] with the script itself at [status], at 360 dp.
 Future<void> pumpScript(
   WidgetTester tester,
   List<Object?> calls, {
   List<UiApproval> approvals = const [],
   List<UiToolView>? views,
   String tool = 'codemode',
+  String status = 'running',
+  double textScale = 1,
 }) async {
   tester.view.physicalSize = const Size(360, 1600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   await tester.pumpWidget(
     withSurfaceServices(
       MaterialApp(
@@ -77,7 +81,7 @@ Future<void> pumpScript(
                   taskId: '10',
                   nestedTaskIds: const [],
                   name: tool,
-                  status: 'running',
+                  status: status,
                   detailsJson: jsonEncode({
                     'calls': calls,
                     'callSummary': '${calls.length} tool calls',
@@ -100,6 +104,18 @@ Finder get nested => find.byType(NestedCallRow);
 
 Finder inNested(Finder f) => find.descendant(of: nested, matching: f);
 
+/// The paths the nested rows show, top to bottom.
+List<String> shownPaths(WidgetTester tester) => [
+  for (final t in tester.widgetList<Text>(
+    inNested(find.textContaining(RegExp('^/files/'))),
+  ))
+    t.data!,
+];
+
+List<String> paths(Iterable<int> indexes) => [
+  for (final i in indexes) '/files/$i',
+];
+
 Future<void> tap(WidgetTester tester, Finder f) async {
   await tester.tap(f);
   await tester.pump();
@@ -107,47 +123,96 @@ Future<void> tap(WidgetTester tester, Finder f) async {
 }
 
 void main() {
-  testWidgets('collapsed_shows_only_active_and_failed_calls', (tester) async {
-    await pumpScript(tester, [
-      call('read', 'ok', args: {'path': '/files/done'}),
-      call('read', 'pending', args: {'path': '/files/pending'}),
-      call('read', 'cancelled', args: {'path': '/files/cancelled'}),
-      call('read', 'running', args: {'path': '/files/running'}),
-      call('read', 'sleeping', args: {'path': '/files/sleeping'}),
-      call('read', 'waiting', args: {'path': '/files/waiting'}),
-      call('read', 'error', args: {'path': '/files/failed'}),
-    ]);
-    expect(nested, findsNWidgets(4));
-    for (final path in ['running', 'sleeping', 'waiting', 'failed']) {
-      expect(find.text('/files/$path'), findsOneWidget, reason: path);
+  testWidgets('an_unfinished_script_shows_every_call', (tester) async {
+    for (final script in ['pending', 'running', 'sleeping', 'waiting']) {
+      await pumpScript(tester, [
+        for (final (i, status) in [
+          'ok',
+          'pending',
+          'cancelled',
+          'running',
+          'sleeping',
+          'waiting',
+          'error',
+        ].indexed)
+          call('read', status, args: {'path': '/files/$i'}),
+      ], status: script);
+      expect(shownPaths(tester), paths([0, 1, 2, 3, 4, 5, 6]), reason: script);
+      expect(find.textContaining('more'), findsNothing);
     }
-    expect(find.textContaining('more'), findsNothing);
-    await tap(tester, find.byTooltip('Show output'));
-    expect(nested, findsNWidgets(7));
   });
 
-  testWidgets('collapsed_shows_at_most_five_then_the_rest_as_a_count', (
+  testWidgets('a_finished_script_without_a_failure_is_one_line', (
+    tester,
+  ) async {
+    for (final script in ['done', 'error', 'cancelled']) {
+      await pumpScript(tester, [
+        call('read', 'ok', args: {'path': '/files/0'}),
+        call('read', 'cancelled', args: {'path': '/files/1'}),
+      ], status: script);
+      expect(nested, findsNothing, reason: script);
+      expect(tester.getSize(find.byType(ToolRow)).height, lessThan(60));
+    }
+    await tap(tester, find.byTooltip('Show output'));
+    expect(shownPaths(tester), paths([0, 1]));
+  });
+
+  testWidgets('a_finished_script_keeps_its_failed_calls_in_view', (
     tester,
   ) async {
     await pumpScript(tester, [
-      for (var i = 0; i < 8; i++)
-        call('read', 'error', args: {'path': '/files/$i'}),
-      call('read', 'ok'),
-    ]);
-    expect(nested, findsNWidgets(5));
-    expect(find.text('3 more'), findsOneWidget);
-    expect(find.text('/files/4'), findsOneWidget);
-    expect(find.text('/files/5'), findsNothing);
+      call('read', 'ok', args: {'path': '/files/0'}),
+      call('read', 'error', args: {'path': '/files/1'}),
+      call('read', 'cancelled', args: {'path': '/files/2'}),
+      call('read', 'error', args: {'path': '/files/3'}),
+    ], status: 'done');
+    expect(shownPaths(tester), paths([1, 3]));
     await tap(tester, find.byTooltip('Show output'));
-    expect(nested, findsNWidgets(9));
-    expect(find.text('3 more'), findsNothing);
+    expect(shownPaths(tester), paths([0, 1, 2, 3]));
+    await tap(tester, find.byTooltip('Hide output'));
+    expect(shownPaths(tester), paths([1, 3]));
+  });
+
+  testWidgets('a_long_script_shows_ten_calls_then_the_rest_on_a_tap', (
+    tester,
+  ) async {
+    const active = {0: 'running', 2: 'error', 3: 'waiting', 5: 'sleeping'};
+    await pumpScript(tester, [
+      for (var i = 0; i < 25; i++)
+        call('read', active[i] ?? 'ok', args: {'path': '/files/$i'}),
+    ]);
+    // Every active or failed call, then the newest others, in call order.
+    expect(shownPaths(tester), paths([0, 2, 3, 5, 19, 20, 21, 22, 23, 24]));
+    await tap(tester, find.text('Show 15 more'));
+    expect(nested, findsNWidgets(25));
+    expect(find.textContaining('more'), findsNothing);
+    // Showing the rest does not expand the script.
+    expect(find.byTooltip('Show output'), findsOneWidget);
+  });
+
+  testWidgets('more_than_ten_failed_calls_are_cut_the_same_way', (
+    tester,
+  ) async {
+    await pumpScript(tester, [
+      for (var i = 0; i < 13; i++)
+        call('read', 'error', args: {'path': '/files/$i'}),
+      call('read', 'ok', args: {'path': '/files/13'}),
+    ], status: 'done');
+    expect(shownPaths(tester), paths([for (var i = 3; i < 13; i++) i]));
+    await tap(tester, find.text('Show 3 more'));
+    expect(shownPaths(tester), paths([for (var i = 0; i < 13; i++) i]));
+    // Expanded, the succeeded call joins them; collapsed again, the list is cut again.
+    await tap(tester, find.byTooltip('Show output'));
+    expect(nested, findsNWidgets(14));
+    await tap(tester, find.byTooltip('Hide output'));
+    expect(nested, findsNWidgets(10));
   });
 
   testWidgets('expanded_rows_are_slim_lines_in_one_frame', (tester) async {
     await pumpScript(tester, [
       call('write', 'ok', args: {'path': longPath, 'content': 'x'}),
       call('web_fetch', 'ok', args: {'url': 'https://example.com$longPath'}),
-    ]);
+    ], status: 'done');
     expect(nested, findsNothing);
     await tap(tester, find.byTooltip('Show output'));
     expect(nested, findsNWidgets(2));
@@ -167,27 +232,67 @@ void main() {
       find.ancestor(of: nested.first, matching: find.byType(AgentContentFrame)),
       findsOneWidget,
     );
+    // Indented under the script's line.
+    final header = find.ancestor(
+      of: find.text('Run script'),
+      matching: find.byType(CompactCallHeader),
+    );
+    expect(
+      tester.getTopLeft(nested.first).dx,
+      tester.getTopLeft(header).dx + 8,
+    );
     // Done calls have their icon and no word.
     expect(inNested(find.byTooltip('Done')), findsNWidgets(2));
     expect(inNested(find.text('Done')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('a_running_call_spins_and_states_are_words', (tester) async {
+  testWidgets('a_call_is_one_line_with_its_status_word_at_the_end', (
+    tester,
+  ) async {
     await pumpScript(tester, [
       call('read', 'running', args: {'path': longPath}),
       call('read', 'sleeping'),
-      call('read', 'error'),
+      call('read', 'error', args: {'path': longPath}),
     ]);
-    // A word takes no width from the name and summary, and the line stays slim.
     for (final row in nested.evaluate()) {
       expect(row.size!.height, compactRowHeight);
     }
     expect(inNested(find.byType(CircularProgressIndicator)), findsOneWidget);
-    for (final word in ['Running', 'Sleeping', 'Failed']) {
-      expect(inNested(find.text(word)), findsOneWidget, reason: word);
+    for (final (i, word) in ['Running', 'Sleeping', 'Failed'].indexed) {
+      final row = nested.at(i);
+      final label = find.descendant(of: row, matching: find.text(word));
+      final name = find.descendant(of: row, matching: find.text('Read file'));
+      expect(tester.getCenter(label).dy, tester.getCenter(name).dy);
+      expect(tester.getRect(label).right, tester.getRect(row).right);
     }
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('large_text_does_not_overflow', (tester) async {
+    for (final scale in [1.3, 2.0, 3.0]) {
+      await pumpScript(
+        tester,
+        [
+          call('write', 'sleeping', args: {'path': longPath}, taskId: '12'),
+          call('a_very_long_tool_name_from_a_server', 'running'),
+          for (var i = 0; i < 12; i++)
+            call('read', 'error', args: {'path': longPath}),
+        ],
+        approvals: [approval('12')],
+        textScale: scale,
+      );
+      expect(tester.takeException(), isNull, reason: '$scale');
+      final word = inNested(find.text('Waiting for you'));
+      expect(
+        tester.getRect(word).right,
+        lessThanOrEqualTo(tester.getRect(nested.first).right),
+      );
+      await tester.ensureVisible(inNested(find.text('Write file')));
+      await tester.pump();
+      await tap(tester, inNested(find.text('Write file')));
+      expect(tester.takeException(), isNull, reason: 'open, $scale');
+    }
   });
 
   testWidgets('a_tap_shows_the_arguments_and_the_error', (tester) async {

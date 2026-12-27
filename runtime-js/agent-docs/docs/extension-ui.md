@@ -248,7 +248,7 @@ A tool that makes other calls can list them in `details.calls`, live (with `api.
 | `error` | Optional string: why the call failed. |
 | `taskId` | Optional string: the call's task while it runs. A pending approval of that task marks the line "Waiting for you". |
 
-Collapsed, a row shows its running, sleeping, waiting and failed calls, at most five and then how many more; expanded, all of them. The lines are drawn only when the tool's view has no `components` and every entry has a string `name` and a `status` from the list; otherwise none is. Keep the details small: a row's details over 64 KiB are dropped.
+While the tool's call runs, its row shows every listed call, and so does an expanded row. Once it has finished, a collapsed row shows only the failed (`error`) calls, so one with none is a single line. A row shows ten calls at first, then a "Show N more" line: the waiting, failed, running and sleeping ones are picked first, then the newest others, and they keep their order. Each call is one line, with its status in words at the end unless it is done or pending. A tap on it shows its arguments and error; results are not listed. The lines are drawn only when the tool's view has no `components` and every entry has a string `name` and a `status` from the list; otherwise none is. Keep the details small: a row's details over 64 KiB are dropped.
 
 ## Generated UI
 
