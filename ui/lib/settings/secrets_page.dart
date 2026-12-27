@@ -151,7 +151,9 @@ class _SecretsPageState extends State<SecretsPage> {
               key: ValueKey('secret-field-${d.name}'),
               secret: d,
               onSave: (value) => _save(d, value),
-              onRemove: _busy ? null : () => _remove(d.name),
+              onRemove: _busy || _secrets == null
+                  ? null
+                  : () => _remove(d.name),
             ),
           if (_secrets?.isEmpty ?? false) const Text('No secrets stored.'),
           for (final s in secrets ?? const <UiSecret>[])

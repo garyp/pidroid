@@ -19,7 +19,7 @@ class DeclaredSecretCard extends StatefulWidget {
   /// Saves the typed value; false when the core refused it, and the field then keeps it.
   final Future<bool> Function(String value) onSave;
 
-  /// Removes the saved value; null while the page is removing one. Offered only when a value is saved.
+  /// Removes the saved value; null while the page cannot remove one. Offered only when a value is saved.
   final VoidCallback? onRemove;
 
   @override

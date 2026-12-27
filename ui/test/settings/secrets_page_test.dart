@@ -206,13 +206,20 @@ void main() {
     tester,
   ) async {
     final gateway = FakeGateway()
-      ..nextDeclaredSecrets = const [github]
+      ..nextDeclaredSecrets = [weather(saved: true)]
       ..failOn['secrets'] = const UiError(
         code: 'not_running',
         message: 'PiDroid is not running.',
       );
     await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
-    expect(find.text('GitHub token'), findsOneWidget);
+    expect(find.text('Weather key'), findsOneWidget);
     expect(find.text('PiDroid is not running.'), findsOneWidget);
+    // Removing needs the running agent too.
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Remove'))
+          .onPressed,
+      isNull,
+    );
   });
 }
