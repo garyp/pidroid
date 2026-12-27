@@ -26,3 +26,7 @@ Left open at P3: the adb drop itself. Options: retry the push once in the journe
 **2026-12-27T02:14:11Z**
 
 Recurred in the 2.3.0 release checks (share_own_change, 2026-12-27) and passed on rerun.
+
+**2026-12-27T11:01:15Z**
+
+2.3.0 retrospective: this and pid-j4o5 each forced journey reruns during the 2.3.0 release checks. Suggest ranking it with the release tooling work for 2.4.0.
