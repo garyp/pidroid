@@ -1,6 +1,6 @@
 ---
 id: pid-f43l
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-26T09:37:23Z
@@ -25,3 +25,17 @@ To do when the owner says go: set the GitHub description and topics (proposed in
 
 The owner has decided points 1 to 3, and either the repository is public with description, topics, README and license in place, or the owner has dropped the idea.
 
+
+## Notes
+
+**2026-12-27T01:57:07Z**
+
+Owner (2026-12-27): "I'm fine with the address in the commits being public." Point 1 is decided: no history rewrite. The owner has also set the GitHub description, and the README rewrite is merged (PR 263).
+
+Final read-only check (2026-12-27), no blockers: all commits on all branches and tags rescanned, only made-up test values; all pull request titles, bodies and comments clean, no issues exist; release notes clean; the 2.2.0 release log masks the signing secrets; ci.yml uses pull_request (no secrets for forks) and release.yml runs only on a push to main or a manual run, with the key in the release environment.
+
+Left for the owner: (a) the build downloads Anytype's client from GitHub Packages under garyp/anytype-kotlin; if that package is private nobody else can build from source, and fork pull requests fail the Android CI job, so make it public or say so in docs/DEVELOPING.md; (b) confirm in the repository's Actions settings that fork pull requests need approval to run, and look at the release environment's protection rules. Not readable from a cloud session: those settings, review bodies, older Actions logs, the APKs' contents.
+
+**2026-12-27T02:10:48Z**
+
+Owner (2026-12-27): "Ok it's public now". Confirmed through the API: the repository is public and the description is set. The debug keystore in history and the public agent notes were accepted by making it public. The remaining question, whether outsiders can download the Anytype package, is pid-0n9n.
