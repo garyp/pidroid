@@ -25,4 +25,4 @@ At each a2ui upgrade, check its zod dependency and grep its schemas for upper si
 
 **2026-12-27T02:27:56Z**
 
-2026-12-27 (pid-3l7q): web_core 0.19.1 went back to zod ^3.25.76, so upgrading to it (pid-4ny3) does not clear the advisory. The NPM_AUDIT_IGNORE text in scripts/test.sh that says 0.19 moves to zod 4 is stale once that upgrade lands.
+2026-12-27 (pid-3l7q): web_core 0.19.1 went back to zod ^3.25.76, so upgrading to it (pid-4ny3) does not clear the advisory. The NPM_AUDIT_IGNORE text in scripts/test.sh that says 0.19 moves to zod 4 is stale now.

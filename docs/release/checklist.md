@@ -20,10 +20,8 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
 
 - [ ] **Dependencies (W8).** Bump `webpki-roots` (`core/Cargo.toml`) and the bundled packages (`runtime-js`: pi-ai,
   Pi Durable, pi-mcp, A2UI) to their latest versions within the exact-pin policy. Record the versions for the release
-  notes.
-  For each update, and for core dependencies left unchanged that have a newer version (also QuickJS, through
-  `rquickjs`), read the release notes and ticket what is worth adopting or lets PiDroid code go (`AGENTS.md`,
-  "Dependencies").
+  notes. Read the dependencies' release notes and ticket what is worth adopting or lets PiDroid code go (`AGENTS.md`,
+  "Dependencies"); QuickJS comes through `rquickjs`.
 - [ ] **Tests (release-blocking).** In two cloud sessions at once, on the commit to release; record its SHA.
   - Suite: `PIDROID_REQUIRE_AUDIT=1 mise exec -- scripts/test.sh`, with the Android section.
   - Journeys and self-tests: `mise exec -- scripts/emulator-selftest.sh all` and
