@@ -490,7 +490,12 @@ pub enum RuntimeChild {
     Load { id: u64, name: String },
     /// The runtime hit a limit: [`crate::runtime::AgentRuntime::limit_culprit`]'s inner value.
     /// Sent before the reply that reports the limit.
-    Limit { culprit: Option<String> },
+    Limit {
+        culprit: Option<String>,
+        /// [`crate::runtime::LimitStats`]'s two fields.
+        cpu: bool,
+        heap_used: Option<u64>,
+    },
     /// The child's engine thread answered a ping while a request is in flight (about once a
     /// second): the core's wall counts silence from the last frame.
     Alive,

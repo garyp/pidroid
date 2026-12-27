@@ -19,8 +19,8 @@ use tokio::task::LocalSet;
 
 use super::quickjs::{Engine, Tripwire};
 use super::{
-    AgentRuntime, HostTable, Message, ModuleCode, ModuleSource, NoModules, RuntimeError,
-    RuntimeLimits, Trust,
+    AgentRuntime, HostTable, LimitStats, Message, ModuleCode, ModuleSource, NoModules,
+    RuntimeError, RuntimeLimits, Trust,
 };
 
 type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
@@ -275,6 +275,10 @@ impl AgentRuntime for RuntimeHandle {
 
     fn limit_culprit(&self) -> Option<Option<String>> {
         self.trip.limit_culprit()
+    }
+
+    fn limit_stats(&self) -> Option<LimitStats> {
+        self.trip.limit_stats()
     }
 }
 

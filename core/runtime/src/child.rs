@@ -348,11 +348,18 @@ impl RuntimeShared {
     /// a limit that was not reported yet. A result too large to send becomes a `Js` error.
     fn reply(&self, rt: &RuntimeHandle, id: u64, res: Result<Message, RuntimeError>) {
         let mut out = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(culprit) = AgentRuntime::limit_culprit(rt) {
+        if let (Some(culprit), Some(stats)) = (
+            AgentRuntime::limit_culprit(rt),
+            AgentRuntime::limit_stats(rt),
+        ) {
             if !self.limit_sent.swap(true, Ordering::SeqCst)
                 && write_runtime(
                     &mut *out,
-                    RuntimeChild::Limit { culprit },
+                    RuntimeChild::Limit {
+                        culprit,
+                        cpu: stats.cpu,
+                        heap_used: stats.heap_used,
+                    },
                     &Message::default(),
                 )
                 .is_err()
@@ -928,6 +935,8 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
                 send(
                     RuntimeChild::Limit {
                         culprit: Some("ghost@1.0.0".into()),
+                        cpu: true,
+                        heap_used: None,
                     },
                     Message::default(),
                 );

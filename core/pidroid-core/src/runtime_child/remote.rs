@@ -33,8 +33,8 @@ use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
 use pidroid_runtime::bundle::{DURABLE_VERSION, INTERFACE_VERSION, MAX_DURABLE_VERSION_BYTES};
 use pidroid_runtime::runtime::{
-    AgentRuntime, HostFn, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory,
-    RuntimeLimits, Trust, AGENT_MODULE, MIN_BYTECODE_BYTES,
+    AgentRuntime, HostFn, HostTable, LimitStats, Message, ModuleSource, RuntimeError,
+    RuntimeFactory, RuntimeLimits, Trust, AGENT_MODULE, MIN_BYTECODE_BYTES,
 };
 use pidroid_runtime::wire::{
     check_message, read_runtime, write_runtime, RuntimeChild, RuntimeCore, WireModule,
@@ -339,8 +339,8 @@ struct Inner {
     /// Turns `true` with `dead` ([`AgentRuntime::death`]): the agent restarts a runtime that
     /// died while nothing called it.
     died: tokio::sync::watch::Sender<bool>,
-    /// [`RuntimeChild::Limit`]'s culprit, once the child sent one.
-    culprit: Mutex<Option<Option<String>>>,
+    /// What [`RuntimeChild::Limit`] held, once the child sent one.
+    culprit: Mutex<Option<(Option<String>, LimitStats)>>,
     /// The child's pid, when the spawner knows it (test evidence only).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pid: Option<u32>,
@@ -627,7 +627,11 @@ impl Inner {
                     return Err("the reply queue is over its caps".into());
                 }
             }
-            RuntimeChild::Limit { culprit } => {
+            RuntimeChild::Limit {
+                culprit,
+                cpu,
+                heap_used,
+            } => {
                 // Only an extension this runtime loaded can be the culprit.
                 let culprit = culprit.filter(|c| {
                     self.extensions
@@ -635,7 +639,8 @@ impl Inner {
                         .unwrap_or_else(|e| e.into_inner())
                         .contains(c)
                 });
-                *self.culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(culprit);
+                *self.culprit.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((culprit, LimitStats { cpu, heap_used }));
             }
             RuntimeChild::Alive => {}
             RuntimeChild::Started { .. } => return Err("a second answer to Start".into()),
@@ -1091,11 +1096,13 @@ impl AgentRuntime for RemoteRuntime {
     }
 
     fn limit_culprit(&self) -> Option<Option<String>> {
-        self.inner
-            .culprit
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        let hit = self.inner.culprit.lock().unwrap_or_else(|e| e.into_inner());
+        hit.as_ref().map(|(culprit, _)| culprit.clone())
+    }
+
+    fn limit_stats(&self) -> Option<LimitStats> {
+        let hit = self.inner.culprit.lock().unwrap_or_else(|e| e.into_inner());
+        hit.as_ref().map(|(_, stats)| *stats)
     }
 
     /// Turns `true` once the child is dead: it exited or crashed, broke the protocol, stayed

@@ -265,6 +265,8 @@ async fn limit_culprit_forwarded() {
         .unwrap_err();
         assert_eq!(err, RuntimeError::CpuBudgetExceeded);
         seen.push(rt.limit_culprit());
+        let stats = rt.limit_stats().unwrap();
+        assert!(stats.cpu && stats.heap_used.is_none(), "{stats:?}");
         rt.shutdown().await;
     }
     assert_eq!(seen[1], Some(Some("spinner@1.2.0".to_string())));

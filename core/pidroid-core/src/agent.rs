@@ -1026,6 +1026,9 @@ struct Parts {
     generation: u64,
     /// How long the restart that built these parts took (from poison to booted).
     restart_took: Option<Duration>,
+    /// Whether this runtime's limit hit is in [`crate::limit_log`]: a restart that fails is
+    /// retried on the same runtime.
+    limit_recorded: std::sync::atomic::AtomicBool,
 }
 
 /// Test-only: [`Agent::debug_hold_boot`]'s pair of gates.
@@ -2816,7 +2819,7 @@ impl Agent {
     /// carry). Best effort: a failure is logged, and the next scan or request pushes anyway.
     pub async fn skills_changed(&self) {
         let res = self
-            .with_runtime(|rt| async move {
+            .with_runtime("skillsChanged", |rt| async move {
                 rt.call(MODULE, "skillsChanged", Message::json("[]"))
                     .await
                     .map(|_| ())
@@ -2890,7 +2893,7 @@ impl Agent {
     /// configuration at boot anyway.
     pub async fn mcp_changed(&self) {
         let res = self
-            .with_runtime(|rt| async move {
+            .with_runtime("mcpChanged", |rt| async move {
                 rt.call(MODULE, "mcpChanged", Message::json("[]"))
                     .await
                     .map(|_| ())
@@ -2906,9 +2909,9 @@ impl Agent {
     pub async fn mcp_reconnect(&self, name: &str) {
         let args = Message::json(json!([name]).to_string());
         let res = self
-            .with_runtime(
-                |rt| async move { rt.call(MODULE, "mcpReconnect", args).await.map(|_| ()) },
-            )
+            .with_runtime("mcpReconnect", |rt| async move {
+                rt.call(MODULE, "mcpReconnect", args).await.map(|_| ())
+            })
             .await;
         if let Err(e) = res {
             log::warn!(target: "pidroid::agent", "reconnecting an MCP server: {e}");
@@ -3073,7 +3076,13 @@ impl Agent {
                 .then_some(parts.generation)
         };
         if let Some(generation) = outdated {
-            restart(self.parts.clone(), self.settings.clone(), generation).await?;
+            restart(
+                self.parts.clone(),
+                self.settings.clone(),
+                generation,
+                "activateExtension",
+            )
+            .await?;
         }
         // Held until the version is active, so a restart cannot rebuild the runtime in between
         // (it would load the old active version).
@@ -3224,7 +3233,13 @@ impl Agent {
             Err(e) => {
                 log::warn!(target: "pidroid::agent", "uninstalling {name}: {e}; rebuilding the runtime");
                 drop(parts);
-                return restart(self.parts.clone(), self.settings.clone(), generation).await;
+                return restart(
+                    self.parts.clone(),
+                    self.settings.clone(),
+                    generation,
+                    "uninstallExtension",
+                )
+                .await;
             }
         }
         // Its own task kinds have no definition now.
@@ -3581,7 +3596,13 @@ impl Agent {
                         tokio::time::sleep(delay).await;
                     }
                 }
-                restart(self.parts.clone(), self.settings.clone(), generation).await?;
+                restart(
+                    self.parts.clone(),
+                    self.settings.clone(),
+                    generation,
+                    "stop",
+                )
+                .await?;
                 Ok(StopOutcome::Discarded)
             }
         }
@@ -3955,7 +3976,7 @@ impl Agent {
             "import {{ host as __host }} from \"{}\";\nexport async function run() {{\n{body}\n}}\n",
             DEBUG_HOST.0
         );
-        self.with_runtime(|rt| async move {
+        self.with_runtime("debug", |rt| async move {
             rt.load_module(&name, source, Trust::Untrusted).await?;
             json_result(rt.call(&name, "run", "[]".into()).await?)
         })
@@ -4037,7 +4058,7 @@ impl Agent {
     #[cfg(feature = "test-hooks")]
     pub async fn debug_load_module(&self, name: &str, source: &str) -> Result<(), AgentError> {
         let source = source.to_string();
-        self.with_runtime(|rt| async move {
+        self.with_runtime("debug", |rt| async move {
             let show = format!(
                 "import {{ host }} from \"{}\";\nglobalThis.__host = host;\n",
                 DEBUG_HOST.0
@@ -4063,8 +4084,10 @@ impl Agent {
         args_json: &str,
     ) -> Result<String, AgentError> {
         let args = Message::json(args_json);
-        self.with_runtime(|rt| async move { json_result(rt.call(module, export, args).await?) })
-            .await
+        self.with_runtime("debug", |rt| async move {
+            json_result(rt.call(module, export, args).await?)
+        })
+        .await
     }
 
     /// Test-only: whether the runtime was ever replaced (poisoned by a limit and restarted).
@@ -4079,7 +4102,7 @@ impl Agent {
     #[cfg(feature = "test-hooks")]
     pub async fn debug_poison_runtime(&self) -> Result<Duration, AgentError> {
         let res = self
-            .with_runtime(|rt| async move {
+            .with_runtime("debug", |rt| async move {
                 rt.load_module(
                     "pidroid-debug-poison",
                     "while (true) {}".to_string(),
@@ -4097,10 +4120,12 @@ impl Agent {
         }
     }
 
-    async fn call(&self, export: &str, args: Value) -> Result<Value, AgentError> {
+    async fn call(&self, export: &'static str, args: Value) -> Result<Value, AgentError> {
         let args = Message::json(args.to_string());
         let out = self
-            .with_runtime(|rt| async move { json_result(rt.call(MODULE, export, args).await?) })
+            .with_runtime(export, |rt| async move {
+                json_result(rt.call(MODULE, export, args).await?)
+            })
             .await?;
         serde_json::from_str(&out).map_err(|e| AgentError::BadResult(format!("{export}: {e}")))
     }
@@ -4108,7 +4133,7 @@ impl Agent {
     /// Runs `op` on the current runtime. If the runtime turns out poisoned (or `op` poisons
     /// it), replaces it: the call that hit the limit gets that error, any other gets
     /// [`AgentError::RuntimeRestarted`].
-    async fn with_runtime<T, F, Fut>(&self, op: F) -> Result<T, AgentError>
+    async fn with_runtime<T, F, Fut>(&self, call: &'static str, op: F) -> Result<T, AgentError>
     where
         F: FnOnce(Arc<dyn AgentRuntime>) -> Fut,
         Fut: Future<Output = Result<T, RuntimeError>>,
@@ -4129,7 +4154,7 @@ impl Agent {
                 | RuntimeError::CpuBudgetExceeded
                 | RuntimeError::HeapExhausted),
             ) => {
-                restart(self.parts.clone(), self.settings.clone(), generation).await?;
+                restart(self.parts.clone(), self.settings.clone(), generation, call).await?;
                 Err(match e {
                     RuntimeError::Poisoned => AgentError::RuntimeRestarted,
                     e => e.into(),
@@ -4156,13 +4181,14 @@ async fn restart(
     parts: Arc<RwLock<Parts>>,
     settings: Arc<Settings>,
     generation: u64,
+    noticed: &'static str,
 ) -> Result<(), AgentError> {
     let mut p = parts.write_owned().await;
     if p.generation != generation {
         return Ok(());
     }
     let task = tokio::spawn(async move {
-        let res = rebuild(&mut p, &settings, generation).await;
+        let res = rebuild(&mut p, &settings, generation, noticed).await;
         // Settings first: once the write lock is released, `close` may find itself the
         // last owner of the data directory.
         drop(settings);
@@ -4191,7 +4217,7 @@ async fn recover(diag: Arc<Diag>, settings: Weak<Settings>, parts: Weak<RwLock<P
         log::warn!(target: "pidroid::agent", "storage recovery attempt {attempt}");
         let generation = parts.read().await.generation;
         diag.boot_started();
-        match restart(parts, settings, generation).await {
+        match restart(parts, settings, generation, "storageRecovery").await {
             Ok(()) => diag.booted(),
             Err(e) => diag.boot_failed(&e.to_string()),
         }
@@ -4199,10 +4225,15 @@ async fn recover(diag: Arc<Diag>, settings: Weak<Settings>, parts: Weak<RwLock<P
 }
 
 /// Closes `p` and replaces it with freshly built and booted parts.
-async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<(), AgentError> {
+async fn rebuild(
+    p: &mut Parts,
+    settings: &Settings,
+    generation: u64,
+    noticed: &str,
+) -> Result<(), AgentError> {
     let t0 = Instant::now();
     log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
-    note_trip(settings, p, false);
+    note_trip(settings, p, false, noticed);
     // Stop the old harness first (bounded; a poisoned runtime answers at once), as `Agent::close`
     // does: its calls are aborted and nothing more is committed, so a host call waiting on a
     // card, released next by `close_parts`, reruns in the new runtime instead of failing.
@@ -4301,7 +4332,7 @@ async fn watch_deaths(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
         } else {
             log::warn!(target: "pidroid::agent", "the runtime died while idle; restarting it");
             last_restart = Some(Instant::now());
-            match restart(lock, s, generation).await {
+            match restart(lock, s, generation, "idle").await {
                 Ok(()) => continue,
                 Err(e) => log::error!(target: "pidroid::agent", "restarting the dead runtime: {e}"),
             }
@@ -4387,7 +4418,13 @@ impl crate::jsbuild::InstallHost for AgentHost {
             log::error!(target: "pidroid::agent", "reloading secrets for the new build: {e}");
         }
         let generation = self.parts.read().await.generation;
-        let restarted = restart(self.parts.clone(), self.settings.clone(), generation).await;
+        let restarted = restart(
+            self.parts.clone(),
+            self.settings.clone(),
+            generation,
+            "restart",
+        )
+        .await;
         // The built-ins' tool views came from the build: whoever reads them reads them again.
         s.extensions.touch();
         restarted.map_err(|e| failure(e.to_string(), false))
@@ -4677,7 +4714,7 @@ async fn build_parts(
             settings.broker.set_closing(false);
             return Ok(parts);
         }
-        note_trip(settings, &parts, true);
+        note_trip(settings, &parts, true, "start");
         close_parts(&mut parts).await?;
     }
 }
@@ -5092,6 +5129,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         modules,
         generation,
         restart_took: None,
+        limit_recorded: Default::default(),
     };
     let rt = parts.rt.clone();
     let boot_timeout = settings.boot_timeout;
@@ -5972,7 +6010,13 @@ async fn hot_load(
             drop(parts);
             // `note_trip` blames whoever was on the stack: this version, or another
             // extension's code (a timer).
-            restart(parts_lock.clone(), settings.clone(), generation).await?;
+            restart(
+                parts_lock.clone(),
+                settings.clone(),
+                generation,
+                "activateExtension",
+            )
+            .await?;
             let now = settings
                 .extensions
                 .versions()?
@@ -5988,7 +6032,13 @@ async fn hot_load(
             log::warn!(target: "pidroid::agent", "{name} {version} did not finish loading");
             blame(TOO_MUCH_LOADING);
             drop(parts);
-            restart(parts_lock.clone(), settings.clone(), generation).await?;
+            restart(
+                parts_lock.clone(),
+                settings.clone(),
+                generation,
+                "activateExtension",
+            )
+            .await?;
             Err(failed(TOO_MUCH_LOADING))
         }
     }
@@ -6112,8 +6162,13 @@ fn still_due(settings: &Settings, v: &ExtensionVersion) -> Option<ExtensionVersi
 /// extensions until the agent starts again, with one notice. A `Poisoned` runtime that hit no
 /// limit is never blamed on anyone; `at_load` counts it as unattributed, so a boot that keeps
 /// failing to load still ends.
-fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
+fn note_trip(settings: &Settings, parts: &Parts, at_load: bool, noticed: &str) {
     use std::sync::atomic::Ordering::SeqCst;
+    let limit = parts.rt.limit_stats();
+    if let Some(stats) = limit.filter(|_| !parts.limit_recorded.swap(true, SeqCst)) {
+        let cap = parts.rt.limits().heap_bytes;
+        crate::limit_log::record(settings.data_dir.root(), stats, cap, noticed);
+    }
     let culprit = match parts.rt.limit_culprit() {
         Some(culprit) => culprit,
         None if at_load => None,
