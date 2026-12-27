@@ -1050,6 +1050,12 @@ async fn release_2_3_0_fixture_opens_with_named_permissions() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The 2.3.0 fixture's unanswered update, too, installs from the Inbox.
+#[tokio::test]
+async fn release_2_3_0_fixture_opens_with_its_pending_update() {
+    opens_with_pending_update(FIXTURE_2_3_0, true).await;
+}
+
 /// Opens `fixture` and installs the greeter update it left unanswered. `has_call` says whether
 /// its release stored the tool call that proposed the update.
 async fn opens_with_pending_update(fixture: &str, has_call: bool) {

@@ -1,6 +1,6 @@
 ---
 id: pid-2jly
-status: open
+status: closed
 deps: [pid-40lr]
 links: []
 created: 2026-12-26T07:41:23Z
@@ -30,3 +30,9 @@ pid-b99w starts as an investigation of at most two days. If the cause is in the 
 
 The 2.2.0 retrospective runs after 2.2.0 ships. Its tickets are ranked against this list and may push the P3 children out.
 
+
+## Notes
+
+**2026-12-27T11:25:57Z**
+
+2.3.0 released on 2026-12-27. pid-liy3, a follow-up outside the release, was picked up and closed afterwards.

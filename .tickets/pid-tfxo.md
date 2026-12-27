@@ -2,7 +2,7 @@
 id: pid-tfxo
 status: open
 deps: []
-links: [pid-jlkp, pid-0g0f, pid-0pui]
+links: [pid-jlkp, pid-0g0f, pid-0pui, pid-dzh4]
 created: 2026-12-17T14:44:50Z
 type: task
 priority: 2
@@ -82,3 +82,7 @@ Owner, 2026-12-26: the checks with the PiDroid dev app are skipped for 2.2.0 ("I
 **2026-12-26T14:49:46Z**
 
 Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.
+
+**2026-12-27T11:25:57Z**
+
+2026-12-27: 2.3.0 is published. The owner's phone tests of it (pid-dzh4) include a real-key answer-mode search with and without page opening (the option from pid-0pui) and the fetch card.
