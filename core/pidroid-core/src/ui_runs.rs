@@ -52,7 +52,7 @@ use crate::broker::Broker;
 use crate::ext::ExtTools;
 use crate::policy::{PolicyError, PolicyStore};
 use crate::runtime::{json_host_fn, HostFn};
-pub use crate::ui::api::types::{UiCommand, UiCustomInput, UiRunNotice};
+pub use crate::ui::api::types::{UiCommand, UiCustomInput, UiQuestion, UiRunNotice};
 use crate::ui_slots::SlotSurfaceIn;
 
 /// How long a route waits for its runner task to bind it, in milliseconds.
@@ -397,6 +397,8 @@ impl RunRoutes {
         n: u32,
         surface: &SlotSurfaceIn,
         title: Option<&str>,
+        asker: Option<&str>,
+        now_ms: u64,
     ) -> Result<(), String> {
         if n == 0 {
             return Err("invalid: dialogs are numbered from 1".into());
@@ -409,6 +411,8 @@ impl RunRoutes {
             "components": components,
             "data": data,
             "title": title,
+            "asker": asker,
+            "atMs": now_ms,
         })
         .to_string();
         let changed = self
@@ -551,21 +555,67 @@ pub fn read_custom_input(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((run_id, ext, n, stored)) = row else {
-        return Ok(None);
-    };
-    let v: Value = serde_json::from_str(&stored)
+    row.map(|(run_id, ext, n, stored)| Ok(stored_input(run_id, ext, n, &stored)?.0))
+        .transpose()
+}
+
+/// The dialog stored in a row, and when it was first shown.
+fn stored_input(
+    run_id: String,
+    ext: String,
+    n: u32,
+    stored: &str,
+) -> Result<(UiCustomInput, u64), PolicyError> {
+    let v: Value = serde_json::from_str(stored)
         .map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-    Ok(Some(UiCustomInput {
+    let input = UiCustomInput {
         run_id,
+        asker: v["asker"].as_str().unwrap_or(&ext).to_owned(),
         ext,
         n,
         catalog_id: text("catalogId"),
         components_json: text("components"),
         data_json: text("data"),
         title: v["title"].as_str().map(str::to_owned),
-    }))
+    };
+    Ok((input, v["atMs"].as_u64().unwrap_or_default()))
+}
+
+/// The dialog each conversation shows now, newest first, read as [`read_custom_input`] reads.
+pub fn read_questions(policy_db: &Path) -> Result<Vec<UiQuestion>, PolicyError> {
+    let Some(c) = open_read_only(policy_db)? else {
+        return Ok(vec![]);
+    };
+    let mut stmt = c.prepare(
+        "SELECT conversation, task_id, ext, input_n, input_json FROM ext_runs \
+         WHERE input_n IS NOT NULL ORDER BY conversation, input_seq",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out: Vec<UiQuestion> = Vec::new();
+    for (conversation_id, run_id, ext, n, stored) in rows {
+        if out.iter().any(|q| q.conversation_id == conversation_id) {
+            continue;
+        }
+        let (input, at_ms) = stored_input(run_id, ext, n, &stored)?;
+        out.push(UiQuestion {
+            conversation_id,
+            at_ms,
+            input,
+        });
+    }
+    out.sort_by_key(|q| std::cmp::Reverse(q.at_ms));
+    Ok(out)
 }
 
 /// The conversations with a dialog showing or queued ([`UiCustomInput`]), read as
@@ -869,9 +919,18 @@ pub(crate) fn custom_show_host_fn(broker: Arc<Broker>, tools: ExtTools) -> HostF
                     .record_call(&task, &run)
                     .map_err(|e| format!("SqlError: {e}"))?;
             }
-            broker
-                .runs()
-                .show_input(&task, args.n, &surface, args.title.as_deref())?;
+            let asker = crate::jsbuild::derived::current()
+                .asker_names
+                .get(&run.ext)
+                .cloned();
+            broker.runs().show_input(
+                &task,
+                args.n,
+                &surface,
+                args.title.as_deref(),
+                asker.as_deref(),
+                broker.clock().now_ms(),
+            )?;
             Ok("{}".to_string())
         }
     })
@@ -1318,12 +1377,12 @@ mod tests {
         };
         assert_eq!(record.kind(), CallKind::Tool);
         routes.record_call("5", &record).unwrap();
-        routes.show_input("5", 1, &surface("q"), None).unwrap();
+        routes.show_input("5", 1, &surface("q"), None, None, 0).unwrap();
         let shown = read_custom_input(&db, "2").unwrap().unwrap();
         assert_eq!((shown.run_id.as_str(), shown.ext.as_str()), ("5", "ask-user"));
         // Recorded and shown again (the call ran again), it is one dialog in its place.
         routes.record_call("5", &record).unwrap();
-        routes.show_input("5", 1, &surface("q"), None).unwrap();
+        routes.show_input("5", 1, &surface("q"), None, None, 0).unwrap();
         assert_eq!(routes.pending_input("5").unwrap(), Some(1));
         assert_eq!(routes.stored_runs().unwrap().len(), 1);
         assert_eq!(routes.stored_runs().unwrap()[0].kind, CallKind::Tool);
@@ -1345,10 +1404,10 @@ mod tests {
         }
         assert_eq!(read_custom_input(&db, "2").unwrap(), None);
         routes
-            .show_input("7", 1, &surface("a"), Some(" Pick\u{202E} "))
+            .show_input("7", 1, &surface("a"), Some(" Pick\u{202E} "), None, 0)
             .unwrap();
-        routes.show_input("8", 1, &surface("b"), None).unwrap();
-        routes.show_input("9", 1, &surface("c"), None).unwrap();
+        routes.show_input("8", 1, &surface("b"), None, None, 0).unwrap();
+        routes.show_input("9", 1, &surface("c"), None, None, 0).unwrap();
         let shown = read_custom_input(&db, "2").unwrap().unwrap();
         assert_eq!((shown.run_id.as_str(), shown.n), ("7", 1));
         assert_eq!(shown.title.as_deref(), Some("Pick\u{FFFD}"));
@@ -1359,11 +1418,11 @@ mod tests {
         // Another conversation has its own.
         assert!(routes.is_shown("9", 1).unwrap());
         // Shown again (a rerun), it keeps its place.
-        routes.show_input("7", 1, &surface("a2"), None).unwrap();
+        routes.show_input("7", 1, &surface("a2"), None, None, 0).unwrap();
         assert_eq!(read_custom_input(&db, "2").unwrap().unwrap().run_id, "7");
         // Answered, the next request shows; the run's next dialog queues behind it.
         routes.clear_input("7", 1).unwrap();
-        routes.show_input("7", 2, &surface("a3"), None).unwrap();
+        routes.show_input("7", 2, &surface("a3"), None, None, 0).unwrap();
         assert_eq!(read_custom_input(&db, "2").unwrap().unwrap().run_id, "8");
         routes.clear_input("8", 1).unwrap();
         let next = read_custom_input(&db, "2").unwrap().unwrap();
@@ -1374,15 +1433,15 @@ mod tests {
             ..surface("x")
         };
         assert!(routes
-            .show_input("7", 3, &bad, None)
+            .show_input("7", 3, &bad, None, None, 0)
             .unwrap_err()
             .starts_with("invalid"));
         assert!(routes
-            .show_input("6", 1, &surface("x"), None)
+            .show_input("6", 1, &surface("x"), None, None, 0)
             .unwrap_err()
             .starts_with("BadHandle"));
         assert!(routes
-            .show_input("7", 0, &surface("x"), None)
+            .show_input("7", 0, &surface("x"), None, None, 0)
             .unwrap_err()
             .starts_with("invalid"));
     }

@@ -267,6 +267,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiProviderCard> dco_decode_list_ui_provider_card(dynamic raw);
 
   @protected
+  List<UiQuestion> dco_decode_list_ui_question(dynamic raw);
+
+  @protected
   List<UiSecret> dco_decode_list_ui_secret(dynamic raw);
 
   @protected
@@ -355,6 +358,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
@@ -532,6 +538,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiProviderStatus dco_decode_ui_provider_status(dynamic raw);
+
+  @protected
+  UiQuestion dco_decode_ui_question(dynamic raw);
 
   @protected
   UiReach dco_decode_ui_reach(dynamic raw);
@@ -929,6 +938,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiQuestion> sse_decode_list_ui_question(SseDeserializer deserializer);
+
+  @protected
   List<UiSecret> sse_decode_list_ui_secret(SseDeserializer deserializer);
 
   @protected
@@ -1045,6 +1057,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
@@ -1236,6 +1251,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiProviderStatus sse_decode_ui_provider_status(SseDeserializer deserializer);
+
+  @protected
+  UiQuestion sse_decode_ui_question(SseDeserializer deserializer);
 
   @protected
   UiReach sse_decode_ui_reach(SseDeserializer deserializer);
@@ -1717,6 +1735,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_question(
+    List<UiQuestion> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_secret(List<UiSecret> self, SseSerializer serializer);
 
   @protected
@@ -1871,6 +1895,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
@@ -2120,6 +2147,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiProviderStatus self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_question(UiQuestion self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_reach(UiReach self, SseSerializer serializer);

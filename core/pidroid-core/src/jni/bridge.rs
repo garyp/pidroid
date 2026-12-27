@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 
 use crate::anytype::{AnytypeHost, AnytypeReply};
 use crate::broker::PendingApproval;
+use crate::ui::api::types::UiQuestion;
 use crate::codemode::{ChildProcess, CodemodeSpawner};
 use crate::convert::{ConvertError, Converter, Op};
 use crate::device::Device;
@@ -199,6 +200,25 @@ impl Platform for AndroidBridge {
         });
         if let Err(e) = res {
             log::error!("showApprovals ({} pending) failed: {e}", pending.len());
+        }
+    }
+
+    /// `HostBridge.showQuestions(json)`, on the terms of [`Platform::approvals`].
+    fn questions(&self, questions: &[UiQuestion]) {
+        let json = crate::ui::question_notification_json(questions);
+        let res = upcall(&self.vm, |env| {
+            let arg = env.new_string(&json).map_err(|e| caught(env, e))?;
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("showQuestions"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(&arg)],
+            )
+            .and_then(|v| v.v())
+            .map_err(|e| caught(env, e))
+        });
+        if let Err(e) = res {
+            log::error!("showQuestions ({} waiting) failed: {e}", questions.len());
         }
     }
 

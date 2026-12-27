@@ -561,6 +561,8 @@ pub struct App {
     /// Held across each Inbox publish; holds the approval ids last given to
     /// [`Platform::approvals`].
     pub(crate) inbox_lock: Mutex<Option<Vec<String>>>,
+    /// The questions the platform was last told of, by run id and dialog number.
+    pub(crate) asked: Mutex<Option<Vec<(String, u32)>>>,
     /// The installed extensions ([`App::watch_extensions`]): reread on every change of the
     /// running agent's extension store; the last list stays while the agent is stopped.
     pub(crate) installed: watch::Sender<Arc<Vec<UiExtension>>>,
@@ -710,6 +712,7 @@ impl App {
             feed: Arc::new(ConvFeed::default()),
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),
+            asked: Mutex::new(None),
             installed: watch::Sender::new(Arc::new(Vec::new())),
             skills: watch::Sender::new(Arc::new(Vec::new())),
             skill_problems: watch::Sender::new(Arc::new(Vec::new())),

@@ -14,6 +14,7 @@ import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.Waker
 import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.notify.AwakeNotifier
+import app.pidroid.notify.QuestionNotifier
 import app.pidroid.runtime.RuntimeClient
 import app.pidroid.shared.SafArgs
 import app.pidroid.shared.SafFs
@@ -60,6 +61,15 @@ class HostBridge(context: Context) {
      */
     fun showApprovals(json: String) {
         ApprovalNotifier.show(context, json)
+    }
+
+    /**
+     * The questions waiting for the user changed: [json]
+     * `{"questions":[{"id","conversationId","title"}]}` (empty cancels every question
+     * notification). Called as [showApprovals] is: [QuestionNotifier.show] only stores it.
+     */
+    fun showQuestions(json: String) {
+        QuestionNotifier.show(context, json)
     }
 
     /**

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::agent::WakeState;
 use crate::broker::PendingApproval;
+use crate::ui::api::types::UiQuestion;
 
 /// A sleep due this soon (ms) keeps the service running instead of parking on an alarm.
 pub const GRACE_MS: u64 = 120_000;
@@ -115,6 +116,13 @@ pub trait Platform: Send + Sync {
         let _ = pending;
     }
 
+    /// The dialogs waiting for the user changed to `questions`: Android shows one
+    /// notification per question while the app is in the background and cancels the rest.
+    /// Called as [`Platform::approvals`] is, on the same terms.
+    fn questions(&self, questions: &[UiQuestion]) {
+        let _ = questions;
+    }
+
     /// The awake cap paused background work (`true`) or that pause cleared (`false`): Android
     /// posts or removes the "paused" notification with its **Keep going** action. Called once
     /// per change, from inside `App`'s plan application: return promptly, never call back into
@@ -135,6 +143,8 @@ pub struct RecordingPlatform {
     pub approvals: Mutex<Vec<Vec<String>>>,
     /// Every [`Platform::awake_paused`] call.
     pub awake_paused: Mutex<Vec<bool>>,
+    /// The run ids of every [`Platform::questions`] call.
+    pub questions: Mutex<Vec<Vec<String>>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -157,6 +167,11 @@ impl Platform for RecordingPlatform {
     fn approvals(&self, pending: &[PendingApproval]) {
         let ids = pending.iter().map(|p| p.id.0.clone()).collect();
         self.approvals.lock().unwrap().push(ids);
+    }
+
+    fn questions(&self, questions: &[UiQuestion]) {
+        let ids = questions.iter().map(|q| q.input.run_id.clone()).collect();
+        self.questions.lock().unwrap().push(ids);
     }
 
     fn awake_paused(&self, paused: bool) {

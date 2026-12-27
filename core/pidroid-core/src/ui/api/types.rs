@@ -85,8 +85,11 @@ pub struct UiSlots {
 pub struct UiCustomInput {
     /// The run's Durable task id.
     pub run_id: String,
-    /// The extension the run belongs to, as Rust routed it.
+    /// The extension the run or tool call belongs to, as Rust attributes it.
     pub ext: String,
+    /// Who the header says asks: `ext`, or the name a built-in gives itself
+    /// (`pidroid.askerName`).
+    pub asker: String,
     /// The dialog's number in the run (1 for its first).
     pub n: u32,
     pub catalog_id: String,
@@ -588,6 +591,16 @@ pub struct UiNotice {
     pub mcp_server: Option<String>,
 }
 
+/// A dialog waiting for the user, as the Inbox lists it and Android notifies it: the one its
+/// conversation shows now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiQuestion {
+    pub conversation_id: String,
+    /// When it was first shown, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+    pub input: UiCustomInput,
+}
+
 /// The Inbox: pending approvals (oldest first), notices (every kind but
 /// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
 /// skill proposals (oldest first).
@@ -595,6 +608,8 @@ pub struct UiNotice {
 pub struct UiInbox {
     pub approvals: Vec<UiApproval>,
     pub notices: Vec<UiNotice>,
+    /// At most one per conversation, newest first.
+    pub questions: Vec<UiQuestion>,
     pub extensions: Vec<UiExtensionProposal>,
     pub skills: Vec<UiSkillProposal>,
     /// The source change the user is asked to approve: at most one, a newer proposal

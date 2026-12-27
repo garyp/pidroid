@@ -23,7 +23,7 @@ use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
 use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage};
 use pidroid_core::ui_runs::{
-    read_custom_input, read_live_runs, RunRecord, UiRunNotice, ROUTE_TTL_MS,
+    read_custom_input, read_live_runs, read_questions, RunRecord, UiRunNotice, ROUTE_TTL_MS,
 };
 use pidroid_core::ui_slots::{read_slots, SlotEntry, SlotName, SlotSurfaceIn};
 use pidroid_core::waker::RecordingPlatform;
@@ -1558,6 +1558,19 @@ async fn ask_user_is_answered_after_a_restart() {
     let app = running(dir.path(), &server).await;
     let question = asked(dir.path(), &app).await;
     assert_eq!(question.ext, "ask-user");
+    assert_eq!(question.asker, "Assistant");
+    let listed = read_questions(&policy_db(dir.path())).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].conversation_id, FIRST);
+    assert_eq!(listed[0].input, question);
+    assert!(listed[0].at_ms > 0);
+    within("the Inbox", async {
+        let mut inbox = app.watch_inbox();
+        while inbox.borrow_and_update().questions != listed {
+            inbox.changed().await.unwrap();
+        }
+    })
+    .await;
     assert!(
         question.components_json.contains("Which colour?"),
         "{question:?}"
@@ -1572,9 +1585,7 @@ async fn ask_user_is_answered_after_a_restart() {
     )
     .await
     .unwrap();
-    assert!(told(&server)
-        .await
-        .contains("The user answered: green"));
+    assert!(told(&server).await.contains("The user answered: green"));
     assert_eq!(shown(dir.path()), None);
     within("the call's end", async {
         while runs(dir.path()) != 0 {

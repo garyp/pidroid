@@ -103,6 +103,7 @@ void main() {
     // The dialog waits for Rust's pending approval.
     gateway.inboxController.add(
       UiInbox(
+        questions: const [],
         approvals: [
           _approval('apr_1', [
             ('scheme', 'https'),
@@ -138,7 +139,13 @@ void main() {
     );
     // Answered: it leaves the pending list, and the dialog closes.
     gateway.inboxController.add(
-      const UiInbox(approvals: [], notices: [], extensions: [], skills: []),
+      const UiInbox(
+        questions: const [],
+        approvals: [],
+        notices: [],
+        extensions: [],
+        skills: [],
+      ),
     );
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
@@ -155,6 +162,7 @@ void main() {
     ];
     gateway.inboxController.add(
       UiInbox(
+        questions: const [],
         approvals: [_approval('apr_2', fields)],
         notices: const [],
         extensions: const [],

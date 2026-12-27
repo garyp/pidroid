@@ -161,6 +161,7 @@ void main() {
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
     gateway.inboxController.add(
       UiInbox(
+        questions: const [],
         approvals: [fsApproval()],
         extensions: [updateProposal()],
         source: sourceProposal(),
@@ -181,6 +182,7 @@ void main() {
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
     gateway.inboxController.add(
       UiInbox(
+        questions: const [],
         approvals: const [],
         extensions: [updateProposal()],
         skills: const [],
@@ -190,7 +192,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(_badge(_hamburger, '1'), findsOneWidget);
     gateway.inboxController.add(
-      const UiInbox(approvals: [], extensions: [], skills: [], notices: []),
+      const UiInbox(
+        questions: const [],
+        approvals: [],
+        extensions: [],
+        skills: [],
+        notices: [],
+      ),
     );
     await tester.pumpAndSettle();
     expect(

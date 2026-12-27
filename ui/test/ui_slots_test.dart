@@ -53,6 +53,7 @@ UiSlots slotsOf({
 
 /// Run 7's first dialog: a title and one `Green` button whose action is `select`.
 UiCustomInput greenDialog() => UiCustomInput(
+  asker: 'asker',
   runId: '7',
   ext: 'asker',
   n: 1,
@@ -797,6 +798,7 @@ void main() {
 
 /// Run 7's first dialog: a `select` of [count] options, `Option 0` to `Option <count - 1>`.
 UiCustomInput longSelect(int count) => UiCustomInput(
+  asker: 'asker',
   runId: '7',
   ext: 'asker',
   n: 1,

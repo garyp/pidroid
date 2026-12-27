@@ -31,9 +31,9 @@ use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
     UiConversationMeta, UiDeclaredSecret, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
     UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
-    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiRendererMessage, UiRunNotice,
-    UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal,
-    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage,
+    UiRunNotice, UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile,
+    UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -2790,6 +2790,7 @@ impl App {
                     skills.borrow_and_update();
                     secrets.borrow_and_update();
                     source.borrow_and_update();
+                    run_inputs.borrow_and_update();
                     a.refresh_inbox().await;
                 }
                 if home {
@@ -2821,11 +2822,8 @@ impl App {
                     },
                     // A source-change card shown, replaced, answered or dropped.
                     r = source.changed() => if r.is_err() { return } else { inbox = true },
-                    // An extension run's dialog shown, answered or gone: the slots carry it.
-                    r = run_inputs.changed() => match (r, app.upgrade()) {
-                        (Ok(()), Some(a)) => a.slots_tick.send_modify(|n| *n = n.wrapping_add(1)),
-                        _ => return,
-                    },
+                    // A dialog shown, answered or gone: the slots and the Inbox carry it.
+                    r = run_inputs.changed() => if r.is_err() { return } else { inbox = true },
                 }
             }
         });
@@ -2861,6 +2859,11 @@ impl App {
                 return;
             }
         };
+        let policy_db = self.cfg.agent.data_dir.join("policy").join("policy.db");
+        let questions = crate::ui_runs::read_questions(&policy_db).unwrap_or_else(|e| {
+            log::error!(target: LOG, "reading the waiting questions: {e}");
+            Vec::new()
+        });
         let bindings = agent.secret_bindings();
         let secrets = SavedSecrets {
             bindings: bindings.clone(),
@@ -2870,6 +2873,7 @@ impl App {
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
             notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
+            questions: questions.clone(),
             extensions: proposals,
             skills: agent.skills().proposals(),
             source: agent
@@ -2883,6 +2887,7 @@ impl App {
             self.cfg.platform.approvals(&pending);
             *last = Some(ids);
         }
+        self.notify_questions(&questions);
     }
 
     /// The proposal cards of `store`, and the installed list published: read again only when
@@ -2923,6 +2928,20 @@ impl App {
         cards
     }
 
+    /// Tells the platform the waiting questions when which ones wait has changed. The caller
+    /// holds the Inbox lock.
+    fn notify_questions(&self, questions: &[UiQuestion]) {
+        let ids: Vec<(String, u32)> = questions
+            .iter()
+            .map(|q| (q.input.run_id.clone(), q.input.n))
+            .collect();
+        let mut last = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() != Some(&ids) {
+            self.cfg.platform.questions(questions);
+            *last = Some(ids);
+        }
+    }
+
     /// Publishes an empty Inbox and tells the platform no approval is pending (the agent left
     /// `Running`).
     pub(crate) fn clear_inbox(&self) {
@@ -2933,6 +2952,7 @@ impl App {
         self.inbox.send_if_modified(|cur| {
             let empty = cur.approvals.is_empty()
                 && cur.notices.is_empty()
+                && cur.questions.is_empty()
                 && cur.extensions.is_empty()
                 && cur.skills.is_empty()
                 && cur.source.is_none();
@@ -2945,6 +2965,7 @@ impl App {
             self.cfg.platform.approvals(&[]);
             *last = Some(Vec::new());
         }
+        self.notify_questions(&[]);
     }
 }
 

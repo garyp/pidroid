@@ -716,6 +716,7 @@ mod tests {
         };
         let stat = StaticDerived {
             renamed_tools: Default::default(),
+            asker_names: Default::default(),
             builtin_dirs: names(&["device"]),
             other_extensions: BTreeMap::new(),
             tool_views: serde_json::json!({}),

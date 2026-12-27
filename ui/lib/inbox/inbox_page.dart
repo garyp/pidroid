@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:a2ui_core/a2ui_core.dart' show OpenUrlCallback;
 import 'package:material_ui/material_ui.dart';
 
+import '../catalog.dart' show SurfaceServices;
+import '../conversation/ui_slots.dart' show UiCustomInputView;
 import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api.dart';
@@ -13,7 +16,8 @@ import '../trusted/skill_card.dart';
 import '../trusted/source_card.dart';
 import '../arrival_time.dart';
 
-/// The Inbox: every pending approval as its trusted card, newest first, then each extension
+/// The Inbox: every pending approval as its trusted card, newest first, then each waiting
+/// question as its conversation shows it, newest first, then each extension
 /// proposal's install card (oldest first), then each skill proposal's card (oldest first), then
 /// the notices. Each entry is headed by when it arrived ([ArrivalTime]), if recorded.
 class InboxPage extends StatefulWidget {
@@ -22,6 +26,7 @@ class InboxPage extends StatefulWidget {
     required this.gateway,
     required this.host,
     required this.onOpenConversation,
+    this.openUrl,
   });
 
   final Gateway gateway;
@@ -29,6 +34,9 @@ class InboxPage extends StatefulWidget {
 
   /// Shows conversation [id] in Chat.
   final void Function(String id) onOpenConversation;
+
+  /// Opens a link in a question's surface; with none, such a link does nothing.
+  final OpenUrlCallback? openUrl;
 
   @override
   State<InboxPage> createState() => _InboxPageState();
@@ -75,6 +83,7 @@ class _InboxPageState extends State<InboxPage> {
     if (_error case final error?) return _Centered(error);
     if (inbox == null) return const SizedBox.shrink();
     if (inbox.approvals.isEmpty &&
+        inbox.questions.isEmpty &&
         inbox.extensions.isEmpty &&
         inbox.skills.isEmpty &&
         inbox.source == null &&
@@ -113,6 +122,23 @@ class _InboxPageState extends State<InboxPage> {
                 ),
                 onPick: (scope, ids) =>
                     gateway.answerPickedApproval(a.id, scope: scope, ids: ids),
+              ),
+            ),
+          ),
+        for (final q in inbox.questions)
+          Padding(
+            key: ValueKey('question:${q.input.runId}:${q.input.n}'),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _Entry(
+              atMs: q.atMs.toInt(),
+              card: _Question(
+                question: q,
+                gateway: gateway,
+                host: widget.host,
+                openUrl: widget.openUrl ?? (_) async {},
+                conversationTitle: _titles?[q.conversationId],
+                onOpenConversation: () =>
+                    widget.onOpenConversation(q.conversationId),
               ),
             ),
           ),
@@ -170,6 +196,74 @@ class _InboxPageState extends State<InboxPage> {
       ],
     );
   }
+}
+
+/// A waiting question: its conversation, then the dialog as the conversation shows it, which
+/// is answered here the same way.
+class _Question extends StatelessWidget {
+  const _Question({
+    required this.question,
+    required this.gateway,
+    required this.host,
+    required this.openUrl,
+    required this.conversationTitle,
+    required this.onOpenConversation,
+  });
+
+  final UiQuestion question;
+  final Gateway gateway;
+  final Host host;
+  final OpenUrlCallback openUrl;
+  final String? conversationTitle;
+  final VoidCallback onOpenConversation;
+
+  Future<void> _cancel(BuildContext context) async {
+    try {
+      await gateway.answerCustomInput(
+        question.input.runId,
+        question.input.n,
+        null,
+      );
+    } on UiError catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Card(
+    margin: EdgeInsets.zero,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            onPressed: onOpenConversation,
+            child: Text(
+              conversationTitle ?? 'Open conversation',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+        SurfaceServices(
+          gateway: gateway,
+          host: host,
+          openUrl: openUrl,
+          child: UiCustomInputView(
+            input: question.input,
+            conversationId: question.conversationId,
+            onCancel: () => _cancel(context),
+            // The dialog takes a share of this, as it does of the chat's height.
+            room: MediaQuery.sizeOf(context).height,
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 /// A card under the time it arrived, which a card without one goes without.

@@ -199,6 +199,7 @@ void main() {
     );
     gateway.inboxController.add(
       UiInbox(
+        questions: const [],
         approvals: const [],
         notices: const [],
         extensions: const [],

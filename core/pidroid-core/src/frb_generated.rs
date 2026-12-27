@@ -4675,6 +4675,20 @@ impl SseDecode for Vec<crate::ui::api::types::UiProviderCard> {
     }
 }
 
+impl SseDecode for Vec<crate::ui::api::types::UiQuestion> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::ui::api::types::UiQuestion>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::ui::api::types::UiSecret> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5049,6 +5063,13 @@ impl SseDecode for u32 {
     }
 }
 
+impl SseDecode for u64 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_u64::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for u8 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5369,6 +5390,7 @@ impl SseDecode for crate::ui::api::types::UiCustomInput {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_runId = <String>::sse_decode(deserializer);
         let mut var_ext = <String>::sse_decode(deserializer);
+        let mut var_asker = <String>::sse_decode(deserializer);
         let mut var_n = <u32>::sse_decode(deserializer);
         let mut var_catalogId = <String>::sse_decode(deserializer);
         let mut var_componentsJson = <String>::sse_decode(deserializer);
@@ -5377,6 +5399,7 @@ impl SseDecode for crate::ui::api::types::UiCustomInput {
         return crate::ui::api::types::UiCustomInput {
             run_id: var_runId,
             ext: var_ext,
+            asker: var_asker,
             n: var_n,
             catalog_id: var_catalogId,
             components_json: var_componentsJson,
@@ -5775,6 +5798,7 @@ impl SseDecode for crate::ui::api::types::UiInbox {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_approvals = <Vec<crate::ui::api::types::UiApproval>>::sse_decode(deserializer);
         let mut var_notices = <Vec<crate::ui::api::types::UiNotice>>::sse_decode(deserializer);
+        let mut var_questions = <Vec<crate::ui::api::types::UiQuestion>>::sse_decode(deserializer);
         let mut var_extensions =
             <Vec<crate::ui::api::types::UiExtensionProposal>>::sse_decode(deserializer);
         let mut var_skills =
@@ -5784,6 +5808,7 @@ impl SseDecode for crate::ui::api::types::UiInbox {
         return crate::ui::api::types::UiInbox {
             approvals: var_approvals,
             notices: var_notices,
+            questions: var_questions,
             extensions: var_extensions,
             skills: var_skills,
             source: var_source,
@@ -6234,6 +6259,20 @@ impl SseDecode for crate::ui::api::types::UiProviderStatus {
             6 => crate::ui::api::types::UiProviderStatus::Expired,
             7 => crate::ui::api::types::UiProviderStatus::ExtensionOff,
             _ => unreachable!("Invalid variant for UiProviderStatus: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiQuestion {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_conversationId = <String>::sse_decode(deserializer);
+        let mut var_atMs = <u64>::sse_decode(deserializer);
+        let mut var_input = <crate::ui::api::types::UiCustomInput>::sse_decode(deserializer);
+        return crate::ui::api::types::UiQuestion {
+            conversation_id: var_conversationId,
+            at_ms: var_atMs,
+            input: var_input,
         };
     }
 }
@@ -7356,6 +7395,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiCustomInput {
         [
             self.run_id.into_into_dart().into_dart(),
             self.ext.into_into_dart().into_dart(),
+            self.asker.into_into_dart().into_dart(),
             self.n.into_into_dart().into_dart(),
             self.catalog_id.into_into_dart().into_dart(),
             self.components_json.into_into_dart().into_dart(),
@@ -7865,6 +7905,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiInbox {
         [
             self.approvals.into_into_dart().into_dart(),
             self.notices.into_into_dart().into_dart(),
+            self.questions.into_into_dart().into_dart(),
             self.extensions.into_into_dart().into_dart(),
             self.skills.into_into_dart().into_dart(),
             self.source.into_into_dart().into_dart(),
@@ -8402,6 +8443,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiProviderStatus>
     for crate::ui::api::types::UiProviderStatus
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiProviderStatus {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiQuestion {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.conversation_id.into_into_dart().into_dart(),
+            self.at_ms.into_into_dart().into_dart(),
+            self.input.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiQuestion
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiQuestion>
+    for crate::ui::api::types::UiQuestion
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiQuestion {
         self
     }
 }
@@ -9635,6 +9698,16 @@ impl SseEncode for Vec<crate::ui::api::types::UiProviderCard> {
     }
 }
 
+impl SseEncode for Vec<crate::ui::api::types::UiQuestion> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::ui::api::types::UiQuestion>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::ui::api::types::UiSecret> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -9932,6 +10005,13 @@ impl SseEncode for u32 {
     }
 }
 
+impl SseEncode for u64 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_u64::<NativeEndian>(self).unwrap();
+    }
+}
+
 impl SseEncode for u8 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -10138,6 +10218,7 @@ impl SseEncode for crate::ui::api::types::UiCustomInput {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.run_id, serializer);
         <String>::sse_encode(self.ext, serializer);
+        <String>::sse_encode(self.asker, serializer);
         <u32>::sse_encode(self.n, serializer);
         <String>::sse_encode(self.catalog_id, serializer);
         <String>::sse_encode(self.components_json, serializer);
@@ -10379,6 +10460,7 @@ impl SseEncode for crate::ui::api::types::UiInbox {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Vec<crate::ui::api::types::UiApproval>>::sse_encode(self.approvals, serializer);
         <Vec<crate::ui::api::types::UiNotice>>::sse_encode(self.notices, serializer);
+        <Vec<crate::ui::api::types::UiQuestion>>::sse_encode(self.questions, serializer);
         <Vec<crate::ui::api::types::UiExtensionProposal>>::sse_encode(self.extensions, serializer);
         <Vec<crate::ui::api::types::UiSkillProposal>>::sse_encode(self.skills, serializer);
         <Option<crate::ui::api::types::UiSourceProposal>>::sse_encode(self.source, serializer);
@@ -10682,6 +10764,15 @@ impl SseEncode for crate::ui::api::types::UiProviderStatus {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiQuestion {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.conversation_id, serializer);
+        <u64>::sse_encode(self.at_ms, serializer);
+        <crate::ui::api::types::UiCustomInput>::sse_encode(self.input, serializer);
     }
 }
 

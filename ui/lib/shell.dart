@@ -759,6 +759,7 @@ class _PidroidShellState extends State<PidroidShell> {
       gateway: _gateway,
       host: widget.host,
       onOpenConversation: (id) => _route('chat:$id'),
+      openUrl: _openSurfaceLink,
     ),
     ShellTab.chat =>
       _status.status != 'running'

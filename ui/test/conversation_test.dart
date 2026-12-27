@@ -45,6 +45,7 @@ Future<void> pumpChat(
   gateway.liveController.add(state ?? live());
   gateway.inboxController.add(
     UiInbox(
+      questions: const [],
       approvals: approvals,
       notices: [],
       extensions: const [],
@@ -246,6 +247,7 @@ void main() {
     void push(List<UiExtensionProposal> proposals) =>
         gateway.inboxController.add(
           UiInbox(
+            questions: const [],
             approvals: const [],
             notices: const [],
             extensions: proposals,
@@ -288,6 +290,7 @@ void main() {
     Future<void> push(String callId) async {
       gateway.inboxController.add(
         UiInbox(
+          questions: const [],
           approvals: const [],
           notices: const [],
           extensions: [updateProposal(conversationId: '1', callId: callId)],

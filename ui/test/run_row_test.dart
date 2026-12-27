@@ -65,6 +65,7 @@ Future<void> pumpRuns(
   gateway.liveController.add(live());
   gateway.inboxController.add(
     UiInbox(
+      questions: const [],
       approvals: approvals,
       notices: [],
       extensions: const [],

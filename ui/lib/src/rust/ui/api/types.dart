@@ -739,8 +739,12 @@ class UiCustomInput {
   /// The run's Durable task id.
   final String runId;
 
-  /// The extension the run belongs to, as Rust routed it.
+  /// The extension the run or tool call belongs to, as Rust attributes it.
   final String ext;
+
+  /// Who the header says asks: `ext`, or the name a built-in gives itself
+  /// (`pidroid.askerName`).
+  final String asker;
 
   /// The dialog's number in the run (1 for its first).
   final int n;
@@ -758,6 +762,7 @@ class UiCustomInput {
   const UiCustomInput({
     required this.runId,
     required this.ext,
+    required this.asker,
     required this.n,
     required this.catalogId,
     required this.componentsJson,
@@ -769,6 +774,7 @@ class UiCustomInput {
   int get hashCode =>
       runId.hashCode ^
       ext.hashCode ^
+      asker.hashCode ^
       n.hashCode ^
       catalogId.hashCode ^
       componentsJson.hashCode ^
@@ -782,6 +788,7 @@ class UiCustomInput {
           runtimeType == other.runtimeType &&
           runId == other.runId &&
           ext == other.ext &&
+          asker == other.asker &&
           n == other.n &&
           catalogId == other.catalogId &&
           componentsJson == other.componentsJson &&
@@ -1629,6 +1636,9 @@ class UiImportResult {
 class UiInbox {
   final List<UiApproval> approvals;
   final List<UiNotice> notices;
+
+  /// At most one per conversation, newest first.
+  final List<UiQuestion> questions;
   final List<UiExtensionProposal> extensions;
   final List<UiSkillProposal> skills;
 
@@ -1639,6 +1649,7 @@ class UiInbox {
   const UiInbox({
     required this.approvals,
     required this.notices,
+    required this.questions,
     required this.extensions,
     required this.skills,
     this.source,
@@ -1651,6 +1662,7 @@ class UiInbox {
   int get hashCode =>
       approvals.hashCode ^
       notices.hashCode ^
+      questions.hashCode ^
       extensions.hashCode ^
       skills.hashCode ^
       source.hashCode;
@@ -1662,6 +1674,7 @@ class UiInbox {
           runtimeType == other.runtimeType &&
           approvals == other.approvals &&
           notices == other.notices &&
+          questions == other.questions &&
           extensions == other.extensions &&
           skills == other.skills &&
           source == other.source;
@@ -2719,6 +2732,34 @@ enum UiProviderStatus {
 
   /// The extension that declares the provider is off: its row stays so the key can be removed.
   extensionOff,
+}
+
+/// A dialog waiting for the user, as the Inbox lists it and Android notifies it: the one its
+/// conversation shows now.
+class UiQuestion {
+  final String conversationId;
+
+  /// When it was first shown, in milliseconds since the Unix epoch.
+  final BigInt atMs;
+  final UiCustomInput input;
+
+  const UiQuestion({
+    required this.conversationId,
+    required this.atMs,
+    required this.input,
+  });
+
+  @override
+  int get hashCode => conversationId.hashCode ^ atMs.hashCode ^ input.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiQuestion &&
+          runtimeType == other.runtimeType &&
+          conversationId == other.conversationId &&
+          atMs == other.atMs &&
+          input == other.input;
 }
 
 /// What an "Allow" on an approval card covers.
