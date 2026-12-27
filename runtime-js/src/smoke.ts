@@ -61,6 +61,7 @@ const PROBES: Record<string, { fn: string; args: unknown; reply: unknown; buf?: 
   html: { fn: "html_text", args: { html: "<p>hi</p>" }, reply: { text: "hi", cut: false } },
   image: { fn: "image_prepare", args: { mimeType: "image/png" }, reply: { mimeType: "image/png" } },
   mcp: { fn: "mcp_status", args: {}, reply: { servers: [] } },
+  redact: { fn: "redact_text", args: { text: "smoke" }, reply: { text: "smoke" } },
   run: { fn: "run_failed", args: { reason: "smoke" }, reply: {} },
   skills: { fn: "skills_check", args: { names: [] }, reply: { ok: true } },
   source: { fn: "source_propose", args: { description: "smoke" }, reply: { digest: "smoke" } },

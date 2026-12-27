@@ -20,6 +20,7 @@ image_prepare
 mcp_config
 mcp_status
 mcp_unauthorized
+redact_text
 run_failed
 skill_propose
 skills_check

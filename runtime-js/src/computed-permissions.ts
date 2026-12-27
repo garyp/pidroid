@@ -2,10 +2,18 @@
 // against what its `package.json` `pidroid.declares` lists. Like a manifest template, a computed request says when to
 // ask the user; it is no boundary, and Rust authorizes every host call by what the call does.
 import type { JsonObject } from "@earendil-works/pi-ai";
-import { copyArgs, EXT_PATH, namedRequest, netRequest, type Declaration, type NamedPermission, type Request } from "./approvals.ts";
+import type { DocumentReader } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import { copyArgs, EXT_PATH, namedRequest, netRequest, type Declaration, type CardReader, type NamedPermission, type Request } from "./approvals.ts";
 
 /** What a computed declaration is told about the call besides its arguments. */
-export type PermissionContext = { cwd: string; conversationId: string };
+export type PermissionContext = {
+  cwd: string;
+  conversationId: string;
+  /** Reads committed documents, for what a card names (a title behind an id), with `context`. */
+  api: Pick<DocumentReader, "snapshot">;
+  context: Context;
+};
 
 /** One tool's computed permissions. */
 export type ToolPermissions = {
@@ -108,8 +116,8 @@ function within<T>(tool: string, ms: number, work: T | Promise<T>): Promise<T> {
 export function computedDeclaration(tool: string, value: ToolPermissions, declares: string[], limit = TIME_LIMIT_MS): Declaration {
   const { requests, says } = value;
   return {
-    declare: async (args, cwd, conversationId) => {
-      const given: unknown = await within(tool, limit, requests(copyArgs(args), { cwd, conversationId }));
+    declare: async (args, cwd, conversationId, reader) => {
+      const given: unknown = await within(tool, limit, requests(copyArgs(args), { cwd, conversationId, ...(reader as CardReader) }));
       // A JSON copy, so that what is checked below is what the gate sends: no getter or method of the extension's is
       // left to answer differently.
       const made: unknown = given === undefined ? undefined : copyArgs(given as JsonObject);

@@ -119,6 +119,8 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `registerCommand(name, { description, handler })` adds a command to the composer's `/` sheet; `onAction(handler)` handles taps on the extension's surfaces. See [extension-ui.md](extension-ui.md) |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
+| `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `isSpoken(entry)`: whether an entry is a message of the user or the assistant |
+| `pidroid:secrets` | `redactSecrets(text)`: the text with every saved secret value replaced by `[redacted]`; `redactTitle(title)` also catches a key cut off at the end of a title. It catches mistakes and is no security boundary |
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
 | `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `namedRequest`: the requests an `export const permissions` gives (see [Computed requests](#computed-requests) and [Named permissions](#named-permissions)) |
 
@@ -565,7 +567,7 @@ and list in `package.json` what those requests may ask for:
 ```
 
 - An item is `"fs"` (files), `"net"` (any site), `"net:<origin>"` or `"named:<key>"` (a [named permission](#named-permissions)). The install card shows them.
-- `requests(args, { cwd, conversationId })` returns a list of requests and may be `async`. It runs before the call and again each time the call wakes, so it must have no side effects. An `async` one has 5 seconds.
+- `requests(args, { cwd, conversationId, api, context })` returns a list of requests and may be `async`. `api.snapshot(doc, context)` reads committed documents, for what a card names (with `pidroid:conversations` `list(api, context)`, a conversation's title). It runs before the call and again each time the call wakes, so it must have no side effects. An `async` one has 5 seconds.
 - `netRequest(method, url)` is one page request. `fsRequest("read" | "write", path)` and `fsFolderRequest` return lists, so spread them: `[...fsRequest("read", "/files/a.md"), netRequest("GET", url)]`. The path is absolute; one outside every mount gives an empty list.
 - The call is refused when `requests` throws, takes too long, returns anything else, or returns a request `declares` does not list.
 - A tool has templates or `permissions`, not both, and every tool in `declares` needs its export.

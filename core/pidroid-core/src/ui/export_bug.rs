@@ -138,6 +138,12 @@ pub fn redact_title(secrets: &[(String, String)], title: &str) -> String {
     Redactor::new(secrets).apply_title(title).0
 }
 
+/// `text` with every saved secret's whole value replaced by `[redacted]`, in each form
+/// [`forms`] searches for.
+pub(crate) fn redact_text(secrets: &[(String, String)], text: &str) -> String {
+    Redactor::new(secrets).apply(text).0
+}
+
 /// The share sheet's subject.
 pub fn bug_report_subject(title: &str) -> String {
     format!(
@@ -876,6 +882,15 @@ mod tests {
         )
         .unwrap();
         Fixture { dir }
+    }
+
+    #[test]
+    fn redact_text_replaces_whole_values_only() {
+        let secrets = vec![("k".to_owned(), "sk-abcdef123456".to_owned())];
+        assert_eq!(
+            redact_text(&secrets, "a sk-abcdef123456 b sk-abcdef"),
+            "a [redacted] b sk-abcdef"
+        );
     }
 
     fn secrets() -> Vec<(String, String)> {

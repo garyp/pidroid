@@ -48,7 +48,12 @@ export const Approvals = defineExtension({
         const declaration = declarationOf(call.name);
         let requests: Request[];
         try {
-          requests = declaration ? await declaration.declare(args, cwd, String(api.conversationId)) : [];
+          requests = declaration
+          ? await declaration.declare(args, cwd, String(api.conversationId), {
+              api: { snapshot: api.snapshot.bind(api) },
+              context,
+            })
+          : [];
         } catch (e) {
           // An extension's computed permissions failed: the call does not run without its card.
           return { block: e instanceof Error ? e.message : String(e) };

@@ -41,6 +41,7 @@ import { Tinfoil } from "./builtins/tinfoil/index.ts";
 import { WorkingFolder } from "./builtins/working-folder/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
+import { PastConversations } from "./builtins/past-conversations/index.ts";
 
 /** The built-in extensions by directory name (`src/builtins/<name>/`): each must be named as its directory. Rust checks that this lists every directory. */
 export const BUILTINS: Record<string, unknown> = {
@@ -70,6 +71,7 @@ export const BUILTINS: Record<string, unknown> = {
   tinfoil: Tinfoil,
   "user-instructions": UserInstructions,
   "web-fetch": WebFetch,
+  "past-conversations": PastConversations,
   "working-folder": WorkingFolder,
 };
 
