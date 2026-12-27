@@ -6,7 +6,7 @@ links: []
 created: 2026-12-27T02:14:10Z
 type: bug
 priority: 2
-tags: [tests, tooling]
+tags: [tests, tooling, release-2-4]
 ---
 # Selftest harness kills the journeys run.cloud starts on install, then reruns them on the same data
 
@@ -25,3 +25,7 @@ No journey runs before the script's own launch, or the script's launch starts fr
 ## Notes
 
 **2026-12-27: root cause.** Both failures were reproduced on emulators (6 runs, the stored c58cf475 APKs) and come from the run that starts on install being killed and repeated on the same data. Each write filed exactly one approval, so no write asks twice or escapes "Always". The slow core start (home_ms=24636) was not real.
+
+**2026-12-27T11:02:23Z**
+
+Product ranking, 2026-12-27 (2.3.0 retrospective): in 2.4.0. P2, with pid-er1p, before the 2.4.0 release checks.

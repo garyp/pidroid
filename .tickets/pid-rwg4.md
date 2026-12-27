@@ -5,8 +5,8 @@ deps: []
 links: []
 created: 2026-12-27T11:01:15Z
 type: chore
-priority: 3
-tags: [docs]
+priority: 2
+tags: [docs, release-2-4]
 ---
 # Check the lightest design before adding hand-kept files or recurring chores
 
@@ -16,3 +16,9 @@ tags: [docs]
 
 The rule is recorded where implementers and the architect read it.
 
+
+## Notes
+
+**2026-12-27T11:02:23Z**
+
+Product ranking, 2026-12-27 (2.3.0 retrospective): in 2.4.0. Raised to P2: a few lines of guidance, cheap to do now.
