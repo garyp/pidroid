@@ -68,8 +68,8 @@ Stream<List<UiConversationMeta>> watchConversations() =>
 /// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
 /// reason, Rust text): no default stored, the provider removed or without a key, or a model
 /// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here). `folder` is
-/// its working directory (`None`: `/workspace`); `invalid` for one that is not a folder in
-/// `/workspace`, `/files` or a shared folder.
+/// its working directory (`None`: one of its own, `/workspace/conversations/<date>-<id>`);
+/// `invalid` for one that is not a folder in `/workspace`, `/files` or a shared folder.
 Future<String> newConversation({UiAgentChoice? agent, String? folder}) =>
     RustLib.instance.api.crateUiApiNewConversation(
       agent: agent,

@@ -74,12 +74,23 @@ class _OpenModelPicker extends FunctionImplementation {
   }
 }
 
+/// Whether [folder] is the one conversation [conversationId] started in, which the runtime
+/// names `/workspace/conversations/<date>-<conversation id>`
+/// (`runtime-js/src/conversation-folder.ts`).
+bool _isOwnFolder(String folder, String conversationId) =>
+    RegExp(r'^/workspace/conversations/\d{4}-\d{2}-\d{2}-(\d+)$')
+        .firstMatch(folder)
+        ?.group(1) ==
+    conversationId;
+
 /// The `/app` data a slot surface reads: `/app/conversation/*` for the shown conversation,
 /// from [agent] (null when there is none: with [loaded] false the runtime has not reported
 /// yet, else the conversation has no model) and [busy] (a run is going). Written by the app,
-/// never by an extension.
+/// never by an extension. The folder is named only when it is neither `/workspace` nor
+/// [conversationId]'s own ([_isOwnFolder]).
 Map<String, Object?> appData(
   UiChatAgent? agent, {
+  required String conversationId,
   required bool busy,
   required bool loaded,
 }) {
@@ -87,7 +98,9 @@ Map<String, Object?> appData(
   final tokens = agent?.contextTokens?.toInt();
   final window = agent?.contextWindow?.toInt();
   final folder = agent?.folder;
-  final folderName = folder == null ? '' : folder.split('/').last;
+  final folderName = folder == null || _isOwnFolder(folder, conversationId)
+      ? ''
+      : folder.split('/').last;
   final level = agent?.thinkingLevel ?? '';
   // "off" alone would read as if the model were off.
   final levelLabel = level == 'off' ? 'thinking off' : level;

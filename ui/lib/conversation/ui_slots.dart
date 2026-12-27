@@ -253,6 +253,7 @@ class _UiSlotSurfaceViewState extends State<UiSlotSurfaceView> {
       framePadding: widget.framePadding,
       appData: appData(
         widget.live?.agent,
+        conversationId: widget.conversationId,
         busy: widget.live?.busy ?? false,
         loaded: widget.live?.loaded ?? false,
       ),
@@ -351,6 +352,7 @@ class UiCustomInputView extends StatelessWidget {
             openModelPicker: () => _openModelPicker(context),
             appData: appData(
               live?.agent,
+              conversationId: conversationId,
               busy: live?.busy ?? false,
               loaded: live?.loaded ?? false,
             ),

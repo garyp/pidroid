@@ -150,7 +150,7 @@ text(JSON.stringify(out));
     assert!(pushed.contains(r#"\"ok\":true"#), "push: {pushed}");
 
     // The tickets section shows once the conversation's folder is the clone, which has `.tickets/`: the clone's two
-    // requests (in /workspace) do not have it, the next one does, with the working folder's line.
+    // requests (in the conversation's own folder) do not have it, the next one does, with the working folder's line.
     let bodies = request_bodies(&model);
     assert!(
         !bodies[..2]

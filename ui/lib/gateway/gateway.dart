@@ -28,7 +28,7 @@ abstract interface class Gateway {
   Stream<List<UiConversationMeta>> conversations();
 
   /// Creates a conversation on [agent] (a pick; not stored as the default), else on the
-  /// stored default, in [folder] (else `/workspace`), and opens it; returns its id. Throws
+  /// stored default, in [folder] (else one of its own), and opens it; returns its id. Throws
   /// [UiError] (`model_unavailable`: no default yet, its provider removed or without a key, or
   /// pi-ai no longer lists the model; the message is Rust's reason, and the user picks
   /// another. `invalid`: [folder] is not a folder a conversation may have, or not a folder).

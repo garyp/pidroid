@@ -29,3 +29,12 @@ test("names_a_folder_other_than_the_workspace", async () => {
   assert.equal(await render("/workspace"), undefined);
   assert.equal(await render(undefined), undefined);
 });
+
+test("says_where_to_put_files_other_conversations_need", async () => {
+  assert.equal(
+    await render("/workspace/conversations/2026-12-27-14"),
+    "Working folder: /workspace/conversations/2026-12-27-14. Relative paths in tools resolve here. " +
+      "Other conversations' folders are beside it. Put files to keep or share between conversations at the top of " +
+      "/workspace or in /files.",
+  );
+});

@@ -1,7 +1,7 @@
 # PiDroid v2: a conversation's folder
 
 Status: built, 2026-12-15, builder-checked. Owner requests and answers are dated in place. Tickets: `pid-8msw`,
-`pid-rlr3`.
+`pid-rlr3`. The default is a folder per conversation since 2026-12-27 (owner; `pid-xr3w`).
 
 ## Why
 
@@ -53,13 +53,19 @@ Owner direction:
 
 ### The folder
 
-- A conversation's **folder** is its Pi Durable agent `cwd`, a VFS path. Default `/workspace`, as today
-  (`harness-adapter.ts` boot options).
+- A conversation's **folder** is its Pi Durable agent `cwd`, a VFS path. A new conversation starts in a folder of its
+  own, `/workspace/conversations/<date>-<conversation id>` (`runtime-js/src/conversation-folder.ts`), so
+  conversations don't reuse the same space by accident (owner, 2026-12-27). It is never renamed, and stays until its
+  conversation is deleted (`pid-j4j6`); nothing cleans it up on a timer.
+- The own folder is tidiness, not isolation: `/workspace` is read and written without asking from every
+  conversation, and permissions are the same as for `/workspace` itself.
+- A fork or a task-owned (subagent) conversation works in its parent's folder, which Pi Durable copies with the agent
+  (`dist/harness/agent.js` `createAgent`); a scheduled run is a turn of its own conversation, in its folder.
 - Allowed folders: an existing directory at or under `/workspace` or `/files`, or under a `/shared/<tree>` the user
   added in Settings → Folders. Not `/inbox`, `/extensions` or `/resources`. Rust checks the path (the VFS path rules
   it already has) and that it is a directory; anything else is `invalid: …`.
 - Rust normalizes the path (no trailing slash, no `.` or `..` segments) before storing it, so `/workspace` is one
-  spelling. Conversations made before this change have no stored `cwd` and run in `/workspace`, as now.
+  spelling. Conversations with no stored `cwd`, and those that started in `/workspace`, run in `/workspace`.
 - It is stored by Pi Durable in the conversation's `pi.agent` document (`dist/harness/agent.js` stores `cwd` with the
   model and extensions), so it survives a runtime restart with no PiDroid storage of its own and no schema change.
 - Only the user sets it. The model has no tool for it.
@@ -72,13 +78,16 @@ Owner direction:
   report the missing path as they would any other, sections that read it show nothing, and the Folder row shows it
   struck through with "missing" (not built yet: `pid-zb5j`). The user picks another. No silent fallback to
   `/workspace`. Decision D6.
+- The own folder is the exception to D6: a restore empties `/workspace`, so the conversation's environment
+  (`HarnessOptions.env`, built for each tool call and section, a scheduled run's included) makes it again when it is
+  missing. Only a path of the own-folder form is made.
 
 ### Setting it
 
-- **New conversation:** it starts in `/workspace`, and the user picks its folder from the **Folder** row of the
-  chat's model sheet (`ui/lib/conversation/model_picker.dart`) before the first send. A new conversation normally
+- **New conversation:** it starts in its own folder, and the user can pick another from the **Folder** row of the
+  chat's model sheet (`ui/lib/conversation/model_picker.dart`). A new conversation normally
   opens on the stored default with no sheet, so the row is not in the required picker shown when no model is usable.
-  The row shows `/workspace` by default. Tapping it lists the choices: `/workspace`, the folders
+  The row shows the own folder by default. Tapping it lists the choices: the current folder, `/workspace`, the folders
   directly under `/files/repos/` (where the git tool's clones go), the `/shared` trees, and "Other folder…" (a path
   typed under `/workspace` or `/files`, checked by Rust when the user confirms; an invalid one keeps the sheet open
   with Rust's message). The `/shared` trees come from the host's existing `folders()` (`ui/lib/host.dart`, the list
@@ -92,21 +101,23 @@ Owner direction:
   `configure({cwd})`. The conversation's folder is reported with its agent (`UiChatAgent` gains `folder`), so the
   chat can show it. It is the stored value: the UI shows a change at once, though a turn already under way finishes
   in the old folder.
-- **Shown in the chat:** the stats line shows the folder's last segment when it is not `/workspace`
-  (e.g. `pidroid · Claude Sonnet 5.5`). Decision D2.
+- **Shown in the chat:** the stats line shows the folder's last segment when it is neither `/workspace` nor the
+  conversation's own folder (e.g. `pidroid · Claude Sonnet 5.5`). Decision D2.
 
 ### Sections
 
 - **`working_folder`** (new built-in `working-folder`): one line,
   `Working folder: <cwd>. Relative paths in tools resolve here.`,
   shown only when the folder is not `/workspace` (the existing prompt already describes `/workspace`). Decision D3.
+  In a conversation's own folder it goes on: `Other conversations' folders are beside it. Put files to keep or share
+  between conversations at the top of /workspace or in /files.`
 - **`tickets`:** shows its line when `<input.env.cwd>/.tickets` is a directory, read through `input.env`. No other
   state. `gitFolders()` and its set are removed from the git built-in.
 - Both are per conversation and survive a restart: the `cwd` is stored in the conversation.
 
 ### The clone flow
 
-The agent clones `https://github.com/garyp/pidroid` into `/files/repos/pidroid` in a `/workspace` conversation. The
+The agent clones `https://github.com/garyp/pidroid` into `/files/repos/pidroid` in a conversation. The
 user then starts a new conversation in that folder (or switches this one) from the Folder row. The git tool's clone
 result says nothing about folders (git stays independent); the model can suggest the switch in its answer. An app
 offer ("Continue in this folder") after a clone would need the app to watch git, so it is left out. Decision D4.
@@ -126,7 +137,7 @@ does. Linking `pid-vys6` and `pid-xnk7` to this work.
   A full folder browser waits for Phase 19 or a need.
 - **D2:** The folder shows in the stats line only when it is not the default, to keep the common case unchanged.
 - **D3:** A `cwd` section is added because relative paths in tools now resolve to a folder the model would otherwise
-  not know. One line, and none for `/workspace`.
+  not know. None for `/workspace`.
 - **D4:** No automatic offer to switch after a clone; the user switches.
 - **D5:** A conversation's folder does not change its attachments' place (`/inbox/attachments/<conversation id>/`).
 - **D6:** A folder that disappears stays set and is shown as missing; nothing falls back silently.

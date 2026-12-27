@@ -38,7 +38,7 @@ makes a missing one again. No stored format, host function or bridge function is
 - **A fork's stats line** shows the folder, since it is its parent's.
 - **The Folder dialog** lists the current folder first when it is not among the choices, so the own folder shows
   checked. After a switch away it is no longer offered, only typed: listing it needs a new bridge function.
-- **The ticket closes in the PR** (tickets skill: close in the commit that finishes it), after the emulator run.
+- **The ticket closes in the PR** (tickets skill: close in the commit that finishes it).
 
 ## Review Focus
 

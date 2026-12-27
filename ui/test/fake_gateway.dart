@@ -150,7 +150,7 @@ class FakeGateway implements Gateway {
   /// The pick the last [newConversation] passed (null: the stored default).
   UiAgentChoice? lastNewConversationAgent;
 
-  /// The folder the last [newConversation] passed (null: `/workspace`).
+  /// The folder the last [newConversation] passed (null: one of its own).
   String? lastNewConversationFolder;
 
   @override

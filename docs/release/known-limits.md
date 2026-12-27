@@ -57,6 +57,9 @@ surprise you.
 - **Export a backup before you update.** PiDroid keeps only one copy of your conversations, from the last update
   that changed how they are stored, and it cannot take you back to an older version. Restoring a backup made by an
   earlier version makes no copy, so keep that file.
+- **Files in `/workspace` are not in a backup.** Each new conversation works in its own folder there, so after a
+  restore that folder is empty. Have the AI save what you want to keep in `/files`. The folders only keep things
+  tidy: the AI can read and change the files of every conversation.
 - **Restore only backups you trust.** A restore can turn on the extensions, code changes and "Always" permissions
   the backup holds, without a separate card for their code.
 - **Backups and bug reports can expose secrets.** A backup with keys is only as safe as its passphrase, so choose a

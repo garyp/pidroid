@@ -470,8 +470,8 @@ pub struct AgentConfig {
     /// Test-only: the media cache's cap in bytes instead of [`crate::media::CACHE_BYTES`].
     #[cfg(feature = "test-hooks")]
     pub debug_media_cache_bytes: Option<u64>,
-    /// Test-only: the working directory of the conversations the runtime creates (default
-    /// `/workspace`), the first one included on a fresh data directory.
+    /// Test-only: the working directory of the conversations the runtime creates (default:
+    /// each its own folder), the first one included on a fresh data directory.
     #[cfg(feature = "test-hooks")]
     pub debug_cwd: Option<String>,
     /// Test-only: VFS watches poll ([`WatchBackend::Polling`]) instead of using OS events.
@@ -3618,8 +3618,8 @@ impl Agent {
     }
 
     /// A new ownerless conversation on `agent`, else on the stored default ([`Agent::default_agent`],
-    /// read on each call), with the configured working directory, listed at once (it is not
-    /// selected); its id. Refused, creating nothing ([`AgentError::ModelUnavailable`], spec "No
+    /// read on each call), in a folder of its own, listed at once (it is not selected);
+    /// its id. Refused, creating nothing ([`AgentError::ModelUnavailable`], spec "No
     /// silent fallback"): with neither, [`UnavailableReason::NoDefault`] (nothing is guessed,
     /// C5); a provider that is gone or not usable (checks 1–2; `default` when it is the stored
     /// default's). A model pi-ai does not list is a runtime `ModelUnavailable: <id>` error
@@ -3632,9 +3632,9 @@ impl Agent {
     }
 
     /// [`Agent::create_conversation`] with `folder` as the conversation's working directory
-    /// (its agent `cwd`; `None`: the configured one). `folder` must have passed
-    /// [`check_folder`](crate::vfs::path::check_folder); a path that is not a folder is a
-    /// runtime `invalid: …` error.
+    /// (its agent `cwd`; `None`: one of its own, `runtime-js/src/conversation-folder.ts`).
+    /// `folder` must have passed [`check_folder`](crate::vfs::path::check_folder); a path that is
+    /// not a folder is a runtime `invalid: …` error.
     pub async fn create_conversation_in(
         &self,
         agent: Option<&AgentChoice>,
