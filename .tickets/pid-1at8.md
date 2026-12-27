@@ -1,6 +1,6 @@
 ---
 id: pid-1at8
-status: open
+status: closed
 deps: [pid-2jly]
 links: []
 created: 2026-12-27T02:27:06Z
@@ -17,3 +17,9 @@ Part of the trusted-side design (pid-32cv). core/pidroid-core/src/egress/push.rs
 
 The trusted-side spec says how an inspector is registered, sandboxed and bounded, and how egress/push.rs moves out of the Rust kernel.
 
+
+## Notes
+
+**2026-12-27T02:38:50Z**
+
+2026-12-27: closed as not needed. The owner had the git push check removed from Rust (pid-2qwm), which was the inspectors' only real use; Tinfoil's would need Rust to read plaintext it cannot (pid-psbi). Architect and coordinator agree.

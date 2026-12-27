@@ -18,3 +18,9 @@ Data: one migration from the formats 2.3.0 writes, so saved permissions survive 
 
 git, github and tinfoil import nothing from runtime-js/src/approvals.ts, core/pidroid-core/src/broker has no git or Tinfoil wording, and permissions saved by 2.3.0 still apply after the update.
 
+
+## Notes
+
+**2026-12-27T02:38:50Z**
+
+Architect (2026-12-27): after pid-jcr9, then convert git, github and tinfoil. The migration maps 2.3.0's stored marked, pages and opens grants to the new form in one schema step and keeps mode, scope and expiry. A waiting card or an unused Once answer is asked again. It needs a datadir-2.3.0 fixture with one grant of each kind. Starts after pid-2qwm has landed.

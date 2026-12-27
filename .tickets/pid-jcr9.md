@@ -22,3 +22,7 @@ A design says whether to add the API; if so, the Tinfoil built-in can declare it
 **2026-12-27T02:27:06Z**
 
 2026-12-27: raised to P1 for the release after 2.3.0 (epic pid-tg2e). It is the prerequisite for letting git, github and tinfoil ask for permission through public extension APIs. Source: the architect's analysis of the git push check in the core (2026-12-27), made after the owner said: "We should be able to handle all permissions from within the extension. If not, figure out the core functionality that is missing to allow extensions to handle this themselves rather than polluting the PiDroid core with extension-specific code." Owner decision 35 applies. Design it together with pid-jlvo (extensions as registered objects), so existing extensions are refactored once.
+
+**2026-12-27T02:38:50Z**
+
+Architect (2026-12-27): shape it so it does not wait for pid-jlvo: the extension exports its declarations as a plain value, with no top-level call. That moves into pid-jlvo's object unchanged, so the built-ins are converted once. Nothing here needs the owner first.
