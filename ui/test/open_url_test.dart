@@ -140,7 +140,7 @@ void main() {
     // Answered: it leaves the pending list, and the dialog closes.
     gateway.inboxController.add(
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         notices: [],
         extensions: [],

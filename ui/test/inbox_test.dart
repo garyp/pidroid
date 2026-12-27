@@ -368,7 +368,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         notices: [_required, _cap],
         extensions: [],
@@ -412,7 +412,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         notices: [_runFailed, _cap],
         extensions: [],
@@ -478,7 +478,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         notices: [
           UiNotice(
@@ -559,7 +559,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         notices: [_required],
         extensions: [],
@@ -662,7 +662,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         notices: [_faulted, _cap],
         extensions: [],
@@ -698,7 +698,7 @@ void main() {
       tester,
       gateway,
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         notices: [_turnedOff, _cap],
         extensions: [],
@@ -723,7 +723,7 @@ void main() {
       tester,
       FakeGateway(),
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         notices: [],
         extensions: [],

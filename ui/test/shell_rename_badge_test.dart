@@ -193,7 +193,7 @@ void main() {
     expect(_badge(_hamburger, '1'), findsOneWidget);
     gateway.inboxController.add(
       const UiInbox(
-        questions: const [],
+        questions: [],
         approvals: [],
         extensions: [],
         skills: [],
