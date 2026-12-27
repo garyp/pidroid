@@ -1,8 +1,8 @@
 ---
 id: pid-n7fh
-status: in_progress
+status: closed
 deps: [pid-nwc3]
-links: [pid-xc34]
+links: [pid-xc34, pid-xjep]
 created: 2026-12-20T16:23:11Z
 type: feature
 priority: 2
@@ -33,3 +33,7 @@ Acceptance: the agent can find a past conversation by a phrase in its body and r
 **2026-12-27T03:37:22Z**
 
 2026-12-27: search and read are built on the branch (no approval yet). Left from code review, to settle before the PR: (1) a skill invocation or an extension-written message is shown as the user's words, including the skill body; (2) reading page N scrubs every earlier message again, one host call each. Also before the PR: the approval on pid-nwc3, a re-review, the emulator acceptance run.
+
+**2026-12-27T14:27:02Z**
+
+Approval built on pid-nwc3 and reviewed; emulator run passed (search and read cards, Allow, Deny, lasting Allow listed in Settings and revoked, paging). Leftovers are pid-xjep.
