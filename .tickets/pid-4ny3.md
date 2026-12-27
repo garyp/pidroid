@@ -1,6 +1,6 @@
 ---
 id: pid-4ny3
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-22T16:45:42Z
