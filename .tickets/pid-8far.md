@@ -24,3 +24,7 @@ Owner (2026-12-27): planned for the release after 2.3.0 (epic pid-tg2e, tag rele
 **2026-12-27T02:38:15Z**
 
 Owner (2026-12-27): moved to 2.5.0 (epic pid-brni); 2.4.0 holds work that needs no owner input upfront.
+
+**2026-12-27T19:49:38Z**
+
+2026-12-27: the architect's design and upstream check is docs/superpowers/specs/2026-12-27-packages-on-the-phone-design.md. deno_npm 0.74.0 fits as the resolver; deno_npm_cache and the installer do not. Settled between product and architect: build step A (install from a lock) first, then step B (resolve on the phone), both planned for 2.6.0; on fallback after a storage upgrade, restore a copy (never refuse the fallback, never lose data); start with a named list of packages (Pi Durable, pi-ai, pi-codemode, pi-mcp, pi-schema, chord) and widen later; the lock question is settled by the spike. deno_npm is the owner's own lean and widely used, so it meets the dependency rule; the owner is told, not asked. The six proposed tickets are filed when 2.6.0 is planned.

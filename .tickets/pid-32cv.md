@@ -33,3 +33,7 @@ Owner (2026-12-27): moved to 2.5.0 (epic pid-brni), since it starts with a brain
 **2026-12-27T19:45:38Z**
 
 Architect's survey (pid-a2ta, section 4): decide here what happens to Anytype, the one named third-party product left in the Rust core, and cite the survey's Rust table.
+
+**2026-12-27T19:49:38Z**
+
+2026-12-27: the architect's proposal is docs/superpowers/specs/2026-12-27-trusted-side-proposal.md (a draft to start the owner's brainstorm from). It recommends first making the Rust core a thin kernel in shape, still all Rust, and deciding again before any trusted JavaScript, because the trusted side buys only the third of the owner's priorities and changes owner decision 13. Settled between product and architect, pending the owner: the list of reachable hosts stays under kernel-drawn confirmation; the key question (device key or release key) and Anytype are decided only if and when the work goes past the kernel split. For the owner: stop at the thin kernel for now, or go on to trusted JavaScript.
