@@ -1,6 +1,6 @@
 ---
 id: pid-xr3w
-status: open
+status: in_progress
 deps: []
 links: [pid-j4j6, pid-zb5j, pid-vys6]
 created: 2026-12-27T11:29:00Z
