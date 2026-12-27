@@ -15,7 +15,8 @@ import 'tool_view.dart';
 /// Without `components`, the calls its details list ([parseNestedCalls]) show as slim,
 /// indented [NestedCallRow]s: all of them while the call is unfinished or expanded, and
 /// only the failed ones once it has finished and is collapsed. Past [_maxNestedShown],
-/// [_shownCalls] picks which show, and a line shows the rest.
+/// [_shownCalls] picks which show, and a line shows the rest. While they show, the status
+/// word goes under the box instead of beside it, so that they get the line's whole width.
 /// Expanded, the header wraps instead of being cut, and under it come the tool's own name
 /// (when a view renames it) and one line per argument ([argsLines], as upstream's expanded
 /// `formatToolCallWithArgs`), then the text output (monospace, selectable) and the
@@ -154,6 +155,8 @@ class _ToolRowState extends State<ToolRow> {
         facts != null ||
         args.isNotEmpty ||
         calls.isNotEmpty;
+    // A word beside the box would narrow every nested row in it.
+    final wordBelow = shown.isNotEmpty && CompactStatusWord.says(_status);
     void toggle() {
       setState(() {
         _expanded = !_expanded;
@@ -185,129 +188,144 @@ class _ToolRowState extends State<ToolRow> {
           CompactStatusIcon(status: _status),
           const SizedBox(width: 8),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
-              child: AgentContentFrame(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    header,
-                    // Expanded, the whole call comes directly under the header, above
-                    // the view's components.
-                    if (_expanded)
-                      for (final (i, line) in [
-                        if (view != null && view.displayName != name) name,
-                        ...args,
-                      ].indexed)
-                        Padding(
-                          padding: EdgeInsets.only(top: i == 0 ? 4 : 0),
-                          child: SelectableText(
-                            line,
-                            style: mono?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                    if (truncated > 0)
-                      Text(
-                        '$truncated bytes not shown',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    if (shown.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            for (final i in shown)
-                              NestedCallRow(
-                                key: ValueKey(('call', i)),
-                                call: calls[i],
-                                status: statuses[i],
-                                views: widget.views,
-                              ),
-                            if (more > 0)
-                              InkWell(
-                                onTap: () => setState(() => _allCalls = true),
-                                child: Container(
-                                  constraints: const BoxConstraints(
-                                    minHeight: compactRowHeight,
-                                    minWidth: double.infinity,
-                                  ),
-                                  padding: const EdgeInsets.only(left: 22),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Show $more more',
-                                        style: theme.textTheme.labelLarge
-                                            ?.copyWith(color: scheme.primary),
-                                      ),
-                                    ],
-                                  ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: AgentContentFrame(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        header,
+                        // Expanded, the whole call comes directly under the header, above
+                        // the view's components.
+                        if (_expanded)
+                          for (final (i, line) in [
+                            if (view != null && view.displayName != name) name,
+                            ...args,
+                          ].indexed)
+                            Padding(
+                              padding: EdgeInsets.only(top: i == 0 ? 4 : 0),
+                              child: SelectableText(
+                                line,
+                                style: mono?.copyWith(
+                                  color: scheme.onSurfaceVariant,
                                 ),
                               ),
-                          ],
-                        ),
-                      ),
-                    if (view != null && hasComponents)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: ToolViewSurface(
-                          view: view,
-                          call: UiToolCall(
-                            callId: tool?.callId ?? slot?.callId ?? '',
-                            name: name,
-                            argsJson: tool?.argsJson,
-                            done: tool?.done ?? false,
-                            isError: tool?.isError ?? false,
-                            detailsJson: details,
-                          ),
-                          // A view's `status` says `waiting` for a card too.
-                          status: _status == 'approval' ? 'waiting' : _status,
-                          output: output,
-                          surfaceKey:
-                              view.builtin ||
-                                  (widget.active?.contains(
-                                        '${view.ext}@${view.ver}',
-                                      ) ??
-                                      true)
-                              ? item?.key ?? 'tool:${slot?.callId ?? ''}'
-                              : null,
-                          conversationId: widget.conversationId,
-                        ),
-                      ),
-                    if (_expanded) ...[
-                      if (output.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: SelectableText(output, style: mono),
-                        ),
-                      if (facts != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            facts,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                            ),
+                        if (truncated > 0)
+                          Text(
+                            '$truncated bytes not shown',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
                             ),
                           ),
-                        ),
-                    ],
-                  ],
+                        if (shown.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (final i in shown)
+                                  NestedCallRow(
+                                    key: ValueKey(('call', i)),
+                                    call: calls[i],
+                                    status: statuses[i],
+                                    views: widget.views,
+                                  ),
+                                if (more > 0)
+                                  InkWell(
+                                    onTap: () =>
+                                        setState(() => _allCalls = true),
+                                    child: Container(
+                                      constraints: const BoxConstraints(
+                                        minHeight: compactRowHeight,
+                                        minWidth: double.infinity,
+                                      ),
+                                      padding: const EdgeInsets.only(left: 22),
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Show $more more',
+                                            style: theme.textTheme.labelLarge
+                                                ?.copyWith(
+                                                  color: scheme.primary,
+                                                ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        if (view != null && hasComponents)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: ToolViewSurface(
+                              view: view,
+                              call: UiToolCall(
+                                callId: tool?.callId ?? slot?.callId ?? '',
+                                name: name,
+                                argsJson: tool?.argsJson,
+                                done: tool?.done ?? false,
+                                isError: tool?.isError ?? false,
+                                detailsJson: details,
+                              ),
+                              // A view's `status` says `waiting` for a card too.
+                              status: _status == 'approval'
+                                  ? 'waiting'
+                                  : _status,
+                              output: output,
+                              surfaceKey:
+                                  view.builtin ||
+                                      (widget.active?.contains(
+                                            '${view.ext}@${view.ver}',
+                                          ) ??
+                                          true)
+                                  ? item?.key ?? 'tool:${slot?.callId ?? ''}'
+                                  : null,
+                              conversationId: widget.conversationId,
+                            ),
+                          ),
+                        if (_expanded) ...[
+                          if (output.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: SelectableText(output, style: mono),
+                            ),
+                          if (facts != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                facts,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
                 ),
-              ),
+                if (wordBelow) CompactStatusWord(status: _status),
+              ],
             ),
           ),
-          CompactStatusLabel(status: _status),
+          if (!wordBelow) CompactStatusLabel(status: _status),
           if (canExpand)
             CompactExpandButton(
               expanded: _expanded,

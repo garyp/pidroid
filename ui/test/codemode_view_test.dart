@@ -175,6 +175,39 @@ void main() {
     expect(shownPaths(tester), paths([1, 3]));
   });
 
+  testWidgets('nested_rows_are_as_wide_whatever_the_script_says', (
+    tester,
+  ) async {
+    final calls = [
+      call('write', 'sleeping', args: {'path': longPath}),
+    ];
+    Future<double> width(String status, {bool waits = false}) async {
+      await pumpScript(
+        tester,
+        calls,
+        status: status,
+        approvals: [if (waits) approval('10')],
+      );
+      if (nested.evaluate().isEmpty) {
+        await tap(tester, find.byTooltip('Show output'));
+      }
+      return tester.getSize(nested).width;
+    }
+
+    final done = await width('done');
+    for (final status in ['running', 'sleeping', 'waiting']) {
+      expect(await width(status), done, reason: status);
+    }
+    expect(await width('running', waits: true), done);
+    // The script still says it waits, outside the agent's box.
+    final word = find.text('Waiting for you');
+    expect(word, findsOneWidget);
+    expect(
+      find.ancestor(of: word, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+  });
+
   testWidgets('a_long_script_shows_ten_calls_then_the_rest_on_a_tap', (
     tester,
   ) async {

@@ -18,3 +18,9 @@ Deferred minor findings from the review of pid-wqqs (ui/lib/conversation/step_gr
 - Expanded rows inside a long run collapse when scrolled far away.
 - A question asked from inside a codemode script stays inside the script's folded row.
 
+
+## Notes
+
+**2026-12-27T22:35:45Z**
+
+Also: with two parallel tool questions only the shown one reads 'Waiting for you'; a nested call of a nested call that asks leaves the listed child reading 'Sleeping'; the folded line says 'waiting for you' for a question only when the run is last in the feed.
