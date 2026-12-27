@@ -2247,7 +2247,7 @@ impl Agent {
         Ok((page.entries, page.more))
     }
 
-    /// The listed conversations whose title or text holds every word of `query`
+    /// The listed conversations with a message (and no title) holding every word of `query`
     /// (`searchConversations` in the runtime, which reads the transcripts).
     pub(crate) async fn search_conversations(
         &self,

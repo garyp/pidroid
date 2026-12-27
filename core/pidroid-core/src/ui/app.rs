@@ -939,7 +939,7 @@ impl App {
         }
     }
 
-    /// The listed conversations whose title or text holds every word of `query`. A newer search
+    /// The listed conversations with a message (and no title) holding every word of `query`. A newer search
     /// ends an older one. Needs a running agent.
     pub async fn search_conversations(
         &self,

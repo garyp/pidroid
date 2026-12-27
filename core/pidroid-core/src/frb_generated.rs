@@ -5618,8 +5618,8 @@ impl SseDecode for crate::ui::api::types::UiConversationHit {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <String>::sse_decode(deserializer);
-        let mut var_who = <Option<String>>::sse_decode(deserializer);
-        let mut var_excerpt = <Option<String>>::sse_decode(deserializer);
+        let mut var_who = <String>::sse_decode(deserializer);
+        let mut var_excerpt = <String>::sse_decode(deserializer);
         return crate::ui::api::types::UiConversationHit {
             id: var_id,
             who: var_who,
@@ -10709,8 +10709,8 @@ impl SseEncode for crate::ui::api::types::UiConversationHit {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.id, serializer);
-        <Option<String>>::sse_encode(self.who, serializer);
-        <Option<String>>::sse_encode(self.excerpt, serializer);
+        <String>::sse_encode(self.who, serializer);
+        <String>::sse_encode(self.excerpt, serializer);
     }
 }
 

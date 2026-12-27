@@ -380,7 +380,7 @@ pub(crate) fn clean_title(raw: &str) -> String {
 const MAX_SEARCH_HITS: usize = 50;
 const MAX_EXCERPT_BYTES: usize = 1000;
 
-/// Parses `searchConversations`'s `{hits: [{id, who?, excerpt?}], partial}`: hits past
+/// Parses `searchConversations`'s `{hits: [{id, who, excerpt}], partial}`: hits past
 /// [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), a malformed id or speaker is an
 /// error, and excerpts lose card-unsafe characters and are cut to [`MAX_EXCERPT_BYTES`].
 pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
@@ -393,20 +393,21 @@ pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
             return Err(bad());
         }
         let who = match hit["who"].as_str() {
-            None => None,
-            Some(w @ ("user" | "assistant")) => Some(w.to_owned()),
-            Some(_) => return Err(bad()),
+            Some(w @ ("user" | "assistant")) => w.to_owned(),
+            _ => return Err(bad()),
         };
-        let excerpt = hit["excerpt"].as_str().map(|raw| {
-            let mut out = String::new();
-            for c in raw.chars().filter(|c| !card_unsafe(*c)) {
-                if out.len() + c.len_utf8() > MAX_EXCERPT_BYTES {
-                    break;
-                }
-                out.push(c);
+        let mut excerpt = String::new();
+        for c in hit["excerpt"]
+            .as_str()
+            .ok_or_else(bad)?
+            .chars()
+            .filter(|c| !card_unsafe(*c))
+        {
+            if excerpt.len() + c.len_utf8() > MAX_EXCERPT_BYTES {
+                break;
             }
-            out
-        });
+            excerpt.push(c);
+        }
         hits.push(UiConversationHit {
             id: id.to_owned(),
             who,

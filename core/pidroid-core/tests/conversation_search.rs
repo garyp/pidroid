@@ -31,15 +31,14 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
         .unwrap();
     assert!(!found.partial);
     assert_eq!(found.hits.len(), 1, "{found:?}");
-    assert_eq!(found.hits[0].who.as_deref(), Some("assistant"));
-    assert_eq!(found.hits[0].excerpt.as_deref(), Some("Hello there."));
+    assert_eq!(found.hits[0].who, "assistant");
+    assert_eq!(found.hits[0].excerpt, "Hello there.");
 
-    // The title is the first message, so this one matches by its title and has no excerpt.
+    // The title is the first message, so this one matches by its title, which the list finds itself.
     let titled = within("title", app.search_conversations("medlar"))
         .await
         .unwrap();
-    assert_eq!(titled.hits.len(), 1, "{titled:?}");
-    assert_eq!(titled.hits[0].excerpt, None);
+    assert!(titled.hits.is_empty(), "{titled:?}");
 
     for none in ["", "   ", "absent", &"x".repeat(201)] {
         let found = within("none", app.search_conversations(none)).await.unwrap();

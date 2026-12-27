@@ -99,12 +99,9 @@ class _ConversationListPageState extends State<ConversationListPage> {
     final titled = <UiConversationMeta>[];
     final inText = <UiConversationMeta>[];
     for (final r in orderedConversations(widget.conversations.value)) {
-      final hit = hits[r.id];
-      // A hit without an excerpt is a title the runtime matched.
-      if (titleMatches(r.title, words) ||
-          (hit != null && hit.excerpt == null)) {
+      if (titleMatches(r.title, words)) {
         titled.add(r);
-      } else if (hit != null) {
+      } else if (hits.containsKey(r.id)) {
         inText.add(r);
       }
     }

@@ -674,16 +674,20 @@ class UiConversation {
           conversationId == other.conversationId;
 }
 
-/// A conversation a search found. Every field is runtime-reported: `excerpt` is untrusted text
+/// A conversation a search found by a message. Every field is runtime-reported: `excerpt` is untrusted text
 /// (card-unsafe characters stripped, at most 1000 bytes) that the UI shows as plain text.
 class UiConversationHit {
   final String id;
 
-  /// `user` or `assistant`, whoever said `excerpt`; neither when the title matched.
-  final String? who;
-  final String? excerpt;
+  /// `user` or `assistant`, whoever said `excerpt`.
+  final String who;
+  final String excerpt;
 
-  const UiConversationHit({required this.id, this.who, this.excerpt});
+  const UiConversationHit({
+    required this.id,
+    required this.who,
+    required this.excerpt,
+  });
 
   @override
   int get hashCode => id.hashCode ^ who.hashCode ^ excerpt.hashCode;
