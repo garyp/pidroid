@@ -18,7 +18,11 @@ class ThinkingRow extends StatefulWidget {
     required this.text,
     required this.redacted,
     this.streaming = false,
+    this.onExpanded,
   });
+
+  /// Called as the user expands or collapses the row.
+  final ValueChanged<bool>? onExpanded;
 
   /// The reasoning as Markdown; empty when all of it was redacted.
   final String text;
@@ -36,7 +40,10 @@ class ThinkingRow extends StatefulWidget {
 class _ThinkingRowState extends State<ThinkingRow> {
   bool _expanded = false;
 
-  void _toggle() => setState(() => _expanded = !_expanded);
+  void _toggle() {
+    setState(() => _expanded = !_expanded);
+    widget.onExpanded?.call(_expanded);
+  }
 
   @override
   Widget build(BuildContext context) {
