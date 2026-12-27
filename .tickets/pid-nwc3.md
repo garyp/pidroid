@@ -24,3 +24,7 @@ git, github and tinfoil import nothing from runtime-js/src/approvals.ts, core/pi
 **2026-12-27T02:38:50Z**
 
 Architect (2026-12-27): after pid-jcr9, then convert git, github and tinfoil. The migration maps 2.3.0's stored marked, pages and opens grants to the new form in one schema step and keeps mode, scope and expiry. A waiting card or an unused Once answer is asked again. It needs a datadir-2.3.0 fixture with one grant of each kind. Starts after pid-2qwm has landed.
+
+**2026-12-27T08:05:11Z**
+
+Built on claude/project-thread-480moc-nwc3; PR checks passed; reviewed; force-push card, lasting note and Settings checked on a run.cloud emulator (Tinfoil cards by tests only). Waiting on product acceptance. 2.4.0 release note: notifications for extension permissions offer only Deny; a waiting card or unused Once answer from 2.3.0 is asked again.
