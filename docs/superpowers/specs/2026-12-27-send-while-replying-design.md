@@ -1,6 +1,6 @@
 # Send while a reply runs (pid-97de)
 
-Requirements and acceptance: ticket `pid-97de` (product manager, 2026-12-27). Status: design, for the architect's check.
+Requirements and acceptance: ticket `pid-97de` (product manager, 2026-12-27). Status: design, product rulings in; architect's check pending.
 
 ## What upstream already gives (pi-durable 1.12.0, the latest, checked 2026-12-27)
 
@@ -68,20 +68,25 @@ Send stays beside Stop whenever the conversation is busy, including during the c
 can be pending. Extension commands run at once, as today, and are not queued. Approvals, questions and run dialogs
 behave as today.
 
-## Choices for the product manager
+## Product rulings (2026-12-27)
 
-1. Returned messages with different skills or prompt templates: the composer holds one of each. The earliest
-   message's stay as chips, and a notice names any other that was dropped.
-2. More than the attachment limit after a merge: all are kept, and Send is refused until some are removed.
+1. Returned messages with different skills or prompt templates: the earliest message's stay as chips. A notice says
+   what else there was and what to do ("Also had the skill <name>. Add it again if you still want it."), and stays
+   until the user sends or dismisses it.
+2. More than the attachment limit after a merge: all are kept, Send is refused until enough are removed, and the
+   composer says how many are over.
 3. Commands run at once during a reply, as today.
+4. A message withdrawn while another conversation is shown returns when its conversation is next opened. The list
+   shows its usual draft marker there, if it has one.
+5. The stored composer draft keeps a sent message until the admission commit has succeeded, so a process death in
+   that gap leaves it in the composer (perhaps twice) instead of losing it. The plan picks how the composer learns of
+   the admission; if that proves expensive, say why and file a ticket.
 
 ## Not covered
 
 - Surface actions, extension `sendUserMessage` and scheduled prompts queued in the inbox are not shown or returned;
   Stop treats them as today.
 - A message queued by 2.4.0 and still waiting at the update has no document entry, so it behaves as in 2.4.0.
-- The composer is cleared at the tap, before the admission commit, as today. A process death in that gap loses
-  the message.
 
 ## Tests
 
