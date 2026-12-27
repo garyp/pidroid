@@ -105,7 +105,8 @@ abstract interface class Gateway {
   /// The commands extensions registered, for the composer's `/` sheet, in extension load
   /// order: each one's [UiCommand.label] (`/review`; `/review:1` and `/review:2` when two
   /// extensions register `review`) and its untrusted description (show it inside `AgentContentFrame`). The list
-  /// PiDroid last had, also while it is suspended.
+  /// PiDroid last had, also while it is suspended. A change of it sends a [watchExtensions]
+  /// event.
   Future<List<UiCommand>> commands();
 
   /// Runs command [id] (a [UiCommand.id]) in conversation [conversationId] with [args], the

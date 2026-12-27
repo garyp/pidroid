@@ -1181,6 +1181,40 @@ async fn clashing_commands_get_suffixes_and_route_correctly() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A page labels run rows from the command list, which it reads again on each
+/// `watch_extensions` event: a change of the list alone fires one.
+#[tokio::test]
+async fn command_list_change_republishes_installed() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let grower = inline(
+        "grower",
+        r#"import { defineExtension } from "@earendil-works/pi-durable";
+import { registerCommand } from "pidroid:ui";
+export const E = defineExtension({ name: "grower", tools: [] });
+registerCommand("grow", {
+  description: "Adds a command",
+  handler: async () => {
+    registerCommand("grown", { description: "Added", handler: async () => {} });
+  },
+});
+"#,
+    );
+    install(dir.path(), &[grower]);
+    let app = running(dir.path(), &server).await;
+    commands(&app, 1).await;
+    let mut installed = app.watch_extensions();
+    within("installed", installed.wait_for(|l| !l.is_empty()))
+        .await
+        .unwrap();
+    within("run", app.run_command(FIRST, "grower/grow", ""))
+        .await
+        .unwrap();
+    within("republished", installed.changed()).await.unwrap();
+    assert_eq!(app.commands().len(), 2);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// A command run gets its args and its conversation, shows as a run row there (the model sees
 /// nothing: no turn), and the list stays while the agent is suspended.
 #[tokio::test]

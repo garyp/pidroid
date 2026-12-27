@@ -2689,6 +2689,7 @@ impl App {
     }
 
     /// The installed extensions ([`App::extensions`]), then each change while the agent runs.
+    /// The list is also sent again when the commands ([`App::commands`]) change.
     pub fn watch_extensions(&self) -> watch::Receiver<Arc<Vec<UiExtension>>> {
         self.installed.subscribe()
     }

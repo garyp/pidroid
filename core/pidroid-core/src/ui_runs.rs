@@ -994,6 +994,9 @@ pub struct ReportedCommand {
 #[derive(Clone, Default)]
 pub struct ExtCommands(Arc<Mutex<CommandList>>);
 
+/// Called after the list changes.
+type OnChange = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 struct CommandList {
     commands: Vec<ReportedCommand>,
@@ -1005,6 +1008,7 @@ struct CommandList {
     /// keeps an earlier runtime's for the extensions it has not reported.
     reported: Option<Vec<ReportedCommand>>,
     path: Option<PathBuf>,
+    on_change: Option<OnChange>,
 }
 
 /// What [`ExtCommands::stored`] keeps.
@@ -1049,11 +1053,27 @@ impl ExtCommands {
             booting: false,
             reported: None,
             path: Some(path),
+            on_change: None,
         })))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CommandList> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Has `changed` called after each change of the listed commands. It runs on the thread
+    /// that made the change, outside the list's lock.
+    pub fn on_change(&self, changed: impl Fn() + Send + Sync + 'static) {
+        self.lock().on_change = Some(Arc::new(changed));
+    }
+
+    /// Releases `list`, and tells the listener if its commands are no longer `before`.
+    fn changed_from(list: std::sync::MutexGuard<'_, CommandList>, before: &[ReportedCommand]) {
+        let on_change = (list.commands != before).then(|| list.on_change.clone());
+        drop(list);
+        if let Some(changed) = on_change.flatten() {
+            changed();
+        }
     }
 
     /// A new runtime boots: it reports its own list as its extensions load.
@@ -1072,10 +1092,12 @@ impl ExtCommands {
     /// has no commands.
     pub fn booted(&self, load_order: Vec<String>) {
         let mut list = self.lock();
+        let before = list.commands.clone();
         list.booting = false;
         list.commands = list.reported.take().unwrap_or_default();
         list.order = load_order;
         list.save();
+        Self::changed_from(list, &before);
     }
 
     /// The load order of the last boot, empty before the first one.
@@ -1110,6 +1132,7 @@ impl ExtCommands {
             checked.push(ReportedCommand { description, ..c });
         }
         let mut list = self.lock();
+        let before = list.commands.clone();
         for c in &checked {
             if !list.order.contains(&c.ext) {
                 list.order.push(c.ext.clone());
@@ -1124,6 +1147,7 @@ impl ExtCommands {
             list.commands = checked;
         }
         list.save();
+        Self::changed_from(list, &before);
         Ok(())
     }
 

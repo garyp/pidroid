@@ -702,7 +702,8 @@ impl App {
             None => auth_http,
         };
         let auth_http = Arc::new(auth_http);
-        Arc::new_cyclic(|me| Self {
+        let ext_commands = cfg.agent.ext_commands.clone();
+        let app = Arc::new_cyclic(|me| Self {
             cfg,
             agent: RwLock::new(None),
             home: watch::Sender::new(Arc::new(Vec::new())),
@@ -761,7 +762,16 @@ impl App {
             hang_next_wake_report: AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             panic_next_close: AtomicBool::new(false),
-        })
+        });
+        // A page reads the command labels again on each `watch_extensions` event, so a
+        // change of the list republishes the installed extensions.
+        let me = app.me.clone();
+        ext_commands.on_change(move || {
+            if let Some(app) = me.upgrade() {
+                app.installed.send_modify(|_| {});
+            }
+        });
+        app
     }
 
     /// The process started. Loads Home first ([`App::watch_home`]), before any boot.
