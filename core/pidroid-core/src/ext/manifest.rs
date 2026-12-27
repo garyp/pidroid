@@ -71,7 +71,7 @@ pub struct Manifest {
 }
 
 /// The keys `pidroid` may have.
-const PIDROID_KEYS: [&str; 6] = [
+const PIDROID_KEYS: [&str; 7] = [
     "extensions",
     "test",
     "capabilities",
