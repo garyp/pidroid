@@ -2466,9 +2466,7 @@ void journeys() {
     await openSettings(tester, 'Skills');
     await waitFor(tester, find.byType(SkillsPage));
     final away = _lifecycle.away;
-    drive(
-      'sleep 2 ; root Downloads ; sleep 2 ; pick j29-skill.zip',
-    );
+    drive('sleep 2 ; root Downloads ; sleep 2 ; pick j29-skill.zip');
     await tapAway(tester, find.widgetWithText(TextButton, 'Import'));
     await awayAndBack(tester, away);
     await waitFor(
@@ -3934,9 +3932,7 @@ describe("$name", () => {
     await openSettings(tester, 'Folders');
     await waitFor(tester, find.text('No folders added.'));
     final away = _lifecycle.away;
-    drive(
-      'root PiDroid test docs ; press USE THIS FOLDER ; press ALLOW',
-    );
+    drive('root PiDroid test docs ; press USE THIS FOLDER ; press ALLOW');
     await tapAway(tester, find.text('Add folder'));
     await awayAndBack(tester, away);
     await waitFor(tester, find.text('/shared/testdocs'));
@@ -4355,9 +4351,7 @@ describe("$name", () => {
     await openSettings(tester, 'Skills');
     await waitFor(tester, find.byType(SkillsPage));
     final away = _lifecycle.away;
-    drive(
-      'sleep 2 ; root Downloads ; sleep 2 ; pick j36-pack.tgz',
-    );
+    drive('sleep 2 ; root Downloads ; sleep 2 ; pick j36-pack.tgz');
     await tapAway(tester, find.widgetWithText(TextButton, 'Import'));
     await awayAndBack(tester, away);
     final page = find.byType(PackageReviewPage);
