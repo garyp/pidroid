@@ -1633,7 +1633,7 @@ impl Broker {
     }
 
     /// The tool call a live lease token names: its task, tool, conversation and thread.
-    pub(super) fn lease_call(&self, token: &str) -> Option<LiveCall> {
+    pub(crate) fn lease_call(&self, token: &str) -> Option<LiveCall> {
         let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         tokens.by_token.get(token).cloned()
     }
