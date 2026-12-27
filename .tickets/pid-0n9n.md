@@ -18,3 +18,9 @@ Owner question: is the garyp/anytype-kotlin package public, and should it be? Th
 
 Someone with only a GitHub account and a read:packages token can build the dev APK by following the docs, or the docs say plainly that they cannot.
 
+
+## Notes
+
+**2026-12-27T02:15:02Z**
+
+Owner (2026-12-27): "I checked the actions settings. And yes the package should be public." The Actions settings point is done. Still open: confirm the garyp/anytype-kotlin package's page says Public (a cloud session cannot read it). docs/DEVELOPING.md now lists the JDK and the builder's own token (PR 273). To fold into the next docs change: say "a personal access token (classic) with read:packages" in docs/DEVELOPING.md, since GitHub's docs say Packages only supports classic tokens (found by the coordinator from search extracts of docs.github.com; check the live page when it is reachable).
