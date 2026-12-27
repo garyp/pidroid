@@ -28,7 +28,11 @@ class ToolRow extends StatefulWidget {
     this.views = const [],
     this.conversationId,
     this.active,
+    this.onExpanded,
   });
+
+  /// Called as the user expands or collapses the row.
+  final ValueChanged<bool>? onExpanded;
 
   /// The installed extensions' active versions, as `<ext>@<ver>`: an installed version's view
   /// sends its actions only while that version is active (spec §7.6); a built-in's always
@@ -46,6 +50,30 @@ class ToolRow extends StatefulWidget {
 
   @override
   State<ToolRow> createState() => _ToolRowState();
+}
+
+/// What a call's line says: its view's icon, if it has a view, the name and the one-line
+/// summary. All of it is what the runtime reported.
+({IconData? icon, String name, String summary}) callHeading(
+  ChatRow row,
+  List<UiToolView> views,
+) {
+  final slot = row.slot;
+  final tool = row.item?.tool;
+  final name = tool?.name ?? slot?.name ?? '';
+  final view = rowView(row, views);
+  if (view == null) {
+    return (icon: null, name: name, summary: argsSummary(tool?.argsJson));
+  }
+  return (
+    icon: toolViewIcon(view.icon),
+    name: view.displayName,
+    summary: renderSummary(
+      view.summary,
+      decodeOrNull(tool?.argsJson),
+      decodeOrNull(slot != null ? slot.detailsJson : tool?.detailsJson),
+    ),
+  );
 }
 
 /// Most nested calls a row shows until asked for the rest.
@@ -75,16 +103,7 @@ class _ToolRowState extends State<ToolRow> {
   /// Whether every nested call shows, past [_maxNestedShown].
   bool _allCalls = false;
 
-  /// `pending`, `running`, `sleeping`, `waiting`, `approval`, `done` or `error`.
-  String get _status {
-    // A call with a card under it waits for the user, though its task reports `sleeping`.
-    if (widget.row.approvals.isNotEmpty) return 'approval';
-    final slot = widget.row.slot;
-    if (slot != null) return slot.status;
-    final tool = widget.row.item?.tool;
-    if (tool == null || !tool.done) return 'pending';
-    return tool.isError ? 'error' : 'done';
-  }
+  String get _status => callStatus(widget.row);
 
   @override
   Widget build(BuildContext context) {
@@ -97,16 +116,9 @@ class _ToolRowState extends State<ToolRow> {
     final name = tool?.name ?? slot?.name ?? '';
     final output = slot != null ? (slot.output ?? '') : (item?.text ?? '');
     final details = slot != null ? slot.detailsJson : tool?.detailsJson;
-    final view = slot != null
-        ? viewFor(widget.views, name, ext: slot.ext, ver: slot.ver)
-        : viewFor(widget.views, name, ext: tool?.ext, ver: tool?.ver);
-    final summary = view == null
-        ? argsSummary(tool?.argsJson)
-        : renderSummary(
-            view.summary,
-            decodeOrNull(tool?.argsJson),
-            decodeOrNull(details),
-          );
+    final view = rowView(row, widget.views);
+    final heading = callHeading(row, widget.views);
+    final summary = heading.summary;
     final hasComponents = view?.componentsJson != null;
     final args = argsLines(tool?.argsJson);
     // The facts line leaves out what the header's summary already shows (codemode's
@@ -126,7 +138,7 @@ class _ToolRowState extends State<ToolRow> {
     final calls = hasComponents
         ? const <NestedCall>[]
         : parseNestedCalls(details);
-    final waiting = {for (final a in row.approvals) a.taskId};
+    final waiting = {for (final a in row.approvals) a.taskId, ?row.askingTask};
     final statuses = [
       for (final c in calls) waiting.contains(c.taskId) ? 'approval' : c.status,
     ];
@@ -142,15 +154,19 @@ class _ToolRowState extends State<ToolRow> {
         facts != null ||
         args.isNotEmpty ||
         calls.isNotEmpty;
-    void toggle() => setState(() {
-      _expanded = !_expanded;
-      if (!_expanded) _allCalls = false;
-    });
+    void toggle() {
+      setState(() {
+        _expanded = !_expanded;
+        if (!_expanded) _allCalls = false;
+      });
+      widget.onExpanded?.call(_expanded);
+    }
+
     final header = InkWell(
       onTap: canExpand ? toggle : null,
       child: CompactCallHeader(
-        icon: view == null ? null : toolViewIcon(view.icon),
-        name: view?.displayName ?? name,
+        icon: heading.icon,
+        name: heading.name,
         summary: summary,
         expanded: _expanded,
       ),

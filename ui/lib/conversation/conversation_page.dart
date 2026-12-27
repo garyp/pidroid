@@ -19,9 +19,14 @@ import 'inline_surface.dart';
 import 'model_picker.dart';
 import 'overlay.dart';
 import 'run_row.dart';
+import 'step_group.dart';
+import 'step_group_line.dart';
 import 'thinking_row.dart';
 import 'tool_row.dart';
 import 'ui_slots.dart';
+
+/// More than the height of a step's row, mostly ([_ConversationPageState._toggleSteps]).
+const _extentPerStep = 200.0;
 
 /// Under an install card while a reply is still coming.
 const heldCardLine =
@@ -38,6 +43,9 @@ const heldCardLine =
 /// composer, "Load earlier", **Pin to Home**, the [ThinkingRow] header and redacted note) is
 /// drawn outside one. An assistant entry's thinking is a [ThinkingRow], collapsed, above its
 /// answer; while an answer streams, its thinking so far is one above the streamed text.
+///
+/// Consecutive thinking and tool rows fold into one line ([groupSteps], [stepEntries]);
+/// what the user needs to see or answer stays in view.
 ///
 /// A done `render_ui` call shows each surface it created as an [InlineSurface], with every
 /// later update to it folded in ([surfaceTracks]: a conversation is a canvas, Task 4), unless a
@@ -97,6 +105,20 @@ class _ConversationPageState extends State<ConversationPage> {
   /// as extensions do.
   final _runs = <String>{};
 
+  /// The row keys of the steps in the runs the user opened ([StepGroup.isOpen]).
+  final _openSteps = <String>{};
+
+  /// Whether thinking was streaming at the last build.
+  bool _thinking = false;
+
+  /// Whether the newest streamed thinking is yet to land as an item, and the key of the last
+  /// item when it began to stream (null if there was none).
+  bool _landing = false;
+  String? _streamedAfter;
+
+  /// Room to build beyond the screen for the one frame that keeps a run's line in place.
+  double? _cacheExtent;
+
   Gateway get _gateway => widget.gateway;
 
   @override
@@ -108,6 +130,11 @@ class _ConversationPageState extends State<ConversationPage> {
       ..add(
         _gateway.conversation().listen((c) {
           setState(() {
+            // Another conversation's rows may reuse keys.
+            if (_conv?.conversationId != c.conversationId) {
+              _openSteps.clear();
+              _thinking = _landing = false;
+            }
             _conv = c;
             _error = null;
           });
@@ -221,21 +248,20 @@ class _ConversationPageState extends State<ConversationPage> {
   Widget _row(
     ChatRow row,
     UiConversation conv,
-    Map<String, SurfaceTrack> tracks,
-  ) {
+    Map<String, SurfaceTrack> tracks, {
+    ValueChanged<bool>? onExpanded,
+  }) {
+    // [groupSteps] splits the streamed answer into its thinking, a step, and its text.
     if (row.streaming case final text?) {
-      final thinking = row.streamingThinking;
-      if (thinking == null) {
-        return _Assistant(key: const ValueKey('streaming'), text: text);
+      if (row.streamingThinking case final thinking?) {
+        return ThinkingRow(
+          text: thinking,
+          redacted: false,
+          streaming: true,
+          onExpanded: onExpanded,
+        );
       }
-      return Column(
-        key: const ValueKey('streaming'),
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ThinkingRow(text: thinking, redacted: false, streaming: true),
-          if (text.isNotEmpty) _Assistant(text: text),
-        ],
-      );
+      return _Assistant(key: const ValueKey('streaming'), text: text);
     }
     final item = row.item;
     if (item != null && item.kind == UiItemKind.user) {
@@ -252,6 +278,7 @@ class _ConversationPageState extends State<ConversationPage> {
         key: ValueKey(item.key),
         text: item.text,
         redacted: item.redacted,
+        onExpanded: onExpanded,
       );
     }
     if (item != null && item.kind == UiItemKind.assistant) {
@@ -287,10 +314,6 @@ class _ConversationPageState extends State<ConversationPage> {
         );
       }
     }
-    // A script's `tools.render_ui` surfaces show under its row, as a direct call's show alone.
-    final drawn = item != null && row.slot == null
-        ? codemodeRenders(item)
-        : null;
     return Column(
       key: ValueKey(item?.key ?? 'slot:${row.slot?.callId}'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -302,19 +325,135 @@ class _ConversationPageState extends State<ConversationPage> {
           conversationId: conv.conversationId.isEmpty
               ? null
               : conv.conversationId,
+          onExpanded: onExpanded,
         ),
         ..._cards(row),
-        if (drawn != null && item != null)
+      ],
+    );
+  }
+
+  /// Drops the keys of steps that are gone from [_openSteps], and adds those each open run
+  /// has now, so that it stays open as they change.
+  ///
+  /// Streamed thinking lands as an item with another key, while the answer still streams or
+  /// after it has ended; an open run is carried over to that item.
+  void _keepOpen(UiConversation conv, List<FeedPart> parts) {
+    final thinking = _live.streaming != null && _live.streamingThinking != null;
+    if (thinking && !_thinking) {
+      _landing = true;
+      _streamedAfter = conv.items.lastOrNull?.key;
+    }
+    _thinking = thinking;
+    if (_landing) {
+      final at = conv.items.indexWhere((i) => i.key == _streamedAfter);
+      final since = _streamedAfter != null && at < 0
+          ? null
+          : conv.items.skip(at + 1);
+      final landed = since
+          ?.where((i) => i.kind == UiItemKind.thinking)
+          .firstOrNull;
+      if (landed != null) {
+        if (_openSteps.remove(streamedThinkingKey)) _openSteps.add(landed.key);
+        _landing = false;
+      } else if (since == null ||
+          !thinking && since.any((i) => i.kind == UiItemKind.user)) {
+        // It will not land: a later run does not open for it.
+        _landing = false;
+      }
+    }
+    final open = [
+      for (final part in parts.whereType<StepGroup>())
+        if (part.isOpen(_openSteps)) ...part.steps.map(rowKey),
+    ];
+    // Ended but not landed, the stream's key is all that says its run is open.
+    final pending =
+        _landing && !thinking && _openSteps.contains(streamedThinkingKey);
+    _openSteps
+      ..clear()
+      ..addAll(open.where((k) => _landing || k != streamedThinkingKey));
+    if (pending) _openSteps.add(streamedThinkingKey);
+  }
+
+  void _setOpen(StepGroup group, bool open) {
+    final keys = group.steps.map(rowKey);
+    open ? _openSteps.addAll(keys) : _openSteps.removeAll(keys);
+  }
+
+  /// Opens or closes a run and keeps its [line] where it was on screen: the feed is reversed,
+  /// so the rows that come or go under the line would move it. The line is measured after the
+  /// change and the feed scrolled back by what it moved; so that it is still built then,
+  /// however many rows came, that one frame builds further beyond the screen.
+  void _toggleSteps(StepGroup group, bool open, BuildContext line) {
+    double top() =>
+        (line.findRenderObject()! as RenderBox).localToGlobal(Offset.zero).dy;
+    final position = Scrollable.of(line).position;
+    final before = top();
+    setState(() {
+      _setOpen(group, open);
+      _cacheExtent = group.steps.length * _extentPerStep;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (line.mounted) {
+        position.jumpTo(
+          (position.pixels - (top() - before)).clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          ),
+        );
+      }
+      setState(() => _cacheExtent = null);
+    });
+  }
+
+  /// The feed entries of one part of the feed ([groupSteps]).
+  List<Widget> _part(
+    FeedPart part,
+    UiConversation conv,
+    Map<String, SurfaceTrack> tracks,
+    Set<String> timedReplies, {
+    required String? question,
+  }) {
+    switch (part) {
+      case RowEntry(:final row):
+        final entry = _timed(
+          row,
+          _row(asked(row, question), conv, tracks),
+          timedReplies,
+        );
+        // A call's row may join a run later, or have left one.
+        final call = row.slot != null || row.item?.kind == UiItemKind.tool;
+        return [
+          if (call)
+            StepRow(key: ValueKey(rowKey(row)), child: entry)
+          else
+            entry,
+        ];
+      case DrawnEntry(:final row):
+        // A script's `tools.render_ui` surfaces, as a direct call's show alone.
+        final item = row.item!;
+        return [
           _Surfaces(
             key: ValueKey('drawn:${item.key}'),
             itemKey: item.key,
-            call: drawn,
+            call: codemodeRenders(item)!,
             tracks: tracks,
             conversationId: conv.conversationId,
             gateway: _gateway,
           ),
-      ],
-    );
+        ];
+      case StepGroup():
+        return stepEntries(
+          group: part,
+          open: part.isOpen(_openSteps),
+          onOpen: (open) => setState(() => _setOpen(part, open)),
+          onToggle: (open, line) => _toggleSteps(part, open, line),
+          views: _views,
+          asking: question != null,
+          row: (row, {onExpanded}) =>
+              _row(asked(row, question), conv, tracks, onExpanded: onExpanded),
+        );
+    }
   }
 
   /// [row]'s pending approval cards, each under the one before.
@@ -387,9 +526,9 @@ class _ConversationPageState extends State<ConversationPage> {
     final tracks = surfaceTracks(conv);
     final timedReplies = _timedReplies(rows);
     final status = theme.textTheme.bodySmall;
-    // Tool calls and thinking with nothing under them: consecutive ones sit close together.
-    final lines = <Widget>{};
-    final entries = <Widget>[
+    final parts = groupSteps(rows, busy: _live.busy);
+    _keepOpen(conv, parts);
+    List<Widget> entries({required String? question}) => [
       if (conv.canLoadEarlier)
         Center(
           key: const ValueKey('earlier'),
@@ -398,9 +537,8 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final r in rows)
-        if (_timed(r, _row(r, conv, tracks), timedReplies) case final entry)
-          _isActivityLine(r) ? (lines..add(entry)).last : entry,
+      for (final part in parts)
+        ..._part(part, conv, tracks, timedReplies, question: question),
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -435,19 +573,28 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
     ];
-    return Column(
-      children: [
-        UiSlotsBuilder(
-          gateway: _gateway,
-          conversationId: conv.conversationId,
-          builder: (context, slots, live) => UiSlotRow(
+    return UiSlotsBuilder(
+      gateway: _gateway,
+      conversationId: conv.conversationId,
+      builder: (context, slots, live) => Column(
+        children: [
+          UiSlotRow(
             slots: slots,
             conversationId: conv.conversationId,
             live: live,
           ),
-        ),
-        Expanded(child: _feed(entries, lines)),
-      ],
+          Expanded(
+            child: _feed(
+              entries(
+                question: switch (slots?.customInput) {
+                  final input? when input.fromTool => input.runId,
+                  _ => null,
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -493,31 +640,18 @@ class _ConversationPageState extends State<ConversationPage> {
     );
   }
 
-  /// Whether [row] shows only a slim line: thinking, or a tool call with no card or surface.
-  bool _isActivityLine(ChatRow row) {
-    if (row.streaming != null) return false;
-    if (row.approvals.isNotEmpty || row.extensions.isNotEmpty) return false;
-    final item = row.item;
-    if (item == null) return true;
-    return switch (item.kind) {
-      UiItemKind.thinking => true,
-      UiItemKind.tool =>
-        renderUiCall(item) == null && codemodeRenders(item) == null,
-      _ => false,
-    };
-  }
-
-  Widget _feed(List<Widget> entries, Set<Widget> lines) {
+  Widget _feed(List<Widget> entries) {
     return ListView.separated(
       reverse: true,
+      scrollCacheExtent: _cacheExtent == null
+          ? null
+          : ScrollCacheExtent.pixels(_cacheExtent!),
       padding: const EdgeInsets.all(12),
       itemCount: entries.length,
-      // Index 0 is the newest entry: the gap after i is between it and the one before it.
+      // No gap between a run's line and the rows under it.
       separatorBuilder: (_, i) {
-        final at = entries.length - 1 - i;
-        final close =
-            lines.contains(entries[at]) && lines.contains(entries[at - 1]);
-        return SizedBox(height: close ? 0 : 8);
+        final newer = entries[entries.length - 1 - i];
+        return SizedBox(height: newer is StepRow && newer.underLine ? 0 : 8);
       },
       itemBuilder: (context, i) => entries[entries.length - 1 - i],
       // Keep each row's State when rows are added: a row's index shifts, its key does not

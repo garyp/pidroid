@@ -586,9 +586,12 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     // and the surfaces its script drew (`renders`, builtins/a2ui) before its call rows, which the chat shows.
     const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
     const renders = (codemode as { renders?: unknown } | undefined)?.renders;
+    const keep = keepVisible(own);
     if (details === undefined && typeof summary === "string") {
-      details = (Array.isArray(renders) ? cut.json({ callSummary: summary, renders }) : undefined) ?? { callSummary: summary };
+      const rows = Array.isArray(renders) ? cut.json({ callSummary: summary, renders, ...keep }) : undefined;
+      details = rows ?? { callSummary: summary, ...keep };
     }
+    details ??= keep;
     return {
       id: String(e.id),
       role: "toolResult",
@@ -602,6 +605,11 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     };
   }
   return undefined;
+}
+
+/** What is left of details too large for the feed, so that a call that stays in view in the chat still does. */
+function keepVisible(details: unknown): { _keepVisible: true } | undefined {
+  return (details as { _keepVisible?: unknown } | undefined)?._keepVisible === true ? { _keepVisible: true } : undefined;
 }
 
 /** User, assistant, tool-result and run-row entries, shaped and capped; other kinds and roles are skipped. */
@@ -727,7 +735,8 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
     Object.assign(slot, stampOf(s.details, cut));
     const own = s.details === undefined && s.name === CODEMODE;
     const children = own && s.taskId !== undefined ? nestedTools.filter(n => n.parentTaskId === s.taskId) : [];
-    const details = cut.json(own ? codemodeDetails(children) : withoutStamp(s.details));
+    const shown = own ? codemodeDetails(children) : withoutStamp(s.details);
+    const details = cut.json(shown) ?? keepVisible(shown);
     if (details !== undefined) slot.details = details;
     out.slots.push({ ...slot, ...cut.field });
   }

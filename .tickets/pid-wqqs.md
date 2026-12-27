@@ -1,8 +1,8 @@
 ---
 id: pid-wqqs
-status: open
+status: closed
 deps: []
-links: [pid-7zpp, pid-dtdj]
+links: [pid-7zpp, pid-dtdj, pid-1faf]
 created: 2026-12-27T16:22:22Z
 type: feature
 priority: 2
@@ -37,3 +37,11 @@ Product requirements:
 8. Check against owner decision 37.
 
 Acceptance: emulator screenshots of a finished run folded and opened, a row opened inside it, a run in progress, a run with a failure, a run that waits on an approval, a question, two runs with text between them, and a single-step run, with the implementer's own choices.
+
+**2026-12-27T20:34:59Z**
+
+Review changes: the line says no duration (it would count time waiting for the user, and nothing in the feed says a run waited), so requirement 1's '8 s' is dropped. An answered ask_user question stays in view (any tool's details._keepVisible), steps with a cut notice too, and an open run stays open as steps load or arrive.
+
+**2026-12-27T22:20:23Z**
+
+Product accepted the feature on 2026-12-27, with two changes, made: a step with a cut notice folds with its run (it shows when opened), and a step row whose question is up reads "Waiting for you", not "Sleeping". Deferred review minors: pid-1faf.

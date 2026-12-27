@@ -23,6 +23,7 @@ import 'package:pidroid/trusted/extension_card.dart';
 import 'chat_fixtures.dart';
 import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
+import 'step_group_view_test.dart' show openSteps;
 
 Future<void> pumpChat(
   WidgetTester tester,
@@ -351,6 +352,7 @@ void main() {
     Finder boxed(Finder f) =>
         find.ancestor(of: f, matching: find.byType(AgentContentFrame));
     Finder text(String t) => find.textContaining(t, findRichText: true);
+    await openSteps(tester);
     await tester.tap(find.byTooltip('Show output'));
     await tester.pumpAndSettle();
     // Every runtime-reported row: user, assistant, streamed, tool and failure text.
@@ -383,6 +385,7 @@ void main() {
     expect(boxed(find.byTooltip('Waiting for you')), findsNothing);
     expect(boxed(find.byTooltip('Done')), findsNothing);
     expect(boxed(find.byTooltip('Hide output')), findsNothing);
+    expect(boxed(find.byTooltip('Hide steps')), findsNothing);
   });
 
   testWidgets('expanded_row_shows_full_name_and_args', (tester) async {
@@ -620,6 +623,7 @@ void main() {
         toolItem('c2', argsJson: '{"path":"/files/b"}', isError: true),
       ]),
     );
+    await openSteps(tester);
     final rows = find.byType(ToolRow);
     expect(rows, findsNWidgets(2));
     for (final row in [rows.first, rows.last, find.byType(ThinkingRow)]) {
@@ -628,9 +632,11 @@ void main() {
         lessThanOrEqualTo(compactRowHeight + 8),
       );
     }
-    // Consecutive lines touch: the thin agent boxes' own padding separates them. The feed
-    // is reversed, so the newer call is found first.
-    final (older, newer) = (rows.last, rows.first);
+    // Consecutive lines touch: the thin agent boxes' own padding separates them.
+    final (older, newer) = (
+      find.ancestor(of: find.textContaining('/files/a'), matching: rows),
+      find.ancestor(of: find.textContaining('/files/b'), matching: rows),
+    );
     expect(
       tester.getTopLeft(older).dy,
       tester.getBottomLeft(find.byType(ThinkingRow)).dy,
@@ -677,6 +683,8 @@ void main() {
         slots: [slot('c1', name: 'read', status: 'waiting')],
       ),
     );
+    expect(tester.takeException(), isNull);
+    await openSteps(tester);
     expect(tester.takeException(), isNull);
     expect(find.text('Waiting'), findsOneWidget);
     expect(find.text('Waiting for you'), findsNothing);

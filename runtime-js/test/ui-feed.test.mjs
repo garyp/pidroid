@@ -79,6 +79,70 @@ test("shapes_user_assistant_tool", () => {
   assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain", atMs: 1 }]);
 });
 
+// A result marked `_keepVisible` stays content even when its details are too large for the feed.
+test("keep_visible_survives_dropped_details", () => {
+  const [big] = shapeEntries([
+    {
+      id: "r",
+      conversationId: "c",
+      kind: "pi.tool-result",
+      model: [
+        {
+          role: "toolResult",
+          toolCallId: "t",
+          toolName: "write",
+          content: [],
+          details: { _keepVisible: true, blob: "x".repeat(70 * 1024) },
+          isError: false,
+          timestamp: 1,
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(big.details, { _keepVisible: true });
+  assert.ok(big.truncatedBytes > 0);
+});
+
+// A running call marked `_keepVisible` keeps the mark when its details are too large for the feed.
+test("keep_visible_survives_a_live_slot", () => {
+  const out = shapeLive({
+    tools: [{ callId: "t", name: "write", status: "running", details: { _keepVisible: true, blob: "x".repeat(70 * 1024) } }],
+  });
+  assert.deepEqual(out.slots[0].details, { _keepVisible: true });
+  assert.ok(out.slots[0].truncatedBytes > 0);
+});
+
+// A codemode result's fallback, its call count and drawn surfaces, carries the mark too.
+test("keep_visible_survives_a_codemode_fallback", () => {
+  for (const renders of [undefined, [{ surfaceId: "s" }]]) {
+    const [big] = shapeEntries([
+      {
+        id: "r",
+        conversationId: "c",
+        kind: "pi.tool-result",
+        model: [
+          {
+            role: "toolResult",
+            toolCallId: "t",
+            toolName: "codemode",
+            content: [],
+            details: {
+              _keepVisible: true,
+              calls: [{ name: "write", status: "done", args: "x".repeat(70 * 1024) }],
+              ...(renders && { renders }),
+            },
+            isError: false,
+            timestamp: 1,
+          },
+        ],
+      },
+    ]);
+    assert.equal(typeof big.details.callSummary, "string");
+    assert.deepEqual(big.details.renders, renders);
+    assert.equal(big.details._keepVisible, true);
+  }
+});
+
 /** Stored image references (`image-budget`) never show: dropped from user input, `[image]` in tool results. */
 test("image_references_hidden", () => {
   const userInput = {
