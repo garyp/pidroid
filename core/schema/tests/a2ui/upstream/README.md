@@ -6,8 +6,8 @@ https://github.com/a2ui-project/a2ui, at commit `bce719f454de76b5d2c9108f2eb76b1
 licensed under the Apache License, Version 2.0 (`LICENSE`). They are test data, not a dependency.
 
 That commit is the release of `a2ui_core` 0.12.0 and `a2ui_flutter` 0.8.0 (the repository has no tag for the JS or Dart
-releases). `@a2ui/agent` 0.4.0 and `@a2ui/web_core` 0.18.0 are the npm release before it (commit `2424881`,
-2026-12-12): web_core 0.19.0 does not work with zod 4 (https://github.com/a2ui-project/a2ui/issues/4941).
+releases). `@a2ui/agent` 0.4.1 and `@a2ui/web_core` 0.19.1 are the npm releases that pair with it (web_core 0.19.1 is
+0.19.0 with its zod dependency fixed, https://github.com/a2ui-project/a2ui/issues/4941).
 
 | Here | Upstream |
 |---|---|
@@ -24,7 +24,7 @@ exactly these versions; on an upgrade, change all four, re-vendor these files fr
 the NOTICE above.
 
 <!-- pairing: read by a2ui_pairing_pinned -->
-- `@a2ui/agent` 0.4.0
-- `@a2ui/web_core` 0.18.0
+- `@a2ui/agent` 0.4.1
+- `@a2ui/web_core` 0.19.1
 - `a2ui_core` 0.12.0
 - `a2ui_flutter` 0.8.0
