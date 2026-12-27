@@ -6025,6 +6025,9 @@ describe("$name", () => {
     await answerWithoutCard(tester, before, '- git:');
     Future<void> git(String op, Map<String, Object?> args) async =>
         callAllowing(tester, 'git', {'op': op, 'dir': repo, 'args': args});
+    // As a clone has it: with `origin/HEAD` known, a push sends only what the remote lacks. Without it the push
+    // uploads the whole tree, and an upload that large through the run's tunnel drops the emulator's adb link.
+    await git('fetch', {'remote': 'origin', 'tags': false});
     await git('listTags', {});
     final tag = RegExp(r'pidroid-base-[0-9a-f]{12}')
         .firstMatch(toolOutput('git'))
