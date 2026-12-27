@@ -12,7 +12,6 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'chat_fixtures.dart';
 import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
-import 'model_picker_test.dart' show model;
 
 Future<void> openChat(WidgetTester tester) => goTo(tester, 'Chat');
 
@@ -123,7 +122,8 @@ void main() {
 
   testWidgets('chat_with_no_provider_asks_for_one', (tester) async {
     final gateway = FakeGateway()
-      ..current = const UiStatus(status: 'running', service: false);
+      ..current = const UiStatus(status: 'running', service: false)
+      ..usableProvider = false;
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
     gateway.conversationController.add(conversation([], conversationId: ''));
     await openChat(tester);
@@ -132,11 +132,11 @@ void main() {
     expect(find.text(prompt), findsOneWidget);
     expect(find.byType(Composer), findsNothing);
 
-    // Back from Providers with a model listed, Chat takes a message again.
+    // Back from Providers with a provider usable, Chat takes a message again.
     await tester.tap(find.widgetWithText(FilledButton, 'Add a provider'));
     await tester.pumpAndSettle();
     expect(find.byType(ProvidersPage), findsOneWidget);
-    gateway.modelsResult = [model('anthropic', 'Anthropic', 'm1')];
+    gateway.usableProvider = true;
     tester.state<NavigatorState>(find.byType(Navigator).first).pop();
     await tester.pumpAndSettle();
     expect(find.text(prompt), findsNothing);

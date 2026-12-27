@@ -40,6 +40,9 @@ class RustGateway implements Gateway {
   Future<List<UiModel>> models() => api.models();
 
   @override
+  Future<bool> hasUsableProvider() => api.hasUsableProvider();
+
+  @override
   Future<void> configureConversation(
     String id, {
     required String provider,

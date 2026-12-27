@@ -35,6 +35,9 @@ import 'theme.dart';
 import 'trusted/approval_card.dart';
 
 /// The app: Material 3, light and dark from the system.
+/// Tells the shell when a page or sheet over it closes.
+final _routes = RouteObserver<ModalRoute<void>>();
+
 class PidroidApp extends StatelessWidget {
   const PidroidApp({super.key, required this.gateway, required this.host});
 
@@ -44,6 +47,7 @@ class PidroidApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorObservers: [_routes],
       title: 'PiDroid',
       theme: pidroidTheme(Brightness.light),
       darkTheme: pidroidTheme(Brightness.dark),
@@ -130,7 +134,7 @@ class PidroidShell extends StatefulWidget {
   State<PidroidShell> createState() => _PidroidShellState();
 }
 
-class _PidroidShellState extends State<PidroidShell> {
+class _PidroidShellState extends State<PidroidShell> with RouteAware {
   ShellTab _tab = ShellTab.home;
 
   /// Its state closes the drawer when a route arrives ([_route]).
@@ -184,6 +188,8 @@ class _PidroidShellState extends State<PidroidShell> {
   /// Chat has nothing to show and no provider is usable, so it asks for one in place of the
   /// composer ([_checkProviders]).
   bool _needsProvider = false;
+
+  int _providerChecks = 0;
 
   /// The tab [_checkProviders] last looked at.
   ShellTab? _checkedTab;
@@ -239,6 +245,7 @@ class _PidroidShellState extends State<PidroidShell> {
 
   @override
   void dispose() {
+    _routes.unsubscribe(this);
     _lifecycle.dispose();
     _statusSub?.cancel();
     _inboxSub?.cancel();
@@ -364,29 +371,41 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// Sets [_needsProvider]: whether no conversation is shown and no usable provider has a
-  /// model. A list that cannot be read counts as having one, so Chat keeps its composer.
+  /// Sets [_needsProvider]: whether no conversation is shown and no provider is usable. A
+  /// check that fails counts as having one, so Chat keeps its composer. Only the latest
+  /// check's answer is kept.
   Future<void> _checkProviders() async {
+    final check = ++_providerChecks;
     var needs = false;
     if (_noneShown && _current == null && _status.status == 'running') {
       try {
-        needs = (await _gateway.models()).isEmpty;
+        needs = !await _gateway.hasUsableProvider();
       } catch (_) {
         needs = false;
       }
     }
-    if (mounted && needs != _needsProvider) {
+    if (mounted && check == _providerChecks && needs != _needsProvider) {
       setState(() => _needsProvider = needs);
     }
   }
 
-  Future<void> _addProvider() async {
-    await Navigator.of(context).push(
+  void _addProvider() => unawaited(
+    Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ProvidersPage(gateway: _gateway, host: widget.host),
       ),
-    );
-    await _checkProviders();
+    ),
+  );
+
+  /// A page or sheet over the shell closed: a key may have been saved there.
+  @override
+  void didPopNext() => unawaited(_checkProviders());
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null) _routes.subscribe(this, route);
   }
 
   /// Rust shows conversation [id]: the composer shows its draft, and a switch to it is done.

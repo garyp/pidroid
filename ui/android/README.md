@@ -185,8 +185,8 @@ test from the last release (re-signed with a throwaway key).
 
 Logcat tags: `Pidroid` (Kotlin), `pidroid` (Rust), `flutter` (Dart; lines start `PidroidUi `).
 A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped data key) and
-`core status=missing_key` (no provider key stored yet); the debug build also logs
-`PidroidUi status=missing_key` (the release build's Dart logs no status).
+`core status=running` (the runtime starts with no provider key); the debug build also logs
+`PidroidUi status=running` (the release build's Dart logs no status).
 
 ## Process start
 

@@ -1068,7 +1068,7 @@ void main() {
       ..failOnce['newConversation'] = _noDefault;
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
     gateway.conversationController.add(conversation([], conversationId: ''));
-    await goTo(tester, 'Chat');
+    await tester.pump();
     gateway.calls.clear();
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.tap(find.byTooltip('Send'));
@@ -1102,7 +1102,7 @@ void main() {
       ..failOn['newConversation'] = _noDefault;
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
     gateway.conversationController.add(conversation([], conversationId: ''));
-    await goTo(tester, 'Chat');
+    await tester.pump();
     gateway.calls.clear();
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.tap(find.byTooltip('Send'));

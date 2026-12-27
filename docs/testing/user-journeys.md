@@ -106,7 +106,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `API key` `test-key` → Save key; Settings → Diagnostics; back in Chat, send a message (the first send of the new
   conversation); in the required picker pick an **A** model and a level, with `Also make this the default` on;
   Continue.
-- **Expected:** Chat shows `PiDroid: missing_key` and `Add a provider in Settings → Providers.`; after Save key,
+- **Expected:** Chat shows `Add a model provider to start chatting.` and `Add a provider`; after Save key,
   `Key saved.`; Diagnostics shows `running` within 20 s; the send opens the required picker with
   `No default model yet. Choose a model for this conversation.` and the switch `Also make this the default`, on;
   after Continue the message is answered (the mock's answer holds `Hello there.`) and the picked **A** model is the

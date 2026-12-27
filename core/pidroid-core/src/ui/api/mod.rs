@@ -492,6 +492,11 @@ pub async fn models() -> Result<Vec<UiModel>, UiError> {
     run(|app| async move { app.models().await }).await
 }
 
+/// Whether any provider is usable. Needs the running agent.
+pub async fn has_usable_provider() -> Result<bool, UiError> {
+    run(|app| async move { app.has_usable_provider().await }).await
+}
+
 /// Sets conversation `conversation_id`'s provider, model and thinking level from its next
 /// request (the level clamped to the model's). `invalid`: a bad id, an unknown provider or
 /// level, `unknown model <id>`, `no such conversation`.

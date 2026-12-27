@@ -89,7 +89,9 @@ fn debug_sign_in() -> DebugSignIn {
 /// An app over a fresh data directory with no key, every built-in and auth origin rewritten to
 /// a fresh mock, started.
 async fn env_with(debug: DebugSignIn) -> Env {
-    env_with_cfg(debug, |_| {}).await
+    let e = env_with_cfg(debug, |_| {}).await;
+    assert_eq!(e.app.status(), AppStatus::Running);
+    e
 }
 
 /// [`env_with`] with `edit` applied to the app's config.
@@ -108,11 +110,7 @@ async fn env_with_cfg(debug: DebugSignIn, edit: impl FnOnce(&mut AppConfig)) -> 
     cfg.debug_sign_in = Some(debug);
     edit(&mut cfg);
     let app = App::new(cfg);
-    let status = within("start", app.start(false)).await;
-    assert!(
-        matches!(status, AppStatus::Running | AppStatus::Failed(_)),
-        "{status:?}"
-    );
+    within("start", app.start(false)).await;
     Env { mock, dir, app }
 }
 

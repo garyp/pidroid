@@ -99,6 +99,10 @@ Future<List<String>> folderChoices({required String conversationId}) => RustLib
 /// providers by name), with their thinking levels and provider names. Needs the running agent.
 Future<List<UiModel>> models() => RustLib.instance.api.crateUiApiModels();
 
+/// Whether any provider is usable. Needs the running agent.
+Future<bool> hasUsableProvider() =>
+    RustLib.instance.api.crateUiApiHasUsableProvider();
+
 /// Sets conversation `conversation_id`'s provider, model and thinking level from its next
 /// request (the level clamped to the model's). `invalid`: a bad id, an unknown provider or
 /// level, `unknown model <id>`, `no such conversation`.
