@@ -1,6 +1,6 @@
 # Send while a reply runs (pid-97de)
 
-Requirements and acceptance: ticket `pid-97de` (product manager, 2026-12-27). Status: design, product rulings in; architect's check pending.
+Requirements and acceptance: ticket `pid-97de` (product manager, 2026-12-27). Status: agreed (product rulings and architect's check, 2026-12-27).
 
 ## What upstream already gives (pi-durable 1.12.0, the latest, checked 2026-12-27)
 
@@ -26,6 +26,11 @@ The inbox alone is not enough: its content is the built message (skill block, ex
 images), and once a message is withdrawn it is gone. `abort()`'s return value lives only in memory, so a killed app
 or a discarded runtime would lose it.
 
+The document holds text, names and attachment paths, never file or image bytes. It is bounded: a cap on waiting sends
+per conversation and on an entry's size, and a send past either is refused in plain words, leaving it in the composer.
+The plan sets the numbers. It is a new stored format, first shipped in 2.5.0, so later changes to it need a
+migration. The bug-report export must redact it like the rest of the conversation; the build checks that it does.
+
 The feature is core (it needs the admission commit and the feed), in its own module `runtime-js/src/composer-sends.ts`.
 
 ## What the UI is told
@@ -50,11 +55,12 @@ Stop itself returns nothing new. The composer takes every `returned` row instead
 runtime, a restart and the other abort paths (outdated runs, Inbox "Stop them") all share one route:
 
 1. Put the rows' drafts, in send order, before the composer's current text; merge attachments.
-2. Store the composer draft.
+2. Store the composer draft, with the ids of the entries merged into it.
 3. Tell the runtime to forget those entries.
 
-A process death between 2 and 3 can put a message in the composer twice. It never loses one. A conversation that is
-not on screen gets its messages back when it is next opened.
+The stored ids make the hand-back idempotent: a `returned` row whose id the draft already holds is not merged again,
+only forgotten, so a process death between 2 and 3 neither loses nor doubles a message. A conversation that is not on
+screen gets its messages back when it is next opened.
 
 - Take back calls `Submission.abort()`. `already_placed` leaves the message where it is and says it was sent.
 - Retry is the existing `retryConversation`, which places the kept inputs first.
