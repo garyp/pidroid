@@ -15,8 +15,8 @@
 - Each new conversation works in its own folder under /workspace/conversations, so conversations no longer share one
   space. Earlier conversations stay in /workspace, and you can still choose another folder. The folders only keep things
   tidy: the assistant can still reach every conversation's files. (pid-xr3w, pid-9nrj, #299, #303)
-- PENDING: Tool calls made inside a script are slim lines like other tool calls, and a finished script folds to one
-  line. (pid-dtdj)
+- Tool calls made inside a script are slim lines like other tool calls, and a finished script folds to one line.
+  (pid-dtdj, #307)
 
 **Permissions that changed**
 
@@ -26,7 +26,8 @@
 - An extension can define its own permissions and say what it will ask for. The card shows the extension's words as its
   own, the install card lists what it may touch, and a request outside that is refused. Lasting choices you made in
   2.3.0 for force pushes and for Tinfoil opening pages still hold. (pid-jcr9, pid-nwc3, #288, #297)
-- A lasting Deny on such a card now blocks only that permission, not every other request to the same site. (pid-nwc3,
+- A lasting Deny on such a card now blocks only that permission, not every other request to the same site. A lasting
+  Deny you gave in 2.3.0 keeps its wider reach until you remove it in Settings → Permissions. (pid-nwc3,
   #297)
 - Notifications for these cards offer Deny only; open the card to allow. (pid-nwc3, #297)
 - An extension can ask you for a secret of its own in Settings → Secrets. The card says where the secret is sent, and a
@@ -51,7 +52,7 @@
   `pidroid.secrets` in `package.json`.
 - `propose_source_change` reports a left-out change and how to rebuild on it.
 - The working-folder line names the conversation's own folder and where to keep shared files.
-- PENDING: a tool can list its nested calls in `details.calls`. (pid-dtdj)
+- A tool can list its nested calls in `details.calls`. (pid-dtdj, #307)
 
 ### Internal
 
