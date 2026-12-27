@@ -1826,6 +1826,9 @@ fn kill_config(
         cfg.origin_rewrites.push((PAGE.into(), pages.origin()));
     }
     cfg.codemode_budget = budget;
+    // These runs are about kills and resumes, not the compute limit. It is counted in wall time, and
+    // the script's native loop takes several times as long on a loaded host.
+    cfg.debug_codemode_compute_ms = Some(120_000);
     cfg
 }
 
