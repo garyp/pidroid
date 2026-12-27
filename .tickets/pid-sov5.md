@@ -19,3 +19,9 @@ The trusted/untrusted two-actor split (owner, 2026-12-04; open design).
 - Open: the actor-to-actor API; how a trusted-actor update is signed and approved (owner key, diff on a trusted screen, never installable by the agent); whether Chord's workers/links run on QuickJS; Flutter screens still need an APK (A2UI surfaces and extension UI slots are the runtime path).
 - Per-extension isolation is dropped (owner, 2026-12-12): all untrusted JS shares one runtime (owner decision 13, docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md), and per-extension permissions stay advisory (decision 14).
 - Numbering history: this was the second half of old Phase 11, then 9 (2026-12-12), now 10. Own brainstorm.
+
+## Notes
+
+**2026-12-27T01:50:30Z**
+
+Owner (2026-12-27): moved up. The design (pid-32cv) is in the release after 2.3.0 (epic pid-tg2e), alongside pid-8far. The build is not scheduled yet.
