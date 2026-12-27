@@ -1,12 +1,12 @@
 ---
 id: pid-9nrj
-status: open
+status: in_progress
 deps: []
 links: [pid-xr3w]
 created: 2026-12-27T13:45:29Z
 type: chore
-priority: 3
-tags: [ui, ux, tests, review]
+priority: 2
+tags: [ui, ux, tests, review, release-2-4]
 ---
 # Tidy up loose ends in per-conversation folders
 
