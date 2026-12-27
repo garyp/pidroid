@@ -12,7 +12,8 @@
 //     `LicenseRegistry` also carries the pub packages;
 //   - COMPONENTS: what ships inside or beside those packages and no package list names.
 //   A crate's or npm package's text is the license files at its root. Where it has none, the text is written from
-//   what the package declares: Apache-2.0 (PiDroid's LICENSE) if it offers it, else the MIT license with its authors.
+//   what the package declares: Apache-2.0 (PiDroid's LICENSE) if it offers it, else the MIT or BSD-3-Clause license
+//   with its authors.
 //   An Android library's text comes from ANDROID_TEXTS. scripts/notices/ holds the texts no package data supplies.
 //   The build fails when anything else has no license text.
 // - ui/assets/about/known-limits.md: a copy of docs/release/known-limits.md, shown in the app (G3).
@@ -55,6 +56,30 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;
+const BSD3 = `Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.`;
 const RUST_ROOTS = ["pidroid-core", "pidroid-runtime", "pidroid-convert", "pidroid-codemode"];
 const TARGET = "aarch64-linux-android";
 // A package's license files: LICENSE, LICENCE, COPYING, NOTICE, UNLICENSE and their variants
@@ -118,7 +143,7 @@ function rustPackages(crateDirs) {
 }
 
 /** `{label, texts}` for each of runtime-js's production packages. */
-function npmPackages() {
+export function npmPackages() {
   const tree = JSON.parse(run("npm", ["ls", "--omit=dev", "--all", "--json", "--long"], path.join(ROOT, "runtime-js")));
   const found = new Map();
   const walk = (node) => {
@@ -128,8 +153,8 @@ function npmPackages() {
         continue;
       }
       const key = `${name}@${dep.version}`;
-      if (found.has(key)) continue;
-      found.set(key, { name, dep });
+      if (!found.has(key)) found.set(key, { name, dep });
+      // Every occurrence: `npm ls` gives a package's dependencies under only one of them, not always the first.
       walk(dep);
     }
   };
@@ -177,16 +202,20 @@ function comment(file) {
 
 const apache = () => read(path.join(ROOT, "LICENSE"));
 const mit = (holders) => ({ name: "LICENSE", text: `MIT License\n\nCopyright (c) ${holders}\n\n${MIT}` });
+const bsd3 = (holders) => ({ name: "LICENSE", text: `BSD 3-Clause License\n\nCopyright (c) ${holders}\n\n${BSD3}` });
+
+const holders = (p) => p.authors.join(", ") || `the ${p.name} authors`;
 
 /** Gives each crate or npm package without a license text the one its declared license and authors give. */
-function addDeclaredTexts(packages) {
+export function addDeclaredTexts(packages) {
   for (const p of packages) {
     // A COPYRIGHT or NOTICE file alone is not a license text.
     if (p.texts.some((t) => !/^(copyright|notice)/i.test(t.name))) continue;
     // The choices of an `A OR B` (or `A/B`) expression; an `AND` expression stays whole and matches neither.
     const offered = (p.license ?? "").replace(/^\(([^()]*)\)$/, "$1").split(/\s+OR\s+|\s*\/\s*/);
     if (offered.includes("Apache-2.0")) p.texts = [...p.texts, apache()];
-    else if (offered.includes("MIT")) p.texts = [...p.texts, mit(p.authors.join(", ") || `the ${p.name} authors`)];
+    else if (offered.includes("MIT")) p.texts = [...p.texts, mit(holders(p))];
+    else if (offered.includes("BSD-3-Clause")) p.texts = [...p.texts, bsd3(holders(p))];
     else p.texts = [];
   }
 }
@@ -248,18 +277,23 @@ function notices(androidList) {
   ].join("\n");
 }
 
-const flag = process.argv.indexOf("--android-libraries");
-const androidList = flag < 0 ? undefined : process.argv[flag + 1];
-if (!androidList) fail("usage: gen-notices.mjs --android-libraries <file> (the APK build passes it)");
-run("cargo", ["fetch", "--locked", "--target", TARGET], path.join(ROOT, "core"));
-if (!fs.existsSync(path.join(ROOT, "runtime-js/node_modules"))) run("npm", ["ci"], path.join(ROOT, "runtime-js"));
-
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
   console.log(`wrote ${path.relative(ROOT, file)} (${text.length} bytes)`);
 }
 
-write(NOTICES, notices(androidList));
-write(LIMITS, fs.readFileSync(LIMITS_SRC, "utf8"));
-write(CHANGELOG, fs.readFileSync(CHANGELOG_SRC, "utf8"));
+function main() {
+  const flag = process.argv.indexOf("--android-libraries");
+  const androidList = flag < 0 ? undefined : process.argv[flag + 1];
+  if (!androidList) fail("usage: gen-notices.mjs --android-libraries <file> (the APK build passes it)");
+  run("cargo", ["fetch", "--locked", "--target", TARGET], path.join(ROOT, "core"));
+  if (!fs.existsSync(path.join(ROOT, "runtime-js/node_modules"))) run("npm", ["ci"], path.join(ROOT, "runtime-js"));
+
+  write(NOTICES, notices(androidList));
+  write(LIMITS, fs.readFileSync(LIMITS_SRC, "utf8"));
+  write(CHANGELOG, fs.readFileSync(CHANGELOG_SRC, "utf8"));
+}
+
+// Importing the module (runtime-js/test/notices.test.mjs does) builds nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();

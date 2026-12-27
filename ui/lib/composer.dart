@@ -18,6 +18,29 @@ class StagedAttachment {
   final String mime;
 }
 
+/// The extensions the runtime sends as images (runtime-js/src/builtins/attachments).
+const _imageExtensions = {
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'bmp',
+  'heic',
+  'heif',
+  'avif',
+};
+
+/// Whether [f] reaches the model as an image: by its extension, else by the picker's type of
+/// one of the same kinds (the runtime reads such a file's first bytes).
+bool _sentAsImage(StagedAttachment f) {
+  final extension = f.name.split('.').last.toLowerCase();
+  final mime = f.mime.toLowerCase();
+  return _imageExtensions.contains(extension) ||
+      (mime.startsWith('image/') &&
+          _imageExtensions.contains(mime.substring('image/'.length)));
+}
+
 /// One conversation's draft and send state. The shell owns one per conversation
 /// ([ComposerDrafts] in composer_drafts.dart), so each outlives the composer (which Settings
 /// hides), tab switches and conversation switches.
@@ -94,6 +117,7 @@ class Composer extends StatefulWidget {
     this.onStop,
     this.busy = false,
     this.enabled = true,
+    this.modelTakesImages = true,
   });
 
   final ComposerState state;
@@ -124,6 +148,10 @@ class Composer extends StatefulWidget {
   /// Off while a conversation switch is in flight: neither Send nor Stop can be tapped, since
   /// the conversation they would act on is changing.
   final bool enabled;
+
+  /// False when the conversation's model is known to take no images: a staged image then
+  /// shows a notice, since the model gets a note in its place.
+  final bool modelTakesImages;
 
   /// The skills as Settings lists them; the picker offers those whose state is `on`.
   final Future<List<UiSkill>> Function() skills;
@@ -395,6 +423,16 @@ class _ComposerWidgetState extends State<Composer> {
                               ),
                           ],
                         ),
+                        if (!widget.modelTakesImages && files.any(_sentAsImage))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              "This model can't see images. It will get a note "
+                              'in place of the picture. Pick another model to '
+                              'send the picture itself.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
                       ],
                     ),
                   ),

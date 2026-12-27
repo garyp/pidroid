@@ -1,8 +1,8 @@
 // The `git` built-in: isomorphic-git over a Node-backed `ExecutionEnv` (real directories in a temp folder) and a
-// loopback `git http-backend` server. The pull request path runs with a stubbed `fetch` that stands in for github.com
-// (it forwards the git traffic to the loopback server) and for api.github.com.
+// loopback `git http-backend` server.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +17,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-tool-"));
 await bundleNode({
   contents: [
     'export { Git } from "./src/builtins/git/index.ts";',
+    'export { ancestry } from "./src/builtins/git/ancestry.ts";',
     'export { describeDerived } from "./src/derived.ts";',
     'export { declarationOf, toolTraits } from "./src/approvals.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
@@ -206,8 +207,17 @@ test("capabilities_name_the_directory_and_the_remote", () => {
   assert.ok(f && f.verb === "call", JSON.stringify(forced));
   // Only the destructive request is marked: the ordinary ones can be granted as usual.
   assert.deepEqual(forced.filter(r => r.args?.always_ask === true), [f]);
+  assert.deepEqual(f, {
+    verb: "call",
+    path: "/net/https/com.github/o/r.git/force-push",
+    args: { method: "POST", url: `${gh}/force-push`, always_ask: true, push: [{ op: "force", ref: "refs/heads/x" }] },
+  });
   assert.ok(!push.some(r => r.args?.always_ask !== undefined));
   const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
+  assert.deepEqual(del.find(r => r.args?.always_ask)?.args.push, [{ op: "delete", ref: "refs/heads/x" }]);
+  // The repository is named as Rust names it from the push: with no query and no closing slash.
+  const odd = declare({ op: "push", dir: "repo", args: { url: `${gh}/?a=1`, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
+  assert.equal(odd.find(r => r.args?.always_ask)?.args.url, `${gh}/force-push`);
   // A call the tool refuses raises no card for it.
   const unnamed = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
   assert.ok(!unnamed.some(r => r.args?.always_ask === true), JSON.stringify(unnamed));
@@ -234,6 +244,68 @@ test("asks_for_the_folder_so_one_answer_covers_every_file_it_writes", () => {
   const url = "https://github.com/o/r.git";
   const forced = declare({ op: "push", dir: "repo", args: { url, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
   assert.ok(forced.some(r => r.args?.folder) && forced.some(r => r.args?.always_ask), JSON.stringify(forced));
+});
+
+/** The commits in the ancestry header of the last push the server got, as `[id, parents]`. */
+function provenBy(header) {
+  let raw = Buffer.from(header, "base64");
+  const out = [];
+  while (raw.length > 0) {
+    const nul = raw.indexOf(0);
+    const end = nul + 1 + Number(raw.subarray("commit ".length, nul).toString());
+    const whole = raw.subarray(0, end);
+    const parents = [...whole.subarray(nul + 1).toString().matchAll(/^parent (\w+)$/gm)].map(p => p[1]);
+    out.push([createHash("sha1").update(whole).digest("hex"), parents]);
+    raw = raw.subarray(end);
+  }
+  return out;
+}
+
+// The loopback server stands in for egress, which reads the header and does not send it on.
+test("a_push_carries_the_commits_that_prove_it_a_fast_forward", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  const old = (await server.refs("demo")).get("refs/heads/main");
+  const commits = [];
+  await run("branch", dir, { ref: "ff", checkout: true });
+  for (const name of ["ff1", "ff2"]) {
+    fs.writeFileSync(path.join(dir, name), name);
+    await run("add", dir, { filepath: name });
+    commits.push((await run("commit", dir, { message: name })).value);
+  }
+  const sent = () => server.requests.filter(r => r.url.endsWith("/git-receive-pack")).at(-1).headers["x-pidroid-git-ancestry"];
+  // A new branch replaces nothing, so there is nothing to prove.
+  assert.equal((await run("push", dir, { ref: "ff", url })).isError, false);
+  assert.equal(sent(), undefined);
+  // `main` moves onto commits the remote has: the pack is empty, the header is the proof.
+  assert.equal((await run("push", dir, { ref: "ff", remoteRef: "refs/heads/main", url })).isError, false);
+  assert.deepEqual(provenBy(sent()), [
+    [commits[0], [old]],
+    [commits[1], [commits[0]]],
+  ]);
+  // A forced push claims nothing.
+  assert.equal((await run("push", dir, { ref: "main", remoteRef: "refs/heads/main", url, force: true })).isError, false);
+  assert.equal(sent(), undefined);
+});
+
+test("the_search_for_a_fast_forwards_commits_ends", async () => {
+  let reads = 0;
+  const oid = i => i.toString(16).padStart(40, "0");
+  // A history without end: commit `i` is a child of `i + 1`.
+  const git = {
+    readObject: async ({ oid: id }) => {
+      reads++;
+      return { type: "commit", object: Buffer.from(`tree ${oid(0)}\nparent ${oid(parseInt(id, 16) + 1)}\n\nx\n`) };
+    },
+  };
+  const repo = { fs: {}, dir: "/", cache: {} };
+  assert.equal(provenBy(await m.ancestry(git, repo, oid(6), oid(1), 5)).length, 5);
+  reads = 0;
+  assert.equal(await m.ancestry(git, repo, oid(7), oid(1), 5), undefined);
+  assert.equal(reads, 5);
+  reads = 0;
+  assert.equal(await m.ancestry(git, repo, "f".repeat(40), oid(1)), undefined);
+  assert.equal(reads, 10_000);
 });
 
 test("a_force_push_or_delete_says_which_branch_on_its_card", () => {
@@ -291,25 +363,6 @@ test("a_destructive_push_that_resolves_to_another_ref_is_refused", async () => {
   assert.ok((await server.refs("demo")).has(odd));
 });
 
-test("a_pull_request_is_opened_from_the_branch_the_push_lands_on", async () => {
-  const dir = fresh();
-  await run("clone", dir, { url });
-  await run("branch", dir, { ref: "local", checkout: true });
-  await run("setConfig", dir, { path: "branch.local.merge", value: "refs/heads/upstream-name" });
-  await withGitHub(
-    () => [201, { html_url: "https://github.com/o/demo/pull/5" }],
-    async seen => {
-      const r = await run("push", dir, { ref: "local", url: GH, pullRequest: { title: "T" } });
-      assert.equal(r.isError, false, r.text);
-      assert.equal(seen[0].body.head, "upstream-name");
-      // The upstream name is looked up under the ref as given, so a full `ref` has none.
-      const full = await run("push", dir, { ref: "refs/heads/local", url: GH, pullRequest: { title: "T" } });
-      assert.equal(full.isError, false, full.text);
-      assert.equal(seen[1].body.head, "local");
-    },
-  );
-});
-
 test("a_cors_proxy_in_the_repository_config_is_ignored", async () => {
   const dir = fresh();
   await run("clone", dir, { url });
@@ -350,41 +403,6 @@ test("a_github_push_refused_with_401_says_to_save_the_token", async () => {
   }
 });
 
-test("push_with_pullRequest_opens_a_pull_request_to_the_default_branch", async () => {
-  const dir = fresh();
-  await run("clone", dir, { url });
-  await run("branch", dir, { ref: "pr", checkout: true });
-  fs.writeFileSync(path.join(dir, "p.txt"), "p");
-  await run("add", dir, { filepath: "p.txt" });
-  await run("commit", dir, { message: "p" });
-  const real = globalThis.fetch;
-  const seen = [];
-  globalThis.fetch = async (u, init = {}) => {
-    const target = new URL(String(u));
-    seen.push({ url: target.href, method: init.method, headers: init.headers, body: init.body });
-    if (target.origin === "https://github.com") {
-      const { authorization, ...headers } = init.headers;
-      assert.equal(authorization, "Basic pidroid-secret:github-token");
-      return real(`${server.url}${target.pathname.replace("/o/demo.git", "/demo.git")}${target.search}`, { ...init, headers });
-    }
-    if (target.origin === "https://api.github.com") {
-      return new Response(JSON.stringify({ html_url: "https://github.com/o/demo/pull/9" }), { status: 201 });
-    }
-    return real(u, init);
-  };
-  try {
-    const r = await run("push", dir, { ref: "pr", url: "https://github.com/o/demo.git", pullRequest: { title: "T", body: "B" } });
-    assert.equal(r.isError, false, r.text);
-    assert.equal(r.value.pullRequest.url, "https://github.com/o/demo/pull/9");
-    const pr = seen.find(s => s.url === "https://api.github.com/repos/o/demo/pulls");
-    assert.ok(pr);
-    assert.deepEqual(JSON.parse(pr.body), { title: "T", head: "pr", base: "main", body: "B" });
-    assert.equal(pr.headers.authorization, "Bearer pidroid-secret:github-token");
-  } finally {
-    globalThis.fetch = real;
-  }
-});
-
 test("truthy_force_and_delete_values_are_gated_like_true", async () => {
   const { declare } = m.declarationOf("git");
   const u = "https://github.com/o/r.git";
@@ -406,46 +424,6 @@ test("clone_into_a_file_refuses_and_keeps_the_file", async () => {
   assert.equal(fs.readFileSync(f, "utf8"), "mine");
 });
 
-test("pull_request_problems_are_found_before_the_push", async () => {
-  const dir = fresh();
-  await run("clone", dir, { url });
-  await run("branch", dir, { ref: "np", checkout: true });
-  fs.writeFileSync(path.join(dir, "np.txt"), "1");
-  await run("add", dir, { filepath: "np.txt" });
-  await run("commit", dir, { message: "np" });
-  const r = await run("push", dir, { ref: "np", url, pullRequest: { title: "T" } });
-  assert.ok(r.isError && r.text.includes("github.com"));
-  assert.equal((await server.refs("demo")).has("refs/heads/np"), false);
-});
-
-test("a_failing_pull_request_reports_the_push", async () => {
-  const dir = fresh();
-  await run("clone", dir, { url });
-  await run("branch", dir, { ref: "fp", checkout: true });
-  fs.writeFileSync(path.join(dir, "fp.txt"), "1");
-  await run("add", dir, { filepath: "fp.txt" });
-  await run("commit", dir, { message: "fp" });
-  const real = globalThis.fetch;
-  globalThis.fetch = async (u, init = {}) => {
-    const t = new URL(String(u));
-    if (t.origin === "https://github.com") {
-      const { authorization, ...headers } = init.headers;
-      return real(`${server.url}${t.pathname.replace("/o/demo.git", "/demo.git")}${t.search}`, { ...init, headers });
-    }
-    if (t.origin === "https://api.github.com") return new Response(JSON.stringify({ message: "nope" }), { status: 422 });
-    return real(u, init);
-  };
-  try {
-    // The head comes from remoteRef (a refs/heads/ name), not the local ref.
-    const r = await run("push", dir, { ref: "fp", remoteRef: "refs/heads/fp-remote", url: "https://github.com/o/demo.git", pullRequest: { title: "T" } });
-    assert.ok(r.isError);
-    assert.ok(r.text.includes("push succeeded") && r.text.includes("422"), r.text);
-    assert.ok((await server.refs("demo")).has("refs/heads/fp-remote"));
-  } finally {
-    globalThis.fetch = real;
-  }
-});
-
 // The file system has no symlinks: a symlink is a plain file holding its target, and `add` keeps its mode (120000), as
 // git does with `core.symlinks` false.
 test("add_keeps_a_symlink_entry_that_is_a_plain_file", async () => {
@@ -465,146 +443,20 @@ test("add_keeps_a_symlink_entry_that_is_a_plain_file", async () => {
   assert.equal((await run("readBlob", dir, { oid: link.oid })).value.blob.text, "b.txt");
 });
 
-/** Stubs api.github.com with `answer(method, url, body)` (`[status, json]`); git traffic to github.com goes to `server`. */
-async function withGitHub(answer, body) {
-  const real = globalThis.fetch;
-  const seen = [];
-  globalThis.fetch = async (u, init = {}) => {
-    const t = new URL(String(u));
-    if (t.origin === "https://github.com") {
-      const { authorization, ...headers } = init.headers;
-      return real(`${server.url}${t.pathname.replace("/o/demo.git", "/demo.git")}${t.search}`, { ...init, headers });
-    }
-    if (t.origin === "https://api.github.com") {
-      const sent = init.body === undefined ? undefined : JSON.parse(init.body);
-      seen.push({ method: init.method, path: `${t.pathname}${t.search}`, body: sent, headers: init.headers });
-      const [status, json] = answer(init.method, t, sent);
-      return new Response(JSON.stringify(json), { status });
-    }
-    return real(u, init);
-  };
-  try {
-    await body(seen);
-  } finally {
-    globalThis.fetch = real;
+// Pull requests are the `github` built-in's. A call written for PiDroid 2.2.0 is told so before anything is sent.
+test("pull_request_calls_are_refused_before_anything_and_raise_no_card", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "old", checkout: true });
+  for (const [op, args] of [
+    ["push", { ref: "old", url, pullRequest: { title: "T" } }],
+    ["updatePullRequest", { url, number: 1, title: "T" }],
+  ]) {
+    const r = await run(op, dir, args);
+    assert.ok(r.isError && r.text.includes("`github` tool"), r.text);
+    assert.deepEqual(m.declarationOf("git").declare({ op, dir, args }, "/files", "c"), []);
   }
-}
-
-const GH = "https://github.com/o/demo.git";
-
-test("updatePullRequest_sets_the_title_and_body_of_the_numbered_pull_request", async () => {
-  await withGitHub(
-    () => [200, { html_url: "https://github.com/o/demo/pull/9", number: 9, title: "New" }],
-    async seen => {
-      const r = await run("updatePullRequest", fresh(), { url: GH, number: 9, title: " New ", body: "B" });
-      assert.equal(r.isError, false, r.text);
-      assert.deepEqual(r.value, { pullRequest: { url: "https://github.com/o/demo/pull/9", number: 9, title: "New" } });
-      assert.equal(seen.length, 1);
-      assert.equal(seen[0].method, "PATCH");
-      assert.equal(seen[0].path, "/repos/o/demo/pulls/9");
-      assert.deepEqual(seen[0].body, { title: "New", body: "B" });
-      assert.equal(seen[0].headers.authorization, "Bearer pidroid-secret:github-token");
-    },
-  );
-});
-
-test("updatePullRequest_sends_only_what_is_given_and_reads_the_remote_from_dir", async () => {
-  const dir = fresh();
-  await run("clone", dir, { url });
-  await run("setConfig", dir, { path: "remote.origin.url", value: GH });
-  await withGitHub(
-    () => [200, { html_url: "https://github.com/o/demo/pull/9", number: 9, title: "T" }],
-    async seen => {
-      const r = await run("updatePullRequest", dir, { number: 9, body: "" });
-      assert.equal(r.isError, false, r.text);
-      assert.deepEqual(seen.map(s => [s.method, s.path, s.body]), [["PATCH", "/repos/o/demo/pulls/9", { body: "" }]]);
-    },
-  );
-});
-
-test("updatePullRequest_refuses_bad_arguments_without_a_request", async () => {
-  await withGitHub(
-    () => [500, {}],
-    async seen => {
-      for (const args of [
-        { url: GH, title: "T" },
-        { url: GH, number: "9", title: "T" },
-        { url: GH, number: 0, title: "T" },
-        { url: GH, number: 1.5, title: "T" },
-        { url: GH, number: 9 },
-        { url: GH, number: 9, title: "  " },
-        { url: GH, number: 9, body: 5 },
-        { url: GH, number: 9, title: "T", state: "closed" },
-        { url: "https://example.com/o/demo.git", number: 9, title: "T" },
-      ]) {
-        const r = await run("updatePullRequest", fresh(), args);
-        assert.ok(r.isError, JSON.stringify(args));
-      }
-      assert.equal(seen.length, 0);
-    },
-  );
-});
-
-test("updatePullRequest_says_what_github_said", async () => {
-  await withGitHub(
-    () => [404, { message: "Not Found" }],
-    async () => {
-      const r = await run("updatePullRequest", fresh(), { url: GH, number: 9, title: "T" });
-      assert.ok(r.isError && r.text.includes("404") && r.text.includes("Not Found"), r.text);
-    },
-  );
-});
-
-test("updatePullRequest_declares_the_patch_and_says_what_it_updates", () => {
-  const { declare, agentSays } = m.declarationOf("git");
-  const nets = reqs => reqs.filter(r => r.args?.url !== undefined).map(r => `${r.verb} ${r.args.method} ${r.args.url}`);
-  const call = { op: "updatePullRequest", dir: "repo", args: { url: GH, number: 9, title: "T" } };
-  const reqs = declare(call, "/files", "c");
-  assert.deepEqual(nets(reqs), ["call PATCH https://api.github.com/repos/o/demo/pulls/9"]);
-  assert.equal(reqs.length, 1, "nothing in dir is touched when the url names the repository");
-  assert.equal(agentSays(call), "Update pull request #9 of o/demo");
-  // With no url the repository is read from dir's config.
-  const fromDir = declare({ op: "updatePullRequest", dir: "repo", args: { number: 9, title: "T" } }, "/files", "c");
-  assert.deepEqual(fromDir, [{ verb: "read", path: "/fs/files/repo" }]);
-});
-
-test("a_pull_request_that_is_already_open_is_reported_with_its_url", async () => {
-  const dir = fresh();
-  await run("clone", dir, { url });
-  await run("branch", dir, { ref: "open", checkout: true });
-  fs.writeFileSync(path.join(dir, "o.txt"), "1");
-  await run("add", dir, { filepath: "o.txt" });
-  await run("commit", dir, { message: "o" });
-  await withGitHub(
-    method =>
-      method === "POST"
-        ? [422, { message: "Validation Failed" }]
-        : [200, [{ html_url: "https://github.com/o/demo/pull/4", number: 4 }]],
-    async seen => {
-      const r = await run("push", dir, { ref: "open", url: GH, pullRequest: { title: "T" } });
-      assert.equal(r.isError, false, r.text);
-      assert.equal(r.value.pullRequest.url, "https://github.com/o/demo/pull/4");
-      assert.equal(r.value.pullRequest.number, 4);
-      assert.equal(r.value.pullRequest.alreadyOpen, true);
-      assert.match(r.value.pullRequest.note, /updatePullRequest/);
-      assert.equal(seen[1].method, "GET");
-      assert.equal(seen[1].path, "/repos/o/demo/pulls?head=o%3Aopen&base=main&state=open");
-    },
-  );
-});
-
-test("a_pull_request_refused_otherwise_is_not_looked_up", async () => {
-  const dir = fresh();
-  await run("clone", dir, { url });
-  await run("branch", dir, { ref: "denied", checkout: true });
-  await withGitHub(
-    () => [403, { message: "no" }],
-    async seen => {
-      const r = await run("push", dir, { ref: "denied", url: GH, pullRequest: { title: "T" } });
-      assert.ok(r.isError && r.text.includes("403"), r.text);
-      assert.deepEqual(seen.map(s => s.method), ["POST"]);
-    },
-  );
+  assert.equal((await server.refs("demo")).has("refs/heads/old"), false);
 });
 
 /** Commits `name` to the loopback server's `demo` repository through a clone of its own. */

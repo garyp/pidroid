@@ -26,6 +26,7 @@ import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Git } from "./builtins/git/index.ts";
+import { GitHub } from "./builtins/github/index.ts";
 import { McpHttp } from "./builtins/mcp-http/index.ts";
 import { PromptTemplates } from "./builtins/prompt-templates/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
@@ -54,6 +55,7 @@ export const BUILTINS: Record<string, unknown> = {
   "fs-search": FsSearch,
   "fs-tools": FsTools,
   git: Git,
+  github: GitHub,
   "mcp-http": McpHttp,
   "prompt-templates": PromptTemplates,
   "request-grant": RequestGrant,

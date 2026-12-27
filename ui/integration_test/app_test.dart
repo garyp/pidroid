@@ -2715,8 +2715,9 @@ void journeys() {
 
   pidroidTest('web_search_asks_first', (tester) async {
     // The Tinfoil web tools are deferred and refuse a call without a Tinfoil key. With one stored (any text: nothing is sent), a
-    // search asks first, naming the host and the query, and Deny sends nothing. A search allowed Always does not cover a
-    // page fetch, whose card shows each address and allows that call only. The mock model scripts the calls.
+    // search asks first, naming the host and the query, and Deny sends nothing. A search that may open web pages says so
+    // on its card. A search allowed Always does not cover a page fetch, whose card shows each address and allows that
+    // call only. The mock model scripts the calls.
     // A real key's responses are checked by hand (ticket pid-tfxo); desktop coverage of this flow is
     // `tinfoil_web_tools.rs`.
     final g = RustGateway();
@@ -2792,6 +2793,29 @@ void journeys() {
       };
       await answerCard(tester, allowed, 'Allow', scope: 'Always');
       await denyAttestations(before, answered);
+
+      // A search that may open web pages asks on a card of its own, which says so.
+      before = await callTool(tester, 'web_search', {
+        'query': 'tide charts',
+        'mode': 'answer',
+        'open_pages': true,
+      });
+      final opening = await cardWith(tester, 'may open web pages');
+      for (final shown in ['cannot check them first', 'tide charts']) {
+        await waitFor(
+          tester,
+          find
+              .descendant(of: opening, matching: find.textContaining(shown))
+              .first,
+        );
+      }
+      answered.add(tester.widget<ApprovalCard>(opening).approval.id);
+      await answerCard(tester, opening, 'Deny');
+      await waitUntil(
+        tester,
+        () => _answers().length > before,
+        'the denied search ended',
+      );
 
       // The fetch still asks, on a card that shows both addresses whole.
       before = await callTool(tester, 'tool_search', {
@@ -5963,7 +5987,7 @@ describe("$name", () => {
 
   pidroidTest('share_own_change', (tester) async {
     // J67: the sharing half of a change to PiDroid's own code, against a mock GitHub that holds the shipped commit: a
-    // branch from that commit, a commit, a push that opens a pull request, an edit of the pull request, then an
+    // branch from that commit, a commit, a push, a pull request opened and then edited with the `github` tool, and an
     // amended commit force pushed over the branch. The push asks, and the force push asks on its own.
     final port = await _debug.invokeMethod<int>('githubMockPort') ?? 0;
     if (port == 0) {
@@ -6018,35 +6042,58 @@ describe("$name", () => {
     }
 
     final push = <String, Object?>{'url': url, 'ref': branch, 'remoteRef': ref};
-    final opened = await callAllowing(tester, 'git', {
-      'op': 'push',
-      'dir': repo,
-      'args': {
-        ...push,
-        'pullRequest': {'title': 'Journey: share a change'},
-      },
+    // A push that fails answers with its error, not with a result for the branch.
+    void expectPushed() {
+      final output = toolOutput('git');
+      if (!output.contains('"$ref":{"ok":true')) {
+        throw StateError('the push failed: ${output.replaceAll('\n', ' ')}');
+      }
+    }
+
+    await git('push', push);
+    expectPushed();
+    // The search above loaded `github` too: its description names the `git` tool.
+    final opened = await callAllowing(tester, 'github', {
+      'op': 'openPullRequest',
+      'repository': 'garyp/pidroid',
+      'head': branch,
+      'base': 'main',
+      'title': 'Journey: share a change',
     });
-    if (!toolOutput('git').contains('/garyp/pidroid/pull/1')) {
-      throw StateError('no pull request: ${toolOutput('git')}; cards: $opened');
+    if (!toolOutput('github').contains('/garyp/pidroid/pull/1')) {
+      throw StateError(
+        'no pull request: ${toolOutput('github')}; cards: $opened',
+      );
     }
     var state = await githubMockState(port);
     final pushed = (state['refs'] as Map)[ref];
     if (pushed != committed) {
       throw StateError('the branch is not the commit $committed: $state');
     }
-    if (!opened.any((c) => c.contains('change things at api.github.com'))) {
-      throw StateError('the pull request opened without its card: $opened');
+    // One card opens the pull request.
+    if (opened.length != 1) {
+      throw StateError('the pull request should ask on one card: $opened');
     }
 
-    final edited = await callAllowing(tester, 'git', {
+    final edited = await callAllowing(tester, 'github', {
       'op': 'updatePullRequest',
-      'dir': repo,
-      'args': {'number': 1, 'title': 'Journey: edited', 'url': url},
+      'repository': 'garyp/pidroid',
+      'number': 1,
+      'title': 'Journey: edited',
     });
     if (!edited.any(
       (c) => c.endsWith('| Update pull request #1 of garyp/pidroid'),
     )) {
       throw StateError('no card said which pull request: $edited');
+    }
+
+    await callAllowing(tester, 'github', {
+      'op': 'findPullRequest',
+      'repository': 'garyp/pidroid',
+      'head': branch,
+    });
+    if (!toolOutput('github').contains('/garyp/pidroid/pull/1')) {
+      throw StateError('the open pull request: ${toolOutput('github')}');
     }
 
     await git('commit', {'message': 'Journey: amended', 'amend': true});
@@ -6062,6 +6109,8 @@ describe("$name", () => {
     )) {
       throw StateError('no card for the force push: $forced');
     }
+
+    expectPushed();
 
     state = await githubMockState(port);
     final refs = state['refs'] as Map;

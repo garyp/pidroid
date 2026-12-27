@@ -922,3 +922,241 @@ fn a_pending_approval_names_its_thread() {
     let threads: Vec<_> = b.pending().unwrap().into_iter().map(|p| p.thread).collect();
     assert_eq!(threads, [Some("5".to_owned()), None]);
 }
+
+/// Scheduling an agent run in conversation 5: a schedule with a `prompt`.
+fn run_schedule(label: &str) -> Request {
+    Request::schedule("5", json!({"label": label, "when": "in 2h", "prompt": "p"})).unwrap()
+}
+
+/// Every shape of schedule that runs the agent in conversation 5.
+fn run_schedules() -> Vec<Request> {
+    [
+        json!({"label": "a", "when": "in 2h", "prompt": "p"}),
+        json!({"label": "b", "when": "in 2h", "prompt": "p", "report": true}),
+        json!({"label": "c", "when": "in 2h", "message": "m", "prompt": "p"}),
+        json!({"label": "d", "when": "in 2h", "message": "m", "prompt": "p", "start": "on_open"}),
+    ]
+    .into_iter()
+    .map(|args| Request::schedule("5", args).unwrap())
+    .collect()
+}
+
+/// Whether task `task` of thread 5 is asked about `req`, or runs.
+fn verdict(b: &Broker, task: &str, req: &Request) -> String {
+    let v = check(b, task, Some("5"), Some("5"), std::slice::from_ref(req));
+    v["verdict"].as_str().unwrap().to_owned()
+}
+
+const LASTING: [GrantScope; 2] = [GrantScope::Conversation, GrantScope::OneHour];
+
+#[test]
+fn a_reminder_permission_does_not_cover_an_agent_run() {
+    for scope in LASTING {
+        let f = fixture();
+        let b = &f.broker;
+        answer_in(b, "t1", "5", &schedule("a"), ApprovalAnswer::Allow(scope));
+        assert_eq!(verdict(b, "t2", &schedule("b")), "allow", "{scope:?}");
+        for (n, run) in run_schedules().iter().enumerate() {
+            assert_eq!(
+                verdict(b, &format!("r{n}"), run),
+                "ask",
+                "{scope:?} {run:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_agent_run_permission_covers_agent_runs_only() {
+    for scope in LASTING {
+        let f = fixture();
+        let b = &f.broker;
+        answer_in(
+            b,
+            "t1",
+            "5",
+            &run_schedule("a"),
+            ApprovalAnswer::Allow(scope),
+        );
+        for (n, run) in run_schedules().iter().enumerate() {
+            assert_eq!(verdict(b, &format!("r{n}"), run), "allow", "{scope:?}");
+        }
+        assert_eq!(verdict(b, "t2", &schedule("b")), "ask", "{scope:?}");
+    }
+}
+
+#[test]
+fn an_agent_run_is_allowed_once_on_its_card() {
+    let f = fixture();
+    let b = &f.broker;
+    let run = run_schedule("a");
+    answer_in(b, "t1", "5", &run, ApprovalAnswer::Allow(GrantScope::Once));
+    assert_eq!(verdict(b, "t1", &run), "allow");
+    assert_eq!(verdict(b, "t2", &run), "ask");
+}
+
+const DENIALS: [GrantScope; 3] = [
+    GrantScope::Conversation,
+    GrantScope::OneHour,
+    GrantScope::Always,
+];
+
+#[test]
+fn a_lasting_deny_on_a_reminder_card_refuses_both() {
+    for scope in DENIALS {
+        let f = fixture();
+        let b = &f.broker;
+        answer_in(b, "t1", "5", &schedule("a"), ApprovalAnswer::Deny(scope));
+        assert_eq!(verdict(b, "t2", &schedule("b")), "deny", "{scope:?}");
+        for (n, run) in run_schedules().iter().enumerate() {
+            assert_eq!(verdict(b, &format!("r{n}"), run), "deny", "{scope:?}");
+        }
+    }
+}
+
+#[test]
+fn a_lasting_deny_on_an_agent_run_card_refuses_agent_runs_only() {
+    for scope in DENIALS {
+        let f = fixture();
+        let b = &f.broker;
+        answer_in(
+            b,
+            "t1",
+            "5",
+            &run_schedule("a"),
+            ApprovalAnswer::Deny(scope),
+        );
+        for (n, run) in run_schedules().iter().enumerate() {
+            assert_eq!(verdict(b, &format!("r{n}"), run), "deny", "{scope:?}");
+        }
+        assert_eq!(verdict(b, "t2", &schedule("b")), "ask", "{scope:?}");
+        // A reminder allowed afterwards runs; the agent runs stay denied.
+        answer_in(
+            b,
+            "t3",
+            "5",
+            &schedule("c"),
+            ApprovalAnswer::Allow(GrantScope::Conversation),
+        );
+        assert_eq!(verdict(b, "t4", &schedule("d")), "allow", "{scope:?}");
+        assert_eq!(verdict(b, "t5", &run_schedule("b")), "deny", "{scope:?}");
+    }
+}
+
+#[test]
+fn a_deny_once_on_an_agent_run_card_refuses_that_call_s_runs_only() {
+    let f = fixture();
+    let b = &f.broker;
+    let run = run_schedule("a");
+    answer_in(b, "t1", "5", &run, ApprovalAnswer::Deny(GrantScope::Once));
+    assert_eq!(verdict(b, "t1", &run), "deny");
+    assert_eq!(verdict(b, "t1", &schedule("b")), "ask");
+    assert_eq!(verdict(b, "t2", &run), "ask");
+}
+
+/// The grants release 2.2.0 stored for schedules: by prefix on `/schedules/<conversation>`,
+/// whichever card was answered.
+#[test]
+fn a_2_2_0_schedule_grant_allows_reminders_only_and_denies_both() {
+    let f = fixture();
+    let b = &f.broker;
+    let spec = |mode| conversation_spec(Verb::Write, "/schedules/5", mode, "5");
+    b.admin().set(spec(Mode::Allow)).unwrap();
+    assert_eq!(verdict(b, "t1", &schedule("a")), "allow");
+    assert_eq!(verdict(b, "t2", &run_schedule("a")), "ask");
+
+    let f = fixture();
+    let b = &f.broker;
+    b.admin().set(spec(Mode::Deny)).unwrap();
+    assert_eq!(verdict(b, "t1", &schedule("a")), "deny");
+    assert_eq!(verdict(b, "t2", &run_schedule("a")), "deny");
+}
+
+/// The run path is Rust's: a request is declared on the conversation's path alone, and its
+/// `prompt` decides which grants it takes.
+#[test]
+fn the_run_path_is_derived_from_the_prompt() {
+    let run = path::parse("/schedules/5/run").unwrap();
+    assert_eq!(run_schedule("a").target(), &run);
+    assert_eq!(run_schedule("a").path().as_str(), "/schedules/5");
+    assert_eq!(schedule("a").target().as_str(), "/schedules/5");
+    assert!(Request::new(
+        Verb::Write,
+        run.clone(),
+        Some(json!({"label": "x", "when": "in 2h"}))
+    )
+    .is_err());
+    for bad in ["/schedules/5/x", "/schedules/5/run/x", "/schedules/run"] {
+        assert!(path::parse(bad).is_err(), "{bad}");
+    }
+    // Of the grants below the family root, only a deny is taken.
+    let f = fixture();
+    let below = |mode| conversation_spec(Verb::Write, "/schedules/5/run", mode, "5");
+    assert!(f.broker.admin().set(below(Mode::Ask)).is_err());
+    f.broker.admin().set(below(Mode::Deny)).unwrap();
+}
+
+#[test]
+fn schedule_cards_and_grant_sentences_name_what_they_cover() {
+    use pidroid_core::broker::card::grant_sentence;
+    let f = fixture();
+    let b = &f.broker;
+    for (task, req) in [("t1", schedule("a")), ("t2", run_schedule("a"))] {
+        let id = asked(&check(
+            b,
+            task,
+            Some("5"),
+            Some("5"),
+            std::slice::from_ref(&req),
+        ));
+        let card = b
+            .pending()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        let what = match task {
+            "t1" => "write wants to schedule a reminder for later in this conversation",
+            _ => {
+                "write wants to schedule an AI run for later in this conversation, which may \
+                 cost money"
+            }
+        };
+        assert_eq!(card.what, what);
+        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Conversation))
+            .unwrap();
+    }
+    b.admin()
+        .set(conversation_spec(
+            Verb::Write,
+            "/schedules/6",
+            Mode::Deny,
+            "6",
+        ))
+        .unwrap();
+    b.admin()
+        .set(conversation_spec(
+            Verb::Write,
+            "/schedules/7/run",
+            Mode::Deny,
+            "7",
+        ))
+        .unwrap();
+    let mut sentences: Vec<String> = b
+        .admin()
+        .list()
+        .unwrap()
+        .iter()
+        .map(grant_sentence)
+        .collect();
+    sentences.sort();
+    assert_eq!(
+        sentences,
+        [
+            "Schedule AI runs for later, which may cost money",
+            "Schedule AI runs for later, which may cost money",
+            "Schedule reminders and AI runs for later",
+            "Schedule reminders for later",
+        ]
+    );
+}

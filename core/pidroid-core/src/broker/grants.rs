@@ -68,10 +68,14 @@ pub enum GrantKind {
     /// Those not marked [`Request::always_ask`]. A deny or ask grant of this kind decides
     /// marked requests too.
     Plain,
-    /// The marked requests that name no pages ([`Request::pages`]), and no other request.
+    /// The marked requests that name no pages ([`Request::pages`]) and open none
+    /// ([`Request::opens_pages`]), and no other request.
     Marked,
     /// The marked requests that name pages, and no other request.
     Pages,
+    /// The marked requests that may open pages ([`Request::opens_pages`]), and no other
+    /// request.
+    Opens,
 }
 
 impl GrantKind {
@@ -79,19 +83,21 @@ impl GrantKind {
     pub(crate) fn of(req: &Request) -> Self {
         match (req.always_ask(), req.pages().is_empty()) {
             (false, _) => Self::Plain,
-            (true, true) => Self::Marked,
             (true, false) => Self::Pages,
+            (true, true) if req.opens_pages() => Self::Opens,
+            (true, true) => Self::Marked,
         }
     }
 }
 
-/// The stored `match_kind` of a grant: its path match, or `marked` or `pages` for those
-/// kinds, which match their path exactly.
+/// The stored `match_kind` of a grant: its path match, or `marked`, `pages` or `opens` for
+/// those kinds, which match their path exactly.
 fn match_kind(matching: Match, kind: GrantKind) -> &'static str {
     match kind {
         GrantKind::Plain => matching.as_str(),
         GrantKind::Marked => "marked",
         GrantKind::Pages => "pages",
+        GrantKind::Opens => "opens",
     }
 }
 
@@ -100,6 +106,7 @@ fn parse_match_kind(s: &str) -> Option<(Match, GrantKind)> {
     match s {
         "marked" => Some((Match::Exact, GrantKind::Marked)),
         "pages" => Some((Match::Exact, GrantKind::Pages)),
+        "opens" => Some((Match::Exact, GrantKind::Opens)),
         s => Match::parse(s).map(|m| (m, GrantKind::Plain)),
     }
 }
@@ -164,6 +171,11 @@ impl Grant {
             return false;
         }
         if self.matching == Match::Files && req.removes() {
+            return false;
+        }
+        // A schedule's allow is for its own path alone: one on the conversation's path,
+        // whatever its match, is for reminders, never for the agent runs below it.
+        if self.mode == Mode::Allow && self.path.root() == Root::Schedules && self.path != *target {
             return false;
         }
         if pinned && self.matching == Match::Prefix && self.path.is_domain_form() {
@@ -481,7 +493,8 @@ fn verb_fits(root: Root, verb: Verb) -> bool {
 /// - only an approval mints a lease, so no `once` scope here;
 /// - a `conversation` grant names its thread (a conversation id), and only it names one;
 /// - the verb applies to the path's root;
-/// - deny and ask grants only at a family root, by prefix;
+/// - deny and ask grants only at a family root, by prefix, apart from a deny of scheduled agent
+///   runs ([`path::schedule_runs`]);
 /// - a "site and subdomains" path (the domain form) only by prefix;
 /// - no allow where the default is a final deny (`write /fs/inbox`, …);
 /// - device: a path under a declared source; a source that is never granted lasting (share)
@@ -541,7 +554,9 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
     }
     let family = p.family_root();
     if spec.mode != Mode::Allow {
-        if *p != family || spec.matching != Match::Prefix {
+        // Below a schedule's family root there is only its run path.
+        let runs = root == Root::Schedules && spec.mode == Mode::Deny;
+        if (*p != family && !runs) || spec.matching != Match::Prefix {
             return Err(format!(
                 "a deny or ask grant is only at a family root ({verb} {family}), by prefix"
             ));

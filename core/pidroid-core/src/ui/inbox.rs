@@ -427,7 +427,8 @@ pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
 /// The line under a `call /net/…` card's scope help while a lasting scope is picked (design
 /// "Card copy"): its grant covers every method but `GET`/`HEAD` at that path (B4).
 const LASTING_NET_CALL_NOTE: &str =
-    "This covers every kind of request that can change things at this address, not only this one.";
+    "This covers every kind of request that can change things at this address, not only this one, \
+     except those asked about on their own cards.";
 
 /// What a lasting folder grant covers beyond the card's operation.
 const LASTING_FOLDER_WRITE_NOTE: &str =
@@ -438,8 +439,18 @@ const LASTING_FOLDER_READ_NOTE: &str =
 /// What a lasting allow of an always-ask request ([`Request::always_ask`]) covers, and its
 /// risk.
 fn always_ask_note(req: &Request) -> String {
+    if let Some(repo) = req.force_push_repo() {
+        return push_note(req, repo);
+    }
     let url = req.url().unwrap_or_default();
-    let note = if req.pages().is_empty() {
+    let note = if req.opens_pages() {
+        format!(
+            "Allow lets any tool that says so send requests to {url} that may open web pages, \
+             without asking. PiDroid does not check what is sent or which pages are opened. \
+             Searches that open no pages are allowed separately. You can remove this permission \
+             in Settings."
+        )
+    } else if req.pages().is_empty() {
         format!(
             "Allow covers every change of this kind that any tool asks to make at {url}, not \
              only this one, without asking. Such changes cannot be undone. You can remove this \
@@ -458,6 +469,28 @@ fn always_ask_note(req: &Request) -> String {
     }
 }
 
+/// What a lasting answer on the card of a git push covers ([`Request::force_push_repo`]). A Deny
+/// blocks every `call` at the host, and git sends a fetch as a `POST` too.
+fn push_note(req: &Request, repo: &str) -> String {
+    let host = req
+        .path()
+        .display_host()
+        .unwrap_or_else(|| "this host".into());
+    format!(
+        "Allow covers every force push to, and every delete of, any branch or tag in {repo}, by \
+         any tool, without asking. Such changes may not be reversible. Deny blocks every push, \
+         fetch and clone at {host}, and anything else that can change things there, not only \
+         this push. You can remove either in Settings."
+    )
+}
+
+/// What a lasting answer on a schedule card covers. Reminders and agent runs are allowed apart.
+/// A deny of reminders blocks both; a deny of agent runs blocks those alone.
+const LASTING_REMINDER_NOTE: &str =
+    "Allow covers later reminders in this conversation, not AI runs. Deny blocks both.";
+const LASTING_RUN_NOTE: &str = "Allow covers later AI runs in this conversation, not reminders. \
+     Each run may cost money. Deny blocks AI runs only.";
+
 /// What the card says while a lasting scope is picked, when the grant reaches further than the
 /// card's line.
 fn lasting_note(p: &PendingApproval) -> Option<String> {
@@ -469,6 +502,13 @@ fn lasting_note(p: &PendingApproval) -> Option<String> {
 
 /// [`lasting_note`] of a request that may be allowed by a prefix or exact grant.
 fn fixed_lasting_note(p: &PendingApproval) -> Option<&'static str> {
+    if p.request.path().root() == Root::Schedules {
+        return Some(if p.request.target() == p.request.path() {
+            LASTING_REMINDER_NOTE
+        } else {
+            LASTING_RUN_NOTE
+        });
+    }
     if p.request.is_folder() {
         return Some(match p.request.verb() {
             Verb::Read => LASTING_FOLDER_READ_NOTE,

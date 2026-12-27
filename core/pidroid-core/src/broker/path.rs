@@ -14,6 +14,7 @@
 //! | `mcp` | `/mcp/<server>/<tool>` |
 //! | `model` | `/model/<provider>` |
 //! | `ui` | `/ui/surfaces` |
+//! | `schedules` | `/schedules/<conversationId>`, and `/schedules/<conversationId>/run` for scheduled agent runs |
 //! | `device` | `/device/<source>[/<segment>…]`; links: `/device/open/<http(s) as net>` or `/device/open/<scheme>/<percent-encoded rest>` |
 //!
 //! Segments are non-empty, never `.` or `..`, and hold no `/` or [card-unsafe] character, except
@@ -333,6 +334,15 @@ pub fn schedules(conversation_id: &str) -> Result<ResourcePath, PathError> {
     Ok(ResourcePath(format!("/schedules/{conversation_id}")))
 }
 
+/// `/schedules/<conversationId>/run`: scheduled work that runs the agent, unattended and at a
+/// cost. It is the [target](super::Request::target) of a schedule request with a `prompt`, so
+/// an allow of [`schedules`] does not reach it, while a deny or ask grant there, the family root,
+/// does. A deny of this path leaves reminders alone.
+pub fn schedule_runs(conversation_id: &str) -> Result<ResourcePath, PathError> {
+    let conversation = schedules(conversation_id)?;
+    Ok(ResourcePath(format!("{}/run", conversation.0)))
+}
+
 /// `/device/<source>[/<rest>…]`: a source root, or a path below it (an item, an item's entry).
 /// The source is an identifier; `/device/open/…` link paths are [`device_open`]'s alone.
 pub fn device(source: &str, rest: &[&str]) -> Result<ResourcePath, PathError> {
@@ -399,7 +409,10 @@ pub fn parse(s: &str) -> Result<ResourcePath, PathError> {
         },
         Root::Model => model(tail),
         Root::Ui => Ok(surfaces()),
-        Root::Schedules => schedules(tail),
+        Root::Schedules => match tail.strip_suffix("/run") {
+            Some(conversation) => schedule_runs(conversation),
+            None => schedules(tail),
+        },
         Root::Device => parse_device(tail, s),
     }?;
     if built.0 != s {
@@ -481,11 +494,12 @@ impl ResourcePath {
     }
 
     /// The family root: deny and ask granularity, and default modes (plan "Values"). `fs`:
-    /// `/fs/<mount>`; `net`: the origin path; `device`: `/device/<source>`; `mcp`, `model`,
-    /// `ui`, `schedules`: the path itself.
+    /// `/fs/<mount>`; `net`: the origin path; `device`: `/device/<source>`; `schedules`:
+    /// `/schedules/<conversationId>`; `mcp`, `model`, `ui`: the path itself. The one deny below
+    /// a family root is of scheduled agent runs, on `/schedules/<conversationId>/run`.
     pub fn family_root(&self) -> ResourcePath {
         match self.root() {
-            Root::Fs | Root::Device => {
+            Root::Fs | Root::Device | Root::Schedules => {
                 let end = self.segment_end(2);
                 ResourcePath(self.0[..end].to_owned())
             }
@@ -493,7 +507,7 @@ impl ResourcePath {
                 let end = self.segment_end(3);
                 ResourcePath(format!("{}/", &self.0[..end]))
             }
-            Root::Mcp | Root::Model | Root::Ui | Root::Schedules => self.clone(),
+            Root::Mcp | Root::Model | Root::Ui => self.clone(),
         }
     }
 

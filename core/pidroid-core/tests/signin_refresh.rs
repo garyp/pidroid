@@ -647,6 +647,7 @@ fn expired_entry_has_no_egress_value() {
         headers: vec![PreparedHeader::new("authorization", PLACEHOLDER)],
         body: None,
         provider_tag: None,
+        git_ancestry: Vec::new(),
     };
     let err = check_and_substitute(&mut req, &values)
         .unwrap_err()

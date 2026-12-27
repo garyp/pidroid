@@ -1944,7 +1944,8 @@ fn schedule_request_asks_once_with_its_rows() {
     assert!(!card.conversation_allowed);
     assert_eq!(
         card.what,
-        "schedule_create wants to schedule work for later in this conversation"
+        "schedule_create wants to schedule an AI run for later in this conversation, which may \
+         cost money"
     );
     let rows: Vec<_> = pidroid_core::broker::card::card_details(&card.request, None);
     let names: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
@@ -2809,6 +2810,61 @@ fn a_pages_request_is_checked() {
         .unwrap()
         .pages()
         .is_empty());
+}
+
+#[test]
+fn an_opens_pages_request_is_checked() {
+    let with = |verb: Verb, args: Value| Request::new(verb, p("/net/https/test.s/mcp"), Some(args));
+    let marked = json!({"always_ask": true, "method": "POST", "opens_pages": true,
+                        "url": "https://s.test/mcp"});
+    for bad in [
+        json!({"method": "POST", "url": "https://s.test/mcp", "opens_pages": true}),
+        json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp",
+               "opens_pages": false}),
+        json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp",
+               "opens_pages": true, "pages": ["https://a.example/"]}),
+    ] {
+        assert!(with(Verb::Call, bad.clone()).is_err(), "{bad}");
+    }
+    assert!(with(
+        Verb::Read,
+        json!({"always_ask": true, "method": "GET", "url": "https://s.test/mcp",
+               "opens_pages": true})
+    )
+    .is_err());
+    let req = with(Verb::Call, marked).unwrap();
+    assert!(req.opens_pages());
+    assert_eq!(
+        req.args_text(),
+        r#"{"always_ask":true,"method":"POST","opens_pages":true,"url":"https://s.test/mcp"}"#
+    );
+    assert!(!Request::net("POST", "https://s.test/mcp")
+        .unwrap()
+        .opens_pages());
+}
+
+#[test]
+fn a_page_opening_card_says_what_it_cannot_check() {
+    let req = Request::new(
+        Verb::Call,
+        p("/net/https/test.s/mcp"),
+        Some(
+            json!({"always_ask": true, "method": "POST", "opens_pages": true,
+                    "url": "https://s.test/mcp"}),
+        ),
+    )
+    .unwrap();
+    let w = card_what("search_tool", &req, None);
+    assert_eq!(
+        w.text,
+        "search_tool wants to send a request to s.test, and says the service there may open web \
+         pages. You will not be asked about those pages, and PiDroid cannot check them first"
+    );
+    assert_eq!(&w.text[w.host.unwrap()], "s.test");
+    assert_eq!(
+        card_description(&req, None),
+        "Send a request to s.test that the tool says may open web pages you are not asked about"
+    );
 }
 
 #[test]

@@ -4584,8 +4584,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiChatAgent dco_decode_ui_chat_agent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return UiChatAgent(
       provider: dco_decode_String(arr[0]),
       providerName: dco_decode_String(arr[1]),
@@ -4594,7 +4594,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       thinkingLevel: dco_decode_String(arr[4]),
       contextTokens: dco_decode_opt_box_autoadd_i_64(arr[5]),
       contextWindow: dco_decode_opt_box_autoadd_i_64(arr[6]),
-      folder: dco_decode_opt_String(arr[7]),
+      images: dco_decode_opt_box_autoadd_bool(arr[7]),
+      folder: dco_decode_opt_String(arr[8]),
     );
   }
 
@@ -7000,6 +7001,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_thinkingLevel = sse_decode_String(deserializer);
     var var_contextTokens = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_contextWindow = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_images = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_folder = sse_decode_opt_String(deserializer);
     return UiChatAgent(
       provider: var_provider,
@@ -7009,6 +7011,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       thinkingLevel: var_thinkingLevel,
       contextTokens: var_contextTokens,
       contextWindow: var_contextWindow,
+      images: var_images,
       folder: var_folder,
     );
   }
@@ -9618,6 +9621,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.thinkingLevel, serializer);
     sse_encode_opt_box_autoadd_i_64(self.contextTokens, serializer);
     sse_encode_opt_box_autoadd_i_64(self.contextWindow, serializer);
+    sse_encode_opt_box_autoadd_bool(self.images, serializer);
     sse_encode_opt_String(self.folder, serializer);
   }
 

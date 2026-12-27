@@ -1,10 +1,10 @@
-// Records pi-coding-agent 1.11.0's prompt-template behaviour into test/fixtures/prompt-templates/pi-1.11.0.json, which
+// Records pi-coding-agent 1.12.0's prompt-template behaviour into test/fixtures/prompt-templates/pi-1.12.0.json, which
 // test/prompt-templates.test.mjs compares PiDroid's port against (plan 2f Task 1). The package is never a dependency:
 // only this recorded output is committed.
 //
 // Obtain upstream (any scratch directory outside the repository):
-//   npm pack @earendil-works/pi-coding-agent@1.11.0
-//   mkdir up && tar xzf earendil-works-pi-coding-agent-1.11.0.tgz -C up
+//   npm pack @earendil-works/pi-coding-agent@1.12.0
+//   mkdir up && tar xzf earendil-works-pi-coding-agent-1.12.0.tgz -C up
 //   (cd up/package && npm install --omit=dev --ignore-scripts)
 // Then, from runtime-js/:
 //   node scripts/templates-parity.mjs <path to up/package>
@@ -18,12 +18,12 @@ import { pathToFileURL } from "node:url";
 
 const packDir = process.argv[2];
 if (!packDir) {
-  console.error("usage: node scripts/templates-parity.mjs <path to the extracted, installed pi-coding-agent 1.11.0 package>");
+  console.error("usage: node scripts/templates-parity.mjs <path to the extracted, installed pi-coding-agent 1.12.0 package>");
   process.exit(2);
 }
 const pkg = JSON.parse(fs.readFileSync(path.join(packDir, "package.json"), "utf8"));
-if (pkg.name !== "@earendil-works/pi-coding-agent" || pkg.version !== "1.11.0") {
-  console.error(`expected @earendil-works/pi-coding-agent 1.11.0, found ${pkg.name} ${pkg.version}`);
+if (pkg.name !== "@earendil-works/pi-coding-agent" || pkg.version !== "1.12.0") {
+  console.error(`expected @earendil-works/pi-coding-agent 1.12.0, found ${pkg.name} ${pkg.version}`);
   process.exit(2);
 }
 const { parseCommandArgs, substituteArgs, loadPromptTemplates } = await import(
@@ -80,10 +80,10 @@ const load = templates
   .sort((a, b) => (a.path < b.path ? -1 : 1));
 
 const out = {
-  upstream: "@earendil-works/pi-coding-agent@1.11.0",
+  upstream: "@earendil-works/pi-coding-agent@1.12.0",
   parse: PARSE_INPUTS.map(input => ({ input, output: parseCommandArgs(input) })),
   substitute: SUBSTITUTE_CASES.map(([content, args]) => ({ content, args, output: substituteArgs(content, args) })),
   load,
 };
-fs.writeFileSync(path.join(root, "pi-1.11.0.json"), JSON.stringify(out, null, 2) + "\n");
+fs.writeFileSync(path.join(root, "pi-1.12.0.json"), JSON.stringify(out, null, 2) + "\n");
 console.log(`recorded ${out.parse.length} parse, ${out.substitute.length} substitute, ${load.length} load cases`);

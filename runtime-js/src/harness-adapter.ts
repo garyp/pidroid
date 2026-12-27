@@ -112,6 +112,8 @@ import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
 import { Git } from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
+import { GitHub } from "./builtins/github/index.ts";
+import githubPkg from "./builtins/github/package.json";
 import { Tickets } from "./builtins/tickets/index.ts";
 import ticketsPkg from "./builtins/tickets/package.json";
 import * as tinfoilNs from "./builtins/tinfoil/index.ts";
@@ -486,6 +488,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
   // `git`: isomorphic-git on a folder of the file system.
   installBuiltin(registry, "git", gitPkg, Git);
+  // `github`: pull requests through GitHub's API.
+  installBuiltin(registry, "github", githubPkg, GitHub);
   // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.
   installBuiltin(registry, "tickets", ticketsPkg, Tickets);
   // The conversation's folder, when it is not `/workspace`.
@@ -541,7 +545,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   bootModels = models;
   setModelDescriber((provider, modelId) => {
     const m = models.getModel(provider, modelId);
-    return m ? { name: m.name, contextWindow: m.contextWindow } : undefined;
+    return m ? { name: m.name, contextWindow: m.contextWindow, images: m.input.includes("image") } : undefined;
   });
   // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (a created
   // conversation included) can enable scheduling, which clears the count once a task progresses.

@@ -23,7 +23,7 @@ fs.mkdirSync("dist", { recursive: true });
 {
   const dir = "node_modules/@earendil-works/pi-codemode";
   const { version } = JSON.parse(fs.readFileSync(`${dir}/package.json`, "utf8"));
-  if (version !== "1.11.0") throw new Error(`${dir} is ${version}; the codemode VM is a port of 1.11.0`);
+  if (version !== "1.12.0") throw new Error(`${dir} is ${version}; the codemode VM is a port of 1.12.0`);
   const { PRELUDE_SOURCE } = await import(pathToFileURL(path.resolve(dir, "dist/runtime/prelude-source.js")).href);
   writeIfChanged("dist/codemode-prelude.js", PRELUDE_SOURCE);
 }

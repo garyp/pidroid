@@ -1,4 +1,4 @@
-// Refreshes vendor/pi-durable-examples/ from the earendil-works/pi repository at the pinned 1.11.0 release commit:
+// Refreshes vendor/pi-durable-examples/ from the earendil-works/pi repository at the pinned 1.12.0 release commit:
 // the whole packages/durable/test/examples/ directory and the repository LICENSE, byte for byte (they are not in the
 // npm tarball). The build copies the directory into dist/resources/examples/durable/ unchanged (scripts/resources.mjs).
 //
@@ -17,8 +17,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The commit of tag v1.11.0 (pi-durable 1.11.0, the version package.json pins). */
-export const COMMIT = "968e93846beaa5c881d32ed95dd8b7be072e323f";
+/** The commit of tag v1.12.0 (pi-durable 1.12.0, the version package.json pins). */
+export const COMMIT = "145f6b3a1f9239e82e587ad60a17290227ae1b55";
 export const REPO = "https://github.com/earendil-works/pi.git";
 const EXAMPLES = "packages/durable/test/examples";
 

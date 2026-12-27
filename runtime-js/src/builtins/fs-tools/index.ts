@@ -2,7 +2,7 @@
 // `move`. They work on the conversation's environment, which is `VfsExecutionEnv` (`HarnessOptions.env`); there is no
 // `bash`.
 //
-// Why `delete` and `move` are our own: neither pi-durable 1.11.0 (`dist/tools/`) nor pi-coding-agent 1.11.0
+// Why `delete` and `move` are our own: neither pi-durable 1.12.0 (`dist/tools/`) nor pi-coding-agent 1.12.0
 // (`dist/core/tools/`) ships one. `delete` is `ExecutionEnv.remove`; `move` is `VfsExecutionEnv.moveFile`, because
 // `ExecutionEnv.renameFile` replaces its destination.
 //

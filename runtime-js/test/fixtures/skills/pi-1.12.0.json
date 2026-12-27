@@ -1,5 +1,5 @@
 {
-  "upstream": "@earendil-works/pi-coding-agent@1.11.0",
+  "upstream": "@earendil-works/pi-coding-agent@1.12.0",
   "skills": [
     {
       "name": "allowed-tools",
