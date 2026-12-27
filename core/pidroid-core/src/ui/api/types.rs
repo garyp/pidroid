@@ -523,6 +523,12 @@ pub struct UiApproval {
     /// (design "Card copy", B4), and a lasting folder grant covers any tool and operation.
     /// `None` on every other card.
     pub lasting_note: Option<String>,
+    /// Rust's line under `lasting_note` (and [`UiToolSays::covers`]) on the card of a named
+    /// permission: what a lasting Deny blocks. `None` on every other card.
+    pub deny_note: Option<String>,
+    /// What an extension says about the permission it names on this card; `None` on every
+    /// other card. None of it is Rust's: the card shows it apart, under "The tool says".
+    pub tool_says: Option<UiToolSays>,
     /// A picker card's heading (design "The generic picker"); `None` on every other card.
     pub choices_title: Option<String>,
     /// A picker card's items to choose from, in Rust's order, the ones `ticked` shown checked;
@@ -536,6 +542,17 @@ pub struct UiApproval {
     /// `answer_picked_approval` enforces): the card disables further ticks at it. 0 on every
     /// other card.
     pub max_pick: i64,
+}
+
+/// An extension's words on the card of a permission it names: one line each, card-safe and
+/// capped by Rust, but saying whatever the extension likes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiToolSays {
+    pub title: String,
+    /// What this request does.
+    pub rows: Vec<UiField>,
+    /// What a lasting Allow covers, in quotes; shown while a lasting scope is picked.
+    pub covers: Option<String>,
 }
 
 /// One item on a picker card: Rust's own list of the source's items (one line, cut and

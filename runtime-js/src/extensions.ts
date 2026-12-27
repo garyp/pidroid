@@ -13,7 +13,7 @@ import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { isExtension } from "./extension-shape.js";
 import { isProvider, type ProviderSet } from "./providers.ts";
-import { declareCapabilities, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
+import { declareCapabilities, declareToolTraits, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { ownerOf, stampTool, toolOwners } from "./builtins/install.ts";
 import { collectComputed, computedDeclaration } from "./computed-permissions.ts";
 import { outsideRun, wrappedExecute } from "./wrapped-execute.ts";
@@ -275,6 +275,7 @@ export function installExtension(
     const value = computed.get(tool);
     // An installed extension's `says` is not shown: the card would put its words under "The agent says".
     if (value !== undefined) declareCapabilities(tool, computedDeclaration(tool, value, declares[tool]).declare);
+    if (value?.untrustedContent === true) declareToolTraits(tool, { untrustedContent: true });
   }
   installed.add(name);
   keepLast(r);

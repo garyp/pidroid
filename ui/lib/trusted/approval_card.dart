@@ -13,13 +13,15 @@ import 'trusted_frame.dart';
 
 /// A pending approval as the trusted card (spec §7.3): every text is Rust's, from
 /// `policy.db`'s pending approvals, shown as plain text and never ellipsized. Only the
-/// agent's explanation (`agent_says`) is the agent's, and it sits apart under
-/// "The agent says". Draw it outside every agent-content box.
+/// agent's explanation (`agent_says`) and what an extension says of the permission it names
+/// (`toolSays`) are not: each sits apart, under "The agent says" and "The tool says". Draw it
+/// outside every agent-content box.
 ///
 /// Top to bottom: Rust's one line (the host bold where Rust places it), the detail fields (a
-/// page's URL, once), the agent's words, a picker card's items ([ChoicePicker]), the scope
-/// chips (P15, only the ones Rust offers) with the selected scope's line and Rust's lasting
-/// note, the site hint on a page card, and the buttons. A page card offers its site buttons
+/// page's URL, once), the extension's words, the agent's words, a picker card's items
+/// ([ChoicePicker]), the scope chips (P15, only the ones Rust offers) with the selected scope's
+/// line, Rust's lasting note, what the extension says a lasting Allow covers and Rust's note on
+/// a lasting Deny, the site hint on a page card, and the buttons. A page card offers its site buttons
 /// for a duration longer than Once. The scope applies to whichever Allow is tapped; Deny is Once unless
 /// the user picked a scope on this card (ruling Final I1).
 ///
@@ -84,6 +86,17 @@ class ApprovalCard extends StatefulWidget {
     a.usesKeys,
     a.keysNote,
     a.lastingNote,
+    a.denyNote,
+    if (a.toolSays case final says?)
+      [
+        says.title,
+        [
+          for (final f in says.rows) [f.name, f.value],
+        ],
+        says.covers,
+      ]
+    else
+      null,
     a.choicesTitle,
     [
       for (final c in a.choices) [c.id, c.title, c.ticked],
@@ -318,8 +331,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
     );
     final body = theme.textTheme.bodyMedium;
     final line = theme.textTheme.bodyLarge;
+    final quoted = body?.copyWith(fontStyle: FontStyle.italic);
     // A card with a bold part (Rust's `whatHost`: a host or a folder) shows its [_bare] fields
-    // unlabelled; the pages a tool says it reads and a device action's fields keep their labels.
+    // unlabelled; a device action's fields keep their labels.
     final unlabelled = a.whatHost != null;
     // Always picked where Rust allows no such grant: the card offers Deny alone.
     final denyOnly = _scope == UiScope.always && !a.alwaysAllowed;
@@ -386,27 +400,33 @@ class _ApprovalCardState extends State<ApprovalCard> {
                   const SizedBox(height: 8),
                   KeysNote(note),
                 ],
+                if (a.toolSays case final says?) ...[
+                  const SizedBox(height: 12),
+                  Text('The tool says', style: label),
+                  const SizedBox(height: 4),
+                  // Clipped: stacked combining marks can paint past a line's box, over
+                  // the card's own words.
+                  ClipRect(
+                    child: _Quoted(
+                      key: const ValueKey('tool-says'),
+                      children: [
+                        Text(says.title, style: quoted),
+                        for (final f in says.rows) ...[
+                          const SizedBox(height: 8),
+                          Text(f.name, style: label),
+                          SelectableText(f.value, style: quoted),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 if (a.agentSays case final says?) ...[
                   const SizedBox(height: 12),
                   Text('The agent says', style: label),
                   const SizedBox(height: 4),
-                  // The agent's own words: a quote-style italic inset, apart from Rust's text
-                  // above (still plain text).
-                  DecoratedBox(
+                  _Quoted(
                     key: const ValueKey('agent-says'),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHighest,
-                      border: BorderDirectional(
-                        start: BorderSide(color: scheme.outline, width: 3),
-                      ),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                      child: Text(
-                        says,
-                        style: body?.copyWith(fontStyle: FontStyle.italic),
-                      ),
-                    ),
+                    children: [Text(says, style: quoted)],
                   ),
                 ],
               ],
@@ -474,6 +494,24 @@ class _ApprovalCardState extends State<ApprovalCard> {
               Text(
                 note,
                 key: const ValueKey('lasting-note'),
+                textAlign: TextAlign.end,
+                style: label,
+              ),
+            if (a.toolSays?.covers case final covers? when lasting) ...[
+              const SizedBox(height: 8),
+              Text('The tool says', style: label),
+              const SizedBox(height: 4),
+              _Quoted(
+                key: const ValueKey('tool-covers'),
+                children: [Text(covers, style: quoted)],
+              ),
+              const SizedBox(height: 8),
+            ],
+            // A lasting scope picked also applies to Deny.
+            if (a.denyNote case final note? when lasting || denyOnly)
+              Text(
+                note,
+                key: const ValueKey('deny-note'),
                 textAlign: TextAlign.end,
                 style: label,
               ),
@@ -546,6 +584,38 @@ class _ApprovalCardState extends State<ApprovalCard> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Words that are not Rust's (the agent's, an extension's): a quote-style inset, apart from
+/// the card's own text, shown as plain text left to right so a right-to-left character cannot
+/// reorder them.
+class _Quoted extends StatelessWidget {
+  const _Quoted({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        border: BorderDirectional(
+          start: BorderSide(color: scheme.outline, width: 3),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        ),
       ),
     );
   }

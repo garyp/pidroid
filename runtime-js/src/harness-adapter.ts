@@ -112,7 +112,7 @@ import schedulePkg from "./builtins/schedule/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
-import { Git } from "./builtins/git/index.ts";
+import * as gitNs from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
 import * as githubNs from "./builtins/github/index.ts";
 import githubPkg from "./builtins/github/package.json";
@@ -491,7 +491,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // `propose_source_change`.
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
   // `git`: isomorphic-git on a folder of the file system.
-  installBuiltin(registry, "git", gitPkg, Git);
+  installBuiltin(registry, "git", gitPkg, gitNs.Git, gitNs);
   // `github`: pull requests through GitHub's API.
   installBuiltin(registry, "github", githubPkg, githubNs.GitHub, githubNs);
   // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.

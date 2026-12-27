@@ -2,7 +2,7 @@
 // against what its `package.json` `pidroid.declares` lists. Like a manifest template, a computed request says when to
 // ask the user; it is no boundary, and Rust authorizes every host call by what the call does.
 import type { JsonObject } from "@earendil-works/pi-ai";
-import { copyArgs, netRequest, type Declaration, type Request } from "./approvals.ts";
+import { copyArgs, EXT_PATH, namedRequest, netRequest, type Declaration, type NamedPermission, type Request } from "./approvals.ts";
 
 /** What a computed declaration is told about the call besides its arguments. */
 export type PermissionContext = { cwd: string; conversationId: string };
@@ -13,6 +13,11 @@ export type ToolPermissions = {
   requests: (args: JsonObject, context: PermissionContext) => Request[] | Promise<Request[]>;
   /** The call's account for its card. */
   says?: (args: JsonObject) => string | undefined;
+  /**
+   * The tool's results hold external content (a web page, another service's answer), so the model sees them framed as
+   * data, not instructions.
+   */
+  untrustedContent?: boolean;
 };
 
 /** An entry module's `permissions` export: by tool name. */
@@ -28,8 +33,20 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-/** `r` as a file or a plain page request, rebuilt from the parts that are checked; `undefined` for anything else. */
-function plain(r: unknown): Request | undefined {
+/** The prefix of a `declares` item that names a permission of the extension's own. */
+const NAMED = "named:";
+
+/** The named permission `r` asks for, if any (of a [`checked`] request). */
+const permissionOf = (r: Request): NamedPermission | undefined => r.args?.named as NamedPermission | undefined;
+
+/** The arguments of a named request besides a page's, when they are what `namedRequest` gives. */
+function namedArgs(args: Record<string, unknown>): NamedPermission | undefined {
+  const { always_ask, named } = args;
+  return always_ask === true && isObject(named) && typeof named.key === "string" ? (named as NamedPermission) : undefined;
+}
+
+/** `r` as a file, plain page or named request, rebuilt from the parts that are checked; `undefined` for anything else. */
+function checked(r: unknown): Request | undefined {
   if (!isObject(r) || typeof r.path !== "string") return undefined;
   const { verb, path, args } = r;
   if (path.startsWith("/fs/")) {
@@ -38,28 +55,41 @@ function plain(r: unknown): Request | undefined {
     if (!isObject(args) || args.folder !== true || Object.keys(args).some(k => k !== "folder" && k !== "op")) return undefined;
     return { verb, path, args: { ...args } as JsonObject };
   }
-  if (!isObject(args) || Object.keys(args).some(k => k !== "method" && k !== "url")) return undefined;
+  if (!isObject(args)) return undefined;
+  const asks = args.always_ask !== undefined || args.named !== undefined;
+  const named = asks ? namedArgs(args) : undefined;
+  if (asks && (named === undefined || verb !== "call")) return undefined;
+  const page = Object.keys(args).filter(k => k !== "always_ask" && k !== "named");
+  if (path === EXT_PATH) return named === undefined || page.length > 0 ? undefined : namedRequest(named);
+  if (page.some(k => k !== "method" && k !== "url")) return undefined;
   const { method, url } = args;
   if (typeof method !== "string" || typeof url !== "string") return undefined;
   let made: Request;
   try {
-    made = netRequest(method, url);
+    made = named === undefined ? netRequest(method, url) : namedRequest(named, { method, url });
   } catch {
     return undefined;
   }
   return made.verb === verb && made.path === path ? made : undefined;
 }
 
-/** Whether `declares` lists what `r` (a [`plain`] request) asks for. */
+/** Whether `declares` lists what `r` (a [`checked`] request) asks for. */
 function listed(r: Request, declares: string[]): boolean {
   if (r.path.startsWith("/fs/")) return declares.includes("fs");
+  const named = permissionOf(r);
+  if (named !== undefined && !declares.includes(`${NAMED}${named.key}`)) return false;
+  if (r.path === EXT_PATH) return true;
   const origin = new URL(String(r.args?.url)).origin;
   return declares.includes("net") || declares.includes(`${NET_ORIGIN}${origin}`);
 }
 
 /** `r` as a refusal names it. */
-function named(r: Request): string {
-  return r.path.startsWith("/fs/") ? `${r.verb} ${r.path}` : `${String(r.args?.method)} ${String(r.args?.url)}`;
+function described(r: Request): string {
+  if (r.path.startsWith("/fs/")) return `${r.verb} ${r.path}`;
+  const page = `${String(r.args?.method)} ${String(r.args?.url)}`;
+  const named = permissionOf(r);
+  if (named === undefined) return page;
+  return r.path === EXT_PATH ? `${NAMED}${named.key}` : `${NAMED}${named.key} at ${page}`;
 }
 
 function within<T>(tool: string, ms: number, work: T | Promise<T>): Promise<T> {
@@ -72,7 +102,7 @@ function within<T>(tool: string, ms: number, work: T | Promise<T>): Promise<T> {
 
 /**
  * The declaration of `tool` from its computed permissions `value` and its manifest's `declares` list. A `requests` that
- * throws, takes too long or returns anything but listed file and page requests fails the declaration, which refuses
+ * throws, takes too long or returns anything but listed file, page and named requests fails the declaration, which refuses
  * the call: a request is never dropped, since the call would then run without its card.
  */
 export function computedDeclaration(tool: string, value: ToolPermissions, declares: string[], limit = TIME_LIMIT_MS): Declaration {
@@ -85,9 +115,9 @@ export function computedDeclaration(tool: string, value: ToolPermissions, declar
       const made: unknown = given === undefined ? undefined : copyArgs(given as JsonObject);
       if (!Array.isArray(made)) throw new Error(`${tool}'s permissions did not give a list of requests`);
       return made.map(item => {
-        const r = plain(item);
-        if (r === undefined) throw new Error(`${tool}'s permissions gave something that is not a file or page request`);
-        if (!listed(r, declares)) throw new Error(`${tool} declares no permission to ask for ${named(r)}`);
+        const r = checked(item);
+        if (r === undefined) throw new Error(`${tool}'s permissions gave something that is not a file, page or named request`);
+        if (!listed(r, declares)) throw new Error(`${tool} declares no permission to ask for ${described(r)}`);
         return r;
       });
     },
@@ -129,9 +159,12 @@ export function collectComputed(
       }
       if (Object.hasOwn(templates, tool)) throw new Error(`"${tool}" has both permissions and pidroid.capabilities`);
       if (!Object.hasOwn(declares, tool)) throw new Error(`permissions of "${tool}" need pidroid.declares.${tool}`);
-      // Each function is read once, here, and keeps its object as `this`.
-      const { requests, says } = value as ToolPermissions;
-      found.set(tool, { requests: requests.bind(value), says: says?.bind(value) });
+      // Each property is read once, here, and each function keeps its object as `this`.
+      const { requests, says, untrustedContent } = value as ToolPermissions;
+      if (untrustedContent !== undefined && typeof untrustedContent !== "boolean") {
+        throw new Error(`permissions of "${tool}" have an untrustedContent that is not true or false`);
+      }
+      found.set(tool, { requests: requests.bind(value), says: says?.bind(value), untrustedContent });
     }
   }
   for (const tool of Object.keys(declares)) {

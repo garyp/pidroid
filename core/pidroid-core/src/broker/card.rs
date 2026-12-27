@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use super::capability::{card_arguments, Mode};
 use super::grants::{Grant, GrantKind, GrantScope};
 use super::path::{Match, ResourcePath, Root, Verb};
-use super::request::{RefChange, RefOp, Request};
+use super::request::Request;
 use crate::device::decl;
 use crate::device::kinds::{card_text, card_text_whole};
 use crate::ext::manifest::{Template, TemplateTarget};
@@ -181,6 +181,10 @@ fn line(
             )
         }
         Root::Ui => ("update its surface".into(), None),
+        Root::Ext => {
+            let ext = path.as_str().split('/').nth(2).unwrap_or_default();
+            (format!("use a permission defined by {ext}"), None)
+        }
         Root::Schedules => ("schedule work for later in this conversation".into(), None),
         Root::Device => {
             let line = source_of(path).and_then(|src| device_line(src, op));
@@ -208,57 +212,12 @@ pub fn card_what(tool: &str, req: &Request, pinned: Option<IpAddr>) -> CardWhat 
 
 /// The request as a sentence (the notification's text): the card's line, capitalized.
 pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
-    let pages = req.pages().len();
-    if let Some(host) = req.url().and_then(url_host).filter(|_| pages > 0) {
-        let what = match pages {
-            1 => "a page".to_owned(),
-            n => format!("{n} pages"),
-        };
-        return format!("Send a request to {host} that the tool says reads {what}");
-    }
-    if let Some(host) = req.url().and_then(url_host).filter(|_| req.opens_pages()) {
-        return format!(
-            "Send a request to {host} that the tool says may open web pages you are not asked about"
-        );
-    }
     capitalize(&request_line(req, pinned).0)
 }
 
-/// "a branch", "a tag" or "a ref", by the ref's full name, and its short name.
-fn ref_kind(name: &str) -> (&'static str, &str) {
-    for (prefix, kind) in [("refs/heads/", "branch"), ("refs/tags/", "tag")] {
-        if let Some(short) = name.strip_prefix(prefix).filter(|s| !s.is_empty()) {
-            return (kind, short);
-        }
-    }
-    ("ref", name)
-}
-
-/// What a git push does to `changes`: "delete a branch", "delete or overwrite 3 refs".
-fn push_line(changes: &[RefChange]) -> String {
-    let has = |op| changes.iter().any(|c| c.op == op);
-    let verb = match (has(RefOp::Delete), has(RefOp::Force)) {
-        (true, true) => "delete or overwrite",
-        (true, false) => "delete",
-        _ => "overwrite",
-    };
-    let mut kinds: Vec<&str> = changes.iter().map(|c| ref_kind(&c.name).0).collect();
-    kinds.sort_unstable();
-    kinds.dedup();
-    let n = changes.len();
-    match (n, kinds.as_slice()) {
-        (1, [kind]) => format!("{verb} a {kind}"),
-        (_, ["branch"]) => format!("{verb} {n} branches"),
-        (_, ["tag"]) => format!("{verb} {n} tags"),
-        (_, ["branch", "tag"]) => format!("{verb} {n} branches and tags"),
-        _ => format!("{verb} {n} refs"),
-    }
-}
-
 /// [`line`] of request `req`; an always-ask request ([`Request::always_ask`]) says what is
-/// at stake, naming the same host. One that names pages ([`Request::pages`]) says the request
-/// is sent there, and that reading them is the tool's claim; one that may open pages
-/// ([`Request::opens_pages`]) says that too, as the tool's claim.
+/// at stake, naming the same host. One that names a permission ([`Request::named`]) says whose
+/// it is: what the extension says it does is apart from this line.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
     if req.path().root() == Root::Schedules {
@@ -277,42 +236,36 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
         pinned,
         req.is_folder(),
     );
-    let pages = req.pages().len();
-    let changes = req.push();
-    match host {
-        Some(host) if !changes.is_empty() => {
-            let lead = format!("{} in a repository at ", push_line(&changes));
-            let named = &text[host];
-            let start = lead.len();
-            (
-                format!("{lead}{named}, which may not be reversible"),
-                Some(start..start + named.len()),
-            )
-        }
-        Some(host) if pages > 0 => {
-            let lead = "send a request to ";
-            let named = &text[host];
-            let what = match pages {
-                1 => "this page".to_owned(),
-                n => format!("these {n} pages"),
+    match (host, req.named()) {
+        (Some(host), Some(named)) => {
+            let at = &text[host];
+            // The card has no method field, so a method other than POST is said here: an
+            // allow runs the plain request of this method and URL.
+            let request = match req.method() {
+                Some(m) if m != "POST" => format!("a {m} request"),
+                _ => "a request".to_owned(),
+            };
+            let lead = match pinned {
+                Some(_) => format!(
+                    "use a permission defined by {} for {request} to a device on your local \
+                     network, ",
+                    named.ext
+                ),
+                None => format!(
+                    "use a permission defined by {} for {request} to ",
+                    named.ext
+                ),
+            };
+            let tail = match pinned {
+                Some(_) => ", that may not be reversible",
+                None => " that may not be reversible",
             };
             (
-                format!("{lead}{named}, and says it will read {what}"),
-                Some(lead.len()..lead.len() + named.len()),
+                format!("{lead}{at}{tail}"),
+                Some(lead.len()..lead.len() + at.len()),
             )
         }
-        Some(host) if req.opens_pages() => {
-            let lead = "send a request to ";
-            let named = &text[host];
-            (
-                format!(
-                    "{lead}{named}, and says the service there may open web pages. You will not \
-                     be asked about those pages, and PiDroid cannot check them first"
-                ),
-                Some(lead.len()..lead.len() + named.len()),
-            )
-        }
-        Some(host) if req.always_ask() => {
+        (Some(host), None) if req.always_ask() => {
             let lead = "make a change that may not be reversible at ";
             let start = lead.len();
             let len = host.len();
@@ -321,7 +274,7 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
                 Some(start..start + len),
             )
         }
-        host => (text, host),
+        (host, _) => (text, host),
     }
 }
 
@@ -334,14 +287,10 @@ fn shown(v: &Value) -> String {
     }
 }
 
-/// The label of a page's row: the address is the tool's claim, which nothing checks against
-/// the request's body.
-const PAGE_FIELD: &str = "tool says it reads";
-
 /// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
-/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first, then
-/// each of its [`Request::pages`] as what the tool says it reads; a git push that needs an
-/// answer gives the repository's address and each ref it deletes or overwrites; an
+/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first; a named
+/// permission gives that address as `Permission`, with no method (the
+/// rows of a named permission are the extension's words, shown apart, never among these); an
 /// `mcp` request its `arguments`; a device op the arguments its declaration's `card.fields`
 /// names, when given; every other request none (the line says it all).
 pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, String)> {
@@ -354,29 +303,15 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
                 Some(ip) => format!("{url} ({ip})"),
                 None => url.to_owned(),
             };
-            let changes = req.push();
-            if let Some(repo) = req.force_push_repo().filter(|_| !changes.is_empty()) {
-                let mut out = vec![("url".to_owned(), repo.to_owned())];
-                out.extend(changes.iter().map(|c| {
-                    let (kind, short) = ref_kind(&c.name);
-                    let what = match c.op {
-                        RefOp::Delete => "delete",
-                        RefOp::Force => "overwrite",
-                    };
-                    (format!("{kind} to {what}"), short.to_owned())
-                }));
-                return out;
+            // A named permission's address is where it is kept, which nothing need be sent to.
+            if req.named().is_some() {
+                return vec![("Permission".into(), url)];
             }
             let mut out = Vec::new();
             if req.verb() == Verb::Call {
                 out.push(("method".into(), req.method().unwrap_or_default().to_owned()));
             }
             out.push(("url".into(), url));
-            out.extend(
-                req.pages()
-                    .into_iter()
-                    .map(|page| (PAGE_FIELD.to_owned(), page.to_owned())),
-            );
             out
         }
         Root::Mcp => vec![("arguments".into(), card_arguments(req.args_text()))],
@@ -445,9 +380,36 @@ fn mount_root(vfs: &str) -> bool {
     segs <= 1 || (vfs.starts_with("/shared/") && segs == 2)
 }
 
+/// Text an extension wrote, in quotes that it cannot close.
+pub(crate) fn quoted(text: &str) -> String {
+    format!(
+        "\u{201c}{}\u{201d}",
+        text.replace(['\u{201c}', '\u{201d}'], "\"")
+    )
+}
+
+/// A named permission as Settings calls it: the extension, then its title marked as its words,
+/// or with no title stored, its key.
+fn permission(ext: &str, key: &str, title: Option<&str>) -> String {
+    match title {
+        Some(title) => format!("{ext}: {} (its words)", quoted(title)),
+        None => format!("{ext}: permission {key}"),
+    }
+}
+
 /// A grant's sentence (Settings, line 1; Copy "Grant sentences").
 pub fn grant_sentence(g: &Grant) -> String {
     let (path, exact) = (&g.path, g.matching == Match::Exact);
+    if let GrantKind::Named { ext, key } = &g.kind {
+        let what = permission(ext, key, g.label.as_deref());
+        return match path.root() {
+            Root::Net => {
+                let url = path_url(path).unwrap_or_else(|| path.to_string());
+                format!("{what} at {url}")
+            }
+            _ => what,
+        };
+    }
     match path.root() {
         Root::Fs => {
             let x = path.vfs_path().unwrap_or_default();
@@ -469,26 +431,8 @@ pub fn grant_sentence(g: &Grant) -> String {
         Root::Net => {
             let host = path_host(path).unwrap_or_else(|| path.to_string());
             let url = || path_url(path).unwrap_or_else(|| path.to_string());
-            match g.kind {
-                GrantKind::Pages => {
-                    return format!(
-                        "Send requests to {} from any tool that says it reads pages there",
-                        url()
-                    )
-                }
-                GrantKind::Opens => {
-                    return format!(
-                        "Send requests to {} that may open web pages, from any tool",
-                        url()
-                    )
-                }
-                GrantKind::Marked => {
-                    if let Some(repo) = url().strip_suffix("/force-push") {
-                        return format!("Force push to, or delete, any branch or tag in {repo}");
-                    }
-                    return format!("Make changes that cannot be undone at {}", url());
-                }
-                GrantKind::Plain => {}
+            if g.kind == GrantKind::Marked {
+                return format!("Make changes that cannot be undone at {}", url());
             }
             // A prefix grant at the site root (`/net/<scheme>/<host>/`) covers the whole host;
             // one below it covers its path and the paths below, never the whole host (final
@@ -523,6 +467,15 @@ pub fn grant_sentence(g: &Grant) -> String {
             path.as_str().trim_start_matches("/model/")
         ),
         Root::Ui => "Update its surface".into(),
+        // A deny or ask of an `ext` path, which names the extension and the key.
+        Root::Ext => {
+            let mut segs = path.as_str().split('/').skip(2);
+            let (ext, key) = (
+                segs.next().unwrap_or_default(),
+                segs.next().unwrap_or_default(),
+            );
+            permission(ext, key, g.label.as_deref())
+        }
         Root::Schedules => match g.mode {
             // The run path, allowed or denied.
             _ if *path != path.family_root() => "Schedule AI runs for later, which may cost money",

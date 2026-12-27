@@ -16,7 +16,7 @@ import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@e
 import type { JsonValue } from "@earendil-works/chord/json";
 import { withCancel } from "@earendil-works/chord/context";
 import { DEFAULT_CWD } from "../vfs-env.ts";
-import { bindCall, bindSignal, callInput, copyArgs, declareCapabilities, ensureBound, leaseOf, threadOf } from "../approvals.ts";
+import { bindCall, bindSignal, callInput, copyArgs, declareCapabilities, declareToolTraits, ensureBound, leaseOf, threadOf } from "../approvals.ts";
 import { collectProviders, fillRequests, offerProviders } from "../extensions.ts";
 import { collectComputed, computedDeclaration } from "../computed-permissions.ts";
 
@@ -113,7 +113,7 @@ export type BuiltinManifest = { version: string; pidroid?: { capabilities?: Reco
 /**
  * Installs built-in `extension` (named `ext`) from its `package.json` `pkg`: at its version, with every tool stamped
  * and each tool's permissions declared as an installed extension's are: from `pidroid.capabilities` (`fillRequests`),
- * or computed by the `permissions` export for a tool `pidroid.declares` names. `exports` is the
+ * or computed by the `permissions` export for a tool `pidroid.declares` names, which also gives its traits. `exports` is the
  * built-in's module namespace: the `Provider`s it exports must be exactly the ids `pidroid.providers` declares (the
  * same check as an installed extension's), and are offered to the runtime's `ProviderSet`.
  */
@@ -142,6 +142,7 @@ export function installBuiltin(
   for (const [tool, value] of computed) {
     const { declare, agentSays } = computedDeclaration(tool, value, declares[tool]);
     declareCapabilities(tool, declare, agentSays);
+    if (value.untrustedContent === true) declareToolTraits(tool, { untrustedContent: true });
   }
   offerProviders(ext, providers);
 }

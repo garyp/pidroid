@@ -1,9 +1,10 @@
 //! The one current `policy.db` schema, tagged by `PRAGMA user_version`.
 //!
 //! A database at [`VERSION`] is opened as it is; one at a version a release shipped
-//! ([`RELEASE_2_0_0`], [`RELEASE_2_1_0`]) is migrated to [`VERSION`] when the store opens it; any
-//! other version is refused with an error that says to clear PiDroid's storage (`AGENTS.md`,
-//! "Data compatibility"). A later change to the schema adds to what [`SINCE_2_1_0`] adds.
+//! ([`RELEASE_2_0_0`], [`RELEASE_2_1_0`], [`RELEASE_2_3_0`]) is migrated to [`VERSION`] when the
+//! store opens it; any other version is refused with an error that says to clear PiDroid's
+//! storage (`AGENTS.md`, "Data compatibility"). A later change to the schema adds a batch after
+//! [`SINCE_2_1_0`], which is frozen as 2.3.0 wrote it.
 
 use rusqlite::Connection;
 
@@ -29,8 +30,12 @@ use super::PolicyError;
 /// update notice is stored under its own name, `SourceUpdate`. 15: the pending source and skill
 /// proposals (`source_proposals`, `skill_proposals`) and the composer drafts (`composer_drafts`, `crate::ui::drafts`), so
 /// they outlive the process. 16: `approvals.input_digest`, the input a call's card was asked for
-/// (`crate::broker`).
-pub(crate) const VERSION: i64 = 16;
+/// (`crate::broker`). 17: the permissions an extension names (`crate::broker::named`); the
+/// schema is 16's, its stored permissions rewritten ([`name_permissions`]).
+pub(crate) const VERSION: i64 = 17;
+
+/// The version PiDroid 2.2.0 and 2.3.0 write: [`SCHEMA`], [`SINCE_2_0_0`] and [`SINCE_2_1_0`].
+pub const RELEASE_2_3_0: i64 = 16;
 
 /// The version PiDroid 2.1.0 writes: [`SCHEMA`] and [`SINCE_2_0_0`].
 pub const RELEASE_2_1_0: i64 = 13;
@@ -192,7 +197,7 @@ const SINCE_2_0_0: &str = r#"
     );
 "#;
 
-/// What [`VERSION`] adds to [`RELEASE_2_1_0`]'s schema.
+/// What [`RELEASE_2_3_0`] adds to [`RELEASE_2_1_0`]'s schema: never edit it, as [`SCHEMA`].
 const SINCE_2_1_0: &str = r#"
     -- The pending source change, at most one (crate::jsbuild::proposal): `evaluating` while its
     -- candidate is built and tested, `waiting` while its card waits for the user, `approved`
@@ -251,7 +256,7 @@ fn statements(version: i64) -> Option<&'static [&'static str]> {
     match version {
         RELEASE_2_0_0 => Some(&[SCHEMA]),
         RELEASE_2_1_0 => Some(&[SCHEMA, SINCE_2_0_0]),
-        VERSION => Some(&[SCHEMA, SINCE_2_0_0, SINCE_2_1_0]),
+        RELEASE_2_3_0 | VERSION => Some(&[SCHEMA, SINCE_2_0_0, SINCE_2_1_0]),
         _ => None,
     }
 }
@@ -285,8 +290,95 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
             [],
         )?;
     }
+    if current != 0 {
+        name_permissions(&tx)?;
+    }
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
+    Ok(())
+}
+
+/// The arguments a release's requests carried that no request has: a stored request or pin
+/// holding one does not read.
+const RETIRED_ARGS: [&str; 4] = ["pages", "opens_pages", "covers", "push"];
+
+/// Whether the arguments `args` (a request's stored text) of a request on `path` are of a
+/// permission that is a named one here: a marked git push that deletes or overwrites, page
+/// read or page opening. `false` for text that does not read.
+fn is_renamed(path: &str, args: &str) -> bool {
+    let Ok(serde_json::Value::Object(args)) = serde_json::from_str(args) else {
+        return false;
+    };
+    args.contains_key("always_ask")
+        && (path.ends_with("/force-push") || RETIRED_ARGS.iter().any(|k| args.contains_key(*k)))
+}
+
+/// The releases' stored permissions for a git push, page reads and page opening as named ones
+/// of the built-ins that ask for them, with a title for Settings; path, mode, scope,
+/// conversation and expiry stay. What was not used or answered yet is dropped, so the call
+/// asks again: an unused Once grant is deleted, and a waiting approval is cancelled but left
+/// undelivered, which wakes its parked call (it sleeps until signalled).
+fn name_permissions(c: &Connection) -> Result<(), PolicyError> {
+    for (matched, kind, title) in [
+        (
+            "match_kind = 'marked' AND path LIKE '/net/%/force-push'",
+            "named:git:force-push",
+            "Delete or overwrite branches and tags",
+        ),
+        (
+            "match_kind = 'pages'",
+            "named:tinfoil:fetch-pages",
+            "Read web pages",
+        ),
+        (
+            "match_kind = 'opens'",
+            "named:tinfoil:open-pages",
+            "Open web pages",
+        ),
+    ] {
+        c.execute(
+            &format!("UPDATE grants SET match_kind = ?1, label = ?2 WHERE {matched}"),
+            [kind, title],
+        )?;
+    }
+
+    let mut stmt = c.prepare(
+        "SELECT id, path, args_pin FROM grants \
+         WHERE scope = 'once' AND consumed = 0 AND args_pin IS NOT NULL",
+    )?;
+    let leases = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, path, pin) in leases {
+        if is_renamed(&path, &pin) {
+            c.execute("DELETE FROM grants WHERE id = ?1", [id])?;
+        }
+    }
+
+    let mut stmt = c.prepare("SELECT id, request_json FROM approvals WHERE answer IS NULL")?;
+    let waiting = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, request) in waiting {
+        let request: serde_json::Value = serde_json::from_str(&request).unwrap_or_default();
+        let field = |k: &str| request.get(k).and_then(serde_json::Value::as_str);
+        if field("path")
+            .zip(field("args"))
+            .is_some_and(|(path, args)| is_renamed(path, args))
+        {
+            c.execute(
+                "UPDATE approvals SET answer = 'cancelled', answered_ms = created_ms, \
+                 delivered = 0 WHERE id = ?1",
+                [id],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -300,7 +392,7 @@ pub(crate) fn check_schema(c: &Connection) -> Result<(), PolicyError> {
     let Some(batches) = statements(version) else {
         return Err(PolicyError::Corrupt(format!(
             "policy.db has schema version {version}, but this build restores only versions \
-             {RELEASE_2_0_0}, {RELEASE_2_1_0} and {VERSION}"
+             {RELEASE_2_0_0}, {RELEASE_2_1_0}, {RELEASE_2_3_0} and {VERSION}"
         )));
     };
     let fresh = Connection::open_in_memory()?;
@@ -399,6 +491,114 @@ mod tests {
         let mut fresh = Connection::open_in_memory().unwrap();
         open_schema(&mut fresh).unwrap();
         assert_eq!(schema_rows(&c).unwrap(), schema_rows(&fresh).unwrap());
+        check_schema(&c).unwrap();
+    }
+
+    /// Permissions 2.3.0 stored for a git push that deletes or overwrites, for page reads and
+    /// for page opening become named ones; what was not yet used or answered is dropped, its
+    /// call woken to ask again.
+    #[test]
+    fn release_2_3_0_permissions_become_named() {
+        let mut c = Connection::open_in_memory().unwrap();
+        for batch in [SCHEMA, SINCE_2_0_0, SINCE_2_1_0] {
+            c.execute_batch(batch).unwrap();
+        }
+        let grant = |path: &str, kind: &str, scope: &str, pin: Option<&str>, consumed: bool| {
+            c.execute(
+                "INSERT INTO grants(verb, path, match_kind, args_pin, mode, scope, conversation, \
+                 created_ms, expires_ms, consumed) \
+                 VALUES ('call', ?1, ?2, ?3, 'allow', ?4, \
+                 CASE ?4 WHEN '1h' THEN '7' END, 1, CASE ?4 WHEN '1h' THEN 9 END, ?5)",
+                rusqlite::params![path, kind, pin, scope, consumed],
+            )
+            .unwrap();
+        };
+        let repo = "/net/https/com.github/o/r.git/force-push";
+        let push =
+            r#"{"always_ask":true,"method":"POST","url":"https://github.com/o/r.git/force-push"}"#;
+        let pages = r#"{"always_ask":true,"method":"POST","pages":["https://a.test/"],"url":"https://s.test/mcp"}"#;
+        let opens =
+            r#"{"always_ask":true,"method":"POST","opens_pages":true,"url":"https://m.test/c"}"#;
+        let marked = r#"{"always_ask":true,"method":"POST","url":"https://s.test/other"}"#;
+        grant(repo, "marked", "always", None, false);
+        grant("/net/https/test.s/mcp", "pages", "1h", None, false);
+        grant("/net/https/test.m/c", "opens", "always", None, false);
+        grant("/net/https/test.s/other", "marked", "always", None, false);
+        grant(repo, "exact", "once", Some(push), false);
+        grant("/net/https/test.s/mcp", "exact", "once", Some(pages), false);
+        grant("/net/https/test.m/c", "exact", "once", Some(opens), false);
+        grant(repo, "exact", "once", Some(push), true);
+        grant(
+            "/net/https/test.s/other",
+            "exact",
+            "once",
+            Some(marked),
+            false,
+        );
+        let approval = |id: &str, path: &str, args: &str, answer: Option<&str>| {
+            let request =
+                serde_json::json!({"verb": "call", "path": path, "args": args}).to_string();
+            c.execute(
+                "INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms, \
+                 answer, delivered) VALUES (?1, ?1, 't', ?2, 0, 5, ?3, ?4)",
+                rusqlite::params![id, request, answer, answer.is_some()],
+            )
+            .unwrap();
+        };
+        approval("push", repo, push, None);
+        approval("pages", "/net/https/test.s/mcp", pages, None);
+        approval("opens", "/net/https/test.m/c", opens, None);
+        approval("marked", "/net/https/test.s/other", marked, None);
+        approval("answered", repo, push, Some("allow"));
+        c.execute(
+            "INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms) \
+             VALUES ('unreadable', 'u', 't', 'not json', 0, 5)",
+            [],
+        )
+        .unwrap();
+        c.pragma_update(None, "user_version", RELEASE_2_3_0)
+            .unwrap();
+        check_schema(&c).unwrap();
+        open_schema(&mut c).unwrap();
+
+        let rows = |sql: &str| -> Vec<String> {
+            let mut stmt = c.prepare(sql).unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(
+            rows(
+                "SELECT path || ' ' || match_kind || ' ' || scope || ' ' || consumed || ' ' || \
+                 ifnull(conversation, '-') || ' ' || ifnull(expires_ms, '-') || ' ' || \
+                 ifnull(label, '-') FROM grants ORDER BY id"
+            ),
+            [
+                format!("{repo} named:git:force-push always 0 - - Delete or overwrite branches and tags"),
+                "/net/https/test.s/mcp named:tinfoil:fetch-pages 1h 0 7 9 Read web pages".into(),
+                "/net/https/test.m/c named:tinfoil:open-pages always 0 - - Open web pages".into(),
+                "/net/https/test.s/other marked always 0 - - -".into(),
+                format!("{repo} exact once 1 - - -"),
+                "/net/https/test.s/other exact once 0 - - -".into(),
+            ]
+        );
+        assert_eq!(
+            rows(
+                "SELECT id || ' ' || ifnull(answer, '-') || ' ' || delivered FROM approvals \
+                 ORDER BY rowid"
+            ),
+            [
+                "push cancelled 0",
+                "pages cancelled 0",
+                "opens cancelled 0",
+                "marked - 0",
+                "answered allow 1",
+                "unreadable - 0",
+            ]
+        );
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
         check_schema(&c).unwrap();
     }
 

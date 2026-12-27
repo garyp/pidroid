@@ -25,11 +25,12 @@ A request may carry `named: {key, title, rows: [[label, value]], covers}`, with 
   `force-push`. Tinfoil: `/mcp` key `fetch-pages`, `/v1/chat/completions` key `open-pages`.
 - With no resource (pid-n7fh): `call /ext/<extension>/<key>`, a new generic root, default ask.
 - `<extension>` is set by the runtime from the tool's stamp, not by the extension. Rust checks `key` (short
-  identifier) and that every string is short and card-safe.
-- The card: Rust's line ("<tool> wants to use a permission of <extension> at <host>"), then `title` and `rows` shown as
+  identifier) and that every string is bounded and card-safe. A row's value holds a web address in full (25,000
+  characters, 130,000 for all the text together), since a card never cuts one.
+- The card: Rust's line ("<tool> wants to use a permission defined by <extension> for a request to <host> that may not be reversible"), then `title` and `rows` shown as
   "the tool says"; the lasting note is Rust's generic risk sentence plus `covers` as "the tool says". Once, This
   conversation, 1 hour and Always as now. A lasting Allow covers later requests of the same (address, extension, key)
-  only. Deny is as now (family root).
+  only. A lasting Deny covers the same as a lasting Allow.
 - The call's plain request with the same method and URL still runs under the card's lease (Tinfoil needs it).
 - Settings: "<extension>: <title> at <url>", with the title marked as the extension's words.
 - Stored as `match_kind` = `named:<extension>:<key>`. `marked` stays for a marked request with no key (manifest
@@ -51,7 +52,10 @@ answer for these are dropped, and the call asks again. Fixture `datadir-2.3.0` h
   count and total size, and nothing the extension writes can look like Rust's line.
 - The lasting note says, in Rust's words, that an Allow covers everything the extension asks under that name at that
   address, not only the rows shown, since rows differ per call. A Once answer stays pinned to the exact rows. A Rust
-  sentence says what a lasting Deny blocks (on a net address, the whole site).
+  sentence says what a lasting Deny blocks.
+- Product review, replacing "Deny is as now (family root)" for named requests: a lasting Deny covers what the
+  lasting Allow does, that named permission at that address. The card shows the address as `Permission`, with no
+  method, since nothing need be sent to it.
 - Uninstalling an extension removes its named grants; an update keeps them.
 - The migration fixture also holds a waiting card and an unused Once answer of each old kind; boot drops them and
   does not fail.

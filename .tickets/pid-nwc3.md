@@ -1,6 +1,6 @@
 ---
 id: pid-nwc3
-status: in_progress
+status: closed
 deps: [pid-jcr9]
 links: []
 created: 2026-12-27T02:27:06Z
@@ -24,3 +24,11 @@ git, github and tinfoil import nothing from runtime-js/src/approvals.ts, core/pi
 **2026-12-27T02:38:50Z**
 
 Architect (2026-12-27): after pid-jcr9, then convert git, github and tinfoil. The migration maps 2.3.0's stored marked, pages and opens grants to the new form in one schema step and keeps mode, scope and expiry. A waiting card or an unused Once answer is asked again. It needs a datadir-2.3.0 fixture with one grant of each kind. Starts after pid-2qwm has landed.
+
+**2026-12-27T08:05:11Z**
+
+Built on claude/project-thread-480moc-nwc3; PR checks passed; reviewed; force-push card, lasting note and Settings checked on a run.cloud emulator (Tinfoil cards by tests only). Waiting on product acceptance. 2.4.0 release note: notifications for extension permissions offer only Deny; a waiting card or unused Once answer from 2.3.0 is asked again.
+
+**2026-12-27T08:29:51Z**
+
+Product review accepted (2026-12-27). Architect has no objection to the narrower deny. For the PR's own-choice notes and the 2.4.0 release notes: a lasting Deny on a force push (and any named permission) blocks only that permission at that address, no longer every other request to the host; uninstalling an extension also removes its named denies; a card names a method other than POST on its first line.

@@ -2827,8 +2827,8 @@ void journeys() {
         'https://example.org/${'tables/' * 40}two',
       ];
       before = await callTool(tester, 'tinfoil_web_fetch', {'urls': pages});
-      final fetch = await cardWith(tester, 'read these 2 pages');
-      for (final shown in ['websearch.tinfoil.sh', 'tool says it reads']) {
+      final fetch = await cardWith(tester, 'Read web pages');
+      for (final shown in ['websearch.tinfoil.sh', 'The tool says']) {
         await waitFor(
           tester,
           find
@@ -6107,7 +6107,7 @@ describe("$name", () => {
     });
     if (!forced.any(
       (c) =>
-          c.contains('may not be reversible') &&
+          c.contains('use a permission defined by git') &&
           c.endsWith('| Force push to branch $branch'),
     )) {
       throw StateError('no card for the force push: $forced');

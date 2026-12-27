@@ -144,7 +144,20 @@ async fn git_clone_commit_push_in_the_runtime() {
     );
     assert_eq!(
         card.what,
-        "git wants to overwrite a branch in a repository at git.test, which may not be reversible"
+        "git wants to use a permission defined by git for a request to git.test that may not be reversible"
+    );
+    // What is overwritten is said by the built-in, in its rows.
+    let named = card.request.named().expect("a named permission");
+    assert_eq!(
+        (named.ext.as_str(), named.key.as_str()),
+        ("git", "force-push")
+    );
+    assert_eq!(
+        named.rows,
+        [
+            ("repository".to_owned(), url.to_owned()),
+            ("branch to overwrite".to_owned(), "feature".to_owned()),
+        ]
     );
     approvals
         .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))

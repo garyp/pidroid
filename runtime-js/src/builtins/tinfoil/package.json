@@ -3,6 +3,17 @@
   "version": "1.0.0",
   "private": true,
   "pidroid": {
+    "declares": {
+      "web_search": [
+        "net:https://websearch.tinfoil.sh",
+        "net:https://inference.tinfoil.sh",
+        "named:open-pages"
+      ],
+      "tinfoil_web_fetch": [
+        "net:https://websearch.tinfoil.sh",
+        "named:fetch-pages"
+      ]
+    },
     "providers": {
       "ext-tinfoil": {
         "name": "Tinfoil",

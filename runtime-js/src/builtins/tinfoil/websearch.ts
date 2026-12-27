@@ -17,13 +17,13 @@
 // (`query`, `mode`, `model`, filters) assumes no nested request, so `answer` can become a subagent without changing it.
 //
 // A search that may open pages sends the same request as a plain answer-mode search, and the server loads pages nobody
-// is asked about, so it declares its own: marked as always asked (`opensPages`). No permission given for plain searches
-// covers it. Rust sees the declared request only: the body, with `external_web_access`, is sealed to the enclave before
+// is asked about, so it declares its own: this extension's permission `open-pages`, always asked. No permission given
+// for plain searches covers it. Rust sees the declared request only: the body, with `external_web_access`, is sealed to the enclave before
 // egress, so this module is what keeps a search's body and its declared request in step (`mayOpenPages`). It is replay
 // unsafe, since a rerun after a restart skips the gate.
 //
 // `tinfoil_web_fetch` sends the same transport request as a `results` search, `POST /mcp`, and the grants are keyed by
-// request, not by tool, so it declares its own: marked as always asked and naming the pages (`readsPages`). No
+// request, not by tool, so it declares its own: the permission `fetch-pages`, always asked, with a row for each page. No
 // permission given for searching covers a fetch; only a fetch's own card allows one, for that call or for later
 // fetches. A fetch cut off by a restart is not run again.
 //
@@ -36,7 +36,7 @@ import { defineTool } from "@earendil-works/pi-durable";
 import { McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { arr, bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
-import { declareCapabilities, declareToolTraits, netRequest, opensPages, readsPages } from "../../approvals.ts";
+import { namedRequest, netRequest, type Declarations, type NamedPermission } from "pidroid:permissions";
 import type { Enclave } from "./enclave.ts";
 
 /** The web-search enclave's origin: the only one these tools reach for `results` mode and `tinfoil_web_fetch`. */
@@ -464,35 +464,52 @@ function says(args: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-declareToolTraits("web_search", { untrustedContent: true });
-declareToolTraits("tinfoil_web_fetch", { untrustedContent: true });
+/** The permission a search that may open pages asks for. */
+const OPEN_PAGES: NamedPermission = {
+  key: "open-pages",
+  title: "Open web pages",
+  rows: [["pages", "The service there may open web pages. You will not be asked about them, and PiDroid cannot check them first."]],
+  covers: "Any search that may open web pages. PiDroid does not check what is sent or which pages are opened. Searches that open no pages are allowed separately.",
+};
+
+/** The permission a fetch of `pages` asks for. */
+const fetchPermission = (pages: string[]): NamedPermission => ({
+  key: "fetch-pages",
+  title: "Read web pages",
+  rows: pages.map(page => ["page", page]),
+  covers: "Reading any web pages through Tinfoil's service. PiDroid does not check which pages or what is sent, and the service may follow redirects.",
+});
 
 const domains = () => opt(arr(str(), { maxItems: 20, description: "Only return results from these domains." }));
 
-/** The two tools over `env`. */
+/** The two tools over `env`, and what their calls ask the user for. */
 export function webSearchTools(env: WebSearchEnv) {
   // Without a key a call declares no request, so it asks nothing and fails at once with the message naming the key.
   // The card names the host the call's text goes to: the search enclave, or in answer mode the inference enclave that
   // runs the chat model. The attestation fetch that may come first is asked about when it is made (its nonce is in its
   // URL, so no one-time approval could name it ahead).
-  const mcp = () => netRequest("POST", `${env.websearchOrigin}/mcp`);
-  declareCapabilities(
-    "web_search",
-    args => {
-      if (!env.keyStored() || misplacedOpenPages(args)) return [];
-      // The mode and `open_pages` alone choose the declared request, as they do the request sent.
-      if (args.mode !== "answer") return [mcp()];
-      const chat = netRequest("POST", `${env.inferenceOrigin}/v1/chat/completions`);
-      return [mayOpenPages(args) ? opensPages(chat) : chat];
+  const mcp = () => ({ method: "POST", url: `${env.websearchOrigin}/mcp` });
+  const permissions: Declarations = {
+    web_search: {
+      untrustedContent: true,
+      requests: args => {
+        if (!env.keyStored() || misplacedOpenPages(args)) return [];
+        // The mode and `open_pages` alone choose the declared request, as they do the request sent.
+        const { method, url } = args.mode === "answer" ? { method: "POST", url: `${env.inferenceOrigin}/v1/chat/completions` } : mcp();
+        return [mayOpenPages(args) ? namedRequest(OPEN_PAGES, { method, url }) : netRequest(method, url)];
+      },
+      says,
     },
-    says,
-  );
-  // A fetch card lists every address in full, since a URL can carry data. Addresses the call refuses declare nothing:
-  // it sends nothing.
-  declareCapabilities("tinfoil_web_fetch", args => {
-    const pages = env.keyStored() ? pageUrls(args.urls) : undefined;
-    return pages === undefined ? [] : [readsPages(mcp(), pages)];
-  });
+    // A fetch card lists every address in full, since a URL can carry data. Addresses the call refuses declare nothing:
+    // it sends nothing.
+    tinfoil_web_fetch: {
+      untrustedContent: true,
+      requests: args => {
+        const pages = env.keyStored() ? pageUrls(args.urls) : undefined;
+        return pages === undefined ? [] : [namedRequest(fetchPermission(pages), mcp())];
+      },
+    },
+  };
   const search = defineTool({
     name: "web_search",
     subject: ({ query }) => ({ query }),
@@ -592,5 +609,5 @@ export function webSearchTools(env: WebSearchEnv) {
     },
   });
 
-  return [search, fetchPages];
+  return { tools: [search, fetchPages], permissions };
 }

@@ -134,31 +134,29 @@ async fn a_push_is_judged_by_the_hosts_permissions_alone() {
     within("close", r.agent.close()).await.unwrap();
 }
 
-/// What the `git` tool declares for a force push or a remote delete.
-fn destructive_request() -> Value {
+/// What the `git` tool declares for a force push or a remote delete of branch `name`.
+fn destructive_request(name: &str) -> Value {
     let mut r = common::page_request("POST", &format!("{HOST}/demo.git/force-push"));
     r["args"]["always_ask"] = json!(true);
-    r["args"]["push"] = json!([{"op": "delete", "ref": "refs/heads/b"}]);
+    r["args"]["named"] = json!({
+        "key": "force-push",
+        "title": "Delete or overwrite branches and tags",
+        "rows": [["branch to delete", name]],
+    });
     r
 }
 
-/// A lasting permission saved from a card of 2.2.0 (`covers`) or of 2.3.0 (`push`) covers the `git` tool's request.
+/// A lasting permission saved from the `git` tool's card covers its later such pushes, whatever
+/// refs they name.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_saved_force_push_permission_still_covers_the_git_tools_request() {
-    let mut from_2_2_0 = destructive_request();
-    let args = from_2_2_0["args"].as_object_mut().unwrap();
-    args.remove("push");
-    args.insert(
-        "covers".into(),
-        json!("force push to, or delete, any branch or tag in this repository"),
-    );
-    for (release, saved) in [("2.2.0", from_2_2_0), ("2.3.0", destructive_request())] {
-        let r = Repo::start().await;
-        let v = common::gate(&r.agent, "saved", json!([saved])).await;
-        assert_eq!(v["verdict"], "ask", "{release}: {v}");
-        r.answer(ApprovalAnswer::Allow(GrantScope::Always)).await;
-        let v = common::gate(&r.agent, "later", json!([destructive_request()])).await;
-        assert_eq!(v["verdict"], "allow", "{release}: {v}");
-        within("close", r.agent.close()).await.unwrap();
-    }
+async fn a_saved_force_push_permission_covers_later_pushes() {
+    let r = Repo::start().await;
+    let saved = json!([destructive_request("b")]);
+    let v = common::gate_as(&r.agent, "saved", "git", saved).await;
+    assert_eq!(v["verdict"], "ask", "{v}");
+    r.answer(ApprovalAnswer::Allow(GrantScope::Always)).await;
+    let later = json!([destructive_request("c")]);
+    let v = common::gate_as(&r.agent, "later", "git", later).await;
+    assert_eq!(v["verdict"], "allow", "{v}");
+    within("close", r.agent.close()).await.unwrap();
 }

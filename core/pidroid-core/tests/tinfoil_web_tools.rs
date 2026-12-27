@@ -134,20 +134,18 @@ async fn a_search_asks_first_and_shows_the_query() {
         assert_eq!(pending[0].tool, tool);
         assert_eq!(pending[0].agent_says.as_deref(), says, "{tool}");
         let fields = pidroid_core::broker::card::card_details(&pending[0].request, None);
-        assert!(fields.contains(&("url".into(), url.into())), "{fields:?}");
         assert!(
-            fields.contains(&("method".into(), "POST".into())),
+            fields.contains(&("url".into(), url.into()))
+                || fields.contains(&("Permission".into(), url.into())),
             "{fields:?}"
         );
-        let pages: Vec<_> = fields
-            .iter()
-            .filter(|(name, _)| name == "tool says it reads")
-            .map(|(_, v)| v.as_str())
-            .collect();
+        // A fetch names a permission of the built-in's own, with a row for each page.
+        let rows = pending[0].request.named().map(|n| (n.key, n.rows));
         if tool == "tinfoil_web_fetch" {
-            assert_eq!(pages, ["https://a.example/p"]);
+            let page = ("page".to_owned(), "https://a.example/p".to_owned());
+            assert_eq!(rows, Some(("fetch-pages".to_owned(), vec![page])));
         } else {
-            assert!(pages.is_empty(), "{fields:?}");
+            assert_eq!(rows, None);
         }
         agent
             .approvals()
@@ -337,14 +335,15 @@ async fn a_search_grant_never_covers_a_fetch() {
     assert!(pending[0].always_allowed && pending[0].conversation_allowed);
     assert_eq!(
         pidroid_core::broker::card::card_details(&pending[0].request, None),
-        [
-            ("method".to_string(), "POST".to_string()),
-            (
-                "url".to_string(),
-                "https://websearch.tinfoil.sh/mcp".to_string()
-            ),
-            ("tool says it reads".to_string(), page),
-        ]
+        [(
+            "Permission".to_string(),
+            "https://websearch.tinfoil.sh/mcp".to_string()
+        ),]
+    );
+    let named = pending[0].request.named().expect("a named permission");
+    assert_eq!(
+        (named.ext.as_str(), named.key.as_str(), named.rows),
+        ("tinfoil", "fetch-pages", vec![("page".to_owned(), page)])
     );
     agent
         .approvals()
@@ -394,13 +393,16 @@ async fn a_plain_search_grant_never_covers_page_opening() {
     let sent = enclave.requests().len();
     let pending = agent.approvals().pending().unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
-    assert!(pending[0].request.opens_pages());
+    let named = pending[0].request.named().expect("a named permission");
+    assert_eq!(
+        (named.ext.as_str(), named.key.as_str()),
+        ("tinfoil", "open-pages")
+    );
     assert!(pending[0].always_allowed && pending[0].conversation_allowed);
     let what = pidroid_core::broker::card::card_what("web_search", &pending[0].request, None);
-    assert!(
-        what.text.contains("may open web pages") && what.text.contains("cannot check them"),
-        "{}",
-        what.text
+    assert_eq!(
+        what.text,
+        "web_search wants to use a permission defined by tinfoil for a request to inference.tinfoil.sh that may not be reversible"
     );
     agent
         .approvals()

@@ -10,3 +10,4 @@ export { createTinfoil } from "./create.ts";
 const built = createTinfoil();
 export const tinfoil = built.provider;
 export const Tinfoil = built.extension;
+export const permissions = built.permissions;

@@ -59,7 +59,10 @@ use futures::FutureExt;
 use crate::anytype::{trusted_certs, AnytypeHook, AnytypeLink, AnytypeServer};
 use crate::app::{provider_check, UnavailableReason};
 use crate::broker::capability::Defaults;
-use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmin, SystemClock};
+use crate::broker::{
+    Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, Broker, Clock, Deliver, GrantAdmin,
+    GrantScope, SystemClock,
+};
 use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
 use crate::convert::{ChildRunner, Converter};
 use crate::datadir::{DataDir, DataDirError};
@@ -3139,6 +3142,7 @@ impl Agent {
         }
         // Before the rows go: a delete that stops here can be tried again.
         if staying.is_empty() {
+            self.forget_permissions(name).await?;
             self.settings.skills.forget_extension(name).map_err(|e| {
                 AgentError::Extension(ExtError::Invalid(format!(
                     "{name} was not deleted: the reviews of its skills could not be removed: {e}"
@@ -3157,6 +3161,40 @@ impl Agent {
             }
         }
         Ok(())
+    }
+
+    /// Denies the cards waiting for a named permission of extension `name`, then removes every
+    /// permission it has, so that nothing of it reaches an extension installed under the name
+    /// later. The caller holds the `activation` lock and has turned `name` off.
+    async fn forget_permissions(&self, name: &str) -> Result<(), AgentError> {
+        let failed = |e: &dyn std::fmt::Display| {
+            AgentError::Extension(ExtError::Invalid(format!(
+                "{name} was not deleted: its permissions could not be removed: {e}"
+            )))
+        };
+        let approvals = self.approvals();
+        let waiting = || -> Result<Vec<ApprovalId>, AgentError> {
+            Ok(approvals
+                .pending()
+                .map_err(|e| failed(&e))?
+                .into_iter()
+                .filter(|p| p.request.named().is_some_and(|n| n.ext == name))
+                .map(|p| p.id)
+                .collect())
+        };
+        for id in waiting()? {
+            let denied = approvals
+                .answer(&id, ApprovalAnswer::Deny(GrantScope::Once))
+                .await;
+            // A card the user answered meanwhile is no longer waiting.
+            if let Err(e) = denied {
+                if waiting()?.contains(&id) {
+                    return Err(failed(&e));
+                }
+            }
+        }
+        // After the denials, which leave grants of their own.
+        self.grants().revoke_extension(name).map_err(|e| failed(&e))
     }
 
     /// [`Agent::deactivate`] without the skills push.
@@ -4755,6 +4793,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
     host.extend(vfs.clone().host_fns());
+    settings.broker.set_ext_tools(settings.ext_tools.clone());
     host.extend(settings.broker.host_fns());
     // A tool's declared `net` request to Anytype's socket gets no card (Decision 11).
     if let Some(check) = host.get("broker_check").cloned() {

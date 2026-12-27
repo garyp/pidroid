@@ -6,7 +6,6 @@ import { type Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import { netRequest, type Declarations } from "pidroid:permissions";
-import { declareToolTraits } from "../../approvals.ts";
 import { API, Refused, send } from "./api.ts";
 
 const OPEN = "openPullRequest";
@@ -81,10 +80,9 @@ function plan(args: Record<string, unknown>): Plan | string {
   return { method: "PATCH", url: `${pulls}/${number}`, body: text, says: `Update pull request #${number} of ${repository}` };
 }
 
-declareToolTraits("github", { untrustedContent: true });
-
 export const permissions: Declarations = {
   github: {
+    untrustedContent: true,
     requests: args => {
       const made = plan(args);
       return typeof made === "string" ? [] : [netRequest(made.method, made.url)];

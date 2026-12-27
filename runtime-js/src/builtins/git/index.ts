@@ -6,23 +6,16 @@
 // The tool is generic: it works on any directory, and the remote's own rules (branch protection, permissions) decide what
 // a push may do. Approvals govern the rest: a call declares `read` and `write` on the files in the directory and the page requests it
 // makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
-// repository does not cover pushing to it. A force push or remote delete declares one more request
-// (`gitPushRequest`), which no other grant covers: the user is asked, unless they chose on that card to allow
-// such pushes to the remote. Only this tool's declaration asks: code that makes its own requests needs no more than a
-// permission to push.
+// repository does not cover pushing to it. A force push or remote delete declares one more request, for this
+// extension's permission `force-push` at the remote's address: no other grant covers it, so the user is asked, unless
+// they chose on that card to allow such pushes to the remote. Only this tool's declaration asks: code that makes its
+// own requests needs no more than a permission to push.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
-import {
-  declareCapabilities,
-  declareToolTraits,
-  fsFolderRequest,
-  gitPushRequest,
-  netRequest,
-  type Request,
-} from "../../approvals.ts";
+import { fsFolderRequest, namedRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
 import { toolPath } from "../../tool-paths.ts";
 import { envFs } from "../../iso-fs.ts";
 import { addKeepingSymlinks, undoableFetch } from "./fs.ts";
@@ -63,17 +56,44 @@ function isObject(v: unknown): v is Record<string, unknown> {
 /** The commands that fetch into the repository, whose fetch is undone if it fails ([`undoableFetch`]). */
 const UNDONE = new Set(["fetch", "pull", "fastForward"]);
 
+/** What a force-push permission's address adds to the repository's: nothing is sent there. */
+const FORCE_PUSH = "/force-push";
+/** The longest ref a force push or remote delete names. */
+const MAX_REF_CHARS = 300;
+
 /** The request a push that `force` or `delete` is set for declares besides its ordinary ones. */
 function destructivePushRequest(args: Record<string, unknown>): Request {
-  return gitPushRequest(args.url as string, [{ op: args.delete ? "delete" : "force", ref: args.remoteRef as string }]);
+  const at = new URL(args.url as string);
+  at.search = "";
+  at.hash = "";
+  at.pathname = `${at.pathname.replace(/\/+$/, "")}${FORCE_PUSH}`;
+  const { kind, name } = refName(args.remoteRef as string);
+  return namedRequest(
+    {
+      key: "force-push",
+      title: "Delete or overwrite branches and tags",
+      rows: [
+        ["repository", at.href.slice(0, -FORCE_PUSH.length)],
+        [`${kind} to ${args.delete ? "delete" : "overwrite"}`, name],
+      ],
+      covers: "Every force push to, and delete of, any branch or tag in this repository. Such changes may not be reversible.",
+    },
+    { method: "POST", url: at.href },
+  );
+}
+
+/** The kind and short name of `ref`, a full branch or tag name (`refs/heads/x` is the branch `x`). */
+function refName(ref: string): { kind: "branch" | "tag"; name: string } {
+  const tags = "refs/tags/";
+  return ref.startsWith(tags) ? { kind: "tag", name: ref.slice(tags.length) } : { kind: "branch", name: ref.slice("refs/heads/".length) };
 }
 
 /** The card's account of a force push or a remote delete; `undefined` for any other call. */
 function says(args: Record<string, unknown>): string | undefined {
   const a = args.args;
   if (!isObject(a) || args.op !== "push" || !(a.force || a.delete) || !isFullRef(a.remoteRef)) return undefined;
-  const tags = "refs/tags/";
-  const named = a.remoteRef.startsWith(tags) ? `tag ${a.remoteRef.slice(tags.length)}` : `branch ${branchName(a.remoteRef)}`;
+  const { kind, name } = refName(a.remoteRef);
+  const named = `${kind} ${name}`;
   return a.delete ? `Delete remote ${named}` : `Force push to ${named}`;
 }
 
@@ -95,11 +115,11 @@ function pullRequestRefusal(op: unknown, args: unknown): string | undefined {
 }
 
 /**
- * Whether `v` is the full name of a branch or tag, with none of the characters git bars from a ref name
- * (https://git-scm.com/docs/git-check-ref-format).
+ * Whether `v` is the full name of a branch or tag that a card can name: none of the characters git bars from a ref name
+ * (https://git-scm.com/docs/git-check-ref-format), no space of any kind, and not too long.
  */
 function isFullRef(v: unknown): v is string {
-  return typeof v === "string" && /^refs\/(heads|tags)\/[^\x00-\x20\x7f~^:?*[\\]+$/.test(v);
+  return typeof v === "string" && [...v].length <= MAX_REF_CHARS && /^refs\/(heads|tags)\/[^\x00-\x20\x7f\s~^:?*[\\]+$/.test(v);
 }
 
 /**
@@ -141,32 +161,36 @@ function remoteRequests(op: unknown, url: string): Request[] {
   return [];
 }
 
-declareToolTraits("git", { untrustedContent: true });
-
-declareCapabilities("git", (args, cwd) => {
-  if (typeof args.dir !== "string") return [];
-  const dir = toolPath(args.dir, cwd);
-  // A call `execute` refuses raises no card.
-  if (pullRequestRefusal(args.op, args.args) !== undefined) return [];
-  // The files a command writes are not known before it runs, so it asks for the folder.
-  const command = isCommand(args.op) ? args.op : undefined;
-  const requests: Request[] = [...fsFolderRequest("read", dir, command), ...fsFolderRequest("write", dir, command)];
-  const a = isObject(args.args) ? args.args : {};
-  // The remote is known up front only when the call names it; a remote read from the repository's config is reached
-  // by a request that the net gate asks about as it is made.
-  if (typeof a.url === "string") {
-    try {
-      requests.push(...remoteRequests(args.op, a.url));
-      // A call `execute` refuses raises no card for it.
-      if (args.op === "push" && (a.force || a.delete) && destructiveRefusal(a) === undefined) {
-        requests.push(destructivePushRequest(a));
+export const permissions: Declarations = {
+  git: {
+    untrustedContent: true,
+    requests: (args, { cwd }) => {
+      if (typeof args.dir !== "string") return [];
+      const dir = toolPath(args.dir, cwd);
+      // A call `execute` refuses raises no card.
+      if (pullRequestRefusal(args.op, args.args) !== undefined) return [];
+      // The files a command writes are not known before it runs, so it asks for the folder.
+      const command = isCommand(args.op) ? args.op : undefined;
+      const requests: Request[] = [...fsFolderRequest("read", dir, command), ...fsFolderRequest("write", dir, command)];
+      const a = isObject(args.args) ? args.args : {};
+      // The remote is known up front only when the call names it; a remote read from the repository's config is reached
+      // by a request that the net gate asks about as it is made.
+      if (typeof a.url === "string") {
+        try {
+          requests.push(...remoteRequests(args.op, a.url));
+          // A call `execute` refuses raises no card for it.
+          if (args.op === "push" && (a.force || a.delete) && destructiveRefusal(a) === undefined) {
+            requests.push(destructivePushRequest(a));
+          }
+        } catch {
+          // A URL Rust would refuse is refused again when the call fetches it.
+        }
       }
-    } catch {
-      // A URL Rust would refuse is refused again when the call fetches it.
-    }
-  }
-  return requests;
-}, says);
+      return requests;
+    },
+    says,
+  },
+};
 
 /** `bytes` as `{ text }` when it is valid UTF-8, else `{ base64 }`. */
 function bytesJson(bytes: Uint8Array): { text: string } | { base64: string } {
@@ -380,11 +404,6 @@ async function emptyDir(env: ExecutionEnv, dir: string, context: Context): Promi
     if (!gone.ok) return gone;
   }
   return { ok: true, value: undefined } as Result<void, FileError>;
-}
-
-/** The short name of branch `ref` (`refs/heads/x` is `x`). */
-function branchName(ref: string): string {
-  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
 }
 
 export const Git = defineExtension({ name: "git", tools: [tool] });

@@ -369,19 +369,15 @@ fn manifest_reads_providers() {
     assert!(e.starts_with("pidroid.providers.demo"), "{e}");
 }
 
-/// `pages`, `covers` and `opens_pages` put the tool's own statements on a network card, which no extension's
-/// template may write: a literal network path takes no arguments, and a placeholder path, whose
-/// arguments are checked only once filled, may name neither. An MCP tool's own arguments of
-/// those names are not that.
+/// A named permission is one the extension's code asks for, never a template: a literal network
+/// path takes no arguments, and a placeholder path, whose arguments are checked only once filled,
+/// may not name one. An MCP tool's own argument of that name is not that.
 #[test]
-fn refuses_card_statements_in_request_templates() {
+fn refuses_named_permissions_in_request_templates() {
     for args in [
-        json!({"always_ask": true, "method": "POST", "url": "https://s.example/mcp", "pages": ["https://a.example/"]}),
-        json!({"pages": "{args.pages}"}),
-        json!({"covers": "{args.covers}"}),
-        json!({"opens_pages": "{args.open}"}),
-        json!({"always_ask": true, "method": "POST", "url": "https://s.example/mcp", "opens_pages": true}),
-        json!({"always_ask": true, "method": "POST", "url": "https://s.example/mcp", "covers": "anything"}),
+        json!({"named": "{args.named}"}),
+        json!({"always_ask": true, "method": "POST", "url": "https://s.example/mcp",
+               "named": {"key": "k", "title": "T", "rows": []}}),
     ] {
         for path in ["/net/https/example.s/mcp", "{args.path}"] {
             let e = with_requests(json!([{"verb": "call", "path": path, "args": args}]))
@@ -389,7 +385,7 @@ fn refuses_card_statements_in_request_templates() {
             assert!(e.contains("[0].args"), "{e}");
         }
     }
-    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"pages": "{args.pages}", "covers": "{args.covers}", "opens_pages": "{args.open}"}}]))
+    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"named": "{args.named}"}}]))
         .unwrap();
 }
 
@@ -403,6 +399,15 @@ fn with_declares(list: Value) -> Result<std::collections::BTreeMap<String, Vec<S
 
 #[test]
 fn declares_lists_what_computed_permissions_may_ask_for() {
+    let named = json!(["named:force-push", "net"]);
+    assert_eq!(
+        with_declares(named).unwrap()["greet"],
+        ["named:force-push", "net"]
+    );
+    for bad in ["named:", "named:A", "named:a:b", "named:a/b"] {
+        let e = with_declares(json!([bad])).unwrap_err();
+        assert!(e.starts_with("pidroid.declares.greet"), "{bad}: {e}");
+    }
     let list = json!([
         "fs",
         "net",
