@@ -64,7 +64,7 @@
 # Phase 7 (unmeasured: a first estimate, refresh from `durations.txt`). Each starts from the original code and ends on it.
 # `edit_builtin` builds an edited tree and smoke tests it on the phone (tens of seconds), installs it and rolls back;
 # `looping_edit_watchdog` fails two starts of the agent, each with a build of the looping tree.
-120 edit_builtin
+240 edit_builtin set_aside_retry
 60 broken_edit
 240 looping_edit_watchdog
 20 cold_start_timing

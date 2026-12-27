@@ -380,7 +380,8 @@ impl SqliteHost {
         let name = lock(&self.conn(handle_arg(args)?)?).name.clone();
         let diag = self.diag.as_ref().filter(|d| d.watches(&name));
         #[cfg(feature = "test-hooks")]
-        if diag.is_some_and(|d| d.take_injected_failure()) {
+        if let Some(d) = diag.filter(|d| d.take_injected_failure()) {
+            d.committed(false);
             return Err(StorageError::SqlError("injected commit failure".into()));
         }
         let res = self.with_conn(args, |c| {

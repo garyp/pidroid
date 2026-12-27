@@ -566,6 +566,8 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         // Journey `looping_edit_watchdog`: see [`source_loop_install`].
         "sourceLoopInstall" => source_loop_install(core()?),
+        // Journey `set_aside_retry`: see [`source_set_aside`].
+        "sourceSetAside" => source_set_aside(core()?, &args),
         "sourceRestartAgent" => source_restart_agent(core()?),
         _ => Err(format!("unknown op {op:?}")),
     }
@@ -1433,6 +1435,27 @@ fn vfs(core: &Core, a: VfsArgs) -> Result<Value, String> {
         }
         Err(e) => json!({ "error": e }),
     })
+}
+
+/// Journey `set_aside_retry`: sets generation `generation` aside with `reason`, as a failed start or an update would,
+/// and makes the original code the active one if it was that generation. `{}`.
+fn source_set_aside(core: &Core, args: &Value) -> Result<Value, String> {
+    use crate::jsbuild::GenerationStore;
+    let fail = |e: String| format!("sourceSetAside: {e}");
+    let id = args["generation"]
+        .as_u64()
+        .ok_or_else(|| fail("no generation".into()))?;
+    let reason = args["reason"]
+        .as_str()
+        .ok_or_else(|| fail("no reason".into()))?;
+    let store =
+        GenerationStore::open(&core.app.cfg.agent.data_dir).map_err(|e| fail(e.to_string()))?;
+    let active = store.active_generation() == Some(id);
+    store.park(id, reason).map_err(|e| fail(e.to_string()))?;
+    if active {
+        store.activate(None).map_err(|e| fail(e.to_string()))?;
+    }
+    Ok(json!({}))
 }
 
 /// The text `sourceLoopInstall` appends to `src/host.ts`: a loop at load. It is the only code the op can install, and

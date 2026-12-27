@@ -40,7 +40,7 @@
 #     one without a `base-cache/` entry built from its own tree (the prefilled bytecode cache), or
 #     the APK packages a precompiled `agent.qbc` or `chunks/*.qbc` anywhere (the only bytecode is the archive's
 #     own `base-cache/`);
-#   - libpidroid_core.so holds a journey test hook (the debug ops `sourceLoopInstall` and `sourceRestartAgent`,
+#   - libpidroid_core.so holds a journey test hook (the debug ops `sourceLoopInstall`, `sourceSetAside` and `sourceRestartAgent`,
 #     which install the one looping source change that skips the smoke gate, or the marker of the code it installs);
 #   - libpidroid_codemode.so or libpidroid_runtime.so holds pidroid-core, or the runtime's
 #     library has the hostile test modes;
@@ -200,7 +200,7 @@ check_base_archive() {
 check_journey_hooks() {
   echo "== libpidroid_core.so: no journey test hooks =="
   local s
-  for s in sourceLoopInstall sourceRestartAgent pidroid-journey-loop-at-load githubMockOrigin; do
+  for s in sourceLoopInstall sourceRestartAgent sourceSetAside pidroid-journey-loop-at-load githubMockOrigin; do
     if grep -a -q -F "$s" "$1"; then fail "the release libpidroid_core.so contains the journey hook '$s'"; fi
   done
 }

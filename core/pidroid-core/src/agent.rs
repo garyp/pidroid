@@ -4263,6 +4263,13 @@ async fn rebuild(
         .await
         .map_err(|e| match e {
             e @ AgentError::RestartFailed(_) => e,
+            e @ (AgentError::Io(_)
+            | AgentError::Policy(_)
+            | AgentError::Surface(_)
+            | AgentError::StorageFull) => {
+                settings.diag.storage_fault();
+                AgentError::RestartFailed(e.to_string())
+            }
             e => AgentError::RestartFailed(e.to_string()),
         })?;
     // Every Stop recorded for this generation is finished in the fresh runtime ([`build_parts`]):
@@ -4382,6 +4389,25 @@ impl crate::jsbuild::InstallHost for AgentHost {
         *self.settings.closing.borrow()
     }
 
+    async fn closing(&self) {
+        let mut closing = self.settings.closing.subscribe();
+        let _ = closing.wait_for(|c| *c).await;
+    }
+
+    fn checker(
+        &self,
+    ) -> (
+        Arc<dyn crate::jsbuild::Evaluate>,
+        crate::disk_space::DiskSpace,
+    ) {
+        // Its own status hub: the first-build screen's would cover the running app.
+        let check = ShowingCheck {
+            env: self.settings.candidate_env.clone(),
+            status: Default::default(),
+        };
+        (Arc::new(check), self.settings.disk.clone())
+    }
+
     /// Loads the active generation's build (the bytecode cache, else a build), makes its registry, import map, tool
     /// views and skills the running ones (the `DerivedRegistry` is replaced, never kept from the build that ran), then
     /// restarts the runtime onto it: Durable resumes what it had, as after any restart.
@@ -4420,6 +4446,8 @@ impl crate::jsbuild::InstallHost for AgentHost {
             log::error!(target: "pidroid::agent", "reloading secrets for the new build: {e}");
         }
         let generation = self.parts.read().await.generation;
+        // A boot that fails on storage says nothing about the code.
+        let faults = s.diag.storage_faults();
         let restarted = restart(
             self.parts.clone(),
             self.settings.clone(),
@@ -4429,7 +4457,10 @@ impl crate::jsbuild::InstallHost for AgentHost {
         .await;
         // The built-ins' tool views came from the build: whoever reads them reads them again.
         s.extensions.touch();
-        restarted.map_err(|e| failure(e.to_string(), false))
+        restarted.map_err(|e| {
+            let storage = s.diag.storage_faults() != faults;
+            failure(e.to_string(), storage)
+        })
     }
 }
 

@@ -688,8 +688,10 @@ pub struct UiJsGeneration {
     pub created_ms: i64,
     /// What the agent said the change was for, as the user saw it on the card.
     pub description: String,
-    /// Why it was set aside (it kept PiDroid from starting), when it was: it cannot be turned on again.
+    /// Why it was set aside, when it was: `retry_js_generation` tries it again, unless an update replaced it.
     pub parked: Option<String>,
+    /// What became of it, in words for the user, when an update replaced it: there is nothing to try again.
+    pub replaced: Option<String>,
     /// The code PiDroid runs now.
     pub active: bool,
     /// PiDroid was updated and could not check this version against it yet: the original code runs, and the next start

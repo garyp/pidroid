@@ -17,9 +17,7 @@
 //! (and so restarts); that is acceptable, since it can already make `harness.db` fail.
 
 use std::collections::HashMap;
-#[cfg(feature = "test-hooks")]
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -71,6 +69,8 @@ pub struct Diag {
     /// A `storage_failed` report arrived during the current recovery attempt: its boot failed
     /// even if the boot call itself resolved.
     failed_in_recovery: AtomicBool,
+    /// Storage faults seen, ever: failed commits to the watched database, and a boot's own storage errors.
+    storage_faults: AtomicU32,
     /// Test hook: commits to the watched database still to fail (`u32::MAX`: all).
     #[cfg(feature = "test-hooks")]
     fail_commits: AtomicU32,
@@ -90,6 +90,7 @@ impl Diag {
             }),
             wake: Notify::new(),
             failed_in_recovery: AtomicBool::new(false),
+            storage_faults: AtomicU32::new(0),
             #[cfg(feature = "test-hooks")]
             fail_commits: AtomicU32::new(0),
             #[cfg(feature = "test-hooks")]
@@ -269,9 +270,22 @@ impl Diag {
             .is_ok()
     }
 
+    /// How many storage faults there have been: a start that fails with more of them failed on storage.
+    pub(crate) fn storage_faults(&self) -> u32 {
+        self.storage_faults.load(Ordering::Relaxed)
+    }
+
+    /// A boot could not open or write its storage.
+    pub(crate) fn storage_fault(&self) {
+        self.storage_faults.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// The outcome of a commit to the watched database. The first success while `Running`
     /// resets the attempt count.
     pub(crate) fn committed(&self, ok: bool) {
+        if !ok {
+            self.storage_faults.fetch_add(1, Ordering::Relaxed);
+        }
         if ok {
             self.status.send_if_modified(|s| {
                 let reset = s.state == AgentState::Running && s.attempts > 0;

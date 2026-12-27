@@ -2101,3 +2101,42 @@ async fn moving_the_branch_leaves_the_replay_alone() {
     assert_eq!(notices[0]["current"], false);
     within("close", agent.close()).await.unwrap();
 }
+
+/// A restart that fails because storage does says nothing about the code, so the version stays turnable on.
+#[tokio::test]
+async fn a_restart_that_fails_on_storage_does_not_set_the_version_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), Vec::new(), Build::Base).await;
+    let id = install_empty_generation(dir.path());
+    set_offline_base(dir.path());
+    rig.agent.debug_fail_storage_commits_always(u32::MAX);
+    let failed = within("switch", rig.agent.set_js_generation(Some(id))).await;
+    assert!(failed.is_err(), "the restart failed");
+    assert_eq!(list_generations(dir.path())[0].parked, None, "{failed:?}");
+}
+
+fn set_offline_base(dir: &Path) {
+    GenerationStore::open(dir).unwrap().activate(None).unwrap();
+}
+
+/// Settings lists a set-aside version with no agent running, tries it again, and then shows it active.
+#[tokio::test]
+async fn a_set_aside_version_is_listed_retried_and_shown_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = install_empty_generation(dir.path());
+    let store = GenerationStore::open(dir.path()).unwrap();
+    store.park(id, "it did not start: boom").unwrap();
+    store.activate(None).unwrap();
+    let cfg = test_config(dir.path(), "http://127.0.0.1:9");
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    let listed = app.js_generations();
+    assert_eq!(listed[0].parked.as_deref(), Some("boom"));
+    assert_eq!(listed[0].replaced, None);
+
+    app.retry_js_generation(listed[0].id).await.unwrap();
+
+    let listed = app.js_generations();
+    assert!(listed[0].active);
+    assert_eq!(listed[0].parked, None);
+    assert!(app.retry_js_generation(99).await.is_err());
+}

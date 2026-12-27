@@ -38,6 +38,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/common.dart' show Failure;
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pidroid/settings/source_page.dart'
+    show originalCodeLabel, retryTitle;
 import 'package:pidroid/main.dart' as app;
 import 'package:pidroid/charts/chart_view.dart';
 import 'package:pidroid/composer.dart';
@@ -5533,6 +5535,96 @@ describe("$name", () => {
     if (answer.contains(edited) ||
         !answer.contains('Run a git operation with')) {
       throw StateError('the original text did not come back: $answer');
+    }
+  });
+
+  pidroidTest('set_aside_retry', (tester) async {
+    // J68: a version PiDroid set aside is tried again from Settings. One that works runs; one that does not (the
+    // looping change `sourceLoopInstall` makes) stays set aside and the original code keeps running; one an update
+    // replaced offers no retry. The debug op `sourceSetAside` sets them aside.
+    await startApp(tester);
+    const why = 'a journey set it aside';
+    final good = (await waitGenerations(
+      tester,
+      (l) => l.isNotEmpty && !l.any((g) => g.active),
+      'edit_builtin left a version and the original code runs',
+    )).last.id;
+    await debugOp('sourceSetAside', {'generation': good, 'reason': why});
+
+    Finder row(int id) => find.byKey(ValueKey('generation-$id'));
+    Future<void> openPage() async {
+      await goTo(tester, 'Chat');
+      await openSettings(tester, "PiDroid's own code");
+    }
+
+    Future<void> shot(String name) async {
+      await tester.pump(const Duration(milliseconds: 500));
+      _log('INFO SHOT $name');
+      for (var i = 0; i < 15; i++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        await tester.pump();
+      }
+    }
+
+    await openPage();
+    await waitFor(tester, find.textContaining('Set aside: $why'));
+    await shot('set-aside-row');
+    await tap(tester, row(good));
+    await waitFor(tester, find.text(retryTitle));
+    await shot('dialog');
+    await tap(tester, find.widgetWithText(FilledButton, 'Try again'));
+    await waitGenerations(
+      tester,
+      (l) => l.any((g) => g.id == good && g.active && g.parked == null),
+      'the retried version runs',
+    );
+    await waitFor(tester, find.textContaining('running now'));
+    await shot('retried-running');
+    await tap(tester, find.text(originalCodeLabel));
+    await waitGenerations(
+      tester,
+      (l) => !l.any((g) => g.active),
+      'the original code runs again',
+    );
+    await settledBack(tester);
+
+    final bad = (await debugOp('sourceLoopInstall'))['generation']! as int;
+    await debugOp('sourceSetAside', {'generation': bad, 'reason': why});
+    await openPage();
+    await tap(tester, row(bad));
+    await tap(tester, find.widgetWithText(FilledButton, 'Try again'));
+    await withProgress(
+      'the retry that fails',
+      () => waitFor(
+        tester,
+        find.textContaining('could not start with this version'),
+        timeout: const Duration(minutes: 3),
+      ),
+    );
+    final after = await RustGateway().jsGenerations();
+    if (after.any((g) => g.active) ||
+        after.where((g) => g.id == bad).single.parked == null) {
+      throw StateError('after the failed retry: ${_generationsText(after)}');
+    }
+    await shot('retry-failed');
+    await settledBack(tester);
+
+    await debugOp('sourceSetAside', {
+      'generation': good,
+      'reason':
+          'it was made for the earlier PiDroid; generation $bad carries its '
+          'changes forward',
+    });
+    await openPage();
+    await waitFor(
+      tester,
+      find.textContaining('Carried forward into version $bad'),
+    );
+    await shot('replaced-row');
+    await tap(tester, row(good));
+    await tester.pump(const Duration(seconds: 1));
+    if (find.text(retryTitle).evaluate().isNotEmpty) {
+      throw StateError('a replaced version offers a retry');
     }
   });
 

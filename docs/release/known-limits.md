@@ -67,7 +67,6 @@ surprise you.
   long one. A bug report holds the whole conversation and PiDroid may miss secrets in it, so read it before you
   share it.
 - **Changes to PiDroid's own code can be lost.** A new change can drop earlier ones that it was not built on (the
-  approval card warns you), an approved change is dropped if it cannot be saved, and a version PiDroid sets aside
-  cannot be turned on again from Settings.
+  approval card warns you), and an approved change is dropped if it cannot be saved.
 - **A crash or power cut can repeat an action.** If it comes just after the AI did something, such as calling a
   server, the AI may do it again.

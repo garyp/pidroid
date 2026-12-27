@@ -502,6 +502,13 @@ Future<List<UiJsGeneration>> jsGenerations() =>
 Future<void> setJsGeneration({PlatformInt64? id}) =>
     RustLib.instance.api.crateUiApiSetJsGeneration(id: id);
 
+/// Turns generation `id` on, set aside or not, once the agent is idle. A version made for an earlier PiDroid is checked
+/// against this one first. Throws `invalid` for a generation that is gone or that an update replaced, and `failed` with
+/// the reason when it does not work: the code that ran before keeps running. With the agent not running the change
+/// applies at the next start.
+Future<void> retryJsGeneration({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateUiApiRetryJsGeneration(id: id);
+
 /// Answers skill proposal `id` (the Inbox's skill card): `add` writes exactly the files on the
 /// card to `/files/skills/<name>`, replacing the folder there, and turns the skill on; otherwise
 /// it is dismissed. Throws `invalid` for a proposal no longer waiting, or when the files written

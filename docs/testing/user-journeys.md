@@ -1119,6 +1119,18 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **When:** with the full run at a release, or alone for a change to the `git` or `github` tool, GitHub access or PiDroid's own
   source folder.
 
+### J68. A set-aside version is tried again
+
+- **Preconditions:** after J55, which leaves a working version of PiDroid's own code with the original code running.
+- **Steps:** the debug op `sourceSetAside` sets the version aside; in Settings → PiDroid's own code, tap it and **Try
+  again**. Back on the original code, install the looping change (`sourceLoopInstall`), set it aside and try it again.
+  Mark the first version replaced by an update and tap it.
+- **Expected:** the dialog says why it was set aside; the working version then runs. The looping one does not start: the
+  page says so, it stays set aside and the original code runs. The replaced row says "Carried forward into version N"
+  and offers nothing.
+- **Crosses:** UI (Settings) → core (`jsbuild/retry.rs`) → runtime restart.
+- **When:** with the full run at a release, or alone for a change to PiDroid's own code versions.
+
 ### The cold-start timing line
 
 Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_pipeline <b> ms, load <c2> ms),
@@ -1337,6 +1349,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J55 The assistant changes a line of PiDroid's own code | not (new in Phase 7; desktop `source_edit.rs`, `source_card.rs`, `source_install.rs`, widget test `source_card_test.dart`) | `ui:edit_builtin` |
 | J56 An edit that does not build never gets a card | not (new in Phase 7; desktop `candidate.rs` `syntax_error_never_reaches_smoke`, `source_edit.rs`) | `ui:broken_edit` |
 | J57 A change that loops at load falls back to the original code | not (new in Phase 7; desktop `source_install.rs` `looping_module_overlay_ends_on_the_base_with_an_inbox_item`) | `ui:looping_edit_watchdog` (hook: debug ops `sourceLoopInstall`, `sourceRestartAgent`); timing: `ui:cold_start_timing` |
+| J68 A set-aside version is tried again | not (new with the retry; desktop `jsbuild/retry.rs` tests) | `ui:set_aside_retry` (hook: debug op `sourceSetAside`) |
 | J58 A reminder fires in the background | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`, widget test `actions_test.dart`) | `ui:schedule_reminder_fires` |
 | J59 A remind-then-act schedule delivers its prompt on the tap | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`) | `ui:schedule_on_open_tap_delivers` |
 | J60 A reminder survives the app being killed before it is due | not (new with the `schedule` built-in) | `all/lifecycle` `schedule_survives_kill` |

@@ -82,6 +82,42 @@ fn normal_form(url: &str) -> Cow<'_, str> {
     }
 }
 
+/// The refusal for an id no kept generation has.
+fn gone() -> AppError {
+    AppError::Invalid(crate::jsbuild::InstallError::Gone.to_string())
+}
+
+/// A switch of PiDroid's own code that did not happen, as the UI takes it.
+fn switch_error(e: crate::jsbuild::InstallError) -> AppError {
+    use crate::jsbuild::InstallError;
+    match e {
+        InstallError::Gone | InstallError::Parked | InstallError::Replaced => {
+            AppError::Invalid(e.to_string())
+        }
+        e => AppError::Failed(e.to_string()),
+    }
+}
+
+/// A set-aside reason as Settings shows it: what did not start needs no saying where the cause follows.
+fn shown_reason(reason: String) -> String {
+    match reason.strip_prefix("it did not start: ") {
+        Some(cause) if !cause.is_empty() => cause.to_string(),
+        _ => reason,
+    }
+}
+
+/// What Settings says of a version an update replaced, from the reason it was set aside with.
+fn replaced_line(reason: &str) -> Option<String> {
+    use crate::jsbuild::Replaced;
+    Some(match crate::jsbuild::replaced_by(reason)? {
+        Replaced::CarriedInto(id) => format!("Carried forward into version {id}"),
+        Replaced::PartOfPiDroid => "All of its changes are now part of PiDroid".into(),
+        Replaced::CarriedOutsideCode => {
+            "Its changes were carried over; none of them is to PiDroid's own code".into()
+        }
+    })
+}
+
 impl App {
     /// The tool views (spec §7.6): the built-ins' ([`crate::a2ui::tool_views`], from the running build
     /// [`crate::jsbuild::Derived`]), then, while the agent runs, every installed version's, active
@@ -2520,7 +2556,8 @@ impl App {
                 id: g.id as i64,
                 created_ms: g.meta.created_ms as i64,
                 description: g.meta.description,
-                parked: g.parked,
+                replaced: g.parked.as_deref().and_then(replaced_line),
+                parked: g.parked.map(shown_reason),
                 active: g.active,
                 waiting: waiting == Some(g.id),
             })
@@ -2534,9 +2571,7 @@ impl App {
         use crate::jsbuild::InstallError;
         let id = match id {
             None => None,
-            Some(n) => Some(
-                u64::try_from(n).map_err(|_| AppError::Invalid(InstallError::Gone.to_string()))?,
-            ),
+            Some(n) => Some(u64::try_from(n).map_err(|_| gone())?),
         };
         let out = {
             // The env owns what it needs: the read guard is dropped before the (unbounded) wait for idle, so a
@@ -2556,10 +2591,38 @@ impl App {
                 }
             }
         };
-        out.map_err(|e| match e {
-            InstallError::Gone | InstallError::Parked => AppError::Invalid(e.to_string()),
-            e => AppError::Failed(e.to_string()),
-        })
+        out.map_err(switch_error)
+    }
+
+    /// Turns generation `id` on, set aside or not ([`crate::jsbuild::try_again`]); without an agent only the disk
+    /// changes. Trusted UI only.
+    pub async fn retry_js_generation(&self, id: i64) -> Result<(), AppError> {
+        let id = u64::try_from(id).map_err(|_| gone())?;
+        // As above: the read guard is dropped before the wait for idle.
+        let mut env = self.agent.read().await.as_ref().map(|a| a.install_env());
+        let mut offline = None;
+        if env.is_none() {
+            // No agent: only the disk changes, and no boot may read it half way. One that finished while the lock was
+            // waited for takes the switch instead.
+            let _boot = self.boot_lock.lock().await;
+            env = self.agent.read().await.as_ref().map(|a| a.install_env());
+            if env.is_none() {
+                let root = self.cfg.agent.data_dir.clone();
+                let done = tokio::task::spawn_blocking(move || {
+                    crate::jsbuild::try_again_offline(&root, id)
+                });
+                offline =
+                    Some(done.await.unwrap_or_else(|e| {
+                        Err(crate::jsbuild::InstallError::Disk(e.to_string()))
+                    }));
+            }
+        }
+        let out = match (env, offline) {
+            (_, Some(out)) => out,
+            (Some(env), None) => crate::jsbuild::try_again(&env, id).await,
+            (None, None) => unreachable!("one of the two ran"),
+        };
+        out.map_err(switch_error)
     }
 
     /// Makes `version` the active version of installed extension `name`, hot (a rollback or an

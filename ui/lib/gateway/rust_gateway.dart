@@ -383,6 +383,9 @@ class RustGateway implements Gateway {
   Future<void> setJsGeneration(int? id) => api.setJsGeneration(id: id);
 
   @override
+  Future<void> retryJsGeneration(int id) => api.retryJsGeneration(id: id);
+
+  @override
   Future<void> removeMcpServer(String name) => api.removeMcpServer(name: name);
 
   @override
