@@ -1,6 +1,6 @@
 ---
 id: pid-napj
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-27T11:01:14Z
@@ -26,3 +26,7 @@ AGENTS.md, 'Testing cadence', says what must pass before a merge, whether to wai
 **2026-12-27T11:02:23Z**
 
 Product ranking, 2026-12-27 (2.3.0 retrospective): in 2.4.0. P1. It needs the owner's answer; until then the coordinator merges, as the project instructions allow, after local checks pass.
+
+**2026-12-27T11:11:43Z**
+
+Owner, 2026-12-27: "Yeah that's fine. If local checks equivalent to what's in CI have already run then the thread can merge." Recorded in AGENTS.md, 'Testing cadence'.
