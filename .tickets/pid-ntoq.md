@@ -1,6 +1,6 @@
 ---
 id: pid-ntoq
-status: in_progress
+status: closed
 deps: [pid-2jly]
 links: []
 created: 2026-12-27T02:27:06Z
