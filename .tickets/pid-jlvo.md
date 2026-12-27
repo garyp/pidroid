@@ -45,3 +45,7 @@ A design, reviewed by the architect and with the owner's answers to the open que
 **2026-12-26T09:11:04Z**
 
 Owner, 2026-12-26, answering open question 4: 'I'm ok requiring a refactor of existing extensions. No need for supporting the older style.' Decided: once the new style ships, the old style is not supported. Existing extensions, the built-in ones included, are refactored to the new style; there is no compatibility layer. Coordinator's suggestion, not the owner's: when an installed old-style extension cannot load after the update, the app shows a clear notice that names it and says it must be rewritten for the new style. The release notes name the break (AGENTS.md, Data compatibility: a breaking change is said in the release notes).
+
+**2026-12-27T19:45:38Z**
+
+Architect's survey (pid-a2ta, section 3): decide here whether status-line is an extension with a declared slot or core.
