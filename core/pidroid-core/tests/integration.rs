@@ -55,6 +55,8 @@ mod codemode_process;
 #[cfg(feature = "test-hooks")]
 mod conversation_grants;
 #[cfg(feature = "test-hooks")]
+mod conversation_search;
+#[cfg(feature = "test-hooks")]
 mod conversations;
 mod crate_rules;
 #[cfg(feature = "test-hooks")]
