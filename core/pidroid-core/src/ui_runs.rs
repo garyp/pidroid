@@ -336,24 +336,13 @@ impl RunRoutes {
 
     /// Stores tool call `task_id`'s record, so it can show a dialog; a task that has a row
     /// keeps it. The empty token hash matches no route token.
-    pub(crate) fn record_call(
-        &self,
-        task_id: &str,
-        r: &RunRecord,
-    ) -> Result<(), PolicyError> {
+    pub(crate) fn record_call(&self, task_id: &str, r: &RunRecord) -> Result<(), PolicyError> {
         self.policy.with_tx(|tx| {
             tx.execute(
                 "INSERT OR IGNORE INTO ext_runs(task_id, ext, version, tool, conversation, \
                  thread, token_hash, notices, created_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', 0, 0)",
-                params![
-                    task_id,
-                    r.ext,
-                    r.version,
-                    r.tool,
-                    r.conversation,
-                    r.thread,
-                ],
+                params![task_id, r.ext, r.version, r.tool, r.conversation, r.thread,],
             )?;
             Ok(())
         })
@@ -1129,10 +1118,13 @@ pub fn read_live_runs(policy_db: &Path, conversation: &str) -> Result<Vec<String
     let Some(c) = open_read_only(policy_db)? else {
         return Ok(vec![]);
     };
-    let mut stmt =
-        c.prepare("SELECT task_id, tool FROM ext_runs WHERE conversation = ?1 ORDER BY created_ms")?;
+    let mut stmt = c.prepare(
+        "SELECT task_id, tool FROM ext_runs WHERE conversation = ?1 ORDER BY created_ms",
+    )?;
     let rows = stmt
-        .query_map([conversation], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .query_map([conversation], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
         .filter(|row| !matches!(row, Ok((_, tool)) if CallKind::of(tool) != CallKind::Run))
         .map(|row| row.map(|(task_id, _)| task_id));
     Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
@@ -1413,12 +1405,19 @@ mod tests {
         };
         assert_eq!(record.kind(), CallKind::Tool);
         routes.record_call("5", &record).unwrap();
-        routes.show_input("5", 1, &surface("q"), None, None, 0).unwrap();
+        routes
+            .show_input("5", 1, &surface("q"), None, None, 0)
+            .unwrap();
         let shown = read_custom_input(&db, "2").unwrap().unwrap();
-        assert_eq!((shown.run_id.as_str(), shown.ext.as_str()), ("5", "ask-user"));
+        assert_eq!(
+            (shown.run_id.as_str(), shown.ext.as_str()),
+            ("5", "ask-user")
+        );
         // Recorded and shown again (the call ran again), it is one dialog in its place.
         routes.record_call("5", &record).unwrap();
-        routes.show_input("5", 1, &surface("q"), None, None, 0).unwrap();
+        routes
+            .show_input("5", 1, &surface("q"), None, None, 0)
+            .unwrap();
         assert_eq!(routes.pending_input("5").unwrap(), Some(1));
         assert_eq!(routes.stored_runs().unwrap().len(), 1);
         assert_eq!(routes.stored_runs().unwrap()[0].kind, CallKind::Tool);
@@ -1442,8 +1441,12 @@ mod tests {
         routes
             .show_input("7", 1, &surface("a"), Some(" Pick\u{202E} "), None, 0)
             .unwrap();
-        routes.show_input("8", 1, &surface("b"), None, None, 0).unwrap();
-        routes.show_input("9", 1, &surface("c"), None, None, 0).unwrap();
+        routes
+            .show_input("8", 1, &surface("b"), None, None, 0)
+            .unwrap();
+        routes
+            .show_input("9", 1, &surface("c"), None, None, 0)
+            .unwrap();
         let shown = read_custom_input(&db, "2").unwrap().unwrap();
         assert_eq!((shown.run_id.as_str(), shown.n), ("7", 1));
         assert_eq!(shown.title.as_deref(), Some("Pick\u{FFFD}"));
@@ -1454,11 +1457,15 @@ mod tests {
         // Another conversation has its own.
         assert!(routes.is_shown("9", 1).unwrap());
         // Shown again (a rerun), it keeps its place.
-        routes.show_input("7", 1, &surface("a2"), None, None, 0).unwrap();
+        routes
+            .show_input("7", 1, &surface("a2"), None, None, 0)
+            .unwrap();
         assert_eq!(read_custom_input(&db, "2").unwrap().unwrap().run_id, "7");
         // Answered, the next request shows; the run's next dialog queues behind it.
         routes.clear_input("7", 1).unwrap();
-        routes.show_input("7", 2, &surface("a3"), None, None, 0).unwrap();
+        routes
+            .show_input("7", 2, &surface("a3"), None, None, 0)
+            .unwrap();
         assert_eq!(read_custom_input(&db, "2").unwrap().unwrap().run_id, "8");
         routes.clear_input("8", 1).unwrap();
         let next = read_custom_input(&db, "2").unwrap().unwrap();

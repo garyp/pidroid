@@ -4919,7 +4919,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.broker.clone(),
             settings.ext_tools.clone(),
             move |ext| {
-                if crate::jsbuild::derived::current().builtins.contains_key(ext) {
+                if crate::jsbuild::derived::current()
+                    .builtins
+                    .contains_key(ext)
+                {
                     // A call waiting on a built-in's dialog outlives an update of PiDroid.
                     return String::new();
                 }

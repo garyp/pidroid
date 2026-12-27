@@ -10,7 +10,9 @@ use crate::broker::path::{Match, Root, Verb};
 use crate::broker::{ApprovalAnswer, Grant, GrantKind, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
-use crate::ui::api::types::{UiQuestion, UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice};
+use crate::ui::api::types::{
+    UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion,
+};
 
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
