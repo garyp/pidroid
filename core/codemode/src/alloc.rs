@@ -1,7 +1,7 @@
 //! The VM's capped allocator: a copy of pidroid-runtime's `runtime::quickjs::CappedAllocator`
 //! (its twin; change both together), without the `Tripwire` that notes which extension was
-//! running at a refusal, which a codemode VM has no use for. This crate never depends on
-//! pidroid-core.
+//! running at a refusal, which a codemode VM has no use for. This crate does not depend on
+//! pidroid-runtime.
 
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::Arc;
