@@ -98,8 +98,10 @@ mod ext_provider_routes;
 #[cfg(feature = "test-hooks")]
 mod ext_retest;
 #[cfg(feature = "test-hooks")]
-mod ext_skills;
 #[cfg(feature = "test-hooks")]
+mod ext_secrets;
+#[cfg(feature = "test-hooks")]
+mod ext_skills;
 mod ext_store;
 #[cfg(feature = "test-hooks")]
 mod ext_tests;

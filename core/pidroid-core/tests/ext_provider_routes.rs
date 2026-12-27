@@ -78,6 +78,7 @@ fn binding(name: &str, origin: &str) -> SecretBinding {
         name: name.into(),
         origins: vec![origin.into()],
         auths: vec![AuthSlot {
+            user: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
         }],

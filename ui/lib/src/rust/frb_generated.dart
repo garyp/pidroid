@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1106190019;
+  int get rustContentHash => -80394368;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -158,6 +158,8 @@ abstract class RustLibApi extends BaseApi {
     required String platform,
   });
 
+  Future<List<UiDeclaredSecret>> crateUiApiDeclaredSecrets();
+
   Future<UiAgentChoice> crateUiApiDefaultAgent();
 
   Future<void> crateUiApiDeleteCustomProvider({required String name});
@@ -203,8 +205,6 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<List<UiGrant>> crateUiApiGrants();
-
-  Future<bool> crateUiApiHasGithubToken();
 
   Future<bool> crateUiApiHasPreupdateCopy();
 
@@ -318,6 +318,12 @@ abstract class RustLibApi extends BaseApi {
     bool? pinned,
   });
 
+  Future<void> crateUiApiSetDeclaredSecret({
+    required String name,
+    required String value,
+    required List<String> origins,
+  });
+
   Future<void> crateUiApiSetDefaultAgent({
     required String provider,
     required String modelId,
@@ -328,8 +334,6 @@ abstract class RustLibApi extends BaseApi {
     required String name,
     String? version,
   });
-
-  Future<void> crateUiApiSetGithubToken({required String token});
 
   Future<void> crateUiApiSetInstructions({required String text});
 
@@ -1030,7 +1034,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<UiAgentChoice> crateUiApiDefaultAgent() {
+  Future<List<UiDeclaredSecret>> crateUiApiDeclaredSecrets() {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
@@ -1039,6 +1043,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             generalizedFrbRustBinding,
             serializer,
             funcId: 20,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_ui_declared_secret,
+          decodeErrorData: sse_decode_ui_error,
+        ),
+        constMeta: kCrateUiApiDeclaredSecretsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateUiApiDeclaredSecretsConstMeta =>
+      const TaskConstMeta(debugName: "declared_secrets", argNames: []);
+
+  @override
+  Future<UiAgentChoice> crateUiApiDefaultAgent() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 21,
             port: port_,
           );
         },
@@ -1066,7 +1097,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -1101,7 +1132,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1131,7 +1162,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1158,7 +1189,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1186,7 +1217,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 26,
             port: port_,
           );
         },
@@ -1224,7 +1255,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1270,7 +1301,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1299,7 +1330,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1329,7 +1360,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1364,7 +1395,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1393,7 +1424,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 31,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1425,7 +1456,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1454,7 +1485,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1471,33 +1502,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateUiApiGrantsConstMeta =>
       const TaskConstMeta(debugName: "grants", argNames: []);
-
-  @override
-  Future<bool> crateUiApiHasGithubToken() {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 34,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_ui_error,
-        ),
-        constMeta: kCrateUiApiHasGithubTokenConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateUiApiHasGithubTokenConstMeta =>
-      const TaskConstMeta(debugName: "has_github_token", argNames: []);
 
   @override
   Future<bool> crateUiApiHasPreupdateCopy() {
@@ -2647,6 +2651,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateUiApiSetDeclaredSecret({
+    required String name,
+    required String value,
+    required List<String> origins,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(name, serializer);
+          sse_encode_String(value, serializer);
+          sse_encode_list_String(origins, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 73,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_ui_error,
+        ),
+        constMeta: kCrateUiApiSetDeclaredSecretConstMeta,
+        argValues: [name, value, origins],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateUiApiSetDeclaredSecretConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_declared_secret",
+        argNames: ["name", "value", "origins"],
+      );
+
+  @override
   Future<void> crateUiApiSetDefaultAgent({
     required String provider,
     required String modelId,
@@ -2662,7 +2703,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 73,
+            funcId: 74,
             port: port_,
           );
         },
@@ -2696,7 +2737,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 74,
+            funcId: 75,
             port: port_,
           );
         },
@@ -2716,34 +2757,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         debugName: "set_extension_active",
         argNames: ["name", "version"],
       );
-
-  @override
-  Future<void> crateUiApiSetGithubToken({required String token}) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(token, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 75,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_ui_error,
-        ),
-        constMeta: kCrateUiApiSetGithubTokenConstMeta,
-        argValues: [token],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateUiApiSetGithubTokenConstMeta =>
-      const TaskConstMeta(debugName: "set_github_token", argNames: ["token"]);
 
   @override
   Future<void> crateUiApiSetInstructions({required String text}) {
@@ -4113,6 +4126,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<UiDeclaredSecret> dco_decode_list_ui_declared_secret(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ui_declared_secret).toList();
+  }
+
+  @protected
   List<UiDeviceSource> dco_decode_list_ui_device_source(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ui_device_source).toList();
@@ -4744,6 +4763,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiDeclaredSecret dco_decode_ui_declared_secret(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return UiDeclaredSecret(
+      name: dco_decode_String(arr[0]),
+      label: dco_decode_String(arr[1]),
+      hint: dco_decode_opt_String(arr[2]),
+      origins: dco_decode_list_String(arr[3]),
+      hosts: dco_decode_String(arr[4]),
+      usedBy: dco_decode_list_String(arr[5]),
+      builtin: dco_decode_bool(arr[6]),
+      saved: dco_decode_bool(arr[7]),
+      savedNote: dco_decode_opt_String(arr[8]),
+    );
+  }
+
+  @protected
   UiDeviceSource dco_decode_ui_device_source(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -4852,8 +4890,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 18)
+      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return UiExtensionProposal(
       id: dco_decode_String(arr[0]),
       conversationId: dco_decode_opt_String(arr[1]),
@@ -4865,13 +4903,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       digest12: dco_decode_String(arr[7]),
       capabilities: dco_decode_list_ui_capability_change(arr[8]),
       providers: dco_decode_list_ui_provider_card(arr[9]),
-      files: dco_decode_list_ui_extension_file(arr[10]),
-      diff: dco_decode_String(arr[11]),
-      diffTruncated: dco_decode_i_64(arr[12]),
-      tests: dco_decode_String(arr[13]),
-      skills: dco_decode_list_ui_extension_skill(arr[14]),
-      skillNotes: dco_decode_list_String(arr[15]),
-      createdMs: dco_decode_opt_box_autoadd_i_64(arr[16]),
+      secrets: dco_decode_list_ui_provider_card(arr[10]),
+      files: dco_decode_list_ui_extension_file(arr[11]),
+      diff: dco_decode_String(arr[12]),
+      diffTruncated: dco_decode_i_64(arr[13]),
+      tests: dco_decode_String(arr[14]),
+      skills: dco_decode_list_ui_extension_skill(arr[15]),
+      skillNotes: dco_decode_list_String(arr[16]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[17]),
     );
   }
 
@@ -5582,8 +5621,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSourceProposal dco_decode_ui_source_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return UiSourceProposal(
       id: dco_decode_String(arr[0]),
       description: dco_decode_String(arr[1]),
@@ -5594,13 +5633,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       smoke: dco_decode_list_ui_smoke_step(arr[6]),
       appliesWhenIdle: dco_decode_bool(arr[7]),
       providers: dco_decode_list_ui_provider_card(arr[8]),
-      fromCommit: dco_decode_String(arr[9]),
-      commit: dco_decode_String(arr[10]),
-      messages: dco_decode_list_String(arr[11]),
-      outsideSrc: dco_decode_i_64(arr[12]),
-      createdMs: dco_decode_opt_box_autoadd_i_64(arr[13]),
-      leftOut: dco_decode_opt_String(arr[14]),
-      leftOutWaiting: dco_decode_bool(arr[15]),
+      secrets: dco_decode_list_ui_provider_card(arr[9]),
+      fromCommit: dco_decode_String(arr[10]),
+      commit: dco_decode_String(arr[11]),
+      messages: dco_decode_list_String(arr[12]),
+      outsideSrc: dco_decode_i_64(arr[13]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[14]),
+      leftOut: dco_decode_opt_String(arr[15]),
+      leftOutWaiting: dco_decode_bool(arr[16]),
     );
   }
 
@@ -6151,6 +6191,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <UiCustomModel>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_ui_custom_model(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<UiDeclaredSecret> sse_decode_list_ui_declared_secret(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <UiDeclaredSecret>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ui_declared_secret(deserializer));
     }
     return ans_;
   }
@@ -7184,6 +7238,31 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiDeclaredSecret sse_decode_ui_declared_secret(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_name = sse_decode_String(deserializer);
+    var var_label = sse_decode_String(deserializer);
+    var var_hint = sse_decode_opt_String(deserializer);
+    var var_origins = sse_decode_list_String(deserializer);
+    var var_hosts = sse_decode_String(deserializer);
+    var var_usedBy = sse_decode_list_String(deserializer);
+    var var_builtin = sse_decode_bool(deserializer);
+    var var_saved = sse_decode_bool(deserializer);
+    var var_savedNote = sse_decode_opt_String(deserializer);
+    return UiDeclaredSecret(
+      name: var_name,
+      label: var_label,
+      hint: var_hint,
+      origins: var_origins,
+      hosts: var_hosts,
+      usedBy: var_usedBy,
+      builtin: var_builtin,
+      saved: var_saved,
+      savedNote: var_savedNote,
+    );
+  }
+
+  @protected
   UiDeviceSource sse_decode_ui_device_source(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_path = sse_decode_String(deserializer);
@@ -7293,6 +7372,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_digest12 = sse_decode_String(deserializer);
     var var_capabilities = sse_decode_list_ui_capability_change(deserializer);
     var var_providers = sse_decode_list_ui_provider_card(deserializer);
+    var var_secrets = sse_decode_list_ui_provider_card(deserializer);
     var var_files = sse_decode_list_ui_extension_file(deserializer);
     var var_diff = sse_decode_String(deserializer);
     var var_diffTruncated = sse_decode_i_64(deserializer);
@@ -7311,6 +7391,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       digest12: var_digest12,
       capabilities: var_capabilities,
       providers: var_providers,
+      secrets: var_secrets,
       files: var_files,
       diff: var_diff,
       diffTruncated: var_diffTruncated,
@@ -8158,6 +8239,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_smoke = sse_decode_list_ui_smoke_step(deserializer);
     var var_appliesWhenIdle = sse_decode_bool(deserializer);
     var var_providers = sse_decode_list_ui_provider_card(deserializer);
+    var var_secrets = sse_decode_list_ui_provider_card(deserializer);
     var var_fromCommit = sse_decode_String(deserializer);
     var var_commit = sse_decode_String(deserializer);
     var var_messages = sse_decode_list_String(deserializer);
@@ -8175,6 +8257,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       smoke: var_smoke,
       appliesWhenIdle: var_appliesWhenIdle,
       providers: var_providers,
+      secrets: var_secrets,
       fromCommit: var_fromCommit,
       commit: var_commit,
       messages: var_messages,
@@ -8885,6 +8968,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ui_custom_model(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ui_declared_secret(
+    List<UiDeclaredSecret> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ui_declared_secret(item, serializer);
     }
   }
 
@@ -9740,6 +9835,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ui_declared_secret(
+    UiDeclaredSecret self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.label, serializer);
+    sse_encode_opt_String(self.hint, serializer);
+    sse_encode_list_String(self.origins, serializer);
+    sse_encode_String(self.hosts, serializer);
+    sse_encode_list_String(self.usedBy, serializer);
+    sse_encode_bool(self.builtin, serializer);
+    sse_encode_bool(self.saved, serializer);
+    sse_encode_opt_String(self.savedNote, serializer);
+  }
+
+  @protected
   void sse_encode_ui_device_source(
     UiDeviceSource self,
     SseSerializer serializer,
@@ -9829,6 +9941,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.digest12, serializer);
     sse_encode_list_ui_capability_change(self.capabilities, serializer);
     sse_encode_list_ui_provider_card(self.providers, serializer);
+    sse_encode_list_ui_provider_card(self.secrets, serializer);
     sse_encode_list_ui_extension_file(self.files, serializer);
     sse_encode_String(self.diff, serializer);
     sse_encode_i_64(self.diffTruncated, serializer);
@@ -10416,6 +10529,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_ui_smoke_step(self.smoke, serializer);
     sse_encode_bool(self.appliesWhenIdle, serializer);
     sse_encode_list_ui_provider_card(self.providers, serializer);
+    sse_encode_list_ui_provider_card(self.secrets, serializer);
     sse_encode_String(self.fromCommit, serializer);
     sse_encode_String(self.commit, serializer);
     sse_encode_list_String(self.messages, serializer);

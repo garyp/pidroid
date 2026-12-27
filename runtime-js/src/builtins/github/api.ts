@@ -1,13 +1,13 @@
 // One REST call to GitHub's API as the user's token. The token is the user's fine-grained GitHub token, sealed by Rust
-// and bound to `https://api.github.com` and `https://github.com` only (Settings → Secrets, `secrets/presets.rs`
-// `github_binding`). This code only ever holds egress's placeholder: the request carries
+// and bound to `https://api.github.com` and `https://github.com` only (Settings → Secrets; `pidroid.secrets` in
+// package.json). This code only ever holds egress's placeholder: the request carries
 // `authorization: Bearer pidroid-secret:github-token`, and Rust's egress swaps in the token on the wire, for those
 // origins and no other. The request is a plain `fetch` that names the tool call (`signal: context.abortSignal`), so the
 // normal `net` grants and cards apply.
 import type { Context } from "@earendil-works/chord/context";
 
 export const API = "https://api.github.com";
-/** What egress swaps for the token (the secret `github-token`, `secrets/presets.rs`). */
+/** What egress swaps for the token (the secret `github-token`, declared in package.json). */
 const TOKEN_PLACEHOLDER = "pidroid-secret:github-token";
 /** The most of a GitHub response read; every answer needed here is far smaller. */
 const MAX_RESPONSE_BYTES = 1024 * 1024;

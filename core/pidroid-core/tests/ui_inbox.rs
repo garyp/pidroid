@@ -1212,6 +1212,7 @@ async fn secrets_have_origin_paths() {
                         "http://127.0.0.1:8080".into(),
                     ],
                     auths: vec![AuthSlot {
+                        user: None,
                         header: "x-api-key".into(),
                         prefix: String::new(),
                     }],

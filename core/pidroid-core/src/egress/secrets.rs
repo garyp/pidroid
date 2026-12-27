@@ -8,7 +8,7 @@
 //! - the request origin is one of the binding's origins.
 //!
 //! A slot whose prefix is exactly `"Basic "` (case-sensitive) sends HTTP Basic credentials: the substituted value is
-//! `Basic <base64(GITHUB_BASIC_USER:<value>)>`, the form github.com's git smart-HTTP endpoints accept. Any other
+//! `Basic <base64(<user>:<value>)>` with the slot's user name ([`AuthSlot::basic_user`]). Any other
 //! prefix is kept as is, followed by the raw value.
 //!
 //! The substring `pidroid-secret:` anywhere else (method, URL, any other header name or value,
@@ -32,13 +32,12 @@ use super::{origin_of, EgressError, PROVIDER_TAG};
 /// Marks a placeholder; `pidroid-secret:<name>` stands for the secret bound as `<name>`.
 pub const PLACEHOLDER_MARKER: &str = "pidroid-secret:";
 
-/// The user name sent with a secret in a `"Basic "` slot. It is GitHub's convention (any non-empty name works with a
-/// token), and only the GitHub token's binding has a `"Basic "` slot; a binding for another service that used one would
-/// need its own user name.
-pub const GITHUB_BASIC_USER: &str = "x-access-token";
+/// The user name of a `"Basic "` slot that names none. A binding sealed without one was sent with this name, so it
+/// reads as this.
+pub const DEFAULT_BASIC_USER: &str = "x-access-token";
 
 /// The prefix that makes a slot send HTTP Basic credentials.
-const BASIC_PREFIX: &str = "Basic ";
+pub const BASIC_PREFIX: &str = "Basic ";
 
 /// Most header slots one binding has (C1: OpenRouter's `x-api-key` and `authorization`; A15:
 /// OpenCode's three).
@@ -51,6 +50,15 @@ pub struct AuthSlot {
     pub header: String,
     /// Text before the placeholder in the header value (e.g. `"Bearer "`), kept on substitution.
     pub prefix: String,
+    /// The user name a `"Basic "` slot sends with the value ([`Self::basic_user`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+impl AuthSlot {
+    pub fn basic_user(&self) -> &str {
+        self.user.as_deref().unwrap_or(DEFAULT_BASIC_USER)
+    }
 }
 
 /// Where a named secret may be sent. Sealed with its value in `keys/secrets.sealed`.
@@ -568,7 +576,7 @@ pub fn check_and_substitute(
         }
         h.value = if slot.prefix == BASIC_PREFIX {
             use base64::Engine as _;
-            let creds = format!("{GITHUB_BASIC_USER}:{secret}");
+            let creds = format!("{}:{secret}", slot.basic_user());
             format!(
                 "{BASIC_PREFIX}{}",
                 base64::engine::general_purpose::STANDARD.encode(creds)
@@ -605,8 +613,23 @@ mod tests {
 
     fn slot(header: &str, prefix: &str) -> AuthSlot {
         AuthSlot {
+            user: None,
             header: header.into(),
             prefix: prefix.into(),
+        }
+    }
+
+    /// A secret with a `Bearer ` and a `Basic ` slot toward two origins, as the `github-token` declaration of the
+    /// git built-ins binds it.
+    fn github_binding() -> SecretBinding {
+        SecretBinding {
+            name: "github-token".into(),
+            origins: vec!["https://api.github.com".into(), "https://github.com".into()],
+            auths: vec![
+                slot("authorization", "Bearer "),
+                slot("authorization", "Basic "),
+            ],
+            method: "api_key".into(),
         }
     }
 
@@ -752,7 +775,7 @@ mod tests {
     /// is refused before a byte is sent, with no value in the message.
     #[test]
     fn github_binding_is_bound_to_its_two_origins_only() {
-        let b = vec![(crate::secrets::github_binding(), "test-key".to_string())];
+        let b = vec![(github_binding(), "test-key".to_string())];
         let header = [("authorization", "Bearer pidroid-secret:github-token")];
         let mut ok = req(
             "https://api.github.com/repos/garyp/pidroid/pulls",
@@ -1127,7 +1150,7 @@ mod tests {
 
     /// A store's worth of bindings holding just the GitHub token `token`.
     fn github_with(token: &str) -> Vec<(SecretBinding, String)> {
-        vec![(crate::secrets::github_binding(), token.to_string())]
+        vec![(github_binding(), token.to_string())]
     }
 
     /// A `Basic ` slot sends `Basic base64("x-access-token:<value>")` to github.com.

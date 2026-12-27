@@ -32,6 +32,7 @@ pub use pidroid_convert_wire::BUNDLE_DEADLINE as BUNDLE_TIMEOUT;
 pub use cache::{BytecodeCache, CacheKey, CachedBuild};
 pub use candidate::{evaluate_candidate, CandidateEnv, CandidateReport, SmokeStep};
 pub use card::{card, SourceCard};
+pub(crate) use derived::derive_archive;
 pub use derived::{
     check_catalogs, Derived, DerivedError, DerivedRegistry, JsDerived, SkillFiles, CATALOG_REFUSAL,
 };

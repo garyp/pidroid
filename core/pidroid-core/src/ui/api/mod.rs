@@ -33,8 +33,8 @@ use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiCommand, UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo,
-    UiDeviceSource, UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
-    UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer,
+    UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant,
+    UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer,
     UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
     UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSlots,
     UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
@@ -1062,20 +1062,24 @@ pub async fn remove_secret(name: String) -> Result<(), UiError> {
     run(|app| async move { app.remove_secret(&name).await }).await
 }
 
-/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com` and (for git)
-/// `https://github.com`. Write-only: the token is moved into `Zeroizing` as the call's first step and never returned or
-/// logged. `invalid`: empty, over 8 KiB or not visible ASCII.
-pub async fn set_github_token(token: String) -> Result<(), UiError> {
-    run(|app| async move {
-        let token = zeroize::Zeroizing::new(token);
-        app.set_github_token(&token).await
-    })
-    .await
+/// The secrets built-ins and extensions declare (never their values).
+pub async fn declared_secrets() -> Result<Vec<UiDeclaredSecret>, UiError> {
+    run(|app| async move { app.declared_secrets().await }).await
 }
 
-/// Whether a GitHub token is saved (never the token).
-pub async fn has_github_token() -> Result<bool, UiError> {
-    run(|app| async move { app.has_github_token().await }).await
+/// Seals `value` as the declared secret `name`. `origins` are the destinations the page showed. Write-only: the
+/// value is moved into `Zeroizing` as the call's first step and never returned or logged. `invalid`: nothing
+/// declares `name`, the destinations differ, or the value is empty, over 8 KiB or not visible ASCII.
+pub async fn set_declared_secret(
+    name: String,
+    value: String,
+    origins: Vec<String>,
+) -> Result<(), UiError> {
+    run(|app| async move {
+        let value = zeroize::Zeroizing::new(value);
+        app.set_declared_secret(&name, &value, &origins).await
+    })
+    .await
 }
 
 /// The tool views (spec §7.6): the built-ins', embedded at build time, then every installed

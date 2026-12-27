@@ -56,6 +56,7 @@ impl ApiPreset {
             Self::GoogleGenerativeAi => ("x-goog-api-key", ""),
         };
         AuthSlot {
+            user: None,
             header: header.into(),
             prefix: prefix.into(),
         }
@@ -69,58 +70,5 @@ impl ApiPreset {
             auths: vec![self.slot()],
             method: "api_key".into(),
         }
-    }
-}
-
-/// The secret that holds the user's GitHub token: the `git` tool (to github.com) and the `github` tool (to the API)
-/// send the placeholder `pidroid-secret:github-token` and egress swaps in the token.
-pub const GITHUB_SECRET: &str = "github-token";
-/// The GitHub REST API origin: the token is sent as `Bearer` here.
-pub const GITHUB_ORIGIN: &str = "https://api.github.com";
-/// The origin of git's smart-HTTP traffic: the token is sent as `Basic` here.
-pub const GITHUB_GIT_ORIGIN: &str = "https://github.com";
-
-/// The binding of the GitHub token, to [`GITHUB_ORIGIN`] and [`GITHUB_GIT_ORIGIN`] and nowhere else. It has two
-/// `authorization` slots: `Bearer <token>` for the API, and `Basic base64(x-access-token:<token>)` for git over
-/// `github.com` (egress builds the Basic value; see the egress secrets module doc).
-pub fn github_binding() -> SecretBinding {
-    SecretBinding {
-        name: GITHUB_SECRET.into(),
-        origins: vec![GITHUB_ORIGIN.into(), GITHUB_GIT_ORIGIN.into()],
-        auths: vec![
-            AuthSlot {
-                header: "authorization".into(),
-                prefix: "Bearer ".into(),
-            },
-            AuthSlot {
-                header: "authorization".into(),
-                prefix: "Basic ".into(),
-            },
-        ],
-        method: "api_key".into(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn github_binding_is_bearer_for_the_api_and_basic_for_git() {
-        let b = github_binding();
-        assert_eq!(b.name, "github-token");
-        assert_eq!(b.placeholder(), "pidroid-secret:github-token");
-        assert_eq!(
-            b.origins,
-            vec![
-                "https://api.github.com".to_string(),
-                "https://github.com".to_string()
-            ]
-        );
-        assert_eq!(b.auths.len(), 2);
-        assert_eq!(b.auths[0].header, "authorization");
-        assert_eq!(b.auths[0].prefix, "Bearer ");
-        assert_eq!(b.auths[1].header, "authorization");
-        assert_eq!(b.auths[1].prefix, "Basic ");
     }
 }

@@ -984,6 +984,7 @@ async fn redirect_off_endpoint_strips_token_and_asks() {
                 name: "mcp-docs".into(),
                 origins: vec![ORIGIN.into()],
                 auths: vec![AuthSlot {
+                    user: None,
                     header: "authorization".into(),
                     prefix: "Bearer ".into(),
                 }],
@@ -1163,6 +1164,7 @@ async fn token_only_at_exact_endpoint() {
                 name: "mcp-docs".into(),
                 origins: vec![ORIGIN.into()],
                 auths: vec![AuthSlot {
+                    user: None,
                     header: "authorization".into(),
                     prefix: "Bearer ".into(),
                 }],
@@ -1673,6 +1675,7 @@ fn set_token(agent: &Agent, value: &str) {
                 name: "mcp-docs".into(),
                 origins: vec![ORIGIN.into()],
                 auths: vec![AuthSlot {
+                    user: None,
                     header: "authorization".into(),
                     prefix: "Bearer ".into(),
                 }],

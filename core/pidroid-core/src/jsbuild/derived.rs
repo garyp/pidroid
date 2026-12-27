@@ -13,6 +13,7 @@
 //! - The result is stored in the build's cache entry (`derived.json`, covered by its hash check) and set in the
 //!   [`DerivedRegistry`] before the extensions load, on every boot.
 
+use crate::ext::ExtSecretDecl;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -92,6 +93,9 @@ pub struct Derived {
     /// Each built-in's `pidroid.providers`, by built-in name, checked as an installed extension's are.
     /// A built-in that declares none has no entry.
     pub providers: BTreeMap<String, Vec<ExtProviderDecl>>,
+    /// Each built-in's `pidroid.secrets`, the same way. Built-ins that declare one name declare one destination.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, Vec<ExtSecretDecl>>,
     pub skills: Vec<SkillFiles>,
     /// The built-ins' `pidroid.renamedTools`: a tool's former name to its current one.
     #[serde(default)]
@@ -106,6 +110,31 @@ pub enum DerivedError {
     Catalog(String),
     #[error("{0}")]
     Invalid(String),
+}
+
+/// The static facts of the base archive `tgz` (a gzip tar of a build's tree): only the files
+/// [`pidroid_bundle::derive_static`] reads (`build-config.json` and the `package.json` files) are loaded.
+pub(crate) fn derive_archive(tgz: &[u8]) -> Result<pidroid_bundle::StaticDerived, String> {
+    use std::io::Read;
+    let mut files = BTreeMap::new();
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tgz));
+    for entry in archive.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry
+            .path()
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned();
+        if path == "build-config.json" || path.ends_with("/package.json") {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            files.insert(path, bytes);
+        }
+    }
+    pidroid_bundle::derive_static(&pidroid_bundle::Tree { files }).map_err(|e| e.to_string())
 }
 
 /// `ImportMap` names that can be bindings in a generated `export const { … }`.
@@ -320,6 +349,8 @@ impl Derived {
             providers.insert(name.to_owned(), decls);
         }
 
+        let secrets = crate::ext::secrets::builtin_declarations(&stat.secrets).map_err(invalid)?;
+
         // The skills.
         if js.skills.len() > MAX_SKILLS {
             return Err(invalid(format!(
@@ -378,6 +409,7 @@ impl Derived {
             tool_views: stat.tool_views,
             renamed_tools: stat.renamed_tools,
             providers,
+            secrets,
             skills: js.skills,
         })
     }
@@ -488,6 +520,7 @@ pub(crate) mod fixtures {
                 "alpha@1.0.0": { "look": { "displayName": "Look", "icon": "search", "summary": "{args.q}" } }
             }),
             providers: serde_json::json!({}),
+            secrets: serde_json::json!({}),
             versions: vec!["@x/y@1.2.3".into()],
         }
     }

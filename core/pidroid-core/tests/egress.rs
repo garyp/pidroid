@@ -38,6 +38,7 @@ fn binding(origins: &[&str], header: &str, prefix: &str) -> (SecretBinding, Stri
             name: "anthropic".into(),
             origins: origins.iter().map(|s| s.to_string()).collect(),
             auths: vec![AuthSlot {
+                user: None,
                 header: header.into(),
                 prefix: prefix.into(),
             }],
@@ -1603,6 +1604,7 @@ fn extra(origins: &[&str]) -> SecretBinding {
         name: "extra".into(),
         origins: origins.iter().map(|s| s.to_string()).collect(),
         auths: vec![AuthSlot {
+            user: None,
             header: "x-extra-key".into(),
             prefix: String::new(),
         }],

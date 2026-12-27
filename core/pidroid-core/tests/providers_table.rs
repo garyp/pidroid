@@ -211,6 +211,7 @@ fn oauth_method_overrides() {
             name: format!("provider-{}", row.id),
             origins: vec!["https://chatgpt.com".into()],
             auths: vec![AuthSlot {
+                user: None,
                 header: "authorization".into(),
                 prefix: "Bearer ".into(),
             }],

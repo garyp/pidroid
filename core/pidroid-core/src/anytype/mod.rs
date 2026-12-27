@@ -190,6 +190,7 @@ pub fn secret_binding(server: &str, addr: SocketAddr) -> SecretBinding {
         name: secret_name(server),
         origins: vec![format!("http://{addr}")],
         auths: vec![AuthSlot {
+            user: None,
             header: "authorization".into(),
             prefix: "Bearer ".into(),
         }],

@@ -159,10 +159,15 @@ async fn budget_reads_without_agent() {
     assert_eq!(b.usage_json, "{}");
 }
 
-/// The GitHub token is sealed whether or not the agent runs: `has_github_token` says it is saved, the
-/// sealed file never holds it in the clear, and a token the rule refuses stores nothing and is not echoed.
+/// The destinations of the secret the `git` and `github` built-ins declare.
+fn github_origins() -> Vec<String> {
+    vec!["https://api.github.com".into(), "https://github.com".into()]
+}
+
+/// A built-in's declared secret is offered and sealed whether or not the agent runs: it is shown saved, the sealed
+/// file never holds it in the clear, and a value the rule refuses stores nothing and is not echoed.
 #[tokio::test]
-async fn github_token_is_sealed_without_an_agent() {
+async fn a_declared_secret_is_sealed_without_an_agent() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _p) = app_with(
         config_without_key(dir.path(), NO_SERVER),
@@ -172,27 +177,46 @@ async fn github_token_is_sealed_without_an_agent() {
         within("start", app.start(false)).await,
         AppStatus::MissingKey
     );
-    assert!(!app.has_github_token().await.unwrap());
+    let declared = app.declared_secrets().await.unwrap();
+    let github = declared.iter().find(|s| s.name == "github-token").unwrap();
+    assert_eq!(github.origins, github_origins());
+    assert_eq!(github.hosts, "api.github.com and github.com");
+    assert_eq!(github.used_by, ["git", "github"]);
+    assert!(github.builtin && !github.saved);
+    let origins = github_origins();
     for bad in ["", "has a space", "caf\u{e9}", &"x".repeat(9000)] {
-        let e = app.set_github_token(bad).await.unwrap_err();
-        assert!(matches!(e, AppError::Mcp(_)), "{e:?}");
+        let e = app
+            .set_declared_secret("github-token", bad, &origins)
+            .await
+            .unwrap_err();
         assert!(bad.is_empty() || !e.to_string().contains(bad), "{e}");
     }
-    assert!(!app.has_github_token().await.unwrap());
-    within("save", app.set_github_token("test-key"))
-        .await
-        .unwrap();
-    assert!(app.has_github_token().await.unwrap());
+    // Destinations the page did not show, and a name nothing declares, save nothing.
+    for (name, shown) in [
+        ("github-token", &origins[..1]),
+        ("weather-key", &origins[..]),
+    ] {
+        let e = app
+            .set_declared_secret(name, "test-key", shown)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, AppError::Invalid(_)), "{e:?}");
+    }
+    assert!(!app.declared_secrets().await.unwrap()[0].saved);
+    within(
+        "save",
+        app.set_declared_secret("github-token", "test-key", &origins),
+    )
+    .await
+    .unwrap();
+    let github = app.declared_secrets().await.unwrap().remove(0);
+    assert!(github.saved);
+    assert_eq!(github.saved_note, None);
     let sealed = DataDir::open(dir.path().to_path_buf())
         .unwrap()
         .secrets_file();
     let bytes = std::fs::read(sealed).unwrap();
     assert!(!bytes.windows(8).any(|w| w == b"test-key"));
-    // Saving another replaces it.
-    within("replace", app.set_github_token("test-key-2"))
-        .await
-        .unwrap();
-    assert!(app.has_github_token().await.unwrap());
 }
 
 /// A process start (say the alarm recovering a kill) must not cancel the stored alarm or stop

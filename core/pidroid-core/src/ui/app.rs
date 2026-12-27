@@ -17,6 +17,7 @@ use crate::broker::capability::Mode;
 use crate::broker::Request;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
+use crate::egress::SecretBinding;
 use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
 use crate::media::{MediaError, MediaKind};
@@ -28,7 +29,7 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
-    UiConversationMeta, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
+    UiConversationMeta, UiDeclaredSecret, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
     UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
     UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiRendererMessage, UiRunNotice,
     UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal,
@@ -1726,7 +1727,12 @@ fn activation_error(e: AgentError) -> AppError {
 
 /// The card of proposal `id` from its stored JSON (Rust wrote it, [`crate::ext::propose`]);
 /// `None`, logged, if it does not parse.
-fn proposal_view(id: &str, card_json: &str, created_ms: i64) -> Option<UiExtensionProposal> {
+fn proposal_view(
+    id: &str,
+    card_json: &str,
+    created_ms: i64,
+    secrets: &SavedSecrets,
+) -> Option<UiExtensionProposal> {
     let card: ProposalCard = match serde_json::from_str(card_json) {
         Ok(c) => c,
         Err(e) => {
@@ -1762,6 +1768,7 @@ fn proposal_view(id: &str, card_json: &str, created_ms: i64) -> Option<UiExtensi
                 lines: p.lines,
             })
             .collect(),
+        secrets: secrets.cards(&card.secrets),
         files: card
             .files
             .into_iter()
@@ -1786,8 +1793,35 @@ fn proposal_view(id: &str, card_json: &str, created_ms: i64) -> Option<UiExtensi
     })
 }
 
+/// What the cards' secret lines depend on: the bindings of the saved values and the labels PiDroid's fields show.
+struct SavedSecrets {
+    bindings: Vec<SecretBinding>,
+    offered: Vec<crate::ext::secrets::DeclaredSecret>,
+}
+
+impl SavedSecrets {
+    fn cards(&self, entries: &[crate::ext::secrets::SecretCardEntry]) -> Vec<UiProviderCard> {
+        entries
+            .iter()
+            .map(|e| {
+                let name = &e.decl.name;
+                UiProviderCard {
+                    change: e.change.as_str().into(),
+                    lines: e.lines(
+                        self.bindings.iter().find(|b| &b.name == name),
+                        self.offered
+                            .iter()
+                            .find(|s| &s.decl.name == name)
+                            .map(|s| s.decl.label.as_str()),
+                    ),
+                }
+            })
+            .collect()
+    }
+}
+
 /// The Inbox's view of the source-change card (Rust built every field).
-fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
+fn source_view(c: &crate::jsbuild::SourceCard, secrets: &SavedSecrets) -> UiSourceProposal {
     UiSourceProposal {
         created_ms: c.created_ms,
         id: c.id.clone(),
@@ -1830,6 +1864,7 @@ fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
                 lines: p.lines.clone(),
             })
             .collect(),
+        secrets: secrets.cards(&c.secrets),
         from_commit: c.from_commit.clone(),
         commit: c.commit.clone(),
         messages: c.messages.clone(),
@@ -2296,28 +2331,59 @@ impl App {
         Ok(())
     }
 
-    /// Seals `token` as the GitHub token: the secret `github-token`, bound to `https://api.github.com` and
-    /// `https://github.com` (git) only ([`crate::secrets::github_binding`]). The `git` tool sends the
-    /// placeholder and egress swaps the token in; JS never holds it. Works whether or not the agent runs (a running
-    /// one uses it from its next request). Refused (the text never holds the token) when it is empty, over 8 KiB or
-    /// not visible ASCII.
-    pub async fn set_github_token(&self, token: &str) -> Result<(), AppError> {
-        crate::mcp::config::check_token(token)?;
+    /// The secrets built-ins and the extensions that are on declare, each with whether a value is saved. Never a
+    /// value. Works whether or not the agent runs.
+    pub async fn declared_secrets(&self) -> Result<Vec<UiDeclaredSecret>, AppError> {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
-        keys.set_token(crate::secrets::github_binding(), token, false)
+        let saved = keys.list()?;
+        Ok(keys
+            .declared_secrets()
+            .into_iter()
+            .map(|s| {
+                let binding = saved.iter().map(|(b, _)| b).find(|b| b.name == s.decl.name);
+                UiDeclaredSecret {
+                    hosts: crate::ext::secrets::hosts(&s.decl.origins),
+                    saved: binding.is_some(),
+                    saved_note: binding.and_then(|b| s.decl.stale_note(b)),
+                    name: s.decl.name,
+                    label: s.decl.label,
+                    hint: s.decl.hint,
+                    origins: s.decl.origins,
+                    used_by: s.used_by,
+                    builtin: s.builtin,
+                }
+            })
+            .collect())
     }
 
-    /// Whether a GitHub token is saved. Never the token.
-    pub async fn has_github_token(&self) -> Result<bool, AppError> {
+    /// Seals `value` as the declared secret `name`, bound as its declaration says: Rust builds the binding, and
+    /// `origins` (what the page showed) is only a check that the declaration is still the one the user read. The
+    /// extension's code sends the placeholder and egress swaps the value in; JS never holds it. Works whether or not
+    /// the agent runs. Refused (the text never holds the value) when nothing declares `name`, the destinations
+    /// differ, or the value is empty, over 8 KiB or not visible ASCII.
+    pub async fn set_declared_secret(
+        &self,
+        name: &str,
+        value: &str,
+        origins: &[String],
+    ) -> Result<(), AppError> {
+        crate::mcp::config::check_token(value)?;
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
-        Ok(keys
-            .list()?
-            .iter()
-            .any(|(b, _)| b.name == crate::secrets::GITHUB_SECRET))
+        let declared = keys
+            .declared_secrets()
+            .into_iter()
+            .find(|s| s.decl.name == name)
+            .ok_or_else(|| AppError::Invalid("No extension asks for this secret now.".into()))?;
+        if declared.decl.origins != origins {
+            return Err(AppError::Invalid(
+                "Where this secret is sent has changed. Check it and save again.".into(),
+            ));
+        }
+        keys.set_token(declared.decl.binding(), value, false)
     }
 
     /// The user's standing instructions (`<data>/config/instructions.md`); `""` when none are
@@ -2795,14 +2861,21 @@ impl App {
                 return;
             }
         };
-        let proposals = self.extension_views(agent);
         let bindings = agent.secret_bindings();
+        let secrets = SavedSecrets {
+            bindings: bindings.clone(),
+            offered: crate::ext::secrets::current_secrets(agent.extensions()),
+        };
+        let proposals = self.extension_views(agent, &secrets);
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
             notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
             extensions: proposals,
             skills: agent.skills().proposals(),
-            source: agent.source_proposals().card().map(|c| source_view(&c)),
+            source: agent
+                .source_proposals()
+                .card()
+                .map(|c| source_view(&c, &secrets)),
         };
         self.inbox.send_replace(Arc::new(inbox));
         let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
@@ -2817,19 +2890,20 @@ impl App {
     /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
     /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
     /// boot (they got the built-ins' alone while the agent was down).
-    fn extension_views(&self, agent: &Agent) -> Vec<UiExtensionProposal> {
+    fn extension_views(&self, agent: &Agent, secrets: &SavedSecrets) -> Vec<UiExtensionProposal> {
         let store = agent.extensions();
         let key = (Arc::as_ptr(store) as usize, store.generation());
         let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((ptr, generation, cards)) = cache.as_ref() {
-            if (*ptr, *generation) == key {
+        if let Some((ptr, generation, bindings, cards)) = cache.as_ref() {
+            // A card's secret lines say whether a value is saved.
+            if (*ptr, *generation) == key && *bindings == secrets.bindings {
                 return cards.clone();
             }
         }
         let cards: Vec<UiExtensionProposal> = match store.proposals() {
             Ok(p) => p
                 .iter()
-                .filter_map(|(id, card, created_ms)| proposal_view(id, card, *created_ms))
+                .filter_map(|(id, card, created_ms)| proposal_view(id, card, *created_ms, &secrets))
                 .collect(),
             Err(e) => {
                 log::error!(target: LOG, "reading the extension proposals: {e}");
@@ -2845,7 +2919,7 @@ impl App {
             }
             Err(e) => log::error!(target: LOG, "reading the installed extensions: {e}"),
         }
-        *cache = Some((key.0, key.1, cards.clone()));
+        *cache = Some((key.0, key.1, secrets.bindings.clone(), cards.clone()));
         cards
     }
 

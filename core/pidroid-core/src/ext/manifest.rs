@@ -10,11 +10,12 @@
 //!   "test": "./test.ts",
 //!   "capabilities": { "<tool>": [ <request template>, … ] },
 //!   "toolViews": { "<tool>": { "displayName": …, "icon": …, "summary": … } },
-//!   "providers": { "ext-<id>": { "name": …, "key": …, "origins": […] } }
+//!   "providers": { "ext-<id>": { "name": …, "key": …, "origins": […] } },
+//!   "secrets": { "<name>": { "label": …, "origins": […], "auth": […] } }
 //! }
 //! ```
 //!
-//! `providers` is [`super::providers`]'s.
+//! `providers` is [`super::providers`]'s, and `secrets` [`super::secrets`]'s.
 //!
 //! A request template ([`Template`]) is `{verb, path | file | url, method?, args?}` (Phase 6
 //! design "Extension manifests"): a canonical path, or `file` (a VFS path) or `url` (an
@@ -28,6 +29,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::providers::{parse_providers, ExtProviderDecl};
+use super::secrets::{parse_secrets, ExtSecretDecl};
 use super::snapshot::{check_path, snapshot_key};
 use crate::broker::path::{Root, Verb};
 use crate::broker::request::Request;
@@ -53,6 +55,9 @@ pub struct Manifest {
     /// `pidroid.providers` (empty when absent): the model providers the extension declares,
     /// checked by [`parse_providers`], in the order the object iterates (by id).
     pub providers: Vec<ExtProviderDecl>,
+    /// `pidroid.secrets` (empty when absent): the secrets the extension declares, checked by
+    /// [`parse_secrets`], by name.
+    pub secrets: Vec<ExtSecretDecl>,
     /// `pi.skills` as written (plan 2d Task 7), `Some` when `pi` lists any resource
     /// (`extensions`, `skills`, `prompts` or `themes`: upstream pi-coding-agent 1.8.0
     /// `hasManifestResourceFields`, `dist/core/package-manager.js` L490–492), so the package's
@@ -62,12 +67,13 @@ pub struct Manifest {
 }
 
 /// The keys `pidroid` may have.
-const PIDROID_KEYS: [&str; 5] = [
+const PIDROID_KEYS: [&str; 6] = [
     "extensions",
     "test",
     "capabilities",
     "toolViews",
     "providers",
+    "secrets",
 ];
 
 /// Parses and checks `package.json`. The error starts with the field it is about
@@ -139,6 +145,10 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
         None => Vec::new(),
         Some(v) => parse_providers(v)?,
     };
+    let secrets = match pidroid.get("secrets") {
+        None => Vec::new(),
+        Some(v) => parse_secrets(v)?,
+    };
     Ok(Manifest {
         name: name.to_owned(),
         version: version.to_owned(),
@@ -148,6 +158,7 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
         capabilities,
         tool_views,
         providers,
+        secrets,
         pi_skills,
     })
 }

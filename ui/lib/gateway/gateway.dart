@@ -374,13 +374,18 @@ abstract interface class Gateway {
   Future<List<UiSecret>> secrets();
   Future<void> removeSecret(String name);
 
-  /// Seals [token] as the GitHub token (`github-token`), sent only to api.github.com and, for git, github.com.
-  /// Write-only: the core never returns it. Throws [UiError] (`invalid`) for an empty or over-long token or one with
-  /// characters a token cannot have.
-  Future<void> setGithubToken(String token);
+  /// The secrets built-ins and extensions declare, each with its destinations and whether a value is saved (never
+  /// the value).
+  Future<List<UiDeclaredSecret>> declaredSecrets();
 
-  /// Whether a GitHub token is saved (never the token).
-  Future<bool> hasGithubToken();
+  /// Seals [value] as the declared secret [name]; [origins] are the destinations the page showed. Write-only: the
+  /// core never returns it. Throws [UiError] (`invalid`) when nothing declares [name], the destinations have
+  /// changed, or the value is empty, over-long or has characters a key cannot have.
+  Future<void> setDeclaredSecret(
+    String name,
+    String value,
+    List<String> origins,
+  );
 
   /// The MCP servers for Settings → MCP servers (plan 2e). Name, URL and description are the
   /// user's; `state`, `error` and the tools are the runtime's and the server's (untrusted).

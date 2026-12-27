@@ -18,6 +18,7 @@ use super::proposal::StagedSource;
 use crate::ext::proposal::{
     clean, diff_detail, provider_entries, Change, ProviderCardEntry, MAX_DESCRIPTION_CHARS,
 };
+use crate::ext::secrets::{secret_entries, ExtSecretDecl, SecretCardEntry};
 use std::collections::BTreeMap;
 
 /// Longest file path on the card, in characters.
@@ -116,6 +117,9 @@ pub struct SourceCard {
     /// The built-in model providers the change adds, changes or drops, in built-in then id order (the
     /// install card's provider entries; a declaration the change leaves alone is not listed).
     pub providers: Vec<ProviderCardEntry>,
+    /// The secrets the change adds, changes or drops in the built-ins' declarations.
+    #[serde(default)]
+    pub secrets: Vec<SecretCardEntry>,
     /// The shipped commit the change is against (the APK's), at most [`COMMIT_CHARS`] characters.
     pub from_commit: String,
     /// The proposed commit, at most [`COMMIT_CHARS`] characters.
@@ -140,6 +144,31 @@ pub struct LeftOut {
     pub description: String,
     /// It is not running: it waits to be checked against an updated PiDroid ([`super::reconcile::check_waiting`]).
     pub waiting: bool,
+}
+
+/// The secret entries of the candidate's built-in declarations against the running build's, by name over all the
+/// built-ins: a secret one of them drops while another still declares it is not dropped.
+fn secret_changes(candidate: Option<&Derived>) -> Vec<SecretCardEntry> {
+    let Some(new) = candidate else {
+        return Vec::new();
+    };
+    let by_name = |d: &Derived| -> Vec<ExtSecretDecl> {
+        d.secrets
+            .values()
+            .flatten()
+            .map(|s| (s.name.clone(), s.clone()))
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+            .collect()
+    };
+    secret_entries(
+        &by_name(&super::derived::current()),
+        Some(RUNNING_CODE),
+        &by_name(new),
+    )
+    .into_iter()
+    .filter(|e| e.change != Change::Same)
+    .collect()
 }
 
 /// What the running code calls itself in a provider entry's `Changed from …` line.
@@ -289,6 +318,7 @@ pub fn card(
             .collect(),
         applies_when_idle: true,
         providers: provider_changes(report.derived.as_ref()),
+        secrets: secret_changes(report.derived.as_ref()),
         from_commit: cut_chars(commit, COMMIT_CHARS),
         commit: cut_chars(&staged.proposed.commit, COMMIT_CHARS),
         messages: staged

@@ -6002,7 +6002,10 @@ describe("$name", () => {
     const file = 'src/builtins/git/index.ts';
     await startApp(tester);
     await ensureKey(tester);
-    await RustGateway().setGithubToken('dummy-token');
+    await RustGateway().setDeclaredSecret('github-token', 'dummy-token', const [
+      'https://api.github.com',
+      'https://github.com',
+    ]);
     final main = (await githubMockState(port))['refs'] as Map;
     await openNewConversation(tester);
 

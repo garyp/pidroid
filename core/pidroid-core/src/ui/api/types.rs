@@ -626,6 +626,8 @@ pub struct UiSourceProposal {
     pub applies_when_idle: bool,
     /// The built-in model providers the change adds, changes or drops.
     pub providers: Vec<UiProviderCard>,
+    /// The declared secrets' card entries, lines as [`UiProviderCard::lines`] (untrusted plain text).
+    pub secrets: Vec<UiProviderCard>,
     /// The first 12 characters of the commit of the build this change is made on (the APK's).
     pub from_commit: String,
     /// The first 12 characters of the proposed commit.
@@ -745,6 +747,8 @@ pub struct UiExtensionProposal {
     pub capabilities: Vec<UiCapabilityChange>,
     /// The model providers it declares (and those it drops), in id order.
     pub providers: Vec<UiProviderCard>,
+    /// The declared secrets' card entries, lines as [`UiProviderCard::lines`] (untrusted plain text).
+    pub secrets: Vec<UiProviderCard>,
     /// The snapshot's files, in path order.
     pub files: Vec<UiExtensionFile>,
     /// A unified diff against `previous`'s files (or of the new files, whole), capped.
@@ -1083,6 +1087,25 @@ pub struct UiSecret {
     /// Set for a provider's key (`provider-<id>`): the provider's display name, from the
     /// registry (trusted Rust text).
     pub provider: Option<String>,
+}
+
+/// A secret an extension declares, for Settings → Secrets' field. Never its value. `label` and `hint` are the
+/// extension's words (PiDroid's own when `builtin`); the rest is Rust's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDeclaredSecret {
+    pub name: String,
+    pub label: String,
+    pub hint: Option<String>,
+    /// The destinations, as [`crate::app::App::set_declared_secret`] takes them.
+    pub origins: Vec<String>,
+    /// The destinations as a sentence names them.
+    pub hosts: String,
+    /// The extensions that declare it.
+    pub used_by: Vec<String>,
+    pub builtin: bool,
+    pub saved: bool,
+    /// What to say when the saved value is not sent as the declaration says.
+    pub saved_note: Option<String>,
 }
 
 /// A custom provider as Settings → Providers saves it ([`crate::app::App::save_custom_provider`]).

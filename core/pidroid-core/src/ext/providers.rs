@@ -108,6 +108,7 @@ impl ExtProviderDecl {
             name: crate::providers::secret_name(&self.id),
             origins: key.origins.clone(),
             auths: vec![AuthSlot {
+                user: None,
                 header: key.header.clone(),
                 prefix: key.prefix.clone(),
             }],
@@ -533,6 +534,7 @@ mod tests {
         assert_eq!(
             binding.auths,
             [AuthSlot {
+                user: None,
                 header: "authorization".into(),
                 prefix: "Bearer ".into()
             }]
