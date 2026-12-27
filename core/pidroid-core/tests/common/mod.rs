@@ -310,7 +310,12 @@ pub fn config_without_default(dir: &Path, mock_origin: &str) -> AgentConfig {
 /// stamped, so the boot does not unpack (and seed) it again.
 pub fn without_prefilled_cache(dir: &Path) {
     let base = pidroid_core::jsbuild::install_base(dir).expect("install the base");
-    std::fs::remove_dir_all(base.dir.join("base-cache")).expect("remove base-cache/");
+    // Only a `pidroid-prefill`ed `runtime-js/dist` puts a `base-cache/` in the archive.
+    match std::fs::remove_dir_all(base.dir.join("base-cache")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("remove base-cache/: {e}"),
+    }
     for entry in std::fs::read_dir(dir.join("js/cache")).expect("the cache") {
         let path = entry.unwrap().path();
         if path.is_dir() {
