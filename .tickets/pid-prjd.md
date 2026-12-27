@@ -1,6 +1,6 @@
 ---
 id: pid-prjd
-status: open
+status: in_progress
 deps: [pid-xefg]
 links: []
 created: 2026-12-13T03:26:17Z
