@@ -74,20 +74,7 @@
       }
      }
     }
-   },
-   "checks": [
-    {
-     "condition": {
-      "@call": "required",
-      "args": {
-       "value": {
-        "@path": "/value"
-       }
-      }
-     },
-     "message": ""
-    }
-   ]
+   }
   },
   {
    "id": "send_label",

@@ -12,13 +12,13 @@ const CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json
 const MAX_OPTIONS = 6;
 
 /**
- * The question, a button per option, and a text field with Send, which an empty field disables. The model writes the
- * texts, never the components.
+ * The question, a button per option, and a text field with Send. The model writes the texts, never the components.
+ * Send has no check: a failing one shows its message in error red under the button before the user has typed.
  */
 export function surface(question: string, options: string[]) {
   const ids = options.map((_, i) => `option_${i}`);
-  const button = (id: string, label: string, event: object, more: object = {}) => [
-    { id, component: "Button", child: `${id}_label`, action: { event }, ...more },
+  const button = (id: string, label: string, event: object) => [
+    { id, component: "Button", child: `${id}_label`, action: { event } },
     { id: `${id}_label`, component: "Text", text: label },
   ];
   return {
@@ -33,9 +33,7 @@ export function surface(question: string, options: string[]) {
         label: options.length === 0 ? "Your answer" : "Or answer in your own words",
         value: { "@path": "/value" },
       },
-      ...button("send", "Send", { name: "send", context: { value: { "@path": "/value" } } }, {
-        checks: [{ condition: { "@call": "required", args: { value: { "@path": "/value" } } }, message: "" }],
-      }),
+      ...button("send", "Send", { name: "send", context: { value: { "@path": "/value" } } }),
     ],
     data: { value: "" },
   };
