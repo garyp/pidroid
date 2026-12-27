@@ -235,10 +235,11 @@ const TRACKER = '<a2ui>\nsurface("tracker")\nroot = Column([title])\ntitle = Tex
 const ADD_TWO = '<a2ui>\nsurface("tracker", update=true)\n$/tasks/1 = {"title":"Two","done":false}\n</a2ui>';
 
 test("renders_stored_by_2_3_0_rebuild", async () => {
-  // Wire messages as `render_ui` of 2.3.0 (`@a2ui/agent` 0.4.0) stored them. A render the state rejects is skipped, so
-  // updates of its surface would fail.
+  // Wire messages as `render_ui` of 2.3.0 (`@a2ui/agent` 0.4.0) stored them. `rebuildState` skips a render the state
+  // rejects, so each is applied here as it applies them, where a rejection throws.
   const renders = JSON.parse(fs.readFileSync("test/fixtures/a2ui-renders-2.3.0.json", "utf8"));
-  const { state } = await m.rebuildState(renders);
+  const state = m.createRenderState();
+  for (const messages of renders) state.markChecked(state.apply(messages));
   assert.deepEqual(m.compileUi(ADD_TWO, state).updatedIds, ["tracker"]);
   assert.deepEqual(m.compileUi('<a2ui>\nsurface("tracker", update=true)\ntitle = Text("My tasks")\n</a2ui>', state).updatedIds, ["tracker"]);
 });
