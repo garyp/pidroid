@@ -20,6 +20,7 @@
 //! | `policy/notices.jsonl` | `notices` naming the thread |
 //! | `policy/reports.jsonl` | Durable's `reports` about the thread or its tasks |
 //! | `surfaces/surfaces.jsonl` | `surfaces.db` `surfaces` pinned from the thread |
+//! | `runtime/limits.jsonl` | [`crate::limit_log`]: the latest runtime limits hit, app-wide, without content |
 //! | `manifest.json` | the build (`build`: [`super::debug_info`]), what it holds, and what was redacted |
 //!
 //! Pi Durable's `SqliteStorage` schema (the tables above are all of it, `pi-durable` 1.8.0 and
@@ -607,6 +608,8 @@ fn fill(
         )?;
     }
 
+    add_limits(r.root, zip, &mut written)?;
+
     let conversations: Vec<String> = scope.conversations.iter().map(|c| c.to_string()).collect();
     let (title, title_hits) = redactor.apply_title(r.title);
     for name in title_hits {
@@ -646,6 +649,27 @@ fn fill(
         bytes: 0,
         conversations: conversations_of(&scope),
     })
+}
+
+/// Writes the runtime-limit record, when there is one.
+fn add_limits(
+    root: &Path,
+    zip: &mut ZipWriter<Sink>,
+    written: &mut Written,
+) -> Result<(), String> {
+    const NAME: &str = "runtime/limits.jsonl";
+    let text = match std::fs::read(root.join(crate::limit_log::FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{NAME}: {e}")),
+    };
+    start(zip, NAME)?;
+    zip.write_all(&text).map_err(|e| e.to_string())?;
+    let rows = text.iter().filter(|b| **b == b'\n').count();
+    written
+        .files
+        .push(json!({"path": NAME, "rows": rows, "bytes": text.len()}));
+    Ok(())
 }
 
 fn conversations_of(scope: &Scope) -> Vec<String> {
@@ -954,6 +978,18 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{name}: {l}: {e}")))
             .collect()
+    }
+
+    #[test]
+    fn holds_the_runtime_limit_record() {
+        let f = fixture();
+        let record = "{\"limit\":\"heap\",\"call\":\"submit\"}\n";
+        std::fs::write(f.dir.path().join(crate::limit_log::FILE), record).unwrap();
+        let (res, out) = build(&f, "2", MAX_BUG_REPORT_BYTES);
+        res.unwrap();
+        let files = read_zip(&out);
+        assert_eq!(files["runtime/limits.jsonl"], record);
+        assert!(files["manifest.json"].contains("runtime/limits.jsonl"));
     }
 
     #[test]

@@ -1618,7 +1618,16 @@ fn runtime_child() -> impl Strategy<Value = RuntimeChild> {
             name
         }),
         (id(), text()).prop_map(|(id, name)| RuntimeChild::Load { id, name }),
-        proptest::option::of(text()).prop_map(|culprit| RuntimeChild::Limit { culprit }),
+        (
+            proptest::option::of(text()),
+            any::<bool>(),
+            proptest::option::of(any::<u64>())
+        )
+            .prop_map(|(culprit, cpu, heap_used)| RuntimeChild::Limit {
+                culprit,
+                cpu,
+                heap_used
+            }),
         Just(RuntimeChild::Alive),
         // A second answer to `Start`, the core's own build or not.
         prop_oneof![

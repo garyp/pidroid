@@ -53,6 +53,7 @@ frb_hidden! {
     pub mod images;
     pub mod zone;
     pub mod jsbuild;
+    mod limit_log;
     pub mod mcp;
     pub mod media;
     pub mod models;

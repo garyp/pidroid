@@ -26,6 +26,15 @@ pub use sandbox::{
     SandboxError, SandboxJob, SandboxLimits, SandboxRuntime, SANDBOX_HEAP_BYTES, SANDBOX_WALL,
 };
 
+/// What a runtime that hit a limit knows about it, for the bug report's record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitStats {
+    /// The CPU budget ran out (otherwise the heap cap was reached).
+    pub cpu: bool,
+    /// Bytes in use when the heap cap refused the last allocation; `None` for a CPU limit.
+    pub heap_used: Option<u64>,
+}
+
 /// Resource limits for one runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeLimits {
@@ -210,6 +219,10 @@ pub trait AgentRuntime: Send + Sync {
     /// function the watchdog stopped, or the one whose allocation was refused. `None` while it
     /// has hit none (also when it was poisoned otherwise).
     fn limit_culprit(&self) -> Option<Option<String>> {
+        None
+    }
+    /// `Some` once [`AgentRuntime::limit_culprit`] is.
+    fn limit_stats(&self) -> Option<LimitStats> {
         None
     }
     /// For a runtime that can die on its own (one in a child process, which a crash, the

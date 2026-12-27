@@ -23,7 +23,7 @@ use rquickjs::{
 
 use super::cpu::ThreadCpuClock;
 use super::{
-    HostFn, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS,
+    HostFn, LimitStats, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS,
     MAX_CALL_BYTES, MIN_BYTECODE_BYTES,
 };
 use crate::boundary::{BIGINT_TAG, BUF_TAG};
@@ -43,6 +43,8 @@ pub(super) struct Tripwire {
     oom_in_job: AtomicBool,
     /// Allocations the heap cap refused so far ([`Tripwire::heap_refused`]).
     heap_refusals: AtomicU64,
+    /// Bytes in use at the latest refused allocation.
+    heap_used: AtomicU64,
     /// Woken whenever `poisoned` is set, so commands whose JS was killed without settling the
     /// promise they await (an uncatchable error in a promise job) still end.
     notify: tokio::sync::Notify,
@@ -100,7 +102,8 @@ impl Tripwire {
     /// Called by [`CappedAllocator`] at each allocation it refuses: notes the installed
     /// extension on the JS stack, if any (the latest one wins; a refusal with no extension
     /// code running, such as [`Engine::heap_at_cap`]'s probe, changes nothing).
-    fn heap_refused(&self) {
+    fn heap_refused(&self, used: usize) {
+        self.heap_used.store(used as u64, Ordering::Relaxed);
         self.heap_refusals.fetch_add(1, Ordering::Relaxed);
         if let Some(ext) = self.ext_on_stack() {
             *self.heap_culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ext);
@@ -128,6 +131,15 @@ impl Tripwire {
         } else {
             None
         }
+    }
+
+    /// Which limit was hit, once one was.
+    pub(super) fn limit_stats(&self) -> Option<LimitStats> {
+        let cpu = self.cpu_cause();
+        (cpu || self.heap_cause.load(Ordering::Relaxed)).then(|| LimitStats {
+            cpu,
+            heap_used: (!cpu).then(|| self.heap_used.load(Ordering::Relaxed)),
+        })
     }
 
     /// The first frame of the JS stack, from the top, whose function was compiled from an
@@ -260,7 +272,7 @@ impl CappedAllocator {
     fn admit(&mut self, more: usize, freed: usize) -> bool {
         let used = self.used.load(Ordering::Relaxed).saturating_sub(freed);
         if used.saturating_add(more) > self.cap {
-            self.trip.heap_refused();
+            self.trip.heap_refused(used);
             return false;
         }
         self.collect_before_cap(used + more);
