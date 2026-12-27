@@ -1748,9 +1748,9 @@ class UiItem {
   /// for other kinds. Runtime-reported, like the rest.
   final bool redacted;
 
-  /// When a user item was sent, or an assistant item's response ended, in Unix
-  /// milliseconds; `None` for other kinds, and for an entry without a usable time.
-  /// Runtime-reported, like the rest.
+  /// When a user item was sent, an assistant item's or thinking item's response ended, or
+  /// a tool item's call finished, in Unix milliseconds; `None` for other kinds, an
+  /// unfinished call, and an entry without a usable time. Runtime-reported, like the rest.
   final PlatformInt64? atMs;
 
   /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`). An

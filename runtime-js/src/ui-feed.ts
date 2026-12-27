@@ -103,6 +103,8 @@ export type FeedEntry =
       isError: boolean;
       ext?: string;
       ver?: string;
+      /** When the tool finished (pi-ai's `timestamp`). */
+      atMs?: number;
       truncatedBytes?: number;
     };
 /**
@@ -598,6 +600,7 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
       ...(details === undefined ? {} : { details }),
       isError: m.isError,
       ...stamp,
+      ...sentAt(m),
       ...cut.field,
     };
   }

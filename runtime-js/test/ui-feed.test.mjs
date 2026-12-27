@@ -74,6 +74,7 @@ test("shapes_user_assistant_tool", () => {
       text: "Wrote 2 bytes[image]",
       details: { n: 2 },
       isError: false,
+      atMs: 1,
     },
   ]);
   assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain", atMs: 1 }]);
