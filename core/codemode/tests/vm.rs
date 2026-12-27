@@ -1442,6 +1442,30 @@ fn heap_bomb_is_out_of_memory() {
     assert_eq!(run_with("return 1", opts()).value(), json!(1));
 }
 
+/// Cyclic garbage does not count against the heap cap. QuickJS runs its collector when the heap
+/// passes 1.5 times what the last collection left, which can lie above the cap, and it never
+/// collects because an allocation failed.
+#[test]
+fn cyclic_garbage_is_collected_before_the_cap() {
+    // `hold(n)` keeps `n` MiB alive in reference cycles until it returns, so only the collector
+    // frees them.
+    let hold = "function hold(mib) {
+        const all = [];
+        for (let i = 0; i < mib; i++) { const o = { buf: new ArrayBuffer(1 << 20) }; o.self = o; all.push(o); }
+        return all.length;
+    }";
+    // Filling most of a 40 MiB heap, then filling it again. The sizes are ones where the
+    // engine's own collection points miss: its thresholds depend only on what was allocated.
+    let run = run_with(
+        &format!("{hold}\nhold(35); return hold(25);"),
+        Opts {
+            memory_limit_bytes: Some(40 << 20),
+            ..Opts::default()
+        },
+    );
+    assert_eq!(run.value(), json!(25));
+}
+
 /// An engine `InternalError` other than out of memory, thrown in a later job, crashes the run
 /// with its name and message.
 #[test]

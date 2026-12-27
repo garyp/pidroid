@@ -18,7 +18,7 @@ use rolldown_resolver::Resolver;
 use crate::config::BuildConfig;
 use crate::plugins::{
     join_relative, BrowserBuilds, ErrorSink, NodeShims, PidroidModules, PublicImports,
-    UnusedPrelude,
+    SourcePatches, UnusedPrelude,
 };
 use crate::treefs::{rel, show, TreeFs, ROOT};
 use crate::{BuildError, BuildOutput, ChunkReport, Tree};
@@ -441,6 +441,11 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
         NodeShims::new_shared(NodeShims {
             config: config.clone(),
         }),
+        SourcePatches::new_shared(SourcePatches {
+            config: config.clone(),
+            fs: fs.clone(),
+            errors: sink.clone(),
+        }),
         UnusedPrelude::new_shared(UnusedPrelude {
             config: config.clone(),
             fs: fs.clone(),
@@ -589,6 +594,11 @@ pub fn build_agent_module(
         }),
         NodeShims::new_shared(NodeShims {
             config: config.clone(),
+        }),
+        SourcePatches::new_shared(SourcePatches {
+            config: config.clone(),
+            fs: fs.clone(),
+            errors: sink.clone(),
         }),
         UnusedPrelude::new_shared(UnusedPrelude {
             config: config.clone(),

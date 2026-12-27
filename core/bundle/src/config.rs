@@ -33,6 +33,8 @@ pub struct BuildConfig {
     /// The `browser` builds of the packages `browserBuilds` names: a module's tree path, or a package's
     /// name as a bare import, to the tree path of the file the package's browser build uses in its place.
     pub browser_builds: BTreeMap<String, String>,
+    /// The text replacements made in dependencies' files.
+    pub patches: Vec<Patch>,
 }
 
 fn strings(v: &Value, key: &str) -> Result<Vec<String>, BuildError> {
@@ -90,6 +92,38 @@ fn browser_builds(
         }
     }
     Ok(out)
+}
+
+/// One text replacement in a dependency's file: `find`, which the file must hold exactly once, becomes `replace`.
+#[derive(Debug, Clone)]
+pub struct Patch {
+    pub file: String,
+    pub find: String,
+    pub replace: String,
+}
+
+fn patches(v: &Value) -> Result<Vec<Patch>, BuildError> {
+    let Some(list) = v.get("patches") else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .ok_or_else(|| bad("`patches` must be an array".into()))?;
+    list.iter()
+        .map(|p| {
+            let field = |key: &str| {
+                p.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| bad(format!("each patch needs a string `{key}`")))
+            };
+            Ok(Patch {
+                file: field("file")?,
+                find: field("find")?,
+                replace: field("replace")?,
+            })
+        })
+        .collect()
 }
 
 fn bad(msg: String) -> BuildError {
@@ -158,6 +192,7 @@ impl BuildConfig {
                 .ok_or_else(|| bad("`preludeMarker` must be a string".into()))?
                 .to_string(),
             browser_builds: browser_builds(tree, &strings(&v, "browserBuilds")?)?,
+            patches: patches(&v)?,
         })
     }
 

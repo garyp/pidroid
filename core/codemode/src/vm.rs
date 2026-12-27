@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -609,7 +609,9 @@ impl Vm {
         shared: Arc<Shared>,
         poster: SharedPoster,
     ) -> Result<Vm, String> {
-        let rt = Runtime::new_with_alloc(CappedAllocator::new(limits.heap_bytes))
+        let runtime_slot = Arc::new(AtomicPtr::default());
+        let allocator = CappedAllocator::new(limits.heap_bytes, runtime_slot.clone());
+        let rt = Runtime::new_with_alloc(allocator)
             .map_err(|e| format!("cannot create the codemode VM: {e}"))?;
         rt.set_max_stack_size(limits.stack_bytes);
         let polled = shared.clone();
@@ -644,6 +646,9 @@ impl Vm {
             )>(&rt)
         }
         .map_err(|e| format!("cannot create the codemode VM: {e}"))?;
+        // SAFETY: the context is live and locked for the duration of `with`.
+        let runtime = ctx.with(|ctx| unsafe { qjs::JS_GetRuntime(ctx.as_raw().as_ptr()) });
+        runtime_slot.store(runtime, Ordering::Relaxed);
         // `atob`/`btoa`, which upstream's `Intrinsics.ALL` includes and rquickjs has no marker for.
         let atob = ctx.with(|ctx| {
             // SAFETY: the context is live and locked for the duration of `with`.

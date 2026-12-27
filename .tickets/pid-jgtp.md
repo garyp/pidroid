@@ -27,3 +27,7 @@ PiDroid is on an rquickjs release whose engine passes quickjs-ng 0.19.0's tests,
 **2026-12-27T15:18:01Z**
 
 Product, 2026-12-27: moved to 2.5.0 when 2.4.0 was closed off. Not needed for the 2.4.0 release.
+
+**2026-12-27T19:45:23Z**
+
+2026-12-27: no newer release exists yet. crates.io's latest rquickjs and rquickjs-sys are both 0.15.0 (published 2026-11-27), so there is nothing to move to and no code changes. Of the two unreleased rquickjs fixes: neither stack limit PiDroid uses is above 16 MiB (the runtime sets none, the codemode VM 1 MiB); the lost scheduler wakeups are already worked around by Engine::flush (core/runtime/src/runtime/quickjs.rs), which the upstream fix may let us simplify. Waits on upstream.
