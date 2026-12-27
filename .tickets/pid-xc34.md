@@ -1,6 +1,6 @@
 ---
 id: pid-xc34
-status: open
+status: in_progress
 deps: []
 links: [pid-0ec5, pid-n7fh]
 created: 2026-12-18T15:03:36Z
