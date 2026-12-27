@@ -69,12 +69,12 @@
 ## Show only what the situation needs (owner, 2026-12-27)
 
 - As a general UI principle, show only what the user needs for the current situation, and keep irrelevant detail out
-  of the way. What the agent did under the hood (tool calls, their arguments and results, thinking, scripts) must
-  still be easy to reach, so a power user can investigate and check the agent's behaviour whenever they want to.
-- Prefer progressive disclosure: a quiet summary first, the list behind it, the details of one item behind that. Each
-  step is one tap, and nothing is removed, only folded.
-- Folding is for detail, never for what needs the user: approvals, questions, failures and anything waiting on them
-  stay visible without a tap.
+  of the way. What the agent did under the hood (the specific tool calls, their arguments and the like) must still be
+  easy to reach, so a power user can investigate and check the agent's behaviour whenever they want to.
+- Progressive disclosure is one way to do it, and the owner's own example: a run of tool calls folded into one line,
+  which opens to the list of slim tool calls, each of which opens to its details.
+- How the product manager applies it (not the owner's words): folding is for detail, not for what needs the user, so
+  approvals, questions, failures and anything waiting on the user stay visible without a tap.
 - Owner decision 37 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
   against it.
 

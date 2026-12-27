@@ -2,7 +2,7 @@
 id: pid-wqqs
 status: open
 deps: []
-links: []
+links: [pid-7zpp, pid-dtdj]
 created: 2026-12-27T16:22:22Z
 type: feature
 priority: 2
