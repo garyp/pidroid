@@ -1,6 +1,6 @@
 ---
 id: pid-nwc3
-status: in_progress
+status: closed
 deps: [pid-jcr9]
 links: []
 created: 2026-12-27T02:27:06Z
