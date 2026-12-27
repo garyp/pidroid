@@ -1433,6 +1433,14 @@ mod lifecycle {
         grant_note(&app).await;
         assert_eq!(mcp_grants(&app).await.len(), 1);
         let mcp = app.with_agent(async |a| a.mcp().clone()).await.unwrap();
+        // The opt-in restarts the runtime's session, whose `initialize` checks the port. The check
+        // has to be over before the bridge's answer changes: the fake bridge gives one origin for
+        // every tier, so a later check would pair the large tier's origin with the small path.
+        eventually_async("the new session", || async {
+            let s = one(&app).await;
+            s.state == "connected" && !s.tools.is_empty()
+        })
+        .await;
 
         host.script(code::OK, Some(&large.origin()), Some(KEY));
         within("tier", app.save_anytype_server(input("large", true, true)))
