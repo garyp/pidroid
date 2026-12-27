@@ -1,0 +1,85 @@
+# Send while a reply runs (pid-97de)
+
+Requirements and acceptance: ticket `pid-97de` (product manager, 2026-12-27). Status: design, for the architect's check.
+
+## What upstream already gives (pi-durable 1.12.0, the latest, checked 2026-12-27)
+
+README "Busy Conversations" and "Abort and Subagents":
+
+- A message submitted to a busy conversation is stored in the conversation's inbox (`pi.inbox`) by the admission
+  commit, and placed when the run answers (`whenBusy: "followUp"`, the default), one per turn, in order.
+- `Conversation.abort()` withdraws the queued inputs in the commit that marks the run and returns them.
+  `Submission.abort()` withdraws one.
+- `admit(tx, draft)` lets the host store its own state in the same commit as the admission.
+- With `afterFailedRun: "keep"` (PiDroid's setting), inputs queued behind a failed run stay in the inbox.
+
+`submit` in `harness-adapter.ts` already queues this way. What is missing: the inbox is not shown, the composer hides
+Send during its own send, and Stop drops the withdrawn messages.
+
+## Where a waiting message is kept
+
+The message itself stays in Durable's inbox. PiDroid adds one conversation document (`pidroid.composer-sends`),
+written in the admission commit: for each composer send, the submission id and the draft as composed (typed text,
+attachment paths, names and types, skill, prompt template and its hint). Nothing is shown before that commit.
+
+The inbox alone is not enough: its content is the built message (skill block, expanded prompt, attachment lines and
+images), and once a message is withdrawn it is gone. `abort()`'s return value lives only in memory, so a killed app
+or a discarded runtime would lose it.
+
+The feature is core (it needs the admission commit and the feed), in its own module `runtime-js/src/composer-sends.ts`.
+
+## What the UI is told
+
+The live feed carries, for the shown conversation, one row per entry of the document whose submission is not placed:
+
+| State | When | Shown as |
+|---|---|---|
+| `waiting` | in the inbox while a run works | the user's bubble at the end, quietly marked, with Take back |
+| `notSent` | in the inbox with no run (the run failed) | "Not sent", with Retry and Take back |
+| `returned` | withdrawn, by any path | not a bubble: it goes back to the composer |
+
+Entries whose submission was placed are dropped from the document.
+
+## What Stop returns
+
+Stop itself returns nothing new. The composer takes every `returned` row instead, so Stop, Take back, a discarded
+runtime, a restart and the other abort paths (outdated runs, Inbox "Stop them") all share one route:
+
+1. Put the rows' drafts, in send order, before the composer's current text; merge attachments.
+2. Store the composer draft.
+3. Tell the runtime to forget those entries.
+
+A process death between 2 and 3 can put a message in the composer twice. It never loses one. A conversation that is
+not on screen gets its messages back when it is next opened.
+
+- Take back calls `Submission.abort()`. `already_placed` leaves the message where it is and says it was sent.
+- Retry is the existing `retryConversation`, which places the kept inputs first.
+- The pending `submit` call of a withdrawn message ends as stopped, not as a failure, so the composer does not also
+  restore it.
+- A send refused before admission is merged back the same way, also when something new has been typed since.
+
+## Composer
+
+Send stays beside Stop whenever the conversation is busy, including during the composer's own sends; several sends
+can be pending. Extension commands run at once, as today, and are not queued. Approvals, questions and run dialogs
+behave as today.
+
+## Choices for the product manager
+
+1. Returned messages with different skills or prompt templates: the composer holds one of each. The earliest
+   message's stay as chips, and a notice names any other that was dropped.
+2. More than the attachment limit after a merge: all are kept, and Send is refused until some are removed.
+3. Commands run at once during a reply, as today.
+
+## Not covered
+
+- Surface actions, extension `sendUserMessage` and scheduled prompts queued in the inbox are not shown or returned;
+  Stop treats them as today.
+- A message queued by 2.4.0 and still waiting at the update has no document entry, so it behaves as in 2.4.0.
+- The composer is cleared at the tap, before the admission commit, as today. A process death in that gap loses
+  the message.
+
+## Tests
+
+Runtime: queue, order, Stop, Take back, failed run, reopen with a waiting and a returned message. Rust: the discard
+path. Flutter: composer buttons, merge order, rows. Emulator: the ticket's acceptance list.
