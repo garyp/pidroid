@@ -95,6 +95,18 @@ async function* messages(
   } while (cursor !== undefined);
 }
 
+/** `all` without the turn in progress: its last user message and what follows. */
+async function* settled(all: AsyncIterable<Message>): AsyncGenerator<Message> {
+  let turn: Message[] = [];
+  for await (const message of all) {
+    if (message.who === "User") {
+      yield* turn;
+      turn = [];
+    }
+    turn.push(message);
+  }
+}
+
 /** `index` moved back so that it does not split a surrogate pair of `text`. */
 function boundary(text: string, index: number): number {
   const code = text.charCodeAt(index - 1);
@@ -124,9 +136,12 @@ async function search(api: ToolExecutionApi, query: string, context: Context): P
     }
     // Only what matches after scrubbing counts: a match on raw text would confirm guesses at a saved key.
     const title = await redactTitle(conversation.title);
-    let match: string | undefined = pattern.test(title) ? "(the title matches)" : undefined;
+    // In this conversation the request being answered holds the phrase, and so can the title made from it.
+    const current = conversation.id === String(api.conversationId);
+    let match: string | undefined = !current && pattern.test(title) ? "(the title matches)" : undefined;
     if (match === undefined) {
-      for await (const message of messages(api, conversation.id, context, chars => (budget -= chars))) {
+      const all = messages(api, conversation.id, context, chars => (budget -= chars));
+      for await (const message of current ? settled(all) : all) {
         if (pattern.test(message.text)) {
           // Scrubbed whole and then cut, so an excerpt never holds part of a key.
           const clean = await scrub(message.text);

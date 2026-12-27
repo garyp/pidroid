@@ -111,6 +111,19 @@ test("search_returns_at_most_ten_newest_first_and_says_more_exist", async () => 
   await s.harness.close(ctx);
 });
 
+test("a_search_does_not_find_the_request_that_started_it", async () => {
+  const s = await setup();
+  const now = await s.open();
+  await s.harness.commit(tx => m.touch(tx, String(now.id), "find quince"), ctx);
+  // The turn in progress and the title made from it hold the phrase.
+  assert.match((await s.call(now, "search_conversations", { query: "look" })).text, /No past conversation/);
+  await s.say(now, "the quince is ripe", "yes");
+  const r = await s.call(now, "search_conversations", { query: "quince" });
+  assert.ok(r.text.includes("User: the quince is ripe"), r.text);
+  assert.ok(!r.text.includes("the title matches"), r.text);
+  await s.harness.close(ctx);
+});
+
 test("read_pages_what_was_said_and_nothing_else", async () => {
   const s = await setup();
   const old = await s.open();

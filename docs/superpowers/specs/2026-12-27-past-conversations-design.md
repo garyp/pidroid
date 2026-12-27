@@ -42,7 +42,8 @@ extension can read transcripts through `Tx` (owner decision 13).
 
 - Search and read both ask; once by default, with lasting choices per action. The lasting text says it covers every
   past conversation.
-- Scope, content and limits are as above; the current conversation is included.
+- Scope, content and limits are as above; the current conversation is included. A search passes over its title and the
+  turn in progress, so that it does not find the request that started it.
 - The card says that what is read is sent to the model this conversation uses, which may be another provider than the
   one the old conversation used.
 - The card names a conversation by the title the Chats list shows, renames included.
