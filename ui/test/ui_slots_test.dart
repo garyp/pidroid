@@ -97,16 +97,21 @@ void main() {
   test('app_data_status_line_parts', () {
     Map<String, Object?> conv(Map<String, Object?> d) =>
         d['conversation']! as Map<String, Object?>;
-    final none = conv(appData(null, busy: false, loaded: true));
+    final none = conv(
+      appData(null, conversationId: '1', busy: false, loaded: true),
+    );
     expect(none['folderPrefix'], '');
     expect(none['statsSuffix'], '');
     expect(none['modelLabel'], 'Choose model');
-    final loading = conv(appData(null, busy: false, loaded: false));
+    final loading = conv(
+      appData(null, conversationId: '1', busy: false, loaded: false),
+    );
     expect(loading['modelLabel'], 'Loading model…');
     expect(loading['statusSpoken'], 'Loading model…');
     final some = conv(
       appData(
         chatAgent(folder: '/files/repos/pidroid'),
+        conversationId: '1',
         busy: false,
         loaded: true,
       ),
@@ -119,8 +124,34 @@ void main() {
       '12.3k of 1M context tokens used',
     );
     expect(
-      conv(appData(chatAgent(), busy: false, loaded: true))['folderPrefix'],
+      conv(
+        appData(chatAgent(), conversationId: '1', busy: false, loaded: true),
+      )['folderPrefix'],
       '',
+    );
+  });
+
+  test('app_data_leaves_out_the_conversations_own_folder', () {
+    const folder = '/workspace/conversations/2026-12-27-14';
+    Map<String, Object?> of(String id, String folder) =>
+        appData(
+              chatAgent(folder: folder),
+              conversationId: id,
+              busy: false,
+              loaded: true,
+            )['conversation']!
+            as Map<String, Object?>;
+    final own = of('14', folder);
+    expect(own['folder'], folder);
+    expect(own['folderName'], '');
+    expect(own['folderPrefix'], '');
+    expect(own['statusSpoken'], isNot(contains('folder')));
+    // Another conversation's folder, one inside its own and one the user made are named.
+    expect(of('4', folder)['folderPrefix'], '2026-12-27-14 · ');
+    expect(of('14', '$folder/sub')['folderPrefix'], 'sub · ');
+    expect(
+      of('14', '/workspace/conversations/notes-14')['folderPrefix'],
+      'notes-14 · ',
     );
   });
 
@@ -132,6 +163,7 @@ void main() {
           contextTokens: tokens,
           contextWindow: window,
         ),
+        conversationId: '1',
         busy: false,
         loaded: true,
       );

@@ -16,3 +16,9 @@ The conversation-folder design (docs/superpowers/specs/2026-12-15-pidroid-v2-con
 
 A conversation whose folder was deleted shows it struck through with 'missing' in the Folder row; picking another folder works.
 
+
+## Notes
+
+**2026-12-27T11:51:18Z**
+
+A conversation's own folder (/workspace/conversations/<date>-<conversation id>, pid-xr3w) is made again the next time a tool or prompt section uses it, so never show it as missing.

@@ -223,6 +223,36 @@ void main() {
     );
   });
 
+  testWidgets('own_folder_shows_in_the_row_and_not_in_the_stats_line', (
+    tester,
+  ) async {
+    const own = '/workspace/conversations/2026-12-27-1';
+    final gateway = FakeGateway()..modelsResult = [haikuModel];
+    await pumpStatusChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent(folder: own)),
+    );
+    expect(statsText('Claude Haiku 5.5 · thinking off · 1%'), findsOneWidget);
+    await tester.tap(statusTap());
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Folder'));
+    await tester.pumpAndSettle();
+    // The dialog checks it, and `/workspace` stays a choice.
+    final inDialog = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(ListTile, own),
+    );
+    expect(
+      find.descendant(of: inDialog, matching: find.byIcon(Icons.check)),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('/workspace'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setConversationFolder(1, /workspace)'));
+  });
+
   testWidgets('folder_typed_and_refused_keeps_the_dialog', (tester) async {
     const refused = UiError(
       code: 'invalid',

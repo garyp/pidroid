@@ -81,8 +81,8 @@ class _AgentLine extends StatelessWidget {
 ///
 /// Above the models, a **Folder** row shows the conversation's folder (`/workspace` when
 /// [current] has none) and changes it ([Gateway.setConversationFolder]) through
-/// [_FolderDialog]. A new conversation starts in `/workspace`; the user picks its folder here
-/// before the first send.
+/// [_FolderDialog]. A new conversation starts in a folder of its own; the user picks another
+/// here.
 Future<void> showModelPicker(
   BuildContext context,
   Gateway gateway,
@@ -119,7 +119,7 @@ String? _contextUsed(UiChatAgent? agent) {
   return 'Context used: ${formatTokens(tokens)}$of tokens';
 }
 
-/// The folder a conversation runs in when none is chosen.
+/// The folder all conversations share: that of a conversation Rust reports no folder for.
 const defaultFolder = '/workspace';
 
 /// Settings' picker for the default new conversations start from (owner answer A1): as
@@ -789,7 +789,8 @@ class _ModelSheetState extends State<_ModelSheet> {
 }
 
 /// The folder picker: [current] checked among `/workspace` and the clones under
-/// `/files/repos` ([Gateway.folderChoices]) and the `/shared` trees ([Host.folders]), then
+/// `/files/repos` ([Gateway.folderChoices]) and the `/shared` trees ([Host.folders]), or above
+/// them when it is none of these (the conversation's own folder, a typed one), then
 /// `Other folder…`, a path typed under `/workspace`, `/files` or a `/shared` tree. A pick is
 /// applied at once ([apply]); the dialog closes with the folder Rust stored, or stays open with
 /// Rust's message when it is refused (a busy conversation too). While a pick is applied, the
@@ -848,8 +849,12 @@ class _FolderDialogState extends State<_FolderDialog> {
       _error ??= e is UiError ? e.message : '$e';
     }
     if (mounted) {
+      final choices = [...own, for (final name in shared) '/shared/$name'];
       setState(
-        () => _choices = [...own, for (final name in shared) '/shared/$name'],
+        () => _choices = [
+          if (!choices.contains(widget.current)) widget.current,
+          ...choices,
+        ],
       );
     }
   }

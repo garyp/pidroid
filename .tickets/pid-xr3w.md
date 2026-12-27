@@ -1,8 +1,8 @@
 ---
 id: pid-xr3w
-status: in_progress
+status: closed
 deps: []
-links: [pid-j4j6, pid-zb5j, pid-vys6]
+links: [pid-j4j6, pid-zb5j, pid-vys6, pid-9nrj]
 created: 2026-12-27T11:29:00Z
 type: feature
 priority: 2
@@ -43,3 +43,9 @@ The product manager recommends 2.4.0 as a small lane. The architect agrees it is
 
 A new conversation starts in its own folder as described under Proposed, existing conversations stay in /workspace, and no lasting permission is widened.
 
+
+## Notes
+
+**2026-12-27T11:51:18Z**
+
+Built: runtime-js/src/conversation-folder.ts; plan and decisions in docs/superpowers/plans/2026-12-27-conversation-own-folder.md. Deleting the folder with its conversation is pid-j4j6.

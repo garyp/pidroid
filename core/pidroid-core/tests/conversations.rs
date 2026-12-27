@@ -869,3 +869,149 @@ async fn unresolvable_rows_replaced() {
     assert_eq!(transcript_of(&app, &id).await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// Conversation `id`'s folder, as the app shows it.
+async fn folder(app: &App, id: &str) -> String {
+    within("open", app.open_conversation(id)).await.unwrap();
+    shown(app, id).await;
+    let mut live = app.watch_live();
+    let l = until("the agent", &mut live, |l| l.agent.is_some()).await;
+    let agent = l.agent.as_ref().unwrap();
+    agent.folder.clone().unwrap_or("/workspace".into())
+}
+
+/// Whether `folder` is `/workspace/conversations/<date>-<id>`.
+fn is_own(folder: &str, id: &str) -> bool {
+    folder
+        .strip_prefix("/workspace/conversations/")
+        .and_then(|name| name.strip_suffix(&format!("-{id}")))
+        .is_some_and(|date| date.parse::<jiff::civil::Date>().is_ok())
+}
+
+/// Runs a turn of conversation `id` in which the model makes one tool call, and returns the call's
+/// result text.
+async fn turn_in(app: &App, id: &str) -> String {
+    within("open", app.open_conversation(id)).await.unwrap();
+    let out = within("submit", app.submit_text("go", vec![])).await;
+    assert_eq!(out.unwrap(), SubmitOutcome::Answered);
+    let out = app
+        .with_agent(async |a| {
+            a.debug_call("agent", "debugToolResults", &json!([id]).to_string())
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let results: Vec<String> = serde_json::from_str(&out).unwrap();
+    results.last().expect("a tool result").clone()
+}
+
+/// A server whose model makes one of `calls` per turn, in order.
+async fn calling(calls: &[(&str, serde_json::Value)]) -> ScriptedServer {
+    let scripts = calls
+        .iter()
+        .flat_map(|c| {
+            let call = common::tool_calls_sse(std::slice::from_ref(c));
+            [script(&call), script(HELLO)]
+        })
+        .collect();
+    ScriptedServer::start(vec![("/v1/messages", scripts)]).await
+}
+
+#[tokio::test]
+async fn each_new_conversation_works_in_its_own_folder() {
+    let write = |text: &str| ("write", json!({"path": "notes.md", "content": text}));
+    let server = calling(&[write("one"), write("two")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let disk = |folder: &str| dir.path().join("vfs").join(&folder[1..]);
+    let grants = within("grants", app.grants()).await.unwrap().len();
+
+    // The one boot creates, and one the user starts.
+    let second = within("new", app.new_conversation(None)).await.unwrap();
+    let folders = [folder(&app, FIRST).await, folder(&app, &second).await];
+    assert!(is_own(&folders[0], FIRST), "{folders:?}");
+    assert!(is_own(&folders[1], &second), "{folders:?}");
+    assert!(folders.iter().all(|f| disk(f).is_dir()), "{folders:?}");
+
+    // The same relative name is a file of its own in each, and neither write asks the user.
+    turn_in(&app, FIRST).await;
+    turn_in(&app, &second).await;
+    let read = |f: &str| std::fs::read_to_string(disk(f).join("notes.md")).unwrap();
+    assert_eq!([read(&folders[0]), read(&folders[1])], ["one", "two"]);
+    assert_eq!(
+        within("grants", app.grants()).await.unwrap().len(),
+        grants,
+        "a permission was added"
+    );
+
+    // `/workspace` stays a choice.
+    within("folder", app.set_conversation_folder(&second, "/workspace"))
+        .await
+        .unwrap();
+    assert_eq!(folder(&app, &second).await, "/workspace");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_conversations_own_folder_comes_back_when_it_is_missing() {
+    let ls = || ("ls", json!({"path": "."}));
+    let server = calling(&[ls(), ls()]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("vfs/workspace");
+    let app = running(dir.path(), &server, None).await;
+    let own = folder(&app, FIRST).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    // What a restore leaves of the workspace.
+    std::fs::remove_dir_all(&workspace).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+
+    let app = running(dir.path(), &server, None).await;
+    let listed = turn_in(&app, FIRST).await;
+    assert!(!listed.contains("not_found"), "{listed}");
+    let on_disk = dir.path().join("vfs").join(&own[1..]);
+    assert!(on_disk.is_dir(), "{own} is still missing: {listed}");
+
+    // It can be picked again after it was deleted.
+    within("away", app.set_conversation_folder(FIRST, "/files"))
+        .await
+        .unwrap();
+    std::fs::remove_dir(&on_disk).unwrap();
+    within("back", app.set_conversation_folder(FIRST, &own))
+        .await
+        .unwrap();
+    assert!(on_disk.is_dir());
+
+    // A folder the user picked stays missing.
+    let mine = workspace.join("mine");
+    std::fs::create_dir(&mine).unwrap();
+    within(
+        "pick",
+        app.set_conversation_folder(FIRST, "/workspace/mine"),
+    )
+    .await
+    .unwrap();
+    std::fs::remove_dir(&mine).unwrap();
+    turn_in(&app, FIRST).await;
+    assert!(!mine.exists());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_fork_works_in_its_parents_folder() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
+    let own = folder(&app, FIRST).await;
+    let out = app
+        .with_agent(async |a| a.debug_call("agent", "debugFork", "[]").await)
+        .await
+        .unwrap()
+        .unwrap();
+    let fork: String = serde_json::from_str(&out).unwrap();
+    assert_eq!(folder(&app, &fork).await, own);
+    within("shutdown", app.shutdown()).await.unwrap();
+}

@@ -684,7 +684,7 @@ impl App {
     }
 
     /// Creates a conversation on `agent` (a pick: checked, not stored as the default), else on
-    /// the stored default ([`App::default_agent`]), with the configured working directory, and
+    /// the stored default ([`App::default_agent`]), in a folder of its own, and
     /// opens it ([`App::open_conversation`]); returns its id. [`AppError::Invalid`] for a pick
     /// Rust refuses (as [`App::configure_conversation`]). [`AppError::ModelUnavailable`] (spec
     /// "No silent fallback"; `default` without `agent`), creating nothing: no default stored,
@@ -693,7 +693,8 @@ impl App {
         self.new_conversation_in(agent, None).await
     }
 
-    /// [`App::new_conversation`] in `folder` (its working directory; `None`: `/workspace`).
+    /// [`App::new_conversation`] in `folder` (its working directory; `None`: one of its
+    /// own, `/workspace/conversations/<date>-<id>`, which the runtime makes).
     /// [`AppError::Invalid`] for a folder [`check_folder`] refuses or one that is not a folder.
     pub async fn new_conversation_in(
         &self,

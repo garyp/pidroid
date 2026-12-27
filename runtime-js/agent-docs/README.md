@@ -16,7 +16,7 @@ Files live in a virtual file system with these mounts:
 
 | Mount | Contents | Access |
 |---|---|---|
-| `/workspace` | your working directory (the default `cwd`) | read and write |
+| `/workspace` | your scratch files. A new conversation works in its own folder here, `/workspace/conversations/<date>-<conversation id>` (its `cwd`, unless the user picks another); files at the top of `/workspace` are easy to find from every conversation. Backups leave `/workspace` out | read and write |
 | `/files` | the user's files, and skills in /files/skills (listed after the user reviews them) | read; writing asks the user |
 | `/inbox` | the user's attachments, in `/inbox/attachments/<conversation id>/` | read only |
 | `/shared` | folders the user picked in Android's file picker | asks the user |

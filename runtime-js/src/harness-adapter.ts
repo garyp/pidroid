@@ -1,5 +1,6 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations, each on its
-// own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (`/workspace`) with the
+// own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (each in
+// its own folder, `conversation-folder.ts`) with the
 // `approval-results`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
 // `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github`, `tinfoil`, `status-line` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approval-results` (plan 1d Task 11), and the gate (`approvals`) and
@@ -33,7 +34,7 @@
 // `dist/harness/types.d.ts` L918–925) has no way to pause scheduling once `resume()` enabled it, so a task
 // already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
 // (a user action).
-import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, ToolTask, UserEntry, createRegistry, defineExtension, defineTool, hook } from "@earendil-works/pi-durable";
+import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, ToolTask, UserEntry, configure, createRegistry, defineExtension, defineTool, hook } from "@earendil-works/pi-durable";
 import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
@@ -50,7 +51,8 @@ import type { SqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
 import { hostCall } from "./host.ts";
 import { hostSqliteDatabase } from "./storage.ts";
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
-import { DEFAULT_CWD, VfsExecutionEnv, vfsEnv } from "./vfs-env.ts";
+import { conversationEnv, conversationFolder, ensureConversationFolder, localDate } from "./conversation-folder.ts";
+import { DEFAULT_CWD, VfsExecutionEnv } from "./vfs-env.ts";
 import { hostImageProcessor } from "./image-processor.ts";
 import { createImageBudget } from "./image-budget.ts";
 import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, refitAttachment, userContent } from "./builtins/attachments/index.ts";
@@ -164,7 +166,7 @@ export type BootConfig = {
   default: AgentChoice | null;
   providers: BootProvider[];
   retryBaseDelayMs?: number;
-  /** Test-only (Rust `AgentConfig::debug_cwd`): every conversation's working directory; default `/workspace`. */
+  /** Test-only (Rust `AgentConfig::debug_cwd`): every new conversation's working directory; default: a folder of its own. */
   cwd?: string;
   /** Test-only (Rust `AgentConfig::debug_ui_window_min`): the UI feed's window is `{min, max: 2 * min}`. */
   uiWindowMin?: number;
@@ -200,8 +202,9 @@ let harness: Harness | undefined;
 /** The registry `boot` filled (read by `debugExtensions`). */
 let bootRegistry: Registry | undefined;
 /**
- * What every ownerless conversation is created with: the working directory, and the stored default's model and level
- * when boot had one pi-ai lists. `createConversation` replaces the model and level with the choice Rust passes.
+ * What every ownerless conversation is created with: the stored default's model and level when boot had one pi-ai lists
+ * (and a test's working directory, `BootConfig.cwd`). `createConversation` replaces the model and level with the choice Rust
+ * passes.
  */
 let agentOptions: AgentChange | undefined;
 /** The registered providers (`boot`, `setProviders`). */
@@ -497,7 +500,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "github", githubPkg, githubNs.GitHub, githubNs);
   // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.
   installBuiltin(registry, "tickets", ticketsPkg, Tickets);
-  // The conversation's folder, when it is not `/workspace`.
+  // The conversation's folder, when it is not `/workspace`, and where to put files that outlive it.
   installBuiltin(registry, "working-folder", workingFolderPkg, WorkingFolder);
   // The Tinfoil model provider and `tinfoil_status`: the namespace is how the `Provider` it exports reaches `ProviderSet`.
   installBuiltin(registry, "tinfoil", tinfoilPkg, tinfoilNs.Tinfoil, tinfoilNs);
@@ -536,7 +539,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   try {
     h = await Harness.open(
       storage,
-      { models, registry, env: vfsEnv, settings: s, telemetry: tel, onReport, onWake, conversationCreated },
+      { models, registry, env: conversationEnv, settings: s, telemetry: tel, onReport, onWake, conversationCreated },
       BACKGROUND_CONTEXT,
     );
   } catch (e) {
@@ -578,7 +581,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     const defaultAvailable = stored !== undefined && models.getModel(stored.provider, stored.modelId) !== undefined;
     agentOptions = {
       ...(defaultAvailable ? resolveChoice(models, stored) : {}),
-      cwd: cfg.cwd ?? "/workspace",
+      ...(cfg.cwd == null ? {} : { cwd: cfg.cwd }),
     };
     harness = h;
     bindHarness(h);
@@ -672,20 +675,30 @@ async function conversationFor(id?: string): Promise<Conversation> {
  * model and level of `agent` (Rust passes the user's pick or its stored default on each call: owner answer A1), clamped
  * as `checkAgent` does; without `agent`, the boot default. A model pi-ai does not list for that provider, or no model at
  * all: `ModelUnavailable: <id>` (the user picks another; nothing falls back silently). `folder`, when given, is its
- * `cwd` (Rust checked its form and mount; [checkFolder] checks it is a folder).
+ * `cwd` (Rust checked its form and mount; [checkFolder] checks it is a folder); without one it gets a folder of its own
+ * (`conversation-folder.ts`), named in the creating commit, which is the first to know the id.
  */
 export async function createConversation(agent?: AgentChoice | null, folder?: string | null): Promise<string> {
   const { harness } = booted();
   const options: AgentChange | undefined = agent == null ? agentOptions : { ...agentOptions, ...(await available(agent)) };
   if (options?.model === undefined) throw new Error("ModelUnavailable: ");
   if (folder != null) await checkFolder(folder);
-  const agentChange = folder == null ? options : { ...options, cwd: folder };
-  const c = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: agentChange }, BACKGROUND_CONTEXT);
+  const date = await localDate();
+  const folderOf = (id: ConversationId) => folder ?? options.cwd ?? conversationFolder(date, String(id));
+  const c = await harness.createConversation(
+    { ownership: { kind: "ownerless" }, agent: options, init: (tx, id) => configure(tx, id, { cwd: folderOf(id) }) },
+    BACKGROUND_CONTEXT,
+  );
+  await ensureConversationFolder(folderOf(c.id));
   return String(c.id);
 }
 
-/** Throws `invalid: <folder> is not a folder` unless `folder` is an existing directory of the VFS. */
+/**
+ * Throws `invalid: <folder> is not a folder` unless `folder` is an existing directory of the VFS. A conversation's own
+ * folder is made when it is missing.
+ */
 async function checkFolder(folder: string): Promise<void> {
+  await ensureConversationFolder(folder);
   const info = await new VfsExecutionEnv(DEFAULT_CWD).fileInfo(String(folder), BACKGROUND_CONTEXT);
   if (!info.ok || info.value.kind !== "directory") throw new Error(`invalid: ${folder} is not a folder`);
 }

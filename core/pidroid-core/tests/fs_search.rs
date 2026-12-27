@@ -107,11 +107,15 @@ async fn gitignore_respected() {
     let (text, _) = one_call(dir.path(), &call).await;
     assert_eq!(text, "/workspace/proj/open.txt:1: needle");
 
-    // `find` and `ls` with no path search the cwd (/workspace); find applies gitignore too.
+    // `find` with no path searches the conversation's own folder; it applies gitignore too.
+    let workspace = dir.path().join("vfs/workspace");
+    let mut own = std::fs::read_dir(workspace.join("conversations")).unwrap();
+    let own = own.next().unwrap().unwrap().path();
+    std::fs::rename(workspace.join("proj"), own.join("proj")).unwrap();
     let call = tool_call_sse("find", &json!({"pattern": "*.txt"}));
     let (text, _) = one_call(dir.path(), &call).await;
     assert_eq!(text, "proj/open.txt");
-    let call = tool_call_sse("ls", &json!({"path": "/workspace/proj"}));
+    let call = tool_call_sse("ls", &json!({"path": "proj"}));
     let (text, _) = one_call(dir.path(), &call).await;
     assert_eq!(text, ".git/\n.gitignore\nopen.txt\nsecret.txt");
 }

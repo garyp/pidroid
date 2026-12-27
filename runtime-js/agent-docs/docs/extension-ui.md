@@ -116,7 +116,7 @@ Every slot surface's data model has a read-only branch the app fills, `/app`, so
 | `thinkingLevel` | The thinking level (empty when unknown) |
 | `contextTokens`, `contextWindow` | Tokens in use and the model's window (`null` when unknown) |
 | `contextText` | The two as text, `12k / 200k`, with `–` for an unknown count |
-| `folder`, `folderName`, `folderPrefix` | The working folder, its last path segment (empty for `/workspace`), and `folderName · ` or empty |
+| `folder`, `folderName`, `folderPrefix` | The working folder, its last path segment (empty for `/workspace` and for the conversation's own folder under `/workspace/conversations`), and `folderName · ` or empty |
 | `statsSuffix` | ` · thinking <level> · <contextText>`, or empty before the conversation has an agent |
 | `busy` | `true` while the agent is answering |
 
