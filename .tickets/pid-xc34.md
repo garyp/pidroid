@@ -26,3 +26,7 @@ Acceptance: a phrase that appears only in an assistant reply finds that conversa
 **2026-12-27T22:55:28Z**
 
 Shipped: title matches first, then conversations matching in messages with the latest matching message. Searching, failure and partial lines are covered by widget tests; the emulator run shows both groups, two words, no results.
+
+**2026-12-27T23:09:56Z**
+
+A long search does not hold up other runtime calls: calls run concurrently (a submit stays open while approvals and stops are delivered). It does hold the agent's read lock, so a restart waits for it; the search budget bounds that.
