@@ -339,12 +339,15 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Steps:** the drawer → **New conversation**; a turn; the drawer again; long press a row →
   **Pin**; long press → **Rename**; open the row; system Back with the drawer open, then again;
-  the drawer → **Chats**, and type in the full-screen list's search field; open another row.
+  the drawer → **Chats**, and type in the full-screen list's search field: a title word, then a word that only
+  an earlier reply holds; open that row.
 - **Expected:** each conversation shows only its own entries; the renamed title in the drawer and
-  the app bar; the pinned row first with its pin icon; the list's search filters the titles; system Back
+  the app bar; the pinned row first with its pin icon; the list's search shows title matches at once, then the
+  conversations that match in their messages only, with the matching message; system Back
   closes an open drawer first, then goes from Chat to Home, never out of the app.
 - **Crosses:** UI → frb (`new_conversation`, `open_conversation`, `set_conversation_meta`,
-  `watch_conversations`) → core → JS (`conversation-meta`, Durable conversations).
+  `watch_conversations`, `search_conversations`) → core → JS (`conversation-meta`, `pidroid:conversations`,
+  Durable conversations).
 - **Resolved (a test-binding artifact, not an app bug):** in `ui:conversations_manage`, after
   **Pin** and **Rename** from the list's long-press sheet, taps on the pressed row did nothing.
   The sheet opens while the test's finger is still down, and the `Navigator` cancels active

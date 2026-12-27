@@ -1,6 +1,6 @@
 ---
 id: pid-xc34
-status: in_progress
+status: closed
 deps: []
 links: [pid-0ec5, pid-n7fh]
 created: 2026-12-18T15:03:36Z
@@ -20,3 +20,13 @@ Pointers: transcripts are Pi Durable's, in harness.db's entries table (schema no
 
 Acceptance: a phrase that appears only in an assistant reply finds that conversation with an excerpt showing it; a query that also matches a title lists title matches first, then body matches; excerpts are plain text and capped; the list still works if search fails.
 
+
+## Notes
+
+**2026-12-27T22:55:28Z**
+
+Shipped: title matches first, then conversations matching in messages with the latest matching message. Searching, failure and partial lines are covered by widget tests; the emulator run shows both groups, two words, no results.
+
+**2026-12-27T23:09:56Z**
+
+A long search does not hold up other runtime calls: calls run concurrently (a submit stays open while approvals and stops are delivered). It does hold the agent's read lock, so a restart waits for it; the search budget bounds that.

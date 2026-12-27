@@ -99,10 +99,10 @@ use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, Sec
 use crate::signin::refresh::Refresher;
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
-use crate::ui::api::types::{UiConversationMeta, UiTemplate};
+use crate::ui::api::types::{UiConversationMeta, UiConversationSearch, UiTemplate};
 use crate::ui::conversation::{
-    parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
-    FeedPage, UiPush, MAX_PUSH_ENTRIES,
+    parse_conversations, parse_search, valid_conversation_id, valid_entry_id,
+    visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::ui_runs::{CallKind, RunRecord, RunRequest, RunStarted, StoredRun};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
@@ -2245,6 +2245,22 @@ impl Agent {
             .await?;
         let page = FeedPage::parse(&v).map_err(AgentError::BadResult)?;
         Ok((page.entries, page.more))
+    }
+
+    /// The listed conversations with a message (and no title) holding every word of `query`
+    /// (`searchConversations` in the runtime, which reads the transcripts).
+    pub(crate) async fn search_conversations(
+        &self,
+        query: &str,
+    ) -> Result<UiConversationSearch, AgentError> {
+        // The runtime searches nothing longer; a longer one is not carried to it.
+        let query = if query.encode_utf16().count() > MAX_SEARCH_CHARS {
+            ""
+        } else {
+            query
+        };
+        let v = self.call("searchConversations", json!([query])).await?;
+        parse_search(&v).map_err(AgentError::BadResult)
     }
 
     /// The newest `limit` Durable reports, newest first.
@@ -6378,6 +6394,9 @@ fn applied(export: &str, v: Value) -> Result<AgentChoice, AgentError> {
 
 /// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
 /// the runtime.
+/// The longest search query, in UTF-16 units (`searchConversations` in the runtime).
+const MAX_SEARCH_CHARS: usize = 200;
+
 fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
     match id {
         Some(id) if !valid_conversation_id(id) => Err(AgentError::BadResult(format!(

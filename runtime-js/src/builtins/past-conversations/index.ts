@@ -10,20 +10,15 @@ import { defineExtension, defineTool, LiveDoc } from "@earendil-works/pi-durable
 import type { ConversationId, Cursor, EntryRecord, ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { list, said } from "pidroid:conversations";
+import { list, said, search } from "pidroid:conversations";
 import type { ListedConversation, Said } from "../../pidroid/conversations.ts";
 import { redactSecrets, redactTitle } from "pidroid:secrets";
 import { namedRequest, type Declarations } from "pidroid:permissions";
 
 export const MAX_MATCHES = 10;
-export const EXCERPT_CHARS = 200;
 export const PAGE_CHARS = 20_000;
 export const MAX_PAGE = 500;
 export const MAX_QUERY_CHARS = 200;
-/** The most one search loads, in UTF-16 units of entry content, spoken or not. */
-export const SEARCH_BUDGET_CHARS = 16 * 1024 * 1024;
-/** What an entry costs a search besides its content. */
-const ENTRY_COST = 500;
 /** The most of one message that is shown; the rest is left out. */
 const MAX_MESSAGE_CHARS = 240 * 1024;
 /** How far past the cut a message is scrubbed, so that the cut never leaves part of a key (`MAX_REDACT_CHARS`). */
@@ -77,21 +72,6 @@ async function* scrubbed(all: AsyncIterable<EntryRecord>): AsyncGenerator<Said> 
   yield* flush();
 }
 
-/** What loading `entry` costs a search's budget. */
-function cost(entry: EntryRecord): number {
-  let chars = ENTRY_COST;
-  for (const message of entry.model ?? []) {
-    const content: unknown = message.content;
-    if (typeof content === "string") chars += content.length;
-    else if (Array.isArray(content)) {
-      for (const part of content as { text?: string; thinking?: string; data?: string }[]) {
-        chars += (part.text ?? part.thinking ?? part.data ?? "").length;
-      }
-    }
-  }
-  return chars;
-}
-
 /** The entries of conversation `id`, oldest first. */
 async function* entries(api: ToolExecutionApi, id: string, context: Context): AsyncGenerator<EntryRecord> {
   const conversationId = Number(id) as ConversationId;
@@ -110,62 +90,23 @@ function boundary(text: string, index: number): number {
   return code >= 0xd800 && code <= 0xdbff ? index - 1 : index;
 }
 
-/** About `EXCERPT_CHARS` of `text` around `at`, on one line. */
-function excerpt(text: string, at: number): string {
-  const start = boundary(text, Math.max(0, at - EXCERPT_CHARS / 3));
-  const end = boundary(text, Math.min(text.length, start + EXCERPT_CHARS));
-  const line = text.slice(start, end).replace(/\s+/g, " ").trim();
-  return `${start > 0 ? "…" : ""}${line}${end < text.length ? "…" : ""}`;
-}
-
 const date = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
-async function search(api: ToolExecutionApi, query: string, context: Context): Promise<string> {
-  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
-  const found: string[] = [];
-  let budget = SEARCH_BUDGET_CHARS;
-  let more = false;
-  let unsearched = false;
-  for (const conversation of await list(api, context)) {
-    if (budget <= 0) {
-      unsearched = true;
-      break;
-    }
+async function find(api: ToolExecutionApi, query: string, context: Context): Promise<string> {
+  // In this conversation the request being answered holds the phrase, and so can the title made from it; the turn in
+  // progress starts at the run's first entry, and what is steered into it later comes after.
+  const current = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.first;
+  const { matches, more, unsearched } = await search(api, [query], context, {
+    limit: MAX_MATCHES,
+    pick: "first",
     // Only what matches after scrubbing counts: a match on raw text would confirm guesses at a saved key.
-    const title = await redactTitle(conversation.title);
-    // In this conversation the request being answered holds the phrase, and so can the title made from it.
-    const current = conversation.id === String(api.conversationId);
-    let match: string | undefined = !current && pattern.test(title) ? "(the title matches)" : undefined;
-    if (match === undefined) {
-      // The turn in progress starts at the run's first entry; what is steered into it later comes after.
-      const stop = current ? (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.first : undefined;
-      for await (const entry of entries(api, conversation.id, context)) {
-        if (entry.id === stop) break;
-        budget -= cost(entry);
-        for (const message of said(entry)) {
-          if (!pattern.test(message.text)) continue;
-          // Scrubbed whole and then cut, so an excerpt never holds part of a key.
-          const clean = (await scrub([message.text]))[0]!;
-          const at = clean.search(pattern);
-          if (at >= 0) {
-            match = `${SPEAKER[message.who]}: ${excerpt(clean, at)}`;
-            break;
-          }
-        }
-        if (match !== undefined) break;
-        if (budget <= 0) {
-          unsearched = true;
-          break;
-        }
-      }
-    }
-    if (match === undefined) continue;
-    if (found.length === MAX_MATCHES) {
-      more = true;
-      break;
-    }
-    found.push(`- id ${conversation.id} (${date(conversation.updatedMs)}): ${title}\n  ${match}`);
-  }
+    clean: { title: redactTitle, text: async text => (await scrub([text]))[0]! },
+    bound: { id: String(api.conversationId), ...(current === undefined ? {} : { before: current }) },
+  });
+  const found = matches.map(({ conversation, title, said }) => {
+    const match = said ? `${SPEAKER[said.who]}: ${said.excerpt}` : "(the title matches)";
+    return `- id ${conversation.id} (${date(conversation.updatedMs)}): ${title}\n  ${match}`;
+  });
   const notes = [
     ...(more ? ["More conversations match. A longer phrase narrows the search."] : []),
     ...(unsearched ? ["The history is large: older text was not searched."] : []),
@@ -253,7 +194,7 @@ const searchTool = defineTool({
     if (query === undefined) {
       return result(`Give a phrase of 1 to ${MAX_QUERY_CHARS} characters, on one line.`, true);
     }
-    return result(await search(api, query, context));
+    return result(await find(api, query, context));
   },
 });
 

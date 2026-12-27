@@ -77,6 +77,10 @@ abstract interface class Gateway {
   /// (`invalid`: not a listed conversation; `not_running`).
   Future<void> openConversation(String id);
 
+  /// The listed conversations with a message (and no title) holding every word of
+  /// [query], each with an excerpt of the latest such message. A newer search ends an older one.
+  Future<UiConversationSearch> searchConversations(String query);
+
   /// Renames ([title]) and/or pins ([pinned]) conversation [id]. Throws [UiError] (`invalid`:
   /// not listed, or a title that is empty, over 200 bytes or not one plain line).
   Future<void> setConversationMeta(String id, {String? title, bool? pinned});

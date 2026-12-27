@@ -32,12 +32,12 @@ use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
-    UiCommand, UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo,
-    UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant,
-    UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer,
-    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
-    UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch, UiSkillReview,
-    UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
+    UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension,
+    UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration,
+    UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
+    UiRendererMessage, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill,
+    UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -565,6 +565,12 @@ pub async fn set_conversation_meta(
     pinned: Option<bool>,
 ) -> Result<(), UiError> {
     run(|app| async move { app.set_conversation_meta(&id, title, pinned).await }).await
+}
+
+/// The listed conversations with a message (and no title) holding every word of `query`, each
+/// with an excerpt of the latest such message. A newer search ends an older one.
+pub async fn search_conversations(query: String) -> Result<UiConversationSearch, UiError> {
+    run(|app| async move { app.search_conversations(&query).await }).await
 }
 
 /// Loads a page of earlier entries; `false` when nothing was added.
