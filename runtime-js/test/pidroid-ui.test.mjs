@@ -81,3 +81,27 @@ test("render_ui_catalogs_exclude_pidroid_app", async () => {
   const src = fs.readFileSync(new URL("../src/builtins/a2ui/catalog.ts", import.meta.url), "utf8");
   assert.ok(!src.includes("pidroid-app"));
 });
+
+test("a_failed_command_report_is_sent_again", async t => {
+  installFakeHost();
+  const reports = [];
+  useHost({
+    ui_commands: async json => {
+      reports.push(JSON.parse(json).commands.map(c => c.name));
+      if (reports.length === 1) throw new Error("busy");
+      return ["{}", []];
+    },
+  });
+  const { bind } = await loadUi();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const warn = console.warn;
+  console.warn = () => {};
+  t.after(() => (console.warn = warn));
+  bind("acme").registerCommand("review", { description: "Review", handler: async () => {} });
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  await settled();
+  assert.deepEqual(reports, [["review"]]);
+  t.mock.timers.tick(1_000);
+  await settled();
+  assert.deepEqual(reports, [["review"], ["review"]]);
+});

@@ -688,7 +688,10 @@ struct AwakeCap {
 }
 
 impl App {
-    pub fn new(cfg: AppConfig) -> Arc<Self> {
+    pub fn new(mut cfg: AppConfig) -> Arc<Self> {
+        cfg.agent.ext_commands =
+            crate::ui_runs::ExtCommands::stored(cfg.agent.data_dir.join("ext-commands.json"));
+        let slot_order = cfg.agent.ext_commands.load_order();
         // Shared with every agent this app starts (and so with its egress).
         let mcp_state = cfg.agent.mcp.clone();
         #[cfg(feature = "test-hooks")]
@@ -711,7 +714,7 @@ impl App {
             home: watch::Sender::new(Arc::new(Vec::new())),
             home_lock: Mutex::new(()),
             slots_tick: watch::Sender::new(0),
-            slot_order: Mutex::new(Vec::new()),
+            slot_order: Mutex::new(slot_order),
             feed: Arc::new(ConvFeed::default()),
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),

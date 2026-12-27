@@ -1,6 +1,6 @@
 ---
 id: pid-liy3
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-26T17:00:37Z

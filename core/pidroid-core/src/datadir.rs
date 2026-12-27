@@ -11,6 +11,9 @@
 //! <root>/db/surfaces.db           Home's pinned surfaces and the UI slot surfaces; Rust only
 //!                                 (the facade refuses it)
 //! <root>/policy/policy.db         Rust only; no facade can name it
+//! <root>/ext-commands.json       the extensions' `/` commands and load order as last booted
+//!                                 (crate::ui_runs::ExtCommands), so they are listed before the
+//!                                 next boot; written through `ext-commands.tmp`, not exported
 //! <root>/vfs/{files,inbox,workspace,extensions}/
 //!                                 attachments in inbox/attachments/<conversation id>/<stamp>/
 //! <root>/vfs/resources/           the bundled resources, unpacked at start (crate::resources);

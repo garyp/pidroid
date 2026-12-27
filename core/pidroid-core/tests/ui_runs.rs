@@ -1657,3 +1657,19 @@ async fn a_question_with_no_stored_dialog_is_dismissed_at_start() {
     assert!(got.contains("The user dismissed the question."), "{got}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// The `/` sheet lists the commands of the last run before this process's runtime has booted.
+#[tokio::test]
+async fn commands_are_listed_before_the_runtime_boots() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[reviewer("beta")]);
+    let app = running(dir.path(), &server).await;
+    let listed = commands(&app, 1).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+
+    let cfg = test_config(dir.path(), &server.origin());
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(app.commands(), listed);
+}

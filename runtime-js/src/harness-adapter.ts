@@ -130,6 +130,7 @@ import { StatusLine, setStatusSegment } from "./builtins/status-line/index.ts";
 import statusLinePkg from "./builtins/status-line/package.json";
 import {
   EXT_RUN_TASK,
+  failEndedRun,
   RunExtension,
   answerRun as answerRunTask,
   runRequest,
@@ -1328,6 +1329,7 @@ async function reportExtensionFault(r: ReportInfo): Promise<void> {
 export async function debugReport(r: ReportInfo): Promise<void> {
   await reportExtensionFault(r);
   await reportRunFailure(r);
+  await failEndedRun(booted().harness, r);
 }
 
 /**
@@ -1591,7 +1593,8 @@ export async function debugSetConversationRows(ids: string[]): Promise<void> {
  * Counted for `restartCount` (a `task_interrupted` one), and forwarded to Rust (`diag_report`), which stores it in the report ring and recovers
  * storage on `storage_failed`. The error crosses as its message. Reports are fire-and-forget diagnostics that Durable
  * does not persist; one about a task may also add a failed-run notice (`reportRunFailure`, read from `pi.live`), and
- * one about a repeated fault of an installed extension's task an `ExtensionFaulted` notice (`reportExtensionFault`).
+ * one about a repeated fault of an installed extension's task an `ExtensionFaulted` notice (`reportExtensionFault`). A run
+ * Durable ended itself is marked failed on its row (`failEndedRun`).
  */
 function onReport(r: Report): void {
   if (r.kind === "task_interrupted") interruptedRestarts = Math.max(interruptedRestarts, r.restarts);
@@ -1600,6 +1603,7 @@ function onReport(r: Report): void {
   hostCall("diag_report", { report }).catch(() => {});
   reportRunFailure(info).catch(() => {});
   reportExtensionFault(info).catch(() => {});
+  failEndedRun(booted().harness, info).catch(() => {});
 }
 
 /** Test-only: the settings the Harness was opened with. */

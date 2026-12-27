@@ -93,6 +93,10 @@ class _ConversationPageState extends State<ConversationPage> {
   Map<String, String> _commandLabels = const {};
   final _subs = <StreamSubscription<Object>>[];
 
+  /// The task ids of the run rows seen. A new one reads the command labels again: they change
+  /// as extensions do.
+  final _runs = <String>{};
+
   Gateway get _gateway => widget.gateway;
 
   @override
@@ -102,13 +106,17 @@ class _ConversationPageState extends State<ConversationPage> {
         setState(() => _error = e is UiError ? e.message : '$e');
     _subs
       ..add(
-        _gateway.conversation().listen(
-          (c) => setState(() {
+        _gateway.conversation().listen((c) {
+          setState(() {
             _conv = c;
             _error = null;
-          }),
-          onError: failed,
-        ),
+          });
+          var added = false;
+          for (final item in c.items) {
+            if (item.run case final run?) added |= _runs.add(run.taskId);
+          }
+          if (added) _loadCommands();
+        }, onError: failed),
       )
       ..add(
         _gateway.live().listen(
@@ -149,6 +157,10 @@ class _ConversationPageState extends State<ConversationPage> {
       // No views: every row is the fallback row.
       onError: (Object _) {},
     );
+    _loadCommands();
+  }
+
+  void _loadCommands() {
     _gateway.commands().then(
       (l) {
         if (!mounted) return;

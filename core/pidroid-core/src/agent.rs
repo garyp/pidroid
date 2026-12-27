@@ -4659,6 +4659,9 @@ async fn build_parts(
     loop {
         let mut parts = boot_parts(settings, generation).await?;
         if load_extensions(settings, &parts).await {
+            settings
+                .ext_commands
+                .booted(settings.ext_tools.load_order());
             abort_stopped(&parts, stopped).await;
             finish_parts(settings, &parts).await;
             // A new runtime: a host call aborted from now on cancels its card.
@@ -4760,7 +4763,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     // The new runtime reports its extensions' tools and commands afresh, as it reports each MCP
     // server's connection.
     settings.ext_tools.clear();
-    settings.ext_commands.clear();
+    settings.ext_commands.booting();
     settings.mcp.runtime_started();
     // The Anytype link binds while a runtime runs; a restart (a discard, an idle death) keeps
     // it attached and Ready (preflight F5).
