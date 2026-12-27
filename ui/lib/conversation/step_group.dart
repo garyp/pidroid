@@ -72,11 +72,10 @@ class StepGroup extends FeedPart {
   /// How many steps failed.
   int get failed => steps.where(stepFailed).length;
 
-  /// The steps that show while the group is folded: the failed, those with cards and those
-  /// that say part of them is not shown.
+  /// The steps that show while the group is folded: the failed and those with cards.
   List<ChatRow> get visibleFolded => [
     for (final s in steps)
-      if (s.approvals.isNotEmpty || stepFailed(s) || _cut(s)) s,
+      if (s.approvals.isNotEmpty || stepFailed(s)) s,
   ];
 }
 
@@ -100,9 +99,6 @@ List<String> _stepKeys(ChatRow row) => [
   rowKey(row),
   if (row.item?.tool case final tool?) 'slot:${tool.callId}',
 ];
-
-bool _cut(ChatRow row) =>
-    (row.slot?.truncatedBytes ?? row.item?.truncatedBytes ?? 0) > 0;
 
 /// Whether the call's details ask for its row to stay in view, as any tool's may
 /// (runtime-js/agent-docs/docs/extension-ui.md "Keeping a call in view").

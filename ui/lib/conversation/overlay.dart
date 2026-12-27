@@ -15,6 +15,7 @@ class ChatRow {
     this.extensions = const [],
     this.streaming,
     this.streamingThinking,
+    this.askingTask,
   });
 
   final UiItem? item;
@@ -33,13 +34,35 @@ class ChatRow {
   final List<UiExtensionProposal> extensions;
   final String? streaming;
   final String? streamingThinking;
+
+  /// The task, this row's or a nested call's, whose question dialog is up ([asked]).
+  final String? askingTask;
+}
+
+/// [row], marked as waiting for the user if the question of tool call [task] is its own or
+/// one of its nested calls'.
+ChatRow asked(ChatRow row, String? task) {
+  final slot = row.slot;
+  if (task == null ||
+      slot == null ||
+      slot.taskId != task && !slot.nestedTaskIds.contains(task)) {
+    return row;
+  }
+  return ChatRow(
+    item: row.item,
+    slot: slot,
+    approvals: row.approvals,
+    extensions: row.extensions,
+    askingTask: task,
+  );
 }
 
 /// A tool call's status: `pending`, `running`, `sleeping`, `waiting`, `approval`, `done` or
 /// `error`.
 String callStatus(ChatRow row) {
-  // A call with a card under it waits for the user, though its task reports `sleeping`.
-  if (row.approvals.isNotEmpty) return 'approval';
+  // A call with a card under it, or with its question up, waits for the user, though its
+  // task reports `sleeping`.
+  if (row.approvals.isNotEmpty || row.askingTask != null) return 'approval';
   final slot = row.slot;
   if (slot != null) return slot.status;
   final tool = row.item?.tool;

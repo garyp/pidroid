@@ -221,23 +221,20 @@ void main() {
     },
   );
 
-  test('a step with a cut notice shows when folded', () {
+  test('a step with a cut notice folds with the rest', () {
     final conv = conversation([
       toolItem('c1'),
       toolItem('c2', truncatedBytes: 12),
       toolItem('c3'),
     ]);
-    expect(
-      [for (final s in only(groups(conv)).visibleFolded) rowKey(s)],
-      ['tool:c2'],
-    );
+    expect(only(groups(conv)).visibleFolded, isEmpty);
     final live_ = only(
       groups(
         conversation([toolItem('c1'), toolItem('c2', done: false)]),
         state: live(slots: [slot('c2', truncatedBytes: 3)]),
       ),
     );
-    expect([for (final s in live_.visibleFolded) rowKey(s)], ['tool:c2']);
+    expect(live_.visibleFolded, isEmpty);
   });
 
   group('a group is open while any of its steps was open', () {

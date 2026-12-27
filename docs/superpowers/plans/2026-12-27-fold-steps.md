@@ -28,13 +28,16 @@ consecutive steps.
   name and summary, as its own row says them. These are runtime-reported, so they sit in an `AgentContentFrame`.
 - Waiting on an approval, or on a tool's question while the run is in progress: hand icon, `N steps · waiting for you`,
   with `· M failed` if any failed.
+- The step row whose question is up (a lone row, or in an opened run) reads `Waiting for you`, as with an approval: the
+  dialog's `runId` is the asking call's task id (`ext_runs.task_id`), matched against the slot's `taskId` and
+  `nestedTaskIds`.
 - A failed step is one whose status is `error`, or a script with a failed nested call.
 
 ### What stays visible when folded
 
-Under the line, indented with a rule: failed steps, steps with a cut notice (`N bytes not shown`) and steps with
-approval cards (row plus cards). Opened, every step
-shows in order. Cards are never inside the fold.
+Under the line, indented with a rule: failed steps and steps with approval cards (row plus cards). A cut notice
+(`N bytes not shown`) needs nothing from the user, so it folds with its step. Opened, every step shows in order. Cards
+are never inside the fold.
 
 ### State
 

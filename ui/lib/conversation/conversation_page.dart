@@ -412,11 +412,15 @@ class _ConversationPageState extends State<ConversationPage> {
     UiConversation conv,
     Map<String, SurfaceTrack> tracks,
     Set<String> timedReplies, {
-    required bool asking,
+    required String? question,
   }) {
     switch (part) {
       case RowEntry(:final row):
-        final entry = _timed(row, _row(row, conv, tracks), timedReplies);
+        final entry = _timed(
+          row,
+          _row(asked(row, question), conv, tracks),
+          timedReplies,
+        );
         // A call's row may join a run later, or have left one.
         final call = row.slot != null || row.item?.kind == UiItemKind.tool;
         return [
@@ -445,9 +449,9 @@ class _ConversationPageState extends State<ConversationPage> {
           onOpen: (open) => setState(() => _setOpen(part, open)),
           onToggle: (open, line) => _toggleSteps(part, open, line),
           views: _views,
-          asking: asking,
+          asking: question != null,
           row: (row, {onExpanded}) =>
-              _row(row, conv, tracks, onExpanded: onExpanded),
+              _row(asked(row, question), conv, tracks, onExpanded: onExpanded),
         );
     }
   }
@@ -524,7 +528,7 @@ class _ConversationPageState extends State<ConversationPage> {
     final status = theme.textTheme.bodySmall;
     final parts = groupSteps(rows, busy: _live.busy);
     _keepOpen(conv, parts);
-    List<Widget> entries({required bool asking}) => [
+    List<Widget> entries({required String? question}) => [
       if (conv.canLoadEarlier)
         Center(
           key: const ValueKey('earlier'),
@@ -534,7 +538,7 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
       for (final part in parts)
-        ..._part(part, conv, tracks, timedReplies, asking: asking),
+        ..._part(part, conv, tracks, timedReplies, question: question),
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -581,7 +585,12 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
           Expanded(
             child: _feed(
-              entries(asking: slots?.customInput?.fromTool ?? false),
+              entries(
+                question: switch (slots?.customInput) {
+                  final input? when input.fromTool => input.runId,
+                  _ => null,
+                },
+              ),
             ),
           ),
         ],

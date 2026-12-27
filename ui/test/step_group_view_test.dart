@@ -234,7 +234,9 @@ void main() {
     expect(find.byType(ToolRow), findsNothing);
   });
 
-  testWidgets('a cut notice is not folded away', (tester) async {
+  testWidgets('a cut notice folds with its step and shows when opened', (
+    tester,
+  ) async {
     await pumpChat(
       tester,
       FakeGateway(),
@@ -245,6 +247,8 @@ void main() {
       ]),
     );
     expect(find.text('3 steps'), findsOneWidget);
+    expect(find.text('12 bytes not shown'), findsNothing);
+    await openSteps(tester);
     expect(find.text('12 bytes not shown'), findsOneWidget);
   });
 
@@ -486,7 +490,7 @@ void main() {
         toolItem('c2', name: 'ask_user', done: false),
       ]),
       state: live(
-        slots: [slot('c2', name: 'ask_user', status: 'sleeping')],
+        slots: [slot('c2', taskId: '7', name: 'ask_user', status: 'sleeping')],
       ),
     );
     expect(find.text('2 steps · waiting for you'), findsNothing);
@@ -496,10 +500,68 @@ void main() {
     expect(find.byIcon(Icons.pan_tool_outlined), findsOneWidget);
     expect(find.byIcon(Icons.bedtime_outlined), findsNothing);
     expect(find.text('ask_user'), findsNothing);
+    // Opened, the row that asks says so too.
+    await openSteps(tester);
+    expect(find.text('Waiting for you'), findsOneWidget);
+    expect(find.text('Sleeping'), findsNothing);
     // A dialog of an extension's own run is not this run's question.
     gateway.emitSlots(question(fromTool: false));
     await tester.pumpAndSettle();
     expect(find.text('2 steps · waiting for you'), findsNothing);
+    expect(find.text('Waiting for you'), findsNothing);
+    expect(find.text('Sleeping'), findsOneWidget);
+  });
+
+  testWidgets('a lone row whose tool asks a question waits for you', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        userItem('u1', 'go'),
+        toolItem('c1', name: 'ask_user', done: false),
+      ]),
+      state: live(
+        slots: [slot('c1', taskId: '7', name: 'ask_user', status: 'sleeping')],
+      ),
+    );
+    expect(find.text('Sleeping'), findsOneWidget);
+    gateway.emitSlots(question(fromTool: true));
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for you'), findsOneWidget);
+    expect(find.text('Sleeping'), findsNothing);
+  });
+
+  testWidgets('a script whose call asks a question waits for you', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([toolItem('s', name: 'codemode', done: false)]),
+      state: live(
+        slots: [
+          slot(
+            's',
+            taskId: '6',
+            name: 'codemode',
+            status: 'sleeping',
+            nestedTaskIds: ['7'],
+            detailsJson:
+                '{"calls":[{"name":"ask","status":"sleeping","taskId":"7"}]}',
+          ),
+        ],
+      ),
+    );
+    gateway.emitSlots(question(fromTool: true));
+    await tester.pumpAndSettle();
+    // The script's row, and the call's under it, which shows the hand alone.
+    expect(find.text('Waiting for you'), findsOneWidget);
+    expect(find.byIcon(Icons.pan_tool_outlined), findsNWidgets(2));
+    expect(find.text('Sleeping'), findsNothing);
   });
 
   testWidgets('a line stays where it was as its run opens and closes', (

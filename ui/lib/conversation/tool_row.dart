@@ -138,7 +138,7 @@ class _ToolRowState extends State<ToolRow> {
     final calls = hasComponents
         ? const <NestedCall>[]
         : parseNestedCalls(details);
-    final waiting = {for (final a in row.approvals) a.taskId};
+    final waiting = {for (final a in row.approvals) a.taskId, ?row.askingTask};
     final statuses = [
       for (final c in calls) waiting.contains(c.taskId) ? 'approval' : c.status,
     ];
