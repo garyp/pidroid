@@ -17,9 +17,7 @@
 //! (and so restarts); that is acceptable, since it can already make `harness.db` fail.
 
 use std::collections::HashMap;
-#[cfg(feature = "test-hooks")]
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
