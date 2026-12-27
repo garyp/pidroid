@@ -34,3 +34,7 @@ Product requirements (product manager, 2026-12-27). The aim is that all tool act
 8. The same look must be available to any extension that shows nested tool calls, not only code mode, without the app knowing code mode by name (owner decision 35). How is the architect's call.
 
 Accepted by product on emulator screenshots of: a finished script collapsed and expanded, a running script, a script with a failed call, one nested row opened, and a script next to direct calls in the same conversation.
+
+**2026-12-27T13:07:54Z**
+
+Implemented on claude/project-thread-uq964f (architect's design): nested rows drawn natively from details.calls (spec 7.6 'A tool's own calls'); not yet reviewed by product, so still open. Where it differs from the product note above: a collapsed script shows only running, sleeping, waiting and failed calls, at most 5 (product: all calls while running, about 10); finished without a failure it is one row, with a failure the failed calls show; tapping a nested row shows arguments, error and subject but no result (a script's call rows store none); a status word sits under the nested call's name, not at the end of its line (no room at 360 dp); nested rows have no expand button. The cap and size limits of the call list are pid-ymrd.
