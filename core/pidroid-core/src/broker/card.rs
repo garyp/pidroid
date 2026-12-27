@@ -183,7 +183,7 @@ fn line(
         Root::Ui => ("update its surface".into(), None),
         Root::Ext => {
             let ext = path.as_str().split('/').nth(2).unwrap_or_default();
-            (format!("use a permission of {ext}"), None)
+            (format!("use a permission defined by {ext}"), None)
         }
         Root::Schedules => ("schedule work for later in this conversation".into(), None),
         Root::Device => {
@@ -238,20 +238,24 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
     );
     match (host, req.named()) {
         (Some(host), Some(named)) => {
+            let at = &text[host];
             let lead = match pinned {
                 Some(_) => format!(
-                    "use a permission of {} to send a request that may not be reversible to a \
-                     device on your local network: ",
+                    "use a permission defined by {} for a request to a device on your local \
+                     network, ",
                     named.ext
                 ),
                 None => format!(
-                    "use a permission of {} to send a request that may not be reversible to ",
+                    "use a permission defined by {} for a request to ",
                     named.ext
                 ),
             };
-            let at = &text[host];
+            let tail = match pinned {
+                Some(_) => ", that may not be reversible",
+                None => " that may not be reversible",
+            };
             (
-                format!("{lead}{at}"),
+                format!("{lead}{at}{tail}"),
                 Some(lead.len()..lead.len() + at.len()),
             )
         }
@@ -278,7 +282,8 @@ fn shown(v: &Value) -> String {
 }
 
 /// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
-/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first (the
+/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first; a named
+/// permission gives that address as `Permission`, with no method (the
 /// rows of a named permission are the extension's words, shown apart, never among these); an
 /// `mcp` request its `arguments`; a device op the arguments its declaration's `card.fields`
 /// names, when given; every other request none (the line says it all).
@@ -292,6 +297,10 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
                 Some(ip) => format!("{url} ({ip})"),
                 None => url.to_owned(),
             };
+            // A named permission's address is where it is kept, which nothing need be sent to.
+            if req.named().is_some() {
+                return vec![("Permission".into(), url)];
+            }
             let mut out = Vec::new();
             if req.verb() == Verb::Call {
                 out.push(("method".into(), req.method().unwrap_or_default().to_owned()));

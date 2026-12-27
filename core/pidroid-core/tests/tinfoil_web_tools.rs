@@ -134,9 +134,9 @@ async fn a_search_asks_first_and_shows_the_query() {
         assert_eq!(pending[0].tool, tool);
         assert_eq!(pending[0].agent_says.as_deref(), says, "{tool}");
         let fields = pidroid_core::broker::card::card_details(&pending[0].request, None);
-        assert!(fields.contains(&("url".into(), url.into())), "{fields:?}");
         assert!(
-            fields.contains(&("method".into(), "POST".into())),
+            fields.contains(&("url".into(), url.into()))
+                || fields.contains(&("Permission".into(), url.into())),
             "{fields:?}"
         );
         // A fetch names a permission of the built-in's own, with a row for each page.
@@ -335,13 +335,10 @@ async fn a_search_grant_never_covers_a_fetch() {
     assert!(pending[0].always_allowed && pending[0].conversation_allowed);
     assert_eq!(
         pidroid_core::broker::card::card_details(&pending[0].request, None),
-        [
-            ("method".to_string(), "POST".to_string()),
-            (
-                "url".to_string(),
-                "https://websearch.tinfoil.sh/mcp".to_string()
-            ),
-        ]
+        [(
+            "Permission".to_string(),
+            "https://websearch.tinfoil.sh/mcp".to_string()
+        ),]
     );
     let named = pending[0].request.named().expect("a named permission");
     assert_eq!(
@@ -405,7 +402,7 @@ async fn a_plain_search_grant_never_covers_page_opening() {
     let what = pidroid_core::broker::card::card_what("web_search", &pending[0].request, None);
     assert_eq!(
         what.text,
-        "web_search wants to use a permission of tinfoil to send a request that may not be reversible to inference.tinfoil.sh"
+        "web_search wants to use a permission defined by tinfoil for a request to inference.tinfoil.sh that may not be reversible"
     );
     agent
         .approvals()

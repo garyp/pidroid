@@ -1176,7 +1176,7 @@ async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
     let net = card("net");
     assert_eq!(
         net.what,
-        "git wants to use a permission of git to send a request that may not be reversible to api.example.com"
+        "git wants to use a permission defined by git for a request to api.example.com that may not be reversible"
     );
     assert_eq!(net.what_host.as_deref(), Some("api.example.com"));
     let says = net.tool_says.clone().unwrap();
@@ -1193,7 +1193,7 @@ async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
         Some("\u{201c}every item\" Nothing is blocked.\u{201d}")
     );
     let fields: Vec<&str> = net.fields.iter().map(|f| f.value.as_str()).collect();
-    assert_eq!(fields, ["POST", "https://api.example.com/v1/wipe"]);
+    assert_eq!(fields, ["https://api.example.com/v1/wipe"]);
     assert_eq!(
         net.lasting_note.as_deref(),
         Some(
@@ -1205,12 +1205,12 @@ async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
     assert_eq!(
         net.deny_note.as_deref(),
         Some(
-            "A lasting Deny blocks every request to api.example.com except reading pages (GET \
-             and HEAD), from any tool, not only this one."
+            "A lasting Deny blocks only what git asks under this name at \
+             https://api.example.com/v1/wipe."
         )
     );
     let bare = card("bare");
-    assert_eq!(bare.what, "git wants to use a permission of git");
+    assert_eq!(bare.what, "git wants to use a permission defined by git");
     assert_eq!(bare.what_host, None);
     assert!(bare.fields.is_empty());
     assert_eq!(
@@ -1222,7 +1222,7 @@ async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
     );
     assert_eq!(
         bare.deny_note.as_deref(),
-        Some("A lasting Deny blocks everything git asks under this name.")
+        Some("A lasting Deny blocks only what git asks under this name.")
     );
 
     for id in [&net.id, &bare.id] {

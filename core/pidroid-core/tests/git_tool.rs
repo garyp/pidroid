@@ -144,7 +144,7 @@ async fn git_clone_commit_push_in_the_runtime() {
     );
     assert_eq!(
         card.what,
-        "git wants to use a permission of git to send a request that may not be reversible to git.test"
+        "git wants to use a permission defined by git for a request to git.test that may not be reversible"
     );
     // What is overwritten is said by the built-in, in its rows.
     let named = card.request.named().expect("a named permission");

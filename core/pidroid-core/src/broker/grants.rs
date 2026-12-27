@@ -551,7 +551,9 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
         return Err(format!("{verb} does not apply to {p}"));
     }
     let family = p.family_root();
-    if spec.mode != Mode::Allow {
+    // A deny of a named permission is of that permission alone (`check_kind`).
+    let named = matches!(spec.kind, GrantKind::Named { .. });
+    if spec.mode != Mode::Allow && !named {
         // Below a schedule's family root there is only its run path.
         let runs = root == Root::Schedules && spec.mode == Mode::Deny;
         if (*p != family && !runs) || spec.matching != Match::Prefix {
@@ -585,9 +587,9 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// The rules of a grant's kind: one for requests asked about every time is an allow of one
-/// network address, or of one named permission's own `/ext` path; and nothing else allows an
-/// `/ext` path.
+/// The rules of a grant's kind: one for requests asked about every time is of one network
+/// address, or of one named permission's own `/ext` path, and allows, or for a named permission
+/// denies, it; and nothing else allows an `/ext` path.
 fn check_kind(spec: &GrantSpec, what: &str) -> Result<(), String> {
     let p = &spec.path;
     let fits = match &spec.kind {
@@ -606,10 +608,14 @@ fn check_kind(spec: &GrantSpec, what: &str) -> Result<(), String> {
                 && (p.root() == Root::Net || path::ext(ext, key).is_ok_and(|own| own == *p))
         }
     };
-    if !fits || spec.mode != Mode::Allow || spec.matching != Match::Exact {
+    let mode_fits = match &spec.kind {
+        GrantKind::Named { .. } => spec.mode != Mode::Ask,
+        _ => spec.mode == Mode::Allow,
+    };
+    if !fits || !mode_fits || spec.matching != Match::Exact {
         return Err(format!(
-            "only an allow of one network address, or of an extension's own permission, is for \
-             requests asked about every time, not {what}"
+            "only an allow of one network address, or an allow or deny of an extension's own \
+             permission, is for requests asked about every time, not {what}"
         ));
     }
     Ok(())

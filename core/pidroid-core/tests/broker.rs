@@ -2779,17 +2779,17 @@ fn a_named_card_names_the_extension_and_the_host() {
     let w = card_what("fetch_tool", &net, None);
     assert_eq!(
         w.text,
-        "fetch_tool wants to use a permission of web to send a request that may not be reversible to s.test"
+        "fetch_tool wants to use a permission defined by web for a request to s.test that may not be reversible"
     );
     assert_eq!(&w.text[w.host.unwrap()], "s.test");
     assert_eq!(
         card_description(&net, None),
-        "Use a permission of web to send a request that may not be reversible to s.test"
+        "Use a permission defined by web for a request to s.test that may not be reversible"
     );
     let row = |n: &str, v: &str| (n.to_owned(), v.to_owned());
     assert_eq!(
         card_details(&net, None),
-        [row("method", "POST"), row("url", "https://s.test/mcp")]
+        [row("Permission", "https://s.test/mcp")]
     );
 
     let bare = Request::new(
@@ -2800,7 +2800,7 @@ fn a_named_card_names_the_extension_and_the_host() {
     )
     .unwrap();
     let w = card_what("wipe_tool", &bare, None);
-    assert_eq!(w.text, "wipe_tool wants to use a permission of web");
+    assert_eq!(w.text, "wipe_tool wants to use a permission defined by web");
     assert_eq!(w.host, None);
     assert!(card_details(&bare, None).is_empty());
 }
@@ -2877,6 +2877,33 @@ fn a_named_card_lease_covers_the_transport_of_its_call_only() {
         .unwrap(),
         GateVerdict::Ask { .. }
     ));
+}
+
+/// A lasting deny on a named permission's card covers what its lasting allow would: that
+/// extension's permission at that address. Ordinary requests to the site still ask.
+#[test]
+fn a_lasting_deny_of_a_named_permission_blocks_only_that_permission() {
+    let f = fixture();
+    let b = &f.broker;
+    let gate = |task: &str, req: Request| b.gate(task, None, None, "write", &[req], None).unwrap();
+    let GateVerdict::Ask { approval_id } = gate("t1", fetch_req(&["https://a.example/p"])) else {
+        panic!("expected a card");
+    };
+    b.answer(&approval_id, ApprovalAnswer::Deny(GrantScope::Always))
+        .unwrap();
+    assert!(!matches!(
+        gate("t2", fetch_req(&["https://b.example/"])),
+        GateVerdict::Ask { .. } | GateVerdict::Allow { .. }
+    ));
+    for plain in ["https://s.test/mcp", "https://s.test/other"] {
+        let v = gate("t3", Request::net("POST", plain).unwrap());
+        assert!(matches!(v, GateVerdict::Ask { .. }), "{plain}: {v:?}");
+    }
+    let grant = b.admin().list().unwrap().pop().unwrap();
+    assert_eq!(
+        (grant.mode, grant.matching, grant.path.as_str()),
+        (Mode::Deny, Match::Exact, "/net/https/test.s/mcp")
+    );
 }
 
 /// A marked request's lease covers its call's plain request of the same method and URL,

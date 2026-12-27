@@ -1003,7 +1003,12 @@ impl Broker {
                 )));
             }
             let target = request.target();
-            let (path, matching) = if !allow {
+            // A lasting deny of a named permission covers what its lasting allow would, and
+            // nothing else; any other deny is of the whole family (the site, on a network).
+            let named_deny = !allow && scope != GrantScope::Once && request.named().is_some();
+            let (path, matching) = if named_deny {
+                (target.clone(), Match::Exact)
+            } else if !allow {
                 (deny_path(target), Match::Prefix)
             } else if subdomains {
                 match subdomain_offer(&request, local, pinned) {
@@ -1037,18 +1042,15 @@ impl Broker {
                 path,
                 matching,
                 // A `once` lease is bound by its pin; only a lasting grant has a kind.
-                kind: if allow && scope != GrantScope::Once {
+                kind: if (allow && scope != GrantScope::Once) || named_deny {
                     GrantKind::of(&request)
                 } else {
                     GrantKind::Plain
                 },
-                // What the extension calls its permission, which Settings shows. A deny at a
-                // network address is of the whole site, not of that permission.
+                // What the extension calls its permission, which Settings shows.
                 label: request
                     .named()
-                    .filter(|_| {
-                        scope != GrantScope::Once && (allow || request.path().root() == Root::Ext)
-                    })
+                    .filter(|_| scope != GrantScope::Once)
                     .map(|n| n.title),
                 mode: if allow { Mode::Allow } else { Mode::Deny },
                 scope,
@@ -2441,7 +2443,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deny_of_a_named_request_is_for_its_family_root() {
+    fn a_lasting_deny_of_a_named_request_is_for_that_permission_alone() {
         let dir = tempfile::tempdir().unwrap();
         let b = named_broker(dir.path());
         for (task, request) in [("t1", named_net("k", "a")), ("t2", named_bare("k", "a"))] {
@@ -2453,12 +2455,9 @@ mod tests {
         let grants = b.admin().list().unwrap();
         assert_eq!(
             grants.iter().map(|g| g.path.as_str()).collect::<Vec<_>>(),
-            ["/net/https/test.api/", "/ext/demo/k"]
+            ["/net/https/test.api/v1/do", "/ext/demo/k"]
         );
-        assert_eq!(
-            check(&b, "t3", "demo_tool", plain_post())["verdict"],
-            "deny"
-        );
+        assert_eq!(check(&b, "t3", "demo_tool", plain_post())["verdict"], "ask");
         assert_eq!(
             check(&b, "t4", "demo_tool", named_bare("k", "b"))["verdict"],
             "deny"

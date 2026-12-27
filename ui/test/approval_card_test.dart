@@ -661,8 +661,8 @@ void main() {
     final answers = <(bool, UiScope, UiReach)>[];
     final long = 'https://a.example/${'x' * (500 - 18)}';
     const what =
-        'web wants to use a permission of web to send a request that may not be reversible to '
-        'websearch.example';
+        'web wants to use a permission defined by web for a request to websearch.example '
+        'that may not be reversible';
     const note = 'A lasting Allow covers everything web asks under this name.';
     const deny = 'A lasting Deny blocks every request to websearch.example.';
     const covers = '“any page it opens”';
@@ -766,7 +766,7 @@ void main() {
       id: 'apr_named',
       taskId: 't',
       tool: 'web',
-      what: 'web wants to use a permission of web',
+      what: 'web wants to use a permission defined by web',
       whatTool: 'web',
       whatToolAt: 0,
       whatHostAt: 0,

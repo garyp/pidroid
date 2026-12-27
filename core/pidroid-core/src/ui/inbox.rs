@@ -465,20 +465,18 @@ fn always_ask_note(req: &Request) -> String {
     }
 }
 
-/// What a lasting deny blocks on the card of a named permission: at a network address every
-/// `call` at the whole site, else the permission.
+/// What a lasting deny blocks on the card of a named permission: what a lasting allow of it
+/// covers, and nothing else.
 fn deny_note(req: &Request) -> Option<String> {
     let n = req.named()?;
-    Some(match req.path().display_host() {
-        Some(host) => format!(
-            "A lasting Deny blocks every request to {host} except reading pages (GET and \
-             HEAD), from any tool, not only this one."
-        ),
-        None => format!(
-            "A lasting Deny blocks everything {} asks under this name.",
-            n.ext
-        ),
-    })
+    let at = req
+        .url()
+        .map(|u| u.split_once('?').map_or(u, |(a, _)| a))
+        .map_or_else(String::new, |u| format!(" at {u}"));
+    Some(format!(
+        "A lasting Deny blocks only what {} asks under this name{at}.",
+        n.ext
+    ))
 }
 
 /// What the extension says about its named permission, which the card shows as the tool's
