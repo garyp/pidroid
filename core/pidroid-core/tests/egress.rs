@@ -3,6 +3,7 @@
 //! (Phase 1a Task 12b).
 
 use crate::common;
+use crate::common::gate::Gate;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -709,10 +710,11 @@ async fn ssrf_redirect_to_private_blocked() {
     assert!(second.requests().is_empty());
 }
 
-/// A server that accepts one connection, never answers, and reports how long after the
-/// accept the client closed it (`None` if it stayed open for `stall`).
+/// A server that accepts one connection, releases `accepted`, never answers, and reports how long
+/// after the accept the client closed it (`None` if it stayed open for `stall`).
 async fn stalled_server(
     stall: Duration,
+    accepted: Gate,
 ) -> (String, tokio::sync::oneshot::Receiver<Option<Duration>>) {
     use tokio::io::AsyncReadExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -720,6 +722,7 @@ async fn stalled_server(
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
+        accepted.release();
         let accepted = Instant::now();
         let mut buf = [0u8; 4096];
         let closed = tokio::time::timeout(stall, async {
@@ -735,15 +738,20 @@ async fn stalled_server(
 
 #[tokio::test]
 async fn abort_before_headers_cancels() {
-    let (o, closed) = stalled_server(Duration::from_secs(20)).await;
+    let accepted = Gate::closed();
+    let (o, closed) = stalled_server(Duration::from_secs(20), accepted.clone()).await;
     // Keep the egress alive after the call returns, so only a cancel closes the connection.
     let egress = Arc::new(Egress::new(config(&[&o])));
+    let mut host = egress.clone().host_fns();
+    host.insert("accepted".into(), accepted.host_fn());
+    // The abort waits for the server to have the connection: an abort that beats the connect
+    // leaves the server waiting in `accept` for one that never comes.
     let v = run(
-        egress.clone().host_fns(),
+        host,
         &o,
         r#"const ac = new AbortController();
            let aborted = 0;
-           setTimeout(() => { aborted = Date.now(); ac.abort(); }, 100);
+           __host.accepted("null").then(() => { aborted = Date.now(); ac.abort(); });
            try {
              await fetch(origin + "/slow", { signal: ac.signal });
              return { name: "none" };
@@ -764,7 +772,7 @@ async fn abort_before_headers_cancels() {
 
 #[tokio::test]
 async fn header_timeout() {
-    let (o, _closed) = stalled_server(Duration::from_secs(20)).await;
+    let (o, _closed) = stalled_server(Duration::from_secs(20), Gate::closed()).await;
     let v = run(
         Arc::new(Egress::new(EgressConfig {
             header_timeout: Duration::from_millis(200),
