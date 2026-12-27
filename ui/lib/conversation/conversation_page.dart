@@ -41,7 +41,7 @@ const heldCardLine =
 /// drawn outside one. An assistant entry's thinking is a [ThinkingRow], collapsed, above its
 /// answer; while an answer streams, its thinking so far is one above the streamed text.
 ///
-/// Consecutive thinking and tool rows fold into one line ([groupSteps], [StepGroupView]);
+/// Consecutive thinking and tool rows fold into one line ([groupSteps], [stepEntries]);
 /// what the user needs to see or answer stays in view.
 ///
 /// A done `render_ui` call shows each surface it created as an [InlineSurface], with every
@@ -104,6 +104,10 @@ class _ConversationPageState extends State<ConversationPage> {
 
   /// The row keys of the steps in the runs the user opened ([StepGroup.isOpen]).
   final _openSteps = <String>{};
+
+  /// The key of the newest thinking item as of the last build with no thinking streaming, to
+  /// tell when streamed thinking has landed as an item.
+  String? _lastThinking;
 
   Gateway get _gateway => widget.gateway;
 
@@ -315,8 +319,34 @@ class _ConversationPageState extends State<ConversationPage> {
     );
   }
 
-  /// One part of the feed ([groupSteps]).
-  Widget _part(
+  /// Drops the keys of steps that are gone from [_openSteps], and adds those each open run
+  /// has now, so that it stays open as they change.
+  void _keepOpen(List<ChatRow> rows, List<FeedPart> parts) {
+    // Streamed thinking lands as an item with another key, which may arrive after the stream
+    // has ended.
+    final streaming = rows.any((r) => rowKey(r) == streamedThinkingKey);
+    final last = rows
+        .map((r) => r.item)
+        .lastWhere((i) => i?.kind == UiItemKind.thinking, orElse: () => null)
+        ?.key;
+    final landing = !streaming && _openSteps.contains(streamedThinkingKey);
+    if (landing && last != null && last != _lastThinking) {
+      _openSteps.add(last);
+    }
+    final pending = landing && last == _lastThinking;
+    if (!streaming && !pending) _lastThinking = last;
+    final open = [
+      for (final part in parts.whereType<StepGroup>())
+        if (part.isOpen(_openSteps)) ...part.steps.map(rowKey),
+    ];
+    _openSteps
+      ..clear()
+      ..addAll(open);
+    if (pending) _openSteps.add(streamedThinkingKey);
+  }
+
+  /// The feed entries of one part of the feed ([groupSteps]).
+  List<Widget> _part(
     FeedPart part,
     UiConversation conv,
     Map<String, SurfaceTrack> tracks,
@@ -324,21 +354,30 @@ class _ConversationPageState extends State<ConversationPage> {
   ) {
     switch (part) {
       case RowEntry(:final row):
-        return _timed(row, _row(row, conv, tracks), timedReplies);
+        final entry = _timed(row, _row(row, conv, tracks), timedReplies);
+        // A call's row may join a run later, or have left one.
+        final call = row.slot != null || row.item?.kind == UiItemKind.tool;
+        return [
+          if (call)
+            StepRow(key: ValueKey(rowKey(row)), child: entry)
+          else
+            entry,
+        ];
       case DrawnEntry(:final row):
         // A script's `tools.render_ui` surfaces, as a direct call's show alone.
         final item = row.item!;
-        return _Surfaces(
-          key: ValueKey('drawn:${item.key}'),
-          itemKey: item.key,
-          call: codemodeRenders(item)!,
-          tracks: tracks,
-          conversationId: conv.conversationId,
-          gateway: _gateway,
-        );
+        return [
+          _Surfaces(
+            key: ValueKey('drawn:${item.key}'),
+            itemKey: item.key,
+            call: codemodeRenders(item)!,
+            tracks: tracks,
+            conversationId: conv.conversationId,
+            gateway: _gateway,
+          ),
+        ];
       case StepGroup():
-        return StepGroupView(
-          key: ValueKey('steps:${part.key}'),
+        return stepEntries(
           group: part,
           open: part.isOpen(_openSteps),
           onOpen: (open) => setState(() {
@@ -423,14 +462,7 @@ class _ConversationPageState extends State<ConversationPage> {
     final timedReplies = _timedReplies(rows);
     final status = theme.textTheme.bodySmall;
     final parts = groupSteps(rows, views: _views, busy: _live.busy);
-    // An open run takes in the steps it has now, so that it stays open as they change.
-    final open = [
-      for (final part in parts.whereType<StepGroup>())
-        if (part.isOpen(_openSteps)) ...part.steps.map(rowKey),
-    ];
-    _openSteps
-      ..clear()
-      ..addAll(open);
+    _keepOpen(rows, parts);
     final entries = <Widget>[
       if (conv.canLoadEarlier)
         Center(
@@ -440,7 +472,7 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final part in parts) _part(part, conv, tracks, timedReplies),
+      for (final part in parts) ..._part(part, conv, tracks, timedReplies),
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -538,7 +570,11 @@ class _ConversationPageState extends State<ConversationPage> {
       reverse: true,
       padding: const EdgeInsets.all(12),
       itemCount: entries.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      // No gap between a run's line and the rows under it.
+      separatorBuilder: (_, i) {
+        final newer = entries[entries.length - 1 - i];
+        return SizedBox(height: newer is StepRow && newer.underLine ? 0 : 8);
+      },
       itemBuilder: (context, i) => entries[entries.length - 1 - i],
       // Keep each row's State when rows are added: a row's index shifts, its key does not
       // (api.flutter.dev `ListView.builder` `findItemIndexCallback`).

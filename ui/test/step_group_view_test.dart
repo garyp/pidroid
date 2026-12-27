@@ -351,6 +351,111 @@ void main() {
       approvals: [fsApproval()],
     );
     expect(tester.takeException(), isNull);
+    // The card is taller than the screen: the line is above it.
+    await tester.scrollUntilVisible(
+      find.text('· waiting for you'),
+      100,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(tester.takeException(), isNull);
     expect(find.text('· waiting for you'), findsOneWidget);
   });
+
+  testWidgets('a row stays expanded when earlier items load before its run', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([tool('c3'), tool('c4')], canLoadEarlier: true),
+    );
+    await openSteps(tester);
+    await tester.tap(find.textContaining('/files/c3'));
+    await tester.pumpAndSettle();
+    gateway.conversationController.add(
+      conversation([userItem('u0', 'go'), tool('c1'), tool('c3'), tool('c4')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('3 steps'), findsOneWidget);
+    expect(find.text('out c3'), findsOneWidget);
+  });
+
+  testWidgets('rows stay expanded when their run splits', (tester) async {
+    final gateway = FakeGateway();
+    UiItem question({bool answered = false}) => toolItem(
+      'q',
+      name: 'ask_user',
+      text: 'The user answered: yes',
+      detailsJson: answered ? '{"_keepVisible":true}' : null,
+    );
+    List<UiItem> items({bool answered = false}) => [
+      tool('c1'),
+      tool('c2'),
+      question(answered: answered),
+      tool('c3'),
+      tool('c4'),
+    ];
+    await pumpChat(tester, gateway, conv: conversation(items()));
+    await openSteps(tester);
+    for (final call in ['/files/c1', '/files/c4', 'ask_user']) {
+      await tester.tap(find.textContaining(call));
+      await tester.pumpAndSettle();
+    }
+    gateway.conversationController.add(conversation(items(answered: true)));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide steps'), findsNWidgets(2));
+    expect(find.text('out c1'), findsOneWidget);
+    expect(find.text('out c4'), findsOneWidget);
+    // The row that became content keeps its state too.
+    expect(find.byTooltip('Hide output'), findsNWidgets(3));
+  });
+
+  testWidgets('a long open run builds only the rows near the screen', (
+    tester,
+  ) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([for (var i = 0; i < 200; i++) tool('c$i')]),
+    );
+    await openSteps(tester);
+    final built = find.byType(ToolRow, skipOffstage: false).evaluate().length;
+    expect(built, inInclusiveRange(1, 50));
+  });
+
+  // The stream ends and the conversation holds the thinking in either order.
+  for (final liveFirst in [true, false]) {
+    testWidgets('thinking expanded as it streams stays in view when it lands'
+        '${liveFirst ? ', the stream ending first' : ''}', (tester) async {
+      final gateway = FakeGateway();
+      final prompt = [userItem('u1', 'go')];
+      await pumpChat(
+        tester,
+        gateway,
+        conv: conversation(prompt),
+        state: live(streaming: '', streamingThinking: 'Hmm.'),
+      );
+      await tester.tap(find.byTooltip('Show thinking'));
+      await tester.pumpAndSettle();
+      final held = [...prompt, thinkingItem('a1', 'Hmm.')];
+      void end() => gateway.liveController.add(live());
+      void land() => gateway.conversationController.add(conversation(held));
+      liveFirst ? end() : land();
+      // With both there, the run is in progress: its spinner never settles.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      liveFirst ? land() : end();
+      await tester.pumpAndSettle();
+      gateway.conversationController.add(conversation([...held, tool('c1')]));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Hide steps'), findsOneWidget);
+      expect(find.byType(ThinkingRow), findsOneWidget);
+    });
+  }
 }

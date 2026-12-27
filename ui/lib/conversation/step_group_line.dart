@@ -14,70 +14,79 @@ typedef StepRowBuilder = Widget Function(
   ValueChanged<bool>? onExpanded,
 });
 
-/// A run of steps as one quiet line that opens to the steps' rows.
+/// The feed entries of a run of steps: its quiet line, then the rows under it, each an entry
+/// of its own, so that a row keeps its state wherever its run begins and ends, and only the
+/// rows near the screen are built.
 ///
 /// Folded, the steps the user needs ([StepGroup.visibleFolded]) still show under the line,
-/// indented beside a rule; open, every step does, in order. A run of one step is its row alone. A row keeps its
-/// state as the group grows, opens and closes while the row shows.
-class StepGroupView extends StatelessWidget {
-  const StepGroupView({
-    super.key,
-    required this.group,
-    required this.open,
-    required this.onOpen,
-    required this.row,
-    this.views = const [],
+/// indented beside a rule; open, every step does, in order. A run of one step is its row
+/// alone. [onOpen] is called as the user opens or closes the run; expanding a lone step's row
+/// opens it, so the row stays on screen when a second step folds the run.
+List<Widget> stepEntries({
+  required StepGroup group,
+  required bool open,
+  required ValueChanged<bool> onOpen,
+  required StepRowBuilder row,
+  List<UiToolView> views = const [],
+}) {
+  final alone = group.steps.length == 1;
+  final shown = alone || open ? group.steps : group.visibleFolded;
+  return [
+    if (!alone)
+      _StepLine(
+        key: ValueKey('steps:${group.key}'),
+        group: group,
+        views: views,
+        open: open,
+        onTap: () => onOpen(!open),
+      ),
+    for (final step in shown)
+      StepRow(
+        key: ValueKey(rowKey(step)),
+        underLine: !alone,
+        gapBelow: step.approvals.isNotEmpty && step != shown.last,
+        child: row(step, onExpanded: alone ? onOpen : null),
+      ),
+  ];
+}
+
+/// The feed entry of a row that is a step, or may become one. Every such row is wrapped
+/// alike, in a run or not, so that it keeps its state as it moves into and out of runs.
+class StepRow extends StatelessWidget {
+  const StepRow({
+    required super.key,
+    this.underLine = false,
+    this.gapBelow = false,
+    required this.child,
   });
 
-  final StepGroup group;
-  final bool open;
+  /// Under a run's line: indented beside a rule, with no gap above.
+  final bool underLine;
 
-  /// The user opened or closed the group. Expanding a lone step's row opens it, so the row
-  /// stays on screen when a second step folds the run.
-  final ValueChanged<bool> onOpen;
-  final StepRowBuilder row;
-  final List<UiToolView> views;
+  /// Room after a row's cards, before the next row of the run.
+  final bool gapBelow;
+
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final alone = group.steps.length == 1;
-    final shown = alone || open ? group.steps : group.visibleFolded;
     final rule = Theme.of(context).colorScheme.outlineVariant;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (!alone)
-          _StepLine(
-            key: const ValueKey('line'),
-            group: group,
-            views: views,
-            open: open,
-            onTap: () => onOpen(!open),
-          ),
-        // A lone row is wrapped like the others, so that it keeps its state when the line
-        // appears above it.
-        for (final step in shown)
-          Padding(
-            key: ValueKey(rowKey(step)),
-            padding: EdgeInsetsDirectional.only(
-              start: alone ? 0 : 7,
-              bottom: step.approvals.isNotEmpty && step != shown.last ? 8 : 0,
-            ),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: alone
-                    ? null
-                    : BorderDirectional(
-                        start: BorderSide(color: rule, width: 2),
-                      ),
-              ),
-              child: Padding(
-                padding: EdgeInsetsDirectional.only(start: alone ? 0 : 10),
-                child: row(step, onExpanded: alone ? onOpen : null),
-              ),
-            ),
-          ),
-      ],
+    return Padding(
+      padding: EdgeInsetsDirectional.only(
+        start: underLine ? 7 : 0,
+        bottom: gapBelow ? 8 : 0,
+      ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: underLine
+              ? BorderDirectional(start: BorderSide(color: rule, width: 2))
+              : null,
+        ),
+        child: Padding(
+          padding: EdgeInsetsDirectional.only(start: underLine ? 10 : 0),
+          child: child,
+        ),
+      ),
     );
   }
 }

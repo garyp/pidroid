@@ -87,9 +87,12 @@ String rowKey(ChatRow row) {
   if (row.item case final item?) return item.key;
   if (row.slot case final slot?) return 'slot:${slot.callId}';
   return row.streaming!.isEmpty && row.streamingThinking != null
-      ? 'streaming-thinking'
+      ? streamedThinkingKey
       : 'streaming';
 }
+
+/// The [rowKey] of the thinking of the answer being streamed.
+const streamedThinkingKey = 'streaming-thinking';
 
 /// The keys [row] may have been opened under: its own, and, for a call the conversation
 /// holds, the one it had while it was only a live slot.
@@ -104,9 +107,12 @@ bool _cut(ChatRow row) =>
 /// Whether the call's details ask for its row to stay in view, as any tool's may
 /// (runtime-js/agent-docs/docs/extension-ui.md "Keeping a call in view").
 bool _keepVisible(ChatRow row) {
-  final details = decodeOrNull(
-    row.slot != null ? row.slot!.detailsJson : row.item?.tool?.detailsJson,
-  );
+  final json = row.slot != null
+      ? row.slot!.detailsJson
+      : row.item?.tool?.detailsJson;
+  // Details can be large: only those that name the flag are decoded.
+  if (json == null || !json.contains('_keepVisible')) return false;
+  final details = decodeOrNull(json);
   return details is Map && details['_keepVisible'] == true;
 }
 

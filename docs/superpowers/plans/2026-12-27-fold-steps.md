@@ -39,7 +39,10 @@ shows in order. Cards are never inside the fold.
 
 The page keeps the row keys of the steps in the open groups (as long as the page is on screen): a group is open if
 any of its steps is among them, so it stays open as earlier steps load and as live steps turn into held ones. Rows keep their own expanded state as
-they do today.
+they do today: the line and each row under it
+are entries of the feed list, keyed by the row, so a row keeps its state as its run splits or earlier items load, and
+only the rows near the screen are built. Streamed thinking lands under another key, so an open run is carried over to
+the item it lands as.
 
 ## No duration
 

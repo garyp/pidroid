@@ -633,7 +633,10 @@ void main() {
       );
     }
     // Consecutive lines touch: the thin agent boxes' own padding separates them.
-    final (older, newer) = (rows.first, rows.last);
+    final (older, newer) = (
+      find.ancestor(of: find.textContaining('/files/a'), matching: rows),
+      find.ancestor(of: find.textContaining('/files/b'), matching: rows),
+    );
     expect(
       tester.getTopLeft(older).dy,
       tester.getBottomLeft(find.byType(ThinkingRow)).dy,

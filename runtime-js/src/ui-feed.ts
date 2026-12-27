@@ -586,13 +586,13 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     // and the surfaces its script drew (`renders`, builtins/a2ui) before its call rows, which the chat shows.
     const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
     const renders = (codemode as { renders?: unknown } | undefined)?.renders;
-    if (details === undefined && typeof summary === "string") {
-      details = (Array.isArray(renders) ? cut.json({ callSummary: summary, renders }) : undefined) ?? { callSummary: summary };
-    }
     // A call that stays in view in the chat (`_keepVisible`) does so with its details dropped too.
-    if (details === undefined && (own as { _keepVisible?: unknown } | undefined)?._keepVisible === true) {
-      details = { _keepVisible: true };
+    const keep = (own as { _keepVisible?: unknown } | undefined)?._keepVisible === true ? { _keepVisible: true } : undefined;
+    if (details === undefined && typeof summary === "string") {
+      const rows = Array.isArray(renders) ? cut.json({ callSummary: summary, renders, ...keep }) : undefined;
+      details = rows ?? { callSummary: summary, ...keep };
     }
+    details ??= keep;
     return {
       id: String(e.id),
       role: "toolResult",

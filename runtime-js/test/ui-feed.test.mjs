@@ -103,6 +103,37 @@ test("keep_visible_survives_dropped_details", () => {
   assert.ok(big.truncatedBytes > 0);
 });
 
+// A codemode result's fallback, its call count and drawn surfaces, carries the mark too.
+test("keep_visible_survives_a_codemode_fallback", () => {
+  for (const renders of [undefined, [{ surfaceId: "s" }]]) {
+    const [big] = shapeEntries([
+      {
+        id: "r",
+        conversationId: "c",
+        kind: "pi.tool-result",
+        model: [
+          {
+            role: "toolResult",
+            toolCallId: "t",
+            toolName: "codemode",
+            content: [],
+            details: {
+              _keepVisible: true,
+              calls: [{ name: "write", status: "done", args: "x".repeat(70 * 1024) }],
+              ...(renders && { renders }),
+            },
+            isError: false,
+            timestamp: 1,
+          },
+        ],
+      },
+    ]);
+    assert.equal(typeof big.details.callSummary, "string");
+    assert.deepEqual(big.details.renders, renders);
+    assert.equal(big.details._keepVisible, true);
+  }
+});
+
 /** Stored image references (`image-budget`) never show: dropped from user input, `[image]` in tool results. */
 test("image_references_hidden", () => {
   const userInput = {
