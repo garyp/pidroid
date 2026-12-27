@@ -15,7 +15,7 @@ const MAX_OPTIONS = 6;
  * The question, a button per option, and a text field with Send, which an empty field disables. The model writes the
  * texts, never the components.
  */
-function surface(question: string, options: string[]) {
+export function surface(question: string, options: string[]) {
   const ids = options.map((_, i) => `option_${i}`);
   const button = (id: string, label: string, event: object, more: object = {}) => [
     { id, component: "Button", child: `${id}_label`, action: { event }, ...more },
@@ -34,7 +34,7 @@ function surface(question: string, options: string[]) {
         value: { "@path": "/value" },
       },
       ...button("send", "Send", { name: "send", context: { value: { "@path": "/value" } } }, {
-        checks: [{ condition: { call: "required", args: { value: { "@path": "/value" } } }, message: "" }],
+        checks: [{ condition: { "@call": "required", args: { value: { "@path": "/value" } } }, message: "" }],
       }),
     ],
     data: { value: "" },
