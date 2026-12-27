@@ -328,8 +328,8 @@ void main() {
     await tester.pump();
     expect(find.text('Run script'), findsOneWidget);
     expect(find.text('2 tool calls'), findsOneWidget);
-    final row = find.byType(NestedCallRow);
-    expect(row, findsOneWidget);
+    expect(find.byType(NestedCallRow), findsNWidgets(2));
+    final row = find.byType(NestedCallRow).last;
     for (final text in ['Fetch web page', 'Sleeping']) {
       expect(
         find.descendant(of: row, matching: find.text(text)),
