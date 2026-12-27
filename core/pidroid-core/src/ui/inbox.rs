@@ -477,8 +477,8 @@ fn push_note(req: &Request, repo: &str) -> String {
         .display_host()
         .unwrap_or_else(|| "this host".into());
     format!(
-        "Allow covers every force push to, and every delete of, any branch or tag in {repo}, by \
-         any tool, without asking. Such changes may not be reversible. Deny blocks every push, \
+        "Allow covers every force push to, and every delete of, any branch or tag in {repo}, \
+         without asking. Such changes may not be reversible. Deny blocks every push, \
          fetch and clone at {host}, and anything else that can change things there, not only \
          this push. You can remove either in Settings."
     )

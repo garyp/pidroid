@@ -78,7 +78,7 @@ const PUSH: &str = "push";
 const FORCE_PUSH: &str = "/force-push";
 
 /// Most refs one git push request may name.
-pub(crate) const MAX_PUSH_REFS: usize = 20;
+const MAX_PUSH_REFS: usize = 20;
 
 /// Longest name of a ref in a git push request, in characters.
 const MAX_REF_CHARS: usize = 300;
@@ -701,24 +701,6 @@ impl Request {
         Self::new(Verb::for_method(&upper), path, Some(Value::Object(args)))
     }
 
-    /// What a git push to the repository at `repo` (its query is left out) needs the user's
-    /// answer for: `changes`, each ref it deletes or overwrites. Always asked about, at the
-    /// repository's address with `/force-push` added.
-    pub fn git_push(repo: &url::Url, changes: &[RefChange]) -> Result<Self, RequestError> {
-        let mut url = repo.clone();
-        url.set_query(None);
-        url.set_fragment(None);
-        url.set_path(&format!(
-            "{}{FORCE_PUSH}",
-            repo.path().trim_end_matches('/')
-        ));
-        let path = path::net(&url).map_err(|e| bad(e.0))?;
-        let args = serde_json::json!({
-            "method": "POST", "url": url.as_str(), ALWAYS_ASK: true, PUSH: push_value(changes),
-        });
-        Self::new(Verb::Call, path, Some(args))
-    }
-
     /// `<verb>` on the origin path of `origin` (canonical, `scheme://host[:port]`): a request
     /// decided for the whole origin.
     pub fn net_origin(verb: Verb, origin: &str) -> Result<Self, RequestError> {
@@ -829,9 +811,8 @@ impl Request {
             .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect())
     }
 
-    /// The refs a git push deletes or overwrites ([`Request::git_push`]), in name order; empty
-    /// for every other request. Egress asks for exactly these before it sends such a push, so
-    /// an answer covers no other change.
+    /// The refs a git push deletes or overwrites, as the request that asks about it names them
+    /// ([`FORCE_PUSH`]), in name order; empty for every other request.
     pub fn push(&self) -> Vec<RefChange> {
         if self.path.root() != Root::Net {
             return Vec::new();

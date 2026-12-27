@@ -1,6 +1,6 @@
 ---
 id: pid-2qwm
-status: in_progress
+status: closed
 deps: [pid-2jly]
 links: []
 created: 2026-12-27T02:38:15Z
@@ -26,3 +26,7 @@ core/pidroid-core/src/egress has no git push parsing; the git tool still asks be
 **2026-12-27T02:38:50Z**
 
 Architect (2026-12-27): first and small. Remove egress/push.rs, the ancestry header on both sides and their tests. No stored-data change. The push argument and its card text stay until pid-nwc3, so the git card still names the branch. It lands before pid-nwc3 starts, because both edit the git tool and the card code. The 2.4.0 notes reverse 2.3.0's "PiDroid now checks every git push itself".
+
+**2026-12-27T03:54:04Z**
+
+Release notes for 2.4.0 (reverses 2.3.0's "PiDroid now checks every git push itself"): PiDroid asks before a force push or a remote delete only for pushes made with its git tool; other code, such as an extension or a script making its own requests, can do it with only a permission to push. Checked on an emulator 2026-12-27: the git tool's force push still shows its card.

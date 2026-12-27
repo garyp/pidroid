@@ -12,7 +12,7 @@ tags: [core, runtime-js, security, release-2-4]
 
 Today each built-in with a special permission has its own arguments and grant kinds in the Rust broker: push (git force push and remote delete), pages and opens_pages (Tinfoil), covers, and the grant kinds marked, pages and opens, each with card and Settings wording in Rust (broker/request.rs, broker/card.rs, ui/inbox.rs, ext/manifest.rs; runtime-js/src/approvals.ts builds the requests, so git, github and tinfoil import a runtime-internal module and count as core). Replace these with one general mechanism: an extension declares a named permission of its own, with the text the card and Settings show for it, and the broker stores and checks it without knowing what it means. Source: the architect's analysis of the git push check in the core (2026-12-27), made after the owner said: "We should be able to handle all permissions from within the extension. If not, figure out the core functionality that is missing to allow extensions to handle this themselves rather than polluting the PiDroid core with extension-specific code." Owner decision 35 applies.
 
-Data: one migration from the formats 2.3.0 writes, so saved permissions survive (AGENTS.md, Data compatibility). The Rust push guard in egress stays until the owner decides otherwise (see the trusted-side design). Schedule's permission root is related; decide in the design whether scheduling is a core primitive.
+Data: one migration from the formats 2.3.0 writes, so saved permissions survive (AGENTS.md, Data compatibility). The Rust push check is removed (pid-2qwm; owner, 2026-12-27). Schedule's permission root is related; decide in the design whether scheduling is a core primitive.
 
 ## Acceptance Criteria
 

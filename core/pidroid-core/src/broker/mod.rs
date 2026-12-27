@@ -49,7 +49,6 @@ use grants::Leases;
 pub(crate) use grants::{mode_str, validate_spec};
 pub use grants::{Grant, GrantAdmin, GrantKind, GrantScope, GrantSpec};
 use path::{Match, Root};
-pub(crate) use request::MAX_PUSH_REFS;
 pub use request::{RefChange, RefOp, Request, RequestError};
 
 use crate::device::decl;
