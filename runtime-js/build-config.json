@@ -70,7 +70,8 @@
     "conversations": [
       "ext",
       "list",
-      "isSpoken"
+      "isSpoken",
+      "said"
     ],
     "secrets": [
       "ext",

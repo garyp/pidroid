@@ -18,7 +18,7 @@ from the runtime's internals or from another extension.
 | `read_conversation` | `id`, `page` | one page (about 20,000 characters) of its messages, and whether more follow |
 
 - **Data:** the list and the reach come from `pidroid:conversations` (`list(api, context)`, `isSpoken(entry)`), the
-  core's public face for the Chats list; transcripts come from `api.commit` with `Tx.scanEntries`, one page per commit
+  core's public face for the Chats list, and each message's words from its `said(entry)`; transcripts come from `api.commit` with `Tx.scanEntries`, one page per commit
   (pi-durable 1.12.0 `dist/types.d.ts`, `interface Tx`: a tool has no reader for another conversation, and
   `ConversationRecord` has no title).
 - **Reach:** the conversations the list shows. Any other id is refused.

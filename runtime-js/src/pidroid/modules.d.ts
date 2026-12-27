@@ -25,6 +25,7 @@ declare module "pidroid:conversations" {
   export const ext: Conversations["ext"];
   export const list: Conversations["list"];
   export const isSpoken: Conversations["isSpoken"];
+  export const said: Conversations["said"];
 }
 declare module "pidroid:secrets" {
   type Secrets = ReturnType<typeof import("./secrets.ts").bind>;

@@ -142,8 +142,8 @@ export function pidroidMock(module: "surface" | "device" | "html" | "model" | "u
       mock = mockAll(bindHtml(ext), ext, () => ({ text: "", cut: false }));
       break;
     case "conversations":
-      // `isSpoken` is a plain predicate over its argument, so it stays real.
-      mock = { ext, list: vi.fn(async () => []), isSpoken: vi.fn(bindConversations(ext).isSpoken as (...a: unknown[]) => unknown) };
+      // `isSpoken` and `said` only read their argument, so they stay real.
+      mock = { ext, list: vi.fn(async () => []), isSpoken: vi.fn(bindConversations(ext).isSpoken as (...a: unknown[]) => unknown), said: vi.fn(bindConversations(ext).said as (...a: unknown[]) => unknown) };
       break;
     case "secrets":
       mock = {

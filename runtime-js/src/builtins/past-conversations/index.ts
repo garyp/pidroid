@@ -6,12 +6,12 @@
 //
 // Each call asks the user first (`permissions`). What it returns is what the user and the assistant wrote, with saved
 // secret values scrubbed, as plain text. Each scan page is its own commit, so a long history never holds the Session line.
-import { CompactionEntry, defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, LiveDoc } from "@earendil-works/pi-durable";
 import type { ConversationId, Cursor, EntryRecord, ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { isSpoken, list } from "pidroid:conversations";
-import type { ListedConversation } from "../../pidroid/conversations.ts";
+import { list, said } from "pidroid:conversations";
+import type { ListedConversation, Said } from "../../pidroid/conversations.ts";
 import { redactSecrets, redactTitle } from "pidroid:secrets";
 import { namedRequest, type Declarations } from "pidroid:permissions";
 
@@ -35,29 +35,46 @@ const SENT_TO: [string, string] = [
   "the model this conversation uses, which may be from another provider than the one the old conversation used",
 ];
 
-type Message = { who: "User" | "Assistant"; text: string };
+const SPEAKER = { user: "User", assistant: "Assistant" } as const;
+/** The most one scrub of several messages takes; one message alone may take more (`MAX_REDACT_CHARS`). */
+const SCRUB_BATCH_CHARS = 200_000;
 
-/** The user's or the assistant's words in `entry`, one item per message; thinking and tool calls are left out. */
-function spoken(entry: EntryRecord): Message[] {
-  if (!isSpoken(entry)) return [];
-  const out: Message[] = [];
-  for (const message of entry.model ?? []) {
-    if (message.role !== "user" && message.role !== "assistant") continue;
-    const content = message.content;
-    const text =
-      typeof content === "string"
-        ? content
-        : content.flatMap(part => (part.type === "text" ? [part.text] : [])).join("\n");
-    if (text !== "") out.push({ who: message.role === "user" ? "User" : "Assistant", text });
-  }
-  return out;
+/**
+ * `texts` with saved keys scrubbed, then each cut to `MAX_MESSAGE_CHARS`, in one host call. A NUL separates them,
+ * which no saved key spans.
+ */
+async function scrub(texts: string[]): Promise<string[]> {
+  const joined = texts
+    .map(text => text.slice(0, boundary(text, MAX_MESSAGE_CHARS + SCRUB_OVERLAP_CHARS)).replaceAll("\0", "\ufffd"))
+    .join("\0");
+  const clean = (await redactSecrets(joined)).split("\0");
+  return texts.map((text, i) => {
+    const one = clean[i] ?? "";
+    if (text.length <= MAX_MESSAGE_CHARS) return one;
+    return `${one.slice(0, boundary(one, MAX_MESSAGE_CHARS))}\n[message cut]`;
+  });
 }
 
-/** `text` with saved keys scrubbed, then cut to `MAX_MESSAGE_CHARS`. */
-async function scrub(text: string): Promise<string> {
-  const clean = await redactSecrets(text.slice(0, boundary(text, MAX_MESSAGE_CHARS + SCRUB_OVERLAP_CHARS)));
-  if (text.length <= MAX_MESSAGE_CHARS) return clean;
-  return `${clean.slice(0, boundary(clean, MAX_MESSAGE_CHARS))}\n[message cut]`;
+/** The messages of `all`, scrubbed, as many to a host call as fit. */
+async function* scrubbed(all: AsyncIterable<EntryRecord>): AsyncGenerator<Said> {
+  let batch: Said[] = [];
+  let size = 0;
+  async function* flush(): AsyncGenerator<Said> {
+    if (batch.length === 0) return;
+    const clean = await scrub(batch.map(message => message.text));
+    yield* batch.map((message, i) => ({ who: message.who, text: clean[i]! }));
+    batch = [];
+    size = 0;
+  }
+  for await (const entry of all) {
+    for (const message of said(entry)) {
+      const length = Math.min(message.text.length, MAX_MESSAGE_CHARS + SCRUB_OVERLAP_CHARS) + 1;
+      if (size + length > SCRUB_BATCH_CHARS) yield* flush();
+      batch.push(message);
+      size += length;
+    }
+  }
+  yield* flush();
 }
 
 /** What loading `entry` costs a search's budget. */
@@ -75,49 +92,16 @@ function cost(entry: EntryRecord): number {
   return chars;
 }
 
-/** The entries of conversation `id`, oldest first; `loaded` hears the cost of each entry read. */
-async function* entries(
-  api: ToolExecutionApi,
-  id: string,
-  context: Context,
-  loaded: (chars: number) => void = () => {},
-): AsyncGenerator<EntryRecord> {
+/** The entries of conversation `id`, oldest first. */
+async function* entries(api: ToolExecutionApi, id: string, context: Context): AsyncGenerator<EntryRecord> {
   const conversationId = Number(id) as ConversationId;
   let cursor: Cursor | undefined;
   do {
     context.abortSignal?.throwIfAborted();
     const page = await api.commit(tx => tx.scanEntries({ conversationId, order: "ascending" }, SCAN_ENTRIES, cursor), context);
-    for (const entry of page.items) {
-      loaded(cost(entry));
-      yield entry;
-    }
+    yield* page.items;
     cursor = page.next;
   } while (cursor !== undefined);
-}
-
-/**
- * Whether a turn can start at `entry`: it puts user-side text before the model, typed or not (a tap on a surface, a
- * scheduled prompt). A compaction summary does too, in the middle of a turn.
- */
-function startsTurn(entry: EntryRecord): boolean {
-  return !CompactionEntry.is(entry) && (entry.model ?? []).some(message => message.role === "user");
-}
-
-/** `all` without the turn in progress: the entry that started it and what follows. */
-async function* settled(all: AsyncIterable<EntryRecord>): AsyncGenerator<EntryRecord> {
-  let turn: EntryRecord[] = [];
-  for await (const entry of all) {
-    if (startsTurn(entry)) {
-      yield* turn;
-      turn = [];
-    }
-    turn.push(entry);
-  }
-}
-
-/** What was said in `all`, one item per message. */
-async function* messages(all: AsyncIterable<EntryRecord>): AsyncGenerator<Message> {
-  for await (const entry of all) yield* spoken(entry);
 }
 
 /** `index` moved back so that it does not split a surrogate pair of `text`. */
@@ -153,17 +137,22 @@ async function search(api: ToolExecutionApi, query: string, context: Context): P
     const current = conversation.id === String(api.conversationId);
     let match: string | undefined = !current && pattern.test(title) ? "(the title matches)" : undefined;
     if (match === undefined) {
-      const all = entries(api, conversation.id, context, chars => (budget -= chars));
-      for await (const message of messages(current ? settled(all) : all)) {
-        if (pattern.test(message.text)) {
+      // The turn in progress starts at the run's first entry; what is steered into it later comes after.
+      const stop = current ? (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.first : undefined;
+      for await (const entry of entries(api, conversation.id, context)) {
+        if (entry.id === stop) break;
+        budget -= cost(entry);
+        for (const message of said(entry)) {
+          if (!pattern.test(message.text)) continue;
           // Scrubbed whole and then cut, so an excerpt never holds part of a key.
-          const clean = await scrub(message.text);
+          const clean = (await scrub([message.text]))[0]!;
           const at = clean.search(pattern);
           if (at >= 0) {
-            match = `${message.who}: ${excerpt(clean, at)}`;
+            match = `${SPEAKER[message.who]}: ${excerpt(clean, at)}`;
             break;
           }
         }
+        if (match !== undefined) break;
         if (budget <= 0) {
           unsearched = true;
           break;
@@ -192,8 +181,8 @@ async function read(api: ToolExecutionApi, conversation: ListedConversation, pag
   let text = "";
   let before = 0;
   let first = true;
-  for await (const message of messages(entries(api, conversation.id, context))) {
-    text += `${first ? "" : "\n\n"}${message.who}: ${await scrub(message.text)}`;
+  for await (const message of scrubbed(entries(api, conversation.id, context))) {
+    text += `${first ? "" : "\n\n"}${SPEAKER[message.who]}: ${message.text}`;
     first = false;
     if (before + text.length > to) break;
     const drop = boundary(text, Math.max(0, Math.min(text.length, from - before)));

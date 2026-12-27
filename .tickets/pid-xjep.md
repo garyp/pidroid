@@ -1,6 +1,6 @@
 ---
 id: pid-xjep
-status: in_progress
+status: closed
 deps: []
 links: [pid-n7fh]
 created: 2026-12-27T14:26:59Z
@@ -18,3 +18,7 @@ Small items left from pid-n7fh (runtime-js/src/builtins/past-conversations/index
 **2026-12-27T15:18:01Z**
 
 Product, 2026-12-27: moved to 2.5.0 when 2.4.0 was closed off. Not needed for the 2.4.0 release.
+
+**2026-12-27T19:53:39Z**
+
+Done: skill invocations show as their name and the typed text, extension messages are left out (pidroid:conversations said()), read scrubs in batches, a named permission's denial names the card's title, the turn in progress is found from the run's first entry (LiveDoc), and every loaded entry is matched. Item (4) left as is: the platform has no way for a tool to reword the untrusted-content frame.
