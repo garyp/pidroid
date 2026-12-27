@@ -969,14 +969,15 @@ async fn list_files_git_rules_stop_at_the_mount_root() {
     // A work tree and ignore rules above the mount root, on the host: not part of the VFS.
     std::fs::create_dir_all(f.vfs_dir().join(".git")).unwrap();
     std::fs::write(f.vfs_dir().join(".gitignore"), "*.txt\n").unwrap();
-    assert_eq!(list_files(&f, "/workspace").await.unwrap(), ["f a.txt"]);
+    // The conversation boot made has its own folder there too.
+    let listed = list_files(&f, "/workspace").await.unwrap();
+    assert!(listed.contains(&"f a.txt".into()), "{listed:?}");
     // The mount root itself is a work tree's root: its rules apply.
     f.write("/workspace/.git/HEAD", b"").await.unwrap();
     f.write("/workspace/.gitignore", b"*.txt\n").await.unwrap();
-    assert_eq!(
-        list_files(&f, "/workspace").await.unwrap(),
-        ["f .gitignore"]
-    );
+    let listed = list_files(&f, "/workspace").await.unwrap();
+    assert!(listed.contains(&"f .gitignore".into()), "{listed:?}");
+    assert!(!listed.contains(&"f a.txt".into()), "{listed:?}");
 }
 
 #[tokio::test]
