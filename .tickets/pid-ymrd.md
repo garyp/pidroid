@@ -7,7 +7,7 @@ created: 2026-12-27T11:46:18Z
 type: bug
 priority: 3
 parent: pid-tg2e
-tags: [ui, runtime-js, release-2-4]
+tags: [ui, runtime-js, release-2-5]
 ---
 # List every nested call of a long script in the chat
 

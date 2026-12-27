@@ -6,7 +6,7 @@ links: []
 created: 2026-12-16T11:22:39Z
 type: bug
 priority: 2
-tags: [tests, providers]
+tags: [tests, providers, release-2-5]
 ---
 # providers_runtime debug_model_provider_follows_conversation fails
 

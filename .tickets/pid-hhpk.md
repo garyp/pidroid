@@ -6,7 +6,7 @@ links: []
 created: 2026-12-18T14:59:49Z
 type: feature
 priority: 3
-tags: [ui, ux, owner-observations]
+tags: [ui, ux, owner-observations, release-2-5]
 ---
 # Syntax-highlight and colour the diff on the extension install card
 

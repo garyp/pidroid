@@ -6,7 +6,7 @@ links: []
 created: 2026-12-19T13:06:00Z
 type: chore
 priority: 2
-tags: [flaky, tests, android]
+tags: [flaky, tests, android, release-2-5]
 ---
 # Flaky: the system file picker's Downloads root not found in a journey drive
 

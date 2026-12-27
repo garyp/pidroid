@@ -7,7 +7,7 @@ created: 2026-12-27T08:05:11Z
 type: bug
 priority: 3
 external-ref: gh-282
-tags: [core, security]
+tags: [core, security, release-2-5]
 ---
 # A card filed during an extension's uninstall can recreate its named permission
 

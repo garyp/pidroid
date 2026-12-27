@@ -6,7 +6,7 @@ links: []
 created: 2026-12-18T15:53:46Z
 type: chore
 priority: 2
-tags: [tests, flaky, core]
+tags: [tests, flaky, core, release-2-5]
 ---
 # Flaky ext_loader slow_transpile_at_load_keeps_the_version (4.0 s start-up budget)
 

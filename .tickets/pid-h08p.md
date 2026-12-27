@@ -6,7 +6,7 @@ links: []
 created: 2026-12-19T00:00:00Z
 type: task
 priority: 2
-tags: [phase-8, review, owner, ux, security]
+tags: [phase-8, review, owner, ux, security, release-2-5]
 ---
 # Owner: mark sendUserMessage bubbles so they do not look typed by the user
 

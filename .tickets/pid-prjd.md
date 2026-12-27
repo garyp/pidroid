@@ -7,7 +7,7 @@ created: 2026-12-13T03:26:17Z
 type: feature
 priority: 2
 external-ref: gh-113
-tags: [phase-7, core, ux]
+tags: [phase-7, core, ux, release-2-5]
 ---
 # Let the user turn a parked generation back on
 

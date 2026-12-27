@@ -6,7 +6,7 @@ links: [pid-0ec5, pid-n7fh]
 created: 2026-12-18T15:03:36Z
 type: feature
 priority: 3
-tags: [ui, ux, core, owner-observations]
+tags: [ui, ux, core, owner-observations, release-2-5]
 ---
 # Search conversation bodies, with title hits ranked first
 
