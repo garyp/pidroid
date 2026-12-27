@@ -30,3 +30,7 @@ Architect (2026-12-27): shape it so it does not wait for pid-jlvo: the extension
 **2026-12-27T04:03:34Z**
 
 Design: docs/superpowers/specs/2026-12-27-extension-permissions-design.md (architect approved, 2026-12-27). Built: the permissions export and pidroid.declares; github converted. git and tinfoil need marked and named requests, so pid-nwc3 converts them.
+
+**2026-12-27T04:10:00Z**
+
+2.4.0 release note: `permissions` is now an export name PiDroid reads from an extension's entry module; an installed extension that exports something else under it is turned off after the update. An installed extension's says is not shown (it would appear under "The agent says"): pid-nwc3 gives it a place under "the tool says".

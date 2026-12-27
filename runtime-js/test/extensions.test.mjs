@@ -668,7 +668,8 @@ test("install_extension_takes_computed_permissions_from_the_entry", async () => 
   m.installExtension("calc", "1.0.0", [entry], {}, [], { fetch_it: ["net"] });
   const declaration = m.declarationOf("fetch_it");
   assert.deepEqual((await declaration.declare({ host: "api" }, "/workspace", "2")).map(r => r.args.url), ["https://api.example.com/"]);
-  assert.equal(declaration.agentSays({}), "Fetch it");
+  // Its `says` is not shown as the agent's words.
+  assert.equal(declaration.agentSays, undefined);
   // A version the manifest does not list it for is refused, and the installed one stays.
   assert.throws(() => m.installExtension("calc", "2.0.0", [entry], {}), /pidroid\.declares/);
   assert.deepEqual(m.ownerOf("fetch_it"), { ext: "calc", ver: "1.0.0" });

@@ -554,7 +554,6 @@ import { netRequest, type Declarations } from "pidroid:permissions";
 export const permissions: Declarations = {
   forecast: {
     requests: ({ city }) => [netRequest("GET", `https://api.example.com/forecast?city=${encodeURIComponent(String(city))}`)],
-    says: ({ city }) => `Look up the weather in ${city}`,
   },
 };
 ```
@@ -566,9 +565,9 @@ and list in `package.json` what those requests may ask for:
 ```
 
 - An item is `"fs"` (files), `"net"` (any site) or `"net:<origin>"`. The install card shows them.
-- `requests(args, { cwd, conversationId })` returns file requests (`fsRequest("read" | "write", path)`, with an absolute path such as `/files/a.md`; `fsFolderRequest`) and page requests (`netRequest(method, url)`), and may be `async`. It runs before the call and again each time the call wakes, so it must have no side effects, and it has 5 seconds.
+- `requests(args, { cwd, conversationId })` returns a list of requests and may be `async`. It runs before the call and again each time the call wakes, so it must have no side effects. An `async` one has 5 seconds.
+- `netRequest(method, url)` is one page request. `fsRequest("read" | "write", path)` and `fsFolderRequest` return lists, so spread them: `[...fsRequest("read", "/files/a.md"), netRequest("GET", url)]`. The path is absolute; one outside every mount gives an empty list.
 - The call is refused when `requests` throws, takes too long, returns anything else, or returns a request `declares` does not list.
-- `says(args)` is the call's account, shown on its card.
 - A tool has templates or `permissions`, not both, and every tool in `declares` needs its export.
 
 ### Model calls

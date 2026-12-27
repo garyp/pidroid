@@ -79,7 +79,10 @@ export function computedDeclaration(tool: string, value: ToolPermissions, declar
   const { requests, says } = value;
   return {
     declare: async (args, cwd, conversationId) => {
-      const made: unknown = await within(tool, limit, requests(copyArgs(args), { cwd, conversationId }));
+      const given: unknown = await within(tool, limit, requests(copyArgs(args), { cwd, conversationId }));
+      // A JSON copy, so that what is checked below is what the gate sends: no getter or method of the extension's is
+      // left to answer differently.
+      const made: unknown = given === undefined ? undefined : copyArgs(given as JsonObject);
       if (!Array.isArray(made)) throw new Error(`${tool}'s permissions did not give a list of requests`);
       return made.map(item => {
         const r = plain(item);
@@ -126,7 +129,9 @@ export function collectComputed(
       }
       if (Object.hasOwn(templates, tool)) throw new Error(`"${tool}" has both permissions and pidroid.capabilities`);
       if (!Object.hasOwn(declares, tool)) throw new Error(`permissions of "${tool}" need pidroid.declares.${tool}`);
-      found.set(tool, value as ToolPermissions);
+      // Each function is read once, here, and keeps its object as `this`.
+      const { requests, says } = value as ToolPermissions;
+      found.set(tool, { requests: requests.bind(value), says: says?.bind(value) });
     }
   }
   for (const tool of Object.keys(declares)) {

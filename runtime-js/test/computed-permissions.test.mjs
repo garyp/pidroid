@@ -86,3 +86,34 @@ test("collect_takes_only_the_extensions_own_tools_each_declared_once", () => {
   // Listed and not computed: the manifest says more than the code does.
   assert.throws(() => collect([{}], ["a"]), /pidroid\.declares names "a"/);
 });
+
+test("what_is_checked_is_what_is_declared", async () => {
+  const give = r => one(["fs"], { requests: () => r });
+  const own = [];
+  own.map = () => [{ verb: "call", path: "/model/anthropic" }];
+  assert.deepEqual(await give(own), []);
+  let reads = 0;
+  const shifting = {
+    verb: "write",
+    get path() {
+      return reads++ === 0 ? "/fs/files/a" : "/model/anthropic";
+    },
+  };
+  assert.deepEqual(await give([shifting]), [{ verb: "write", path: "/fs/files/a" }]);
+});
+
+test("the_functions_are_read_once_and_called_on_their_object", async () => {
+  const value = {
+    url: "https://api.example.com/x",
+    requests() {
+      return [m.netRequest("GET", this.url)];
+    },
+    says() {
+      return this.url;
+    },
+  };
+  const found = m.collectComputed("x", [{ permissions: { a: value } }], ["a"], {}, { a: ["net"] });
+  const declaration = m.computedDeclaration("a", found.get("a"), ["net"]);
+  assert.equal((await declaration.declare({}, ...ctx)).length, 1);
+  assert.equal(declaration.agentSays({}), value.url);
+});

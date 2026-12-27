@@ -273,10 +273,8 @@ export function installExtension(
     const templates = capabilities[tool];
     if (templates !== undefined) declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
     const value = computed.get(tool);
-    if (value !== undefined) {
-      const { declare, agentSays } = computedDeclaration(tool, value, declares[tool]);
-      declareCapabilities(tool, declare, agentSays);
-    }
+    // An installed extension's `says` is not shown: the card would put its words under "The agent says".
+    if (value !== undefined) declareCapabilities(tool, computedDeclaration(tool, value, declares[tool]).declare);
   }
   installed.add(name);
   keepLast(r);
