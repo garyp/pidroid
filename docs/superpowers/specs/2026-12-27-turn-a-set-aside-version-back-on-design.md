@@ -14,7 +14,7 @@ not run), and the edits are still on disk. The user should be able to try the ve
 Settings → PiDroid's own code.
 
 - A set-aside row can be tapped. A dialog shows why it was set aside, says that PiDroid restarts its own code on this
-  version and goes back to the current one if it does not start, and offers **Try again** and **Cancel**. While it
+  version and sets it aside again if it does not start, and offers **Try again** and **Cancel**. While it
   runs, the row says so and taps do nothing. If it fails, the code that ran before keeps running, the row stays set
   aside with the reason, and the page shows the error.
 - A version an update replaced did not fail, so it offers no Try again and cannot be tapped. Its row says what became

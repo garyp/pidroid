@@ -1,6 +1,6 @@
 ---
 id: pid-prjd
-status: in_progress
+status: closed
 deps: [pid-xefg]
 links: []
 created: 2026-12-13T03:26:17Z
@@ -19,3 +19,7 @@ A generation parked by the watchdog or by reconcile cannot be reactivated from S
 **2026-12-26T08:47:45Z**
 
 Owner, 2026-12-26: docs/release/known-limits.md now lists only major or surprising limits. It keeps only that a set-aside version cannot be turned on again; the two-OS-kills case is recorded here only.
+
+**2026-12-27T21:05:43Z**
+
+2026-12-27: built (jsbuild/retry.rs, Settings Try again, journey J68 ui:set_aside_retry, passed on a run.cloud emulator). A kill counted as a failed boot is recovered by Try again, not prevented. Merge waits for the 2.4.0 tag.
