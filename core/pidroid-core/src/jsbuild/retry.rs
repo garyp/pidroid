@@ -191,10 +191,10 @@ pub(super) async fn carry_forward(env: &InstallEnv, earlier: Earlier) -> Result<
     // A check builds and tries the code, which a close does not wait for.
     let rec = tokio::select! {
         rec = reconcile::reconcile(&check, &meta, &overlay, &base) => rec,
-        () = env.host.closing() => return Err(InstallError::Stopped),
+        () = env.host.closing() => return Err(InstallError::CheckDeferred),
     };
     if env.host.closed() {
-        return Err(InstallError::Stopped);
+        return Err(InstallError::CheckDeferred);
     }
     // With storage low a failure may be for want of room.
     let low = check.disk.low(&env.root);
@@ -223,6 +223,8 @@ pub(super) async fn carry_forward(env: &InstallEnv, earlier: Earlier) -> Result<
         let previous = store.active_generation();
         let report = reconcile::persist(&root, &store, id, &meta, &base, rec, now, low, false)
             .map_err(write_failed)?;
+        // The version is replaced now: no check of it is waiting any more.
+        reconcile::clear_deferred_of(&root, id);
         Ok((previous, report.generation))
     })
     .await?;
@@ -400,6 +402,23 @@ mod tests {
             assert_eq!(active(&f), None, "retryable: {retryable}");
             assert_eq!(parked(&f, f.old_id).as_deref(), Some(why));
         }
+    }
+
+    /// A version whose check was waiting stops waiting once it is carried forward, even if the new one does not start.
+    #[tokio::test]
+    async fn a_carried_forward_version_waits_for_no_check() {
+        let f = earlier();
+        set_aside(&f, "old reason");
+        let record = f.dir.path().join("js/overlay/reconcile-deferred.json");
+        let waiting = format!(
+            r#"{{"id":{},"base":"x","attempts":1,"counted_ms":1}}"#,
+            f.old_id
+        );
+        std::fs::write(&record, waiting).unwrap();
+        let (env, host) = env(&f, Fake::passing());
+        host.answers.lock().unwrap().push_back(Err(failure(false)));
+        assert!(try_again(&env, f.old_id).await.is_err());
+        assert!(!record.exists());
     }
 
     /// The restart back to what ran fails too: the version is still set aside, with its reason.
