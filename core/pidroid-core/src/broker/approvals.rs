@@ -460,7 +460,7 @@ impl Broker {
     /// card without its picker could not be answered), unless its choices call found every
     /// listed item covered for an `askArg` request ([`GatePick::Covered`], P7): it runs. One
     /// whose earlier pick left none of its items is denied by default. `resolved_at` is [`Broker::forgets`] as it was
-    /// before the requests' extension was looked up: a named request is denied if it has changed.
+    /// before the requests' extension was looked up or its run bound: a named request is denied if it has changed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gate_with(
         &self,
@@ -1724,6 +1724,8 @@ impl Broker {
     fn check_json(&self, json: &str) -> Result<Value, String> {
         let mut args: CheckArgs = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad broker_check arguments: {e}"))?;
+        // Read before the run is bound or the tool's extension looked up ([`Broker::gate_with`]).
+        let resolved_at = self.forgets.load(Ordering::SeqCst);
         // An extension run's gate: Rust's route record names its pseudo-tool, conversation and
         // thread (spec §5.7). A run pseudo-tool any other way is refused, and so is any gate of
         // a run's task without its token, so no call picks its own attribution or reaches a
@@ -1789,7 +1791,6 @@ impl Broker {
             Err(detail) => return Ok(json!({ "verdict": "invalid", "detail": detail })),
         };
         // The extension of a permission the call names is the tool's, never the request's.
-        let resolved_at = self.forgets.load(Ordering::SeqCst);
         let tools = self.ext_tools();
         let ext = crate::broker::ext_of_tool(&args.tool, &tools);
         let mut reqs = Vec::with_capacity(args.requests.len());
