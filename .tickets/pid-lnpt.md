@@ -6,8 +6,8 @@ links: []
 created: 2026-12-27T04:26:46Z
 type: task
 priority: 3
-parent: pid-tg2e
-tags: [core, ui, ux, review]
+parent: pid-brni
+tags: [core, ui, ux, review, release-2-5]
 ---
 # Follow-ups to the assistant's questions
 
@@ -27,3 +27,7 @@ Each item is done or closed with a reason.
 **2026-12-27T05:55:08Z**
 
 From the product review of pid-qyw0, P3: the disabled Send looks like an enabled one, so nothing says why a tap does nothing; the bottom edge of Send is cut off by the question card's border.
+
+**2026-12-27T15:18:01Z**
+
+Product, 2026-12-27: moved to 2.5.0 when 2.4.0 was closed off. Not needed for the 2.4.0 release.

@@ -6,7 +6,7 @@ links: [pid-l81i, pid-jcr9]
 created: 2026-12-21T15:20:00Z
 type: task
 priority: 2
-tags: [runtime-js, core, design, release-2-4]
+tags: [runtime-js, core, design, release-2-5]
 ---
 # Sort the built-ins into standalone extensions and core
 
@@ -26,3 +26,7 @@ A short design doc lists every built-in with its verdict (extension, core primit
 **2026-12-27T04:10:00Z**
 
 The github built-in still imports declareToolTraits from runtime internals (approvals.ts), as do others: public traits declaration needed for them to stand alone.
+
+**2026-12-27T15:18:01Z**
+
+Product, 2026-12-27: moved to 2.5.0 when 2.4.0 was closed off. Not needed for the 2.4.0 release.

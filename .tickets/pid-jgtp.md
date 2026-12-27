@@ -6,7 +6,7 @@ links: [pid-3l7q]
 created: 2026-12-27T02:27:56Z
 type: chore
 priority: 3
-tags: [core, security, upstream, release-2-4]
+tags: [core, security, upstream, release-2-5]
 ---
 # Move to the next rquickjs release for the rest of quickjs-ng 0.19.0
 
@@ -21,3 +21,9 @@ For a later engine bug: containment is in docs/superpowers/specs/2026-11-24-pidr
 ## Acceptance Criteria
 
 PiDroid is on an rquickjs release whose engine passes quickjs-ng 0.19.0's tests, or a note records why not.
+
+## Notes
+
+**2026-12-27T15:18:01Z**
+
+Product, 2026-12-27: moved to 2.5.0 when 2.4.0 was closed off. Not needed for the 2.4.0 release.
