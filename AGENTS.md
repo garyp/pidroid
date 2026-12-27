@@ -73,6 +73,10 @@
   Android standard (e.g. Okio, Retrofit, OkHttp).
 - **Flutter/Dart and Rust:** don't reinvent the wheel; use a widely used third-party package
   when it provides what we need. Ask the owner before adding a lesser-known one.
+- **Updating one (owner, 2026-12-27):** read its release notes between the old and new versions for features worth
+  using, and for PiDroid code that upstream can now replace or simplify, above all in the core dependencies (Pi
+  Durable, pi-ai, pi-codemode, QuickJS, A2UI). Do the same for a core dependency left unchanged that has a newer
+  version. Ticket what you find, to be prioritized with other work.
 
 ## Check upstream before building (owner, 2026-11-27)
 

@@ -8,7 +8,13 @@ type: chore
 priority: 3
 tags: [tooling, upstream]
 ---
-# Take the deferred upgrades: Kotlin 2.5, TypeScript 7, Rust 1.100; schemars 1.x and oxc 0.164 when unblocked
+# Take the deferred upgrades: Kotlin 2.5, TypeScript 7, Rust 1.100; schemars 1.x when unblocked, oxc 0.164
 
-Left out of the 2026-12-22 upgrade. Ready to try: Kotlin 2.5.0 (check Flutter and AGP support), TypeScript 7 (tsc --noEmit matched 6 in a trial), Rust 1.100. Blocked: schemars 1.x (typify-impl 0.11.0 requires ^0.8.22), oxc 0.164 (Rolldown 1.5.1 requires ^0.163).
+Left out of the 2026-12-22 upgrade. Ready to try: Kotlin 2.5.0 (check Flutter and AGP support), TypeScript 7 (tsc --noEmit matched 6 in a trial), Rust 1.100. Blocked: schemars 1.x (typify-impl 0.11.0 requires ^0.8.22). oxc 0.164 needs rolldown 1.6.0 (note below).
 
+
+## Notes
+
+**2026-12-27T02:27:56Z**
+
+2026-12-27 (pid-3l7q): oxc 0.164 is unblocked: rolldown 1.6.0 (2026-12-23) requires oxc ^0.164.0. It has a breaking change for export * from an external in CJS/IIFE/UMD output; check it against PiDroid's bundling. schemars 1.x is still blocked (typify-impl 0.11.0 is the latest).
