@@ -1,6 +1,6 @@
 ---
 id: pid-s65u
-status: open
+status: in_progress
 deps: [pid-ba05]
 links: []
 created: 2026-12-15T02:10:40Z

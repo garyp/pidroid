@@ -1,6 +1,6 @@
 ---
 id: pid-bj3d
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-11T20:34:20Z

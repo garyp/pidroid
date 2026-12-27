@@ -1,6 +1,6 @@
 ---
 id: pid-o5m9
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-22T03:25:22Z
