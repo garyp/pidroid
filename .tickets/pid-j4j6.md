@@ -2,7 +2,7 @@
 id: pid-j4j6
 status: open
 deps: []
-links: []
+links: [pid-xr3w]
 created: 2026-11-28T00:00:00Z
 type: feature
 priority: 2
