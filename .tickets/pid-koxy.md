@@ -17,4 +17,4 @@ The working copy /files/repos/pidroid is seeded without remote-tracking refs (co
 
 **2026-12-27T19:55:59Z**
 
-Seeding origin/HEAD would not have helped once main has moved: isomorphic-git's push skips the server's current default-branch tip, which must be present locally. The agent is told to fetch before its first push instead (test: git-http.test.mjs).
+Seeding origin/HEAD would not have helped once main has moved: isomorphic-git's push skips the server's current default-branch tip, which must be present locally. The agent is told to fetch the remote's HEAD, single-branch from the base tag, just before pushing a new branch (a fetch of every branch downloaded 30 MB in a review measurement). Test: git-http.test.mjs.
