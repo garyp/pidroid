@@ -30,7 +30,11 @@ fn made_for_earlier_here(root: &Path, id: u64) -> Result<Option<Earlier>, Instal
     let store = GenerationStore::open(root).map_err(disk)?;
     // A set-aside version is for [`try_again`]; one that cannot be read is left to the switch, which refuses a
     // missing one, and a start, which says what is wrong with a damaged one.
-    if store.list().iter().any(|g| g.id == id && g.parked.is_some()) {
+    if store
+        .list()
+        .iter()
+        .any(|g| g.id == id && g.parked.is_some())
+    {
         return Ok(None);
     }
     let Ok((overlay, meta)) = store.read_generation(id) else {
@@ -73,10 +77,7 @@ fn set_aside_reason(store: &GenerationStore, id: u64) -> Result<Option<String>, 
 fn unmark_and_activate(root: &Path, store: &GenerationStore, id: u64) -> Result<(), InstallError> {
     // A count left from before would set the version aside at its next start.
     BootWatchdog::new(root).forget(id).map_err(write_failed)?;
-    store.unpark(id).map_err(write_failed)?;
-    store.activate(Some(id)).map_err(write_failed)?;
-    reconcile::clear_deferred(root);
-    Ok(())
+    store.unpark_and_activate(id).map_err(write_failed)
 }
 
 /// What [`try_again`] found on disk.
@@ -122,18 +123,41 @@ pub async fn try_again(env: &InstallEnv, id: u64) -> Result<(), InstallError> {
         return Ok(());
     }
     let switched = switch_runtime(env, Some(id), previous).await;
-    // A failure that is not the code's fault leaves the switch's version unmarked; this one was marked before.
-    if let (Err(InstallError::StartFailedRetryable(_)), Some(why)) = (&switched, why) {
-        let root = env.root.clone();
-        blocking(move || {
-            GenerationStore::open(&root)
-                .map_err(disk)?
-                .park(id, &why)
-                .map_err(write_failed)
-        })
-        .await?;
-    }
+    settle(env, id, why, &switched).await;
     switched
+}
+
+/// After the switch to version `id`: a check an update left waiting goes once the user's choice stays, and a version
+/// that was set aside and did not start stays set aside, with its earlier reason when the switch gave it no new one.
+async fn settle(
+    env: &InstallEnv,
+    id: u64,
+    why: Option<String>,
+    switched: &Result<(), InstallError>,
+) {
+    let root = env.root.clone();
+    let stays = matches!(switched, Ok(()) | Err(InstallError::Stopped));
+    let settled = blocking(move || {
+        if stays {
+            reconcile::clear_deferred(&root);
+            return Ok(());
+        }
+        let Some(why) = why else { return Ok(()) };
+        let store = GenerationStore::open(&root).map_err(disk)?;
+        if store
+            .list()
+            .iter()
+            .any(|g| g.id == id && g.parked.is_none())
+        {
+            store.park(id, &why).map_err(write_failed)?;
+        }
+        Ok(())
+    })
+    .await;
+    // The switch's own error is what the user is told.
+    if let Err(e) = settled {
+        log::warn!(target: "pidroid::jsbuild", "setting generation {id} aside again: {e}");
+    }
 }
 
 /// Replays `earlier` onto the installed base, checks it, and switches to the version that makes. The caller holds
@@ -155,7 +179,14 @@ pub(super) async fn carry_forward(env: &InstallEnv, earlier: Earlier) -> Result<
         clock: env.clock.clone(),
         disk: disk_space,
     };
-    let rec = reconcile::reconcile(&check, &meta, &overlay, &base).await;
+    // A check builds and tries the code, which a close does not wait for.
+    let rec = tokio::select! {
+        rec = reconcile::reconcile(&check, &meta, &overlay, &base) => rec,
+        () = env.host.closing() => return Err(InstallError::Stopped),
+    };
+    if env.host.closed() {
+        return Err(InstallError::Stopped);
+    }
     // With storage low a failure may be for want of room.
     let low = check.disk.low(&env.root);
     if matches!(rec.outcome, Outcome::Deferred(_))
@@ -165,25 +196,34 @@ pub(super) async fn carry_forward(env: &InstallEnv, earlier: Earlier) -> Result<
     }
     let (root, store, now) = (env.root.clone(), check.store.clone(), env.clock.now_ms());
     if let Some(why) = reconcile::failure_reason(&rec.outcome) {
-        let shown = why.clone();
-        blocking(move || store.park(id, &why).map_err(write_failed)).await?;
+        // The message says it did not work with this PiDroid; it needs the cause alone.
+        let shown = match &rec.outcome {
+            Outcome::Failed(cause) => cause.clone(),
+            _ => why.clone(),
+        };
+        let shown = format!("{}.", shown.trim_end_matches('.'));
+        blocking(move || {
+            store.park(id, &why).map_err(write_failed)?;
+            reconcile::clear_deferred_of(&root, id);
+            Ok(())
+        })
+        .await?;
         return Err(InstallError::CheckFailed(shown));
     }
     let (previous, installed) = blocking(move || {
         let previous = store.active_generation();
-        let report = reconcile::persist(&root, &store, id, &meta, &base, rec, now, low)
+        let report = reconcile::persist(&root, &store, id, &meta, &base, rec, now, low, false)
             .map_err(write_failed)?;
-        // The user asked for this and sees what came of it: no Inbox item is owed.
-        reconcile::clear_notice_record(&root);
-        reconcile::clear_deferred(&root);
         Ok((previous, report.generation))
     })
     .await?;
-    match installed {
-        Some(new) => switch_runtime(env, Some(new), previous).await,
-        // Nothing of PiDroid's code is left to run; the row now says what became of the version.
-        None => Ok(()),
-    }
+    let Some(new) = installed else {
+        // Nothing of PiDroid's code is left to run; the row says what became of the version.
+        return Ok(());
+    };
+    let switched = switch_runtime(env, Some(new), previous).await;
+    settle(env, new, None, &switched).await;
+    switched
 }
 
 /// [`try_again`] with no agent running: only the disk changes. The next start replays a version made for an earlier
@@ -191,7 +231,9 @@ pub(super) async fn carry_forward(env: &InstallEnv, earlier: Earlier) -> Result<
 pub fn try_again_offline(root: &Path, id: u64) -> Result<(), InstallError> {
     let store = GenerationStore::open(root).map_err(disk)?;
     set_aside_reason(&store, id)?;
-    unmark_and_activate(root, &store, id)
+    unmark_and_activate(root, &store, id)?;
+    reconcile::clear_deferred(root);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -224,6 +266,9 @@ mod tests {
         }
         fn closed(&self) -> bool {
             false
+        }
+        async fn closing(&self) {
+            std::future::pending().await
         }
         async fn restart_onto_active(&self) -> Result<(), RestartFailure> {
             let active = GenerationStore::peek(&self.root).and_then(|s| s.active_generation());
@@ -260,7 +305,10 @@ mod tests {
         let store = GenerationStore::open(f.dir.path()).unwrap();
         let (overlay, mut meta) = store.read_generation(f.old_id).unwrap();
         meta.base_commit = f.new_base.manifest.repo_commit.clone();
-        let path = f.dir.path().join(format!("js/overlay/{}/meta.json", f.old_id));
+        let path = f
+            .dir
+            .path()
+            .join(format!("js/overlay/{}/meta.json", f.old_id));
         std::fs::write(path, serde_json::to_vec(&meta).unwrap()).unwrap();
         overlay.validate(&f.new_base.manifest).unwrap();
     }
@@ -290,7 +338,12 @@ mod tests {
 
     fn parked(f: &Fixture, id: u64) -> Option<String> {
         let store = GenerationStore::open(f.dir.path()).unwrap();
-        store.list().into_iter().find(|g| g.id == id).unwrap().parked
+        store
+            .list()
+            .into_iter()
+            .find(|g| g.id == id)
+            .unwrap()
+            .parked
     }
 
     fn active(f: &Fixture) -> Option<u64> {
@@ -338,6 +391,42 @@ mod tests {
             assert_eq!(active(&f), None, "retryable: {retryable}");
             assert_eq!(parked(&f, f.old_id).as_deref(), Some(why));
         }
+    }
+
+    /// The restart back to what ran fails too: the version is still set aside, with its reason.
+    #[tokio::test]
+    async fn a_retry_that_cannot_go_back_either_keeps_the_version_set_aside() {
+        let f = current();
+        fit(&f);
+        set_aside(&f, "old reason");
+        let (env, host) = env(&f, Fake::passing());
+        host.answers
+            .lock()
+            .unwrap()
+            .extend([Err(failure(true)), Err(failure(true))]);
+        assert!(matches!(
+            try_again(&env, f.old_id).await,
+            Err(InstallError::StuckAfterFailedStart(..))
+        ));
+        assert_eq!(parked(&f, f.old_id).as_deref(), Some("old reason"));
+        assert_eq!(active(&f), None);
+    }
+
+    /// A retry that does not stick leaves another version's waiting check in place.
+    #[tokio::test]
+    async fn a_retry_that_does_not_start_keeps_a_waiting_check() {
+        let f = current();
+        fit(&f);
+        set_aside(&f, "old reason");
+        let record = f.dir.path().join("js/overlay/reconcile-deferred.json");
+        std::fs::write(&record, r#"{"id":99,"base":"x","attempts":1,"counted_ms":1}"#).unwrap();
+        let (env, host) = env(&f, Fake::passing());
+        host.answers.lock().unwrap().push_back(Err(failure(false)));
+        assert!(try_again(&env, f.old_id).await.is_err());
+        assert!(record.exists());
+        set_aside(&f, "old reason");
+        try_again(&env, f.old_id).await.unwrap();
+        assert!(!record.exists());
     }
 
     #[tokio::test]

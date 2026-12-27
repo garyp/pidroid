@@ -701,7 +701,7 @@ async fn reconcile_inner(env: &ReconcileEnv, seed: bool) -> std::io::Result<Opti
         }
     }
     let (root, store, now) = (env.root.clone(), env.store.clone(), env.clock.now_ms());
-    blocking(move || persist(&root, &store, id, &meta, &base, rec, now, low))
+    blocking(move || persist(&root, &store, id, &meta, &base, rec, now, low, true))
         .await
         .map(Some)
 }
@@ -740,6 +740,13 @@ fn add_to_working_copy(root: &Path, replayed: &[String], repo_commit: &str) -> S
     }
 }
 
+/// Forgets the waiting check when it is generation `id`'s.
+pub(super) fn clear_deferred_of(root: &Path, id: u64) {
+    if read_deferred(root).is_some_and(|d| d.id == id) {
+        clear_deferred(root);
+    }
+}
+
 /// Writes what [`reconcile`] decided, in the order the module's text gives.
 pub(super) fn persist(
     root: &Path,
@@ -750,6 +757,9 @@ pub(super) fn persist(
     rec: Reconciled,
     now_ms: u64,
     low: bool,
+    // An update's own replay, which owes an Inbox item and settles the check that was waiting. A replay the user asked
+    // for does neither: they see what came of it, and a waiting check goes only once their choice has started.
+    for_update: bool,
 ) -> std::io::Result<StartReport> {
     let repo_commit = base.manifest.repo_commit.clone();
     let set_aside = |notice: UpdateNotice, why: String| -> std::io::Result<StartReport> {
@@ -761,7 +771,7 @@ pub(super) fn persist(
         store.park(old_id, &cut_chars(&why, 200))?;
         Ok(report)
     };
-    if !matches!(rec.outcome, Outcome::Deferred(_)) {
+    if for_update && !matches!(rec.outcome, Outcome::Deferred(_)) {
         // The check came to an end. The generation is active until a step below changes that, so a cut checks again.
         clear_deferred(root);
     }
@@ -823,7 +833,9 @@ pub(super) fn persist(
     };
     if replayed.is_empty() {
         // The new base has every change: nothing to run or tell.
-        clear_notice_record(root);
+        if for_update {
+            clear_notice_record(root);
+        }
         store.park(old_id, PART_OF_PIDROID)?;
         return Ok(StartReport::default());
     }
@@ -836,7 +848,9 @@ pub(super) fn persist(
         }),
         generation: None,
     };
-    write_notice_record(root, &report)?;
+    if for_update {
+        write_notice_record(root, &report)?;
+    }
     let tip = replayed.last().expect("checked above").clone();
     if rec.overlay.files.is_empty() {
         // The carried-over commits change nothing in PiDroid's code: the base runs as it is.
@@ -850,7 +864,13 @@ pub(super) fn persist(
         .apply(&base_tree)
         .map_err(|e| std::io::Error::other(format!("the carried-over edits do not apply: {e}")))?;
     if let Some(candidate) = &rec.candidate {
-        cache_build(root, base, &base_tree, &tree, candidate);
+        // The build that runs now is kept too: a switch that does not start goes back to it.
+        let running = store
+            .read_active()
+            .ok()
+            .flatten()
+            .and_then(|(_, overlay, _)| overlay.apply(&base_tree).ok());
+        cache_build(root, base, &base_tree, &tree, running.as_ref(), candidate);
     }
     let meta = GenMeta {
         base_commit: repo_commit,
@@ -882,6 +902,7 @@ fn cache_build(
     base: &BaseTree,
     base_tree: &Tree,
     tree: &Tree,
+    running: Option<&Tree>,
     candidate: &CandidateReport,
 ) {
     let (Some(bundle), Some(derived)) = (candidate.bundle(), candidate.derived.as_ref()) else {
@@ -903,7 +924,9 @@ fn cache_build(
                 derived: derived.clone(),
             },
         )?;
-        cache.evict(&[key.clone(), key_of(base_tree)]);
+        let mut keep = vec![key.clone(), key_of(base_tree)];
+        keep.extend(running.map(key_of));
+        cache.evict(&keep);
         Ok(())
     });
     if let Err(e) = put {
@@ -1130,7 +1153,9 @@ pub(super) mod tests {
             Self::failing_when(|_| false)
         }
 
-        pub(crate) fn failing_when(f: impl Fn(&Overlay) -> bool + Send + Sync + 'static) -> Arc<Self> {
+        pub(crate) fn failing_when(
+            f: impl Fn(&Overlay) -> bool + Send + Sync + 'static,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 seen: Mutex::new(Vec::new()),
                 transient: std::sync::atomic::AtomicBool::new(false),
@@ -1191,7 +1216,12 @@ pub(super) mod tests {
     }
 
     /// Installs `files` (`src/...`) as the base at `commit`, with the stamp `install_base` checks.
-    pub(crate) fn write_base(root: &Path, commit: &str, interface: u32, files: &[(&str, &str)]) -> BaseTree {
+    pub(crate) fn write_base(
+        root: &Path,
+        commit: &str,
+        interface: u32,
+        files: &[(&str, &str)],
+    ) -> BaseTree {
         let dir = root.join("js").join("base");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -1791,7 +1821,9 @@ pub(super) mod tests {
         );
         // The wording earlier releases wrote.
         assert_eq!(
-            replaced_by("it was made for the earlier PiDroid; generation 5 carries its changes forward"),
+            replaced_by(
+                "it was made for the earlier PiDroid; generation 5 carries its changes forward"
+            ),
             Some(Replaced::CarriedInto(5))
         );
         assert_eq!(replaced_by(PART_OF_PIDROID), Some(Replaced::PartOfPiDroid));

@@ -2591,16 +2591,28 @@ impl App {
     pub async fn retry_js_generation(&self, id: i64) -> Result<(), AppError> {
         let id = u64::try_from(id).map_err(|_| gone())?;
         // As above: the read guard is dropped before the wait for idle.
-        let env = self.agent.read().await.as_ref().map(|a| a.install_env());
-        let out = match env {
-            Some(env) => crate::jsbuild::try_again(&env, id).await,
-            None => {
-                let _boot = self.boot_lock.lock().await;
+        let mut env = self.agent.read().await.as_ref().map(|a| a.install_env());
+        let mut offline = None;
+        if env.is_none() {
+            // No agent: only the disk changes, and no boot may read it half way. One that finished while the lock was
+            // waited for takes the switch instead.
+            let _boot = self.boot_lock.lock().await;
+            env = self.agent.read().await.as_ref().map(|a| a.install_env());
+            if env.is_none() {
                 let root = self.cfg.agent.data_dir.clone();
-                tokio::task::spawn_blocking(move || crate::jsbuild::try_again_offline(&root, id))
-                    .await
-                    .unwrap_or_else(|e| Err(crate::jsbuild::InstallError::Disk(e.to_string())))
+                let done = tokio::task::spawn_blocking(move || {
+                    crate::jsbuild::try_again_offline(&root, id)
+                });
+                offline =
+                    Some(done.await.unwrap_or_else(|e| {
+                        Err(crate::jsbuild::InstallError::Disk(e.to_string()))
+                    }));
             }
+        }
+        let out = match (env, offline) {
+            (_, Some(out)) => out,
+            (Some(env), None) => crate::jsbuild::try_again(&env, id).await,
+            (None, None) => unreachable!("one of the two ran"),
         };
         out.map_err(switch_error)
     }

@@ -2118,3 +2118,25 @@ async fn a_restart_that_fails_on_storage_does_not_set_the_version_aside() {
 fn set_offline_base(dir: &Path) {
     GenerationStore::open(dir).unwrap().activate(None).unwrap();
 }
+
+/// Settings lists a set-aside version with no agent running, tries it again, and then shows it active.
+#[tokio::test]
+async fn a_set_aside_version_is_listed_retried_and_shown_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = install_empty_generation(dir.path());
+    let store = GenerationStore::open(dir.path()).unwrap();
+    store.park(id, "it did not start: boom").unwrap();
+    store.activate(None).unwrap();
+    let cfg = test_config(dir.path(), "http://127.0.0.1:9");
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    let listed = app.js_generations();
+    assert_eq!(listed[0].parked.as_deref(), Some("it did not start: boom"));
+    assert_eq!(listed[0].replaced, None);
+
+    app.retry_js_generation(listed[0].id).await.unwrap();
+
+    let listed = app.js_generations();
+    assert!(listed[0].active);
+    assert_eq!(listed[0].parked, None);
+    assert!(app.retry_js_generation(99).await.is_err());
+}

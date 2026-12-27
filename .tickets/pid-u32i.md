@@ -22,3 +22,7 @@ The named tests pass when run with the others, or the cause is recorded.
 **2026-12-26T14:49:46Z**
 
 Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.
+
+**2026-12-27T20:25:33Z**
+
+2026-12-27 (pid-prjd): source_install::rollback_to_base_only_and_to_an_older_generation also fails run alone under cargo nextest in a cloud session, on main's sources (converter calls 3, expected 2, source_install.rs:485), so for that one it is not a shared-process effect.

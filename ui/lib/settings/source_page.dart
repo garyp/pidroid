@@ -29,8 +29,8 @@ const retryTitle = 'Try this version again?';
 
 /// What the dialog says trying again does, after why the version was set aside.
 const retryNote =
-    'PiDroid restarts its own code on this version. If it does not start, the '
-    'current one comes back.';
+    'PiDroid restarts its own code on this version. If it does not start, '
+    'PiDroid sets it aside again and runs code that does.';
 
 /// Under the version being tried.
 const tryingLine = 'Trying again…';

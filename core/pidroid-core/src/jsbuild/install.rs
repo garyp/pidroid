@@ -24,9 +24,9 @@ use async_trait::async_trait;
 
 use super::cache::{BytecodeCache, CacheKey, CachedBuild};
 use super::card::cut_chars;
-use super::reconcile::Evaluate;
 use super::generations::{GenMeta, GenSummary, GenerationStore, SmokeResults};
 use super::proposal::{Approved, SourceProposals};
+use super::reconcile::Evaluate;
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::Clock;
 use crate::disk_space::DiskSpace;
@@ -40,6 +40,8 @@ pub trait InstallHost: Send + Sync {
     async fn when_idle(&self) -> bool;
     /// The agent is closed or closing: no switch may touch the disk or start a runtime any more.
     fn closed(&self) -> bool;
+    /// Returns once the agent is closing, for work that a close must not wait for.
+    async fn closing(&self);
     /// Loads the build of the generation that is active on disk (from the bytecode cache, else building it), makes its
     /// derived facts and skills the running ones, and restarts the runtime onto it. `Err` is the reason, in plain words.
     async fn restart_onto_active(&self) -> Result<(), RestartFailure>;
@@ -98,7 +100,7 @@ pub enum InstallError {
     #[error("An update replaced that version, so there is nothing to try again.")]
     Replaced,
     /// A version made for an earlier PiDroid did not pass its check on this one; the reason.
-    #[error("That version does not work with this PiDroid, so nothing changed: {0}.")]
+    #[error("That version does not work with this PiDroid, so nothing changed: {0}")]
     CheckFailed(String),
     #[error("PiDroid could not check that version just now, so nothing changed. Try again later.")]
     CheckDeferred,
@@ -456,6 +458,9 @@ mod tests {
             let active = GenerationStore::peek(&self.root).and_then(|s| s.active_generation());
             self.restarts.lock().unwrap().push(active);
             self.answers.lock().unwrap().pop_front().unwrap_or(Ok(()))
+        }
+        async fn closing(&self) {
+            std::future::pending().await
         }
         fn checker(&self) -> (Arc<dyn Evaluate>, DiskSpace) {
             unreachable!("every version here fits the base")
