@@ -916,24 +916,24 @@ const MAX_SEARCH_CHARS = 200;
 let newestSearch = 0;
 
 /**
- * The Chats list's search: the conversations whose title, or one message, holds every word of `query`
- * (`pidroid:conversations` `search`), with the latest matching message's excerpt. The user's own search, so nothing is
- * redacted. A newer search ends an older one. `partial`: some matches or some history are left out.
+ * The message half of the Chats list's search (the list matches titles itself): the conversations with one message
+ * holding every word of `query`, and no title that does (`pidroid:conversations` `search`), each with the latest such
+ * message's excerpt. The user's own search, so nothing is redacted. A newer search ends an older one. `partial`: some
+ * matches or some history are left out.
  */
 export async function searchConversations(
   query: string,
-): Promise<{ hits: { id: string; who?: string; excerpt?: string }[]; partial: boolean }> {
+): Promise<{ hits: { id: string; who: string; excerpt: string }[]; partial: boolean }> {
   const mine = ++newestSearch;
   const words = query.length > MAX_SEARCH_CHARS ? [] : query.split(/\s+/).filter(word => word !== "");
-  const { matches, more, unsearched } = await bindConversations("core").search(booted().harness, words, BACKGROUND_CONTEXT, {
-    limit: MAX_SEARCH_HITS,
+  const { matches, unsearched } = await bindConversations("core").search(booted().harness, words, BACKGROUND_CONTEXT, {
+    // Title matches are dropped below, so they must not take a message match's place.
+    limit: Number.POSITIVE_INFINITY,
     pick: "latest",
     superseded: () => mine !== newestSearch,
   });
-  return {
-    hits: matches.map(({ conversation, said }) => ({ id: conversation.id, ...said })),
-    partial: more || unsearched,
-  };
+  const hits = matches.flatMap(({ conversation, said }) => (said ? [{ id: conversation.id, ...said }] : []));
+  return { hits: hits.slice(0, MAX_SEARCH_HITS), partial: hits.length > MAX_SEARCH_HITS || unsearched };
 }
 
 /**

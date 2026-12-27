@@ -34,6 +34,7 @@ class ConversationSearch extends ChangeNotifier {
   Timer? _timer;
   int _latest = 0;
   bool _disposed = false;
+  bool _running = false;
 
   TextSearch state = TextSearch.off;
 
@@ -47,6 +48,7 @@ class ConversationSearch extends ChangeNotifier {
     found = null;
     if (text.length < minChars) {
       state = TextSearch.off;
+      _stop();
     } else {
       state = TextSearch.searching;
       _timer = Timer(pause, () => _search(text, mine));
@@ -56,17 +58,27 @@ class ConversationSearch extends ChangeNotifier {
 
   Future<void> _search(String text, int mine) async {
     UiConversationSearch? answer;
+    _running = true;
     try {
       answer = await _gateway.searchConversations(text);
     } catch (_) {}
+    if (mine == _latest) _running = false;
     if (_disposed || mine != _latest) return;
     found = answer;
     state = answer == null ? TextSearch.failed : TextSearch.done;
     notifyListeners();
   }
 
+  /// Ends a search nobody waits for: a newer one, here an empty one, stops it.
+  void _stop() {
+    if (!_running) return;
+    _running = false;
+    _gateway.searchConversations('').ignore();
+  }
+
   @override
   void dispose() {
+    _stop();
     _disposed = true;
     _timer?.cancel();
     super.dispose();
@@ -87,7 +99,7 @@ class SearchExcerpt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var text = hit.excerpt ?? '';
+    final text = hit.excerpt;
     final matches = [for (final w in words) ..._pattern(w).allMatches(text)]
       ..sort((a, b) => a.start.compareTo(b.start));
     var cut = 0;

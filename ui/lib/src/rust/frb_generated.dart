@@ -4930,8 +4930,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return UiConversationHit(
       id: dco_decode_String(arr[0]),
-      who: dco_decode_opt_String(arr[1]),
-      excerpt: dco_decode_opt_String(arr[2]),
+      who: dco_decode_String(arr[1]),
+      excerpt: dco_decode_String(arr[2]),
     );
   }
 
@@ -7542,8 +7542,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
-    var var_who = sse_decode_opt_String(deserializer);
-    var var_excerpt = sse_decode_opt_String(deserializer);
+    var var_who = sse_decode_String(deserializer);
+    var var_excerpt = sse_decode_String(deserializer);
     return UiConversationHit(id: var_id, who: var_who, excerpt: var_excerpt);
   }
 
@@ -10347,8 +10347,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
-    sse_encode_opt_String(self.who, serializer);
-    sse_encode_opt_String(self.excerpt, serializer);
+    sse_encode_String(self.who, serializer);
+    sse_encode_String(self.excerpt, serializer);
   }
 
   @protected

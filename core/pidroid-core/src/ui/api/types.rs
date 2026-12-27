@@ -384,14 +384,14 @@ pub struct UiConversationSearch {
     pub partial: bool,
 }
 
-/// A conversation a search found. Every field is runtime-reported: `excerpt` is untrusted text
+/// A conversation a search found by a message. Every field is runtime-reported: `excerpt` is untrusted text
 /// (card-unsafe characters stripped, at most 1000 bytes) that the UI shows as plain text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiConversationHit {
     pub id: String,
-    /// `user` or `assistant`, whoever said `excerpt`; neither when the title matched.
-    pub who: Option<String>,
-    pub excerpt: Option<String>,
+    /// `user` or `assistant`, whoever said `excerpt`.
+    pub who: String,
+    pub excerpt: String,
 }
 
 /// One tool call of the current round, live. Every field is runtime-reported, like all of
