@@ -52,6 +52,14 @@ impl GitServer {
         }
     }
 
+    /// A new commit on `main` that changes the body of the skill `skills/trip-notes` to `body`.
+    pub fn commit_skill(&mut self, body: &str) {
+        writeln!(self.stdin, "commit {body}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+    }
+
     /// The `authorization` header of every request the server has received so far, in order (`None` when absent).
     pub fn authorizations(&mut self) -> Vec<Option<String>> {
         writeln!(self.stdin, "requests").unwrap();

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -80394368;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -926733924;
 
 // Section: executor
 
@@ -113,6 +113,46 @@ fn wire__crate__ui__api__add_provider_models_impl(
                     (move || async move {
                         let output_ok =
                             crate::ui::api::add_provider_models(api_name, api_ids).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__ui__api__add_skill_from_git_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "add_skill_from_git",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_url = <String>::sse_decode(&mut deserializer);
+            let api_reference = <String>::sse_decode(&mut deserializer);
+            let api_folder = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::ui::api::UiError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::ui::api::add_skill_from_git(api_url, api_reference, api_folder)
+                                .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -3461,6 +3501,38 @@ fn wire__crate__ui__api__types__ui_live_default_impl(
         },
     )
 }
+fn wire__crate__ui__api__types__ui_skill_fetch_default_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "ui_skill_fetch_default",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::ui::api::types::UiSkillFetch::default())?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__ui__api__types__ui_slots_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3550,6 +3622,44 @@ fn wire__crate__ui__api__unpin_surface_impl(
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
                         let output_ok = crate::ui::api::unpin_surface(api_id).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__ui__api__update_skill_from_git_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "update_skill_from_git",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_key = <String>::sse_decode(&mut deserializer);
+            let api_reference = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::ui::api::UiError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::ui::api::update_skill_from_git(api_key, api_reference).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -4985,6 +5095,19 @@ impl SseDecode for Option<crate::ui::api::types::UiRunRow> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::ui::api::types::UiRunRow>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::ui::api::types::UiSkillOrigin> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiSkillOrigin>::sse_decode(
+                deserializer,
+            ));
         } else {
             return None;
         }
@@ -6449,6 +6572,8 @@ impl SseDecode for crate::ui::api::types::UiSkill {
         let mut var_stateText = <String>::sse_decode(deserializer);
         let mut var_diagnostics = <Vec<String>>::sse_decode(deserializer);
         let mut var_scripts = <i64>::sse_decode(deserializer);
+        let mut var_origin =
+            <Option<crate::ui::api::types::UiSkillOrigin>>::sse_decode(deserializer);
         return crate::ui::api::types::UiSkill {
             key: var_key,
             name: var_name,
@@ -6459,6 +6584,22 @@ impl SseDecode for crate::ui::api::types::UiSkill {
             state_text: var_stateText,
             diagnostics: var_diagnostics,
             scripts: var_scripts,
+            origin: var_origin,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiSkillFetch {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_review =
+            <Option<crate::ui::api::types::UiSkillReview>>::sse_decode(deserializer);
+        let mut var_folders = <Vec<String>>::sse_decode(deserializer);
+        let mut var_upToDate = <bool>::sse_decode(deserializer);
+        return crate::ui::api::types::UiSkillFetch {
+            review: var_review,
+            folders: var_folders,
+            up_to_date: var_upToDate,
         };
     }
 }
@@ -6471,6 +6612,24 @@ impl SseDecode for crate::ui::api::types::UiSkillFile {
         return crate::ui::api::types::UiSkillFile {
             path: var_path,
             bytes: var_bytes,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiSkillOrigin {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_url = <String>::sse_decode(deserializer);
+        let mut var_reference = <String>::sse_decode(deserializer);
+        let mut var_folder = <String>::sse_decode(deserializer);
+        let mut var_commit = <String>::sse_decode(deserializer);
+        let mut var_kind = <String>::sse_decode(deserializer);
+        return crate::ui::api::types::UiSkillOrigin {
+            url: var_url,
+            reference: var_reference,
+            folder: var_folder,
+            commit: var_commit,
+            kind: var_kind,
         };
     }
 }
@@ -6518,6 +6677,10 @@ impl SseDecode for crate::ui::api::types::UiSkillReview {
         let mut var_scripts = <i64>::sse_decode(deserializer);
         let mut var_replaces = <bool>::sse_decode(deserializer);
         let mut var_hash = <String>::sse_decode(deserializer);
+        let mut var_origin =
+            <Option<crate::ui::api::types::UiSkillOrigin>>::sse_decode(deserializer);
+        let mut var_changes = <Option<String>>::sse_decode(deserializer);
+        let mut var_changesMoreLines = <i64>::sse_decode(deserializer);
         return crate::ui::api::types::UiSkillReview {
             id: var_id,
             key: var_key,
@@ -6529,6 +6692,9 @@ impl SseDecode for crate::ui::api::types::UiSkillReview {
             scripts: var_scripts,
             replaces: var_replaces,
             hash: var_hash,
+            origin: var_origin,
+            changes: var_changes,
+            changes_more_lines: var_changesMoreLines,
         };
     }
 }
@@ -6856,125 +7022,133 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         1 => wire__crate__ui__api__activity_impl(port, ptr, rust_vec_len, data_len),
         2 => wire__crate__ui__api__add_provider_models_impl(port, ptr, rust_vec_len, data_len),
-        3 => {
+        3 => wire__crate__ui__api__add_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
+        4 => {
             wire__crate__ui__api__approval__answer_approval_impl(port, ptr, rust_vec_len, data_len)
         }
-        4 => wire__crate__ui__api__answer_custom_input_impl(port, ptr, rust_vec_len, data_len),
-        5 => {
+        5 => wire__crate__ui__api__answer_custom_input_impl(port, ptr, rust_vec_len, data_len),
+        6 => {
             wire__crate__ui__api__answer_extension_proposal_impl(port, ptr, rust_vec_len, data_len)
         }
-        6 => wire__crate__ui__api__approval__answer_picked_approval_impl(
+        7 => wire__crate__ui__api__approval__answer_picked_approval_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        7 => wire__crate__ui__api__answer_skill_proposal_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__ui__api__answer_source_proposal_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__ui__api__anytype_approval_done_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__ui__api__anytype_find_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__ui__api__approve_package_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__ui__api__approve_skill_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__ui__api__budget_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__ui__api__commands_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__ui__api__composer_draft_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__ui__api__configure_conversation_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__ui__api__declared_secrets_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__ui__api__default_agent_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__ui__api__delete_custom_provider_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__ui__api__delete_extension_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__ui__api__delete_skill_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__ui__api__device_access_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__ui__api__dismiss_notice_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__ui__api__export_bug_report_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__ui__api__export_markdown_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__ui__api__extensions_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__ui__api__fetch_provider_models_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__ui__api__finish_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__ui__api__folder_choices_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__ui__api__grant_from_notice_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__ui__api__grants_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__ui__api__has_preupdate_copy_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__ui__api__import_attachment_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__ui__api__import_skill_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__ui__api__instructions_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__ui__api__js_build_status_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__ui__api__js_generations_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__ui__api__load_earlier_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__ui__api__mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__ui__api__media_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__ui__api__models_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__ui__api__new_conversation_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__ui__api__notification_tapped_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__ui__api__open_conversation_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__ui__api__open_link_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__ui__api__pin_surface_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__ui__api__prompt_templates_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__ui__api__providers_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__ui__api__reconnect_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__ui__api__refresh_provider_models_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__ui__api__remove_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        55 => {
+        8 => wire__crate__ui__api__answer_skill_proposal_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__ui__api__answer_source_proposal_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__ui__api__anytype_approval_done_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__ui__api__anytype_find_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__ui__api__approve_package_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__ui__api__approve_skill_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__ui__api__budget_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__ui__api__commands_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__ui__api__composer_draft_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__ui__api__configure_conversation_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__ui__api__declared_secrets_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__ui__api__default_agent_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__ui__api__delete_custom_provider_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__ui__api__delete_extension_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__ui__api__delete_skill_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__ui__api__device_access_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__ui__api__dismiss_notice_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__ui__api__export_bug_report_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__ui__api__export_markdown_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__ui__api__extensions_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__ui__api__fetch_provider_models_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__ui__api__finish_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__ui__api__folder_choices_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__ui__api__grant_from_notice_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__ui__api__grants_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__ui__api__has_preupdate_copy_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__ui__api__import_attachment_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__ui__api__import_skill_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__ui__api__instructions_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__ui__api__js_build_status_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__ui__api__js_generations_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__ui__api__load_earlier_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__ui__api__mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__ui__api__media_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__ui__api__models_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__ui__api__new_conversation_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__ui__api__notification_tapped_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__ui__api__open_conversation_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__ui__api__open_link_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__ui__api__pin_surface_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__ui__api__prompt_templates_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__ui__api__providers_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__ui__api__reconnect_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__ui__api__refresh_provider_models_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__ui__api__remove_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        56 => {
             wire__crate__ui__api__remove_provider_credential_impl(port, ptr, rust_vec_len, data_len)
         }
-        56 => wire__crate__ui__api__remove_secret_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__ui__api__restore_preupdate_copy_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__ui__api__retry_conversation_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__ui__api__retry_js_build_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__ui__api__retry_notice_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__ui__api__review_skill_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__ui__api__revoke_grant_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__ui__api__revoke_thread_grants_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__ui__api__run_command_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__ui__api__save_anytype_server_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__ui__api__save_custom_provider_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__ui__api__save_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__ui__api__secrets_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__ui__api__set_budget_limits_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__ui__api__set_composer_draft_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__ui__api__set_conversation_folder_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__ui__api__set_conversation_meta_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__ui__api__set_declared_secret_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__ui__api__set_default_agent_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__ui__api__set_extension_active_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__ui__api__set_instructions_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__ui__api__set_js_generation_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__ui__api__set_mcp_read_only_auto_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__ui__api__set_provider_key_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__ui__api__set_skill_on_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__ui__api__sign_out_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        82 => wire__crate__ui__api__skills_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__ui__api__start_mcp_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__ui__api__start_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        85 => wire__crate__ui__api__stop_blocked_tasks_impl(port, ptr, rust_vec_len, data_len),
-        86 => wire__crate__ui__api__stop_turn_impl(port, ptr, rust_vec_len, data_len),
-        87 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
-        88 => wire__crate__ui__api__submit_ui_message_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
-        90 => wire__crate__ui__api__types__ui_conversation_default_impl(
+        57 => wire__crate__ui__api__remove_secret_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__ui__api__restore_preupdate_copy_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__ui__api__retry_conversation_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__ui__api__retry_js_build_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__ui__api__retry_notice_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__ui__api__review_skill_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__ui__api__revoke_grant_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__ui__api__revoke_thread_grants_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__ui__api__run_command_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__ui__api__save_anytype_server_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__ui__api__save_custom_provider_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__ui__api__save_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__ui__api__secrets_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__ui__api__set_budget_limits_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__ui__api__set_composer_draft_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__ui__api__set_conversation_folder_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__ui__api__set_conversation_meta_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__ui__api__set_declared_secret_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__ui__api__set_default_agent_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__ui__api__set_extension_active_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__ui__api__set_instructions_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__ui__api__set_js_generation_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__ui__api__set_mcp_read_only_auto_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__ui__api__set_provider_key_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__ui__api__set_skill_on_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__ui__api__sign_out_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__ui__api__skills_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__ui__api__start_mcp_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__ui__api__start_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__ui__api__stop_blocked_tasks_impl(port, ptr, rust_vec_len, data_len),
+        87 => wire__crate__ui__api__stop_turn_impl(port, ptr, rust_vec_len, data_len),
+        88 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
+        89 => wire__crate__ui__api__submit_ui_message_impl(port, ptr, rust_vec_len, data_len),
+        90 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
+        91 => wire__crate__ui__api__types__ui_conversation_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        91 => wire__crate__ui__api__types__ui_draft_default_impl(port, ptr, rust_vec_len, data_len),
-        92 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
-        93 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__ui__api__types__ui_slots_default_impl(port, ptr, rust_vec_len, data_len),
-        96 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        97 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        98 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        99 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        101 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        102 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        103 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        104 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
-        105 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        106 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
-        107 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
-        108 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
-        109 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
+        92 => wire__crate__ui__api__types__ui_draft_default_impl(port, ptr, rust_vec_len, data_len),
+        93 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
+        94 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
+        95 => wire__crate__ui__api__types__ui_skill_fetch_default_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        96 => wire__crate__ui__api__types__ui_slots_default_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        99 => wire__crate__ui__api__update_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
+        100 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        101 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        102 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        103 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        104 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        105 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        106 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        107 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
+        108 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        109 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
+        110 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        112 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6987,10 +7161,10 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        14 => wire__crate__ui__api__cancel_mcp_sign_in_start_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__ui__api__cancel_sign_in_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__ui__api__debug_info_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__ui__api__cancel_mcp_sign_in_start_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__ui__api__cancel_sign_in_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__ui__api__debug_info_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -8716,6 +8890,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkill {
             self.state_text.into_into_dart().into_dart(),
             self.diagnostics.into_into_dart().into_dart(),
             self.scripts.into_into_dart().into_dart(),
+            self.origin.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8728,6 +8903,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiSkill>
     for crate::ui::api::types::UiSkill
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiSkill {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkillFetch {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.review.into_into_dart().into_dart(),
+            self.folders.into_into_dart().into_dart(),
+            self.up_to_date.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiSkillFetch
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiSkillFetch>
+    for crate::ui::api::types::UiSkillFetch
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiSkillFetch {
         self
     }
 }
@@ -8749,6 +8946,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiSkillFile>
     for crate::ui::api::types::UiSkillFile
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiSkillFile {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkillOrigin {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.url.into_into_dart().into_dart(),
+            self.reference.into_into_dart().into_dart(),
+            self.folder.into_into_dart().into_dart(),
+            self.commit.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiSkillOrigin
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiSkillOrigin>
+    for crate::ui::api::types::UiSkillOrigin
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiSkillOrigin {
         self
     }
 }
@@ -8796,6 +9017,9 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkillReview {
             self.scripts.into_into_dart().into_dart(),
             self.replaces.into_into_dart().into_dart(),
             self.hash.into_into_dart().into_dart(),
+            self.origin.into_into_dart().into_dart(),
+            self.changes.into_into_dart().into_dart(),
+            self.changes_more_lines.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9951,6 +10175,16 @@ impl SseEncode for Option<crate::ui::api::types::UiRunRow> {
     }
 }
 
+impl SseEncode for Option<crate::ui::api::types::UiSkillOrigin> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiSkillOrigin>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::ui::api::types::UiSkillReview> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -10926,6 +11160,16 @@ impl SseEncode for crate::ui::api::types::UiSkill {
         <String>::sse_encode(self.state_text, serializer);
         <Vec<String>>::sse_encode(self.diagnostics, serializer);
         <i64>::sse_encode(self.scripts, serializer);
+        <Option<crate::ui::api::types::UiSkillOrigin>>::sse_encode(self.origin, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiSkillFetch {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<crate::ui::api::types::UiSkillReview>>::sse_encode(self.review, serializer);
+        <Vec<String>>::sse_encode(self.folders, serializer);
+        <bool>::sse_encode(self.up_to_date, serializer);
     }
 }
 
@@ -10934,6 +11178,17 @@ impl SseEncode for crate::ui::api::types::UiSkillFile {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.path, serializer);
         <i64>::sse_encode(self.bytes, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiSkillOrigin {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.url, serializer);
+        <String>::sse_encode(self.reference, serializer);
+        <String>::sse_encode(self.folder, serializer);
+        <String>::sse_encode(self.commit, serializer);
+        <String>::sse_encode(self.kind, serializer);
     }
 }
 
@@ -10967,6 +11222,9 @@ impl SseEncode for crate::ui::api::types::UiSkillReview {
         <i64>::sse_encode(self.scripts, serializer);
         <bool>::sse_encode(self.replaces, serializer);
         <String>::sse_encode(self.hash, serializer);
+        <Option<crate::ui::api::types::UiSkillOrigin>>::sse_encode(self.origin, serializer);
+        <Option<String>>::sse_encode(self.changes, serializer);
+        <i64>::sse_encode(self.changes_more_lines, serializer);
     }
 }
 

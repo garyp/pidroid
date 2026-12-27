@@ -36,8 +36,8 @@ use types::{
     UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant,
     UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer,
     UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
-    UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSlots,
-    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch, UiSkillReview,
+    UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -160,7 +160,8 @@ impl From<AppError> for UiError {
                 | SkillsError::NotASkill(_)
                 | SkillsError::ChangedWhileReviewing
                 | SkillsError::NotImportable(_)
-                | SkillsError::PackageRefused(_),
+                | SkillsError::PackageRefused(_)
+                | SkillsError::Fetch(_),
             ))
             | AppError::Agent(AgentError::Templates(TemplatesError::NotFound(_))) => "invalid",
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
@@ -1140,6 +1141,27 @@ pub fn watch_skill_problems(sink: StreamSink<Vec<String>>) -> Result<(), UiError
 /// cap (`Not a skill: <reason>`).
 pub async fn review_skill(key: String) -> Result<UiSkillReview, UiError> {
     run(|app| async move { app.review_skill(&key).await }).await
+}
+
+/// Add from git (Settings → Skills): fetches the skill at `url`, `reference` (a branch, tag or
+/// full commit id; empty for the default branch) and `folder` (empty for the top) and stages its
+/// review. Nothing is written until [`approve_skill`]. `invalid`: the input, the fetch or the
+/// files, as the user's text.
+pub async fn add_skill_from_git(
+    url: String,
+    reference: String,
+    folder: String,
+) -> Result<UiSkillFetch, UiError> {
+    run(|app| async move { app.add_skill_from_git(&url, &reference, &folder).await }).await
+}
+
+/// Check for update (`reference` none) or Change version of a skill added from git, staged for
+/// review like [`add_skill_from_git`]; `up_to_date` when the files are the installed ones.
+pub async fn update_skill_from_git(
+    key: String,
+    reference: Option<String>,
+) -> Result<UiSkillFetch, UiError> {
+    run(|app| async move { app.update_skill_from_git(&key, reference.as_deref()).await }).await
 }
 
 /// Turn on, from the review screen: records exactly the reviewed files and turns the skill

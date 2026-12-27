@@ -1293,6 +1293,31 @@ pub struct UiSkill {
     pub diagnostics: Vec<String>,
     /// Files under `scripts/` that PiDroid cannot run (not `.js`).
     pub scripts: i64,
+    /// Where a skill of yours came from, when from a git URL.
+    pub origin: Option<UiSkillOrigin>,
+}
+
+/// The git source of a skill (plain text). `url`, `reference` and `folder` are what you typed;
+/// `commit` and `kind` are what the fetch reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSkillOrigin {
+    pub url: String,
+    /// Empty for the repository's default branch.
+    pub reference: String,
+    /// Empty for the repository's top.
+    pub folder: String,
+    pub commit: String,
+    /// `branch`, `tag` or `commit`.
+    pub kind: String,
+}
+
+/// What fetching a skill from a git URL found: a review, or the folders that hold a skill
+/// when the one asked for does not, or nothing new.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UiSkillFetch {
+    pub review: Option<UiSkillReview>,
+    pub folders: Vec<String>,
+    pub up_to_date: bool,
 }
 
 /// A skill staged for review in Settings → Skills: a skill of yours as its
@@ -1321,6 +1346,12 @@ pub struct UiSkillReview {
     pub replaces: bool,
     /// The SHA-256 of the files (lowercase hex) that Turn on records.
     pub hash: String,
+    /// Where the files were fetched from, when from a git URL.
+    pub origin: Option<UiSkillOrigin>,
+    /// For a fetched skill that replaces one of yours, a unified diff from the installed files.
+    pub changes: Option<String>,
+    /// Lines the diff's caps left out.
+    pub changes_more_lines: i64,
 }
 
 /// What an imported file is ([`crate::ui::api::import_skill`]): exactly one of a

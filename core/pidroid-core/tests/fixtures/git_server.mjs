@@ -22,6 +22,10 @@ const server = await startGitServer({
       fs.mkdirSync(dir);
       for (let i = 0; i < 1500; i++) fs.writeFileSync(path.join(dir, `${i}.txt`), crypto.randomBytes(6000).toString("base64"));
     }
+    // A skill in a folder of the repository, for the `skills_git` test.
+    const skill = path.join(work, "skills", "trip-notes");
+    fs.mkdirSync(skill, { recursive: true });
+    fs.writeFileSync(path.join(skill, "SKILL.md"), "---\nname: trip-notes\ndescription: Notes for trips.\n---\nBody.\n");
     // Tickets in tk's layout, for the `tickets_tool` test.
     const tickets = path.join(work, ".tickets");
     fs.mkdirSync(tickets, { recursive: true });
@@ -39,6 +43,11 @@ process.stdin.on("data", chunk => {
   for (let i = pending.indexOf("\n"); i >= 0; i = pending.indexOf("\n")) {
     const line = pending.slice(0, i);
     pending = pending.slice(i + 1);
+    // `commit <text>`: a new commit on `main` that changes the skill's body to `<text>`.
+    if (line.startsWith("commit ")) {
+      server.commit("demo", "skills/trip-notes/SKILL.md", `---\nname: trip-notes\ndescription: Notes for trips.\n---\n${line.slice(7)}\n`);
+      console.log("{}");
+    }
     if (line === "requests") console.log(JSON.stringify(server.requests.map(r => r.headers)));
   }
 });

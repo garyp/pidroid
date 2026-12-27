@@ -21,6 +21,7 @@ pub mod card;
 mod clock;
 mod grants;
 mod input;
+mod job;
 mod made;
 pub mod path;
 pub mod request;
@@ -48,6 +49,7 @@ pub use clock::{local_day, Clock, SystemClock};
 use grants::Leases;
 pub(crate) use grants::{mode_str, validate_spec};
 pub use grants::{Grant, GrantAdmin, GrantKind, GrantScope, GrantSpec};
+pub use job::{JobScope, UserJob, USER_JOB_TOOL};
 use path::{Match, Root};
 pub use request::{RefChange, RefOp, Request, RequestError};
 
@@ -314,6 +316,8 @@ pub(crate) struct LiveCall {
     pub tool: String,
     pub conversation: Option<String>,
     pub thread: Option<String>,
+    /// The scope of a user job ([`job`]), which alone decides such a call.
+    pub job: Option<Arc<job::JobScope>>,
 }
 
 impl LiveCall {
@@ -482,6 +486,12 @@ impl Broker {
     /// storage error is `Deny`.
     pub fn check(&self, req: &Request, call: Option<&str>) -> Mode {
         let live = call.and_then(|t| self.lease_call(t));
+        if let Some(job) = live.as_ref().and_then(|c| c.job.as_ref()) {
+            return match self.decide_job(job, req) {
+                Ok(_) => Mode::Allow,
+                Err(_) => Mode::Deny,
+            };
+        }
         let leases = live
             .as_ref()
             .map_or(Leases::None, |c| Leases::Opened(&c.task));
@@ -543,6 +553,9 @@ impl Broker {
         call: Option<&LiveCall>,
         pin: Option<HopPin>,
     ) -> Result<Authorized, Option<DenyReason>> {
+        if let Some(job) = call.and_then(|c| c.job.as_ref()) {
+            return self.decide_job(job, req).map_err(Some);
+        }
         let now = self.clock.now_ms() as i64;
         let (local, pinned) = (pin.is_some_and(|p| p.local), pin.is_some());
         let task = call.map(|c| c.task.as_str());
@@ -1303,6 +1316,7 @@ impl Broker {
         let thread = match call {
             None => None,
             Some(token) => match self.lease_call(token) {
+                Some(LiveCall { job: Some(job), .. }) => return self.decide_job(&job, req).is_ok(),
                 Some(live) => live.thread,
                 None => return false,
             },

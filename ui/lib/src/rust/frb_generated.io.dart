@@ -142,6 +142,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiRunRow dco_decode_box_autoadd_ui_run_row(dynamic raw);
 
   @protected
+  UiSkillOrigin dco_decode_box_autoadd_ui_skill_origin(dynamic raw);
+
+  @protected
   UiSkillReview dco_decode_box_autoadd_ui_skill_review(dynamic raw);
 
   @protected
@@ -338,6 +341,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRunRow? dco_decode_opt_box_autoadd_ui_run_row(dynamic raw);
+
+  @protected
+  UiSkillOrigin? dco_decode_opt_box_autoadd_ui_skill_origin(dynamic raw);
 
   @protected
   UiSkillReview? dco_decode_opt_box_autoadd_ui_skill_review(dynamic raw);
@@ -574,7 +580,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSkill dco_decode_ui_skill(dynamic raw);
 
   @protected
+  UiSkillFetch dco_decode_ui_skill_fetch(dynamic raw);
+
+  @protected
   UiSkillFile dco_decode_ui_skill_file(dynamic raw);
+
+  @protected
+  UiSkillOrigin dco_decode_ui_skill_origin(dynamic raw);
 
   @protected
   UiSkillProposal dco_decode_ui_skill_proposal(dynamic raw);
@@ -771,6 +783,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRunRow sse_decode_box_autoadd_ui_run_row(SseDeserializer deserializer);
+
+  @protected
+  UiSkillOrigin sse_decode_box_autoadd_ui_skill_origin(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiSkillReview sse_decode_box_autoadd_ui_skill_review(
@@ -1027,6 +1044,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRunRow? sse_decode_opt_box_autoadd_ui_run_row(SseDeserializer deserializer);
+
+  @protected
+  UiSkillOrigin? sse_decode_opt_box_autoadd_ui_skill_origin(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiSkillReview? sse_decode_opt_box_autoadd_ui_skill_review(
@@ -1289,7 +1311,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSkill sse_decode_ui_skill(SseDeserializer deserializer);
 
   @protected
+  UiSkillFetch sse_decode_ui_skill_fetch(SseDeserializer deserializer);
+
+  @protected
   UiSkillFile sse_decode_ui_skill_file(SseDeserializer deserializer);
+
+  @protected
+  UiSkillOrigin sse_decode_ui_skill_origin(SseDeserializer deserializer);
 
   @protected
   UiSkillProposal sse_decode_ui_skill_proposal(SseDeserializer deserializer);
@@ -1516,6 +1544,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_run_row(
     UiRunRow self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_skill_origin(
+    UiSkillOrigin self,
     SseSerializer serializer,
   );
 
@@ -1862,6 +1896,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_skill_origin(
+    UiSkillOrigin? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_skill_review(
     UiSkillReview? self,
     SseSerializer serializer,
@@ -2192,7 +2232,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_ui_skill(UiSkill self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ui_skill_fetch(UiSkillFetch self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ui_skill_file(UiSkillFile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_skill_origin(UiSkillOrigin self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_skill_proposal(

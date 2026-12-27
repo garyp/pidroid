@@ -59,6 +59,7 @@ UiSkillReview review({String name = 'trip-notes', bool replaces = false}) =>
       scripts: 1,
       replaces: replaces,
       hash: 'ab' * 32,
+      changesMoreLines: 0,
     );
 
 Future<(FakeGateway, FakeHost)> pumpPage(

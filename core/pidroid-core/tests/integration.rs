@@ -209,6 +209,7 @@ mod signin_mcp_refresh;
 mod signin_refresh;
 #[cfg(feature = "test-hooks")]
 mod skills;
+mod skills_git;
 #[cfg(feature = "test-hooks")]
 mod skills_import;
 #[cfg(feature = "test-hooks")]

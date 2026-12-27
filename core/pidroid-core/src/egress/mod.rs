@@ -1553,6 +1553,17 @@ impl Inner {
         anytype: Option<&AnytypeHop>,
         mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
+        // A user job reaches its own pages and nothing else: no route, endpoint or grant adds
+        // to them.
+        if let Some(job) = self.broker.job_scope(who.call) {
+            let net = Request::net(&req.method, req.url.as_str())
+                .map_err(|e| EgressError::CapabilityDenied(format!("{origin}: {}", e.0)))?;
+            auths.push(self.ask(&net, who, None, cancelled).await?);
+            return Ok(HopOrigin {
+                local_route: job.local(),
+                ..HopOrigin::new(origin, false)
+            });
+        }
         // Every hop to a route's origin is metered, however it is authorized.
         let metered = routes.iter().any(|r| r.origin == origin && !r.tool);
         let route = self.claimed_route(req, &origin, routes, claim, pin, who.ext)?;
@@ -2679,6 +2690,62 @@ mod tests {
                 .unwrap();
         }
         broker
+    }
+
+    /// A user job's scope is all it may reach: no grant, route or redirect takes it further, and
+    /// only its own pages get its local-network reach.
+    #[tokio::test]
+    async fn a_user_job_reaches_only_its_scope() {
+        let broker = granted(&["http://10.0.0.1"]);
+        let page = |u: &str| ("GET", Url::parse(u).unwrap());
+        let job = |local| {
+            let scope = crate::broker::JobScope::new(
+                &[page("http://127.0.0.1:9/o/info/refs")],
+                "/workspace/.job/1",
+                local,
+            )
+            .unwrap();
+            broker.user_job(scope).unwrap()
+        };
+        let egress = Egress::new(EgressConfig::new(
+            Arc::new(crate::policy::RecordingSink::default()),
+            broker.clone(),
+        ));
+        let inner = egress.inner.clone();
+        for local in [true, false] {
+            let job = job(local);
+            let who = Who {
+                call: Some(job.lease()),
+                ext: None,
+            };
+            let mut auths = Vec::new();
+            let origin = inner
+                .prepare_hop(
+                    &mut req("http://127.0.0.1:9/o/info/refs?service=git-upload-pack"),
+                    &mut auths,
+                    who,
+                    None,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(origin.local_route, local);
+            // A redirect to a page the user's grants allow is still outside the job.
+            let err = inner
+                .prepare_hop(
+                    &mut req("http://10.0.0.1/o/info/refs"),
+                    &mut auths,
+                    who,
+                    None,
+                    true,
+                    None,
+                )
+                .await
+                .err()
+                .unwrap();
+            assert!(matches!(err, EgressError::CapabilityDenied(_)), "{err}");
+        }
     }
 
     /// `send` checks an IP-literal connect host itself, since reqwest never resolves it: a

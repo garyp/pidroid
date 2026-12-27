@@ -6,6 +6,7 @@ import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api/types.dart';
+import 'add_skill_page.dart';
 import 'package_review_page.dart';
 import 'settings_page.dart';
 import 'skill_review_page.dart';
@@ -19,7 +20,9 @@ import 'skill_review_page.dart';
 /// Task 8), as Rust's [UiImport] says; **Turn on**/**Turn
 /// off** and **Delete** (after a confirm) act on a skill of yours. An extension's skill has
 /// Review and Turn on/off but no Delete: it leaves with its extension (plan 2d Task 7). A
-/// built-in skill has no actions.
+/// built-in skill has no actions. **Add from git** opens [AddSkillPage]; a skill that came
+/// from a git URL shows it, with **Check for update** (a branch) or **Change version** (a tag
+/// or commit). Nothing checks by itself.
 ///
 /// Names, descriptions, diagnostics and problems come from skill files, so they sit in
 /// [AgentContentFrame]s as plain text. One action runs at a time.
@@ -129,6 +132,42 @@ class _SkillsPageState extends State<SkillsPage> {
     }
   });
 
+  Future<void> _addFromGit() => Navigator.of(context).push<bool>(
+    MaterialPageRoute(builder: (_) => AddSkillPage(gateway: widget.gateway)),
+  );
+
+  /// Says what came of a row's action where it can be seen however far the list is scrolled.
+  void _say(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
+
+  /// Fetches [s]'s source again, at [ref] when given, and opens the review of what changed.
+  Future<void> _update(UiSkill s, [String? ref]) => _run(() async {
+    final UiSkillFetch found;
+    try {
+      found = await widget.gateway.updateSkillFromGit(s.key, ref);
+    } catch (e) {
+      if (mounted) _say(fetchErrorText(e));
+      return;
+    }
+    if (!mounted) return;
+    if (found.review case final review?) {
+      await _openReview(review, imported: true);
+    } else if (found.upToDate) {
+      _say('Up to date: ${s.name}');
+    } else {
+      _say('There is no skill at that folder in the repository now.');
+    }
+  });
+
+  Future<void> _changeVersion(UiSkill s) async {
+    final ref = await showDialog<String>(
+      context: context,
+      builder: (_) => _RefDialog(initial: s.origin!.reference),
+    );
+    if (ref != null) await _update(s, ref);
+  }
+
   Future<void> _delete(UiSkill s) async {
     // `user/<dir>`: Rust checked `<dir>` (letters, digits, `.`, `_`, `-`).
     final dir = s.key.substring(s.key.indexOf('/') + 1);
@@ -187,6 +226,15 @@ class _SkillsPageState extends State<SkillsPage> {
               : () => _run(() => widget.gateway.setSkillOn(s.key, false)),
           child: const Text('Turn off'),
         ),
+      if (s.origin case final o?)
+        TextButton(
+          onPressed: _busy
+              ? null
+              : () => o.kind == 'branch' ? _update(s) : _changeVersion(s),
+          child: Text(
+            o.kind == 'branch' ? 'Check for update' : 'Change version',
+          ),
+        ),
       if (mine)
         TextButton(
           onPressed: _busy ? null : () => _delete(s),
@@ -223,6 +271,7 @@ class _SkillsPageState extends State<SkillsPage> {
               ],
             ),
             if (scripts > 0) Text('Has scripts PiDroid cannot run ($scripts)'),
+            if (s.origin case final o?) SkillOriginView(o),
             if (buttons.isNotEmpty)
               Wrap(alignment: WrapAlignment.end, children: buttons),
           ],
@@ -255,8 +304,16 @@ class _SkillsPageState extends State<SkillsPage> {
               ),
             ],
           ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _busy ? null : _addFromGit,
+              child: const Text('Add from git'),
+            ),
+          ),
           const SizedBox(height: 8),
           if (_error case final error?) ErrorLine(error),
+          if (_busy) const LinearProgressIndicator(),
           if (skills != null && skills.isEmpty) const Text('No skills yet.'),
           for (final s in skills ?? const <UiSkill>[]) _row(s),
           if (_problems.isNotEmpty) ...[
@@ -275,4 +332,46 @@ class _SkillsPageState extends State<SkillsPage> {
       ),
     );
   }
+}
+
+/// Change version: the branch, tag or commit id to fetch instead. Pops the text.
+class _RefDialog extends StatefulWidget {
+  const _RefDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_RefDialog> createState() => _RefDialogState();
+}
+
+class _RefDialogState extends State<_RefDialog> {
+  late final _ref = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _ref.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Change version'),
+    content: TextField(
+      controller: _ref,
+      autofocus: true,
+      autocorrect: false,
+      enableSuggestions: false,
+      decoration: const InputDecoration(labelText: 'Branch, tag or commit'),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(_ref.text),
+        child: const Text('Fetch'),
+      ),
+    ],
+  );
 }
