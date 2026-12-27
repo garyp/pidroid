@@ -34,7 +34,7 @@ useHost({});
 const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-tinfoil-")), "out.mjs");
 await bundleNode({
   contents:
-    'export { createTinfoil, tinfoil, Tinfoil } from "./src/builtins/tinfoil/index.ts";\n' +
+    'export { createTinfoil, tinfoil, Tinfoil, permissions } from "./src/builtins/tinfoil/index.ts";\n' +
     'export { TRUST, WEBSEARCH_TRUST } from "./src/builtins/tinfoil/enclave.ts";\n' +
     'export { Verifier, KEY_X25519_HPKE_V1_FORMAT, KEY_MLKEM768_X25519_HPKE_V1_FORMAT, CRYPTO_MATERIAL_ID_HPKE, CRYPTO_MATERIAL_ID_HPKE_PQ } from "@tinfoilsh/verifier";\n' +
     'export { ProviderSet } from "./src/providers.ts";\n' +
@@ -42,7 +42,7 @@ await bundleNode({
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { bindProviders, bindRegistry } from "./src/extensions.ts";\n' +
     'export { setKeyLookup } from "./src/pidroid/model.ts";\n' +
-    'export { declarationOf, toolTraits } from "./src/approvals.ts";\n' +
+    'export { computedDeclaration } from "./src/computed-permissions.ts";\n' +
     'export { ownerOf } from "./src/builtins/install.ts";\n' +
     'export { tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
     'export { createRegistry } from "@earendil-works/pi-durable";\n' +
@@ -101,6 +101,10 @@ function seamReport(report, facts) {
     toJSON: () => report.toJSON(),
   };
 }
+
+/** `built`'s declaration of `tool`, as `installBuiltin` makes it from the export and the manifest. */
+const declarationOf = (built, tool) =>
+  m.computedDeclaration(tool, built.permissions[tool], JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8")).pidroid.declares[tool]);
 
 const realCreate = m.Verifier.create.bind(m.Verifier);
 m.Verifier.create = async (...args) => {
@@ -668,7 +672,7 @@ test("requests_carry_tag_or_placeholder", async () => {
     m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
     const built = tinfoilFor(mock);
     const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
-    m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider });
+    m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider, permissions: built.permissions });
     const placeholder = "pidroid-secret:provider-ext-tinfoil";
     set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", placeholder }]);
     await set.refreshSettled("ext-tinfoil", 5000);
@@ -725,7 +729,7 @@ test("builtin_exports_its_declared_provider", () => {
   registry.install(m.Stamp);
   m.bindRegistry(registry, [m.Stamp]);
   m.bindProviders(set);
-  m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil, Tinfoil: m.Tinfoil });
+  m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil, Tinfoil: m.Tinfoil, permissions: m.permissions });
   set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil" }]);
   // Registered, with no list until a refresh fetches it (and none runs without a key).
   assert.equal(set.models.getProvider("ext-tinfoil")?.id, "ext-tinfoil");
@@ -1075,7 +1079,7 @@ test("models_request_is_tagged_and_carries_the_placeholder", async () => {
     m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
     const built = tinfoilFor(mock);
     const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
-    m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider });
+    m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider, permissions: built.permissions });
     set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", placeholder: "pidroid-secret:provider-ext-tinfoil" }]);
     await set.refreshSettled("ext-tinfoil", 5000);
     assert.equal(mock.lists.length, 1);
@@ -1409,12 +1413,12 @@ test("web_search_that_fails_after_it_is_sent_says_pages_may_have_been_opened", a
 });
 
 test("web_search_opens_pages_in_answer_mode_only", async () => {
-  await withSearch(async ({ mock, web, call }) => {
+  await withSearch(async ({ mock, web, built, call }) => {
     for (const args of [{ query: "q", open_pages: true }, { query: "q", mode: "results", open_pages: true }]) {
       const r = await call("web_search", args);
       assert.equal(r.isError, true);
       assert.match(r.output[0].text, /open_pages works in answer mode only/);
-      assert.deepEqual(m.declarationOf("web_search").declare(args, "/"), []);
+      assert.deepEqual(await declarationOf(built, "web_search").declare(args, "/"), []);
     }
     assert.equal(web.seen.length + mock.seen.length, 0);
   });
@@ -1498,40 +1502,70 @@ test("web_tools_need_a_stored_key", async () => {
   }
 });
 
-test("web_tools_declare_a_net_request_and_untrusted_content", () => {
+test("web_tools_declare_a_net_request_and_untrusted_content", async () => {
   let stored = true;
-  m.createTinfoil({ keyStored: () => stored });
+  const built = m.createTinfoil({ keyStored: () => stored });
   const transport = { method: "POST", url: "https://websearch.tinfoil.sh/mcp" };
+  const chat = { method: "POST", url: "https://inference.tinfoil.sh/v1/chat/completions" };
   const path = "/net/https/sh.tinfoil.websearch/mcp";
-  const search = m.declarationOf("web_search");
-  assert.deepEqual(search.declare({ query: "q" }, "/"), [{ verb: "call", path, args: transport }]);
+  const search = declarationOf(built, "web_search");
+  const declared = args => search.declare(args, "/", "c");
+  assert.deepEqual(await declared({ query: "q" }), [{ verb: "call", path, args: transport }]);
   // Answer mode names the inference enclave that runs the chat model.
-  assert.deepEqual(search.declare({ query: "q", mode: "answer" }, "/").map(r => r.args.url), ["https://inference.tinfoil.sh/v1/chat/completions"]);
-  // One in which the service may open pages is its own request, asked about on its own card.
-  assert.deepEqual(search.declare({ query: "q", mode: "answer", open_pages: true }, "/"), [
-    { verb: "call", path: "/net/https/sh.tinfoil.inference/v1/chat/completions",
-      args: { method: "POST", url: "https://inference.tinfoil.sh/v1/chat/completions", always_ask: true, opens_pages: true } },
+  assert.deepEqual((await declared({ query: "q", mode: "answer" })).map(r => r.args), [chat]);
+  // One in which the service may open pages is its own permission, asked about on its own card.
+  const opening = await declared({ query: "q", mode: "answer", open_pages: true });
+  assert.deepEqual(opening, [
+    {
+      verb: "call",
+      path: "/net/https/sh.tinfoil.inference/v1/chat/completions",
+      args: {
+        ...chat,
+        always_ask: true,
+        named: {
+          key: "open-pages",
+          title: "Open web pages",
+          rows: [["pages", "The service there may open web pages. You will not be asked about them, and PiDroid cannot check them first."]],
+          covers: "Any search that may open web pages. PiDroid does not check what is sent or which pages are opened. Searches that open no pages are allowed separately.",
+        },
+      },
+    },
   ]);
   // The declared request follows the mode and the option, as the request body does, whatever the query is.
-  assert.deepEqual(search.declare({ query: 5, mode: "answer", open_pages: true }, "/"), search.declare({ query: "q", mode: "answer", open_pages: true }, "/"));
-  // A fetch is its own request, asked about every time, naming each page as normalized.
-  const fetchPages = m.declarationOf("tinfoil_web_fetch");
-  assert.deepEqual(fetchPages.declare({ urls: ["HTTPS://A.example/p q"] }, "/"), [
-    { verb: "call", path, args: { ...transport, always_ask: true, pages: ["https://a.example/p%20q"] } },
+  assert.deepEqual(await declared({ query: 5, mode: "answer", open_pages: true }), opening);
+  // A fetch is its own permission, asked about every time, naming each page as normalized.
+  const fetchPages = declarationOf(built, "tinfoil_web_fetch");
+  const fetched = urls => fetchPages.declare({ urls }, "/", "c");
+  assert.deepEqual(await fetched(["HTTPS://A.example/p q", "https://b.example/"]), [
+    {
+      verb: "call",
+      path,
+      args: {
+        ...transport,
+        always_ask: true,
+        named: {
+          key: "fetch-pages",
+          title: "Read web pages",
+          rows: [["page", "https://a.example/p%20q"], ["page", "https://b.example/"]],
+          covers: "Reading any web pages through Tinfoil's service. PiDroid does not check which pages or what is sent, and the service may follow redirects.",
+        },
+      },
+    },
   ]);
-  // An address as long as the tool takes is declared whole.
-  const long = "https://a.example/" + "x".repeat(2000 - 18);
+  // Every address as long as the tool takes is declared whole, however long it is once normalized.
+  const long = "https://a.example/" + "é".repeat(2000 - 18);
   assert.equal(long.length, 2000);
-  assert.deepEqual(fetchPages.declare({ urls: [long] }, "/")[0].args.pages, [long]);
+  const rows = (await fetched(Array(5).fill(long)))[0].args.named.rows;
+  assert.deepEqual(rows, Array(5).fill(["page", new URL(long).href]));
   // Addresses the call refuses declare nothing: it sends nothing.
   for (const url of ["file:///etc/passwd", "https://user:pw@a.example/", "https://a.example./", "nonsense"]) {
-    assert.deepEqual(fetchPages.declare({ urls: ["https://a.example/", url] }, "/"), [], url);
+    assert.deepEqual(await fetched(["https://a.example/", url]), [], url);
   }
   for (const [name, declaration] of [["web_search", search], ["tinfoil_web_fetch", fetchPages]]) {
-    assert.deepEqual(m.toolTraits(name), { untrustedContent: true });
+    assert.equal(built.permissions[name].untrustedContent, true);
     // No key, no request: the call asks nothing and fails with the message naming the key.
     stored = false;
-    assert.deepEqual(declaration.declare({ query: "q", urls: ["https://a.example/"] }, "/"), []);
+    assert.deepEqual(await declaration.declare({ query: "q", urls: ["https://a.example/"] }, "/", "c"), []);
     stored = true;
   }
   const says = search.agentSays;
@@ -1546,7 +1580,7 @@ test("web_tools_declare_a_net_request_and_untrusted_content", () => {
   assert.equal(tool.replay, "unsafe");
   assert.match(says({ query: "q", mode: "answer" }), /with deepseek-v4-1-flash/);
   // The card's own rows name a fetch's pages.
-  assert.equal(fetchPages.agentSays?.({ urls: ["https://a.example/"] }), undefined);
+  assert.equal(fetchPages.agentSays, undefined);
 });
 
 test("manifest_gives_the_key_to_the_web_search_origin_as_a_tool_origin", () => {

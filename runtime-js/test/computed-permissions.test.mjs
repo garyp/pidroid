@@ -15,7 +15,9 @@ const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-perm-")), "
 await bundleNode({
   contents:
     'export * from "./src/computed-permissions.ts";\n' +
-    'export { netRequest, fsRequest } from "./src/approvals.ts";\n',
+    'export { netRequest, fsRequest, namedRequest, toolTraits } from "./src/approvals.ts";\n' +
+    'export { installBuiltin } from "./src/builtins/install.ts";\n' +
+    'export { createRegistry, defineExtension } from "@earendil-works/pi-durable";\n',
   out,
 });
 const m = await import(pathToFileURL(out).href);
@@ -58,6 +60,74 @@ test("a_computed_request_is_only_a_file_or_a_plain_page_request", async () => {
   }
 });
 
+const named = { key: "do-it", title: "Do it", rows: [["what", "all of it"]], covers: "Doing it." };
+const POST = { method: "POST", url: "https://api.example.com/x" };
+
+test("a_named_request_asks_every_time_for_an_address_or_for_nothing", () => {
+  assert.deepEqual(m.namedRequest(named, POST), {
+    verb: "call",
+    path: "/net/https/com.example.api/x",
+    args: { method: "POST", url: POST.url, always_ask: true, named },
+  });
+  assert.deepEqual(m.namedRequest(named), { verb: "call", path: "/ext", args: { always_ask: true, named } });
+  // A page that is only read is not asked about under a name.
+  assert.throws(() => m.namedRequest(named, { method: "GET", url: POST.url }), /change/);
+});
+
+test("a_named_request_is_declared_only_when_the_manifest_lists_its_key", async () => {
+  const net = m.namedRequest(named, POST);
+  const bare = m.namedRequest(named);
+  const give = (r, declares) => one(declares, { requests: () => [r] });
+  assert.deepEqual(await give(net, ["net", "named:do-it"]), [net]);
+  assert.deepEqual(await give(net, ["net:https://api.example.com", "named:do-it"]), [net]);
+  assert.deepEqual(await give(bare, ["named:do-it"]), [bare]);
+  // The key, and for an address its origin too.
+  await assert.rejects(give(net, ["net"]), /t declares no permission to ask for named:do-it/);
+  await assert.rejects(give(net, ["named:do-it"]), /declares no permission/);
+  await assert.rejects(give(net, ["net:https://other.example.com", "named:do-it"]), /declares no permission/);
+  await assert.rejects(give(bare, ["net", "fs", "named:other"]), /declares no permission to ask for named:do-it/);
+});
+
+test("a_named_request_has_the_shape_the_helper_gives", async () => {
+  const net = m.namedRequest(named, POST);
+  const bare = m.namedRequest(named);
+  const give = r => one(["net", "fs", "named:do-it"], { requests: () => [r] });
+  for (const bad of [
+    { ...bare, path: "/ext/other/do-it" },
+    { ...bare, verb: "write" },
+    { ...bare, args: { named } },
+    { ...bare, args: { always_ask: true } },
+    { ...bare, args: { ...bare.args, extra: 1 } },
+    { ...bare, args: { always_ask: true, named: "do-it" } },
+    { ...net, args: { ...net.args, always_ask: "yes" } },
+    { ...net, args: { method: "POST", url: POST.url, named } },
+    { ...net, verb: "read", args: { ...net.args, method: "GET" } },
+    { ...net, path: "/net/https/com.example.other/x" },
+  ]) {
+    await assert.rejects(give(bad), /t's permissions/, JSON.stringify(bad));
+  }
+});
+
+test("a_built_ins_computed_permissions_declare_its_untrusted_content", () => {
+  const tool = name => ({ name, description: name, parameters: { type: "object", properties: {} }, execute: async () => ({ output: [] }) });
+  const registry = m.createRegistry();
+  const extension = m.defineExtension({ name: "x", tools: [tool("x_web"), tool("x_own")] });
+  const permissions = { x_web: { requests: () => [], untrustedContent: true }, x_own: { requests: () => [] } };
+  m.installBuiltin(registry, "x", { version: "1.0.0", pidroid: { declares: { x_web: [], x_own: [] } } }, extension, { permissions });
+  assert.deepEqual(m.toolTraits("x_web"), { untrustedContent: true });
+  assert.deepEqual(m.toolTraits("x_own"), {});
+});
+
+// An extension's built-ins stand alone: they use what every extension has (owner decision 35).
+test("the_converted_built_ins_import_nothing_from_the_approvals_module", () => {
+  for (const name of ["git", "github", "tinfoil"]) {
+    for (const file of fs.readdirSync(path.join("src/builtins", name)).filter(f => f.endsWith(".ts"))) {
+      const source = fs.readFileSync(path.join("src/builtins", name, file), "utf8");
+      assert.doesNotMatch(source, /from "[./]*approvals\.ts"/, `${name}/${file}`);
+    }
+  }
+});
+
 test("a_requests_function_that_throws_or_never_returns_refuses_the_call", async () => {
   await assert.rejects(one(["net"], { requests: () => { throw new Error("boom"); } }), /boom/);
   const never = { requests: () => new Promise(() => {}) };
@@ -74,6 +144,10 @@ test("says_is_the_calls_account_and_a_failing_one_gives_none", () => {
 
 test("collect_takes_only_the_extensions_own_tools_each_declared_once", () => {
   const value = { requests: () => [] };
+  assert.throws(
+    () => m.collectComputed("x", [{ permissions: { a: { ...value, untrustedContent: "yes" } } }], ["a"], {}, { a: [] }),
+    /untrustedContent/,
+  );
   const collect = (entries, tools, templates = {}, declares = { a: ["net"] }) =>
     m.collectComputed("x", entries, tools, templates, declares);
   assert.deepEqual([...collect([{ permissions: { a: value } }], ["a", "b"]).keys()], ["a"]);
@@ -116,4 +190,15 @@ test("the_functions_are_read_once_and_called_on_their_object", async () => {
   const declaration = m.computedDeclaration("a", found.get("a"), ["net"]);
   assert.equal((await declaration.declare({}, ...ctx)).length, 1);
   assert.equal(declaration.agentSays({}), value.url);
+});
+
+// `installBuiltin` reads `permissions` from the module namespace it is given, so a built-in whose manifest declares
+// computed permissions is installed with it.
+test("every_built_in_that_declares_computed_permissions_is_installed_with_its_exports", () => {
+  const adapter = fs.readFileSync("src/harness-adapter.ts", "utf8");
+  for (const name of fs.readdirSync("src/builtins")) {
+    const file = path.join("src/builtins", name, "package.json");
+    if (!fs.existsSync(file) || JSON.parse(fs.readFileSync(file, "utf8")).pidroid?.declares === undefined) continue;
+    assert.match(adapter, new RegExp(`installBuiltin\\(registry, "${name}", \\w+, \\w+Ns\\.\\w+, \\w+Ns\\)`), name);
+  }
 });

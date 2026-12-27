@@ -2270,6 +2270,18 @@ mod tests {
         assert!(b.pending().unwrap().is_empty());
     }
 
+    /// A row holds a web address in full, however long percent-encoding makes it: a fetch of
+    /// five 2,000-character addresses is asked about, each whole.
+    #[test]
+    fn a_named_request_shows_long_addresses_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = named_broker(dir.path());
+        let page = format!("https://a.example/{}", "%C3%A9".repeat(2000));
+        let mut r = named_net("k", "a");
+        r["args"]["named"]["rows"] = json!(vec![json!(["page", page]); 5]);
+        assert_eq!(check(&b, "t", "demo_tool", r)["verdict"], "ask");
+    }
+
     #[test]
     fn a_named_request_is_checked() {
         let dir = tempfile::tempdir().unwrap();
@@ -2311,9 +2323,9 @@ mod tests {
             ("rows", json!([["l\u{200b}", "v"]])),
             ("rows", rows(21, 1, 1)),
             ("rows", rows(1, 41, 1)),
-            ("rows", rows(1, 1, 501)),
+            ("rows", rows(1, 1, 25_001)),
             // Over the total cap, each row within its own.
-            ("rows", rows(8, 40, 500)),
+            ("rows", rows(6, 40, 25_000)),
         ] {
             for mut r in [named_net("k", "a"), named_bare("k", "a")] {
                 r["args"]["named"][field] = value.clone();

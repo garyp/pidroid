@@ -15,9 +15,10 @@ useHost({});
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-tool-"));
 await bundleNode({
   contents: [
-    'export { Git } from "./src/builtins/git/index.ts";',
+    'export { Git, permissions } from "./src/builtins/git/index.ts";',
+    'export { computedDeclaration } from "./src/computed-permissions.ts";',
+    'export { default as pkg } from "./src/builtins/git/package.json";',
     'export { describeDerived } from "./src/derived.ts";',
-    'export { declarationOf, toolTraits } from "./src/approvals.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";',
   ].join("\n"),
@@ -25,6 +26,8 @@ await bundleNode({
 });
 const m = await import(pathToFileURL(path.join(tmp, "git.mjs")).href);
 const tool = m.Git.tools.find(t => t.name === "git");
+// The declaration as `installBuiltin` makes it from the built-in's export and manifest.
+const declaration = m.computedDeclaration("git", m.permissions.git, m.pkg.pidroid.declares.git);
 const server = await startGitServer({ repos: ["demo"] });
 after(async () => {
   await server.close();
@@ -180,11 +183,11 @@ test("force_push_is_allowed_with_a_url_and_is_gated_by_a_declared_request", asyn
   assert.ok(noUrl.isError && noUrl.text.includes("url"));
 });
 
-test("capabilities_name_the_directory_and_the_remote", () => {
-  const { declare } = m.declarationOf("git");
+test("capabilities_name_the_directory_and_the_remote", async () => {
+  const { declare } = declaration;
   const gh = "https://github.com/o/r.git";
   const nets = reqs => reqs.filter(r => r.path.startsWith("/net/")).map(r => `${r.verb} ${r.args.method} ${r.args.url}`);
-  const push = declare({ op: "push", dir: "repo", args: { url: gh } }, "/files", "c");
+  const push = await declare({ op: "push", dir: "repo", args: { url: gh } }, "/files", "c");
   assert.ok(push.some(r => r.verb === "write" && r.path === "/fs/files/repo"), JSON.stringify(push));
   assert.ok(push.some(r => r.verb === "read" && r.path === "/fs/files/repo"), JSON.stringify(push));
   assert.deepEqual(nets(push), [
@@ -193,59 +196,72 @@ test("capabilities_name_the_directory_and_the_remote", () => {
   ]);
   assert.ok(!push.some(r => r.path === "/net/https/com.github/"), "no origin-wide request");
   for (const op of ["clone", "fetch", "pull", "getRemoteInfo", "listServerRefs"]) {
-    const reqs = declare({ op, dir: "repo", args: { url: gh } }, "/files", "c");
+    const reqs = await declare({ op, dir: "repo", args: { url: gh } }, "/files", "c");
     assert.deepEqual(nets(reqs), [
       `read GET ${gh}/info/refs?service=git-upload-pack`,
       `call POST ${gh}/git-upload-pack`,
     ], op);
   }
-  assert.deepEqual(nets(declare({ op: "addRemote", dir: "repo", args: { url: gh, remote: "o" } }, "/files", "c")), []);
-  const forced = declare({ op: "push", dir: "repo", args: { url: gh, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
+  assert.deepEqual(nets(await declare({ op: "addRemote", dir: "repo", args: { url: gh, remote: "o" } }, "/files", "c")), []);
+  const forced = await declare({ op: "push", dir: "repo", args: { url: gh, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
   const f = forced.find(r => JSON.stringify(r).includes("force-push"));
   assert.ok(f && f.verb === "call", JSON.stringify(forced));
   // Only the destructive request is marked: the ordinary ones can be granted as usual.
   assert.deepEqual(forced.filter(r => r.args?.always_ask === true), [f]);
+  const covers = "Every force push to, and delete of, any branch or tag in this repository. Such changes may not be reversible.";
   assert.deepEqual(f, {
     verb: "call",
     path: "/net/https/com.github/o/r.git/force-push",
-    args: { method: "POST", url: `${gh}/force-push`, always_ask: true, push: [{ op: "force", ref: "refs/heads/x" }] },
+    args: {
+      method: "POST",
+      url: `${gh}/force-push`,
+      always_ask: true,
+      named: {
+        key: "force-push",
+        title: "Delete or overwrite branches and tags",
+        rows: [["repository", gh], ["branch to overwrite", "x"]],
+        covers,
+      },
+    },
   });
   assert.ok(!push.some(r => r.args?.always_ask !== undefined));
-  const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
-  assert.deepEqual(del.find(r => r.args?.always_ask)?.args.push, [{ op: "delete", ref: "refs/heads/x" }]);
+  const del = await declare({ op: "push", dir: "repo", args: { url: gh, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
+  assert.deepEqual(del.find(r => r.args?.always_ask)?.args.named.rows, [["repository", gh], ["branch to delete", "x"]]);
+  const tag = await declare({ op: "push", dir: "repo", args: { url: gh, delete: true, remoteRef: "refs/tags/v1" } }, "/files", "c");
+  assert.deepEqual(tag.find(r => r.args?.always_ask)?.args.named.rows, [["repository", gh], ["tag to delete", "v1"]]);
   // The repository is named with no query and no closing slash.
-  const odd = declare({ op: "push", dir: "repo", args: { url: `${gh}/?a=1`, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
+  const odd = await declare({ op: "push", dir: "repo", args: { url: `${gh}/?a=1`, delete: true, remoteRef: "refs/heads/x" } }, "/files", "c");
   assert.equal(odd.find(r => r.args?.always_ask)?.args.url, `${gh}/force-push`);
   // A call the tool refuses raises no card for it.
-  const unnamed = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
+  const unnamed = await declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
   assert.ok(!unnamed.some(r => r.args?.always_ask === true), JSON.stringify(unnamed));
   assert.ok(del.some(r => JSON.stringify(r).includes("force-push") && r.verb === "call"), JSON.stringify(del));
-  const local = declare({ op: "commit", dir: "/files/repo", args: {} }, "/files", "c");
+  const local = await declare({ op: "commit", dir: "/files/repo", args: {} }, "/files", "c");
   assert.deepEqual(local.map(r => r.verb), ["read", "write"]);
-  assert.deepEqual(declare({ op: "log", dir: 5 }, "/files", "c"), []);
+  assert.deepEqual(await declare({ op: "log", dir: 5 }, "/files", "c"), []);
   // The declaration and the call name the same folder: a leading `@` is part of the name to both.
-  const at = declare({ op: "commit", dir: "@repo", args: {} }, "/files", "c");
+  const at = await declare({ op: "commit", dir: "@repo", args: {} }, "/files", "c");
   assert.ok(at.every(r => r.path === "/fs/files/@repo"), JSON.stringify(at));
 });
 
-test("asks_for_the_folder_so_one_answer_covers_every_file_it_writes", () => {
-  const { declare } = m.declarationOf("git");
-  const reqs = declare({ op: "clone", dir: "repo", args: {} }, "/files", "c");
+test("asks_for_the_folder_so_one_answer_covers_every_file_it_writes", async () => {
+  const { declare } = declaration;
+  const reqs = await declare({ op: "clone", dir: "repo", args: {} }, "/files", "c");
   assert.deepEqual(reqs, [
     { verb: "read", path: "/fs/files/repo", args: { folder: true, op: "clone" } },
     { verb: "write", path: "/fs/files/repo", args: { folder: true, op: "clone" } },
   ]);
   // An op that is not a command is not shown on the card.
-  const odd = declare({ op: "rm -rf", dir: "repo" }, "/files", "c");
+  const odd = await declare({ op: "rm -rf", dir: "repo" }, "/files", "c");
   assert.deepEqual(odd.map(r => r.args), [{ folder: true }, { folder: true }]);
   // A force push still declares its own always-ask request: a folder permission does not answer it.
   const url = "https://github.com/o/r.git";
-  const forced = declare({ op: "push", dir: "repo", args: { url, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
+  const forced = await declare({ op: "push", dir: "repo", args: { url, remoteRef: "refs/heads/x", force: true } }, "/files", "c");
   assert.ok(forced.some(r => r.args?.folder) && forced.some(r => r.args?.always_ask), JSON.stringify(forced));
 });
 
 test("a_force_push_or_delete_says_which_branch_on_its_card", () => {
-  const { agentSays } = m.declarationOf("git");
+  const { agentSays } = declaration;
   const says = extra => agentSays({ op: "push", dir: "repo", args: { url: "https://github.com/o/r.git", ...extra } });
   assert.equal(says({ force: true, ref: "a", remoteRef: "refs/heads/b" }), "Force push to branch b");
   assert.equal(says({ delete: true, remoteRef: "refs/heads/x" }), "Delete remote branch x");
@@ -274,6 +290,9 @@ test("a_destructive_push_the_card_could_not_name_is_refused", async () => {
     { url, delete: true, remoteRef: "victim" },
     { url, remoteRef: ref, delete: true, corsProxy: server.url },
     { url, remoteRef: `${ref}\0zzz`, delete: true },
+    // A name git does not take, and one longer than a card names.
+    { url, remoteRef: `${ref}\u00a0zzz`, delete: true },
+    { url, remoteRef: `refs/heads/${"x".repeat(300)}`, delete: true },
   ]) {
     const r = await run("push", dir, args);
     assert.ok(r.isError, `${JSON.stringify(args)}: ${r.text}`);
@@ -310,14 +329,14 @@ test("a_cors_proxy_in_the_repository_config_is_ignored", async () => {
 });
 
 test("results_are_declared_untrusted_content", () => {
-  assert.equal(m.toolTraits("git").untrustedContent, true);
+  assert.equal(m.permissions.git.untrustedContent, true);
 });
 
 test("an_at_prefixed_dir_is_the_folder_the_card_names", async () => {
   // The `@` is part of the folder's name, as `read` and `write` take a path: the call makes and names that folder.
   const dir = fresh();
   const rel = `@${path.basename(dir)}`;
-  const [{ path: card }] = m.declarationOf("git").declare({ op: "init", dir: rel, args: {} }, "/files", "c");
+  const [{ path: card }] = await declaration.declare({ op: "init", dir: rel, args: {} }, "/files", "c");
   assert.equal(card, `/fs/files/${rel}`);
   assert.equal((await run("clone", rel, { url })).isError, false);
   assert.ok(!fs.existsSync(path.join(dir, "README.md")));
@@ -340,10 +359,10 @@ test("a_github_push_refused_with_401_says_to_save_the_token", async () => {
 });
 
 test("truthy_force_and_delete_values_are_gated_like_true", async () => {
-  const { declare } = m.declarationOf("git");
+  const { declare } = declaration;
   const u = "https://github.com/o/r.git";
   for (const extra of [{ force: 1 }, { force: "yes" }, { delete: "true" }, { delete: 1 }]) {
-    const reqs = declare({ op: "push", dir: "repo", args: { url: u, remoteRef: "refs/heads/main", ...extra } }, "/files", "c");
+    const reqs = await declare({ op: "push", dir: "repo", args: { url: u, remoteRef: "refs/heads/main", ...extra } }, "/files", "c");
     assert.ok(reqs.some(r => JSON.stringify(r).includes("force-push")), JSON.stringify(extra));
     const dir = fresh();
     await run("clone", dir, { url });
@@ -390,7 +409,7 @@ test("pull_request_calls_are_refused_before_anything_and_raise_no_card", async (
   ]) {
     const r = await run(op, dir, args);
     assert.ok(r.isError && r.text.includes("`github` tool"), r.text);
-    assert.deepEqual(m.declarationOf("git").declare({ op, dir, args }, "/files", "c"), []);
+    assert.deepEqual(await declaration.declare({ op, dir, args }, "/files", "c"), []);
   }
   assert.equal((await server.refs("demo")).has("refs/heads/old"), false);
 });

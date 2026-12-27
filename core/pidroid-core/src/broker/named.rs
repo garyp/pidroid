@@ -23,9 +23,12 @@ const MAX_TITLE: usize = 80;
 const MAX_COVERS: usize = 200;
 const MAX_ROWS: usize = 20;
 const MAX_LABEL: usize = 40;
-const MAX_VALUE: usize = 500;
-/// Most characters of a title, `covers` and every row's label and value together.
-const MAX_TOTAL: usize = 4_000;
+/// Room for a web address shown whole: 2,000 characters as a tool takes it, each up to 12
+/// once percent-encoded. An address can carry data, so a card never cuts one.
+const MAX_VALUE: usize = 25_000;
+/// Most characters of a title, `covers` and every row's label and value together: room for
+/// five such addresses.
+const MAX_TOTAL: usize = 130_000;
 
 /// A named permission as a request carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]

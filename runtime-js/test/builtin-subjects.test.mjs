@@ -24,7 +24,7 @@ await bundleNode({
 });
 const m = await import(pathToFileURL(bundled).href);
 const { webSearchTools, ...extensions } = m;
-const tools = [...Object.values(extensions).flatMap(e => e.tools), ...webSearchTools({ keyStored: () => false })];
+const tools = [...Object.values(extensions).flatMap(e => e.tools), ...webSearchTools({ keyStored: () => false }).tools];
 const subject = (name, args) => tools.find(t => t.name === name).subject(args);
 
 test("builtin_tools_say_what_they_act_on", () => {

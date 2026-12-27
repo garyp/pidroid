@@ -9,8 +9,8 @@ Test first in every task. Run only the tests for what changed.
 ## Task 1: Rust core (broker, policy, cards, Settings, uninstall)
 
 - Request argument `named: {key, title, rows: [[label, value]], covers?}`, on a `call` that is also `always_ask`.
-  `key`: 1-40 of `[a-z0-9-]`. `title` <= 80, `covers` <= 200, at most 20 rows, label <= 40, value <= 500 characters, a
-  total cap of 4000; every string card-safe (`capability::card_unsafe`). Unknown fields, including an extension name,
+  `key`: 1-40 of `[a-z0-9-]`. `title` <= 80, `covers` <= 200, at most 20 rows, label <= 40, value <= 25000 characters, a
+  total cap of 130000 (a fetch names five addresses of 2000 characters each, whole once percent-encoded); every string card-safe (`capability::card_unsafe`). Unknown fields, including an extension name,
   are refused.
 - Net request: path and URL as for any net request. Resource-less request: the wire path is `/ext` with `named`; Rust
   rewrites it to `/ext/<extension>/<key>` (new root `ext`, default ask, `call` only, no args other than `always_ask`

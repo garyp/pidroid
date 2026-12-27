@@ -17,7 +17,6 @@ await bundleNode({
     'export { computedDeclaration } from "./src/computed-permissions.ts";',
     'export { default as pkg } from "./src/builtins/github/package.json";',
     'export { describeDerived } from "./src/derived.ts";',
-    'export { toolTraits } from "./src/approvals.ts";',
   ].join("\n"),
   out: path.join(tmp, "github.mjs"),
 });
@@ -63,7 +62,7 @@ test("registered_deferred_built_in", () => {
   assert.equal(m.GitHub.name, "github");
   assert.equal(tool.deferred, true);
   assert.equal(tool.replay, "unsafe");
-  assert.equal(m.toolTraits("github").untrustedContent, true);
+  assert.equal(m.permissions.github.untrustedContent, true);
   assert.deepEqual(m.describeDerived().builtins.github, ["github"]);
 });
 

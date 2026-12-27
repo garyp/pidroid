@@ -139,50 +139,29 @@ export function netRequest(method: string, url: string): Request {
 }
 
 /**
- * `request` (a [`netRequest`]) asked about on its own card: no grant for other requests covers it, only one the user
- * gave on such a card (Rust `Request::always_ask`).
- * A tool that declares a marked request must be replay `"unsafe"`, because a rerun skips the gate. `covers` says what a
- * lasting allow would reach; the card shows it as the tool's statement (Rust `Request::covers`).
+ * A permission an extension names, asked about on its own card. `key` tells the extension's permissions apart (1-40 of
+ * `[a-z0-9-]`); the rest is what the card says the tool says: `title`, a row for each thing this call does, and `covers`,
+ * what a lasting Allow reaches. Rust bounds and checks the text (broker/named.rs).
  */
-export function alwaysAsk(request: Request, covers?: string): Request {
-  return { ...request, args: { ...request.args, always_ask: true, ...(covers === undefined ? {} : { covers }) } };
-}
+export type NamedPermission = { key: string; title: string; rows: [label: string, value: string][]; covers?: string };
 
 /**
- * `request` (a [`netRequest`] of a method that is not `GET` or `HEAD`) marked [`alwaysAsk`], naming the pages the call
- * says it reads through it: its card lists each, attributed to the tool (Rust `Request::pages`). The call's plain
- * request of the same method and URL runs under the card's answer.
+ * The request for the extension's permission `named`: with `net`, the permission at that address; without, one with no
+ * resource (`/ext`). It is asked about every time unless the user allowed this name there, and no other grant covers
+ * it (Rust `Request::always_ask`). A plain request of the same method and URL made by the call runs under the card's
+ * answer. A tool that asks one must be replay `"unsafe"`, because a rerun skips the gate. Throws on a `net` that only
+ * reads (`GET`, `HEAD`) or a URL Rust would refuse.
  */
-export function readsPages(request: Request, pages: string[]): Request {
-  const marked = alwaysAsk(request);
-  return { ...marked, args: { ...marked.args, pages } };
+export function namedRequest(named: NamedPermission, net?: { method: string; url: string }): Request {
+  const asked = { always_ask: true, named };
+  if (net === undefined) return { verb: "call", path: EXT_PATH, args: asked };
+  const page = netRequest(net.method, net.url);
+  if (page.verb !== "call") throw new Error(`a named permission is for a request that can change things, not ${page.args?.method}`);
+  return { ...page, args: { ...page.args, ...asked } };
 }
 
-/** A branch or tag (its full name) that a git push deletes, or moves by force. */
-export type RefChange = { op: "delete" | "force"; ref: string };
-
-/**
- * What a git push to the repository at `url` that makes `changes` asks the user for, besides its ordinary requests: a
- * `call` on the repository's address with `/force-push` added, marked always asked. Nothing is sent there; only the
- * gate asks about it. Throws as [`netRequest`] does.
- */
-export function gitPushRequest(url: string, changes: RefChange[]): Request {
-  const repo = new URL(url);
-  repo.search = "";
-  repo.hash = "";
-  repo.pathname = `${repo.pathname.replace(/\/+$/, "")}/force-push`;
-  const marked = alwaysAsk(netRequest("POST", repo.href));
-  return { ...marked, args: { ...marked.args, push: changes.map(({ op, ref }) => ({ op, ref })) } };
-}
-
-/**
- * `request` (a [`netRequest`]) marked as [`alwaysAsk`] and saying that the service it reaches may open web pages of its
- * own choosing (Rust `Request::opens_pages`), which the card says as the tool's statement.
- */
-export function opensPages(request: Request): Request {
-  const marked = alwaysAsk(request);
-  return { ...marked, args: { ...marked.args, opens_pages: true } };
-}
+/** The path of a request with no resource; Rust rewrites it with the extension's name and the key. */
+export const EXT_PATH = "/ext";
 
 /** `call /mcp/<server>/<tool>` with the call's arguments. */
 export function mcpRequest(server: string, tool: string, args: JsonObject): Request {

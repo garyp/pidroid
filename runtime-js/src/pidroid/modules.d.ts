@@ -32,6 +32,9 @@ declare module "pidroid:permissions" {
   export const netRequest: Permissions["netRequest"];
   export const fsRequest: Permissions["fsRequest"];
   export const fsFolderRequest: Permissions["fsFolderRequest"];
+  export const namedRequest: Permissions["namedRequest"];
+  export type NamedPermission = import("../approvals.ts").NamedPermission;
+  export type Request = import("../approvals.ts").Request;
   export type Declarations = import("../computed-permissions.ts").Permissions;
 }
 declare module "pidroid:device" {

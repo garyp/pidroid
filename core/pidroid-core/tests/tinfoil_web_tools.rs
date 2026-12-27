@@ -139,15 +139,13 @@ async fn a_search_asks_first_and_shows_the_query() {
             fields.contains(&("method".into(), "POST".into())),
             "{fields:?}"
         );
-        let pages: Vec<_> = fields
-            .iter()
-            .filter(|(name, _)| name == "tool says it reads")
-            .map(|(_, v)| v.as_str())
-            .collect();
+        // A fetch names a permission of the built-in's own, with a row for each page.
+        let rows = pending[0].request.named().map(|n| (n.key, n.rows));
         if tool == "tinfoil_web_fetch" {
-            assert_eq!(pages, ["https://a.example/p"]);
+            let page = ("page".to_owned(), "https://a.example/p".to_owned());
+            assert_eq!(rows, Some(("fetch-pages".to_owned(), vec![page])));
         } else {
-            assert!(pages.is_empty(), "{fields:?}");
+            assert_eq!(rows, None);
         }
         agent
             .approvals()
@@ -343,8 +341,12 @@ async fn a_search_grant_never_covers_a_fetch() {
                 "url".to_string(),
                 "https://websearch.tinfoil.sh/mcp".to_string()
             ),
-            ("tool says it reads".to_string(), page),
         ]
+    );
+    let named = pending[0].request.named().expect("a named permission");
+    assert_eq!(
+        (named.ext.as_str(), named.key.as_str(), named.rows),
+        ("tinfoil", "fetch-pages", vec![("page".to_owned(), page)])
     );
     agent
         .approvals()

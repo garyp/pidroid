@@ -22,12 +22,13 @@ export function createTinfoil(env: Env = {}) {
   const { websearchOrigin = WEBSEARCH_ORIGIN, keyStored = () => providerKey(TINFOIL_ID) !== undefined, ...providerEnv } = env;
   const { provider, enclave, fetch, chatModels, searchPrice, cacheSecret } = createTinfoilProvider(providerEnv);
   const websearch = createEnclave(websearchOrigin, fetch, WEBSEARCH_TRUST);
-  const webTools = webSearchTools({ websearch, inference: enclave, inferenceOrigin: providerEnv.origin ?? TINFOIL_ORIGIN, websearchOrigin, keyStored, chatModels, searchPrice, cacheSecret });
+  const { tools: webTools, permissions } = webSearchTools({ websearch, inference: enclave, inferenceOrigin: providerEnv.origin ?? TINFOIL_ORIGIN, websearchOrigin, keyStored, chatModels, searchPrice, cacheSecret });
   return {
     provider,
     enclave,
     websearch,
     webTools,
+    permissions,
     extension: defineExtension({
       name: "tinfoil",
       tools: [statusTool(enclave, websearch), ...webTools],

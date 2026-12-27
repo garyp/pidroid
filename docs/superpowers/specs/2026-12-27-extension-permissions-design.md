@@ -25,7 +25,8 @@ A request may carry `named: {key, title, rows: [[label, value]], covers}`, with 
   `force-push`. Tinfoil: `/mcp` key `fetch-pages`, `/v1/chat/completions` key `open-pages`.
 - With no resource (pid-n7fh): `call /ext/<extension>/<key>`, a new generic root, default ask.
 - `<extension>` is set by the runtime from the tool's stamp, not by the extension. Rust checks `key` (short
-  identifier) and that every string is short and card-safe.
+  identifier) and that every string is bounded and card-safe. A row's value holds a web address in full (25,000
+  characters, 130,000 for all the text together), since a card never cuts one.
 - The card: Rust's line ("<tool> wants to use a permission of <extension> at <host>"), then `title` and `rows` shown as
   "the tool says"; the lasting note is Rust's generic risk sentence plus `covers` as "the tool says". Once, This
   conversation, 1 hour and Always as now. A lasting Allow covers later requests of the same (address, extension, key)

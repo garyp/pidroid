@@ -76,7 +76,8 @@
       "ext",
       "netRequest",
       "fsRequest",
-      "fsFolderRequest"
+      "fsFolderRequest",
+      "namedRequest"
     ]
   },
   "publicBuiltins": [

@@ -1,6 +1,6 @@
 ---
 id: pid-r9bs
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-25T23:51:57Z
@@ -16,3 +16,9 @@ Found on an emulator (pid-kvo8). updatePullRequest without args.url (origin's ad
 
 The card of an edit without args.url carries the same account.
 
+
+## Notes
+
+**2026-12-27T07:27:02Z**
+
+Overtaken by pid-gbuu (6e9a5a1): git no longer edits pull requests, and the github tool takes repository and number, so it always declares its one request up front and its card always carries the account. Nothing to change.
