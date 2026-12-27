@@ -1,6 +1,6 @@
 ---
 name: run.cloud emulator cleanup
-description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install, pasting text into the composer, a stuck state save and the "isn't responding" freeze
+description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install and ui-go, pasting text into the composer, a stuck state save and the "isn't responding" freeze
 last-checked: 2026-12-27
 ---
 
@@ -11,8 +11,9 @@ billed while they run: after emulator work, stop every emulator you started and 
 The debug APK's package is `app.pidroid.debug`. `runcloud android terminate-app <id> app.pidroid` prints `ok: true` and
 stops nothing, so check a restart with the debug package name.
 
-run.cloud opens the app when it installs it (`android create --install-asset`), so a UI test APK starts its journeys
-before the script launches it, and a later kill and relaunch reruns them on the same data (pid-j4o5, 2026-12-27).
+run.cloud opens the app when it installs it (`android create --install-asset`), and there is no option not to. The UI
+test APK runs nothing in that start: open `pidroid-debug://ui-go`, wait for `UI journeys may start`, terminate and
+launch (`scripts/emulator-selftest.sh` does; do the same when driving that APK by hand) (2026-12-27).
 
 The MCP `type_text` can lose most of a string typed into PiDroid's composer. Set the text with
 `runcloud android set-clipboard <id> <text>` and paste with `press_key` `v` + `control`.

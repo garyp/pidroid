@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Bundle
 import android.widget.TextView
 import app.pidroid.DebugHooks
+import java.io.File
 import kotlin.concurrent.thread
 
 /**
@@ -13,6 +14,8 @@ import kotlin.concurrent.thread
  * pending self-test (`user_stop_pauses`) continues in a start that is not an app open.
  * `pidroid-debug://github-mock?port=N` sends the app's GitHub traffic to 127.0.0.1:N from the next
  * process start (`scripts/emulator/mock-github.mjs`); without a port, back to github.com.
+ * `pidroid-debug://ui-go` lets the UI journeys run from the next app start
+ * (`ui/integration_test/app_test.dart`).
  */
 class SelfTestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,6 +30,11 @@ class SelfTestActivity : Activity() {
             getSharedPreferences(DebugHooks.PREFS, MODE_PRIVATE).edit()
                 .putInt(DebugHooks.GITHUB_MOCK_PORT, port).commit()
             setContentView(TextView(this).apply { text = "GitHub mock port $port. Restart the app to apply it." })
+            return
+        }
+        if (intent.data?.host == "ui-go") {
+            File(filesDir, "selftest/ui-go").apply { parentFile?.mkdirs() }.createNewFile()
+            setContentView(TextView(this).apply { text = "UI journeys may start" })
             return
         }
         val suite = intent.data?.pathSegments?.firstOrNull() ?: "all"

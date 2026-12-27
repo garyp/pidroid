@@ -14,6 +14,9 @@
 # ui/integration_test/app_test.dart as its Dart entry point; the app is launched with no deep
 # link, runs the tests at once and logs them under the tag
 # `flutter` (`flutter : PidroidTest <line>`, C15). Same pass/fail rules.
+# run.cloud also opens the app as it installs it: the test APK runs nothing until
+# `pidroid-debug://ui-go`, which this script opens before its launch, so the journeys always
+# start on unused data (open that link yourself when driving the test APK by hand).
 # `KEEP_LOGCAT=<file>` copies the whole raw logcat (JSON lines) there before the run ends.
 # `UI_ONLY=<test>,<test>` (suite `ui`) builds the test with only those tests, in their usual
 # order (say `UI_ONLY=anytype_fake` for J47); the DONE line then expects that many. Every journey
@@ -756,6 +759,15 @@ drive() {
   done
   echo "DRIVE-OK $n" | tee -a "$DRIVE_LOG" >&2
 }
+
+# run.cloud opened the app as it installed it, and the test APK runs nothing in that start. Let it run from the
+# next one: open the link, wait for its screen (it says the flag is written), then stop the app so `launch` starts
+# the Dart entry point afresh.
+if [ "$SUITE" = ui ]; then
+  "$RC" android open-url --id "$EMU" "pidroid-debug://ui-go" >&2
+  wait_node "UI journeys may start" 60 >/dev/null || { echo "FAIL: pidroid-debug://ui-go did not open" >&2; exit 1; }
+  "$RC" android terminate-app "$EMU" "$PACKAGE" >&2
+fi
 
 # The `ui` suite starts its tests at the launch: follow the log from before it. Follow mode
 # writes one JSON object per log entry to $RAW; the filter below turns the PidroidTest entries
