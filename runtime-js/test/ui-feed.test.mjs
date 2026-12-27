@@ -11,7 +11,7 @@ import path from "node:path";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-feed-"));
 const out = path.join(dir, "ui-feed.mjs");
 await bundleNode({ entry: "src/ui-feed.ts", out });
-const { shapeAgent, shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID, MAX_NESTED_TASKS } = await import(
+const { shapeAgent, shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID, MAX_NESTED_TASKS, MAX_SLOT_CALLS } = await import(
   pathToFileURL(out).href
 );
 
@@ -635,9 +635,56 @@ test("codemode_result_over_cap_keeps_summary", () => {
   const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
   const calls = Array.from({ length: 400 }, (_, i) => ({ id: i, name: "read", args: "a".repeat(200), status: "ok" }));
   const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
-  assert.deepEqual(done.details, { callSummary: "400 tool calls" });
-  assert.ok(done.truncatedBytes > 64 * KIB);
+  assert.equal(done.details.callSummary, "400 tool calls");
+  assert.ok(Buffer.byteLength(JSON.stringify(done.details)) <= 64 * KIB);
+  assert.equal(done.details.calls.length + done.details._omittedCalls, 400);
+  // The newest are kept, each with its place among all the calls.
+  assert.equal(done.details.calls.at(-1).id, 399);
+  assert.deepEqual(done.details.calls.map(c => c.at), done.details.calls.map(c => c.id));
+  assert.ok(done.truncatedBytes > 0);
   assert.deepEqual([done.ext, done.ver], ["codemode", "1.0.0"]);
+});
+
+test("codemode_result_over_cap_keeps_failed_and_cancelled_calls", () => {
+  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  const odd = { 3: "error", 5: "cancelled" };
+  const calls = Array.from({ length: 1000 }, (_, i) => ({ id: i, name: "read", args: "a".repeat(200), status: odd[i] ?? "ok" }));
+  const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
+  const ids = done.details.calls.map(c => c.id);
+  assert.deepEqual(ids.slice(0, 2), [3, 5]);
+  assert.equal(ids.at(-1), 999);
+  assert.deepEqual(ids, [...ids].sort((a, b) => a - b), "in call order");
+  assert.equal(done.details.callSummary, "1000 tool calls, 1 failed");
+});
+
+// A running script lists at most `MAX_SLOT_CALLS`: its unfinished and failed calls first, then the newest.
+test("codemode_slot_keeps_unfinished_and_failed_calls_past_the_cap", () => {
+  const nestedTools = Array.from({ length: 200 }, (_, i) => ({
+    ...nested(100 + i, 10, i === 150 ? "sleeping" : i === 2 ? "running" : "done"),
+    ...(i === 7 ? { summary: { isError: true, error: "no" } } : {}),
+  }));
+  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools }).slots;
+  const places = slot.details.calls.map(c => c.at);
+  assert.equal(places.length, MAX_SLOT_CALLS);
+  assert.deepEqual(places.slice(0, 3), [2, 7, 138]);
+  assert.ok(places.includes(150));
+  assert.equal(places.at(-1), 199);
+  assert.equal(slot.details._omittedCalls, 200 - MAX_SLOT_CALLS);
+  assert.equal(slot.details.callSummary, "200 tool calls, 1 failed");
+});
+
+// Long non-ASCII error previews: the rows are cut to what fits, so the running slot keeps its details.
+test("codemode_slot_over_cap_in_bytes_keeps_rows", () => {
+  const error = "\u4e16".repeat(500);
+  const nestedTools = Array.from({ length: MAX_SLOT_CALLS }, (_, i) => ({
+    ...nested(100 + i, 10, i === 63 ? "running" : "done"),
+    ...(i === 63 ? {} : { summary: { isError: true, error } }),
+  }));
+  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools }).slots;
+  assert.ok(slot.details, "details kept");
+  assert.ok(Buffer.byteLength(JSON.stringify(slot.details)) <= 64 * KIB);
+  assert.equal(slot.details.calls.at(-1).status, "running");
+  assert.equal(slot.details.calls.length + slot.details._omittedCalls, MAX_SLOT_CALLS);
 });
 
 test("codemode_live_write_with_long_content_keeps_json", () => {
@@ -791,7 +838,9 @@ test("codemode_renders_survive_the_details_cap", () => {
     model: [{ role: "toolResult", toolCallId: "t", toolName: "codemode", content: [{ type: "text", text: "ok" }], isError: false, details: { calls, renders }, timestamp: 1 }],
   };
   const [shaped] = shapeEntries([entry]);
-  assert.deepEqual(shaped.details, { callSummary: "2000 tool calls", renders });
+  assert.equal(shaped.details.callSummary, "2000 tool calls");
+  assert.deepEqual(shaped.details.renders, renders);
+  assert.equal(shaped.details.calls.length + shaped.details._omittedCalls, 2000);
 });
 
 // A call that declared a `subject` (pi-durable `ToolRegistration.subject`) lists it as a line beside its arguments.

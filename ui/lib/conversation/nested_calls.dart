@@ -19,6 +19,7 @@ class NestedCall {
     this.subject,
     this.error,
     this.taskId,
+    this.at,
   });
 
   final String name;
@@ -39,6 +40,10 @@ class NestedCall {
 
   /// The call's task while it is live: an approval of this task waits on this call.
   final String? taskId;
+
+  /// The call's place among all of its tool's calls, given when some are left out of the
+  /// list.
+  final int? at;
 }
 
 const _statuses = {
@@ -50,6 +55,15 @@ const _statuses = {
   'sleeping': 'sleeping',
   'waiting': 'waiting',
 };
+
+/// How many calls [detailsJson]'s `calls` list leaves out (`_omittedCalls`).
+int omittedCalls(String? detailsJson) {
+  final details = decodeOrNull(detailsJson);
+  return switch (details is Map ? details['_omittedCalls'] : null) {
+    final int n when n > 0 => n,
+    _ => 0,
+  };
+}
 
 /// The calls in [detailsJson]'s `calls` list. Empty when there is none, or when any entry
 /// has no string `name` or no known `status`: the list is then not the calls contract. An
@@ -78,6 +92,10 @@ List<NestedCall> parseNestedCalls(String? detailsJson) {
         subject: text('subject'),
         error: text('error'),
         taskId: text('taskId'),
+        at: switch (c['at']) {
+          final int at => at,
+          _ => null,
+        },
       ),
     );
   }
@@ -178,8 +196,7 @@ class _NestedCallRowState extends State<NestedCallRow> {
   @override
   void didUpdateWidget(NestedCallRow old) {
     super.didUpdateWidget(old);
-    // Rows are keyed by place in the list: an open one closes when another call takes its
-    // place. A call's task tells it apart while it is live, else its arguments do.
+    // Rows are keyed by the call's place: an open one closes when another call takes it. A call's task tells it apart while it is live, else its arguments do.
     final a = old.call;
     final b = widget.call;
     final same =

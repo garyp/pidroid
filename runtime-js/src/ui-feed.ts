@@ -36,7 +36,7 @@ export const MAX_TOOL_CALLS = 128;
 export const MAX_SLOTS = 64;
 /** Most nested task ids of one slot (Rust's `MAX_NESTED_TASKS`); later ones are left out. */
 export const MAX_NESTED_TASKS = 128;
-/** Most calls a codemode slot's synthesized `details.calls` lists, so the details stay under `MAX_UI_JSON`. */
+/** Most calls a codemode slot's synthesized `details.calls` lists, to bound what each push of a long script carries. */
 export const MAX_SLOT_CALLS = 64;
 /** The codemode tool's name (pi-durable 1.8.0 `CODEMODE_TOOL_NAME`, `dist/codemode/codemode.js` L19). */
 const CODEMODE = "codemode";
@@ -414,6 +414,55 @@ function subjectLine(subject: unknown): string {
   return t.replace(LONE_SURROGATE, "\uFFFD");
 }
 
+/** Which call rows are kept when not all can be, lowest first; the newest first within each. */
+function keepRank(status: unknown): number {
+  switch (status) {
+    case "running":
+    case "sleeping":
+    case "waiting":
+      return 0;
+    case "error":
+      return 1;
+    case "pending":
+      return 2;
+    case "cancelled":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+/**
+ * `details` with at most `maxRows` of its `calls`, as many of those as keep its JSON within `maxBytes`: unfinished ones
+ * first, then failed, pending, cancelled and the rest ({@link keepRank}). The kept rows stay in call order, each with
+ * `at`, its place among all the calls, and `_omittedCalls` counts the others. Details that already fit, or without a
+ * `calls` list, are returned as they are. `dropped`: the bytes of the rows left out.
+ */
+function fitCalls(details: unknown, maxBytes: number, maxRows = Infinity): { details: unknown; dropped: number } {
+  const calls = (details as { calls?: unknown } | null | undefined)?.calls;
+  if (!Array.isArray(calls)) return { details, dropped: 0 };
+  const sizes = calls.map(c => utf8Length(JSON.stringify(c) ?? "null"));
+  const bare = utf8Length(JSON.stringify({ ...(details as object), calls: [] }));
+  // One comma between rows.
+  const whole = sizes.reduce((sum, n) => sum + n + 1, bare);
+  if (calls.length <= maxRows && whole <= maxBytes) return { details, dropped: 0 };
+  const status = (i: number) => (calls[i] as { status?: unknown } | null | undefined)?.status;
+  const ranked = calls.map((_, i) => i).sort((a, b) => keepRank(status(a)) - keepRank(status(b)) || b - a);
+  let bytes = utf8Length(JSON.stringify({ ...(details as object), calls: [], _omittedCalls: calls.length }));
+  const kept: number[] = [];
+  for (const i of ranked) {
+    // The row's `at` and comma.
+    const n = sizes[i]! + `,"at":${i}`.length + 1;
+    if (kept.length >= maxRows || bytes + n > maxBytes) break;
+    bytes += n;
+    kept.push(i);
+  }
+  kept.sort((a, b) => a - b);
+  const dropped = sizes.reduce((sum, n) => sum + n, 0) - kept.reduce((sum, i) => sum + sizes[i]!, 0);
+  const rows = kept.map(i => ({ ...(calls[i] as object), at: i }));
+  return { details: { ...(details as object), calls: rows, _omittedCalls: calls.length - kept.length }, dropped };
+}
+
 /**
  * A codemode result's details with `callSummary` added, counting `details.calls` (pi-durable 1.8.0
  * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are. A row keeps
@@ -499,10 +548,10 @@ function liveArgs(args: unknown): { args: string; argsCut?: true } {
  * Details for a running codemode slot, which reports none (upstream writes `details.calls` only with the result,
  * `CodemodeToolDetails`): its nested calls as upstream's rows (`name`, `args` compact JSON of at most 200 characters
  * with `argsCut` when shortened (`liveArgs`), `status`: `ok`/`error` once done, else the live status, `error`), each with its `taskId` so the chat can tell which
- * one an approval waits on; at most `MAX_SLOT_CALLS` of them, and `callSummary` counting all of them. `children`: the
- * slot's own nested calls (not their descendants), in task order.
+ * one an approval waits on; at most `MAX_SLOT_CALLS` of them within `MAX_UI_JSON` ({@link fitCalls}), and
+ * `callSummary` counting all of them. `children`: the slot's own nested calls (not their descendants), in task order.
  */
-function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[]; callSummary: string } {
+function codemodeDetails(children: readonly NestedToolSlot[]): unknown {
   const rows = children.map(n => ({
     name: n.name,
     ...liveArgs(n.arguments),
@@ -510,7 +559,7 @@ function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[
     taskId: String(n.taskId),
     ...(n.summary?.error === undefined ? {} : { error: wellFormed(n.summary.error) }),
   }));
-  return { calls: rows.slice(0, MAX_SLOT_CALLS), callSummary: callSummary(rows) };
+  return fitCalls({ calls: rows, callSummary: callSummary(rows) }, MAX_UI_JSON, MAX_SLOT_CALLS).details;
 }
 
 /** `atMs` for message `m`: its `timestamp`, plus how long the response took; nothing for a message without one. */
@@ -581,9 +630,12 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const stamp = stampOf(m.details, cut);
     const own = withoutStamp(m.details);
     const codemode = m.toolName === CODEMODE ? withCallSummary(own) : undefined;
-    let details = cut.json(codemode ?? own);
-    // Details over the cap are dropped; a codemode result keeps its call count for the row's summary (review Minor 3),
-    // and the surfaces its script drew (`renders`, builtins/a2ui) before its call rows, which the chat shows.
+    // A codemode result over the cap lists the calls that fit beside the rest of its details.
+    const fitted = codemode === undefined ? { details: own, dropped: 0 } : fitCalls(codemode, caps.json);
+    cut.bytes += fitted.dropped;
+    let details = cut.json(fitted.details);
+    // Details still over the cap are dropped; a codemode result keeps its call count for the row's summary, and the
+    // surfaces its script drew (`renders`, builtins/a2ui), which the chat shows.
     const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
     const renders = (codemode as { renders?: unknown } | undefined)?.renders;
     const keep = keepVisible(own);

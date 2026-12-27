@@ -15,7 +15,8 @@ import 'tool_view.dart';
 /// Without `components`, the calls its details list ([parseNestedCalls]) show as slim,
 /// indented [NestedCallRow]s: all of them while the call is unfinished or expanded, and
 /// only the failed ones once it has finished and is collapsed. Past [_maxNestedShown],
-/// [_shownCalls] picks which show, and a line shows the rest. While they show, the status
+/// [_shownCalls] picks which show, and a line shows the rest; calls the details leave out
+/// ([omittedCalls]) are counted under them. While they show, the status
 /// word goes under the box instead of beside it, so that they get the line's whole width.
 /// Expanded, the header wraps instead of being cut, and under it come the tool's own name
 /// (when a view renames it) and one line per argument ([argsLines], as upstream's expanded
@@ -150,6 +151,10 @@ class _ToolRowState extends State<ToolRow> {
     ];
     final shown = _allCalls ? candidates : _shownCalls(candidates, statuses);
     final more = candidates.length - shown.length;
+    // Said once every listed call shows.
+    final omitted = more == 0 && (_expanded || !finished)
+        ? omittedCalls(details)
+        : 0;
     final canExpand =
         output.isNotEmpty ||
         facts != null ||
@@ -233,10 +238,23 @@ class _ToolRowState extends State<ToolRow> {
                               children: [
                                 for (final i in shown)
                                   NestedCallRow(
-                                    key: ValueKey(('call', i)),
+                                    key: ValueKey(('call', calls[i].at ?? i)),
                                     call: calls[i],
                                     status: statuses[i],
                                     views: widget.views,
+                                  ),
+                                if (omitted > 0)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 22),
+                                    child: Text(
+                                      omitted == 1
+                                          ? '1 more call not listed'
+                                          : '$omitted more calls not listed',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
                                   ),
                                 if (more > 0)
                                   InkWell(

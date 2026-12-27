@@ -24,6 +24,7 @@ Map<String, Object?> call(
   String? error,
   String? taskId,
   bool argsCut = false,
+  int? at,
 }) => {
   'name': name,
   'status': status,
@@ -32,6 +33,7 @@ Map<String, Object?> call(
   'error': ?error,
   'taskId': ?taskId,
   if (argsCut) 'argsCut': true,
+  'at': ?at,
 };
 
 UiApproval approval(String taskId) => UiApproval(
@@ -64,6 +66,7 @@ Future<void> pumpScript(
   String tool = 'codemode',
   String status = 'running',
   double textScale = 1,
+  int omitted = 0,
 }) async {
   tester.view.physicalSize = const Size(360, 1600);
   tester.view.devicePixelRatio = 1;
@@ -86,7 +89,8 @@ Future<void> pumpScript(
                   status: status,
                   detailsJson: jsonEncode({
                     'calls': calls,
-                    'callSummary': '${calls.length} tool calls',
+                    'callSummary': '${calls.length + omitted} tool calls',
+                    if (omitted > 0) '_omittedCalls': omitted,
                   }),
                   truncatedBytes: 0,
                 ),
@@ -223,6 +227,41 @@ void main() {
     expect(find.textContaining('more'), findsNothing);
     // Showing the rest does not expand the script.
     expect(find.byTooltip('Show output'), findsOneWidget);
+  });
+
+  testWidgets('calls_left_out_of_the_list_are_counted', (tester) async {
+    final calls = [
+      for (var i = 0; i < 12; i++)
+        call('read', 'ok', args: {'path': '/files/$i'}, at: i + 30),
+    ];
+    await pumpScript(tester, calls, omitted: 30);
+    expect(find.textContaining('not listed'), findsNothing);
+    await tap(tester, find.text('Show 2 more'));
+    final line = find.text('30 more calls not listed');
+    expect(line, findsOneWidget);
+    expect(
+      find.ancestor(of: line, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    // A finished script's one line says nothing of them until it is opened.
+    await pumpScript(tester, [calls.first], status: 'done', omitted: 1);
+    expect(find.textContaining('not listed'), findsNothing);
+    await tap(tester, find.byTooltip('Show output'));
+    expect(find.text('1 more call not listed'), findsOneWidget);
+    expect(find.textContaining('omitted'), findsNothing);
+  });
+
+  testWidgets('an_opened_call_stays_open_as_older_calls_leave_the_list', (
+    tester,
+  ) async {
+    Map<String, Object?> at(int i) =>
+        call('read', 'running', args: {'path': '/files/$i'}, at: i);
+    await pumpScript(tester, [at(1), at(2)], omitted: 1);
+    await tap(tester, inNested(find.text('Read file')).last);
+    expect(inNested(find.text('path: /files/2')), findsOneWidget);
+    await pumpScript(tester, [at(2), at(3)], omitted: 2);
+    expect(inNested(find.text('path: /files/2')), findsOneWidget);
+    expect(inNested(find.textContaining('path: ')), findsOneWidget);
   });
 
   testWidgets('more_than_ten_failed_calls_are_cut_the_same_way', (
