@@ -6,7 +6,9 @@
 #   and creates the tag.
 # - A manual run builds the APK of the chosen branch as a workflow artifact; with `publish` (main
 #   only) it drafts the release of the current versionName, e.g. after a release run that failed or
-#   a fix to a draft's code.
+#   a fix to a draft's code. With `commit` too, it drafts that commit instead: a fix on a branch off
+#   the draft's commit, when main holds the next release's work. The steps are still main's; the
+#   scripts and actions they call are the commit's.
 name: Release
 
 on:
@@ -19,6 +21,10 @@ on:
         description: Draft a GitHub Release of this versionName (main only; it must not be published yet)
         type: boolean
         default: false
+      commit:
+        description: With publish, the full SHA to release instead of main's latest (a fix on a branch off the draft's commit)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -32,60 +38,27 @@ jobs:
     name: what to build
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write # listing drafts
     outputs:
       name: ${{ steps.decide.outputs.name }}
       build: ${{ steps.decide.outputs.build }}
       publish: ${{ steps.decide.outputs.publish }}
+      commit: ${{ steps.decide.outputs.commit }}
     steps:
+      # Never the `commit` input: that is only read here. All branches, to check where it comes from.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Decide
         id: decide
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
           PUBLISH: ${{ inputs.publish }}
-        run: |
-          gradle=ui/android/app/build.gradle.kts
-          version_of() { sed -n 's/^ *versionName = "\(.*\)"$/\1/p'; }
-          name="$(version_of <"$gradle")"
-          if [ -z "$name" ]; then
-            echo "::error::no versionName in $gradle"
-            exit 1
-          fi
-          released=false
-          if git ls-remote --exit-code --tags origin "refs/tags/v$name" >/dev/null; then released=true; fi
-          build=false
-          publish=false
-          if [ "$EVENT" = push ]; then
-            # The versionName before this push; empty when that commit cannot be read.
-            old=""
-            if git fetch -q --depth=1 origin "$BEFORE" 2>/dev/null; then
-              old="$(git show "$BEFORE:$gradle" | version_of)"
-            fi
-            if [ "$old" != "$name" ] && [ "$released" = false ]; then
-              build=true
-              publish=true
-            fi
-            echo "versionName ${old:-?} -> $name; v$name released: $released; publish: $publish" >>"$GITHUB_STEP_SUMMARY"
-          else
-            build=true
-            if [ "$PUBLISH" = true ]; then
-              if [ "$GITHUB_REF" != refs/heads/main ]; then
-                echo "::error::publish releases main only, not $GITHUB_REF"
-                exit 1
-              fi
-              if [ "$released" = true ]; then
-                echo "::error::v$name is already released: bump versionName in $gradle first"
-                exit 1
-              fi
-              publish=true
-            fi
-          fi
-          # A release's notes are its docs/CHANGELOG.md entry: without one, fail before the build.
-          if [ "$publish" = true ]; then
-            scripts/changelog-section.sh "$name" >/dev/null
-          fi
-          { echo "name=$name"; echo "build=$build"; echo "publish=$publish"; } >>"$GITHUB_OUTPUT"
+          COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-decide.sh
 
   apk:
     name: release APK
@@ -101,14 +74,17 @@ jobs:
       packages: read # the Anytype bridge client from GitHub Packages
     env:
       NAME: ${{ needs.version.outputs.name }}
+      COMMIT: ${{ needs.version.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
 
       - uses: ./.github/actions/android-toolchain
         with:
           mise-tools: flutter cargo-binstall cargo:cargo-ndk android-sdk
           cache-key: release
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          save-cache: ${{ github.ref == 'refs/heads/main' && needs.version.outputs.commit == github.sha }}
 
       - name: Release keystore
         env:
@@ -210,13 +186,13 @@ jobs:
             echo "replaced the earlier draft of v$NAME (release $id)" >>"$GITHUB_STEP_SUMMARY"
           done
           created=0
-          gh release create "v$NAME" --draft --target "$GITHUB_SHA" --title "PiDroid $NAME" \
+          gh release create "v$NAME" --draft --target "$COMMIT" --title "PiDroid $NAME" \
             --notes-file "$dir/release-notes.md" "$dir"/*.apk "$dir"/*.zip || created=$?
           if [ "$created" != 0 ]; then
             # A failed upload leaves a draft behind that lacks files: delete this run's, so that
             # nobody publishes it.
             partial="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-              --jq ".[] | select(.draft and .tag_name == \"v$NAME\" and .target_commitish == \"$GITHUB_SHA\") | .id")" ||
+              --jq ".[] | select(.draft and .tag_name == \"v$NAME\" and .target_commitish == \"$COMMIT\") | .id")" ||
               echo "::warning::cannot list the releases: delete any draft of v$NAME by hand"
             for id in $partial; do
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" ||
