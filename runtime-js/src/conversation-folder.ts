@@ -5,8 +5,9 @@
 //
 // The folder can be missing: a backup leaves `/workspace` out, so a restore empties it, and the agent can delete it.
 // Pi Durable builds a conversation's environment for each tool call and prompt section (`HarnessOptions.env`), a
-// scheduled run's included, so the environment makes it again there. A folder the user picked is never made again:
-// it stays missing (docs/superpowers/specs/2026-12-15-pidroid-v2-conversation-folder-design.md, D6).
+// scheduled run's included, so the environment makes it again there. The path's form alone decides: a folder the user
+// picked that has it (another conversation's own folder) is made again too, and any other stays missing
+// (docs/superpowers/specs/2026-12-15-pidroid-v2-conversation-folder-design.md, D6).
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";

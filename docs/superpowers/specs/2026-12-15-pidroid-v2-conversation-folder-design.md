@@ -80,7 +80,8 @@ Owner direction:
   `/workspace`. Decision D6.
 - The own folder is the exception to D6: a restore empties `/workspace`, so the conversation's environment
   (`HarnessOptions.env`, built for each tool call and section, a scheduled run's included) makes it again when it is
-  missing. Only a path of the own-folder form is made.
+  missing. Only a path of the own-folder form is made, whether it is the conversation's own or one the user picked
+  (another conversation's).
 
 ### Setting it
 

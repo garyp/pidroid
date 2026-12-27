@@ -16,7 +16,8 @@ makes a missing one again. No stored format, host function or bridge function is
 ## Global Constraints
 
 - Conversations that exist keep `/workspace`; no migration. No timed clean-up.
-- Only folders PiDroid named are made again; a missing folder the user picked stays missing (D6).
+- Only a path of the own-folder form is made again, a picked one of that form included; any other missing folder the
+  user picked stays missing (D6).
 - Approvals and lasting permissions are unchanged. The folder is tidiness, not isolation, and copy says so.
 
 ## Upstream check (Pi Durable 1.12.0)
@@ -42,8 +43,9 @@ makes a missing one again. No stored format, host function or bridge function is
 
 ## Review Focus
 
-- A restore empties `/workspace`, then a scheduled run lists `.`: it finds an empty folder, not an error (Task 1).
-- A folder the user picked under `/workspace` goes missing: it stays missing (Task 1).
+- A restore empties `/workspace`, then a tool call lists `.`: it finds an empty folder, not an error (Task 1).
+  Scheduled runs have no test of their own here; they are checked on an emulator.
+- A folder the user picked under `/workspace`, not of the own-folder form, goes missing: it stays missing (Task 1).
 - Two conversations write the same relative name: two files (Task 1).
 - The user picks the own folder again after it was deleted: accepted (Task 1).
 - The stats line of a conversation working in another conversation's folder shows it (Task 2).

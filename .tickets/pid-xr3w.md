@@ -2,7 +2,7 @@
 id: pid-xr3w
 status: closed
 deps: []
-links: [pid-j4j6, pid-zb5j, pid-vys6]
+links: [pid-j4j6, pid-zb5j, pid-vys6, pid-9nrj]
 created: 2026-12-27T11:29:00Z
 type: feature
 priority: 2
