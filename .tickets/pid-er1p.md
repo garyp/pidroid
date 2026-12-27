@@ -22,3 +22,7 @@ Cause: the test setup. The tunnel to the emulator runs over adb, and the adb tra
 A second, separate hazard in the mock is fixed: it closed idle connections after about 6 s, and a close crossing the next push fails the same way (reproduced with a 0.7 s idle close). The journey now fails with the push's own error.
 
 Left open at P3: the adb drop itself. Options: retry the push once in the journey on that error (the push never reached the mock), or make the upload smaller by seeding the mock with the device's base commit.
+
+**2026-12-27T02:14:11Z**
+
+Recurred in the 2.3.0 release checks (share_own_change, 2026-12-27) and passed on rerun.
