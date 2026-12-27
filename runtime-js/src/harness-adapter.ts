@@ -79,6 +79,7 @@ import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
+import * as pastConversationsNs from "./builtins/past-conversations/index.ts";
 import { Codemode, closeCodemode } from "./builtins/codemode/index.ts";
 import codemodePkg from "./builtins/codemode/package.json";
 import { Device } from "./builtins/device/index.ts";
@@ -108,6 +109,7 @@ import a2uiPkg from "./builtins/a2ui/package.json";
 import userInstructionsPkg from "./builtins/user-instructions/package.json";
 import fsSearchPkg from "./builtins/fs-search/package.json";
 import webFetchPkg from "./builtins/web-fetch/package.json";
+import pastConversationsPkg from "./builtins/past-conversations/package.json";
 import devicePkg from "./builtins/device/package.json";
 import calendarPkg from "./builtins/calendar/package.json";
 import schedulePkg from "./builtins/schedule/package.json";
@@ -484,6 +486,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "fs-search", fsSearchPkg, FsSearch);
   installBuiltin(registry, "web-fetch", webFetchPkg, WebFetch);
   installBuiltin(registry, "ask-user", askUserPkg, AskUser);
+  installBuiltin(registry, "past-conversations", pastConversationsPkg, pastConversationsNs.PastConversations, pastConversationsNs);
   // On by default (plan 2c Task 3): every model PiDroid offers is a cloud model.
   installBuiltin(registry, "codemode", codemodePkg, Codemode);
   installBuiltin(registry, "device", devicePkg, Device);

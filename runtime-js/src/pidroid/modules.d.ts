@@ -20,6 +20,18 @@ declare module "pidroid:html" {
   export const ext: Html["ext"];
   export const toText: Html["toText"];
 }
+declare module "pidroid:conversations" {
+  type Conversations = ReturnType<typeof import("./conversations.ts").bind>;
+  export const ext: Conversations["ext"];
+  export const list: Conversations["list"];
+  export const isSpoken: Conversations["isSpoken"];
+}
+declare module "pidroid:secrets" {
+  type Secrets = ReturnType<typeof import("./secrets.ts").bind>;
+  export const ext: Secrets["ext"];
+  export const redactSecrets: Secrets["redactSecrets"];
+  export const redactTitle: Secrets["redactTitle"];
+}
 declare module "pidroid:model" {
   type Model = ReturnType<typeof import("./model.ts").bind>;
   export const ext: Model["ext"];

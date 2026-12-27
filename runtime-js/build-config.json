@@ -67,6 +67,16 @@
       "ext",
       "toText"
     ],
+    "conversations": [
+      "ext",
+      "list",
+      "isSpoken"
+    ],
+    "secrets": [
+      "ext",
+      "redactSecrets",
+      "redactTitle"
+    ],
     "model": [
       "ext",
       "providerFetch",

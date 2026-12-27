@@ -34,8 +34,16 @@ export const NotificationTapped = defineSignal({
   schema: obj({ at: num() }),
 });
 
+/** What a declaration reads to name things on a card: committed documents, under the gate's context. */
+export type CardReader = { api: Pick<DocumentReader, "snapshot">; context: Context };
+
 /** What a call of a tool uses, from its arguments, its conversation's cwd and the conversation's id. */
-type Declare = (args: JsonObject, cwd: string, conversationId: string) => Request[] | Promise<Request[]>;
+type Declare = (
+  args: JsonObject,
+  cwd: string,
+  conversationId: string,
+  reader?: CardReader,
+) => Request[] | Promise<Request[]>;
 /** The agent's explanation for a call, shown on its approval card marked "the agent says". */
 type AgentSays = (args: JsonObject) => string | undefined;
 export type Declaration = { declare: Declare; agentSays?: AgentSays };

@@ -1,0 +1,15 @@
+{
+  "name": "past-conversations",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "declares": {
+      "search_conversations": ["named:search"],
+      "read_conversation": ["named:read"]
+    },
+    "toolViews": {
+      "search_conversations": { "displayName": "Search past conversations", "icon": "search", "summary": "{args.query}" },
+      "read_conversation": { "displayName": "Read past conversation", "icon": "file", "summary": "{args.id}" }
+    }
+  }
+}

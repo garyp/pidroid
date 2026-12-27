@@ -9,6 +9,8 @@ import { bind as bindSurface } from "./pidroid/surface.ts";
 import { bind as bindUi } from "./pidroid/ui.ts";
 import { bind as bindDevice } from "./pidroid/device.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
+import { bind as bindConversations } from "./pidroid/conversations.ts";
+import { bind as bindSecrets } from "./pidroid/secrets.ts";
 import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
 import { compileUi, runtimeCatalog } from "./builtins/a2ui/compile.ts";
@@ -105,7 +107,7 @@ export { runSmoke, runBuiltinTool } from "./smoke.ts";
  * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
  * build-plugin.mjs).
  */
-export function pidroidBind(module: "surface" | "device" | "html" | "model" | "ui" | "permissions", ext: string): object {
+export function pidroidBind(module: "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets", ext: string): object {
   switch (module) {
     case "ui":
       return bindUi(ext);
@@ -115,6 +117,10 @@ export function pidroidBind(module: "surface" | "device" | "html" | "model" | "u
       return bindDevice(ext);
     case "html":
       return bindHtml(ext);
+    case "conversations":
+      return bindConversations(ext);
+    case "secrets":
+      return bindSecrets(ext);
     case "model":
       return bindModel(ext);
     case "permissions":
