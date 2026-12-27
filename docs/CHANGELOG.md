@@ -1,3 +1,74 @@
+## 2.4.0
+
+### For you
+
+**New**
+
+- The assistant can ask you a question and wait for your answer, with buttons to choose from or your own words. A
+  question waits in the Inbox, survives a restart, and sends a notification when the app is in the background.
+  (pid-qyw0, #285)
+- The assistant can search and read your past conversations. It asks first, and the card says that what it reads is sent
+  to the model the current conversation uses. Saved keys are blanked out; other secrets in a conversation are not.
+  (pid-n7fh, #302)
+- Settings → Skills can add a skill from a git URL, show where it came from, and check it for updates. Nothing is added
+  or changed until you have reviewed it. Private repositories work on github.com with your saved token. It needs a model
+  provider to be set up. (pid-vl6x, #284)
+- Each new conversation works in its own folder under /workspace/conversations, so conversations no longer share one
+  space. Earlier conversations stay in /workspace, and you can still choose another folder. The folders only keep things
+  tidy: the assistant can still reach every conversation's files. (pid-xr3w, pid-9nrj, #299, #303)
+- Tool calls made inside a script are slim lines like other tool calls, and a finished script folds to one line.
+  (pid-dtdj, #307)
+
+**Permissions that changed**
+
+- PiDroid no longer checks every git push itself, which 2.3.0 added. The git tool still asks before it deletes or
+  overwrites a branch or tag, as before. Other code that pushes, such as an extension making its own requests, needs
+  only a permission to push. (pid-2qwm, #282)
+- An extension can define its own permissions and say what it will ask for. The card shows the extension's words as its
+  own, the install card lists what it may touch, and a request outside that is refused. Lasting choices you made in
+  2.3.0 for force pushes and for Tinfoil reading and opening web pages still hold. A card for one of these still waiting
+  at the update, or an Allow once not yet used, is asked again. (pid-jcr9, pid-nwc3, #288, #297)
+- A lasting Deny on such a card now blocks only that permission, not every other request to the same site. A lasting
+  Deny you gave in 2.3.0 keeps its wider reach until you remove it in Settings → Permissions. (pid-nwc3, #297)
+- Notifications for these cards offer Deny only; open the card to allow. (pid-nwc3, #297)
+- An extension can ask you for a secret of its own in Settings → Secrets. The card says where the secret is sent, and a
+  saved value is never sent anywhere new until you enter it again. Your GitHub token is kept. (pid-ntoq, #283)
+- An installed extension named `ask-user` or `past-conversations`, or with its own `ask_user`, `search_conversations` or
+  `read_conversation` tool, is turned off after the update, and you are told; its files are kept. An installed extension
+  that already exports something else called `permissions` is turned off too. (pid-0ax0, pid-n7fh, pid-jcr9, #285, #302,
+  #288)
+
+**Fixed**
+
+- When a change to PiDroid's own code leaves out an earlier change, the assistant is now told as well as you, so it can
+  rebuild on it. (pid-4dxw, #281)
+- A command run that failed on its own now reads as Failed, and extension commands are listed in the / sheet right after
+  a restart. (pid-liy3, pid-dzvp, #298)
+- A script no longer says "Waiting for you" when it is only waiting on its own calls. (pid-c1uu, #307)
+- Fixed a cause of out-of-memory errors: memory left over from heavy work, such as a large git clone, was not freed in
+  time, so a later action, such as opening a conversation, could fail. A very large clone can still run out of memory by
+  itself. (pid-jm8t, #309)
+- Bug reports now record what was running when the assistant ran out of memory or time: counts and built-in tool names,
+  never content. (pid-141c, #311)
+
+### For the agent
+
+- `ask_user` asks the user one question. `search_conversations` and `read_conversation` read past conversations.
+  (pid-qyw0, pid-n7fh, #285, #302)
+- Extension guide: `permissions` with `requests(args, ...)`, the `pidroid:permissions`, `pidroid:conversations` and
+  `pidroid:secrets` modules, `ask` from `pidroid:ui`, and `pidroid.declares` and `pidroid.secrets` in `package.json`.
+  (pid-jcr9, pid-nwc3, pid-ntoq, pid-n7fh, pid-qyw0, #288, #297, #283, #302, #285)
+- `propose_source_change` reports a left-out change and how to rebuild on it. (pid-4dxw, #281)
+- The working-folder line names the conversation's own folder and where to keep shared files. (pid-xr3w, #299)
+- A tool can list its nested calls in `details.calls`. (pid-dtdj, #307)
+
+### Internal
+
+- Bundled versions changed since 2.3.0: @a2ui/web_core 0.19.1 and @a2ui/agent 0.4.1. (pid-4ny3, #286)
+- A thread merges its own PR once local checks pass; a release draft can be rebuilt from a chosen commit while main
+  moves on; two journey harness faults that forced reruns are fixed. (pid-napj, pid-e5z7, pid-j4o5, pid-er1p, #292,
+  #300, #301)
+
 ## 2.3.0
 
 ### For you

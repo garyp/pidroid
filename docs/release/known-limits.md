@@ -51,6 +51,7 @@ surprise you.
   on your account. An OpenRouter key stays on your OpenRouter account after you sign out, so delete it there.
 - **Only one Anytype build works, and PiDroid cannot see what you allowed in it.** An official Anytype app shows as
   not trusted. PiDroid treats every approval as able to read and change.
+- **Adding or updating a skill from git needs a model provider set up,** although no model is involved in fetching it.
 
 ## Your data
 
