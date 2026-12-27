@@ -494,6 +494,59 @@ async fn slot_set_host_fn_stores_entry() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// `ui_slots_declare` sets and removes an extension's global surfaces together: one bad surface
+/// stores none of them and removes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn declare_is_all_or_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[greeter("greeter")]);
+    let (agent, _server) = start(dir.path()).await;
+    let declared = |key: &str, text: &str| {
+        let mut args = slot_args("greeter", text);
+        json!({"slot": "status", "key": key, "surface": args["surface"].take()})
+    };
+    host(
+        &agent,
+        "ui_slots_declare",
+        json!({"ext": "greeter", "slots": [declared("old", "a")], "remove": []}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(names(&held(&agent)), ["greeter/old"]);
+    let mut bad = declared("bad", "x");
+    bad["surface"]["catalogId"] = json!("https://example.com/catalog.json");
+    let err = host(
+        &agent,
+        "ui_slots_declare",
+        json!({"ext": "greeter", "slots": [declared("good", "b"), bad],
+               "remove": [{"slot": "status", "key": "old"}]}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.starts_with("invalid:"), "{err}");
+    assert_eq!(names(&held(&agent)), ["greeter/old"]);
+    host(
+        &agent,
+        "ui_slots_declare",
+        json!({"ext": "greeter", "slots": [declared("good", "b")],
+               "remove": [{"slot": "status", "key": "old"}]}),
+    )
+    .await
+    .unwrap();
+    let entries = held(&agent);
+    assert_eq!(names(&entries), ["greeter/good"]);
+    assert_eq!(entries[0].conversation_id, None);
+    let err = host(
+        &agent,
+        "ui_slots_declare",
+        json!({"ext": "ghost", "slots": [declared("good", "b")], "remove": []}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.starts_with("BadHandle: unknown extension"), "{err}");
+    within("close", agent.close()).await.unwrap();
+}
+
 /// `updateSlot` on an entry the extension does not hold rejects with `NotFound`, not a database error.
 #[tokio::test(flavor = "multi_thread")]
 async fn slot_update_of_a_missing_entry_is_not_found() {

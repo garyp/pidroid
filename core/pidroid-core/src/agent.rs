@@ -5131,6 +5131,16 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         ),
     );
     host.insert(
+        "ui_slots_declare".into(),
+        ui_slots_declare_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.ext_tools.clone(),
+            settings.surfaces.clone(),
+            settings.clock.clone(),
+        ),
+    );
+    host.insert(
         "ui_run_notice".into(),
         crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.run_notices.clone()),
     );
@@ -6930,7 +6940,7 @@ fn ext_runtime_tools_fn(tools: ExtTools) -> HostFn {
     })
 }
 
-/// A slot surface as `pidroid:ui`'s `setSlot` sends it.
+/// A slot surface as `pidroid:ui`'s `setSlot` and an extension's `slots` send it.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SlotSurfaceArg {
@@ -6939,6 +6949,110 @@ struct SlotSurfaceArg {
     data: Option<Value>,
     #[serde(default, rename = "catalogId")]
     catalog_id: Option<String>,
+}
+
+/// Arguments of `ui_slots_declare`; a wrong-typed `ext` counts as absent.
+#[derive(serde::Deserialize)]
+struct UiSlotsDeclareArgs {
+    slots: Vec<SlotDeclarationArg>,
+    #[serde(default)]
+    remove: Vec<SlotKeyArg>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct SlotDeclarationArg {
+    slot: String,
+    key: String,
+    surface: SlotSurfaceArg,
+    #[serde(default)]
+    order: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct SlotKeyArg {
+    slot: String,
+    key: String,
+}
+
+impl SlotSurfaceArg {
+    /// The surface to hold, with the catalog and data model it defaults to.
+    fn into_surface(self) -> crate::ui_slots::SlotSurfaceIn {
+        crate::ui_slots::SlotSurfaceIn {
+            catalog_id: self
+                .catalog_id
+                .unwrap_or_else(|| crate::ui_slots::PIDROID_APP_CATALOG.to_string()),
+            components: self.components,
+            data: self.data.unwrap_or_else(|| json!({})),
+        }
+    }
+}
+
+/// Host function `ui_slots_declare` `{ext, slots: [{slot, key, surface, order?}], remove:
+/// [{slot, key}]}` -> `null`, called when an extension is installed, with the surfaces its
+/// object declares (`slots`) and those its version before declared that it does not: all in the
+/// global scope, all or nothing ([`SurfaceStore::slots_declare`]). Attributed and authorized as
+/// [`ui_slot_set_fn`] is with no call.
+fn ui_slots_declare_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    tools: ExtTools,
+    surfaces: Arc<SurfaceStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
+        let (known, tools) = (known.clone(), tools.clone());
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ui_slots_declare arguments: {e}"))?;
+            let args: UiSlotsDeclareArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad ui_slots_declare arguments: {e}"))?;
+            let slot_name = |s: &str| {
+                s.parse::<crate::ui_slots::SlotName>()
+                    .map_err(|e| format!("invalid: {e}"))
+            };
+            let slots = args
+                .slots
+                .into_iter()
+                .map(|d| {
+                    Ok(crate::ui_slots::SlotDecl {
+                        slot: slot_name(&d.slot)?,
+                        key: d.key,
+                        entry: d.surface.into_surface(),
+                        ord: d.order.unwrap_or(0),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let remove = args
+                .remove
+                .into_iter()
+                .map(|r| Ok((slot_name(&r.slot)?, r.key)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let ext = attributed_ext(&broker, &tools, &known, None, args.ext.as_deref())?;
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(
+                    &crate::broker::Request::surface(),
+                    Some(&ext),
+                    None,
+                    None,
+                    abort,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let now_ms = clock.now_ms();
+            tokio::task::spawn_blocking(move || {
+                surfaces
+                    .slots_declare(&ext, slots, &remove, now_ms)
+                    .map(|()| "null".to_string())
+                    .map_err(surface_error)
+            })
+            .await
+            .map_err(|e| format!("SqlError: ui_slots_declare panicked: {e}"))?
+        }
+    })
 }
 
 /// Arguments of `ui_slot_set`; a wrong-typed `ext` or `call` counts as absent.
@@ -7021,13 +7135,7 @@ fn ui_slot_set_fn(
                 .map_err(|e| e.to_string())?;
             let now_ms = clock.now_ms();
             tokio::task::spawn_blocking(move || {
-                let entry = args.surface.map(|s| crate::ui_slots::SlotSurfaceIn {
-                    catalog_id: s
-                        .catalog_id
-                        .unwrap_or_else(|| crate::ui_slots::PIDROID_APP_CATALOG.to_string()),
-                    components: s.components,
-                    data: s.data.unwrap_or_else(|| json!({})),
-                });
+                let entry = args.surface.map(SlotSurfaceArg::into_surface);
                 surfaces
                     .slot_set(
                         slot,

@@ -87,6 +87,15 @@ pub struct SlotSurfaceIn {
     pub data: Value,
 }
 
+/// A global surface an extension declares ([`SurfaceStore::slots_declare`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotDecl {
+    pub slot: SlotName,
+    pub key: String,
+    pub entry: SlotSurfaceIn,
+    pub ord: i64,
+}
+
 /// A held slot entry, as [`SurfaceStore::slots_for`] resolves it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotEntry {
@@ -203,36 +212,65 @@ impl SurfaceStore {
         let (components, data) = check_entry(&entry)?;
         let mut c = self.lock();
         let tx = c.transaction()?;
-        let others: i64 = tx.query_row(
-            "SELECT COUNT(DISTINCT key) FROM ui_slots \
-             WHERE slot = ?1 AND ext = ?2 AND key <> ?3",
-            params![slot.as_str(), ext, key],
-            |r| r.get(0),
-        )?;
-        if others >= MAX_KEYS_PER_SLOT {
-            return Err(limit(format!(
-                "{ext} already holds {MAX_KEYS_PER_SLOT} keys in {}",
-                slot.as_str()
-            )));
-        }
-        tx.execute(
-            "INSERT OR REPLACE INTO ui_slots(slot, ext, key, conversation_id, catalog_id, \
-             components, data, ord, set_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                slot.as_str(),
-                ext,
-                key,
-                scope,
-                entry.catalog_id,
-                components,
-                data,
-                ord,
-                i64::try_from(now_ms).unwrap_or(i64::MAX),
-            ],
-        )?;
+        let row = Row {
+            slot,
+            ext,
+            key,
+            scope,
+            catalog_id: &entry.catalog_id,
+            components: &components,
+            data: &data,
+            ord,
+        };
+        put(&tx, &row, now_ms)?;
         tx.commit()?;
         drop(c);
         self.changed();
+        Ok(())
+    }
+
+    /// Removes extension `ext`'s global entries at `remove`, then holds each of `slots` in the
+    /// global scope, in one transaction. Each is checked as [`Self::slot_set`] checks it, and a
+    /// refusal of any changes nothing.
+    pub fn slots_declare(
+        &self,
+        ext: &str,
+        slots: Vec<SlotDecl>,
+        remove: &[(SlotName, String)],
+        now_ms: u64,
+    ) -> Result<(), SurfaceError> {
+        let mut c = self.lock();
+        let tx = c.transaction()?;
+        let mut changed = 0;
+        for (slot, key) in remove {
+            check_names(ext, key)?;
+            changed += tx.execute(
+                "DELETE FROM ui_slots \
+                 WHERE slot = ?1 AND ext = ?2 AND key = ?3 AND conversation_id = ''",
+                params![slot.as_str(), ext, key],
+            )?;
+        }
+        for d in slots {
+            check_names(ext, &d.key)?;
+            let (components, data) = check_entry(&d.entry)?;
+            let row = Row {
+                slot: d.slot,
+                ext,
+                key: &d.key,
+                scope: "",
+                catalog_id: &d.entry.catalog_id,
+                components: &components,
+                data: &data,
+                ord: d.ord,
+            };
+            put(&tx, &row, now_ms)?;
+            changed += 1;
+        }
+        tx.commit()?;
+        drop(c);
+        if changed > 0 {
+            self.changed();
+        }
         Ok(())
     }
 
@@ -341,6 +379,52 @@ impl SurfaceStore {
         }
         Ok(())
     }
+}
+
+/// A checked entry to write.
+struct Row<'a> {
+    slot: SlotName,
+    ext: &'a str,
+    key: &'a str,
+    scope: &'a str,
+    catalog_id: &'a str,
+    components: &'a str,
+    data: &'a str,
+    ord: i64,
+}
+
+/// Writes `row`, unless it would give its extension more than [`MAX_KEYS_PER_SLOT`] keys in
+/// the slot.
+fn put(c: &Connection, row: &Row<'_>, now_ms: u64) -> Result<(), SurfaceError> {
+    let others: i64 = c.query_row(
+        "SELECT COUNT(DISTINCT key) FROM ui_slots \
+         WHERE slot = ?1 AND ext = ?2 AND key <> ?3",
+        params![row.slot.as_str(), row.ext, row.key],
+        |r| r.get(0),
+    )?;
+    if others >= MAX_KEYS_PER_SLOT {
+        return Err(limit(format!(
+            "{} already holds {MAX_KEYS_PER_SLOT} keys in {}",
+            row.ext,
+            row.slot.as_str()
+        )));
+    }
+    c.execute(
+        "INSERT OR REPLACE INTO ui_slots(slot, ext, key, conversation_id, catalog_id, \
+         components, data, ord, set_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            row.slot.as_str(),
+            row.ext,
+            row.key,
+            row.scope,
+            row.catalog_id,
+            row.components,
+            row.data,
+            row.ord,
+            i64::try_from(now_ms).unwrap_or(i64::MAX),
+        ],
+    )?;
+    Ok(())
 }
 
 /// What `conversation` shows in every slot ([`SurfaceStore::slots_for`]), read from

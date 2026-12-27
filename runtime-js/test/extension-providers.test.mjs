@@ -58,10 +58,10 @@ function boot() {
 
 const modelIds = set => set.models.getModels().map(x => `${x.provider}/${x.id}`);
 
-test("provider_exports_must_match_manifest", () => {
+test("provider_exports_must_match_manifest", async () => {
   const { registry, set } = boot();
   set.apply([listed("ext-a", "demo")]);
-  assert.deepEqual(m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]), { tools: [], providers: ["ext-a"] });
+  assert.deepEqual(await m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]), { tools: [], providers: ["ext-a"] });
   assert.deepEqual(modelIds(set), ["ext-a/m1"]);
   const refused = [
     [[entry("demo")], ["ext-a"], /declares provider "ext-a" but does not export it/],
@@ -70,7 +70,7 @@ test("provider_exports_must_match_manifest", () => {
     [[entry("demo", "ext-a")], [], /exports provider "ext-a", which its manifest does not declare/],
   ];
   for (const [entries, ids, message] of refused) {
-    assert.throws(() => m.installExtension("demo", "2.0.0", entries, {}, ids), { message: message });
+    await assert.rejects(() => m.installExtension("demo", "2.0.0", entries, {}, ids), { message: message });
   }
   // The refused versions changed nothing: 1.0.0's provider is still the one registered.
   assert.deepEqual(modelIds(set), ["ext-a/m1"]);
@@ -78,9 +78,9 @@ test("provider_exports_must_match_manifest", () => {
   assert.equal(registry.snapshot().extension("demo") !== undefined, true);
 });
 
-test("extension_provider_registered_only_when_listed", () => {
+test("extension_provider_registered_only_when_listed", async () => {
   const { set } = boot();
-  m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
+  await m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
   // Offered, not listed: nothing registers.
   assert.deepEqual(modelIds(set), []);
   // Listed under another extension, or without the `ext-` prefix: nothing registers.
@@ -98,9 +98,9 @@ test("extension_provider_registered_only_when_listed", () => {
   assert.deepEqual(modelIds(set), []);
 });
 
-test("disable_drops_provider_and_routes", () => {
+test("disable_drops_provider_and_routes", async () => {
   const { set } = boot();
-  m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
+  await m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
   set.apply([listed("ext-a", "demo", { placeholder: "pidroid-secret:provider-ext-a" })]);
   assert.deepEqual(modelIds(set), ["ext-a/m1"]);
   set.apply([]);
@@ -112,17 +112,17 @@ test("disable_drops_provider_and_routes", () => {
   assert.deepEqual(modelIds(set), ["ext-a/m1"]);
 });
 
-test("replacing_an_extension_swaps_its_provider", () => {
+test("replacing_an_extension_swaps_its_provider", async () => {
   const { set } = boot();
   set.apply([listed("ext-a", "demo"), listed("ext-b", "demo")]);
-  m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
-  m.installExtension("demo", "2.0.0", [entry("demo", "ext-b")], {}, ["ext-b"]);
+  await m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
+  await m.installExtension("demo", "2.0.0", [entry("demo", "ext-b")], {}, ["ext-b"]);
   assert.deepEqual(modelIds(set), ["ext-b/m1"]);
 });
 
 test("extension_provider_gets_placeholder_credential", async () => {
   const { set } = boot();
-  m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
+  await m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
   set.apply([listed("ext-a", "demo", { placeholder: "pidroid-secret:provider-ext-a" })]);
   const auth = await set.models.getAuth("ext-a");
   assert.equal(auth?.auth?.apiKey, "pidroid-secret:provider-ext-a");
@@ -133,34 +133,34 @@ test("extension_provider_gets_placeholder_credential", async () => {
   assert.equal(await set.models.getAuth("ext-a"), undefined);
 });
 
-test("builtin_providers_are_offered_and_checked", () => {
+test("builtin_providers_are_offered_and_checked", async () => {
   const { registry, set } = boot();
   const pkg = ids => ({ version: "1.0.0", pidroid: { providers: Object.fromEntries(ids.map(id => [id, {}])) } });
   const ns = { Fixture: extension("fixture"), p: provider("ext-fixture") };
-  m.installBuiltin(registry, "fixture", pkg(["ext-fixture"]), ns.Fixture, ns);
+  m.installBuiltin(registry, "fixture", pkg(["ext-fixture"]), { extension: ns.Fixture, providers: [ns.p] });
   set.apply([listed("ext-fixture", "fixture")]);
   assert.deepEqual(modelIds(set), ["ext-fixture/m1"]);
-  assert.throws(() => m.installBuiltin(registry, "fixture2", pkg(["ext-fixture2"]), extension("fixture2"), {}), /does not export it/);
-  assert.throws(() => m.installBuiltin(registry, "fixture3", pkg([]), extension("fixture3"), { p: provider("ext-x") }), /does not declare/);
+  assert.throws(() => m.installBuiltin(registry, "fixture2", pkg(["ext-fixture2"]), extension("fixture2")), /does not export it/);
+  assert.throws(() => m.installBuiltin(registry, "fixture3", pkg([]), { extension: extension("fixture3"), providers: [provider("ext-x")] }), /does not declare/);
 });
 
-test("is_provider_checks_shape", () => {
+test("is_provider_checks_shape", async () => {
   assert.equal(m.isProvider(provider("ext-a")), true);
   assert.equal(m.isProvider(extension("x")), false);
   assert.equal(m.isProvider(null), false);
   assert.equal(m.isProvider({ id: "x", name: "x" }), false);
 });
 
-test("reinstall_registers_the_new_object", () => {
+test("reinstall_registers_the_new_object", async () => {
   const { set } = boot();
   set.apply([listed("ext-a", "demo")]);
-  m.installExtension("demo", "1.0.0", [entryNamed("demo", "ext-a", { name: "one" })], {}, ["ext-a"]);
+  await m.installExtension("demo", "1.0.0", [entryNamed("demo", "ext-a", { name: "one" })], {}, ["ext-a"]);
   assert.equal(set.models.getProvider("ext-a").name, "one");
-  m.installExtension("demo", "2.0.0", [entryNamed("demo", "ext-a", { name: "two" })], {}, ["ext-a"]);
+  await m.installExtension("demo", "2.0.0", [entryNamed("demo", "ext-a", { name: "two" })], {}, ["ext-a"]);
   assert.equal(set.models.getProvider("ext-a").name, "two");
 });
 
-test("registration_never_replaces_another_kind", () => {
+test("registration_never_replaces_another_kind", async () => {
   const { set } = boot();
   set.apply([{ id: "custom-a", kind: "custom", name: "a", baseUrl: "http://192.168.1.2/v1", models: [{ id: "m1" }] }]);
   // An extension provider offered under a custom provider's id, and listed under that id, does not take it over.
@@ -186,7 +186,7 @@ test("registered_provider_is_pinned_to_its_listed_id", async () => {
   assert.equal(set.models.getProvider("anthropic"), undefined);
 });
 
-test("models_of_another_provider_are_dropped", () => {
+test("models_of_another_provider_are_dropped", async () => {
   const { set } = boot();
   set.apply([listed("ext-a", "demo")]);
   const mixed = provider("ext-a", { modelProvider: "anthropic", modelId: "claude-x" });
@@ -243,7 +243,7 @@ test("registering_an_extension_provider_refreshes_it_once", async () => {
   const refreshes = countRefreshes(set);
   set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
   assert.deepEqual(refreshes, [], "nothing offered yet");
-  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
   assert.deepEqual(refreshes, [["ext-dyn"]]);
   await set.refreshSettled("ext-dyn", 5000);
   assert.equal(calls.n, 1);
@@ -268,11 +268,11 @@ test("registering_an_extension_provider_refreshes_it_once", async () => {
   assert.deepEqual(modelIds(set), []);
 });
 
-test("a_provider_without_refresh_is_not_refreshed", () => {
+test("a_provider_without_refresh_is_not_refreshed", async () => {
   const { set } = boot();
   const refreshes = countRefreshes(set);
   set.apply([listed("ext-a", "demo", { placeholder: KEY("ext-a") })]);
-  m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
+  await m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
   assert.deepEqual(refreshes, []);
 });
 
@@ -304,7 +304,7 @@ test("refresh_settled_waits_for_the_list_within_a_bound", async () => {
     return [["ext-dyn", "late"]];
   });
   set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
-  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
   // The boot race: the model is not listed yet.
   assert.equal(set.models.getModel("ext-dyn", "late"), undefined);
   const started = Date.now();
@@ -327,7 +327,7 @@ test("refresh_now_fetches_the_list_again_and_reports_a_failure", async () => {
     return n === 1 ? [["ext-dyn", "a"]] : [["ext-dyn", "a"], ["ext-dyn", "b"]];
   });
   set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
-  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
   await set.refreshSettled("ext-dyn", 5000);
   assert.deepEqual(modelIds(set), ["ext-dyn/a"]);
   // An explicit refresh asks again, and has the new list when it resolves.
@@ -350,7 +350,7 @@ test("a_refresh_superseded_by_another_is_not_an_error", async () => {
     return n === 1 ? [["ext-dyn", "a"]] : [["ext-dyn", "a"], ["ext-dyn", "b"]];
   });
   set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
-  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
   await set.refreshSettled("ext-dyn", 5000);
   // Two taps in a row: both resolve, and the list is the newer one's.
   await Promise.all([set.refreshNow("ext-dyn"), set.refreshNow("ext-dyn")]);
@@ -361,14 +361,14 @@ test("refreshable_lists_the_providers_with_a_dynamic_list", async () => {
   const { set } = boot();
   const { p } = dynamic("ext-dyn", async () => [["ext-dyn", "a"]]);
   set.apply([listed("ext-dyn", "demo"), listed("ext-static", "demo")]);
-  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }, { default: extension("demo"), p: provider("ext-static") }], {}, ["ext-dyn", "ext-static"]);
+  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }, { default: extension("demo"), p: provider("ext-static") }], {}, ["ext-dyn", "ext-static"]);
   assert.deepEqual(set.refreshable(), ["ext-dyn"]);
 });
 
 test("refresh_now_refuses_a_provider_with_no_model_list", async () => {
   const { set } = boot();
   set.apply([listed("ext-static", "demo", { placeholder: KEY("ext-static") })]);
-  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p: provider("ext-static") }], {}, ["ext-static"]);
+  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p: provider("ext-static") }], {}, ["ext-static"]);
   await assert.rejects(set.refreshNow("ext-static"), /^Error: invalid: ext-static has no model list to refresh/);
   await assert.rejects(set.refreshNow("ext-unknown"), /^Error: invalid: ext-unknown has no model list to refresh/);
 });
@@ -384,7 +384,7 @@ test("a_failed_refresh_is_logged_and_keeps_the_list", async () => {
   console.error = (...a) => logged.push(a.join(" "));
   try {
     set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
-    m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+    await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
     await set.refreshSettled("ext-dyn", 5000);
     assert.deepEqual(logged, []);
     // A removed then re-added key refreshes, and that one fails.
@@ -415,7 +415,7 @@ test("keyless_extension_provider_resolves_its_auth", async () => {
     models: [model],
     api: { stream: () => { throw new Error("not called"); }, streamSimple: () => { throw new Error("not called"); } },
   });
-  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), keyless }], {}, [id]);
+  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), keyless }], {}, [id]);
   set.apply([listed(id, "demo")]);
   assert.deepEqual(modelIds(set), ["ext-free/m1"]);
   // No key is stored, and the provider still resolves: the fixed non-secret key, no Authorization header, and the tag.

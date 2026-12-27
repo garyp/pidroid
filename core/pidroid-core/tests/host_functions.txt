@@ -50,6 +50,7 @@ ui_run_refused
 ui_skills
 ui_slot_set
 ui_slot_update
+ui_slots_declare
 user_instructions_get
 vfs_canonical
 vfs_exists

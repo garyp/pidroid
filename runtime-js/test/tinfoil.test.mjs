@@ -34,7 +34,7 @@ useHost({});
 const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-tinfoil-")), "out.mjs");
 await bundleNode({
   contents:
-    'export { createTinfoil, tinfoil, Tinfoil, permissions } from "./src/builtins/tinfoil/index.ts";\n' +
+    'export { createTinfoil, tinfoil, Tinfoil, permissions, default as builtin } from "./src/builtins/tinfoil/index.ts";\n' +
     'export { TRUST, WEBSEARCH_TRUST } from "./src/builtins/tinfoil/enclave.ts";\n' +
     'export { Verifier, KEY_X25519_HPKE_V1_FORMAT, KEY_MLKEM768_X25519_HPKE_V1_FORMAT, CRYPTO_MATERIAL_ID_HPKE, CRYPTO_MATERIAL_ID_HPKE_PQ } from "@tinfoilsh/verifier";\n' +
     'export { ProviderSet } from "./src/providers.ts";\n' +
@@ -672,7 +672,7 @@ test("requests_carry_tag_or_placeholder", async () => {
     m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
     const built = tinfoilFor(mock);
     const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
-    m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider, permissions: built.permissions });
+    m.installBuiltin(registry, "tinfoil", pkg, { extension: built.extension, providers: [built.provider], permissions: built.permissions });
     const placeholder = "pidroid-secret:provider-ext-tinfoil";
     set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", placeholder }]);
     await set.refreshSettled("ext-tinfoil", 5000);
@@ -709,27 +709,29 @@ test("only_sealed_requests_to_the_origin", async () => {
 });
 
 test("builtin_exports_its_declared_provider", () => {
-  // The harness installs the built-in with its module namespace (`import * as`): the `Provider` it exports is exactly
+  // The harness installs the built-in's default export: the `Provider` in its `providers` is exactly
   // the id `package.json` declares, and the extension carries the name Rust derives from the directory.
   const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
   assert.deepEqual(Object.keys(pkg.pidroid.providers), ["ext-tinfoil"]);
   assert.equal(pkg.name, "tinfoil");
   assert.equal(m.tinfoil.id, "ext-tinfoil");
   assert.equal(m.Tinfoil.name, pkg.name);
+  assert.deepEqual(m.builtin.providers, [m.tinfoil]);
   const adapter = fs.readFileSync("src/harness-adapter.ts", "utf8");
-  assert.match(adapter, /installBuiltin\(registry, "tinfoil", tinfoilPkg, tinfoilNs\.Tinfoil, tinfoilNs\)/);
-  // Every built-in that declares providers is installed with its namespace under the directory's name.
+  // Every built-in that declares providers is installed with its default export under the directory's name.
   for (const dir of fs.readdirSync("src/builtins")) {
     const file = path.join("src/builtins", dir, "package.json");
     if (!fs.existsSync(file) || JSON.parse(fs.readFileSync(file, "utf8")).pidroid?.providers === undefined) continue;
-    assert.match(adapter, new RegExp(`installBuiltin\\(registry, "${dir}", \\w+, [\\w.]+, \\w+\\)`), dir);
+    const imported = new RegExp(`import (\\w+) from "./builtins/${dir}/index.ts";`).exec(adapter);
+    assert.ok(imported, dir);
+    assert.match(adapter, new RegExp(`installBuiltin\\(registry, "${dir}", \\w+, ${imported[1]}\\)`), dir);
   }
   const set = new m.ProviderSet();
   const registry = m.createRegistry();
   registry.install(m.Stamp);
   m.bindRegistry(registry, [m.Stamp]);
   m.bindProviders(set);
-  m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil, Tinfoil: m.Tinfoil, permissions: m.permissions });
+  m.installBuiltin(registry, "tinfoil", pkg, m.builtin);
   set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil" }]);
   // Registered, with no list until a refresh fetches it (and none runs without a key).
   assert.equal(set.models.getProvider("ext-tinfoil")?.id, "ext-tinfoil");
@@ -1079,7 +1081,7 @@ test("models_request_is_tagged_and_carries_the_placeholder", async () => {
     m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
     const built = tinfoilFor(mock);
     const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
-    m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider, permissions: built.permissions });
+    m.installBuiltin(registry, "tinfoil", pkg, { extension: built.extension, providers: [built.provider], permissions: built.permissions });
     set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", placeholder: "pidroid-secret:provider-ext-tinfoil" }]);
     await set.refreshSettled("ext-tinfoil", 5000);
     assert.equal(mock.lists.length, 1);

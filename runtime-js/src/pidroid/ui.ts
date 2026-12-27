@@ -4,13 +4,13 @@
 // checks the surface against the slot's catalog and size caps, and applies it all or nothing. Surfaces vanish with the
 // extension (disable, uninstall) and are dropped at boot when their extension did not load.
 //
-// `onAction` registers the extension's handler for taps on its slot surfaces, and `registerCommand` a command the user
-// runs from the composer's `/` sheet. Rust routes each tap to the extension that holds the tapped surface, and each
-// command to the extension that registered it, and the runtime's `pidroid.ext-run` task (src/runs) calls the handler
-// (spec docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). The handlers live
-// here, in maps keyed by extension that the extensions' modules fill as they load (every boot). Rust clears an
-// extension's handlers (`forgetExtensionUi`) before it loads a version of it, and `uninstallExtension` clears them
-// too. Whenever the commands change, the whole list goes to Rust (`ui_commands`), which names them in the sheet.
+// Rust routes each tap to the extension that holds the tapped surface, and each command to the extension that has it,
+// and the runtime's `pidroid.ext-run` task (src/runs) calls the handler (spec
+// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). An extension gives its
+// commands and tap handler in its object (`definePiDroidExtension`), which the runtime registers (`setExtensionUi`);
+// `onAction` and `registerCommand` register them while a module loads, and count only where the object gives none of
+// its own. Rust clears an extension's handlers (`forgetExtensionUi`) before it loads a version of it. Whenever the
+// commands change, the whole list goes to Rust (`ui_commands`), which names them in the sheet.
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -140,10 +140,17 @@ export interface CommandSpec {
 /** A command's name: a lowercase letter, then up to 31 lowercase letters, digits and `-`. */
 export const COMMAND_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 
-/** Each extension's `onAction` handler. */
+/** The handlers of each extension's object. */
+const objectHandlers = new Map<string, { commands: Map<string, CommandSpec>; onAction?: ActionHandler }>();
+/** The `onAction` handler each extension registered while loading. */
 const actionHandlers = new Map<string, ActionHandler>();
-/** Each extension's commands, by name; `commandHandlerOf` reads them for a command run. */
+/** The commands each extension registered while loading, by name. */
 const commandHandlers = new Map<string, Map<string, CommandSpec>>();
+
+/** Extension `ext`'s commands, by name. */
+function commandsOf(ext: string): Map<string, CommandSpec> {
+  return new Map([...(commandHandlers.get(ext) ?? []), ...(objectHandlers.get(ext)?.commands ?? [])]);
+}
 
 /** The command list Rust last took (`ui_commands`), as JSON; a report goes only when the list changed. */
 let reportedCommands = "[]";
@@ -156,8 +163,8 @@ let reportDue = false;
 
 /** Every registered command, by extension then name, as `ui_commands` takes them. */
 function commandList(): { ext: string; name: string; description: string }[] {
-  return [...commandHandlers].flatMap(([ext, commands]) =>
-    [...commands].map(([name, spec]) => ({ ext, name, description: spec.description })),
+  return [...new Set([...commandHandlers.keys(), ...objectHandlers.keys()])].flatMap(ext =>
+    [...commandsOf(ext)].map(([name, spec]) => ({ ext, name, description: spec.description })),
   );
 }
 
@@ -186,17 +193,54 @@ function reportCommands(): void {
   });
 }
 
-/** Extension `ext`'s `onAction` handler, if it registered one. */
+/** Extension `ext`'s `onAction` handler, if it has one. */
 export function actionHandlerOf(ext: string): ActionHandler | undefined {
-  return actionHandlers.get(ext);
+  return objectHandlers.get(ext)?.onAction ?? actionHandlers.get(ext);
 }
 
-/** Extension `ext`'s handler of command `command`, if it registered one. */
+/** Extension `ext`'s handler of command `command`, if it has one. */
 export function commandHandlerOf(ext: string, command: string): CommandHandler | undefined {
-  return commandHandlers.get(ext)?.get(command)?.handler;
+  return commandsOf(ext).get(command)?.handler;
 }
 
-/** Forgets every handler extension `ext` registered: it was uninstalled, or a version of it is about to load. */
+/** One command of an extension, checked, as a copy of its own. */
+function checkCommand(name: unknown, spec: CommandSpec): CommandSpec {
+  if (typeof name !== "string" || !COMMAND_NAME.test(name)) {
+    throw new Error("invalid: a command name is a lowercase letter, then up to 31 of a-z, 0-9 and -");
+  }
+  if (spec === null || typeof spec !== "object" || typeof spec.handler !== "function") {
+    throw new Error("invalid: a command is {description, handler}");
+  }
+  const { description, handler } = spec;
+  if (typeof description !== "string") throw new Error("invalid: a command's description is a string");
+  return { description, handler };
+}
+
+/** The `commands` of extension `ext`'s object, checked, by name. Throws before anything changes. */
+export function checkCommands(ext: string, commands: unknown): Map<string, CommandSpec> {
+  if (commands === undefined) return new Map();
+  if (commands === null || typeof commands !== "object" || Array.isArray(commands)) {
+    throw new Error(`invalid: ${ext}'s commands are an object, by command name`);
+  }
+  return new Map(Object.entries(commands as Record<string, CommandSpec>).map(([name, spec]) => [name, checkCommand(name, spec)]));
+}
+
+/** Registers the commands and tap handler of extension `ext`'s object, replacing those of the object before. */
+export function setExtensionUi(ext: string, parts: { commands?: Record<string, CommandSpec>; onAction?: ActionHandler }): void {
+  const commands = checkCommands(ext, parts.commands);
+  const { onAction } = parts;
+  if (commands.size === 0 && onAction === undefined) objectHandlers.delete(ext);
+  else objectHandlers.set(ext, { commands, onAction });
+  reportCommands();
+}
+
+/** Forgets every handler of extension `ext`: it was uninstalled. */
+export function clearExtensionUi(ext: string): void {
+  forgetExtensionUi(ext);
+  if (objectHandlers.delete(ext)) reportCommands();
+}
+
+/** Forgets the handlers extension `ext` registered while loading: a version of it is about to load. */
 export function forgetExtensionUi(ext: string): void {
   actionHandlers.delete(ext);
   if (commandHandlers.delete(ext)) reportCommands();
@@ -296,19 +340,13 @@ export function bind(ext: string): {
       actionHandlers.set(ext, handler);
     },
     registerCommand: (name, spec) => {
-      if (typeof name !== "string" || !COMMAND_NAME.test(name)) {
-        throw new Error("invalid: a command name is a lowercase letter, then up to 31 of a-z, 0-9 and -");
-      }
-      if (spec === null || typeof spec !== "object" || typeof spec.handler !== "function") {
-        throw new Error("invalid: registerCommand takes {description, handler}");
-      }
-      if (typeof spec.description !== "string") throw new Error("invalid: a command's description is a string");
+      const checked = checkCommand(name, spec);
       let commands = commandHandlers.get(ext);
       if (commands === undefined) {
         commands = new Map();
         commandHandlers.set(ext, commands);
       }
-      commands.set(name, { description: spec.description, handler: spec.handler });
+      commands.set(name, checked);
       reportCommands();
     },
   };

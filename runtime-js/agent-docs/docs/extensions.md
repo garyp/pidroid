@@ -115,6 +115,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `@earendil-works/pi-ai/api/anthropic-messages.lazy` | `anthropicMessagesApi()`: the Anthropic Messages stream implementation |
 | `@earendil-works/chord/context` | `Context`, the cancellation handle every call takes, and its helpers |
 | `@a2ui/agent` | A2UI catalogs and `validatePayload`, for tool views and generated UI |
+| `pidroid:extension` | `definePiDroidExtension(spec)`: one object holding a Pi Durable extension's fields and PiDroid's (`commands`, `onAction`, `slots`, `providers`, `permissions`), which an entry exports as its default |
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
 | `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `registerCommand(name, { description, handler })` adds a command to the composer's `/` sheet; `onAction(handler)` handles taps on the extension's surfaces. See [extension-ui.md](extension-ui.md) |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |

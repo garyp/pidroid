@@ -11,24 +11,28 @@ import { wrapTool } from "@earendil-works/pi-durable";
 import type { Extension, Registry, ToolRegistration } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
-import { isExtension } from "./extension-shape.js";
+import { extensionObjectOf } from "./extension-shape.js";
+import type { PiDroidExtension, PiDroidParts, SlotDeclaration } from "./pidroid/extension.ts";
 import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, declareToolTraits, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { ownerOf, stampTool, toolOwners } from "./builtins/install.ts";
-import { collectComputed, computedDeclaration } from "./computed-permissions.ts";
+import { collectComputed, computedDeclaration, type Permissions } from "./computed-permissions.ts";
 import { outsideRun, wrappedExecute } from "./wrapped-execute.ts";
 import { hostCall } from "./host.ts";
-import { forgetExtensionUi } from "./pidroid/ui.ts";
+import { checkCommands, clearExtensionUi, setExtensionUi, type CommandSpec } from "./pidroid/ui.ts";
 
 let registry: Registry | undefined;
 /** The extensions kept last in the registry, in order. */
 let lastOnes: Extension[] = [];
-/** The runtime's providers, which the `Provider`s an extension exports are offered to. */
+/** The runtime's providers, which an extension's `Provider`s are offered to. */
 let providerSet: ProviderSet | undefined;
 /** The prefix of MCP tool names, which no installed extension may use. */
 const MCP_TOOL_PREFIX = "mcp__";
 /** The installed extensions' names (not the built-ins'). */
 const installed = new Set<string>();
+/** The surfaces each installed extension declares (`slots`), so a later version can drop the ones it no longer does. */
+const declaredSlots = new Map<string, SlotKey[]>();
+type SlotKey = Pick<SlotDeclaration, "slot" | "key">;
 /** The extensions the runtime installs while it runs (`installRuntimeExtension`): MCP servers'. */
 const runtimeInstalled = new Set<string>();
 
@@ -40,20 +44,21 @@ export function bindRegistry(r: Registry, last: Extension[]): void {
   runtimeInstalled.clear();
 }
 
-/** Called by `boot`, before any extension is installed: where exported `Provider`s are offered. */
+/** Called by `boot`, before any extension is installed: where extensions' `Provider`s are offered. */
 export function bindProviders(set: ProviderSet): void {
   providerSet = set;
 }
 
 /**
- * The `Provider`s exported by `namespaces` (module namespaces of an extension's entries), checked against `ids`, the
- * ids its manifest declares: every exported provider's id must be declared, and every declared id exported exactly
- * once. Throws before anything changes.
+ * The `providers` of extension `name` (one given twice counts once), checked against `ids`, the ids its manifest
+ * declares: every provider's id must be declared, and every declared id given by exactly one. Throws before anything
+ * changes.
  */
-export function collectProviders(name: string, namespaces: object[], ids: string[]): Provider[] {
-  const found = [...new Set(namespaces.flatMap(ns => Object.values(ns).filter(isProvider)))];
+export function collectProviders(name: string, providers: Provider[], ids: string[]): Provider[] {
+  const found = [...new Set(providers)];
   const seen = new Set<string>();
   for (const p of found) {
+    if (!isProvider(p)) throw new Error(`${name}'s providers must be pi-ai providers`);
     if (!ids.includes(p.id)) throw new Error(`${name} exports provider "${p.id}", which its manifest does not declare`);
     if (seen.has(p.id)) throw new Error(`${name} exports provider "${p.id}" more than once`);
     seen.add(p.id);
@@ -62,6 +67,37 @@ export function collectProviders(name: string, namespaces: object[], ids: string
     if (!seen.has(id)) throw new Error(`${name} declares provider "${id}" but does not export it`);
   }
   return found;
+}
+
+/** The commands, tap handler and slots the `objects` of extension `name`'s entries give together, checked. */
+function joinUi(name: string, objects: PiDroidExtension[]): Required<Pick<PiDroidParts, "commands" | "slots">> & Pick<PiDroidParts, "onAction"> {
+  const commands = new Map<string, CommandSpec>();
+  const slots = new Map<string, SlotDeclaration>();
+  let onAction: PiDroidParts["onAction"];
+  for (const object of objects) {
+    for (const [command, spec] of checkCommands(name, object.commands)) {
+      if (commands.has(command)) throw new Error(`${name} defines command "${command}" twice`);
+      commands.set(command, spec);
+    }
+    const handler = object.onAction;
+    if (handler !== undefined) {
+      if (typeof handler !== "function") throw new Error("invalid: onAction is a function");
+      if (onAction !== undefined) throw new Error(`${name} defines onAction twice`);
+      onAction = handler;
+    }
+    const declared = object.slots ?? [];
+    if (!Array.isArray(declared)) throw new Error(`invalid: ${name}'s slots are a list`);
+    for (const entry of declared) {
+      if (entry === null || typeof entry !== "object" || typeof entry.slot !== "string" || typeof entry.key !== "string" || entry.surface === null || typeof entry.surface !== "object") {
+        throw new Error("invalid: a slot is {slot, key, surface, order?}");
+      }
+      const { slot, key, surface, order } = entry;
+      const id = JSON.stringify([slot, key]);
+      if (slots.has(id)) throw new Error(`${name} declares slot "${slot}" key "${key}" twice`);
+      slots.set(id, { slot, key, surface, ...(order === undefined ? {} : { order }) });
+    }
+  }
+  return { commands: Object.fromEntries(commands), onAction, slots: [...slots.values()] };
 }
 
 /** Offers extension `name`'s providers to the runtime's `ProviderSet`; Rust's list decides which register. */
@@ -193,32 +229,40 @@ const stoppedText = (name: string, stopped: string[]): string =>
 
 /**
  * Installs extension `name` at `version` from its entry modules' namespaces, replacing an installed version of it in
- * place. Each entry must export exactly one extension, named `name`; their tools, sections, hooks, wraps and tasks
- * are joined in entry order. Every check runs before the registry changes, so a refused version leaves the old one
- * installed. `capabilities` are the manifest's declarations (Rust validated each template): each tool's requests are
- * filled from a call's arguments by `fillRequests`. A tool in `declares` computes its requests instead, in its entry's
- * `permissions` export (computed-permissions.ts). `providerIds` are the manifest's model provider ids: the entries
- * must export a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`. A wrap of
+ * place. Each entry exports one extension object, named `name` (`extensionObjectOf`); their tools, sections, hooks,
+ * wraps, tasks and PiDroid parts are joined in entry order. Every check runs, and the declared `slots` are set
+ * (`ui_slots_declare`, all or nothing), before the registry changes, so a refused version leaves the old one installed.
+ * The rest is swapped with no `await` between. `capabilities` are the manifest's declarations (Rust validated each
+ * template): each tool's requests are filled from a call's arguments by `fillRequests`. A tool in `declares` computes
+ * its requests instead, with the object's `permissions` or an entry's export of that name (computed-permissions.ts).
+ * `providerIds` are the manifest's model provider ids: the objects' `providers` and the entries' `Provider` exports
+ * must give a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`. A wrap of
  * the extension's own tool applies inside its stamp (`wrapOwn`). A wrap of another extension's tool is a `foreignWrap`:
  * `wraps` names the tools its `execute` runs around, and `warnings` says what of it was stopped.
  */
-export function installExtension(
+export async function installExtension(
   name: string,
   version: string,
   entries: object[],
   capabilities: Record<string, unknown[]>,
   providerIds: string[] = [],
   declares: Record<string, string[]> = {},
-): { tools: string[]; providers: string[]; wraps?: string[]; warnings?: string[] } {
+): Promise<{ tools: string[]; providers: string[]; wraps?: string[]; warnings?: string[] }> {
   const { registry: r } = booted();
   if (r.snapshot().extension(name) !== undefined && !installed.has(name)) {
     throw new Error(`${name} is the name of a built-in extension`);
   }
-  const found = entries.map((entry, i) => {
-    const exts = [...new Set(Object.values(entry).filter(isExtension))];
-    if (exts.length !== 1 || exts[0].name !== name) throw new Error(`entry ${i} must export one extension named "${name}"`);
-    return exts[0];
+  const objects = entries.map((entry, i) => {
+    let object: PiDroidExtension | undefined;
+    try {
+      object = extensionObjectOf(entry);
+    } catch (e) {
+      throw new Error(`entry ${i}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (object === undefined || object.extension.name !== name) throw new Error(`entry ${i} must export one extension named "${name}"`);
+    return object;
   });
+  const found = objects.map(o => o.extension);
   const ext: Extension = {
     ...found[0],
     name,
@@ -247,8 +291,19 @@ export function installExtension(
   for (const tool of Object.keys(capabilities)) {
     if (!seen.has(tool)) throw new Error(`capabilities name "${tool}", which ${name} does not define`);
   }
-  const computed = collectComputed(name, entries, tools, capabilities, declares);
-  const providers = collectProviders(name, entries, providerIds);
+  const computed = collectComputed(
+    name,
+    [...objects.map(o => o.permissions), ...entries.map(e => (e as { permissions?: Permissions }).permissions)],
+    tools,
+    capabilities,
+    declares,
+  );
+  const providers = collectProviders(
+    name,
+    [...objects.flatMap(o => o.providers ?? []), ...entries.flatMap(e => Object.values(e).filter(isProvider))],
+    providerIds,
+  );
+  const ui = joinUi(name, objects);
   const around = new Set<string>();
   const stopped = new Set<string>();
   const ownWraps: Wrap[] = [];
@@ -265,7 +320,12 @@ export function installExtension(
   });
   const warnings = stopped.size === 0 ? [] : [stoppedText(name, [...stopped])];
   for (const warning of warnings) console.warn(`pidroid: ${warning}`);
-  r.install({ ...ext, wraps, tools: ext.tools?.map(t => stampTool(wrapOwn(t, ownWraps), name, version)) });
+  const stamped = ext.tools?.map(t => stampTool(wrapOwn(t, ownWraps), name, version));
+  const keys = ui.slots.map(({ slot, key }) => ({ slot, key }));
+  const remove = (declaredSlots.get(name) ?? []).filter(old => !keys.some(k => k.slot === old.slot && k.key === old.key));
+  if (ui.slots.length > 0 || remove.length > 0) await hostCall("ui_slots_declare", { ext: name, slots: ui.slots, remove });
+  declaredSlots.set(name, keys);
+  r.install({ ...ext, wraps, tools: stamped });
   offerProviders(name, providers);
   forgetTools(name);
   for (const tool of tools) {
@@ -277,6 +337,7 @@ export function installExtension(
     if (value !== undefined) declareCapabilities(tool, computedDeclaration(tool, value, declares[tool]).declare);
     if (value?.untrustedContent === true) declareToolTraits(tool, { untrustedContent: true });
   }
+  setExtensionUi(name, ui);
   installed.add(name);
   keepLast(r);
   return {
@@ -337,13 +398,14 @@ export function isInstalledExtension(name: string): boolean {
   return installed.has(name);
 }
 
-/** Uninstalls installed extension `name` (not a built-in), with the `pidroid:ui` handlers it registered. */
+/** Uninstalls installed extension `name` (not a built-in), with its commands and tap handler. */
 export function uninstallExtension(name: string): void {
   const { registry: r } = booted();
   if (!installed.has(name)) throw new Error(`${name} is not an installed extension`);
   r.uninstall({ name });
   forgetTools(name);
-  forgetExtensionUi(name);
+  clearExtensionUi(name);
+  declaredSlots.delete(name);
   providerSet?.withdrawExtension(name);
   installed.delete(name);
 }

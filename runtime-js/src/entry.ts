@@ -13,6 +13,7 @@ import { bind as bindConversations } from "./pidroid/conversations.ts";
 import { bind as bindSecrets } from "./pidroid/secrets.ts";
 import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
+import { bind as bindExtension } from "./pidroid/extension.ts";
 import { compileUi, runtimeCatalog } from "./builtins/a2ui/compile.ts";
 import { MAX_RENDER_DETAILS, rebuildState } from "./builtins/a2ui/index.ts";
 import type { AgentToRendererMessage } from "@a2ui/agent";
@@ -114,8 +115,10 @@ export { runSmoke, runBuiltinTool } from "./smoke.ts";
  * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
  * build-plugin.mjs).
  */
-export function pidroidBind(module: "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets", ext: string): object {
+export function pidroidBind(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets", ext: string): object {
   switch (module) {
+    case "extension":
+      return bindExtension(ext);
     case "ui":
       return bindUi(ext);
     case "surface":

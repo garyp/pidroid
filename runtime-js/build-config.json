@@ -60,6 +60,10 @@
     ]
   },
   "pidroidModules": {
+    "extension": [
+      "ext",
+      "definePiDroidExtension"
+    ],
     "ui": [
       "ext",
       "ask",

@@ -3,16 +3,10 @@
 // catalog, the default of slot surfaces).
 //
 // The segment binds only `/app/conversation/*`, the data the app writes from the shown conversation's live state, so
-// the one surface is set once, in the global scope, and never updated: a model or context change moves the text
-// without the extension running. `harness-adapter.ts` `boot` calls `setStatusSegment` on every boot, which works with
-// no conversation open and refreshes the surface on a restarted runtime.
-//
-// `tools: []` is there because the build's built-in check (`src/extension-shape.js`) only recognises an extension that
-// has a tools, hooks, sections, wraps or tasks array. The built-in adds no tool and no prompt section.
-import { defineExtension } from "@earendil-works/pi-durable";
-import { setSlot } from "pidroid:ui";
-
-export const StatusLine = defineExtension({ name: "status-line", tools: [] });
+// the one surface is declared (`slots`), in the global scope, and never updated: a model or context change moves the
+// text without the extension running. It is set on every boot, which works with no conversation open and refreshes the
+// surface on a restarted runtime.
+import { definePiDroidExtension } from "pidroid:extension";
 
 /** The `/app` field `name` as an A2UI binding. */
 const app = (name: string) => ({ "@path": `/app/conversation/${name}` });
@@ -50,7 +44,8 @@ const SEGMENT = {
   ],
 };
 
-/** Puts the model segment in the status slot of every conversation. */
-export async function setStatusSegment(): Promise<void> {
-  await setSlot("status", "model", SEGMENT);
-}
+export default definePiDroidExtension({
+  name: "status-line",
+  tools: [],
+  slots: [{ slot: "status", key: "model", surface: SEGMENT }],
+});

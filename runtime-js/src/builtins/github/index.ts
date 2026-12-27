@@ -7,6 +7,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import { netRequest, type Declarations } from "pidroid:permissions";
 import { API, Refused, send } from "./api.ts";
+import { definePiDroidExtension } from "pidroid:extension";
 
 const OPEN = "openPullRequest";
 const UPDATE = "updatePullRequest";
@@ -142,3 +143,5 @@ const tool = defineTool({
 });
 
 export const GitHub = defineExtension({ name: "github", tools: [tool] });
+
+export default definePiDroidExtension({ ...GitHub, permissions });

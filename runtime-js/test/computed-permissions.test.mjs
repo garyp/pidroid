@@ -113,7 +113,7 @@ test("a_built_ins_computed_permissions_declare_its_untrusted_content", () => {
   const registry = m.createRegistry();
   const extension = m.defineExtension({ name: "x", tools: [tool("x_web"), tool("x_own")] });
   const permissions = { x_web: { requests: () => [], untrustedContent: true }, x_own: { requests: () => [] } };
-  m.installBuiltin(registry, "x", { version: "1.0.0", pidroid: { declares: { x_web: [], x_own: [] } } }, extension, { permissions });
+  m.installBuiltin(registry, "x", { version: "1.0.0", pidroid: { declares: { x_web: [], x_own: [] } } }, { extension, permissions });
   assert.deepEqual(m.toolTraits("x_web"), { untrustedContent: true });
   assert.deepEqual(m.toolTraits("x_own"), {});
 });
@@ -145,20 +145,20 @@ test("says_is_the_calls_account_and_a_failing_one_gives_none", () => {
 test("collect_takes_only_the_extensions_own_tools_each_declared_once", () => {
   const value = { requests: () => [] };
   assert.throws(
-    () => m.collectComputed("x", [{ permissions: { a: { ...value, untrustedContent: "yes" } } }], ["a"], {}, { a: [] }),
+    () => m.collectComputed("x", [{ a: { ...value, untrustedContent: "yes" } }], ["a"], {}, { a: [] }),
     /untrustedContent/,
   );
-  const collect = (entries, tools, templates = {}, declares = { a: ["net"] }) =>
-    m.collectComputed("x", entries, tools, templates, declares);
-  assert.deepEqual([...collect([{ permissions: { a: value } }], ["a", "b"]).keys()], ["a"]);
-  assert.equal(collect([{}], ["a"], {}, {}).size, 0);
-  assert.throws(() => collect([{ permissions: { z: value } }], ["a"]), /"z", which x does not define/);
-  assert.throws(() => collect([{ permissions: { a: {} } }], ["a"]), /requests/);
-  assert.throws(() => collect([{ permissions: { a: value } }], ["a"], { a: [] }), /both/);
-  assert.throws(() => collect([{ permissions: { a: value } }], ["a"], {}, {}), /pidroid\.declares/);
-  assert.throws(() => collect([{ permissions: { a: value } }, { permissions: { a: value } }], ["a"]), /twice/);
+  const collect = (permissions, tools, templates = {}, declares = { a: ["net"] }) =>
+    m.collectComputed("x", permissions, tools, templates, declares);
+  assert.deepEqual([...collect([{ a: value }], ["a", "b"]).keys()], ["a"]);
+  assert.equal(collect([undefined], ["a"], {}, {}).size, 0);
+  assert.throws(() => collect([{ z: value }], ["a"]), /"z", which x does not define/);
+  assert.throws(() => collect([{ a: {} }], ["a"]), /requests/);
+  assert.throws(() => collect([{ a: value }], ["a"], { a: [] }), /both/);
+  assert.throws(() => collect([{ a: value }], ["a"], {}, {}), /pidroid\.declares/);
+  assert.throws(() => collect([{ a: value }, { a: value }], ["a"]), /twice/);
   // Listed and not computed: the manifest says more than the code does.
-  assert.throws(() => collect([{}], ["a"]), /pidroid\.declares names "a"/);
+  assert.throws(() => collect([undefined], ["a"]), /pidroid\.declares names "a"/);
 });
 
 test("what_is_checked_is_what_is_declared", async () => {
@@ -186,19 +186,21 @@ test("the_functions_are_read_once_and_called_on_their_object", async () => {
       return this.url;
     },
   };
-  const found = m.collectComputed("x", [{ permissions: { a: value } }], ["a"], {}, { a: ["net"] });
+  const found = m.collectComputed("x", [{ a: value }], ["a"], {}, { a: ["net"] });
   const declaration = m.computedDeclaration("a", found.get("a"), ["net"]);
   assert.equal((await declaration.declare({}, ...ctx)).length, 1);
   assert.equal(declaration.agentSays({}), value.url);
 });
 
-// `installBuiltin` reads `permissions` from the module namespace it is given, so a built-in whose manifest declares
-// computed permissions is installed with it.
-test("every_built_in_that_declares_computed_permissions_is_installed_with_its_exports", () => {
+// `installBuiltin` reads `permissions` from the object it is given, so a built-in whose manifest declares computed
+// permissions is installed with its default export.
+test("every_built_in_that_declares_computed_permissions_is_installed_with_its_object", () => {
   const adapter = fs.readFileSync("src/harness-adapter.ts", "utf8");
   for (const name of fs.readdirSync("src/builtins")) {
     const file = path.join("src/builtins", name, "package.json");
     if (!fs.existsSync(file) || JSON.parse(fs.readFileSync(file, "utf8")).pidroid?.declares === undefined) continue;
-    assert.match(adapter, new RegExp(`installBuiltin\\(registry, "${name}", \\w+, \\w+Ns\\.\\w+, \\w+Ns\\)`), name);
+    const imported = new RegExp(`import (\\w+) from "./builtins/${name}/index.ts";`).exec(adapter);
+    assert.ok(imported, name);
+    assert.match(adapter, new RegExp(`installBuiltin\\(registry, "${name}", \\w+, ${imported[1]}\\)`), name);
   }
 });
