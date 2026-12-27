@@ -148,6 +148,14 @@ impl BootWatchdog {
         Ok(())
     }
 
+    /// Forgets the count if it is generation `gen`'s, which is then as new to the watchdog.
+    pub fn forget(&self, gen: u64) -> io::Result<()> {
+        if self.read().generation == gen {
+            self.clear()?;
+        }
+        Ok(())
+    }
+
     /// Forgets the count (the base boots, or the generation was set aside).
     pub fn clear(&self) -> io::Result<()> {
         match std::fs::remove_file(&self.path) {

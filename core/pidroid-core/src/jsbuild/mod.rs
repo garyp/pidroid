@@ -20,6 +20,7 @@ pub(crate) mod proposal_recovery;
 mod proposal_store;
 pub mod reconcile;
 pub mod repo;
+mod retry;
 pub mod source;
 #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
 pub mod test_support;
@@ -53,10 +54,11 @@ pub use pipeline::{
 pub use proposal::{ProposedCommit, SourceProposals, StagedSource};
 pub use reconcile::{
     check_waiting, clear_deferred, clear_notice_record, reconcile, reconcile_on_start,
-    reconcile_with, Evaluate, Outcome, ReconcileEnv, Reconciled, StartReport, UpdateNotice,
+    reconcile_with, replaced_by, Evaluate, Outcome, ReconcileEnv, Reconciled, Replaced, StartReport, UpdateNotice,
 };
 pub use source::{
     install_base, install_base_unseeded, open_js_dir, BaseManifest, BaseTree, JsDirError,
     BASE_SHA256, BASE_TGZ, JS_DATA_VERSION, QUICKJS_VERSION,
 };
+pub use retry::{try_again, try_again_offline};
 pub use watchdog::{Begun, BootWatchdog, ParkReason, MAX_FAILED_BOOTS};

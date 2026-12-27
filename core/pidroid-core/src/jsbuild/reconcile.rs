@@ -88,6 +88,60 @@ const DEFERRED_SPACING_MS: u64 = 6 * 60 * 60 * 1000;
 /// Most commits replayed.
 const MAX_COMMITS: usize = 1000;
 
+/// The reasons a generation is set aside with when the update's reconciliation replaced it: it did not fail, and
+/// [`replaced_by`] reads them back. Data written by earlier releases holds them, so their wording stays.
+const PART_OF_PIDROID: &str = "all of its changes are now part of PiDroid";
+const CARRIED_OUTSIDE_CODE: &str =
+    "its changes are carried over, and none of them is to PiDroid's code";
+const CARRIED_INTO_PREFIX: &str = "it was made for the earlier PiDroid; generation ";
+const CARRIED_INTO_SUFFIX: &str = " carries its changes forward";
+
+/// What became of a generation the reconciliation replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replaced {
+    /// Generation `.0` holds its changes.
+    CarriedInto(u64),
+    PartOfPiDroid,
+    /// Its commits were carried over, and none of them changes PiDroid's own code.
+    CarriedOutsideCode,
+}
+
+/// Reads a set-aside reason: `Some` when the generation was replaced, `None` when it failed (or could not be checked).
+pub fn replaced_by(reason: &str) -> Option<Replaced> {
+    match reason {
+        PART_OF_PIDROID => Some(Replaced::PartOfPiDroid),
+        CARRIED_OUTSIDE_CODE => Some(Replaced::CarriedOutsideCode),
+        _ => reason
+            .strip_prefix(CARRIED_INTO_PREFIX)?
+            .strip_suffix(CARRIED_INTO_SUFFIX)?
+            .parse()
+            .ok()
+            .map(Replaced::CarriedInto),
+    }
+}
+
+fn carried_into(id: u64) -> String {
+    format!("{CARRIED_INTO_PREFIX}{id}{CARRIED_INTO_SUFFIX}")
+}
+
+/// The reason a generation is set aside with after a replay that did not produce a working version; `None` for the
+/// other outcomes.
+pub(super) fn failure_reason(outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::Conflict { .. } => Some("its commits conflict with the updated PiDroid".into()),
+        Outcome::Failed(why) => Some(cut_chars(
+            &format!("it did not work with the updated PiDroid: {why}"),
+            200,
+        )),
+        Outcome::Applied | Outcome::Deferred(_) => None,
+    }
+}
+
+/// Whether the overlay of the generation `meta` runs on `base` as it is; otherwise its commits are replayed first.
+pub(super) fn fits(meta: &GenMeta, overlay: &Overlay, base: &BaseManifest) -> bool {
+    meta.base_commit == base.repo_commit && overlay.validate(base).is_ok()
+}
+
 /// Evaluates a candidate tree. [`CandidateEnv`] is the real one; tests answer without building.
 #[async_trait]
 pub trait Evaluate: Send + Sync {
@@ -615,9 +669,7 @@ async fn reconcile_inner(env: &ReconcileEnv, seed: bool) -> std::io::Result<Opti
         } else {
             install_base_unseeded(&root)?
         };
-        let fits = meta.base_commit == base.manifest.repo_commit
-            && overlay.validate(&base.manifest).is_ok();
-        Ok(if fits {
+        Ok(if fits(&meta, &overlay, &base.manifest) {
             Prep::Nothing
         } else {
             Prep::Needed {
@@ -689,7 +741,7 @@ fn add_to_working_copy(root: &Path, replayed: &[String], repo_commit: &str) -> S
 }
 
 /// Writes what [`reconcile`] decided, in the order the module's text gives.
-fn persist(
+pub(super) fn persist(
     root: &Path,
     store: &GenerationStore,
     old_id: u64,
@@ -749,33 +801,30 @@ fn persist(
             store.activate(None)?;
             return Ok(StartReport::default());
         }
-        Outcome::Conflict { commit, paths } => {
-            return set_aside(
-                UpdateNotice::Conflict {
+        outcome @ (Outcome::Conflict { .. } | Outcome::Failed(_)) => {
+            let why = failure_reason(&outcome).expect("a failed outcome");
+            let notice = match outcome {
+                Outcome::Conflict { commit, paths } => UpdateNotice::Conflict {
                     base: repo_commit,
                     commit,
                     subject: rec.subject,
                     paths,
                 },
-                "its commits conflict with the updated PiDroid".into(),
-            );
-        }
-        Outcome::Failed(why) => {
-            return set_aside(
-                UpdateNotice::Failed {
+                Outcome::Failed(reason) => UpdateNotice::Failed {
                     base: repo_commit,
-                    reason: why.clone(),
+                    reason,
                     paths: rec.edited,
                 },
-                format!("it did not work with the updated PiDroid: {why}"),
-            );
+                _ => unreachable!("matched above"),
+            };
+            return set_aside(notice, why);
         }
         Outcome::Applied => rec.replayed,
     };
     if replayed.is_empty() {
         // The new base has every change: nothing to run or tell.
         clear_notice_record(root);
-        store.park(old_id, "all of its changes are now part of PiDroid")?;
+        store.park(old_id, PART_OF_PIDROID)?;
         return Ok(StartReport::default());
     }
     // 2. The replayed commits for the user, and the item that is owed.
@@ -791,10 +840,7 @@ fn persist(
     let tip = replayed.last().expect("checked above").clone();
     if rec.overlay.files.is_empty() {
         // The carried-over commits change nothing in PiDroid's code: the base runs as it is.
-        store.park(
-            old_id,
-            "its changes are carried over, and none of them is to PiDroid's code",
-        )?;
+        store.park(old_id, CARRIED_OUTSIDE_CODE)?;
         return Ok(report);
     }
     // 3. The candidate, as a new generation on the new base.
@@ -823,12 +869,7 @@ fn persist(
     let id = store.install(&rec.overlay, meta)?;
     report.generation = Some(id);
     // 4. The old generation, last. A failure here only leaves a stale generation in Settings' list.
-    if let Err(e) = store.park(
-        old_id,
-        &format!(
-            "it was made for the earlier PiDroid; generation {id} carries its changes forward"
-        ),
-    ) {
+    if let Err(e) = store.park(old_id, &carried_into(id)) {
         log::warn!(target: "pidroid::jsbuild", "parking generation {old_id} after reconciling: {e}");
     }
     Ok(report)
@@ -1068,7 +1109,7 @@ pub(crate) mod test_git {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::test_git;
     use super::*;
     use crate::broker::SystemClock;
@@ -1077,7 +1118,7 @@ mod tests {
     use std::sync::Mutex;
 
     /// Evaluates without building: the candidate passes unless `fail_if` says the tree's overlay fails.
-    struct Fake {
+    pub(crate) struct Fake {
         seen: Mutex<Vec<Vec<String>>>,
         /// The next evaluations fail for a reason that is not the code's (a fault hook: a converter timeout).
         transient: std::sync::atomic::AtomicBool,
@@ -1085,11 +1126,11 @@ mod tests {
     }
 
     impl Fake {
-        fn passing() -> Arc<Self> {
+        pub(crate) fn passing() -> Arc<Self> {
             Self::failing_when(|_| false)
         }
 
-        fn failing_when(f: impl Fn(&Overlay) -> bool + Send + Sync + 'static) -> Arc<Self> {
+        pub(crate) fn failing_when(f: impl Fn(&Overlay) -> bool + Send + Sync + 'static) -> Arc<Self> {
             Arc::new(Self {
                 seen: Mutex::new(Vec::new()),
                 transient: std::sync::atomic::AtomicBool::new(false),
@@ -1097,13 +1138,13 @@ mod tests {
             })
         }
 
-        fn transient(self: Arc<Self>, on: bool) -> Arc<Self> {
+        pub(crate) fn transient(self: Arc<Self>, on: bool) -> Arc<Self> {
             self.transient
                 .store(on, std::sync::atomic::Ordering::SeqCst);
             self
         }
 
-        fn calls(&self) -> usize {
+        pub(crate) fn calls(&self) -> usize {
             self.seen.lock().unwrap().len()
         }
     }
@@ -1150,7 +1191,7 @@ mod tests {
     }
 
     /// Installs `files` (`src/...`) as the base at `commit`, with the stamp `install_base` checks.
-    fn write_base(root: &Path, commit: &str, interface: u32, files: &[(&str, &str)]) -> BaseTree {
+    pub(crate) fn write_base(root: &Path, commit: &str, interface: u32, files: &[(&str, &str)]) -> BaseTree {
         let dir = root.join("js").join("base");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -1224,13 +1265,13 @@ mod tests {
     /// A data directory after an APK update: the store holds the old shipped commit (`old_files`), the user's
     /// `commits` on it and the new shipped commit (`new_files`, installed as the base at `new_interface`); the active
     /// generation was installed from the last commit.
-    struct Fixture {
-        dir: tempfile::TempDir,
-        old_id: u64,
+    pub(crate) struct Fixture {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) old_id: u64,
         old_base: String,
         /// The user's commits, oldest first.
         commits: Vec<String>,
-        new_base: BaseTree,
+        pub(crate) new_base: BaseTree,
     }
 
     impl Fixture {
@@ -1243,7 +1284,7 @@ mod tests {
         }
     }
 
-    fn fixture(
+    pub(crate) fn fixture(
         old_files: &[(&str, &str)],
         commits: &[Change],
         new_files: &[(&str, &str)],
@@ -1417,9 +1458,9 @@ mod tests {
         }
     }
 
-    const A0: &str = "a v0\n";
-    const A1: &str = "a v1\n";
-    const A_EDIT: &str = "a mine\n";
+    pub(crate) const A0: &str = "a v0\n";
+    pub(crate) const A1: &str = "a v1\n";
+    pub(crate) const A_EDIT: &str = "a mine\n";
     const B0: &str = "b v0\n";
     const IV: u32 = crate::agent::INTERFACE_VERSION;
 
@@ -1740,6 +1781,32 @@ mod tests {
             r.outcome
         );
         assert_eq!(ev.calls(), 0);
+    }
+
+    #[test]
+    fn replaced_reasons_read_back() {
+        assert_eq!(
+            replaced_by(&carried_into(7)),
+            Some(Replaced::CarriedInto(7))
+        );
+        // The wording earlier releases wrote.
+        assert_eq!(
+            replaced_by("it was made for the earlier PiDroid; generation 5 carries its changes forward"),
+            Some(Replaced::CarriedInto(5))
+        );
+        assert_eq!(replaced_by(PART_OF_PIDROID), Some(Replaced::PartOfPiDroid));
+        assert_eq!(
+            replaced_by(CARRIED_OUTSIDE_CODE),
+            Some(Replaced::CarriedOutsideCode)
+        );
+        for failed in [
+            "it did not start: boom",
+            "it kept PiDroid from starting (2 starts in a row did not finish)",
+            "it did not work with the updated PiDroid: x",
+            "its commits conflict with the updated PiDroid",
+        ] {
+            assert_eq!(replaced_by(failed), None, "{failed}");
+        }
     }
 
     #[test]

@@ -24,10 +24,12 @@ use async_trait::async_trait;
 
 use super::cache::{BytecodeCache, CacheKey, CachedBuild};
 use super::card::cut_chars;
+use super::reconcile::Evaluate;
 use super::generations::{GenMeta, GenSummary, GenerationStore, SmokeResults};
 use super::proposal::{Approved, SourceProposals};
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::Clock;
+use crate::disk_space::DiskSpace;
 use crate::ext::proposal::MAX_DESCRIPTION_CHARS;
 
 /// What an install needs of the running agent.
@@ -41,6 +43,8 @@ pub trait InstallHost: Send + Sync {
     /// Loads the build of the generation that is active on disk (from the bytecode cache, else building it), makes its
     /// derived facts and skills the running ones, and restarts the runtime onto it. `Err` is the reason, in plain words.
     async fn restart_onto_active(&self) -> Result<(), RestartFailure>;
+    /// What checks a version made for an earlier PiDroid, and the disk it asks whether there is room.
+    fn checker(&self) -> (Arc<dyn Evaluate>, DiskSpace);
 }
 
 /// Why a restart onto the active generation failed.
@@ -89,8 +93,15 @@ pub enum InstallError {
     /// The agent was closed while the switch waited for idle.
     #[error("PiDroid was stopped before the change took effect. It is saved, and takes effect the next time PiDroid starts.")]
     Stopped,
-    #[error("That version was set aside because it kept PiDroid from starting, so it cannot be turned on again.")]
+    #[error("That version was set aside. Try it again in Settings, under PiDroid's own code.")]
     Parked,
+    #[error("An update replaced that version, so there is nothing to try again.")]
+    Replaced,
+    /// A version made for an earlier PiDroid did not pass its check on this one; the reason.
+    #[error("That version does not work with this PiDroid, so nothing changed: {0}.")]
+    CheckFailed(String),
+    #[error("PiDroid could not check that version just now, so nothing changed. Try again later.")]
+    CheckDeferred,
     /// The runtime would not start on the new build; the old one runs again.
     #[error("PiDroid could not start with the new code just now ({0}), so it went back to the code it was running before. The change is kept: try turning it on again in Settings, under PiDroid's own code.")]
     StartFailedRetryable(String),
@@ -104,12 +115,12 @@ pub enum InstallError {
     StuckAfterFailedStart(String, String),
 }
 
-fn disk(e: impl std::fmt::Display) -> InstallError {
+pub(super) fn disk(e: impl std::fmt::Display) -> InstallError {
     InstallError::Disk(e.to_string())
 }
 
 /// A failed write of the generations.
-fn write_failed(e: std::io::Error) -> InstallError {
+pub(super) fn write_failed(e: std::io::Error) -> InstallError {
     match e.kind() {
         std::io::ErrorKind::StorageFull => InstallError::StorageFull,
         _ => disk(e),
@@ -135,7 +146,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The installed base: its manifest and its tree's files.
-fn read_base(root: &Path) -> Result<(BaseTree, pidroid_bundle::Tree), InstallError> {
+pub(super) fn read_base(root: &Path) -> Result<(BaseTree, pidroid_bundle::Tree), InstallError> {
     let dir = root.join("js").join("base");
     let manifest: BaseManifest =
         serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).map_err(disk)?)
@@ -227,7 +238,7 @@ fn write_generation(
 }
 
 /// Runs `f` on a blocking thread.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, InstallError> + Send + 'static,
 ) -> Result<T, InstallError> {
     tokio::task::spawn_blocking(f)
@@ -267,7 +278,7 @@ pub async fn install_snapshot(env: &InstallEnv, proposal_id: &str) -> Result<u64
 
 /// Waits for idle, then restarts onto what is active on disk. When that fails, puts `back` (the generation that ran
 /// before) active again, parks `to` with the reason (when it was a generation), and restarts onto `back`.
-async fn switch_runtime(
+pub(super) async fn switch_runtime(
     env: &InstallEnv,
     to: Option<u64>,
     back: Option<u64>,
@@ -315,6 +326,12 @@ pub async fn set_generation(env: &InstallEnv, id: Option<u64>) -> Result<(), Ins
     // An agent that closed may have handed the data directory to a restore or a new agent.
     if env.host.closed() {
         return Err(InstallError::Stopped);
+    }
+    if let Some(stale) = match id {
+        Some(id) => super::retry::made_for_earlier(&env.root, id).await?,
+        None => None,
+    } {
+        return super::retry::carry_forward(env, stale).await;
     }
     let root = env.root.clone();
     let previous = blocking(move || {
@@ -439,6 +456,9 @@ mod tests {
             let active = GenerationStore::peek(&self.root).and_then(|s| s.active_generation());
             self.restarts.lock().unwrap().push(active);
             self.answers.lock().unwrap().pop_front().unwrap_or(Ok(()))
+        }
+        fn checker(&self) -> (Arc<dyn Evaluate>, DiskSpace) {
+            unreachable!("every version here fits the base")
         }
     }
 

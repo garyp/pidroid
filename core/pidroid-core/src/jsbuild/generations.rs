@@ -583,6 +583,23 @@ impl GenerationStore {
         replace_atomic(&dir.join(PARKED_FILE), reason.as_bytes())
     }
 
+    /// Takes generation `id`'s `parked` marker away (there may be none), so it can be activated again.
+    pub(crate) fn unpark(&self, id: u64) -> io::Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.gen_dir(id);
+        if !dir.join(META_FILE).is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no generation {id}"),
+            ));
+        }
+        match std::fs::remove_file(dir.join(PARKED_FILE)) {
+            Ok(()) => crate::datadir::sync_dir(&dir),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The boot watchdog's fall-back: generation `id` stops being the active one (the base alone runs) and is then parked
     /// with `reason`. It must work on a damaged data directory, so unlike [`Self::activate`] it never reads the
     /// generation's directory first: `active` is removed outright, and a generation whose directory is gone or half

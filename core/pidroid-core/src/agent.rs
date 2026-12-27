@@ -4382,6 +4382,20 @@ impl crate::jsbuild::InstallHost for AgentHost {
         *self.settings.closing.borrow()
     }
 
+    fn checker(
+        &self,
+    ) -> (
+        Arc<dyn crate::jsbuild::Evaluate>,
+        crate::disk_space::DiskSpace,
+    ) {
+        // Its own status hub: the first-build screen's would cover the running app.
+        let check = ShowingCheck {
+            env: self.settings.candidate_env.clone(),
+            status: Default::default(),
+        };
+        (Arc::new(check), self.settings.disk.clone())
+    }
+
     /// Loads the active generation's build (the bytecode cache, else a build), makes its registry, import map, tool
     /// views and skills the running ones (the `DerivedRegistry` is replaced, never kept from the build that ran), then
     /// restarts the runtime onto it: Durable resumes what it had, as after any restart.
