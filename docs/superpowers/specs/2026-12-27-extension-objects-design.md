@@ -91,7 +91,8 @@ it.
 
 ### 4.2 Loading
 
-- An entry's **default export** is the extension object. Exports are no longer scanned. A manifest may still list
+- An entry's **default export** is the extension object. Exports are not scanned. A default export that is a plain
+  Pi Durable extension is accepted as one with no PiDroid parts: it is upstream's own current style, not the old one. A manifest may still list
   several entries; their objects are joined as today, and a command, provider or `onAction` given twice is refused.
 - `installExtension` checks everything, then swaps in the Pi Durable extension, the handlers, the providers and the
   declarations together. A refused version leaves the old one whole. `forgetExtensionUi` and the handler maps filled
@@ -120,8 +121,11 @@ bundle update. One written in the old style fails to load and is turned off. The
 was written for an older PiDroid. Ask the assistant to update it." Its files and versions are kept, so
 `edit_extension` can rewrite it. The release notes name the break.
 
-An extension that is only a `defineExtension` export is old style too and needs the one-line change. One shape is
-simpler to explain and to check than two.
+The notice shows in the Inbox and on the extension's row in Settings. An extension exported by name only, with no
+default export, gets a notice that says to export it as the default.
+
+Acceptance for the build: an old-style extension from the 2.4.0 fixture is turned off with the notice, the assistant
+rewrites it offline from the bundled docs (owner decision 34), and it turns on again.
 
 No stored format changes: tool stamps, grants, secrets and versions are as before. Runs waiting on an old version's
 dialog end, as on any version change.
