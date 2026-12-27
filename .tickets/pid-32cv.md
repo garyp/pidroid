@@ -1,0 +1,21 @@
+---
+id: pid-32cv
+status: open
+deps: [pid-2jly]
+links: []
+created: 2026-12-27T01:50:30Z
+type: task
+priority: 1
+parent: pid-sov5
+tags: [phase-10, design, security, release-2-4]
+---
+# Design the signed trusted side: brainstorm and spec
+
+The design work for pid-sov5, scheduled for the release after 2.3.0 (owner, 2026-12-27; epic pid-tg2e). The build is not scheduled.
+
+Do the brainstorm with the owner, then write the spec, with the architect involved throughout. Settle the open questions the epic lists: the interface between the untrusted and trusted processes; how a trusted update is signed and approved (owner key, diff on a trusted screen, never installable by the assistant); whether Chord's workers and links run on QuickJS; what stays in the Rust kernel. Check the design against owner decisions 13, 34, 35 and 36. Consider with it pid-jlvo (extensions as registered objects) and pid-a2ta (sorting built-ins into extensions and core), which touch the same boundary. Say how the adversarial security review will be rerun, and split the build into tickets under pid-sov5.
+
+## Acceptance Criteria
+
+A spec in docs/superpowers/specs, reviewed by the architect and approved by the owner, with the build split into tickets under pid-sov5.
+
