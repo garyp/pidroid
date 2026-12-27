@@ -1458,10 +1458,7 @@ async fn remove_provider_credential_removes_key() {
 async fn saves_while_stopped_and_key_boots() {
     let dir = tempfile::tempdir().unwrap();
     let app = stopped(dir.path());
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     app.save_custom_provider(
         CustomProvider {
             models: Vec::new(),
@@ -1478,7 +1475,7 @@ async fn saves_while_stopped_and_key_boots() {
     );
     assert_eq!(
         app.status(),
-        AppStatus::MissingKey,
+        AppStatus::Running,
         "a custom provider without models is not usable"
     );
     let status = within(

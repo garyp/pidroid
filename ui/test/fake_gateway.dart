@@ -921,6 +921,12 @@ class FakeGateway implements Gateway {
   @override
   Future<List<UiModel>> models() => _call('models', modelsResult);
 
+  /// What [hasUsableProvider] answers; not logged, so the call logs hold the user's actions.
+  bool usableProvider = true;
+
+  @override
+  Future<bool> hasUsableProvider() async => usableProvider;
+
   /// The provider the last [configureConversation] or [setDefaultAgent] sent (the call log
   /// names the model and level only).
   String? lastProvider;

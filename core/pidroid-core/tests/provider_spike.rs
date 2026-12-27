@@ -490,7 +490,7 @@ async fn running(r: &Row, dir: &std::path::Path, mock: &str) -> Result<Arc<App>,
         .unwrap_or_default();
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     let started = within("start", app.start(false)).await;
-    ensure(started == AppStatus::MissingKey, || {
+    ensure(started == AppStatus::Running, || {
         format!("start without a provider: {started:?}")
     })?;
     let status = if r.custom {

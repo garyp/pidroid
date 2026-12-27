@@ -46,7 +46,7 @@ const MAX_ACTIVITY: i32 = 1_000;
 /// The core's state as the UI shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiStatus {
-    /// `paused`, `starting`, `running`, `missing_key` or `failed`.
+    /// `paused`, `starting`, `running` or `failed`.
     pub status: String,
     pub error: Option<String>,
     /// How long the last agent start took.
@@ -490,6 +490,11 @@ pub async fn folder_choices(conversation_id: String) -> Result<Vec<String>, UiEr
 /// providers by name), with their thinking levels and provider names. Needs the running agent.
 pub async fn models() -> Result<Vec<UiModel>, UiError> {
     run(|app| async move { app.models().await }).await
+}
+
+/// Whether any provider is usable. Needs the running agent.
+pub async fn has_usable_provider() -> Result<bool, UiError> {
+    run(|app| async move { app.has_usable_provider().await }).await
 }
 
 /// Sets conversation `conversation_id`'s provider, model and thinking level from its next
@@ -1405,10 +1410,10 @@ mod tests {
     #[test]
     fn ui_api_errors() {
         assert_eq!(
-            code(AppError::NotRunning(AppStatus::MissingKey)),
+            code(AppError::NotRunning(AppStatus::Paused)),
             (
                 "not_running".into(),
-                "PiDroid is not running (missing_key)".into()
+                "PiDroid is not running (paused)".into()
             )
         );
         assert_eq!(

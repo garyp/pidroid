@@ -167,7 +167,19 @@ void main() {
     tester,
   ) async {
     const reason = 'The default model is no longer available; choose another';
+    // With a model to choose, the picker says why one is needed.
     final gateway = FakeGateway()
+      ..modelsResult = const [
+        UiModel(
+          provider: 'anthropic',
+          providerName: 'Anthropic',
+          id: 'm',
+          name: 'M',
+          contextWindow: 1000,
+          thinkingLevels: ['off'],
+          images: false,
+        ),
+      ]
       ..failOn['newConversation'] = const UiError(
         code: 'model_unavailable',
         message: reason,

@@ -793,6 +793,14 @@ impl App {
             .collect())
     }
 
+    /// Whether any provider is usable: the no-fallback checks' own test ([`crate::app`]), so a
+    /// "add a provider" prompt and a refused send agree. Needs the running agent.
+    pub async fn has_usable_provider(&self) -> Result<bool, AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        Ok(!agent.registry()?.usable().is_empty())
+    }
+
     /// Sets conversation `id`'s provider, model and thinking level from its next request (the
     /// level clamped to the model's, pi-ai `clampThinkingLevel`; the feed's push shows what
     /// applies). [`AppError::Invalid`]: a malformed conversation id, a provider, model id or
@@ -2246,7 +2254,7 @@ impl App {
     /// Today's model use, its limits and the session's spend. `usage_json` comes from the
     /// runtime (`harness.usage()`, model and tool names included): the UI renders it as
     /// untrusted plain text, never as Markdown or a link.
-    /// With no agent running (first run, before a key is saved), it reads the saved limits and
+    /// With no agent running (paused, say), it reads the saved limits and
     /// today's counts from the data dir, with `usage_json` `{}`.
     pub async fn budget(&self) -> Result<UiBudget, AppError> {
         let (status, usage) = {

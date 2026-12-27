@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/settings/add_skill_page.dart';
 import 'package:pidroid/settings/skill_review_page.dart';
-import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'skills_page_test.dart';
@@ -117,30 +116,6 @@ void main() {
     expect(find.byType(AddSkillPage), findsNothing);
   });
 
-  testWidgets('fetching_without_a_model_key_says_where_to_add_one', (
-    tester,
-  ) async {
-    final (gateway, _) = await pumpPage(tester, []);
-    await tester.tap(find.widgetWithText(TextButton, 'Add from git'));
-    await tester.pumpAndSettle();
-    gateway.failWith = const UiError(
-      code: 'not_running',
-      message: 'PiDroid is not running (missing_key)',
-    );
-    await tester.enterText(
-      find.byKey(const ValueKey('git-url')),
-      'https://example.com/o/skills',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Fetch'));
-    await tester.pumpAndSettle();
-    expect(
-      find.text(
-        'Fetching needs a model provider. Add one in Settings → Providers.',
-      ),
-      findsOneWidget,
-    );
-  });
-
   testWidgets('check_for_update_reports_up_to_date_or_shows_the_diff', (
     tester,
   ) async {
@@ -164,22 +139,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Changes from what you have'), findsOneWidget);
     expect(find.text('+new line'), findsOneWidget);
-  });
-
-  testWidgets('checking_without_a_model_key_says_where_to_add_one', (
-    tester,
-  ) async {
-    final (gateway, _) = await pumpPage(tester, [fromGit('branch')]);
-    gateway.failWith = const UiError(
-      code: 'not_running',
-      message: 'PiDroid is not running (missing_key)',
-    );
-    await tester.tap(rowButton('user/a', 'Check for update'));
-    await tester.pumpAndSettle();
-    expect(
-      snack(find.textContaining('Fetching needs a model provider')),
-      findsOneWidget,
-    );
   });
 
   testWidgets('change_version_of_a_tag_asks_for_the_ref', (tester) async {

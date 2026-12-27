@@ -274,7 +274,6 @@ async fn pin_needs_a_running_agent() {
 #[tokio::test]
 async fn old_version_refused() {
     let dir = tempfile::tempdir().unwrap();
-    // M4: with no key, the start would stop at `MissingKey` before opening any store.
     let cfg = test_config(dir.path(), NO_SERVER);
     let db = dir.path().join("db");
     std::fs::create_dir_all(&db).unwrap();

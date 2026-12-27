@@ -162,10 +162,7 @@ async fn custom_turn_loads_openai_completions_only() {
         config_without_key(dir.path(), &server.origin()),
         RecordingPlatform::new(),
     ));
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let provider = CustomProvider {
         name: "lan".into(),
         base_url: format!("{}/v1", server.origin()),

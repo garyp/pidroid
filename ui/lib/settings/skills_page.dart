@@ -147,7 +147,7 @@ class _SkillsPageState extends State<SkillsPage> {
     try {
       found = await widget.gateway.updateSkillFromGit(s.key, ref);
     } catch (e) {
-      if (mounted) _say(fetchErrorText(e));
+      if (mounted) _say(errorText(e));
       return;
     }
     if (!mounted) return;

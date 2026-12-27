@@ -2032,12 +2032,7 @@ void main() {
     await startApp(tester);
     // First run: no provider yet, so Chat says what is missing instead of a conversation.
     await goTo(tester, 'Chat');
-    await waitFor(tester, anyText('missing_key'));
-    await waitFor(
-      tester,
-      find.text('Add a provider in Settings → Providers.'),
-      timeout: const Duration(seconds: 5),
-    );
+    await waitFor(tester, find.text('Add a model provider to start chatting.'));
     final a = (await journeyRows(RustGateway())).a;
     await openSettings(tester, 'Providers');
     final providers = find.byType(ProvidersPage);

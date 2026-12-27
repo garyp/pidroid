@@ -118,10 +118,7 @@ async fn env() -> Env {
     });
     cfg.export_staging = Some(cache.path().join("export"));
     let app = App::new(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let e = Env {
         mock,
         dir,
@@ -700,10 +697,7 @@ async fn mcp_env() -> McpEnv {
         timeout: None,
     });
     let app = App::new(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     for name in ["s", "t"] {
         let input = UiMcpServerInput {
             original_name: None,

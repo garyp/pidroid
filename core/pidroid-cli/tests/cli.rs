@@ -412,9 +412,11 @@ async fn shared_env_name_imports_nothing() {
     let mut args = data.clone();
     args.push("usage".into());
     let out = cli_with(vec![(shared, "test-key".into())], "", args).await;
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("start:"), "{stderr}");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let mut args = data;
     args.extend(["secrets".into(), "list".into()]);
     let out = cli_with(vec![], "", args).await;

@@ -8,18 +8,22 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{config_without_key, test_config, TEST_KEY};
+use common::{config_without_key, keyed_row, test_config, TEST_KEY};
 use pidroid_core::agent::{
     AgentConfig, AgentError, AgentState, BootGate, SubmitOutcome, WakeState,
 };
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
-use pidroid_core::broker::{Clock, ManualClock, SystemClock};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{schedule_runs, schedules, Verb};
+use pidroid_core::broker::{Clock, GrantScope, GrantSpec, ManualClock, SystemClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::policy::NoticeKind;
+use pidroid_core::ui::api::types::UiConversation;
 use pidroid_core::waker::{
     capped, plan, RecordingPlatform, WakePlan, AWAKE_CAP_MS, GRACE_MS, HEARTBEAT_MS,
     MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
 };
+use serde_json::json;
 use test_support::{ScriptedServer, Step};
 
 const FIXTURE: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -123,32 +127,28 @@ fn plan_rules() {
 }
 
 #[tokio::test]
-async fn start_without_key_disarms() {
+async fn start_without_key_runs_and_disarms() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _p) = app_with(
         config_without_key(dir.path(), NO_SERVER),
         Duration::from_secs(30),
     );
     let status = within("start", app.start(false)).await;
-    assert_eq!(status, AppStatus::MissingKey);
-    assert_eq!(app.status(), AppStatus::MissingKey);
-    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
-    assert_eq!(app.debug_resume_calls(), 0);
+    assert_eq!(status, AppStatus::Running);
+    assert_eq!(app.status(), AppStatus::Running);
+    last_plan_becomes(&app, WakePlan::OFF).await;
 }
 
-/// First run (no key, no agent): the budget and its Copy line come from the data dir, so the
-/// Providers page can show the line under the key field before the first save.
+/// The budget and its Copy line come from the data dir while no agent runs, so the Providers
+/// page can show the line under the key field.
 #[tokio::test]
-async fn budget_reads_without_agent() {
+async fn budget_reads_without_an_agent() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _p) = app_with(
         config_without_key(dir.path(), NO_SERVER),
         Duration::from_secs(30),
     );
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
     let line = "PiDroid stops calling AI providers after 300 requests or 100 MB a day. \
                 This is not a limit in money. Change it in Settings \u{2192} Budgets.";
     assert_eq!(app.budget_line().await.unwrap(), line);
@@ -164,7 +164,7 @@ fn github_origins() -> Vec<String> {
     vec!["https://api.github.com".into(), "https://github.com".into()]
 }
 
-/// A built-in's declared secret is offered and sealed whether or not the agent runs: it is shown saved, the sealed
+/// A built-in's declared secret is offered and sealed while no agent runs: it is shown saved, the sealed
 /// file never holds it in the clear, and a value the rule refuses stores nothing and is not echoed.
 #[tokio::test]
 async fn a_declared_secret_is_sealed_without_an_agent() {
@@ -173,10 +173,7 @@ async fn a_declared_secret_is_sealed_without_an_agent() {
         config_without_key(dir.path(), NO_SERVER),
         Duration::from_secs(30),
     );
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
     let declared = app.declared_secrets().await.unwrap();
     let github = declared.iter().find(|s| s.name == "github-token").unwrap();
     assert_eq!(github.origins, github_origins());
@@ -639,10 +636,7 @@ async fn set_key_starts_agent() {
         config_without_key(dir.path(), &server.origin()),
         Duration::from_secs(30),
     );
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let row = common::keyed_row().expect("a built-in ships");
     let status = within("set key", app.set_provider_key(&row.id, TEST_KEY))
         .await
@@ -1543,5 +1537,86 @@ async fn user_stop_still_cancels_the_schedule_alarm() {
     assert_eq!(awake_paused(&platform), vec![true], "the pause was cleared");
     assert_eq!(app.debug_resume_calls(), calls, "work resumed");
     assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// An install restored without its key: schedules still fall due. The reminder is delivered and the
+/// agent run is refused once, without a model request, and the app settles.
+#[tokio::test(flavor = "multi_thread")]
+async fn schedules_with_no_provider() {
+    let reminder = json!({"label": "Stretch", "message": "Stretch now", "after": "1m"});
+    let run = json!({"label": "Check", "prompt": "check the tracker", "after": "1m"});
+    let answers = [
+        FIXTURE.to_owned(),
+        common::tool_call_sse("schedule_create", &reminder),
+        FIXTURE.to_owned(),
+        common::tool_call_sse("schedule_create", &run),
+        FIXTURE.to_owned(),
+    ];
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        answers.iter().map(|a| script(a)).collect(),
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(
+        test_config(dir.path(), &server.origin()),
+        Duration::from_millis(100),
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    within("first", app.submit_text("remind me", vec![]))
+        .await
+        .unwrap();
+    let conversation = app.selected_conversation().unwrap();
+    let id = conversation.clone();
+    app.with_agent(async move |a| {
+        for path in [schedules(&id).unwrap(), schedule_runs(&id).unwrap()] {
+            a.grants()
+                .set(GrantSpec {
+                    conversation: Some(id.clone()),
+                    ..common::spec(Verb::Write, path, Mode::Allow, GrantScope::Conversation)
+                })
+                .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    within("reminder", app.submit_text("remind me", vec![]))
+        .await
+        .unwrap();
+    within("run", app.submit_text("check later", vec![]))
+        .await
+        .unwrap();
+    let provider = keyed_row().unwrap().id;
+    within("remove", app.remove_provider_credential(&provider))
+        .await
+        .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    let asked = server.requests().len();
+
+    let (app, _p) = app_with(
+        config_without_key(dir.path(), &server.origin()),
+        Duration::from_millis(100),
+    );
+    assert_eq!(
+        within("restart", app.start(false)).await,
+        AppStatus::Running
+    );
+    // Both fall due a minute after they were made: the reminder is delivered and the run fails.
+    let mut feed = app.watch_conversation();
+    let failed = |c: &UiConversation| c.items.iter().filter(|i| i.error.is_some()).count();
+    tokio::time::timeout(Duration::from_secs(150), feed.wait_for(|c| failed(c) > 0))
+        .await
+        .expect("the scheduled run ends")
+        .unwrap();
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    let shown = feed.borrow().clone();
+    assert_eq!(failed(&shown), 1);
+    assert!(shown.items.iter().any(|i| i.text.contains("Stretch now")));
+    assert_eq!(
+        server.requests().len(),
+        asked,
+        "no model request without a key"
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }

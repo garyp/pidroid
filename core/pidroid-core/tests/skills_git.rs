@@ -5,7 +5,7 @@
 use crate::common;
 
 use common::git_server::GitServer;
-use common::{test_config, within};
+use common::{config_without_key, test_config, within};
 use pidroid_core::agent::Agent;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::skills::source::{parse_input, RefKind};
@@ -95,6 +95,28 @@ async fn add_check_and_update_a_skill_from_git() {
         .unwrap()
         .count();
     assert_eq!(left, 0);
+}
+
+/// The fetch calls no model, so it needs no provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_is_added_with_no_model_provider() {
+    let server = GitServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
+    cfg.origin_rewrites
+        .push(("https://git.test".into(), server.url.clone()));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let review = within(
+        "fetch",
+        app.add_skill_from_git(URL, "", "skills/trip-notes"),
+    )
+    .await
+    .unwrap()
+    .review
+    .unwrap();
+    assert_eq!(review.name, "trip-notes");
+    within("shutdown", app.shutdown()).await.unwrap();
 }
 
 /// A shutdown (a restore, say) does not wait for a server that never answers.

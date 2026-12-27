@@ -6,8 +6,8 @@
 //! As for MCP servers (`app.rs`, "Settings → MCP servers"), every call holds `boot_lock`: with
 //! the agent running, its own secret store is changed and [`Agent::apply_providers`] applies the
 //! change live (C4: egress, the broker's list and the runtime's `setProviders`); otherwise the
-//! data directory's, opened meanwhile so no boot takes it. The first usable provider (a key
-//! saved, or a custom provider saved usable) boots a stopped agent (Decision 8).
+//! data directory's, opened meanwhile so no boot takes it. Saving a key, or a custom provider that
+//! makes one usable, then boots the agent (Decision 8).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -108,7 +108,7 @@ impl App {
     /// provider that takes a key (`custom-<name>`). The key's rule is checked first. With the
     /// agent running it is applied live ([`Agent::apply_providers`]: egress uses it from its
     /// next hop, the runtime's provider gets its placeholder); otherwise it is stored and the
-    /// agent booted (the gate: any usable provider), even while paused (the UI calls
+    /// agent booted, even while paused (the UI calls
     /// [`App::app_opened`] first, which unpauses). While `Failed` it first recovers as
     /// [`App::app_opened`] does; if that cannot close the failed agent in time it stores
     /// nothing and returns [`AgentError::CloseTimeout`].

@@ -1,6 +1,6 @@
 ---
 id: pid-82bs
-status: in_progress
+status: closed
 deps: []
 links: [pid-vl6x]
 created: 2026-12-27T04:24:43Z

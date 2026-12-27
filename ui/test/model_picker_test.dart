@@ -821,7 +821,7 @@ void main() {
     await tester.tap(statusTap());
     await tester.pumpAndSettle();
     expect(
-      inSheet(find.text('No models. Add a key in Settings → Providers.')),
+      inSheet(find.text('No models yet. Add a provider to choose one.')),
       findsOneWidget,
     );
     await tester.tap(
@@ -829,6 +829,37 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(ProvidersPage), findsOneWidget);
+  });
+
+  testWidgets('required_picker_with_no_models_says_only_that', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => pickUnavailableModel(
+              context,
+              gateway,
+              _noDefault,
+              conversationId: null,
+              host: FakeHost(),
+            ),
+            child: const Text('pick'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('pick'));
+    await tester.pumpAndSettle();
+    expect(
+      inSheet(find.text('No models yet. Add a provider to choose one.')),
+      findsOneWidget,
+    );
+    expect(inSheet(find.text(_noDefault.message)), findsNothing);
+    expect(inSheet(find.byType(SwitchListTile)), findsNothing);
+    expect(inSheet(find.text('Continue')), findsNothing);
+    expect(inSheet(find.text('Open Providers')), findsOneWidget);
+    expect(inSheet(find.text('Cancel')), findsOneWidget);
   });
 
   // The list is lazy and opens scrolled to the selected row.

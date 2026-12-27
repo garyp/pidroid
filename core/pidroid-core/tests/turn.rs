@@ -103,15 +103,17 @@ async fn submit_idempotent() {
 }
 
 #[tokio::test]
-async fn missing_secret() {
+async fn starts_without_a_key_and_calls_no_model() {
     let server = hello_server().await;
     let dir = tempfile::tempdir().unwrap();
-    let res = Agent::start(config_without_key(dir.path(), &server.origin())).await;
-    assert!(
-        matches!(&res, Err(AgentError::MissingSecret)),
-        "{:?}",
-        res.err()
-    );
+    let agent = within(
+        "start",
+        Agent::start(config_without_key(dir.path(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    assert!(agent.registry().unwrap().usable().is_empty());
+    within("close", agent.close()).await.unwrap();
     assert!(server.requests().is_empty());
 }
 
@@ -153,9 +155,10 @@ async fn non_loopback_rewrite_refused() {
     for target in ["http://localhost:1", "http://[::1]:1"] {
         let mut cfg = AgentConfig::new(dir.path().to_path_buf(), test_cipher(dir.path()));
         cfg.origin_rewrites = vec![("https://api.example.com".into(), target.into())];
-        let res = Agent::start(cfg).await;
-        // Accepted as loopback, so only the (later) missing-secret check refuses it.
-        assert!(matches!(res, Err(AgentError::MissingSecret)), "{target}");
+        let agent = within("start", Agent::start(cfg))
+            .await
+            .unwrap_or_else(|e| panic!("{target}: {e}"));
+        within("close", agent.close()).await.unwrap();
     }
 }
 
@@ -171,18 +174,14 @@ async fn whitespace_key_is_missing() {
         matches!(res, Err(AgentError::Secret(SecretError::InvalidBinding(_)))),
         "{res:?}"
     );
-    // A blank one is refused too (the registry counts every stored key), so start finds none.
+    // A blank one is refused too (the registry counts every stored key), so none is usable.
     let res = store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, "  ");
     assert!(
         matches!(res, Err(AgentError::Secret(SecretError::InvalidBinding(_)))),
         "{res:?}"
     );
-    let res = Agent::start(cfg).await;
-    assert!(
-        matches!(res, Err(AgentError::MissingSecret)),
-        "{:?}",
-        res.err()
-    );
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    assert!(agent.registry().unwrap().usable().is_empty());
 }
 
 /// A process killed mid-turn: the reopened agent reports the recovered task's restart before

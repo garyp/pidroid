@@ -48,6 +48,9 @@ abstract interface class Gateway {
   /// [UiError] (`not_running`).
   Future<List<UiModel>> models();
 
+  /// Whether any provider is usable. Throws [UiError] (`not_running`).
+  Future<bool> hasUsableProvider();
+
   /// Sets conversation [id]'s provider, model and thinking level from its next request (Rust
   /// clamps the level to the model's). Throws [UiError] (`invalid`: `unknown model <id>`, an
   /// unknown provider or level, no such conversation).

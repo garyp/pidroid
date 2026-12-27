@@ -24,8 +24,8 @@
 //! (key file `<dir>/keys/secret.key`); `providers set-key <id>` stores one. For each built-in
 //! whose environment name (as pi-ai reads it, e.g. `MOONSHOT_API_KEY`) is set and not empty, it
 //! is imported as that secret before the agent starts; a name more than one built-in reads (both
-//! Moonshot rows read `MOONSHOT_API_KEY`) is imported for none of them. The agent boots like the app: when any
-//! provider has a key, on none in particular. `turn` and `resume` print the transcript as JSON lines
+//! Moonshot rows read `MOONSHOT_API_KEY`) is imported for none of them. The agent boots like the app; `turn` and
+//! `resume` need a provider with a key, on none in particular. `turn` and `resume` print the transcript as JSON lines
 //! (`{"role": ..., "text": ...}`). When the work parks on approvals, they then print
 //! `{"status":"parked"}`, write the pending approvals to stderr (as `approvals list` prints
 //! them) and exit 3: answer them, then `resume`, which delivers the answers at boot and runs
@@ -857,6 +857,15 @@ async fn run(args: Args) -> Result<bool, String> {
 
 /// Runs an agent command and prints its output; `Ok(true)` when the work parked.
 async fn drive(agent: &Agent, command: &Command) -> Result<bool, String> {
+    if matches!(command, Command::Turn { .. } | Command::Resume)
+        && agent
+            .registry()
+            .map_err(|e| format!("providers: {e}"))?
+            .usable()
+            .is_empty()
+    {
+        return Err("no model provider has a key stored".into());
+    }
     let parked = match command {
         Command::Turn { text, request_id } => {
             let outcome = agent

@@ -25,6 +25,7 @@ import 'host_facts.dart';
 import 'inbox/inbox_page.dart';
 import 'inbox/inbox_waiting.dart';
 import 'settings/backup_page.dart';
+import 'settings/providers_page.dart';
 import 'settings/settings_page.dart';
 import 'settings/whats_new_page.dart';
 import 'shell_drawer.dart';
@@ -34,6 +35,9 @@ import 'theme.dart';
 import 'trusted/approval_card.dart';
 
 /// The app: Material 3, light and dark from the system.
+/// Tells the shell when a page or sheet over it closes.
+final _routes = RouteObserver<ModalRoute<void>>();
+
 class PidroidApp extends StatelessWidget {
   const PidroidApp({super.key, required this.gateway, required this.host});
 
@@ -43,6 +47,7 @@ class PidroidApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorObservers: [_routes],
       title: 'PiDroid',
       theme: pidroidTheme(Brightness.light),
       darkTheme: pidroidTheme(Brightness.dark),
@@ -129,7 +134,7 @@ class PidroidShell extends StatefulWidget {
   State<PidroidShell> createState() => _PidroidShellState();
 }
 
-class _PidroidShellState extends State<PidroidShell> {
+class _PidroidShellState extends State<PidroidShell> with RouteAware {
   ShellTab _tab = ShellTab.home;
 
   /// Its state closes the drawer when a route arrives ([_route]).
@@ -180,6 +185,15 @@ class _PidroidShellState extends State<PidroidShell> {
   /// creates none (spec C5), so the first send starts one ([_send]).
   bool _noneShown = false;
 
+  /// Chat has nothing to show and no provider is usable, so it asks for one in place of the
+  /// composer ([_checkProviders]).
+  bool _needsProvider = false;
+
+  int _providerChecks = 0;
+
+  /// The tab [_checkProviders] last looked at.
+  ShellTab? _checkedTab;
+
   late final AppLifecycleListener _lifecycle;
 
   Gateway get _gateway => widget.gateway;
@@ -205,7 +219,12 @@ class _PidroidShellState extends State<PidroidShell> {
   void initState() {
     super.initState();
     _subscribe();
-    _lifecycle = AppLifecycleListener(onResume: _resubscribeIfDetached);
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        _resubscribeIfDetached();
+        unawaited(_checkProviders());
+      },
+    );
     unawaited(_start());
     _routeSub = widget.host.routes().listen(_route);
   }
@@ -231,6 +250,7 @@ class _PidroidShellState extends State<PidroidShell> {
 
   @override
   void dispose() {
+    _routes.unsubscribe(this);
     _lifecycle.dispose();
     _statusSub?.cancel();
     _inboxSub?.cancel();
@@ -273,6 +293,7 @@ class _PidroidShellState extends State<PidroidShell> {
           _attached = true;
         });
         _sendPendingTap();
+        unawaited(_checkProviders());
       },
       onError: (Object e) {
         if (kDebugMode) debugPrint('PidroidUi status error: $e');
@@ -282,10 +303,12 @@ class _PidroidShellState extends State<PidroidShell> {
         });
       },
     );
-    _inboxSub = _gateway.inbox().listen(
-      (inbox) => setState(() => _waiting = inboxWaiting(inbox)),
-      onError: (Object _) {},
-    );
+    // Rust republishes the Inbox when a stored credential or an extension changes, so it also
+    // says that a provider may have become usable.
+    _inboxSub = _gateway.inbox().listen((inbox) {
+      setState(() => _waiting = inboxWaiting(inbox));
+      unawaited(_checkProviders());
+    }, onError: (Object _) {});
     // An extension run's message (a tap on its surface, or its command): shown briefly, naming
     // the extension, whichever conversation the run ran in.
     _runNoticesSub = _gateway.runNotices().listen(
@@ -296,6 +319,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _conversationSub = _gateway.conversation().listen((c) {
       _noneShown = c.conversationId.isEmpty;
       if (c.conversationId.isNotEmpty) _show(c.conversationId);
+      unawaited(_checkProviders());
     }, onError: (Object _) {});
     _conversationsSub = _gateway.conversations().listen(
       (rows) => setState(() => _conversationList.value = rows),
@@ -352,6 +376,43 @@ class _PidroidShellState extends State<PidroidShell> {
     } on UiError catch (e) {
       if (kDebugMode) debugPrint('PidroidUi custom input cancel: ${e.message}');
     }
+  }
+
+  /// Sets [_needsProvider]: whether no conversation is shown and no provider is usable. A
+  /// check that fails counts as having one, so Chat keeps its composer. Only the latest
+  /// check's answer is kept.
+  Future<void> _checkProviders() async {
+    final check = ++_providerChecks;
+    var needs = false;
+    if (_noneShown && _current == null && _status.status == 'running') {
+      try {
+        needs = !await _gateway.hasUsableProvider();
+      } catch (_) {
+        needs = false;
+      }
+    }
+    if (mounted && check == _providerChecks && needs != _needsProvider) {
+      setState(() => _needsProvider = needs);
+    }
+  }
+
+  void _addProvider() => unawaited(
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ProvidersPage(gateway: _gateway, host: widget.host),
+      ),
+    ),
+  );
+
+  /// A page or sheet over the shell closed: a key may have been saved there.
+  @override
+  void didPopNext() => unawaited(_checkProviders());
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null) _routes.subscribe(this, route);
   }
 
   /// Rust shows conversation [id]: the composer shows its draft, and a switch to it is done.
@@ -771,6 +832,8 @@ class _PidroidShellState extends State<PidroidShell> {
     ShellTab.chat =>
       _status.status != 'running'
           ? _StatusPlaceholder(status: _status)
+          : _needsProvider && _current == null
+          ? _NoProvider(onAdd: _addProvider)
           : ConversationPage(
               gateway: _gateway,
               host: widget.host,
@@ -878,6 +941,13 @@ class _PidroidShellState extends State<PidroidShell> {
       openSurfaceLink(context, _gateway, widget.host, url);
 
   Widget _scaffold(BuildContext context) {
+    // A provider may have been added on another tab (Settings).
+    if (_tab != _checkedTab) {
+      _checkedTab = _tab;
+      if (_tab == ShellTab.chat) {
+        scheduleMicrotask(() => unawaited(_checkProviders()));
+      }
+    }
     return Scaffold(
       key: _scaffoldKey,
       onDrawerChanged: (open) {
@@ -936,7 +1006,10 @@ class _PidroidShellState extends State<PidroidShell> {
                   ),
                 )
               // The composer sends to the conversation Rust shows: not from Settings.
-              else if (_tab != ShellTab.settings)
+              else if (_tab != ShellTab.settings &&
+                  !(_tab == ShellTab.chat &&
+                      _needsProvider &&
+                      _current == null))
                 Composer(
                   state: _drafts.of(_current),
                   onSend: _send,
@@ -962,8 +1035,31 @@ class _PidroidShellState extends State<PidroidShell> {
   }
 }
 
+/// Chat with no conversation and no usable provider: what is missing, and where to add it.
+class _NoProvider extends StatelessWidget {
+  const _NoProvider({required this.onAdd});
+
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Add a model provider to start chatting.',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 16),
+        FilledButton(onPressed: onAdd, child: const Text('Add a provider')),
+      ],
+    ),
+  );
+}
+
 /// Chat while the runtime is not running (spec §7.6: conversations after it starts):
-/// `Starting…`, or the status and its error; `missing_key` adds where to set up a provider.
+/// `Starting…`, or the status and its error.
 class _StatusPlaceholder extends StatelessWidget {
   const _StatusPlaceholder({required this.status});
 
@@ -983,12 +1079,6 @@ class _StatusPlaceholder extends StatelessWidget {
                 : 'PiDroid: ${status.status}',
             style: theme.textTheme.titleMedium,
           ),
-          // C14: `missing_key` means no provider is set up yet.
-          if (status.status == 'missing_key')
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('Add a provider in Settings → Providers.'),
-            ),
           if (status.error case final error?)
             Padding(
               padding: const EdgeInsets.only(top: 8),
