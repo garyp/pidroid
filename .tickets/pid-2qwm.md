@@ -20,3 +20,9 @@ Restore the matching known limit in docs/release/known-limits.md in short plain 
 
 core/pidroid-core/src/egress has no git push parsing; the git tool still asks before a force push or remote delete, shown on an emulator; a permission saved by 2.3.0 still applies; the known limit is back.
 
+
+## Notes
+
+**2026-12-27T02:38:50Z**
+
+Architect (2026-12-27): first and small. Remove egress/push.rs, the ancestry header on both sides and their tests. No stored-data change. The push argument and its card text stay until pid-nwc3, so the git card still names the branch. It lands before pid-nwc3 starts, because both edit the git tool and the card code. The 2.4.0 notes reverse 2.3.0's "PiDroid now checks every git push itself".

@@ -1,7 +1,7 @@
 ---
 id: pid-ntoq
 status: open
-deps: [pid-jcr9]
+deps: [pid-2jly]
 links: []
 created: 2026-12-27T02:27:06Z
 type: feature
@@ -16,3 +16,9 @@ The GitHub token is a built-in secret: a preset bound to github.com and api.gith
 
 The git and github built-ins get their token through the public declaration, the core has no GitHub token preset, and a token saved by 2.3.0 still works after the update.
 
+
+## Notes
+
+**2026-12-27T02:38:50Z**
+
+Architect (2026-12-27): independent of pid-jcr9 and pid-nwc3, so it can run beside them. The sealed github-token and its two origins are kept.
