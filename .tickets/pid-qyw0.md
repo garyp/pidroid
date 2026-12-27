@@ -1,6 +1,6 @@
 ---
 id: pid-qyw0
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-03T23:10:01Z
