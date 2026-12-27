@@ -18,3 +18,7 @@ rquickjs 0.15.0 (quickjs-ng 0.18.0) makes a memory-limit OOM skip JS try/catch: 
 **2026-12-22T21:00:34Z**
 
 Upgraded to rquickjs 0.15.0 (quickjs-ng 0.18.0), fixing RUSTSEC-2026-0709. Accepted behaviour change: a refused allocation and other engine InternalErrors usually skip JS catch/finally (executor and async-generator OOMs still reject; a tiny-object OOM can still be caught as null). A job that dies that way discards the engine (HeapExhausted for out of memory); a job that throws a catchable error is logged and cancels no command. quickjs-ng 0.18 also finds a single character with memchr, so slow-native test fixtures use a two-character needle.
+
+**2026-12-27T15:58:16Z**
+
+2026-12-27: part of 'EIO: out of memory' may be uncollected garbage rather than live memory; see pid-jm8t's fix. Retry the clone after it.

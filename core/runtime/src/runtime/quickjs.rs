@@ -107,6 +107,11 @@ impl Tripwire {
         }
     }
 
+    /// Uncounts a refusal that hit no limit: a probe the collector then made room for.
+    fn forgive_refusal(&self) {
+        self.heap_refusals.fetch_sub(1, Ordering::Relaxed);
+    }
+
     /// Allocations the heap cap refused so far.
     pub(super) fn heap_refusals(&self) -> u64 {
         self.heap_refusals.load(Ordering::Relaxed)
@@ -219,16 +224,46 @@ struct CappedAllocator {
     cap: usize,
     used: Arc<AtomicUsize>,
     trip: Arc<Tripwire>,
+    /// The heap size at which [`CappedAllocator::collect_before_cap`] next asks for a collection.
+    next_collection: usize,
 }
 
 impl CappedAllocator {
+    /// Has the engine collect garbage before the cap is reached. QuickJS collects cycles when an
+    /// object is created with the heap past its threshold, and after each collection sets the
+    /// threshold to 1.5 times what is left (quickjs-ng `js_trigger_gc`), which can be above the
+    /// cap; a refused allocation does not collect. So once the heap is past three quarters of
+    /// the cap, the next object created collects, and again each time the heap has since grown
+    /// by half the room that was left (at least a 64th of the cap). The next such point comes
+    /// down as the heap shrinks, never below the three quarters, so a heap that is large but
+    /// live is not marked at every temporary buffer smaller than half the room left.
+    ///
+    /// The threshold is only ever set to zero ("collect now"), as the engine counts its heap
+    /// differently from this allocator. A single allocation larger than the room left is still
+    /// refused, garbage or not: the allocator cannot collect, as the engine may be halfway
+    /// through building an object.
+    fn collect_before_cap(&mut self, used: usize) {
+        let high_water = self.cap / 4 * 3;
+        let step = (self.cap.saturating_sub(used) / 2).max(self.cap / 64);
+        self.next_collection = self.next_collection.min(high_water.max(used + step));
+        let ctx = self.trip.ctx.load(Ordering::Relaxed);
+        if used < self.next_collection || ctx.is_null() {
+            return;
+        }
+        self.next_collection = used + step;
+        // SAFETY: `ctx` is the live context (cleared before it is freed) and we are on its thread
+        // inside a QuickJS call; the call only writes one field of the runtime.
+        unsafe { qjs::JS_SetGCThreshold(qjs::JS_GetRuntime(ctx), 0) };
+    }
+
     /// Whether `more` bytes fit under the cap (after `freed` are released); notes a refusal.
-    fn admit(&self, more: usize, freed: usize) -> bool {
+    fn admit(&mut self, more: usize, freed: usize) -> bool {
         let used = self.used.load(Ordering::Relaxed).saturating_sub(freed);
         if used.saturating_add(more) > self.cap {
             self.trip.heap_refused();
             return false;
         }
+        self.collect_before_cap(used + more);
         true
     }
 }
@@ -459,6 +494,7 @@ impl Engine {
             cap: limits.heap_bytes,
             used: Arc::new(AtomicUsize::new(0)),
             trip: trip.clone(),
+            next_collection: limits.heap_bytes / 4 * 3,
         })
         .map_err(|e| RuntimeError::Js(e.to_string()))?;
         rt.set_loader(SourceResolver(modules.clone()), SourceLoader(modules))
@@ -630,25 +666,38 @@ impl Engine {
         }
     }
 
-    /// Whether the heap is at or near the cap: QuickJS cannot allocate another 1/16 of it.
-    /// An allocation can be refused where no error reaches a command result (a rejection nobody
-    /// awaits, a refusal the engine handles itself), so the actor checks this around every
-    /// command. The check is a single probe
-    /// allocation through QuickJS's accounting (O(1)); `memory_usage()` walks the whole heap.
+    /// Whether the heap is at or near the cap: QuickJS cannot allocate another 1/16 of it,
+    /// even after collecting garbage. An allocation can be refused where no error reaches a
+    /// command result (a rejection nobody awaits, a refusal the engine handles itself), so the
+    /// actor checks this around every command. The check is a single probe allocation through
+    /// QuickJS's accounting (O(1); `memory_usage()` walks the whole heap), and only a refused
+    /// probe runs the collector.
     pub(super) async fn heap_at_cap(&self) -> bool {
         let probe = (self.heap_bytes / 16).max(1);
+        let trip = self.trip.clone();
         self.ctx
             .with(move |ctx| {
-                // SAFETY: we hold the runtime lock inside `with`; the probe is freed at once
+                // SAFETY: we hold the runtime lock inside `with`; each probe is freed at once
                 // and never touched.
                 unsafe {
                     let rt = qjs::JS_GetRuntime(ctx.as_raw().as_ptr());
-                    let ptr = qjs::js_malloc_rt(rt, probe as _);
-                    if ptr.is_null() {
-                        return true;
+                    let fits = || {
+                        let ptr = qjs::js_malloc_rt(rt, probe as _);
+                        if ptr.is_null() {
+                            return false;
+                        }
+                        qjs::js_free_rt(rt, ptr);
+                        true
+                    };
+                    if fits() {
+                        return false;
                     }
-                    qjs::js_free_rt(rt, ptr);
-                    false
+                    qjs::JS_RunGC(rt);
+                    let at_cap = !fits();
+                    if !at_cap {
+                        trip.forgive_refusal();
+                    }
+                    at_cap
                 }
             })
             .await

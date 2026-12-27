@@ -235,6 +235,23 @@ async fn caught_out_of_memory_is_a_limit_in_child() {
     caught_out_of_memory_is_a_limit_on(&process_sandbox()).await;
 }
 
+/// Garbage near the cap that the collector can free is no limit, although the actor's check of
+/// the heap is refused once before it collects.
+#[tokio::test]
+async fn collectable_garbage_near_the_cap_is_not_a_limit() {
+    let mut kept = job(
+        r#"export function main() {
+  const all = [];
+  for (let i = 0; i < 37; i++) { const o = { buf: new ArrayBuffer(1 << 20) }; o.self = o; all.push(o); }
+  return "done";
+}"#,
+        "[]",
+    );
+    kept.limits.runtime.heap_bytes = 40 << 20;
+    let out = QuickJsSandbox.run(kept).await;
+    assert!(out.is_ok(), "{out:?}");
+}
+
 /// Sets its flag when dropped: the engine (and the host table holding it) is gone.
 struct DropProbe(Arc<AtomicBool>);
 
