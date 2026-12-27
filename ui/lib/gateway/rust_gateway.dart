@@ -318,6 +318,21 @@ class RustGateway implements Gateway {
       api.stopTurn(conversationId: conversationId);
 
   @override
+  Future<bool> takeBack(String conversationId, String sendId) =>
+      api.takeBack(conversationId: conversationId, sendId: sendId);
+
+  @override
+  Future<List<UiReturnedSend>> returnedSends(String conversationId) =>
+      api.returnedSends(conversationId: conversationId);
+
+  @override
+  Future<void> takeReturned(
+    String conversationId,
+    UiDraft draft,
+    List<String> ids,
+  ) => api.takeReturned(conversationId: conversationId, draft: draft, ids: ids);
+
+  @override
   Future<void> retryConversation(String conversationId) =>
       api.retryConversation(conversationId: conversationId);
 

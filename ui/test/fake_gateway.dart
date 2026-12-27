@@ -729,6 +729,31 @@ class FakeGateway implements Gateway {
   Future<void> stopTurn({required String conversationId}) =>
       _call('stopTurn($conversationId)', null);
 
+  /// What [takeBack] answers.
+  bool nextTakeBack = true;
+
+  @override
+  Future<bool> takeBack(String conversationId, String sendId) =>
+      _call('takeBack($conversationId, $sendId)', nextTakeBack);
+
+  /// The withdrawn messages not yet taken, by conversation.
+  final returned = <String, List<UiReturnedSend>>{};
+
+  @override
+  Future<List<UiReturnedSend>> returnedSends(String conversationId) async =>
+      returned[conversationId] ?? const [];
+
+  @override
+  Future<void> takeReturned(
+    String conversationId,
+    UiDraft draft,
+    List<String> ids,
+  ) async {
+    calls.add('takeReturned($conversationId, ${ids.join(' ')})');
+    returned[conversationId]?.removeWhere((s) => ids.contains(s.id));
+    await saveComposerDraft(conversationId, draft);
+  }
+
   @override
   Future<void> retryConversation(String conversationId) =>
       _call('retryConversation($conversationId)', null);

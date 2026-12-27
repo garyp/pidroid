@@ -41,6 +41,9 @@ bool _sentAsImage(StagedAttachment f) {
           _imageExtensions.contains(mime.substring('image/'.length)));
 }
 
+/// The attachments one send takes (Rust's `MAX_ATTACHMENTS`).
+const maxAttachments = 8;
+
 /// One conversation's draft and send state. The shell owns one per conversation
 /// ([ComposerDrafts] in composer_drafts.dart), so each outlives the composer (which Settings
 /// hides), tab switches and conversation switches.
@@ -60,19 +63,84 @@ class ComposerState {
   /// The chosen template's argument hint, shown as the field's hint text; null for the default.
   final ValueNotifier<String?> templateHint = ValueNotifier(null);
 
-  /// A send's turn is running (its `onSend` future has not completed): Send is **Stop** then.
-  /// Here, so a tab switch (Settings hides the composer) keeps it.
-  final ValueNotifier<bool> running = ValueNotifier(false);
+  /// The sends whose turns are running (their `onSend` futures have not completed): **Stop** shows beside Send
+  /// while there are any. Here, so a tab switch (Settings hides the composer) keeps it.
+  final ValueNotifier<int> sending = ValueNotifier(0);
+
+  /// What a message handed back to the composer had that the composer cannot hold too, until the next send or
+  /// dismissal.
+  final ValueNotifier<String?> notice = ValueNotifier(null);
 
   /// A Stop asked for and not yet answered: the button is disabled meanwhile.
   final ValueNotifier<bool> stopping = ValueNotifier(false);
 
-  /// **Stop** was asked for the running send's turn: however it then ends (a discarded runtime
-  /// throws, reported as `Stopped.`), it is not reported as a failure.
-  bool stopAsked = false;
+  /// How often **Stop** was asked for here: a send running when it was is not reported as a failure however it
+  /// then ends (a discarded runtime throws, reported as `Stopped.`).
+  int stops = 0;
+
+  /// Puts messages that were not sent back into the draft, before what it holds: their texts in order, all their
+  /// files, and the earliest skill and prompt ([notice] names any other).
+  void putBack(
+    List<
+      ({
+        String text,
+        List<StagedAttachment> attachments,
+        String? skill,
+        String? template,
+        String? templateHint,
+      })
+    >
+    messages,
+  ) {
+    final skills = [for (final m in messages) ?m.skill, ?skill.value];
+    final templates = [
+      for (final m in messages)
+        if (m.template case final t?) (t, m.templateHint),
+      if (template.value case final t?) (t, templateHint.value),
+    ];
+    final joined = [
+      for (final m in messages)
+        if (m.text.isNotEmpty) m.text,
+      if (text.text.isNotEmpty) text.text,
+    ].join('\n\n');
+    if (joined != text.text) {
+      text.value = TextEditingValue(
+        text: joined,
+        selection: TextSelection.collapsed(offset: joined.length),
+      );
+    }
+    final seen = <String>{};
+    attachments.value = [
+      for (final m in messages) ...m.attachments,
+      ...attachments.value,
+    ].where((a) => seen.add(a.vfsPath)).toList();
+    final dropped = <String>[];
+    if (skills.isNotEmpty) {
+      skill.value = skills.first;
+      dropped.addAll({
+        for (final s in skills)
+          if (s != skills.first) 'the skill $s',
+      });
+    }
+    if (templates.isNotEmpty) {
+      final (first, hint) = templates.first;
+      templateHint.value = hint;
+      template.value = first;
+      dropped.addAll({
+        for (final (t, _) in templates)
+          if (t != first) 'the prompt $t',
+      });
+    }
+    if (dropped.isNotEmpty) {
+      notice.value =
+          'Also had ${dropped.join(' and ')}. Add ${dropped.length == 1 ? 'it' : 'them'} again if you still want '
+          '${dropped.length == 1 ? 'it' : 'them'}.';
+    }
+  }
 
   void dispose() {
-    running.dispose();
+    sending.dispose();
+    notice.dispose();
     stopping.dispose();
     text.dispose();
     attachments.dispose();
@@ -134,7 +202,7 @@ class Composer extends StatefulWidget {
   )
   onSend;
 
-  /// **Stop**, the send button while a turn runs ([ComposerState.running]): asks for the
+  /// **Stop**, beside Send while a turn runs ([ComposerState.sending] or [busy]): asks for the
   /// running turn to end (its `onSend` future then completes). Null: no Stop (the button
   /// shows disabled).
   final Future<void> Function()? onStop;
@@ -142,7 +210,7 @@ class Composer extends StatefulWidget {
   /// The conversation shown is busy or has a live extension run: **Stop** shows beside Send
   /// even with no send of this draft running, since Stop cancels the conversation's work (spec
   /// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6).
-  /// Send stays, because a busy conversation takes a follow-up.
+  /// Send stays, because a busy conversation takes a follow-up, shown as waiting.
   final bool busy;
 
   /// Off while a conversation switch is in flight: neither Send nor Stop can be tapped, since
@@ -310,28 +378,29 @@ class _ComposerWidgetState extends State<Composer> {
     if (text.isEmpty && files.isEmpty && skill == null && template == null) {
       return;
     }
+    if (files.length > maxAttachments) return;
     state.text.clear();
     state.attachments.value = const [];
     state.skill.value = null;
     state.template.value = null;
     state.templateHint.value = null;
-    state.running.value = true;
+    state.notice.value = null;
+    state.sending.value++;
     try {
       await widget.onSend(text, files, skill, template);
     } catch (_) {
-      // Nothing was admitted: put it back for another try, unless something new is there.
-      if (state.text.text.isEmpty &&
-          state.attachments.value.isEmpty &&
-          state.skill.value == null &&
-          state.template.value == null) {
-        state.text.text = text;
-        state.attachments.value = files;
-        state.skill.value = skill;
-        state.template.value = template;
-        state.templateHint.value = hint;
-      }
+      // Nothing was admitted: put it back for another try, before anything typed since.
+      state.putBack([
+        (
+          text: text,
+          attachments: files,
+          skill: skill,
+          template: template,
+          templateHint: hint,
+        ),
+      ]);
     } finally {
-      state.running.value = false;
+      state.sending.value--;
     }
   }
 
@@ -400,6 +469,29 @@ class _ComposerWidgetState extends State<Composer> {
             },
           ),
           ValueListenableBuilder(
+            valueListenable: _state.notice,
+            builder: (context, notice, _) => notice == null
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 4, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            notice,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Dismiss',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => _state.notice.value = null,
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+          ValueListenableBuilder(
             valueListenable: _state.attachments,
             builder: (context, files, _) => files.isEmpty
                 ? const SizedBox.shrink()
@@ -423,6 +515,15 @@ class _ComposerWidgetState extends State<Composer> {
                               ),
                           ],
                         ),
+                        if (files.length > maxAttachments)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              'A message takes $maxAttachments files. Remove '
+                              '${files.length - maxAttachments} to send.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
                         if (!widget.modelTakesImages && files.any(_sentAsImage))
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
@@ -487,12 +588,16 @@ class _ComposerWidgetState extends State<Composer> {
                   ),
                 ),
               ),
-              // While this draft's send runs, Send becomes Stop; it returns when the turn
-              // ends. While the conversation is busy otherwise, Stop shows beside Send.
+              // While a send of this draft runs, or the conversation is busy otherwise, Stop shows
+              // beside Send: what is sent then waits for the reply.
               ListenableBuilder(
-                listenable: Listenable.merge([_state.running, _state.stopping]),
+                listenable: Listenable.merge([
+                  _state.sending,
+                  _state.stopping,
+                  _state.attachments,
+                ]),
                 builder: (context, _) {
-                  final running = _state.running.value;
+                  final running = _state.sending.value > 0;
                   final stop = IconButton(
                     tooltip: 'Stop',
                     icon: const Icon(Icons.stop),
@@ -503,17 +608,19 @@ class _ComposerWidgetState extends State<Composer> {
                         ? null
                         : _stop,
                   );
-                  if (running) return stop;
                   final send = IconButton(
                     tooltip: 'Send',
                     icon: const Icon(Icons.send),
                     // A Stop in flight waits for every turn of the conversation to end, a
                     // follow-up sent meanwhile included.
-                    onPressed: widget.enabled && !_state.stopping.value
+                    onPressed:
+                        widget.enabled &&
+                            !_state.stopping.value &&
+                            _state.attachments.value.length <= maxAttachments
                         ? _send
                         : null,
                   );
-                  if (!widget.busy) return send;
+                  if (!widget.busy && !running) return send;
                   return Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [stop, send],
