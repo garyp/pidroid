@@ -1,6 +1,6 @@
 ---
 id: pid-2qwm
-status: open
+status: in_progress
 deps: [pid-2jly]
 links: []
 created: 2026-12-27T02:38:15Z
