@@ -419,7 +419,11 @@ mod tests {
         fit(&f);
         set_aside(&f, "old reason");
         let record = f.dir.path().join("js/overlay/reconcile-deferred.json");
-        std::fs::write(&record, r#"{"id":99,"base":"x","attempts":1,"counted_ms":1}"#).unwrap();
+        std::fs::write(
+            &record,
+            r#"{"id":99,"base":"x","attempts":1,"counted_ms":1}"#,
+        )
+        .unwrap();
         let (env, host) = env(&f, Fake::passing());
         host.answers.lock().unwrap().push_back(Err(failure(false)));
         assert!(try_again(&env, f.old_id).await.is_err());
