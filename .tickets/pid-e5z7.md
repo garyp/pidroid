@@ -1,6 +1,6 @@
 ---
 id: pid-e5z7
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-27T11:01:14Z
