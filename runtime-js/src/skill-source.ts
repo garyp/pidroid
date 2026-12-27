@@ -11,7 +11,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { bindSignal } from "./approvals.ts";
 import { envFs } from "./iso-fs.ts";
-import { ObjectTooLargeError } from "./node-shims/pako.ts";
+import { ObjectTooLargeError } from "./pako-capped.ts";
 import { VfsExecutionEnv } from "./vfs-env.ts";
 
 /** What Rust asks for. */

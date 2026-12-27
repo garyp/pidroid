@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use arcstr::ArcStr;
 use rolldown_common::side_effects::HookSideEffects;
 use rolldown_common::{ModuleType, ResolvedExternal};
-use rolldown_fs::FileSystem;
+use rolldown_fs::{FileSystem, OxcResolverFileSystem};
 use rolldown_plugin::{
     HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
     HookResolveIdReturn, HookUsage, Plugin, PluginContext, SharedLoadPluginContext,
@@ -155,6 +155,58 @@ impl Plugin for PidroidModules {
             "import {{ bind }} from {source:?};\nexport const {{ {} }} = bind({ext:?});\n",
             keys.join(", ")
         );
+        Ok(Some(HookLoadOutput {
+            code: ArcStr::from(code),
+            module_type: Some(ModuleType::Js),
+            ..Default::default()
+        }))
+    }
+}
+
+/// `patches`: the text replacements in dependencies' files (build-config.json). The build fails when a file it
+/// loads no longer holds a patch's text exactly once, so an update of the package cannot drop a patch unnoticed.
+#[derive(Debug)]
+pub struct SourcePatches {
+    pub config: Arc<BuildConfig>,
+    pub fs: TreeFs,
+    pub errors: ErrorSink,
+}
+
+impl Plugin for SourcePatches {
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("source-patches")
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::Load
+    }
+
+    async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
+        let Some(file) = rel(args.id) else {
+            return Ok(None);
+        };
+        let mut patches = self
+            .config
+            .patches
+            .iter()
+            .filter(|p| p.file == file)
+            .peekable();
+        if patches.peek().is_none() {
+            return Ok(None);
+        }
+        let mut code = self.fs.read_to_string(Path::new(args.id))?;
+        for patch in patches {
+            if code.matches(&patch.find).count() != 1 {
+                return Err(refuse(
+                    &self.errors,
+                    BuildError::Other(format!(
+                        "{file} no longer holds the text a patch in build-config.json replaces: {:?}",
+                        patch.find
+                    )),
+                ));
+            }
+            code = code.replacen(&patch.find, &patch.replace, 1);
+        }
         Ok(Some(HookLoadOutput {
             code: ArcStr::from(code),
             module_type: Some(ModuleType::Js),

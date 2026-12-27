@@ -17,4 +17,4 @@ isomorphic-git 1.45.12 deflates objects with CompressionStream only when its fea
 
 **2026-12-27T20:56:03Z**
 
-2026-12-27: src/node-shims/pako.ts now stands between isomorphic-git and pako; it could call the native inflate, giving the speed-up without upstream's feature test (needs a synchronous streaming inflate that reports consumed input).
+2026-12-27: src/pako-capped.ts now stands between isomorphic-git and pako; it could call the native inflate, giving the speed-up without upstream's feature test (needs a synchronous streaming inflate that reports consumed input).

@@ -138,6 +138,7 @@ async fn an_oversized_object_fails_the_fetch_and_the_runtime_keeps_running() {
     let refused = within("fetch", agent.fetch_skill(input, None))
         .await
         .unwrap_err();
+    // The fetch's own refusal: a runtime that hit a limit would report that instead.
     assert!(refused.to_string().contains("over 16 MB"), "{refused}");
 
     let input = parse_input(URL, "", "skills/trip-notes").unwrap();
@@ -165,10 +166,7 @@ async fn an_oversized_delta_fails_the_fetch_and_the_runtime_keeps_running() {
     let refused = within("fetch", agent.fetch_skill(input, None))
         .await
         .unwrap_err();
-    assert!(
-        refused.to_string().contains("too large for PiDroid"),
-        "{refused}"
-    );
+    assert!(refused.to_string().contains("over 16 MB"), "{refused}");
 
     let input = parse_input(URL, "", "skills/trip-notes").unwrap();
     let found = within("fetch", agent.fetch_skill(input, None))

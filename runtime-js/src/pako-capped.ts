@@ -4,8 +4,7 @@
 // inflate, and either ends the runtime. isomorphic-git 1.45.16 inflates everything it reads through pako: its
 // `DecompressionStream` path is never taken.
 //
-// `applyDelta` builds an object from a delta without pako, so this cap does not see its result. That is one
-// allocation, which the heap cap refuses with an error the runtime survives.
+// `applyDelta` builds an object from a delta without pako, so a patch of it asks `checkObjectSize` first.
 import pako from "pako/index.js";
 
 /** The most bytes one object may inflate to. */
@@ -16,6 +15,11 @@ export class ObjectTooLargeError extends Error {
   constructor() {
     super(`A file in the repository is over ${MAX_INFLATED_BYTES >> 20} MB, too large for PiDroid to read.`);
   }
+}
+
+/** Refuses an object of `size` bytes, for what isomorphic-git builds without pako (build-config.json `patches`). */
+export function checkObjectSize(size: number): void {
+  if (size > MAX_INFLATED_BYTES) throw new ObjectTooLargeError();
 }
 
 /** pako's `Inflate`, which refuses to emit more than [`MAX_INFLATED_BYTES`], whatever `onData` it is given. */
@@ -38,7 +42,7 @@ class Inflate extends pako.Inflate {
 function inflate(input: Uint8Array, options?: object) {
   const inflator = new Inflate(options);
   inflator.push(input, true);
-  if (inflator.err) throw inflator.msg;
+  if (inflator.err) throw inflator.msg || `zlib error ${inflator.err}`;
   return inflator.result;
 }
 

@@ -71,6 +71,19 @@ fn missing_import_is_a_clean_error() {
 }
 
 #[test]
+fn a_patch_whose_text_is_gone_fails_the_build() {
+    let Some(mut tree) = real_tree() else { return };
+    edit(&mut tree, "node_modules/isomorphic-git/index.js", |s| {
+        s.replace(
+            "const targetSize = readVarIntLE(reader);",
+            "const targetSize = 0;",
+        )
+    });
+    let error = build_agent(&tree).expect_err("must fail").to_string();
+    assert!(error.contains("a patch in build-config.json"), "{error}");
+}
+
+#[test]
 fn syntax_error_is_located() {
     let Some(mut tree) = real_tree() else { return };
     edit(&mut tree, "src/entry.ts", |s| s + "\nconst = ;\n");

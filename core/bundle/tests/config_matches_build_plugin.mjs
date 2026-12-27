@@ -19,6 +19,8 @@ for (const f of fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") &
   shims[`node:${n}`] = `src/node-shims/${f}`;
   shims[n] = `src/node-shims/${f}`;
 }
+// Besides the Node built-ins, `pako` is aliased to the capped one isomorphic-git reads through.
+shims.pako = "src/pako-capped.ts";
 assert.deepEqual(config.shims, shims, "shims derive from src/node-shims");
 
 // The sources import nothing generated: the build derives everything else.

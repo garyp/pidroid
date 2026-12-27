@@ -14,7 +14,7 @@
     "fs/promises": "src/node-shims/fs__promises.ts",
     "node:os": "src/node-shims/os.ts",
     "os": "src/node-shims/os.ts",
-    "pako": "src/node-shims/pako.ts",
+    "pako": "src/pako-capped.ts",
     "node:path": "src/node-shims/path.ts",
     "path": "src/node-shims/path.ts",
     "node:process": "src/node-shims/process.ts",
@@ -26,6 +26,18 @@
     "node:util": "src/node-shims/util.ts",
     "util": "src/node-shims/util.ts"
   },
+  "patches": [
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "import pako from 'pako';",
+      "replace": "import pako, { checkObjectSize } from 'pako';"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "const targetSize = readVarIntLE(reader);",
+      "replace": "const targetSize = readVarIntLE(reader); checkObjectSize(targetSize);"
+    }
+  ],
   "inject": [
     "src/node-shims/buffer-inject.ts"
   ],
