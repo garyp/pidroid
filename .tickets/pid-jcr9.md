@@ -1,6 +1,6 @@
 ---
 id: pid-jcr9
-status: in_progress
+status: closed
 deps: [pid-2jly, pid-2qwm]
 links: [pid-a2ta]
 created: 2026-12-25T10:12:46Z
@@ -34,3 +34,7 @@ Design: docs/superpowers/specs/2026-12-27-extension-permissions-design.md (archi
 **2026-12-27T04:10:00Z**
 
 2.4.0 release note: `permissions` is now an export name PiDroid reads from an extension's entry module; an installed extension that exports something else under it is turned off after the update. An installed extension's says is not shown (it would appear under "The agent says"): pid-nwc3 gives it a place under "the tool says".
+
+**2026-12-27T04:51:45Z**
+
+Checked on the branch: npm test 806/806, pr-checks rustfmt, rust and flutter, and 248/248 ext, git, github, tinfoil and approval integration tests. Reviewed by a fresh subagent. PR to follow pid-2qwm's (#282).
