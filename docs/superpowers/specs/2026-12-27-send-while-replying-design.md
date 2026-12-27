@@ -86,7 +86,8 @@ behave as today.
    shows its usual draft marker there, if it has one.
 5. The stored composer draft keeps a sent message until the admission commit has succeeded, so a process death in
    that gap leaves it in the composer (perhaps twice) instead of losing it. The plan picks how the composer learns of
-   the admission; if that proves expensive, say why and file a ticket.
+   the admission; if that proves expensive, say why and leave it to pid-u0mi, the ticket for the same loss. If it is
+   done here, it closes that half of pid-u0mi.
 
 ## Not covered
 
