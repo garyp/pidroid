@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `from_entries`, `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -753,8 +753,16 @@ class UiCustomInput {
   /// The run's Durable task id.
   final String runId;
 
-  /// The extension the run belongs to, as Rust routed it.
+  /// The extension the run or tool call belongs to, as Rust attributes it.
   final String ext;
+
+  /// Who the header says asks: `ext`, or the name a built-in gives itself
+  /// (`pidroid.askerName`).
+  final String asker;
+
+  /// Whether a tool call asks (a question) and not an extension run (a dialog): Back leaves a
+  /// question waiting.
+  final bool fromTool;
 
   /// The dialog's number in the run (1 for its first).
   final int n;
@@ -772,6 +780,8 @@ class UiCustomInput {
   const UiCustomInput({
     required this.runId,
     required this.ext,
+    required this.asker,
+    required this.fromTool,
     required this.n,
     required this.catalogId,
     required this.componentsJson,
@@ -783,6 +793,8 @@ class UiCustomInput {
   int get hashCode =>
       runId.hashCode ^
       ext.hashCode ^
+      asker.hashCode ^
+      fromTool.hashCode ^
       n.hashCode ^
       catalogId.hashCode ^
       componentsJson.hashCode ^
@@ -796,6 +808,8 @@ class UiCustomInput {
           runtimeType == other.runtimeType &&
           runId == other.runId &&
           ext == other.ext &&
+          asker == other.asker &&
+          fromTool == other.fromTool &&
           n == other.n &&
           catalogId == other.catalogId &&
           componentsJson == other.componentsJson &&
@@ -986,6 +1000,67 @@ class UiDebugInfo {
           deviceManufacturer == other.deviceManufacturer &&
           deviceModel == other.deviceModel &&
           buildFingerprint == other.buildFingerprint;
+}
+
+/// A secret an extension declares, for Settings → Secrets' field. Never its value. `label` and `hint` are the
+/// extension's words (PiDroid's own when `builtin`); the rest is Rust's.
+class UiDeclaredSecret {
+  final String name;
+  final String label;
+  final String? hint;
+
+  /// The destinations, as [`crate::app::App::set_declared_secret`] takes them.
+  final List<String> origins;
+
+  /// The destinations as a sentence names them.
+  final String hosts;
+
+  /// The extensions that declare it.
+  final List<String> usedBy;
+  final bool builtin;
+  final bool saved;
+
+  /// What to say when the saved value is not sent as the declaration says.
+  final String? savedNote;
+
+  const UiDeclaredSecret({
+    required this.name,
+    required this.label,
+    this.hint,
+    required this.origins,
+    required this.hosts,
+    required this.usedBy,
+    required this.builtin,
+    required this.saved,
+    this.savedNote,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      label.hashCode ^
+      hint.hashCode ^
+      origins.hashCode ^
+      hosts.hashCode ^
+      usedBy.hashCode ^
+      builtin.hashCode ^
+      saved.hashCode ^
+      savedNote.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiDeclaredSecret &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          label == other.label &&
+          hint == other.hint &&
+          origins == other.origins &&
+          hosts == other.hosts &&
+          usedBy == other.usedBy &&
+          builtin == other.builtin &&
+          saved == other.saved &&
+          savedNote == other.savedNote;
 }
 
 /// A device source with an Android runtime permission, one row of Settings → Device access
@@ -1231,6 +1306,9 @@ class UiExtensionProposal {
   /// The model providers it declares (and those it drops), in id order.
   final List<UiProviderCard> providers;
 
+  /// The declared secrets' card entries, lines as [`UiProviderCard::lines`] (untrusted plain text).
+  final List<UiProviderCard> secrets;
+
   /// The snapshot's files, in path order.
   final List<UiExtensionFile> files;
 
@@ -1265,6 +1343,7 @@ class UiExtensionProposal {
     required this.digest12,
     required this.capabilities,
     required this.providers,
+    required this.secrets,
     required this.files,
     required this.diff,
     required this.diffTruncated,
@@ -1286,6 +1365,7 @@ class UiExtensionProposal {
       digest12.hashCode ^
       capabilities.hashCode ^
       providers.hashCode ^
+      secrets.hashCode ^
       files.hashCode ^
       diff.hashCode ^
       diffTruncated.hashCode ^
@@ -1309,6 +1389,7 @@ class UiExtensionProposal {
           digest12 == other.digest12 &&
           capabilities == other.capabilities &&
           providers == other.providers &&
+          secrets == other.secrets &&
           files == other.files &&
           diff == other.diff &&
           diffTruncated == other.diffTruncated &&
@@ -1576,6 +1657,9 @@ class UiImportResult {
 class UiInbox {
   final List<UiApproval> approvals;
   final List<UiNotice> notices;
+
+  /// At most one per conversation, newest first.
+  final List<UiQuestion> questions;
   final List<UiExtensionProposal> extensions;
   final List<UiSkillProposal> skills;
 
@@ -1586,6 +1670,7 @@ class UiInbox {
   const UiInbox({
     required this.approvals,
     required this.notices,
+    required this.questions,
     required this.extensions,
     required this.skills,
     this.source,
@@ -1598,6 +1683,7 @@ class UiInbox {
   int get hashCode =>
       approvals.hashCode ^
       notices.hashCode ^
+      questions.hashCode ^
       extensions.hashCode ^
       skills.hashCode ^
       source.hashCode;
@@ -1609,6 +1695,7 @@ class UiInbox {
           runtimeType == other.runtimeType &&
           approvals == other.approvals &&
           notices == other.notices &&
+          questions == other.questions &&
           extensions == other.extensions &&
           skills == other.skills &&
           source == other.source;
@@ -2668,6 +2755,34 @@ enum UiProviderStatus {
   extensionOff,
 }
 
+/// A dialog waiting for the user, as the Inbox lists it and Android notifies it: the one its
+/// conversation shows now.
+class UiQuestion {
+  final String conversationId;
+
+  /// When it was first shown, in milliseconds since the Unix epoch.
+  final BigInt atMs;
+  final UiCustomInput input;
+
+  const UiQuestion({
+    required this.conversationId,
+    required this.atMs,
+    required this.input,
+  });
+
+  @override
+  int get hashCode => conversationId.hashCode ^ atMs.hashCode ^ input.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiQuestion &&
+          runtimeType == other.runtimeType &&
+          conversationId == other.conversationId &&
+          atMs == other.atMs &&
+          input == other.input;
+}
+
 /// What an "Allow" on an approval card covers.
 enum UiReach {
   /// The request itself ("Allow", "Allow once", "Allow page").
@@ -3492,6 +3607,9 @@ class UiSourceProposal {
   /// The built-in model providers the change adds, changes or drops.
   final List<UiProviderCard> providers;
 
+  /// The declared secrets' card entries, lines as [`UiProviderCard::lines`] (untrusted plain text).
+  final List<UiProviderCard> secrets;
+
   /// The first 12 characters of the commit of the build this change is made on (the APK's).
   final String fromCommit;
 
@@ -3523,6 +3641,7 @@ class UiSourceProposal {
     required this.smoke,
     required this.appliesWhenIdle,
     required this.providers,
+    required this.secrets,
     required this.fromCommit,
     required this.commit,
     required this.messages,
@@ -3543,6 +3662,7 @@ class UiSourceProposal {
       smoke.hashCode ^
       appliesWhenIdle.hashCode ^
       providers.hashCode ^
+      secrets.hashCode ^
       fromCommit.hashCode ^
       commit.hashCode ^
       messages.hashCode ^
@@ -3565,6 +3685,7 @@ class UiSourceProposal {
           smoke == other.smoke &&
           appliesWhenIdle == other.appliesWhenIdle &&
           providers == other.providers &&
+          secrets == other.secrets &&
           fromCommit == other.fromCommit &&
           commit == other.commit &&
           messages == other.messages &&
