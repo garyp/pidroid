@@ -57,8 +57,9 @@ any placeholder toward its binding's origins (the binding is the only rule), so 
 
 Settings → Secrets has one field per declared name, from built-ins and installed extensions that are on: the label,
 the hint, "Used by the git and github extensions", "Sent only to api.github.com and github.com", and whether a value
-is saved. The destination line is written by Rust from the origins, never by the extension. A saved value is also a
-row of the list, as now, with Remove.
+is saved. The destination line is written by Rust from the origins, never by the extension. A saved value is removed
+on its field's card, so each secret is one card. The list below holds the other saved values; a row that is neither a
+provider's nor an MCP server's key says "No extension that is on uses this." under its name.
 
 The save call passes the name and the origins the page showed; Rust refuses it if the declaration has changed since.
 Rust builds the binding from the declaration it holds, never from what the page sends: the origins are only a check.
@@ -70,7 +71,7 @@ The install card lists, per declared secret: "Asks you for a secret: “<label>�
 When a value is already saved toward those destinations it says "Uses your saved secret: “<label>”" with the label
 the Settings field shows; a value saved for other destinations gets a line saying it is not sent there. The label is
 quoted and the destination line is PiDroid's. A value whose last extension is turned off or deleted stays a row of
-the Secrets list, with Remove.
+the Secrets list, with Remove, under its name.
 
 ## Code
 

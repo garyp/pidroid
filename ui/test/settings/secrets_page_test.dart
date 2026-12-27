@@ -138,6 +138,51 @@ void main() {
     expect(gateway.calls, contains('removeSecret(weather-key)'));
   });
 
+  UiSecret listed(String name) => UiSecret(
+    name: name,
+    origins: const ['https://api.weather.example'],
+    originPaths: const [''],
+    header: 'authorization',
+  );
+
+  testWidgets('a_declared_secret_is_one_card_with_its_own_remove', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextDeclaredSecrets = [weather(saved: true)]
+      ..nextSecrets = [listed('weather-key')];
+    await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
+    expect(find.byType(Card), findsOneWidget);
+    expect(find.text('weather-key'), findsNothing);
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('removeSecret(weather-key)'));
+  });
+
+  testWidgets('a_declared_secret_with_no_value_has_no_remove', (tester) async {
+    final gateway = FakeGateway()..nextDeclaredSecrets = [weather()];
+    await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
+    expect(find.text('Remove'), findsNothing);
+  });
+
+  testWidgets('a_listed_value_no_extension_uses_says_so', (tester) async {
+    const note = 'No extension that is on uses this.';
+    final gateway = FakeGateway()
+      ..nextSecrets = [listed('weather-key'), listed('mcp-notes')];
+    await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
+    // An MCP server's key is not an extension's.
+    expect(find.text(note), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('weather-key')),
+        matching: find.text(note),
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('a_refused_value_shows_the_core_text_and_keeps_nothing', (
     tester,
   ) async {

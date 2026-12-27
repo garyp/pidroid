@@ -11,12 +11,16 @@ class DeclaredSecretCard extends StatefulWidget {
     super.key,
     required this.secret,
     required this.onSave,
+    required this.onRemove,
   });
 
   final UiDeclaredSecret secret;
 
   /// Saves the typed value; false when the core refused it, and the field then keeps it.
   final Future<bool> Function(String value) onSave;
+
+  /// Removes the saved value; null while the page is removing one. Offered only when a value is saved.
+  final VoidCallback? onRemove;
 
   @override
   State<DeclaredSecretCard> createState() => _DeclaredSecretCardState();
@@ -99,12 +103,21 @@ class _DeclaredSecretCardState extends State<DeclaredSecretCard> {
               ),
               onSubmitted: (_) => _save(),
             ),
-            Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: TextButton(
-                onPressed: _saving || _value.text.trim().isEmpty ? null : _save,
-                child: const Text('Save'),
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (secret.saved)
+                  TextButton(
+                    onPressed: _saving ? null : widget.onRemove,
+                    child: const Text('Remove'),
+                  ),
+                TextButton(
+                  onPressed: _saving || _value.text.trim().isEmpty
+                      ? null
+                      : _save,
+                  child: const Text('Save'),
+                ),
+              ],
             ),
           ],
         ),

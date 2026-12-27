@@ -14,9 +14,9 @@ import 'settings_page.dart';
 /// provider key (code `provider_key`) and the page shows its text; a provider's row reads
 /// `Provider key: <name>`, and tapping it opens Settings → Providers ([ProvidersPage]).
 ///
-/// Above the list is one field per secret a built-in or an extension that is on declares
-/// ([DeclaredSecretCard]). A saved value is also a row of the list, so it can be removed even when nothing
-/// declares it any more.
+/// Above the list is one card per secret a built-in or an extension that is on declares
+/// ([DeclaredSecretCard]), with its own **Remove** once a value is saved. The list holds the other saved values,
+/// so one can be removed even when nothing declares it any more.
 class SecretsPage extends StatefulWidget {
   const SecretsPage({super.key, required this.gateway, required this.host});
 
@@ -35,7 +35,8 @@ class _SecretsPageState extends State<SecretsPage> {
 
   bool _busy = false;
 
-  List<UiDeclaredSecret> _declared = const [];
+  /// Null until [Gateway.declaredSecrets] answers.
+  List<UiDeclaredSecret>? _declared;
 
   @override
   void initState() {
@@ -136,21 +137,23 @@ class _SecretsPageState extends State<SecretsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final secrets = _secrets;
+    final declared = _declared ?? const <UiDeclaredSecret>[];
+    final fields = {for (final d in declared) d.name};
+    final secrets = _secrets?.where((s) => !fields.contains(s.name)).toList();
     return SectionScaffold(
       title: 'Secrets',
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           if (_error case final error?) ErrorLine(error),
-          for (final d in _declared)
+          for (final d in declared)
             DeclaredSecretCard(
               key: ValueKey('secret-field-${d.name}'),
               secret: d,
               onSave: (value) => _save(d, value),
+              onRemove: _busy ? null : () => _remove(d.name),
             ),
-          if (secrets != null && secrets.isEmpty)
-            const Text('No secrets stored.'),
+          if (_secrets?.isEmpty ?? false) const Text('No secrets stored.'),
           for (final s in secrets ?? const <UiSecret>[])
             Card(
               key: ValueKey(s.name),
@@ -186,6 +189,11 @@ class _SecretsPageState extends State<SecretsPage> {
                         ),
                     ],
                     Text('Header: ${s.header}'),
+                    // A provider's and an MCP server's key belong to their own settings.
+                    if (_declared != null &&
+                        s.provider == null &&
+                        !s.name.startsWith('mcp-'))
+                      const Text('No extension that is on uses this.'),
                     Align(
                       alignment: AlignmentDirectional.centerEnd,
                       child: TextButton(
