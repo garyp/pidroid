@@ -419,6 +419,10 @@ abstract interface class Gateway {
   /// text to show: the version is gone or was set aside).
   Future<void> setJsGeneration(int? id);
 
+  /// Tries the set-aside version [id] again. Throws [UiError] when it does not work: the
+  /// code that ran before keeps running.
+  Future<void> retryJsGeneration(int id);
+
   /// Deletes an MCP server with its token and permissions. Throws [UiError] (`invalid`).
   Future<void> removeMcpServer(String name);
 

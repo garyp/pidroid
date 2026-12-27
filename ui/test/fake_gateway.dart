@@ -824,6 +824,10 @@ class FakeGateway implements Gateway {
   Future<void> setJsGeneration(int? id) => _call('setJsGeneration($id)', null);
 
   @override
+  Future<void> retryJsGeneration(int id) =>
+      _call('retryJsGeneration($id)', null);
+
+  @override
   Future<void> removeMcpServer(String name) =>
       _call('removeMcpServer($name)', null);
 

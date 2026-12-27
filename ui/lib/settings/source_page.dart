@@ -24,11 +24,22 @@ const switchingLine =
     'Waiting for PiDroid to finish what it is doing, then restarting it. '
     'This can take a moment.';
 
+/// The dialog's title when a set-aside version is tapped.
+const retryTitle = 'Try this version again?';
+
+/// What the dialog says trying again does, after why the version was set aside.
+const retryNote =
+    'PiDroid restarts its own code on this version. If it does not start, the '
+    'current one comes back.';
+
+/// Under the version being tried.
+const tryingLine = 'Trying again…';
+
 /// Settings → PiDroid's own code: every version of PiDroid's own code that a change you approved
 /// made, newest first, and the original code. One tap runs that version: PiDroid waits until
 /// nothing is running, then restarts on it (rollback to the original code works the same way).
-/// A version PiDroid set aside because it kept PiDroid from starting shows why and cannot be
-/// turned on. Reads from disk, so it works while the agent is down. Holds the overlay shield
+/// A version PiDroid set aside shows why, and a tap offers to try it again; one an update replaced
+/// says what became of it instead. Reads from disk, so it works while the agent is down. Holds the overlay shield
 /// ([CardShield]) on [host] while open: a tap changes the code PiDroid runs.
 class SourcePage extends StatefulWidget {
   const SourcePage({super.key, required this.gateway, required this.host});
@@ -44,6 +55,9 @@ class _SourcePageState extends State<SourcePage> {
   List<UiJsGeneration>? _generations;
   String? _error;
   bool _busy = false;
+
+  /// The set-aside version being tried again.
+  int? _trying;
 
   @override
   void initState() {
@@ -67,14 +81,44 @@ class _SourcePageState extends State<SourcePage> {
     }
   }
 
-  Future<void> _activate(int? id) async {
+  Future<void> _activate(int? id) =>
+      _switch(() => widget.gateway.setJsGeneration(id));
+
+  Future<void> _offerRetry(int id, String why) async {
+    if (_busy) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text(retryTitle),
+        content: SingleChildScrollView(
+          child: Text('It was set aside: $why\n\n$retryNote'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Try again'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _trying = id);
+    await _switch(() => widget.gateway.retryJsGeneration(id));
+    if (mounted) setState(() => _trying = null);
+  }
+
+  Future<void> _switch(Future<void> Function() run) async {
     if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      await widget.gateway.setJsGeneration(id);
+      await run();
     } on UiError catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
@@ -133,15 +177,22 @@ class _SourcePageState extends State<SourcePage> {
                         '${when.format(DateTime.fromMillisecondsSinceEpoch(g.createdMs))}',
                     if (g.active) 'running now',
                     if (g.waiting) waitingCheckLine,
-                    if (g.parked case final why?)
-                      'Set aside, cannot be turned on: $why',
+                    if (g.id == _trying)
+                      tryingLine
+                    else if (g.replaced case final line?)
+                      line
+                    else if (g.parked case final why?)
+                      'Set aside: $why',
                   ].join('\n'),
                 ),
                 isThreeLine: g.active || g.waiting || g.parked != null,
-                enabled: g.parked == null,
-                onTap: _busy || g.active || g.parked != null
+                enabled: g.replaced == null,
+                onTap: _busy || g.active || g.replaced != null
                     ? null
-                    : () => _activate(g.id),
+                    : switch (g.parked) {
+                        final why? => () => _offerRetry(g.id, why),
+                        null => () => _activate(g.id),
+                      },
               ),
           ],
           if (_error case final error?) ErrorLine(error),

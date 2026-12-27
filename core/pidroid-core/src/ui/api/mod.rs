@@ -972,6 +972,14 @@ pub async fn set_js_generation(id: Option<i64>) -> Result<(), UiError> {
     run(move |app| async move { app.set_js_generation(id).await }).await
 }
 
+/// Turns generation `id` on, set aside or not, once the agent is idle. A version made for an earlier PiDroid is checked
+/// against this one first. Throws `invalid` for a generation that is gone or that an update replaced, and `failed` with
+/// the reason when it does not work: the code that ran before keeps running. With the agent not running the change
+/// applies at the next start.
+pub async fn retry_js_generation(id: i64) -> Result<(), UiError> {
+    run(move |app| async move { app.retry_js_generation(id).await }).await
+}
+
 /// Answers skill proposal `id` (the Inbox's skill card): `add` writes exactly the files on the
 /// card to `/files/skills/<name>`, replacing the folder there, and turns the skill on; otherwise
 /// it is dismissed. Throws `invalid` for a proposal no longer waiting, or when the files written

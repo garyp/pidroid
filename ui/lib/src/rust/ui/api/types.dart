@@ -1881,8 +1881,11 @@ class UiJsGeneration {
   /// What the agent said the change was for, as the user saw it on the card.
   final String description;
 
-  /// Why it was set aside (it kept PiDroid from starting), when it was: it cannot be turned on again.
+  /// Why it was set aside, when it was: `retry_js_generation` tries it again, unless an update replaced it.
   final String? parked;
+
+  /// What became of it, in words for the user, when an update replaced it: there is nothing to try again.
+  final String? replaced;
 
   /// The code PiDroid runs now.
   final bool active;
@@ -1896,6 +1899,7 @@ class UiJsGeneration {
     required this.createdMs,
     required this.description,
     this.parked,
+    this.replaced,
     required this.active,
     required this.waiting,
   });
@@ -1906,6 +1910,7 @@ class UiJsGeneration {
       createdMs.hashCode ^
       description.hashCode ^
       parked.hashCode ^
+      replaced.hashCode ^
       active.hashCode ^
       waiting.hashCode;
 
@@ -1918,6 +1923,7 @@ class UiJsGeneration {
           createdMs == other.createdMs &&
           description == other.description &&
           parked == other.parked &&
+          replaced == other.replaced &&
           active == other.active &&
           waiting == other.waiting;
 }
