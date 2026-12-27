@@ -1,6 +1,6 @@
 # PiDroid extensions as objects (pid-jlvo)
 
-Status: draft, design only. Nothing is built until the owner has confirmed the choice in §3.
+Status: agreed. The owner chose A (wrap) on 2026-12-27; building it is pid-w3eh.
 
 ## 1. Goal
 
@@ -28,7 +28,7 @@ Upstream (`@earendil-works/pi-durable` 1.12.0, the latest): `Extension` is a pla
 `namespaces`, `tools`, `sections`, `hooks`, `wraps` and `tasks`; `defineExtension` returns its argument
 (`dist/harness/define.d.ts`); the host calls `registry.install` (README "Extensions").
 
-## 3. The choice: how the two objects relate
+## 3. How the two objects relate
 
 Both options add `pidroid:extension` with `definePiDroidExtension`, and both give the runtime one object holding the
 Pi Durable extension and PiDroid's parts.
@@ -67,7 +67,7 @@ export default definePiDroidExtension({
 | Reusing an upstream-style extension or factory | `{ ...theirs, commands }` | `{ extension: theirs, commands }` |
 | What the file shows | One PiDroid extension | Which parts are upstream and which are PiDroid's |
 
-**Recommendation: A.** The usual cost of a wrapper, chasing upstream's fields, does not arise when the rest is passed
+**Chosen: A** (owner, 2026-12-27). The usual cost of a wrapper, chasing upstream's fields, does not arise when the rest is passed
 through. What is left is the risk of a name clash, which we check when we update Pi Durable (AGENTS.md, "Updating
 one"). The type is `Extension & PiDroidParts`, so a clash of types fails the type check.
 
@@ -110,8 +110,8 @@ one.
 ### 4.3 Built-ins and core
 
 Built-ins use the same function and object (owner decision 35), and `installBuiltin` takes it. `status-line` declares
-its segment in `slots`, so `boot` stops naming it (whether `status-line`, which opens the model picker, stays an
-extension at all is pid-a2ta's question). Task kinds and the extensions the runtime makes while running (MCP
+its segment in `slots`, so `boot` stops naming it `status-line` stays an extension: it imports nothing internal, and
+`openModelPicker` is a function of the app catalog that any slot surface may call. Task kinds and the extensions the runtime makes while running (MCP
 servers) are core and stay plain Pi Durable extensions. Which built-ins are core is pid-a2ta's question; this design
 does not depend on the answer. The module APIs that survey finds missing are separate tickets.
 
@@ -126,8 +126,8 @@ does not depend on the answer. The module APIs that survey finds missing are sep
 
 `INTERFACE_VERSION` goes up, so every installed extension is re-tested at the first start after the update, as for any
 bundle update. A tool-only extension (a plain Pi Durable export) keeps working: upstream's own style is not the old
-PiDroid style, and the data rule asks us not to break what we need not. This narrows the ticket's "the old style gets
-no support" to the PiDroid parts, and is put to the owner with §3.
+PiDroid style, and the data rule asks us not to break what we need not. This reads the owner's "no need for supporting the older style" as covering the
+PiDroid parts; the owner was told of this reading on 2026-12-27 and can widen the break.
 
 An extension that calls `registerCommand`, `onAction` or a top-level `setSlot`, or exports a `Provider` or
 `permissions` by name, needs a rewrite. It is turned off, never loaded with those parts silently missing. The notice,
