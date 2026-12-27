@@ -1,8 +1,8 @@
 ---
 id: pid-dtdj
-status: in_progress
+status: closed
 deps: []
-links: []
+links: [pid-k9ex]
 created: 2026-12-27T11:22:18Z
 type: bug
 priority: 1
@@ -34,3 +34,23 @@ Product requirements (product manager, 2026-12-27). The aim is that all tool act
 8. The same look must be available to any extension that shows nested tool calls, not only code mode, without the app knowing code mode by name (owner decision 35). How is the architect's call.
 
 Accepted by product on emulator screenshots of: a finished script collapsed and expanded, a running script, a script with a failed call, one nested row opened, and a script next to direct calls in the same conversation.
+
+**2026-12-27T13:07:54Z**
+
+Implemented on claude/project-thread-uq964f (architect's design): nested rows drawn natively from details.calls (spec 7.6 'A tool's own calls'); not yet reviewed by product, so still open. Where the first cut differed from the product note is superseded by the note below.
+
+**2026-12-27T13:11:30Z**
+
+Reworked to the product note. Where it still differs: a nested row opens its arguments and error but no result (a script's call rows store none, and Pi Durable keeps none); nested rows have no expand button (a tap on the line opens them). Choices for product: more than ten waiting, failed or running calls are cut too (waiting, then failed, then running or sleeping, newest first), so a long failing script does not flood; a finished, expanded script picks its ten the same way; a cancelled call is not treated as failed; collapsing the script cuts the list to ten again. A running script's list still stops at 64 calls (pid-ymrd).
+
+**2026-12-27T14:22:37Z**
+
+Emulator check (2026-12-27, 411 dp): a nested call waiting for approval, under a script that also says Waiting for you, is cut to 'Fetch web…' with no summary (the approval card below shows the URL); it would be shorter still at 360 dp. A running one can show only the start of its URL. Screenshots: project files pid-dtdj/. The script line's wrong 'Waiting for you' while parked is pid-c1uu.
+
+**2026-12-27T14:54:08Z**
+
+Review findings fixed. Shortened arguments are labelled; a running call's long values are cut inside the JSON (`argsCut`); cut arguments of a finished call are closed again for the summary; a reported `waiting` reads "Waiting" (on script and direct rows too, which also settles pid-c1uu); a nested call waiting for approval shows only the hand. At 360 dp such a row shows its whole name but only a few characters of the summary: the script line's "Waiting for you" column narrows the nested rows too.
+
+**2026-12-27T16:18:57Z**
+
+Accepted by product on emulator screenshots (2026-12-27). Follow-ups: pid-k9ex, pid-ymrd.

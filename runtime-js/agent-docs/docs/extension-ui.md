@@ -235,6 +235,22 @@ Only slot surfaces and dialogs get the `pidroid-app` catalog. A chat surface (`r
 
 In `package.json`, `pidroid.toolViews` says how each tool's rows look in the chat. A view is `{ displayName, icon, summary, components? }`. `icon` is one of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`, `key`, `code`, `event`. `summary` is a one-line pattern with `{args.<key>}` and `{details.<key>}` placeholders (top-level strings and numbers; a missing key renders empty; cut to 120 characters). `components`, optional, is a flat A2UI v1.0 component list with one `root`, bound to the data model `{ args, details, output, status }`. Rendering is a pure function of these: no extension code runs to draw a row. Without a view, a row shows the tool name, an argument summary, its status and output.
 
+### Listing a tool's own calls
+
+A tool that makes other calls can list them in `details.calls`, live (with `api.details()`) and in its result. The chat draws each as a slim line inside the tool's row, like a direct call's. Any tool may do this; `codemode` does.
+
+| Field | Value |
+|---|---|
+| `name` | The tool called. A built-in tool is shown with its view's name, icon and summary. |
+| `status` | `ok`, `error` or `cancelled` once the call ended; `pending`, `running`, `sleeping` or `waiting` while it runs. |
+| `args` | Optional string: the arguments as compact JSON, which may be cut short. Text that does not parse is taken to be cut. |
+| `argsCut` | Optional `true`: values in `args` were shortened, though it is still JSON. |
+| `subject` | Optional string: what the call acted on. It is the summary when the view gives none, and is shown with the arguments when they were cut. |
+| `error` | Optional string: why the call failed. |
+| `taskId` | Optional string: the call's task while it runs. A pending approval of that task marks the line with a hand icon, labelled "Waiting for you". |
+
+While the tool's call runs, its row shows every listed call, and so does an expanded row. Once it has finished, a collapsed row shows only the failed (`error`) calls, so one with none is a single line. A row shows ten calls at first, then a "Show N more" line: those waiting for approval are picked first, then the failed, then the running, sleeping and waiting, then the newest others, and they keep their order. Each call is one line, with its status in words at the end unless it is done, pending or waiting for approval (the row's line and the card say that). A `waiting` status reads "Waiting": only a pending approval reads "Waiting for you". A tap on a call shows its arguments and error, and says when the arguments were shortened; results are not listed. The lines are drawn only when the tool's view has no `components` and every entry has a string `name` and a `status` from the list; otherwise none is. Keep the details small: a row's details over 64 KiB are dropped.
+
 ## Generated UI
 
 The model draws interactive UI with the `render_ui` tool; read the `a2ui` skill first (`/resources/skills/a2ui/SKILL.md`). The user can pin a surface to Home. A later `render_ui` call can update a surface in place, wherever it is in the conversation, and its pinned copies on Home change with it. That UI belongs to the conversation and the model; an extension's slot surfaces are separate, and a tap on one goes to the extension's `onAction`, not to a model turn.

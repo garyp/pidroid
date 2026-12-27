@@ -1,0 +1,25 @@
+---
+id: pid-ymrd
+status: open
+deps: []
+links: []
+created: 2026-12-27T11:46:18Z
+type: bug
+priority: 3
+parent: pid-tg2e
+tags: [ui, runtime-js, release-2-4]
+---
+# List every nested call of a long script in the chat
+
+The chat's nested call rows (pid-dtdj) read a row's details.calls, built in runtime-js/src/ui-feed.ts, which has two limits. (1) While a script runs, the feed lists only its first MAX_SLOT_CALLS (64) calls, so a running, waiting or failed call after them is hidden. (2) A finished result whose details are over MAX_UI_JSON (64 KiB) keeps only callSummary and renders: every call row is lost. A running script's list has no such fallback: if 64 rows with long non-ASCII error previews pass 64 KiB, the live row loses its details until the script ends.
+
+## Acceptance Criteria
+
+A long script's running, waiting and failed calls stay listed, live and after it finishes, with the details still bounded.
+
+
+## Notes
+
+**2026-12-27T16:18:57Z**
+
+Product (2026-12-27, accepting pid-dtdj): while a script is still running, the ten rows shown should favour the newest calls, so the user sees what is happening now and not only the first ten.

@@ -678,7 +678,8 @@ void main() {
       ),
     );
     expect(tester.takeException(), isNull);
-    expect(find.text('Waiting for you'), findsOneWidget);
+    expect(find.text('Waiting'), findsOneWidget);
+    expect(find.text('Waiting for you'), findsNothing);
   });
 
   testWidgets('running_call_spins_without_expanding', (tester) async {

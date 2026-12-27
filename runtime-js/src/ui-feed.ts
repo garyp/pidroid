@@ -22,7 +22,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
 import { EXT_RUN_END_KIND, EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
 import type { RunEnd } from "./runs/index.ts";
-import { codeSpan } from "./markdown.ts";
 
 /** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
 export const MAX_UI_TEXT = 256 * 1024;
@@ -42,6 +41,8 @@ export const MAX_SLOT_CALLS = 64;
 const CODEMODE = "codemode";
 /** Upstream's cut of a nested call's arguments in its details row (`codemode.js` L49 `ARGS_PREVIEW_CHARS`). */
 const ARGS_PREVIEW_CHARS = 200;
+/** Longest subject of a nested call in the feed. */
+const SUBJECT_CHARS = 200;
 /** How long the listener waits after each push; the watch folds commits meanwhile (the only throttle). */
 export const UI_PUSH_MS = 100;
 
@@ -389,9 +390,14 @@ function scheduledText(e: EntryRecord): string | undefined {
   return `Scheduled: ${data.label}${late}${message}`;
 }
 
-/** `"1 tool call"` or `"<n> tool calls"`: codemode's view summary (plan 2c "Copy (exact)"). */
-function callSummary(n: number): string {
-  return n === 1 ? "1 tool call" : `${n} tool calls`;
+/**
+ * Codemode's view summary: `"1 tool call"` or `"<n> tool calls"`, then `", <m> failed"` when calls failed, so the
+ * script's line says so without expanding.
+ */
+function callSummary(calls: readonly unknown[]): string {
+  const n = calls.length;
+  const failed = calls.filter(c => (c as { status?: unknown } | null | undefined)?.status === "error").length;
+  return `${n === 1 ? "1 tool call" : `${n} tool calls`}${failed === 0 ? "" : `, ${failed} failed`}`;
 }
 
 /** `s` with lone surrogates as U+FFFD, or `s` itself when it is not a string. */
@@ -408,26 +414,25 @@ function subjectText(subject: unknown): string {
 }
 
 /**
- * The text of a script's call row, which the codemode view renders as Markdown: `text` on one line, as a code span so
- * it shows as it is, cut in the middle past `ARGS_PREVIEW_CHARS` so a path keeps its file name. `""` stays `""`.
+ * A call's subject on one line, cut in the middle past `SUBJECT_CHARS` so a path keeps its file name. `""` when it has
+ * none.
  */
-function rowText(text: string): string {
-  let t = text.replace(/\s+/g, " ").trim();
-  if (t === "") return "";
-  if (t.length > ARGS_PREVIEW_CHARS) {
-    const half = (ARGS_PREVIEW_CHARS - 3) >> 1;
-    t = `${t.slice(0, half)}...${t.slice(t.length - (ARGS_PREVIEW_CHARS - 3 - half))}`;
+function subjectLine(subject: unknown): string {
+  let t = subjectText(subject).replace(/\s+/g, " ").trim();
+  if (t.length > SUBJECT_CHARS) {
+    const half = (SUBJECT_CHARS - 3) >> 1;
+    t = `${t.slice(0, half)}...${t.slice(t.length - (SUBJECT_CHARS - 3 - half))}`;
   }
   // A cut may split a surrogate pair.
-  return codeSpan(t.replace(LONE_SURROGATE, "\uFFFD"));
+  return t.replace(LONE_SURROGATE, "\uFFFD");
 }
 
 /**
  * A codemode result's details with `callSummary` added, counting `details.calls` (pi-durable 1.8.0
- * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are. A row's `args` is
- * what its call acted on where the tool says (`subjectText`), else the arguments, as `rowText` shows it. Upstream's
- * `cut` (`codemode.js` L53–56) can end a row's `args` or `error` on half a surrogate pair, which would make `Cut.json`
- * drop the whole details, so lone surrogates in them become U+FFFD.
+ * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are. A row keeps
+ * its `args`, and its `subject` becomes a line of text (`subjectLine`), the shape the chat's call rows read (spec §7.6).
+ * Upstream's `cut` (`codemode.js` L53–56) can end a row's `args` or `error` on half a surrogate pair, which would make
+ * `Cut.json` drop the whole details, so lone surrogates in them become U+FFFD.
  */
 function withCallSummary(details: unknown): unknown {
   const calls = (details as { calls?: unknown } | null | undefined)?.calls;
@@ -435,12 +440,13 @@ function withCallSummary(details: unknown): unknown {
   const rows = calls.map(c => {
     if (c === null || typeof c !== "object" || Array.isArray(c)) return c;
     const { subject, ...row } = c as Record<string, unknown>;
-    const acted = subjectText(subject) || row.args;
-    if (typeof acted === "string") row.args = rowText(acted);
+    const line = subjectLine(subject);
+    if (line !== "") row.subject = line;
+    if ("args" in row) row.args = wellFormed(row.args);
     if ("error" in row) row.error = wellFormed(row.error);
     return row;
   });
-  return { ...(details as object), calls: rows, callSummary: callSummary(calls.length) };
+  return { ...(details as object), calls: rows, callSummary: callSummary(calls) };
 }
 
 /**
@@ -458,25 +464,66 @@ function previewArgs(text: string): string {
 /** A nested call's compact JSON arguments, or `""` when they do not serialize. */
 function argsJson(args: unknown): string {
   try {
-    return JSON.stringify(args) ?? "";
+    return JSON.stringify(args, (_, v: unknown) => wellFormed(v)) ?? "";
   } catch {
     return "";
   }
 }
 
+/** `s` as `max` units or fewer: cut in the middle (so a path keeps its file name), never through a surrogate pair. */
+function middleCut(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let head = (max - 3) >> 1;
+  let tail = s.length - (max - 3 - head);
+  if (/[\uD800-\uDBFF]/.test(s.charAt(head - 1))) head--;
+  if (/[\uDC00-\uDFFF]/.test(s.charAt(tail))) tail++;
+  return `${s.slice(0, head)}...${s.slice(tail)}`;
+}
+
+/** The shortest a long string value is cut to before the arguments are cut as text instead. */
+const MIN_VALUE_CHARS = 8;
+
+/**
+ * A live call's arguments for its row: compact JSON of at most `ARGS_PREVIEW_CHARS`. Longer ones keep their shape and
+ * stay JSON, so the row can still read them: every string value over a common length is cut to it (`middleCut`), the
+ * longest length that fits. `argsCut` says something was cut. Arguments too large even so (many keys, long lists) are
+ * cut as text (`previewArgs`), as upstream cuts a result's rows.
+ */
+function liveArgs(args: unknown): { args: string; argsCut?: true } {
+  const whole = argsJson(args);
+  if (whole.length <= ARGS_PREVIEW_CHARS) return { args: whole };
+  // Parsed once, so every pass below cuts plain JSON values.
+  const value: unknown = JSON.parse(whole);
+  let best: string | undefined;
+  let low = MIN_VALUE_CHARS;
+  let high = ARGS_PREVIEW_CHARS;
+  while (low <= high) {
+    const max = (low + high) >> 1;
+    const text = JSON.stringify(value, (_, v: unknown) => (typeof v === "string" ? middleCut(v, max) : v));
+    if (text.length <= ARGS_PREVIEW_CHARS) {
+      best = text;
+      low = max + 1;
+    } else high = max - 1;
+  }
+  return { args: best ?? previewArgs(whole), argsCut: true };
+}
+
 /**
  * Details for a running codemode slot, which reports none (upstream writes `details.calls` only with the result,
- * `CodemodeToolDetails`): its nested calls as upstream's rows (`name`, `args` compact JSON cut to 200 characters,
- * `status`: `ok`/`error` once done, else the live status), at most `MAX_SLOT_CALLS` of them, and `callSummary` counting
- * all of them. `children`: the slot's own nested calls (not their descendants), in task order.
+ * `CodemodeToolDetails`): its nested calls as upstream's rows (`name`, `args` compact JSON of at most 200 characters
+ * with `argsCut` when shortened (`liveArgs`), `status`: `ok`/`error` once done, else the live status, `error`), each with its `taskId` so the chat can tell which
+ * one an approval waits on; at most `MAX_SLOT_CALLS` of them, and `callSummary` counting all of them. `children`: the
+ * slot's own nested calls (not their descendants), in task order.
  */
 function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[]; callSummary: string } {
-  const calls = children.slice(0, MAX_SLOT_CALLS).map(n => ({
+  const rows = children.map(n => ({
     name: n.name,
-    args: rowText(previewArgs(argsJson(n.arguments))),
+    ...liveArgs(n.arguments),
     status: n.status === "done" ? (n.summary?.isError ? "error" : "ok") : n.status,
+    taskId: String(n.taskId),
+    ...(n.summary?.error === undefined ? {} : { error: wellFormed(n.summary.error) }),
   }));
-  return { calls, callSummary: callSummary(children.length) };
+  return { calls: rows.slice(0, MAX_SLOT_CALLS), callSummary: callSummary(rows) };
 }
 
 /** `atMs` for message `m`: its `timestamp`, plus how long the response took; nothing for a message without one. */

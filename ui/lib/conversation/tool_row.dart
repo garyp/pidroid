@@ -1,17 +1,21 @@
-import 'dart:math' as math;
-
 import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../src/rust/ui/api/types.dart';
 import 'compact_row.dart';
+import 'nested_calls.dart';
 import 'overlay.dart';
 import 'tool_view.dart';
 
 /// A tool call (spec §7.6), as one slim line so that the conversation's prompts and replies
 /// stand out: a status icon, then the tool's name and a one-line argument summary (a tap on
-/// them expands the call), and the status in words unless the call is pending or done. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
-/// and summary line instead, and its `components`, if any, in a [ToolViewSurface].
+/// them expands the call), and the status in words unless the call is pending or done. A
+/// tool with a view ([viewFor] over [views]) shows the view's icon, display name and
+/// summary line instead, and its `components`, if any, in a [ToolViewSurface].
+/// Without `components`, the calls its details list ([parseNestedCalls]) show as slim,
+/// indented [NestedCallRow]s: all of them while the call is unfinished or expanded, and
+/// only the failed ones once it has finished and is collapsed. Past [_maxNestedShown],
+/// [_shownCalls] picks which show, and a line shows the rest.
 /// Expanded, the header wraps instead of being cut, and under it come the tool's own name
 /// (when a view renames it) and one line per argument ([argsLines], as upstream's expanded
 /// `formatToolCallWithArgs`), then the text output (monospace, selectable) and the
@@ -44,13 +48,37 @@ class ToolRow extends StatefulWidget {
   State<ToolRow> createState() => _ToolRowState();
 }
 
+/// Most nested calls a row shows until asked for the rest.
+const _maxNestedShown = 10;
+
+/// The [_maxNestedShown] of [candidates] (indexes into [statuses]) to show, in call order:
+/// those waiting for approval first, then the failed, then the running, sleeping and
+/// waiting, then the others, the newest first within each.
+List<int> _shownCalls(List<int> candidates, List<String> statuses) {
+  int rank(int i) => switch (statuses[i]) {
+    'approval' => 0,
+    'error' => 1,
+    'running' || 'sleeping' || 'waiting' => 2,
+    _ => 3,
+  };
+  final ranked = [...candidates]
+    ..sort((a, b) {
+      final byRank = rank(a).compareTo(rank(b));
+      return byRank != 0 ? byRank : b.compareTo(a);
+    });
+  return ranked.take(_maxNestedShown).toList()..sort();
+}
+
 class _ToolRowState extends State<ToolRow> {
   bool _expanded = false;
 
-  /// `pending`, `running`, `sleeping`, `waiting`, `done` or `error`.
+  /// Whether every nested call shows, past [_maxNestedShown].
+  bool _allCalls = false;
+
+  /// `pending`, `running`, `sleeping`, `waiting`, `approval`, `done` or `error`.
   String get _status {
     // A call with a card under it waits for the user, though its task reports `sleeping`.
-    if (widget.row.approvals.isNotEmpty) return 'waiting';
+    if (widget.row.approvals.isNotEmpty) return 'approval';
     final slot = widget.row.slot;
     if (slot != null) return slot.status;
     final tool = widget.row.item?.tool;
@@ -93,76 +121,38 @@ class _ToolRowState extends State<ToolRow> {
             m[1]!,
       },
     );
-    final headerLines = _expanded ? null : 1;
-    final headerOverflow = _expanded ? null : TextOverflow.ellipsis;
     final truncated = slot?.truncatedBytes ?? item?.truncatedBytes ?? 0;
     final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace');
-    final (icon, tip, color) = switch (_status) {
-      'running' => (Icons.sync, 'Running', scheme.primary),
-      'sleeping' => (
-        Icons.bedtime_outlined,
-        'Sleeping',
-        scheme.onSurfaceVariant,
-      ),
-      'waiting' => (
-        Icons.pan_tool_outlined,
-        'Waiting for you',
-        scheme.tertiary,
-      ),
-      'done' => (Icons.check_circle_outline, 'Done', scheme.primary),
-      'error' => (Icons.error_outline, 'Failed', scheme.error),
-      _ => (Icons.schedule, 'Pending', scheme.onSurfaceVariant),
-    };
-    final canExpand = output.isNotEmpty || facts != null || args.isNotEmpty;
-    final labelled = switch (_status) {
-      'done' || 'pending' => false,
-      _ => true,
-    };
-    void toggle() => setState(() => _expanded = !_expanded);
+    final calls = hasComponents
+        ? const <NestedCall>[]
+        : parseNestedCalls(details);
+    final waiting = {for (final a in row.approvals) a.taskId};
+    final statuses = [
+      for (final c in calls) waiting.contains(c.taskId) ? 'approval' : c.status,
+    ];
+    final finished = const {'done', 'error', 'cancelled'}.contains(_status);
+    final candidates = [
+      for (var i = 0; i < calls.length; i++)
+        if (_expanded || !finished || statuses[i] == 'error') i,
+    ];
+    final shown = _allCalls ? candidates : _shownCalls(candidates, statuses);
+    final more = candidates.length - shown.length;
+    final canExpand =
+        output.isNotEmpty ||
+        facts != null ||
+        args.isNotEmpty ||
+        calls.isNotEmpty;
+    void toggle() => setState(() {
+      _expanded = !_expanded;
+      if (!_expanded) _allCalls = false;
+    });
     final header = InkWell(
       onTap: canExpand ? toggle : null,
-      child: LayoutBuilder(
-        builder: (context, constraints) => Row(
-          children: [
-            if (view != null) ...[
-              Icon(
-                toolViewIcon(view.icon),
-                size: 16,
-                color: scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-            ],
-            // The name takes what it needs, up to 60 % of the room left when there is a
-            // summary, which gets the rest.
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth:
-                    math.max(
-                      0,
-                      constraints.maxWidth - (view == null ? 8 : 30),
-                    ) *
-                    (summary.isEmpty ? 1 : 0.6),
-              ),
-              child: Text(
-                view?.displayName ?? name,
-                maxLines: headerLines,
-                overflow: headerOverflow,
-                style: theme.textTheme.labelLarge,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                summary,
-                maxLines: headerLines,
-                overflow: headerOverflow,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
+      child: CompactCallHeader(
+        icon: view == null ? null : toolViewIcon(view.icon),
+        name: view?.displayName ?? name,
+        summary: summary,
+        expanded: _expanded,
       ),
     );
     // The status icon and word and the expand button are PiDroid's; everything else is what
@@ -176,27 +166,7 @@ class _ToolRowState extends State<ToolRow> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 16,
-            height: compactRowHeight,
-            child: Tooltip(
-              message: tip,
-              // A spinner while running, so that a live call stands out from the finished
-              // ones without expanding.
-              child: _status == 'running'
-                  ? Center(
-                      widthFactor: 1,
-                      child: SizedBox.square(
-                        dimension: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: color,
-                        ),
-                      ),
-                    )
-                  : Icon(icon, size: 16, color: color),
-            ),
-          ),
+          CompactStatusIcon(status: _status),
           const SizedBox(width: 8),
           Expanded(
             child: Padding(
@@ -230,6 +200,46 @@ class _ToolRowState extends State<ToolRow> {
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
+                    if (shown.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final i in shown)
+                              NestedCallRow(
+                                key: ValueKey(('call', i)),
+                                call: calls[i],
+                                status: statuses[i],
+                                views: widget.views,
+                              ),
+                            if (more > 0)
+                              InkWell(
+                                onTap: () => setState(() => _allCalls = true),
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    minHeight: compactRowHeight,
+                                    minWidth: double.infinity,
+                                  ),
+                                  padding: const EdgeInsets.only(left: 22),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Show $more more',
+                                        style: theme.textTheme.labelLarge
+                                            ?.copyWith(color: scheme.primary),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                     if (view != null && hasComponents)
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
@@ -243,7 +253,8 @@ class _ToolRowState extends State<ToolRow> {
                             isError: tool?.isError ?? false,
                             detailsJson: details,
                           ),
-                          status: _status,
+                          // A view's `status` says `waiting` for a card too.
+                          status: _status == 'approval' ? 'waiting' : _status,
                           output: output,
                           surfaceKey:
                               view.builtin ||
@@ -280,27 +291,7 @@ class _ToolRowState extends State<ToolRow> {
               ),
             ),
           ),
-          if (labelled)
-            Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: compactRowHeight,
-                  maxWidth: MediaQuery.sizeOf(context).width * 0.3,
-                ),
-                child: Center(
-                  widthFactor: 1,
-                  heightFactor: 1,
-                  // The icon's tooltip already names the status to a screen reader.
-                  child: ExcludeSemantics(
-                    child: Text(
-                      tip,
-                      style: theme.textTheme.labelSmall?.copyWith(color: color),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          CompactStatusLabel(status: _status),
           if (canExpand)
             CompactExpandButton(
               expanded: _expanded,

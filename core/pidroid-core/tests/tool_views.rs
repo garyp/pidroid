@@ -50,8 +50,8 @@ fn embedded_views_valid() {
     assert!(fetch.components_json.is_some(), "{fetch:?}");
 }
 
-/// Plan 2c Task 8: codemode's view lists the script's calls (`details.calls`, a `List` over a
-/// template `ChildList`, A2UI basic catalog v1) under `Run script` with the call count.
+/// Codemode's view is `Run script` with the call count. It has no components, so the chat lists the script's calls
+/// (`details.calls`) as its own nested rows (spec §7.6).
 #[test]
 fn builtin_codemode_view_valid() {
     let all: BTreeMap<String, BTreeMap<String, Value>> =
@@ -61,19 +61,12 @@ fn builtin_codemode_view_valid() {
     check_tool_view(view).unwrap();
     assert_eq!(
         *view,
-        json!({ "displayName": "Run script", "icon": "code", "summary": "{details.callSummary}",
-          "components": [
-            { "id": "root", "component": "List", "children": { "componentId": "call", "path": "/details/calls" } },
-            { "id": "call", "component": "Column", "children": ["head", "args"] },
-            { "id": "head", "component": "Row", "children": ["name", "status"] },
-            { "id": "name", "component": "Text", "text": { "@path": "name" } },
-            { "id": "status", "component": "Text", "text": { "@path": "status" } },
-            { "id": "args", "component": "Text", "text": { "@path": "args" } } ] })
+        json!({ "displayName": "Run script", "icon": "code", "summary": "{details.callSummary}" })
     );
     let views = pidroid_core::a2ui::tool_views();
     let v = views.iter().find(|v| v.tool == "codemode").unwrap();
     assert_eq!((v.ext.as_str(), v.ver.as_str()), ("codemode", "1.0.0"));
-    assert!(v.builtin && v.components_json.is_some(), "{v:?}");
+    assert!(v.builtin && v.components_json.is_none(), "{v:?}");
 }
 
 /// Phase 6b Task 6 (preflight H6): the calendar built-in's four views use the generic `event`
