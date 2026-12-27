@@ -277,7 +277,7 @@ Future<void> answerCustomInput({
 /// before the prompts): each one's `id` for [`run_command`], its `label` (`/review`; when two
 /// extensions register `review`, `/review:1` and `/review:2` in load order), its description
 /// (untrusted text: show it inside `AgentContentFrame`) and its extension. The list the runtime
-/// last reported, also while PiDroid is suspended; empty before PiDroid first starts.
+/// last reported, also while PiDroid is suspended or starting; empty before PiDroid first runs.
 Future<List<UiCommand>> commands() => RustLib.instance.api.crateUiApiCommands();
 
 /// Runs command `id` (a [`UiCommand`]'s) in conversation `conversation_id`, with `args` the text

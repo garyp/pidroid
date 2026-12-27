@@ -104,6 +104,25 @@ void main() {
     );
   });
 
+  testWidgets('a_new_run_row_reads_the_command_labels_again', (tester) async {
+    final gateway = FakeGateway();
+    await pumpRuns(tester, gateway, items: [runItem('5', '9')]);
+    expect(find.text('Ran /review · acme'), findsOneWidget);
+    gateway.nextCommands = const [
+      UiCommand(
+        id: 'acme/review',
+        label: '/review:2',
+        description: '',
+        ext: 'acme',
+      ),
+    ];
+    gateway.conversationController.add(
+      conversation([runItem('5', '9'), runItem('6', '10')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Ran /review:2 · acme'), findsNWidgets(2));
+  });
+
   testWidgets('run_row_shows_cards_and_label', (tester) async {
     final gateway = FakeGateway()
       ..nextCommands = const [

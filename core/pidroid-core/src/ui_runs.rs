@@ -40,7 +40,7 @@
 //! it (`App::run_command`) starts a command run of the extension that registered it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, OpenFlags, OptionalExtension};
@@ -977,30 +977,110 @@ pub const MAX_COMMANDS: usize = 256;
 pub const MAX_COMMAND_DESCRIPTION_CHARS: usize = 200;
 
 /// A command as the runtime reported it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReportedCommand {
     pub ext: String,
     pub name: String,
     pub description: String,
 }
 
-/// The commands the current runtime's extensions registered, as it last reported them
-/// (`ui_commands`): one list per app, shared by every agent it starts
-/// ([`crate::agent::AgentConfig::ext_commands`]), so the `/` sheet lists them while the agent is
-/// suspended. A new runtime starts the list afresh ([`ExtCommands::clear`]). Which extension a
-/// command belongs to is the runtime's report, advisory as the tool table is
-/// ([`crate::ext::ExtTools`]); a command run's own extension is Rust's route record.
+/// The commands the runtime's extensions registered, as it last reported them (`ui_commands`):
+/// one list per app, shared by every agent it starts ([`crate::agent::AgentConfig::ext_commands`]),
+/// so the `/` sheet lists them while the agent is suspended and, stored in a file with the
+/// extensions' load order ([`ExtCommands::stored`]), before it first boots. A new runtime keeps
+/// the list until it reports its own or finishes booting with none. Which extension a command
+/// belongs to is the runtime's report, advisory as the tool table is ([`crate::ext::ExtTools`]);
+/// a command run's own extension is Rust's route record.
 #[derive(Clone, Default)]
-pub struct ExtCommands(Arc<Mutex<Vec<ReportedCommand>>>);
+pub struct ExtCommands(Arc<Mutex<CommandList>>);
+
+#[derive(Default)]
+struct CommandList {
+    commands: Vec<ReportedCommand>,
+    /// The load order of the last boot.
+    order: Vec<String>,
+    /// A runtime is booting: its extensions are still loading.
+    booting: bool,
+    /// What the booting runtime has reported so far. Until it has booted, `commands` also
+    /// keeps an earlier runtime's for the extensions it has not reported.
+    reported: Option<Vec<ReportedCommand>>,
+    path: Option<PathBuf>,
+}
+
+/// What [`ExtCommands::stored`] keeps.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct StoredCommands {
+    commands: Vec<ReportedCommand>,
+    order: Vec<String>,
+}
+
+impl CommandList {
+    /// Best effort: a list that is not stored is only missing until the next boot.
+    fn save(&self) {
+        let Some(path) = &self.path else { return };
+        let stored = StoredCommands {
+            commands: self.commands.clone(),
+            order: self.order.clone(),
+        };
+        let written = serde_json::to_vec(&stored)
+            .map_err(std::io::Error::from)
+            .and_then(|json| {
+                let temp = path.with_extension("tmp");
+                std::fs::write(&temp, json)?;
+                std::fs::rename(&temp, path)
+            });
+        if let Err(e) = written {
+            log::warn!(target: "pidroid::ui", "storing the extension commands: {e}");
+        }
+    }
+}
 
 impl ExtCommands {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<ReportedCommand>> {
+    /// The list stored in file `path`, which later changes are written to. A missing or
+    /// unreadable file holds none.
+    pub fn stored(path: PathBuf) -> Self {
+        let stored: StoredCommands = std::fs::read(&path)
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default();
+        Self(Arc::new(Mutex::new(CommandList {
+            commands: stored.commands,
+            order: stored.order,
+            booting: false,
+            reported: None,
+            path: Some(path),
+        })))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CommandList> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Forgets every command: a new runtime reports its own.
-    pub fn clear(&self) {
-        self.lock().clear();
+    /// A new runtime boots: it reports its own list as its extensions load.
+    pub fn booting(&self) {
+        let mut list = self.lock();
+        list.booting = true;
+        list.reported = None;
+    }
+
+    /// Whether a runtime is between [`ExtCommands::booting`] and [`ExtCommands::booted`].
+    pub fn is_booting(&self) -> bool {
+        self.lock().booting
+    }
+
+    /// The runtime finished loading its extensions, in `load_order`. One that reported no list
+    /// has no commands.
+    pub fn booted(&self, load_order: Vec<String>) {
+        let mut list = self.lock();
+        list.booting = false;
+        list.commands = list.reported.take().unwrap_or_default();
+        list.order = load_order;
+        list.save();
+    }
+
+    /// The load order of the last boot, empty before the first one.
+    pub fn load_order(&self) -> Vec<String> {
+        self.lock().order.clone()
     }
 
     /// Replaces the list with `commands`, the runtime's whole report, checked: every name
@@ -1029,7 +1109,21 @@ impl ExtCommands {
             );
             checked.push(ReportedCommand { description, ..c });
         }
-        *self.lock() = checked;
+        let mut list = self.lock();
+        for c in &checked {
+            if !list.order.contains(&c.ext) {
+                list.order.push(c.ext.clone());
+            }
+        }
+        if list.booting {
+            list.commands
+                .retain(|old| !checked.iter().any(|c| c.ext == old.ext));
+            list.commands.extend(checked.iter().cloned());
+            list.reported = Some(checked);
+        } else {
+            list.commands = checked;
+        }
+        list.save();
         Ok(())
     }
 
@@ -1040,7 +1134,7 @@ impl ExtCommands {
     /// (spec docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md
     /// §5.6). The id is `<ext>/<name>`.
     pub fn list(&self, load_order: &[String]) -> Vec<UiCommand> {
-        let commands = self.lock().clone();
+        let commands = self.lock().commands.clone();
         let listed: Vec<&ReportedCommand> = load_order
             .iter()
             .flat_map(|ext| commands.iter().filter(move |c| &c.ext == ext))
@@ -1074,7 +1168,11 @@ impl ExtCommands {
     pub fn find(&self, id: &str, load_order: &[String]) -> Option<(String, String)> {
         let (ext, name) = id.split_once('/')?;
         let listed = load_order.iter().any(|e| e == ext)
-            && self.lock().iter().any(|c| c.ext == ext && c.name == name);
+            && self
+                .lock()
+                .commands
+                .iter()
+                .any(|c| c.ext == ext && c.name == name);
         listed.then(|| (ext.to_owned(), name.to_owned()))
     }
 }
@@ -1490,5 +1588,33 @@ mod tests {
             .show_input("7", 0, &surface("x"), None, None, 0)
             .unwrap_err()
             .starts_with("invalid"));
+    }
+
+    #[test]
+    fn a_booting_runtime_replaces_the_list_as_it_loads() {
+        let command = |ext: &str| ReportedCommand {
+            ext: ext.into(),
+            name: "go".into(),
+            description: String::new(),
+        };
+        let order = ["a".to_owned(), "b".to_owned()];
+        let exts = |l: &ExtCommands| -> Vec<String> {
+            l.list(&order).into_iter().map(|c| c.ext).collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ext-commands.json");
+        let list = ExtCommands::stored(path.clone());
+        list.replace(vec![command("a"), command("b")]).unwrap();
+
+        list.booting();
+        list.replace(vec![command("a")]).unwrap();
+        assert_eq!(exts(&list), order);
+        assert_eq!(exts(&ExtCommands::stored(path.clone())), order);
+        list.booted(order.to_vec());
+        assert_eq!(exts(&list), ["a"]);
+
+        list.booting();
+        list.booted(order.to_vec());
+        assert!(exts(&ExtCommands::stored(path)).is_empty());
     }
 }

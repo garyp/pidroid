@@ -147,6 +147,10 @@ const commandHandlers = new Map<string, Map<string, CommandSpec>>();
 
 /** The command list Rust last took (`ui_commands`), as JSON; a report goes only when the list changed. */
 let reportedCommands = "[]";
+/** How long after a failed report it is sent again, once per delay. */
+const REPORT_RETRY_MS = [1_000, 10_000, 60_000];
+/** Failed reports since the last one Rust took. */
+let reportFailures = 0;
 /** A report is due at the end of the current job, so one module's registrations go in one report. */
 let reportDue = false;
 
@@ -167,11 +171,18 @@ function reportCommands(): void {
     const json = JSON.stringify(commands);
     if (json === reportedCommands) return;
     reportedCommands = json;
-    hostCall("ui_commands", { commands }).catch(e => {
-      // The next change reports the whole list again.
-      reportedCommands = "";
-      console.warn(`pidroid: the command list was not reported: ${e instanceof Error ? e.message : String(e)}`);
-    });
+    hostCall("ui_commands", { commands }).then(
+      () => {
+        reportFailures = 0;
+      },
+      e => {
+        // The retry, or the next change, reports the whole list again.
+        reportedCommands = "";
+        console.warn(`pidroid: the command list was not reported: ${e instanceof Error ? e.message : String(e)}`);
+        const delay = REPORT_RETRY_MS[reportFailures++];
+        if (delay !== undefined) setTimeout(reportCommands, delay);
+      },
+    );
   });
 }
 

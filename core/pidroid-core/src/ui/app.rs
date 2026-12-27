@@ -239,15 +239,24 @@ impl App {
             .try_read()
             .ok()
             .and_then(|g| g.as_ref().map(|a| a.ext_load_order()))
+            // Partial while a runtime loads its extensions.
+            .filter(|_| !self.cfg.agent.ext_commands.is_booting())
         {
             *order = agent;
+        } else {
+            // No booted runtime to ask: the one that last booted may not have been read yet.
+            for ext in self.cfg.agent.ext_commands.load_order() {
+                if !order.contains(&ext) {
+                    order.push(ext);
+                }
+            }
         }
         order.clone()
     }
 
     /// The commands the extensions registered, as the composer's `/` sheet lists them
-    /// ([`crate::ui_runs::ExtCommands::list`]): those the runtime last reported, also while the
-    /// agent is suspended.
+    /// ([`crate::ui_runs::ExtCommands::list`]): those a runtime last reported, also while the
+    /// agent is suspended or has not booted yet.
     pub fn commands(&self) -> Vec<UiCommand> {
         self.cfg.agent.ext_commands.list(&self.ext_order())
     }
@@ -274,7 +283,7 @@ impl App {
             .cfg
             .agent
             .ext_commands
-            .find(id, &agent.ext_load_order())
+            .find(id, &self.ext_order())
             .ok_or_else(|| AppError::Invalid(NO_COMMAND.into()))?;
         let request = RunRequest::Command {
             ext,
