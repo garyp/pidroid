@@ -71,7 +71,8 @@
       "ext",
       "list",
       "isSpoken",
-      "said"
+      "said",
+      "search"
     ],
     "secrets": [
       "ext",
