@@ -66,6 +66,18 @@
 - Owner decision 36 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
   against it.
 
+## Show only what the situation needs (owner, 2026-12-27)
+
+- As a general UI principle, show only what the user needs for the current situation, and keep irrelevant detail out
+  of the way. What the agent did under the hood (tool calls, their arguments and results, thinking, scripts) must
+  still be easy to reach, so a power user can investigate and check the agent's behaviour whenever they want to.
+- Prefer progressive disclosure: a quiet summary first, the list behind it, the details of one item behind that. Each
+  step is one tap, and nothing is removed, only folded.
+- Folding is for detail, never for what needs the user: approvals, questions, failures and anything waiting on them
+  stay visible without a tap.
+- Owner decision 37 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
+  against it.
+
 ## Dependencies (owner, 2026-11-26)
 
 - **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled
