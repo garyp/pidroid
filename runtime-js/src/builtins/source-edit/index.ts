@@ -79,11 +79,12 @@ function leftOutNote(left: LeftOut): string {
   const keep =
     left.commit === undefined
       ? "Its commit is not in the repository, so tell the user; they can reject the card."
-      : `Its commit is ${left.commit.slice(0, 12)}. Unless the user wants it removed, ` +
+      : `Its commit is ${left.commit}. Unless the user wants it removed, ` +
         (left.waiting
-          ? 'bring its commits and yours onto the newest pidroid-base tag ("After a PiDroid update" in /resources/docs/own-code.md)'
-          : "start a branch from that commit, cherryPick your commits onto it") +
-        " and propose again, which replaces this card.";
+          ? 'bring its commits and yours onto the newest pidroid-base tag as "After a PiDroid update" in ' +
+            "/resources/docs/own-code.md says (it asks the user first), and propose again, which replaces this card. " +
+            "If this warning is still there after that, do not repeat the steps: tell the user what you carried over."
+          : "start a branch from that commit, cherryPick your commits onto it and propose again, which replaces this card.");
   return (
     ` Warning: this proposal does not include an earlier change, ${JSON.stringify(left.description)}, which ${state}. ` +
     `Installing it would remove that change, and the card tells the user so. ${keep}`

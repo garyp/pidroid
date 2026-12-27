@@ -134,12 +134,16 @@ test("a_left_out_change_is_named_with_how_to_keep_it", async () => {
   const installed = await told({ description: 'Louder "beeps"\nnow', waiting: false, commit: "ab".repeat(20) });
   assert.match(installed, /does not include an earlier change, "Louder \\"beeps\\"\\nnow", which is installed/);
   assert.match(installed, /installing it would remove that change/i);
-  assert.match(installed, /Its commit is abababababab\./);
+  assert.match(installed, /Its commit is (ab){20}\./);
   assert.match(installed, /propose again/);
   assert.match(installed, /unless the user wants it removed/i);
   const waiting = await told({ description: "d", waiting: true });
   assert.match(waiting, /waiting to be checked/);
   assert.match(waiting, /not in the repository/);
+  const carried = await told({ description: "d", waiting: true, commit: "cd".repeat(20) });
+  assert.match(carried, /Its commit is (cd){20}\./);
+  assert.match(carried, /pidroid-base tag/);
+  assert.match(carried, /do not repeat the steps/);
   assert.doesNotMatch(await told(undefined), /earlier change/);
 });
 

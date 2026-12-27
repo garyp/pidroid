@@ -604,6 +604,7 @@ async fn the_card_and_the_agent_are_told_which_change_a_proposal_leaves_out() {
             propose("third"),
             propose("fourth"),
             propose("fifth"),
+            propose("sixth"),
         ],
     )
     .await;
@@ -664,6 +665,12 @@ async fn the_card_and_the_agent_are_told_which_change_a_proposal_leaves_out() {
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "More"]);
     let told = step(&agent, 4).await;
-    assert!(told.contains(&theirs[..12]), "{told}");
+    assert!(told.contains(&theirs), "{told}");
+
+    // Building on that commit, as the agent is told to, keeps the change.
+    git(&work, &["checkout", "-q", "-b", "on-theirs", &theirs]);
+    commit_append(dir.path(), FILE, "// and more\n");
+    let told = step(&agent, 5).await;
+    assert_eq!(card_of(&agent).leaves_out, None, "{told}");
     within("close", agent.close()).await.unwrap();
 }
