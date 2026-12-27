@@ -22,8 +22,8 @@ use crate::vfs::path::check_folder;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
-    UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch, UiItem, UiItemKind, UiLive, UiRunOutcome,
-    UiRunRow, UiSlot, UiToolCall,
+    UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch,
+    UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall,
 };
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.

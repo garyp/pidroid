@@ -29,11 +29,12 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
-    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
-    UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
-    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage,
-    UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep,
-    UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiExportFile,
+    UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion,
+    UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink,
+    UiProviderCard, UiQuestion, UiRendererMessage, UiRunNotice, UiSecret, UiSkill, UiSkillFetch,
+    UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
