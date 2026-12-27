@@ -66,7 +66,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
     surface: ["ext", "update", "apply"],
     device: ["ext", "share", "notify", "NotificationTapped", "open", "calendar"],
     html: ["ext", "toText"],
-    conversations: ["ext", "list", "isSpoken", "said"],
+    conversations: ["ext", "list", "isSpoken", "said", "search"],
     secrets: ["ext", "redactSecrets", "redactTitle"],
     model: ["ext", "providerFetch", "providerKey"],
     permissions: ["ext", "netRequest", "fsRequest", "fsFolderRequest", "namedRequest"],
