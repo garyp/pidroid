@@ -612,7 +612,8 @@ mod tests {
     use super::*;
 
     fn slot(header: &str, prefix: &str) -> AuthSlot {
-        AuthSlot { user: None,
+        AuthSlot {
+            user: None,
             header: header.into(),
             prefix: prefix.into(),
         }

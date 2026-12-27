@@ -43,16 +43,17 @@ class _SecretsPageState extends State<SecretsPage> {
     _load();
   }
 
+  /// The fields and the list load apart: the list needs a running agent, and a field does not.
   Future<void> _load() async {
     try {
-      final secrets = await widget.gateway.secrets();
       final declared = await widget.gateway.declaredSecrets();
-      if (mounted) {
-        setState(() {
-          _secrets = secrets;
-          _declared = declared;
-        });
-      }
+      if (mounted) setState(() => _declared = declared);
+    } on UiError catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+    try {
+      final secrets = await widget.gateway.secrets();
+      if (mounted) setState(() => _secrets = secrets);
     } on UiError catch (e) {
       if (mounted) setState(() => _error = e.message);
     }

@@ -15,10 +15,10 @@ use super::candidate::{CandidateReport, SmokeStep};
 use super::derived::Derived;
 use super::overlay::hex_sha256;
 use super::proposal::StagedSource;
-use crate::ext::secrets::{secret_entries, SecretCardEntry};
 use crate::ext::proposal::{
     clean, diff_detail, provider_entries, Change, ProviderCardEntry, MAX_DESCRIPTION_CHARS,
 };
+use crate::ext::secrets::{secret_entries, ExtSecretDecl, SecretCardEntry};
 use std::collections::BTreeMap;
 
 /// Longest file path on the card, in characters.
@@ -146,30 +146,29 @@ pub struct LeftOut {
     pub waiting: bool,
 }
 
-/// The secret entries of the candidate's built-in declarations against the running build's.
+/// The secret entries of the candidate's built-in declarations against the running build's, by name over all the
+/// built-ins: a secret one of them drops while another still declares it is not dropped.
 fn secret_changes(candidate: Option<&Derived>) -> Vec<SecretCardEntry> {
     let Some(new) = candidate else {
         return Vec::new();
     };
-    let old = super::derived::current();
-    let mut names: Vec<&String> = old.secrets.keys().chain(new.secrets.keys()).collect();
-    names.sort();
-    names.dedup();
-    let none = Vec::new();
-    let mut entries: Vec<SecretCardEntry> = names
-        .into_iter()
-        .flat_map(|n| {
-            secret_entries(
-                old.secrets.get(n).unwrap_or(&none),
-                Some(RUNNING_CODE),
-                new.secrets.get(n).unwrap_or(&none),
-            )
-        })
-        .filter(|e| e.change != Change::Same)
-        .collect();
-    // Two built-ins that declare one secret alike say it once.
-    entries.dedup_by(|a, b| a.decl == b.decl && a.change == b.change);
-    entries
+    let by_name = |d: &Derived| -> Vec<ExtSecretDecl> {
+        d.secrets
+            .values()
+            .flatten()
+            .map(|s| (s.name.clone(), s.clone()))
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+            .collect()
+    };
+    secret_entries(
+        &by_name(&super::derived::current()),
+        Some(RUNNING_CODE),
+        &by_name(new),
+    )
+    .into_iter()
+    .filter(|e| e.change != Change::Same)
+    .collect()
 }
 
 /// What the running code calls itself in a provider entry's `Changed from …` line.

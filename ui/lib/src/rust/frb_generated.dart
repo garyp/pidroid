@@ -4777,7 +4777,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       usedBy: dco_decode_list_String(arr[5]),
       builtin: dco_decode_bool(arr[6]),
       saved: dco_decode_bool(arr[7]),
-      savedElsewhere: dco_decode_opt_String(arr[8]),
+      savedNote: dco_decode_opt_String(arr[8]),
     );
   }
 
@@ -7248,7 +7248,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_usedBy = sse_decode_list_String(deserializer);
     var var_builtin = sse_decode_bool(deserializer);
     var var_saved = sse_decode_bool(deserializer);
-    var var_savedElsewhere = sse_decode_opt_String(deserializer);
+    var var_savedNote = sse_decode_opt_String(deserializer);
     return UiDeclaredSecret(
       name: var_name,
       label: var_label,
@@ -7258,7 +7258,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       usedBy: var_usedBy,
       builtin: var_builtin,
       saved: var_saved,
-      savedElsewhere: var_savedElsewhere,
+      savedNote: var_savedNote,
     );
   }
 
@@ -9848,7 +9848,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_String(self.usedBy, serializer);
     sse_encode_bool(self.builtin, serializer);
     sse_encode_bool(self.saved, serializer);
-    sse_encode_opt_String(self.savedElsewhere, serializer);
+    sse_encode_opt_String(self.savedNote, serializer);
   }
 
   @protected

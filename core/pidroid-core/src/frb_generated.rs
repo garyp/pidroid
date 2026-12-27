@@ -5473,7 +5473,7 @@ impl SseDecode for crate::ui::api::types::UiDeclaredSecret {
         let mut var_usedBy = <Vec<String>>::sse_decode(deserializer);
         let mut var_builtin = <bool>::sse_decode(deserializer);
         let mut var_saved = <bool>::sse_decode(deserializer);
-        let mut var_savedElsewhere = <Option<String>>::sse_decode(deserializer);
+        let mut var_savedNote = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiDeclaredSecret {
             name: var_name,
             label: var_label,
@@ -5483,7 +5483,7 @@ impl SseDecode for crate::ui::api::types::UiDeclaredSecret {
             used_by: var_usedBy,
             builtin: var_builtin,
             saved: var_saved,
-            saved_elsewhere: var_savedElsewhere,
+            saved_note: var_savedNote,
         };
     }
 }
@@ -7471,7 +7471,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiDeclaredSecret {
             self.used_by.into_into_dart().into_dart(),
             self.builtin.into_into_dart().into_dart(),
             self.saved.into_into_dart().into_dart(),
-            self.saved_elsewhere.into_into_dart().into_dart(),
+            self.saved_note.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10201,7 +10201,7 @@ impl SseEncode for crate::ui::api::types::UiDeclaredSecret {
         <Vec<String>>::sse_encode(self.used_by, serializer);
         <bool>::sse_encode(self.builtin, serializer);
         <bool>::sse_encode(self.saved, serializer);
-        <Option<String>>::sse_encode(self.saved_elsewhere, serializer);
+        <Option<String>>::sse_encode(self.saved_note, serializer);
     }
 }
 

@@ -107,7 +107,8 @@ impl ExtProviderDecl {
         Some(SecretBinding {
             name: crate::providers::secret_name(&self.id),
             origins: key.origins.clone(),
-            auths: vec![AuthSlot { user: None,
+            auths: vec![AuthSlot {
+                user: None,
                 header: key.header.clone(),
                 prefix: key.prefix.clone(),
             }],
@@ -532,7 +533,8 @@ mod tests {
         assert_eq!(binding.origins, ["https://inference.tinfoil.sh"]);
         assert_eq!(
             binding.auths,
-            [AuthSlot { user: None,
+            [AuthSlot {
+                user: None,
                 header: "authorization".into(),
                 prefix: "Bearer ".into()
             }]

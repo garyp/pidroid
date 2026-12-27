@@ -1104,8 +1104,8 @@ pub struct UiDeclaredSecret {
     pub used_by: Vec<String>,
     pub builtin: bool,
     pub saved: bool,
-    /// Where the saved value goes, when that is not where the declaration says.
-    pub saved_elsewhere: Option<String>,
+    /// What to say when the saved value is not sent as the declaration says.
+    pub saved_note: Option<String>,
 }
 
 /// A custom provider as Settings → Providers saves it ([`crate::app::App::save_custom_provider`]).

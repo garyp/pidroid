@@ -885,7 +885,8 @@ mod tests {
         SecretBinding {
             name: name.into(),
             origins: vec![origin.into()],
-            auths: vec![crate::egress::AuthSlot { user: None,
+            auths: vec![crate::egress::AuthSlot {
+                user: None,
                 header: "authorization".into(),
                 prefix: "Bearer ".into(),
             }],

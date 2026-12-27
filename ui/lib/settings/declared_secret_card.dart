@@ -79,11 +79,9 @@ class _DeclaredSecretCardState extends State<DeclaredSecretCard> {
             const SizedBox(height: 4),
             Text('Used by the ${_names(secret.usedBy)} $extensions'),
             Text('Sent only to ${secret.hosts}'),
-            if (secret.savedElsewhere case final elsewhere?)
+            if (secret.savedNote case final note?)
               Text(
-                'Where this is sent has changed. Your saved value still goes '
-                'only to $elsewhere. Enter it again to send it to '
-                '${secret.hosts}.',
+                note,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               )
             else if (secret.saved)

@@ -19,7 +19,7 @@ const github = UiDeclaredSecret(
   saved: false,
 );
 
-UiDeclaredSecret weather({bool saved = false, String? savedElsewhere}) =>
+UiDeclaredSecret weather({bool saved = false, String? savedNote}) =>
     UiDeclaredSecret(
       name: 'weather-key',
       label: 'Weather key',
@@ -28,7 +28,7 @@ UiDeclaredSecret weather({bool saved = false, String? savedElsewhere}) =>
       usedBy: const ['weather'],
       builtin: false,
       saved: saved,
-      savedElsewhere: savedElsewhere,
+      savedNote: savedNote,
     );
 
 void main() {
@@ -109,15 +109,10 @@ void main() {
   testWidgets('a_changed_destination_asks_for_the_value_again', (tester) async {
     final gateway = FakeGateway()
       ..nextDeclaredSecrets = [
-        weather(saved: true, savedElsewhere: 'old.weather.example'),
+        weather(saved: true, savedNote: 'Enter it again.'),
       ];
     await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
-    expect(
-      find.textContaining(
-        'Your saved value still goes only to old.weather.example.',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Enter it again.'), findsOneWidget);
     expect(find.textContaining('A value is saved.'), findsNothing);
   });
 
@@ -160,5 +155,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(refusal), findsOneWidget);
     expect(gateway.savedSecrets, isEmpty);
+  });
+
+  testWidgets('the_field_is_offered_while_the_list_cannot_load', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextDeclaredSecrets = const [github]
+      ..failOn['secrets'] = const UiError(
+        code: 'not_running',
+        message: 'PiDroid is not running.',
+      );
+    await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
+    expect(find.text('GitHub token'), findsOneWidget);
+    expect(find.text('PiDroid is not running.'), findsOneWidget);
   });
 }

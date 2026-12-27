@@ -181,7 +181,8 @@ struct InitConfig {
 /// github.com's two origins rewritten to `to`. Egress honours only a loopback target.
 #[cfg(feature = "test-hooks")]
 fn github_mock_rewrites(to: &str) -> [(String, String); 2] {
-    ["https://api.github.com", "https://github.com"].map(|origin| (origin.to_string(), to.to_string()))
+    ["https://api.github.com", "https://github.com"]
+        .map(|origin| (origin.to_string(), to.to_string()))
 }
 
 /// Installs the core unless one runs (then returns its status). Opens the key file on the

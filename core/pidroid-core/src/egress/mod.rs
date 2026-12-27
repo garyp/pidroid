@@ -190,8 +190,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use secrets::Claim;
 pub use secrets::{
-    check_and_substitute, key_note_names, keys_note, AuthSlot, BASIC_PREFIX, PreparedHeader, PreparedRequest,
-    SecretBinding, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
+    check_and_substitute, key_note_names, keys_note, AuthSlot, PreparedHeader, PreparedRequest,
+    SecretBinding, BASIC_PREFIX, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
 };
 pub(crate) use secrets::{token_kind, TokenKind};
 pub use ssrf::{is_blocked, SsrfBlockedError};
@@ -2801,7 +2801,8 @@ mod tests {
         SecretBinding {
             name: name.into(),
             origins: vec![origin.into()],
-            auths: vec![AuthSlot { user: None,
+            auths: vec![AuthSlot {
+                user: None,
                 header: "authorization".into(),
                 prefix: "Bearer ".into(),
             }],

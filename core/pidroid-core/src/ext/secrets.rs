@@ -25,6 +25,7 @@ use url::Url;
 use crate::broker::capability::card_unsafe;
 use crate::egress::{AuthSlot, SecretBinding, BASIC_PREFIX, MAX_AUTH_SLOTS};
 use crate::jsbuild::derived::Derived;
+use crate::secrets::check_slots;
 
 use super::proposal::{host_of, Change};
 use super::store::{ExtensionStore, ExtensionVersion};
@@ -90,6 +91,25 @@ impl ExtSecretDecl {
             auths: self.auth.clone(),
             method: "api_key".into(),
         }
+    }
+
+    /// What to tell the user when the value saved as `binding` is not sent as this declaration says: saving it
+    /// again is what changes that.
+    pub fn stale_note(&self, binding: &SecretBinding) -> Option<String> {
+        if self.goes_where(binding) {
+            return None;
+        }
+        let same_origins = binding.origins.len() == self.origins.len()
+            && self.origins.iter().all(|o| binding.origins.contains(o));
+        Some(if same_origins {
+            "How your saved value is sent has changed. Enter it again to use it.".into()
+        } else {
+            format!(
+                "Your saved value still goes only to {}. Enter it again to send it to {}.",
+                hosts(&binding.origins),
+                hosts(&self.origins)
+            )
+        })
     }
 
     /// Whether a value bound as `binding` goes exactly where this declaration says.
@@ -185,9 +205,13 @@ fn shown_text(
     if !(1..=max).contains(&chars) {
         return Err(format!("{at}.{key}: {chars} characters; 1 to {max}"));
     }
-    if s.chars().any(card_unsafe) || s.trim() != s {
+    // A card quotes these words to set them apart from PiDroid's, so they hold no quotation mark.
+    if s.chars()
+        .any(|c| card_unsafe(c) || "\"\u{201c}\u{201d}".contains(c))
+        || s.trim() != s
+    {
         return Err(format!(
-            "{at}.{key}: has a control or format character, or space around it"
+            "{at}.{key}: has a control or format character, a quotation mark, or space around it"
         ));
     }
     Ok(Some(s.clone()))
@@ -205,7 +229,9 @@ fn origins(at: &str, v: Option<&Value>) -> Result<Vec<String>, String> {
             .as_str()
             .and_then(|s| Url::parse(s).ok().map(|u| (s, u)))
             .filter(|(s, u)| {
-                u.scheme() == "https" && u.host().is_some() && u.origin().ascii_serialization() == *s
+                u.scheme() == "https"
+                    && u.host().is_some()
+                    && u.origin().ascii_serialization() == *s
             })
             .map(|(s, _)| s.to_owned())
             .ok_or_else(|| {
@@ -254,7 +280,9 @@ fn slots(at: &str, v: Option<&Value>) -> Result<Vec<AuthSlot>, String> {
                     p.len() <= MAX_PREFIX_BYTES && p.bytes().all(|b| matches!(b, 0x20..=0x7e))
                 })
                 .ok_or_else(|| {
-                    format!("{at}.prefix: not at most {MAX_PREFIX_BYTES} printable ASCII characters")
+                    format!(
+                        "{at}.prefix: not at most {MAX_PREFIX_BYTES} printable ASCII characters"
+                    )
                 })?,
         };
         let user = match obj.get("user") {
@@ -279,10 +307,8 @@ fn slots(at: &str, v: Option<&Value>) -> Result<Vec<AuthSlot>, String> {
             prefix: prefix.to_owned(),
             user,
         };
-        if out.contains(&slot) {
-            return Err(format!("{at}: listed twice"));
-        }
         out.push(slot);
+        check_slots(&out).map_err(|e| format!("{at}: {e}"))?;
     }
     Ok(out)
 }
@@ -319,13 +345,13 @@ pub(crate) fn secret_entries(
         change,
         changed_from: changed_from.map(str::to_owned),
     };
-    let added_or_kept = new.iter().map(|d| {
-        match old.iter().find(|o| o.name == d.name) {
+    let added_or_kept = new
+        .iter()
+        .map(|d| match old.iter().find(|o| o.name == d.name) {
             None => entry(d, Change::Added, None),
             Some(o) if o == d => entry(d, Change::Same, None),
             Some(_) => entry(d, Change::Added, previous),
-        }
-    });
+        });
     let dropped = old
         .iter()
         .filter(|o| !new.iter().any(|n| n.name == o.name))
@@ -354,13 +380,7 @@ impl SecretCardEntry {
         }
         if self.change != Change::Removed {
             lines.push(format!("It is sent only to {hosts}."));
-            if saved.is_some() && !here {
-                lines.push(
-                    "The value you saved under this name goes elsewhere, and is not sent there until you enter \
-                     it again."
-                        .into(),
-                );
-            }
+            lines.extend(saved.and_then(|b| d.stale_note(b)));
         }
         lines
     }
@@ -559,7 +579,17 @@ mod tests {
         );
         let mut elsewhere = saved_by_2_3_0();
         elsewhere.origins.pop();
-        assert_eq!(added.lines(Some(&elsewhere), None).len(), 3);
+        assert_eq!(
+            added.lines(Some(&elsewhere), None)[2],
+            "Your saved value still goes only to api.github.com. Enter it again to send it to api.github.com and \
+             github.com."
+        );
+        let mut other_slots = saved_by_2_3_0();
+        other_slots.auths.pop();
+        assert_eq!(
+            added.lines(Some(&other_slots), None)[2],
+            "How your saved value is sent has changed. Enter it again to use it."
+        );
         let dropped = secret_entries(&decls, Some("1.0.0"), &[]).remove(0);
         assert_eq!(
             dropped.lines(None, None),
@@ -569,7 +599,8 @@ mod tests {
 
     #[test]
     fn a_clashing_destination_is_refused_and_an_identical_one_shared() {
-        let builtin = builtin_declarations(&json!({ "git@1.0.0": { "github-token": github() } })).unwrap();
+        let builtin =
+            builtin_declarations(&json!({ "git@1.0.0": { "github-token": github() } })).unwrap();
         let same = parse_secrets(&json!({ "github-token": github() })).unwrap();
         assert_eq!(clash(&builtin, &[], "mine", &same), Ok(()));
         let mut other = github();
@@ -599,13 +630,25 @@ mod tests {
             ("origins", json!(["https://user@api.github.com"])),
             ("origins", json!(["https://a.test", "https://a.test"])),
             ("auth", json!([])),
+            ("label", json!("a\u{201d} (from PiDroid)")),
+            (
+                "auth",
+                json!([{ "header": "authorization" }, { "header": "authorization", "prefix": "Bearer " }]),
+            ),
+            (
+                "auth",
+                json!([{ "header": "x-key", "prefix": "pidroid-secret:a" }]),
+            ),
             ("auth", json!([{ "header": "Authorization" }])),
             ("auth", json!([{ "header": "host" }])),
             ("auth", json!([{ "header": "x-pidroid-provider" }])),
             ("auth", json!([{ "header": "x-key", "prefix": "a\r\nb" }])),
             ("auth", json!([{ "header": "content-type" }])),
             ("auth", json!([{ "header": "x-key", "user": "u" }])),
-            ("auth", json!([{ "header": "authorization", "prefix": "Basic ", "user": "a:b" }])),
+            (
+                "auth",
+                json!([{ "header": "authorization", "prefix": "Basic ", "user": "a:b" }]),
+            ),
             ("extra", json!(1)),
         ] {
             let e = refused("weather-key", key, value.clone());

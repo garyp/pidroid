@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::egress::{origin_of, SecretBinding, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER};
+use crate::egress::{origin_of, AuthSlot, SecretBinding, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 
 #[cfg(target_os = "android")]
@@ -678,25 +678,8 @@ fn validate(b: &SecretBinding, value: &str, local_network: bool) -> Result<(), S
             b.auths.len()
         ));
     }
-    for (i, slot) in b.auths.iter().enumerate() {
-        if HeaderName::from_bytes(slot.header.as_bytes()).is_err() {
-            return invalid(format!("header {:?} is not a header name", slot.header));
-        }
-        // Two slots may share a header only when neither prefix starts the other, so a header value
-        // matches at most one slot (`Bearer ` beside `Basic `).
-        if b.auths[..i].iter().any(|s| {
-            s.header.eq_ignore_ascii_case(&slot.header)
-                && (s.prefix.starts_with(&slot.prefix) || slot.prefix.starts_with(&s.prefix))
-        }) {
-            return invalid(format!(
-                "header {:?} is in two slots with overlapping prefixes",
-                slot.header
-            ));
-        }
-        if slot.prefix.contains(PLACEHOLDER_MARKER) || HeaderValue::from_str(&slot.prefix).is_err()
-        {
-            return invalid(format!("prefix {:?} is not allowed", slot.prefix));
-        }
+    check_slots(&b.auths).map_err(SecretError::InvalidBinding)?;
+    for slot in &b.auths {
         if value.trim().is_empty()
             || HeaderValue::from_str(&format!("{}{value}", slot.prefix)).is_err()
         {
@@ -704,6 +687,31 @@ fn validate(b: &SecretBinding, value: &str, local_network: bool) -> Result<(), S
                 "the value of {:?} is blank or not a valid header value",
                 b.name
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses header slots egress could not apply as written.
+pub(crate) fn check_slots(auths: &[AuthSlot]) -> Result<(), String> {
+    for (i, slot) in auths.iter().enumerate() {
+        if HeaderName::from_bytes(slot.header.as_bytes()).is_err() {
+            return Err(format!("header {:?} is not a header name", slot.header));
+        }
+        // Two slots may share a header only when neither prefix starts the other, so a header value
+        // matches at most one slot (`Bearer ` beside `Basic `).
+        if auths[..i].iter().any(|s| {
+            s.header.eq_ignore_ascii_case(&slot.header)
+                && (s.prefix.starts_with(&slot.prefix) || slot.prefix.starts_with(&s.prefix))
+        }) {
+            return Err(format!(
+                "header {:?} is in two slots with overlapping prefixes",
+                slot.header
+            ));
+        }
+        if slot.prefix.contains(PLACEHOLDER_MARKER) || HeaderValue::from_str(&slot.prefix).is_err()
+        {
+            return Err(format!("prefix {:?} is not allowed", slot.prefix));
         }
     }
     Ok(())

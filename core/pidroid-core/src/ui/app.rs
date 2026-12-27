@@ -16,8 +16,8 @@ use crate::broker::capability::card_unsafe;
 use crate::broker::capability::Mode;
 use crate::broker::Request;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
-use crate::egress::SecretBinding;
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
+use crate::egress::SecretBinding;
 use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
 use crate::media::{MediaError, MediaKind};
@@ -29,9 +29,9 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
-    UiConversationMeta, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
+    UiConversationMeta, UiDeclaredSecret, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
     UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
-    UiDeclaredSecret, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiRendererMessage, UiRunNotice,
+    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiRendererMessage, UiRunNotice,
     UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal,
     UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
@@ -2346,9 +2346,7 @@ impl App {
                 UiDeclaredSecret {
                     hosts: crate::ext::secrets::hosts(&s.decl.origins),
                     saved: binding.is_some(),
-                    saved_elsewhere: binding
-                        .filter(|b| !s.decl.goes_where(b))
-                        .map(|b| crate::ext::secrets::hosts(&b.origins)),
+                    saved_note: binding.and_then(|b| s.decl.stale_note(b)),
                     name: s.decl.name,
                     label: s.decl.label,
                     hint: s.decl.hint,
@@ -2874,7 +2872,10 @@ impl App {
             notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
             extensions: proposals,
             skills: agent.skills().proposals(),
-            source: agent.source_proposals().card().map(|c| source_view(&c, &secrets)),
+            source: agent
+                .source_proposals()
+                .card()
+                .map(|c| source_view(&c, &secrets)),
         };
         self.inbox.send_replace(Arc::new(inbox));
         let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();

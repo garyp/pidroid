@@ -1214,7 +1214,8 @@ fn seed_conversation(core: &Core, a: SeedArgs) -> Result<Value, String> {
         let binding = crate::egress::SecretBinding {
             name: SEED_SECRET.into(),
             origins: vec![SEED_SECRET_ORIGIN.into()],
-            auths: vec![crate::egress::AuthSlot { user: None,
+            auths: vec![crate::egress::AuthSlot {
+                user: None,
                 header: "x-api-key".into(),
                 prefix: String::new(),
             }],

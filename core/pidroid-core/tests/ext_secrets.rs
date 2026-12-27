@@ -95,8 +95,8 @@ async fn declared_secrets_share_clash_move_and_leave() {
     assert_eq!(weather.used_by, ["weather"]);
     assert!(weather.saved && !weather.builtin);
     assert_eq!(
-        weather.saved_elsewhere.as_deref(),
-        Some("api.weather.example")
+        weather.saved_note.as_deref(),
+        Some("Your saved value still goes only to api.weather.example. Enter it again to send it to elsewhere.example.")
     );
     // Saving again moves it.
     app.set_declared_secret("weather-key", TEST_KEY, &[MOVED.to_owned()])
@@ -104,7 +104,7 @@ async fn declared_secrets_share_clash_move_and_leave() {
         .unwrap();
     let declared = app.declared_secrets().await.unwrap();
     let weather = declared.iter().find(|s| s.name == "weather-key").unwrap();
-    assert_eq!(weather.saved_elsewhere, None);
+    assert_eq!(weather.saved_note, None);
     app.shutdown().await.unwrap();
 
     // Turned off, nothing offers a field, and the value stays stored for the Secrets list to remove.

@@ -55,7 +55,8 @@ impl ApiPreset {
             | Self::OpenRouterChatImages => ("authorization", "Bearer "),
             Self::GoogleGenerativeAi => ("x-goog-api-key", ""),
         };
-        AuthSlot { user: None,
+        AuthSlot {
+            user: None,
             header: header.into(),
             prefix: prefix.into(),
         }

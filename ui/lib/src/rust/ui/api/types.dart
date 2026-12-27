@@ -992,8 +992,8 @@ class UiDeclaredSecret {
   final bool builtin;
   final bool saved;
 
-  /// Where the saved value goes, when that is not where the declaration says.
-  final String? savedElsewhere;
+  /// What to say when the saved value is not sent as the declaration says.
+  final String? savedNote;
 
   const UiDeclaredSecret({
     required this.name,
@@ -1004,7 +1004,7 @@ class UiDeclaredSecret {
     required this.usedBy,
     required this.builtin,
     required this.saved,
-    this.savedElsewhere,
+    this.savedNote,
   });
 
   @override
@@ -1017,7 +1017,7 @@ class UiDeclaredSecret {
       usedBy.hashCode ^
       builtin.hashCode ^
       saved.hashCode ^
-      savedElsewhere.hashCode;
+      savedNote.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1032,7 +1032,7 @@ class UiDeclaredSecret {
           usedBy == other.usedBy &&
           builtin == other.builtin &&
           saved == other.saved &&
-          savedElsewhere == other.savedElsewhere;
+          savedNote == other.savedNote;
 }
 
 /// A device source with an Android runtime permission, one row of Settings → Device access

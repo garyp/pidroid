@@ -211,7 +211,7 @@ async fn a_declared_secret_is_sealed_without_an_agent() {
     .unwrap();
     let github = app.declared_secrets().await.unwrap().remove(0);
     assert!(github.saved);
-    assert_eq!(github.saved_elsewhere, None);
+    assert_eq!(github.saved_note, None);
     let sealed = DataDir::open(dir.path().to_path_buf())
         .unwrap()
         .secrets_file();
