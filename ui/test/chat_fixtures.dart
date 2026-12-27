@@ -127,6 +127,7 @@ UiLive live({
   streamingThinking: streamingThinking,
   retryAtMs: retryAtMs,
   failure: failure,
+  waiting: const [],
   slots: slots,
   agent: agent,
   loaded: loaded,

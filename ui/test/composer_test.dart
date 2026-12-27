@@ -240,6 +240,7 @@ void main() {
     expect(find.widgetWithText(InputChip, 'a.txt'), findsOneWidget);
   });
 
+  // A refused message goes back before what was typed since: neither is lost.
   testWidgets('refusal_keeps_newer_text', (tester) async {
     final gateway = FakeGateway()
       ..hold = Completer<void>()
@@ -251,7 +252,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'second');
     gateway.hold!.complete();
     await tester.pump();
-    expect(composerText(tester).text, 'second');
+    expect(composerText(tester).text, 'first\n\nsecond');
   });
 
   testWidgets('text_survives_settings', (tester) async {
@@ -911,7 +912,8 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pump();
     expect(gateway.calls, contains('submit(hello)'));
-    expect(find.byTooltip('Send'), findsNothing);
+    // Send stays: what is sent now waits for the reply.
+    expect(find.byTooltip('Send'), findsOneWidget);
     expect(find.byTooltip('Stop'), findsOneWidget);
     expect(find.byIcon(Icons.stop), findsOneWidget);
     await tester.tap(find.byTooltip('Stop'));

@@ -366,6 +366,19 @@ abstract interface class Gateway {
   /// then returns [UiSubmitStatus.stopped] (or, after a discard, throws). Idle: no-op.
   Future<void> stopTurn({required String conversationId});
 
+  /// Withdraws waiting message [sendId] ([UiWaiting.id]); false when it has already been sent.
+  Future<bool> takeBack(String conversationId, String sendId);
+
+  /// The withdrawn messages of [conversationId] its draft does not hold yet, in send order.
+  Future<List<UiReturnedSend>> returnedSends(String conversationId);
+
+  /// Stores [draft], which now holds the returned messages [ids].
+  Future<void> takeReturned(
+    String conversationId,
+    UiDraft draft,
+    List<String> ids,
+  );
+
   /// Retries conversation [conversationId]'s failed run (`UiLive.failure`) and waits until it
   /// is answered or parks. Throws [UiError] (`invalid`: busy, or nothing to retry;
   /// `model_unavailable` as [submit]).
