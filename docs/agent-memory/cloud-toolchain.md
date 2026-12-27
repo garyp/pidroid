@@ -1,7 +1,7 @@
 ---
 name: Cloud session toolchain gaps
 description: Android SDK missing: run `mise run setup-android`; nextest and deny may be missing; add the Maven mirror init script before any Android build
-last-checked: 2026-12-23
+last-checked: 2026-12-27
 ---
 
 - A fresh cloud container may have no Android SDK. Then `scripts/test.sh` stops at "the Android SDK and NDK ... is not
@@ -62,3 +62,7 @@ last-checked: 2026-12-23
 - `mise exec` tries to install any missing tool first; nextest comes from GitHub's API, which can answer 403 here, and
   the command then fails before it runs. Set `MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0` to run with the tools
   already installed (e.g. for `scripts/emulator-selftest.sh`).
+- Robolectric downloads its `android-all` jar from Maven Central itself, past the Gradle mirror, so a Kotlin test class
+  can fail with `AssertionError at MavenArtifactFetcher`. A second init script in `~/.gradle/init.d/` sets it for tests:
+  `allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url",
+  "https://maven-central.storage-download.googleapis.com/maven2/" } }` (confirmed 2026-12-27).
