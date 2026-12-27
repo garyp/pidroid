@@ -1559,6 +1559,7 @@ async fn ask_user_is_answered_after_a_restart() {
     let question = asked(dir.path(), &app).await;
     assert_eq!(question.ext, "ask-user");
     assert_eq!(question.asker, "Assistant");
+    assert!(question.from_tool);
     let listed = read_questions(&policy_db(dir.path())).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].conversation_id, FIRST);

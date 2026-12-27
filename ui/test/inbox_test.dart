@@ -118,6 +118,7 @@ UiQuestion colourQuestion() => UiQuestion(
     runId: '7',
     ext: 'ask-user',
     asker: 'Assistant',
+    fromTool: false,
     n: 1,
     catalogId:
         'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',

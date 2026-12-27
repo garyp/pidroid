@@ -5391,6 +5391,7 @@ impl SseDecode for crate::ui::api::types::UiCustomInput {
         let mut var_runId = <String>::sse_decode(deserializer);
         let mut var_ext = <String>::sse_decode(deserializer);
         let mut var_asker = <String>::sse_decode(deserializer);
+        let mut var_fromTool = <bool>::sse_decode(deserializer);
         let mut var_n = <u32>::sse_decode(deserializer);
         let mut var_catalogId = <String>::sse_decode(deserializer);
         let mut var_componentsJson = <String>::sse_decode(deserializer);
@@ -5400,6 +5401,7 @@ impl SseDecode for crate::ui::api::types::UiCustomInput {
             run_id: var_runId,
             ext: var_ext,
             asker: var_asker,
+            from_tool: var_fromTool,
             n: var_n,
             catalog_id: var_catalogId,
             components_json: var_componentsJson,
@@ -7396,6 +7398,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiCustomInput {
             self.run_id.into_into_dart().into_dart(),
             self.ext.into_into_dart().into_dart(),
             self.asker.into_into_dart().into_dart(),
+            self.from_tool.into_into_dart().into_dart(),
             self.n.into_into_dart().into_dart(),
             self.catalog_id.into_into_dart().into_dart(),
             self.components_json.into_into_dart().into_dart(),
@@ -10219,6 +10222,7 @@ impl SseEncode for crate::ui::api::types::UiCustomInput {
         <String>::sse_encode(self.run_id, serializer);
         <String>::sse_encode(self.ext, serializer);
         <String>::sse_encode(self.asker, serializer);
+        <bool>::sse_encode(self.from_tool, serializer);
         <u32>::sse_encode(self.n, serializer);
         <String>::sse_encode(self.catalog_id, serializer);
         <String>::sse_encode(self.components_json, serializer);

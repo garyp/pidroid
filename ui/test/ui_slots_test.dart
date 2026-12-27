@@ -54,6 +54,7 @@ UiSlots slotsOf({
 /// Run 7's first dialog: a title and one `Green` button whose action is `select`.
 UiCustomInput greenDialog() => UiCustomInput(
   asker: 'asker',
+  fromTool: false,
   runId: '7',
   ext: 'asker',
   n: 1,
@@ -674,6 +675,31 @@ void main() {
     expect(gateway.calls, ['answerCustomInput(7, 1, null)']);
   });
 
+  testWidgets('back_leaves_a_tool_question_waiting', (tester) async {
+    final gateway = await onChat(tester);
+    final dialog = greenDialog();
+    gateway.emitSlots(
+      slotsOf(
+        customInput: UiCustomInput(
+          runId: dialog.runId,
+          ext: dialog.ext,
+          asker: dialog.asker,
+          fromTool: true,
+          n: dialog.n,
+          catalogId: dialog.catalogId,
+          componentsJson: dialog.componentsJson,
+          dataJson: dialog.dataJson,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, isNot(contains('answerCustomInput(7, 1, null)')));
+    // Back left Chat for Home, as with no dialog.
+    expect(find.text('Green'), findsNothing);
+  });
+
   // Spec §5.6: Stop cancels the conversation's runs, so it is there while one is live, beside
   // Send with no send running.
   testWidgets('stop_shows_while_a_run_is_live', (tester) async {
@@ -799,6 +825,7 @@ void main() {
 /// Run 7's first dialog: a `select` of [count] options, `Option 0` to `Option <count - 1>`.
 UiCustomInput longSelect(int count) => UiCustomInput(
   asker: 'asker',
+  fromTool: false,
   runId: '7',
   ext: 'asker',
   n: 1,

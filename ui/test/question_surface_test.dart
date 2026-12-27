@@ -19,6 +19,7 @@ void main() {
                 runId: '1',
                 ext: 'ask-user',
                 asker: 'Assistant',
+                fromTool: false,
                 n: 1,
                 catalogId: surface.catalogId,
                 componentsJson: surface.componentsJson,
@@ -37,5 +38,20 @@ void main() {
     expect(find.text('Which colour?'), findsOneWidget);
     expect(find.text('red'), findsOneWidget);
     expect(find.text('Send'), findsOneWidget);
+
+    OutlinedButton send() => tester.widget<OutlinedButton>(
+      find.ancestor(
+        of: find.text('Send'),
+        matching: find.byType(OutlinedButton),
+      ),
+    );
+    expect(send().onPressed, isNull);
+    await tester.enterText(find.byType(TextField), '  ');
+    await tester.pump();
+    expect(send().onPressed, isNull);
+    expect(find.text('This field is required.'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'blue');
+    await tester.pump();
+    expect(send().onPressed, isNotNull);
   });
 }

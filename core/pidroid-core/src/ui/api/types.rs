@@ -90,6 +90,9 @@ pub struct UiCustomInput {
     /// Who the header says asks: `ext`, or the name a built-in gives itself
     /// (`pidroid.askerName`).
     pub asker: String,
+    /// Whether a tool call asks (a question) and not an extension run (a dialog): Back leaves a
+    /// question waiting.
+    pub from_tool: bool,
     /// The dialog's number in the run (1 for its first).
     pub n: u32,
     pub catalog_id: String,

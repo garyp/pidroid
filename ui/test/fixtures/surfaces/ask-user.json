@@ -74,7 +74,21 @@
       }
      }
     }
-   }
+   },
+   "checks": [
+    {
+     "condition": {
+      "@call": "regex",
+      "args": {
+       "value": {
+        "@path": "/value"
+       },
+       "pattern": "\\S"
+      }
+     },
+     "message": " "
+    }
+   ]
   },
   {
    "id": "send_label",

@@ -223,7 +223,8 @@ Widget _buildButton(
     _ => OutlinedButton(onPressed: onPressed, child: label),
   };
   final reason = props.isValid ? null : props.validationErrors.firstOrNull;
-  if (reason == null) return button;
+  // A blank message disables the button quietly.
+  if (reason == null || reason.trim().isEmpty) return button;
   final theme = Theme.of(context);
   return Column(
     mainAxisSize: MainAxisSize.min,

@@ -165,7 +165,7 @@ handler: async (args, ctx) => {
 
 ### Dialogs from a tool
 
-A tool can ask the user too, with `ask` from `pidroid:ui`. The dialog is the same: in place of the composer, listed in the Inbox, and it waits without holding a process, also across restarts.
+A tool can ask the user too, with `ask` from `pidroid:ui`. The dialog is the same: in place of the composer, listed in the Inbox, and it waits without holding a process, also across restarts. Unlike an extension's dialog, Back does not dismiss it: only its close button does.
 
 ```typescript
 import { ask } from "pidroid:ui";

@@ -746,6 +746,10 @@ class UiCustomInput {
   /// (`pidroid.askerName`).
   final String asker;
 
+  /// Whether a tool call asks (a question) and not an extension run (a dialog): Back leaves a
+  /// question waiting.
+  final bool fromTool;
+
   /// The dialog's number in the run (1 for its first).
   final int n;
   final String catalogId;
@@ -763,6 +767,7 @@ class UiCustomInput {
     required this.runId,
     required this.ext,
     required this.asker,
+    required this.fromTool,
     required this.n,
     required this.catalogId,
     required this.componentsJson,
@@ -775,6 +780,7 @@ class UiCustomInput {
       runId.hashCode ^
       ext.hashCode ^
       asker.hashCode ^
+      fromTool.hashCode ^
       n.hashCode ^
       catalogId.hashCode ^
       componentsJson.hashCode ^
@@ -789,6 +795,7 @@ class UiCustomInput {
           runId == other.runId &&
           ext == other.ext &&
           asker == other.asker &&
+          fromTool == other.fromTool &&
           n == other.n &&
           catalogId == other.catalogId &&
           componentsJson == other.componentsJson &&

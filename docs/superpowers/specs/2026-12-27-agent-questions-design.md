@@ -60,6 +60,12 @@ background posts a notification that opens it (no answer actions in the notifica
 - How is the asker headed? Today every dialog says "<extension> asks", so this one would say "ask-user asks".
   Proposed: an extension may give a display name in its manifest, and `ask_user`'s is "Assistant".
 
+## Back and blank answers
+
+Back leaves a tool's question waiting and navigates as usual, since a question keeps in the Inbox and a stray press
+cannot be undone; only its close button dismisses it. An extension run's dialog is still cancelled by Back. Send is
+disabled while the field is blank.
+
 ## Limits
 
 - The header's asker is an integrity aid, not a boundary (owner decision 13): an installed extension's tool can call

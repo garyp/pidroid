@@ -555,15 +555,15 @@ pub fn read_custom_input(
     let Some(c) = open_read_only(policy_db)? else {
         return Ok(None);
     };
-    let row: Option<(String, String, u32, String)> = c
+    let row: Option<(String, String, u32, String, String)> = c
         .query_row(
-            "SELECT task_id, ext, input_n, input_json FROM ext_runs \
+            "SELECT task_id, ext, input_n, input_json, tool FROM ext_runs \
              WHERE conversation = ?1 AND input_n IS NOT NULL ORDER BY input_seq LIMIT 1",
             [conversation],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    row.map(|(run_id, ext, n, stored)| Ok(stored_input(run_id, ext, n, &stored)?.0))
+    row.map(|(run_id, ext, n, stored, tool)| Ok(stored_input(run_id, ext, n, &stored, &tool)?.0))
         .transpose()
 }
 
@@ -573,6 +573,7 @@ fn stored_input(
     ext: String,
     n: u32,
     stored: &str,
+    tool: &str,
 ) -> Result<(UiCustomInput, u64), PolicyError> {
     let v: Value = serde_json::from_str(stored)
         .map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))?;
@@ -581,6 +582,7 @@ fn stored_input(
         run_id,
         asker: v["asker"].as_str().unwrap_or(&ext).to_owned(),
         ext,
+        from_tool: CallKind::of(tool) == CallKind::Tool,
         n,
         catalog_id: text("catalogId"),
         components_json: text("components"),
@@ -596,7 +598,7 @@ pub fn read_questions(policy_db: &Path) -> Result<Vec<UiQuestion>, PolicyError> 
         return Ok(vec![]);
     };
     let mut stmt = c.prepare(
-        "SELECT conversation, task_id, ext, input_n, input_json FROM ext_runs \
+        "SELECT conversation, task_id, ext, input_n, input_json, tool FROM ext_runs \
          WHERE input_n IS NOT NULL ORDER BY conversation, input_seq",
     )?;
     let rows = stmt
@@ -607,15 +609,16 @@ pub fn read_questions(policy_db: &Path) -> Result<Vec<UiQuestion>, PolicyError> 
                 r.get(2)?,
                 r.get(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out: Vec<UiQuestion> = Vec::new();
-    for (conversation_id, run_id, ext, n, stored) in rows {
+    for (conversation_id, run_id, ext, n, stored, tool) in rows {
         if out.iter().any(|q| q.conversation_id == conversation_id) {
             continue;
         }
-        let (input, at_ms) = stored_input(run_id, ext, n, &stored)?;
+        let (input, at_ms) = stored_input(run_id, ext, n, &stored, &tool)?;
         out.push(UiQuestion {
             conversation_id,
             at_ms,

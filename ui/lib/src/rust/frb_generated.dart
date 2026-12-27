@@ -4705,17 +4705,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiCustomInput dco_decode_ui_custom_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return UiCustomInput(
       runId: dco_decode_String(arr[0]),
       ext: dco_decode_String(arr[1]),
       asker: dco_decode_String(arr[2]),
-      n: dco_decode_u_32(arr[3]),
-      catalogId: dco_decode_String(arr[4]),
-      componentsJson: dco_decode_String(arr[5]),
-      dataJson: dco_decode_String(arr[6]),
-      title: dco_decode_opt_String(arr[7]),
+      fromTool: dco_decode_bool(arr[3]),
+      n: dco_decode_u_32(arr[4]),
+      catalogId: dco_decode_String(arr[5]),
+      componentsJson: dco_decode_String(arr[6]),
+      dataJson: dco_decode_String(arr[7]),
+      title: dco_decode_opt_String(arr[8]),
     );
   }
 
@@ -7192,6 +7193,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_runId = sse_decode_String(deserializer);
     var var_ext = sse_decode_String(deserializer);
     var var_asker = sse_decode_String(deserializer);
+    var var_fromTool = sse_decode_bool(deserializer);
     var var_n = sse_decode_u_32(deserializer);
     var var_catalogId = sse_decode_String(deserializer);
     var var_componentsJson = sse_decode_String(deserializer);
@@ -7201,6 +7203,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       runId: var_runId,
       ext: var_ext,
       asker: var_asker,
+      fromTool: var_fromTool,
       n: var_n,
       catalogId: var_catalogId,
       componentsJson: var_componentsJson,
@@ -9861,6 +9864,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.runId, serializer);
     sse_encode_String(self.ext, serializer);
     sse_encode_String(self.asker, serializer);
+    sse_encode_bool(self.fromTool, serializer);
     sse_encode_u_32(self.n, serializer);
     sse_encode_String(self.catalogId, serializer);
     sse_encode_String(self.componentsJson, serializer);
