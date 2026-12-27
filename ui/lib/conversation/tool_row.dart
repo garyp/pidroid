@@ -9,8 +9,9 @@ import 'tool_view.dart';
 
 /// A tool call (spec §7.6), as one slim line so that the conversation's prompts and replies
 /// stand out: a status icon, then the tool's name and a one-line argument summary (a tap on
-/// them expands the call), and the status in words unless the call is pending or done. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
-/// and summary line instead, and its `components`, if any, in a [ToolViewSurface].
+/// them expands the call), and the status in words unless the call is pending or done. A
+/// tool with a view ([viewFor] over [views]) shows the view's icon, display name and
+/// summary line instead, and its `components`, if any, in a [ToolViewSurface].
 /// Without `components`, the calls its details list ([parseNestedCalls]) show as slim,
 /// indented [NestedCallRow]s: all of them while the call is unfinished or expanded, and
 /// only the failed ones once it has finished and is collapsed. Past [_maxNestedShown],
@@ -51,13 +52,13 @@ class ToolRow extends StatefulWidget {
 const _maxNestedShown = 10;
 
 /// The [_maxNestedShown] of [candidates] (indexes into [statuses]) to show, in call order:
-/// the waiting ones first, then the failed, then the running and sleeping, then the others,
-/// the newest first within each.
+/// those waiting for approval first, then the failed, then the running, sleeping and
+/// waiting, then the others, the newest first within each.
 List<int> _shownCalls(List<int> candidates, List<String> statuses) {
   int rank(int i) => switch (statuses[i]) {
-    'waiting' => 0,
+    'approval' => 0,
     'error' => 1,
-    'running' || 'sleeping' => 2,
+    'running' || 'sleeping' || 'waiting' => 2,
     _ => 3,
   };
   final ranked = [...candidates]
@@ -74,10 +75,10 @@ class _ToolRowState extends State<ToolRow> {
   /// Whether every nested call shows, past [_maxNestedShown].
   bool _allCalls = false;
 
-  /// `pending`, `running`, `sleeping`, `waiting`, `done` or `error`.
+  /// `pending`, `running`, `sleeping`, `waiting`, `approval`, `done` or `error`.
   String get _status {
     // A call with a card under it waits for the user, though its task reports `sleeping`.
-    if (widget.row.approvals.isNotEmpty) return 'waiting';
+    if (widget.row.approvals.isNotEmpty) return 'approval';
     final slot = widget.row.slot;
     if (slot != null) return slot.status;
     final tool = widget.row.item?.tool;
@@ -127,7 +128,7 @@ class _ToolRowState extends State<ToolRow> {
         : parseNestedCalls(details);
     final waiting = {for (final a in row.approvals) a.taskId};
     final statuses = [
-      for (final c in calls) waiting.contains(c.taskId) ? 'waiting' : c.status,
+      for (final c in calls) waiting.contains(c.taskId) ? 'approval' : c.status,
     ];
     final finished = const {'done', 'error', 'cancelled'}.contains(_status);
     final candidates = [
@@ -252,7 +253,8 @@ class _ToolRowState extends State<ToolRow> {
                             isError: tool?.isError ?? false,
                             detailsJson: details,
                           ),
-                          status: _status,
+                          // A view's `status` says `waiting` for a card too.
+                          status: _status == 'approval' ? 'waiting' : _status,
                           output: output,
                           surfaceKey:
                               view.builtin ||

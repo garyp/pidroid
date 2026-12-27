@@ -46,3 +46,7 @@ Reworked to the product note. Where it still differs: a nested row opens its arg
 **2026-12-27T14:22:37Z**
 
 Emulator check (2026-12-27, 411 dp): a nested call waiting for approval, under a script that also says Waiting for you, is cut to 'Fetch web…' with no summary (the approval card below shows the URL); it would be shorter still at 360 dp. A running one can show only the start of its URL. Screenshots: project files pid-dtdj/. The script line's wrong 'Waiting for you' while parked is pid-c1uu.
+
+**2026-12-27T14:54:08Z**
+
+Review findings fixed. Shortened arguments are labelled; a running call's long values are cut inside the JSON (`argsCut`); cut arguments of a finished call are closed again for the summary; a reported `waiting` reads "Waiting" (on script and direct rows too, which also settles pid-c1uu); a nested call waiting for approval shows only the hand. At 360 dp such a row shows its whole name but only a few characters of the summary: the script line's "Waiting for you" column narrows the nested rows too.

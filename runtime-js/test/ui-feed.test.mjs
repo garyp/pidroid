@@ -523,11 +523,14 @@ test("codemode_slot_details_synthesized_from_nested", () => {
     calls: [
       { name: "read", args: '{"path":"/files/a"}', status: "ok", taskId: "11" },
       { name: "write", args: '{"path":"/files/b"}', status: "error", taskId: "12", error: "no \uFFFD" },
-      { name: "web_fetch", args: `${args.slice(0, 197)}...`, status: "sleeping", taskId: "13" },
+      { name: "web_fetch", args: slot.details.calls[2].args, argsCut: true, status: "sleeping", taskId: "13" },
     ],
     callSummary: "3 tool calls, 1 failed",
   });
-  assert.equal(slot.details.calls[2].args.length, 200);
+  // Long values are cut inside the object, which stays JSON.
+  assert.ok(slot.details.calls[2].args.length <= 200);
+  assert.match(JSON.parse(slot.details.calls[2].args).url, /^x+\.\.\.x+$/);
+  assert.notEqual(args, slot.details.calls[2].args);
   const [one] = shapeLive({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }).slots;
   assert.equal(one.details.callSummary, "1 tool call");
   const [none] = shapeLive({ run, tools: [top("running")] }).slots;
@@ -542,17 +545,17 @@ test("codemode_slot_details_synthesized_from_nested", () => {
 // Task 8 review Minor 1: a cut at 197 units that would end on the high half of an emoji backs off one unit, so the
 // details hold no lone surrogate (which `Cut.json` would drop with the whole details).
 test("codemode_args_cut_keeps_surrogate_pairs", () => {
-  // `{"url":"` is 8 units: 188 x's put an emoji's high half at unit 196, the last one the cut keeps.
-  const url = "x".repeat(188) + "😀".repeat(10);
-  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url } }] }).slots;
-  assert.ok(slot.details, "details kept");
-  const args = slot.details.calls[0].args;
-  assert.equal(args, `${JSON.stringify({ url }).slice(0, 196)}...`);
-  assert.equal(args.length, 199);
-  // One unit later, the pair fits whole.
-  const later = "x".repeat(187) + "😀".repeat(10);
-  const [s2] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url: later } }] }).slots;
-  assert.equal(s2.details.calls[0].args.length, 200);
+  // At each offset, a cut through the run of emoji could split a pair.
+  for (const pad of [0, 1, 2, 3]) {
+    const url = "x".repeat(pad) + "😀".repeat(150);
+    const [slot] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url } }] }).slots;
+    assert.ok(slot.details, "details kept");
+    const cut = JSON.parse(slot.details.calls[0].args).url;
+    assert.ok(cut.isWellFormed(), cut);
+  }
+  // A lone surrogate in a short argument does not cost the slot its details.
+  const [odd] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { q: "a\uD83D" } }] }).slots;
+  assert.equal(JSON.parse(odd.details.calls[0].args).q, "a\uFFFD");
   // A done result whose upstream rows were cut mid-pair keeps its details: lone surrogates become U+FFFD.
   const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
   const calls = [{ id: 1, name: "web_fetch", args: `${'{"url":"' + "x".repeat(188)}\uD83D...`, status: "ok", error: "bad \uDE00" }];
@@ -571,6 +574,24 @@ test("codemode_result_over_cap_keeps_summary", () => {
   assert.deepEqual(done.details, { callSummary: "400 tool calls" });
   assert.ok(done.truncatedBytes > 64 * KIB);
   assert.deepEqual([done.ext, done.ver], ["codemode", "1.0.0"]);
+});
+
+test("codemode_live_write_with_long_content_keeps_json", () => {
+  const args = { path: "/files/notes/today.md", content: "line\n\"quoted\"\n".repeat(5000) };
+  const write = { ...nested(11, 10, "running"), name: "write", arguments: args };
+  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools: [write] }).slots;
+  const [row] = slot.details.calls;
+  assert.ok(row.args.length <= 200, `${row.args.length}`);
+  assert.equal(JSON.parse(row.args).path, args.path);
+  assert.ok(JSON.parse(row.args).content.startsWith("line\n"));
+  assert.equal(row.argsCut, true);
+  // Arguments that no shorter values can fit are cut as text, as upstream cuts them.
+  const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`key${i}`, i]));
+  const [big] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...write, arguments: many }] }).slots;
+  assert.equal(big.details.calls[0].args, `${JSON.stringify(many).slice(0, 197)}...`);
+  // Short arguments are as they are.
+  const [small] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...write, arguments: { path: "a" } }] }).slots;
+  assert.deepEqual([small.details.calls[0].args, small.details.calls[0].argsCut], ['{"path":"a"}', undefined]);
 });
 
 test("codemode_result_gets_call_summary", () => {

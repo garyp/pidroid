@@ -1,6 +1,6 @@
 ---
 id: pid-c1uu
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-27T14:22:33Z
@@ -17,3 +17,9 @@ A tool slot Durable reports as 'waiting' is parked on its own nested calls, not 
 
 A script whose nested call is running and needs nothing from the user does not say 'Waiting for you'.
 
+
+## Notes
+
+**2026-12-27T14:54:08Z**
+
+Fixed on claude/project-thread-uq964f with pid-dtdj: a reported 'waiting' reads 'Waiting'; 'Waiting for you' only with a pending approval (ui/test/codemode_view_test.dart, conversation_test.dart).

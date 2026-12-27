@@ -22,7 +22,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
 import { EXT_RUN_END_KIND, EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
 import type { RunEnd } from "./runs/index.ts";
-import { codeSpan } from "./markdown.ts";
 
 /** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
 export const MAX_UI_TEXT = 256 * 1024;
@@ -465,23 +464,61 @@ function previewArgs(text: string): string {
 /** A nested call's compact JSON arguments, or `""` when they do not serialize. */
 function argsJson(args: unknown): string {
   try {
-    return JSON.stringify(args) ?? "";
+    return JSON.stringify(args, (_, v: unknown) => wellFormed(v)) ?? "";
   } catch {
     return "";
   }
 }
 
+/** `s` as `max` units or fewer: cut in the middle (so a path keeps its file name), never through a surrogate pair. */
+function middleCut(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let head = (max - 3) >> 1;
+  let tail = s.length - (max - 3 - head);
+  if (/[\uD800-\uDBFF]/.test(s.charAt(head - 1))) head--;
+  if (/[\uDC00-\uDFFF]/.test(s.charAt(tail))) tail++;
+  return `${s.slice(0, head)}...${s.slice(tail)}`;
+}
+
+/** The shortest a long string value is cut to before the arguments are cut as text instead. */
+const MIN_VALUE_CHARS = 8;
+
+/**
+ * A live call's arguments for its row: compact JSON of at most `ARGS_PREVIEW_CHARS`. Longer ones keep their shape and
+ * stay JSON, so the row can still read them: every string value over a common length is cut to it (`middleCut`), the
+ * longest length that fits. `argsCut` says something was cut. Arguments too large even so (many keys, long lists) are
+ * cut as text (`previewArgs`), as upstream cuts a result's rows.
+ */
+function liveArgs(args: unknown): { args: string; argsCut?: true } {
+  const whole = argsJson(args);
+  if (whole.length <= ARGS_PREVIEW_CHARS) return { args: whole };
+  // Parsed once, so every pass below cuts plain JSON values.
+  const value: unknown = JSON.parse(whole);
+  let best: string | undefined;
+  let low = MIN_VALUE_CHARS;
+  let high = ARGS_PREVIEW_CHARS;
+  while (low <= high) {
+    const max = (low + high) >> 1;
+    const text = JSON.stringify(value, (_, v: unknown) => (typeof v === "string" ? middleCut(v, max) : v));
+    if (text.length <= ARGS_PREVIEW_CHARS) {
+      best = text;
+      low = max + 1;
+    } else high = max - 1;
+  }
+  return { args: best ?? previewArgs(whole), argsCut: true };
+}
+
 /**
  * Details for a running codemode slot, which reports none (upstream writes `details.calls` only with the result,
- * `CodemodeToolDetails`): its nested calls as upstream's rows (`name`, `args` compact JSON cut to 200 characters,
- * `status`: `ok`/`error` once done, else the live status, `error`), each with its `taskId` so the chat can tell which
+ * `CodemodeToolDetails`): its nested calls as upstream's rows (`name`, `args` compact JSON of at most 200 characters
+ * with `argsCut` when shortened (`liveArgs`), `status`: `ok`/`error` once done, else the live status, `error`), each with its `taskId` so the chat can tell which
  * one an approval waits on; at most `MAX_SLOT_CALLS` of them, and `callSummary` counting all of them. `children`: the
  * slot's own nested calls (not their descendants), in task order.
  */
 function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[]; callSummary: string } {
   const rows = children.map(n => ({
     name: n.name,
-    args: previewArgs(argsJson(n.arguments)).replace(LONE_SURROGATE, "\uFFFD"),
+    ...liveArgs(n.arguments),
     status: n.status === "done" ? (n.summary?.isError ? "error" : "ok") : n.status,
     taskId: String(n.taskId),
     ...(n.summary?.error === undefined ? {} : { error: wellFormed(n.summary.error) }),

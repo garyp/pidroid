@@ -7,7 +7,8 @@ import 'package:material_ui/material_ui.dart';
 const compactRowHeight = 36.0;
 
 /// The icon, the words and the colour of a call's [status]: `pending`, `running`,
-/// `sleeping`, `waiting`, `done`, `error` or `cancelled`.
+/// `sleeping`, `waiting` (parked on other tasks), `approval` (a card waits for the user),
+/// `done`, `error` or `cancelled`.
 ({IconData icon, String label, Color color}) _statusStyle(
   ColorScheme scheme,
   String status,
@@ -19,6 +20,11 @@ const compactRowHeight = 36.0;
     color: scheme.onSurfaceVariant,
   ),
   'waiting' => (
+    icon: Icons.hourglass_empty,
+    label: 'Waiting',
+    color: scheme.onSurfaceVariant,
+  ),
+  'approval' => (
     icon: Icons.pan_tool_outlined,
     label: 'Waiting for you',
     color: scheme.tertiary,

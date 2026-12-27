@@ -23,6 +23,7 @@ Map<String, Object?> call(
   String? subject,
   String? error,
   String? taskId,
+  bool argsCut = false,
 }) => {
   'name': name,
   'status': status,
@@ -30,6 +31,7 @@ Map<String, Object?> call(
   'subject': ?subject,
   'error': ?error,
   'taskId': ?taskId,
+  if (argsCut) 'argsCut': true,
 };
 
 UiApproval approval(String taskId) => UiApproval(
@@ -283,11 +285,6 @@ void main() {
         textScale: scale,
       );
       expect(tester.takeException(), isNull, reason: '$scale');
-      final word = inNested(find.text('Waiting for you'));
-      expect(
-        tester.getRect(word).right,
-        lessThanOrEqualTo(tester.getRect(nested.first).right),
-      );
       await tester.ensureVisible(inNested(find.text('Write file')));
       await tester.pump();
       await tap(tester, inNested(find.text('Write file')));
@@ -330,15 +327,131 @@ void main() {
       ],
       approvals: [approval('12')],
     );
-    expect(inNested(find.text('Waiting for you')), findsOneWidget);
-    expect(inNested(find.text('Sleeping')), findsOneWidget);
+    final row = nested.last;
     expect(
-      find.descendant(
-        of: nested.last,
-        matching: find.byIcon(Icons.pan_tool_outlined),
-      ),
+      find.descendant(of: row, matching: find.byTooltip('Waiting for you')),
       findsOneWidget,
     );
+    expect(
+      find.descendant(of: row, matching: find.byIcon(Icons.pan_tool_outlined)),
+      findsOneWidget,
+    );
+    // The script's line and the card say it in words.
+    expect(inNested(find.text('Waiting for you')), findsNothing);
+    expect(find.text('Waiting for you'), findsOneWidget);
+    expect(inNested(find.text('Sleeping')), findsOneWidget);
+  });
+
+  testWidgets('a_reported_waiting_status_does_not_wait_for_you', (
+    tester,
+  ) async {
+    await pumpScript(
+      tester,
+      [call('read', 'waiting', taskId: '11')],
+      status: 'waiting',
+      approvals: [approval('99')],
+    );
+    // The card is another task's: only the script's line, which holds it, waits for you.
+    expect(inNested(find.text('Waiting')), findsOneWidget);
+    expect(inNested(find.byTooltip('Waiting for you')), findsNothing);
+    await pumpScript(tester, [
+      call('read', 'waiting', taskId: '11'),
+    ], status: 'waiting');
+    expect(find.text('Waiting'), findsNWidgets(2));
+    expect(find.text('Waiting for you'), findsNothing);
+    expect(find.byIcon(Icons.pan_tool_outlined), findsNothing);
+  });
+
+  testWidgets('waiting_ranks_with_sleeping_and_after_a_card', (tester) async {
+    const active = {0: 'error', 1: 'waiting', 2: 'sleeping'};
+    await pumpScript(
+      tester,
+      [
+        for (var i = 0; i < 25; i++)
+          call(
+            'read',
+            active[i] ?? (i < 13 ? 'running' : 'ok'),
+            args: {'path': '/files/$i'},
+            taskId: '${100 + i}',
+          ),
+      ],
+      approvals: [approval('120')],
+    );
+    // The card's call, the failed one, then the newest of the active ones.
+    expect(shownPaths(tester), paths([0, 5, 6, 7, 8, 9, 10, 11, 12, 20]));
+  });
+
+  testWidgets('shortened_arguments_are_said_to_be', (tester) async {
+    final cut = '{"path":"/files/a","content":"${'x' * 100}...';
+    await pumpScript(tester, [
+      call('write', 'running', args: cut),
+      call(
+        'write',
+        'running',
+        args: {'path': '/files/b', 'content': 'xx...xx'},
+        argsCut: true,
+      ),
+      call('write', 'running', args: {'path': '/files/c'}),
+      call('mystery', 'running', args: 'not json'),
+    ]);
+    expect(find.text('Arguments shortened'), findsNothing);
+    for (final (i, says) in [true, true, false, true].indexed) {
+      final row = nested.at(i);
+      final header = find.descendant(
+        of: row,
+        matching: find.byType(CompactCallHeader),
+      );
+      await tester.ensureVisible(header);
+      await tester.pump();
+      await tap(tester, header);
+      expect(
+        find.descendant(of: row, matching: find.text('Arguments shortened')),
+        says ? findsOneWidget : findsNothing,
+        reason: '$i',
+      );
+    }
+  });
+
+  testWidgets('cut_arguments_without_a_subject_still_read', (tester) async {
+    final body = 'x' * 150;
+    await pumpScript(tester, [
+      call('write', 'ok', args: '{"path":"/files/a","content":"$body...'),
+      call('mystery', 'ok', args: '{"a":1,"b":{"c":"d $body...'),
+      // The cut falls inside a key, after a comma, and inside an escape.
+      call('mystery', 'ok', args: '{"a":1,"conte...'),
+      call('mystery', 'ok', args: '{"a":1,...'),
+      call('mystery', 'ok', args: '{"a":"b\\...'),
+    ], status: 'running');
+    expect(inNested(find.text('/files/a')), findsOneWidget);
+    expect(inNested(find.textContaining('a: 1, b: {"c":"d x')), findsOneWidget);
+    expect(inNested(find.text('a: 1')), findsNWidgets(2));
+    expect(inNested(find.text('a: b…')), findsOneWidget);
+    expect(inNested(find.textContaining('{"a"')), findsNothing);
+  });
+
+  testWidgets('an_opened_call_stays_open_while_the_list_grows', (tester) async {
+    final first = call('read', 'running', args: {'path': '/files/0'});
+    await pumpScript(tester, [first]);
+    await tap(tester, inNested(find.text('Read file')));
+    expect(inNested(find.text('path: /files/0')), findsOneWidget);
+    await pumpScript(tester, [
+      first,
+      for (var i = 1; i < 8; i++)
+        call('read', 'running', args: {'path': '/files/$i'}),
+    ]);
+    expect(nested, findsNWidgets(8));
+    expect(inNested(find.text('path: /files/0')), findsOneWidget);
+    expect(inNested(find.textContaining('path: ')), findsOneWidget);
+  });
+
+  testWidgets('an_opened_row_does_not_pass_to_another_call', (tester) async {
+    final a = call('read', 'running', args: {'path': '/files/a'});
+    final b = call('read', 'running', args: {'path': '/files/b'});
+    await pumpScript(tester, [a, b]);
+    await tap(tester, inNested(find.text('Read file')).first);
+    expect(inNested(find.text('path: /files/a')), findsOneWidget);
+    await pumpScript(tester, [b, a]);
+    expect(inNested(find.textContaining('path: ')), findsNothing);
   });
 
   testWidgets('cut_arguments_fall_back_to_the_subject', (tester) async {
@@ -348,8 +461,8 @@ void main() {
       call('mystery', 'running', args: cut),
     ]);
     expect(inNested(find.text('/files/a')), findsOneWidget);
-    // Without a subject, the arguments as they are.
-    expect(inNested(find.textContaining('{"path"')), findsOneWidget);
+    // Without a subject, the arguments that are left, as `key: value`.
+    expect(inNested(find.textContaining('path: /files/a, ')), findsOneWidget);
     await tap(tester, inNested(find.text('Write file')));
     expect(inNested(find.text('subject: /files/a')), findsOneWidget);
     expect(inNested(find.text('args: $cut')), findsOneWidget);
@@ -361,6 +474,7 @@ void main() {
       {'status': 'ok'},
       {'name': 7, 'status': 'ok'},
       {'name': 'read', 'status': 'exploded'},
+      {'name': 'read', 'status': 'done'},
       {'name': 'read'},
     ]) {
       await pumpScript(tester, [call('read', 'running'), bad]);
