@@ -231,7 +231,8 @@ fn ext_of_module(module: &str) -> Option<String> {
 /// The runtime's allocator: Rust's ([`RustAllocator`]) with the heap cap enforced here instead
 /// of by `JS_SetMemoryLimit`, so the point where an allocation is refused is seen and the
 /// extension running then noted ([`Tripwire::heap_refused`]). QuickJS checks its own limit
-/// before calling the allocator, so its limit is left unset.
+/// before calling the allocator, so its limit is left unset. The codemode VM's allocator
+/// (`core/codemode/src/alloc.rs`) is its twin; change both together.
 struct CappedAllocator {
     cap: usize,
     used: Arc<AtomicUsize>,
