@@ -32,8 +32,8 @@ use crate::ui::api::types::{
     UiConversationMeta, UiDeclaredSecret, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
     UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
     UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage,
-    UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile,
-    UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep,
+    UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
