@@ -168,7 +168,7 @@ void main() {
       ),
       approvals: [fsApproval()],
     );
-    expect(find.text('· waiting for you'), findsOneWidget);
+    expect(find.text('2 steps · waiting for you'), findsOneWidget);
     expect(find.byType(ApprovalCard), findsOneWidget);
     expect(find.byType(ToolRow), findsOneWidget);
     await openSteps(tester);
@@ -317,7 +317,7 @@ void main() {
       ),
       approvals: [fsApproval()],
     );
-    expect(find.text('· waiting for you'), findsOneWidget);
+    expect(find.text('3 steps · waiting for you'), findsOneWidget);
     expect(find.byType(ApprovalCard), findsOneWidget);
     // Only the script's row shows under the line; the earlier steps are folded.
     expect(find.byType(ToolRow), findsOneWidget);
@@ -353,7 +353,7 @@ void main() {
     expect(tester.takeException(), isNull);
     // The card is taller than the screen: the line is above it.
     await tester.scrollUntilVisible(
-      find.text('· waiting for you'),
+      find.text('2 steps · waiting for you'),
       100,
       scrollable: find
           .descendant(
@@ -363,7 +363,7 @@ void main() {
           .first,
     );
     expect(tester.takeException(), isNull);
-    expect(find.text('· waiting for you'), findsOneWidget);
+    expect(find.text('2 steps · waiting for you'), findsOneWidget);
   });
 
   testWidgets('a row stays expanded when earlier items load before its run', (
@@ -458,4 +458,176 @@ void main() {
       expect(find.byType(ThinkingRow), findsOneWidget);
     });
   }
+
+  testWidgets('a waiting run that has a failed step says both', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        toolItem('c0', isError: true),
+        toolItem('c1', done: false),
+      ]),
+      state: live(
+        slots: [slot('c1', taskId: 'task_1', status: 'sleeping')],
+      ),
+      approvals: [fsApproval()],
+    );
+    expect(find.text('2 steps · waiting for you · 1 failed'), findsOneWidget);
+  });
+
+  testWidgets('a run whose tool asks a question waits for you', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        userItem('u1', 'go'),
+        toolItem('c1'),
+        toolItem('c2', name: 'ask_user', done: false),
+      ]),
+      state: live(
+        slots: [slot('c2', name: 'ask_user', status: 'sleeping')],
+      ),
+    );
+    expect(find.text('2 steps · waiting for you'), findsNothing);
+    gateway.emitSlots(question(fromTool: true));
+    await tester.pumpAndSettle();
+    expect(find.text('2 steps · waiting for you'), findsOneWidget);
+    expect(find.byIcon(Icons.pan_tool_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.bedtime_outlined), findsNothing);
+    expect(find.text('ask_user'), findsNothing);
+    // A dialog of an extension's own run is not this run's question.
+    gateway.emitSlots(question(fromTool: false));
+    await tester.pumpAndSettle();
+    expect(find.text('2 steps · waiting for you'), findsNothing);
+  });
+
+  testWidgets('a line stays where it was as its run opens and closes', (
+    tester,
+  ) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        assistantItem('a0', 'Long.\n\n' * 40),
+        for (var i = 0; i < 20; i++) tool('c$i'),
+        assistantItem('a1', 'Done.'),
+      ]),
+    );
+    final line = find.text('20 steps');
+    final y = tester.getTopLeft(line).dy;
+    await tester.tap(find.byTooltip('Show steps'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(line).dy, moreOrLessEquals(y, epsilon: 1));
+    await tester.tap(find.byTooltip('Hide steps'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(line).dy, moreOrLessEquals(y, epsilon: 1));
+    // Only the rows near the screen stay built.
+    await tester.tap(find.byTooltip('Show steps'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byType(ToolRow, skipOffstage: false).evaluate().length,
+      lessThan(20),
+    );
+  });
+
+  testWidgets('a run stays closed when its thinking lands while text streams', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    final prompt = [userItem('u1', 'go')];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation(prompt),
+      state: live(streaming: '', streamingThinking: 'Hmm.'),
+    );
+    await tester.tap(find.byTooltip('Show thinking'));
+    await tester.pumpAndSettle();
+    Future<void> push({UiConversation? conv, UiLive? state}) async {
+      if (conv != null) gateway.conversationController.add(conv);
+      if (state != null) gateway.liveController.add(state);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    final held = [
+      ...prompt,
+      thinkingItem('a1', 'Hmm.'),
+      assistantItem('a2', 'Answer'),
+    ];
+    await push(
+      state: live(streaming: 'Answer', streamingThinking: 'Hmm.'),
+    );
+    await push(conv: conversation(held));
+    await push(state: live());
+    // A later run, with thinking of its own.
+    final more = [...held, userItem('u2', 'more'), tool('c1')];
+    await push(
+      conv: conversation(more),
+      state: live(streaming: '', streamingThinking: 'Next.'),
+    );
+    expect(find.byTooltip('Show steps'), findsOneWidget);
+    expect(find.byTooltip('Hide steps'), findsNothing);
+  });
+
+  for (final switched in [false, true]) {
+    testWidgets('opening streamed thinking does not open an older run'
+        '${switched ? ', after a switch' : ''}', (tester) async {
+      final gateway = FakeGateway();
+      final items = [
+        userItem('u1', 'go'),
+        thinkingItem('a0', 'Old.'),
+        tool('c0'),
+        assistantItem('a1', 'Did it.'),
+        userItem('u2', 'again'),
+      ];
+      final thinking = live(streaming: '', streamingThinking: 'Hmm.');
+      await pumpChat(
+        tester,
+        gateway,
+        conv: switched
+            ? conversation([userItem('x', 'x')], conversationId: '2')
+            : conversation(items),
+        state: thinking,
+      );
+      if (switched) {
+        gateway.conversationController.add(conversation(items));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byTooltip('Show thinking'));
+      await tester.pumpAndSettle();
+      // The stream ends before its item lands.
+      gateway.liveController.add(live());
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Hide steps'), findsNothing);
+      expect(find.byType(ToolRow), findsNothing);
+      gateway.conversationController.add(
+        conversation([...items, thinkingItem('a2', 'Hmm.'), tool('c1')]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Hide steps'), findsOneWidget);
+      expect(find.byTooltip('Show steps'), findsOneWidget);
+    });
+  }
 }
+
+/// The slots of conversation 1 with a question dialog up.
+UiSlots question({required bool fromTool}) => UiSlots(
+  conversationId: '1',
+  status: const [],
+  aboveComposer: const [],
+  belowComposer: const [],
+  liveRuns: const [],
+  customInput: UiCustomInput(
+    asker: 'ask-user',
+    fromTool: fromTool,
+    runId: '7',
+    ext: 'ask-user',
+    n: 1,
+    catalogId:
+        'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+    componentsJson: '[{"id":"root","component":"Text","text":"?"}]',
+    dataJson: '{}',
+  ),
+);

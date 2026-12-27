@@ -13,7 +13,7 @@ consecutive steps.
 
 - A **step** is a thinking item, or a tool row (item or slot) that is not content.
 - **Content** ends a group and stays as it is: prompts, replies, extension run rows (`RunRow`), `render_ui` surfaces,
-  a tool row whose view has components, a tool row whose details say `_keepVisible: true` (any tool's; `ask_user`
+  a tool row whose details say `_keepVisible: true` (any tool's; `ask_user`
   sets it on an answered question), and a row with an extension proposal card.
 - A `codemode` script that drew surfaces is a step, and its surfaces follow the group as content (so the surfaces
   move out of the script row's entry).
@@ -26,7 +26,8 @@ consecutive steps.
 - Finished: status icon, `N steps`, chevron. With failures: error icon, `N steps · 1 failed`.
 - In progress (the last group, the run busy): the current step (the last unfinished one, else the last): its icon and
   name and summary, as its own row says them. These are runtime-reported, so they sit in an `AgentContentFrame`.
-- Waiting on an approval: hand icon, `<step> · waiting for you`.
+- Waiting on an approval, or on a tool's question while the run is in progress: hand icon, `N steps · waiting for you`,
+  with `· M failed` if any failed.
 - A failed step is one whose status is `error`, or a script with a failed nested call.
 
 ### What stays visible when folded
@@ -42,7 +43,8 @@ any of its steps is among them, so it stays open as earlier steps load and as li
 they do today: the line and each row under it
 are entries of the feed list, keyed by the row, so a row keeps its state as its run splits or earlier items load, and
 only the rows near the screen are built. Streamed thinking lands under another key, so an open run is carried over to
-the item it lands as.
+the item it lands as. Opening or closing a run keeps its line where it was on screen: the page measures the line after
+the change and scrolls back by what it moved.
 
 ## No duration
 

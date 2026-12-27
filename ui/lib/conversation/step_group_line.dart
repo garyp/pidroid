@@ -20,14 +20,17 @@ typedef StepRowBuilder = Widget Function(
 ///
 /// Folded, the steps the user needs ([StepGroup.visibleFolded]) still show under the line,
 /// indented beside a rule; open, every step does, in order. A run of one step is its row
-/// alone. [onOpen] is called as the user opens or closes the run; expanding a lone step's row
-/// opens it, so the row stays on screen when a second step folds the run.
+/// alone. [onToggle] is called as the user opens or closes the run on its line, with the
+/// line's context; expanding a lone step's row calls [onOpen], which opens it, so the row
+/// stays on screen when a second step folds the run. [asking] says a tool's question is up.
 List<Widget> stepEntries({
   required StepGroup group,
   required bool open,
   required ValueChanged<bool> onOpen,
+  required void Function(bool open, BuildContext line) onToggle,
   required StepRowBuilder row,
   List<UiToolView> views = const [],
+  bool asking = false,
 }) {
   final alone = group.steps.length == 1;
   final shown = alone || open ? group.steps : group.visibleFolded;
@@ -38,7 +41,8 @@ List<Widget> stepEntries({
         group: group,
         views: views,
         open: open,
-        onTap: () => onOpen(!open),
+        asking: asking,
+        onTap: (line) => onToggle(!open, line),
       ),
     for (final step in shown)
       StepRow(
@@ -91,8 +95,8 @@ class StepRow extends StatelessWidget {
   }
 }
 
-/// The line of a run: what waits for the user, else the current step while in progress, else
-/// how many steps there were, and how many failed.
+/// The line of a run: how many steps there were and how many failed, saying so if the run
+/// waits for the user; while it is otherwise in progress, the current step.
 ///
 /// The icons and counts are PiDroid's; a step's name and summary are what the runtime
 /// reported, so they sit in an [AgentContentFrame].
@@ -102,13 +106,15 @@ class _StepLine extends StatelessWidget {
     required this.group,
     required this.views,
     required this.open,
+    required this.asking,
     required this.onTap,
   });
 
   final StepGroup group;
   final List<UiToolView> views;
   final bool open;
-  final VoidCallback onTap;
+  final bool asking;
+  final ValueChanged<BuildContext> onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -117,22 +123,9 @@ class _StepLine extends StatelessWidget {
     final muted = theme.textTheme.bodyMedium?.copyWith(
       color: scheme.onSurfaceVariant,
     );
-    final waiting = group.waiting;
+    final waiting = group.waiting != null || (asking && group.inProgress);
     final List<Widget> content;
-    if (waiting != null) {
-      content = [
-        const CompactStatusIcon(status: 'approval'),
-        const SizedBox(width: 8),
-        Expanded(child: _step(context, waiting)),
-        const SizedBox(width: 6),
-        ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * 0.4,
-          ),
-          child: Text('· waiting for you', style: muted),
-        ),
-      ];
-    } else if (group.inProgress) {
+    if (!waiting && group.inProgress) {
       final current = group.current;
       content = [
         CompactStatusIcon(status: stepStatus(current)),
@@ -143,7 +136,9 @@ class _StepLine extends StatelessWidget {
       final failed = group.failed;
       content = [
         CompactStatusIcon(
-          status: failed > 0
+          status: waiting
+              ? 'approval'
+              : failed > 0
               ? 'error'
               : group.unfinished
               ? 'pending'
@@ -154,6 +149,7 @@ class _StepLine extends StatelessWidget {
           child: Text(
             [
               '${group.steps.length} steps',
+              if (waiting) 'waiting for you',
               if (failed > 0) '$failed failed',
             ].join(' · '),
             style: muted,
@@ -162,7 +158,7 @@ class _StepLine extends StatelessWidget {
       ];
     }
     return InkWell(
-      onTap: onTap,
+      onTap: () => onTap(context),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: compactRowHeight),
         child: Row(
@@ -171,7 +167,7 @@ class _StepLine extends StatelessWidget {
             CompactExpandButton(
               expanded: open,
               tooltip: open ? 'Hide steps' : 'Show steps',
-              onPressed: onTap,
+              onPressed: () => onTap(context),
             ),
           ],
         ),

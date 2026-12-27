@@ -2,8 +2,8 @@
 ///
 /// A step is what the assistant does between two pieces of content: thinking, or a tool call
 /// with nothing for the user in it. Content is never folded: prompts, replies, extension run
-/// rows, `render_ui` surfaces (a script's included), a call whose view draws components, a
-/// call whose details say `_keepVisible: true` and a call with an extension proposal card.
+/// rows, `render_ui` surfaces (a script's included), a call whose details say
+/// `_keepVisible: true` and a call with an extension proposal card.
 library;
 
 import '../src/rust/ui/api/types.dart';
@@ -47,7 +47,7 @@ class StepGroup extends FeedPart {
   /// The run is busy and nothing follows the group yet.
   final bool inProgress;
 
-  /// The step that waits for the user, if any.
+  /// The step with a card that waits for the user, if any.
   ChatRow? get waiting {
     for (final s in steps.reversed) {
       if (s.approvals.isNotEmpty) return s;
@@ -132,24 +132,16 @@ bool stepFailed(ChatRow row) {
   return parseNestedCalls(details).any((c) => c.status == 'error');
 }
 
-bool _isStep(ChatRow row, List<UiToolView> views) {
+bool _isStep(ChatRow row) {
   final item = row.item;
   if (item != null && item.kind == UiItemKind.thinking) return true;
   if (item != null && item.kind != UiItemKind.tool) return false;
   if (row.extensions.isNotEmpty || _keepVisible(row)) return false;
-  if (item != null && row.slot == null && renderUiCall(item) != null) {
-    return false;
-  }
-  return rowView(row, views)?.componentsJson == null;
+  return item == null || row.slot != null || renderUiCall(item) == null;
 }
 
-/// The feed of [rows] ([overlay]) with its steps grouped. [views] are the tool views, and
-/// [busy] says a run is under way.
-List<FeedPart> groupSteps(
-  List<ChatRow> rows, {
-  required List<UiToolView> views,
-  required bool busy,
-}) {
+/// The feed of [rows] ([overlay]) with its steps grouped. [busy] says a run is under way.
+List<FeedPart> groupSteps(List<ChatRow> rows, {required bool busy}) {
   final parts = <FeedPart>[];
   var steps = <ChatRow>[];
   var before = 'start';
@@ -181,7 +173,7 @@ List<FeedPart> groupSteps(
       continue;
     }
     final item = row.item;
-    if (_isStep(row, views)) {
+    if (_isStep(row)) {
       steps.add(row);
     } else {
       content(RowEntry(row), rowKey(row));

@@ -103,6 +103,15 @@ test("keep_visible_survives_dropped_details", () => {
   assert.ok(big.truncatedBytes > 0);
 });
 
+// A running call marked `_keepVisible` keeps the mark when its details are too large for the feed.
+test("keep_visible_survives_a_live_slot", () => {
+  const out = shapeLive({
+    tools: [{ callId: "t", name: "write", status: "running", details: { _keepVisible: true, blob: "x".repeat(70 * 1024) } }],
+  });
+  assert.deepEqual(out.slots[0].details, { _keepVisible: true });
+  assert.ok(out.slots[0].truncatedBytes > 0);
+});
+
 // A codemode result's fallback, its call count and drawn surfaces, carries the mark too.
 test("keep_visible_survives_a_codemode_fallback", () => {
   for (const renders of [undefined, [{ surfaceId: "s" }]]) {

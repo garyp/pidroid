@@ -768,7 +768,8 @@ void main() {
     expect(find.text('Green'), findsOneWidget);
     expect(find.byType(Composer), findsNothing);
     expect(find.byTooltip('Show steps'), findsOneWidget);
-    expect(find.text('ask_user'), findsOneWidget);
+    expect(find.text('2 steps · waiting for you'), findsOneWidget);
+    expect(find.text('ask_user'), findsNothing);
   });
 
   // Spec §5.6: Stop cancels the conversation's runs, so it is there while one is live, beside

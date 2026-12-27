@@ -10,27 +10,6 @@ const _render =
     '{"messages":[{"version":"1.0","createSurface":{"surfaceId":"s",'
     '"catalogId":"c","components":[]}}],"surfaceIds":["s"],"updatedIds":[]}';
 
-const _askView = UiToolView(
-  ext: 'ask-user',
-  ver: '1.0.0',
-  builtin: true,
-  tool: 'ask_user',
-  icon: 'ui',
-  displayName: 'Question',
-  summary: '{details.said}{args.question}',
-);
-
-const _chartView = UiToolView(
-  ext: 'charts',
-  ver: '1.0.0',
-  builtin: true,
-  tool: 'chart',
-  icon: 'ui',
-  displayName: 'Chart',
-  summary: '',
-  componentsJson: '[{"id":"root","component":"Text","text":"?"}]',
-);
-
 /// The details of an answered question.
 const _answered = '{"said":"green · ","_keepVisible":true}';
 
@@ -39,14 +18,12 @@ const _answered = '{"said":"green · ","_keepVisible":true}';
 List<String> shape(
   UiConversation conv, {
   UiLive? state,
-  List<UiToolView> views = const [],
   List<UiApproval> approvals = const [],
   List<UiExtensionProposal> proposals = const [],
 }) => [
   for (final e in groups(
     conv,
     state: state,
-    views: views,
     approvals: approvals,
     proposals: proposals,
   ))
@@ -60,16 +37,11 @@ List<String> shape(
 List<FeedPart> groups(
   UiConversation conv, {
   UiLive? state,
-  List<UiToolView> views = const [],
   List<UiApproval> approvals = const [],
   List<UiExtensionProposal> proposals = const [],
 }) {
   final l = state ?? live();
-  return groupSteps(
-    overlay(conv, l, approvals, proposals),
-    views: views,
-    busy: l.busy,
-  );
+  return groupSteps(overlay(conv, l, approvals, proposals), busy: l.busy);
 }
 
 StepGroup only(List<FeedPart> parts) => parts.whereType<StepGroup>().single;
@@ -103,10 +75,10 @@ void main() {
     ]);
     final parts = shape(
       conv,
-      views: [_chartView],
       proposals: [updateProposal(conversationId: '1', callId: 'c3')],
     );
-    expect(parts, ['tool:c1', 'tool:c2', 'tool:c3', '[tool:c4]']);
+    // A call whose view draws components (`chart`) is a step like any other.
+    expect(parts, ['tool:c1', '[tool:c2]', 'tool:c3', '[tool:c4]']);
   });
 
   test('a script that drew surfaces is a step, and they follow its group', () {
@@ -222,7 +194,7 @@ void main() {
       toolItem('c4', name: 'ask_user', detailsJson: '{"said":"Dismissed · "}'),
       toolItem('c5', detailsJson: '{"_keepVisible":"yes"}'),
     ]);
-    expect(shape(conv, views: [_askView]), [
+    expect(shape(conv), [
       '[tool:c1]',
       'tool:c2',
       'tool:c3',
@@ -240,7 +212,6 @@ void main() {
       final group = only(
         groups(
           conv,
-          views: [_askView],
           state: live(
             slots: [slot('c2', name: 'ask_user', status: 'sleeping')],
           ),
