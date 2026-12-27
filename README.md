@@ -1,8 +1,9 @@
 # PiDroid
 
 PiDroid is a personal AI assistant for power users that runs on your own device, built on
-[Pi Durable](https://github.com/earendil-works/pi). It draws its own screens, keeps working when the app is closed,
-and can extend and rewrite itself, asking you before anything that matters.
+[Pi Durable](https://github.com/earendil-works/pi). It draws its own screens with
+[A2UI](https://github.com/a2ui-project/a2ui), keeps working when the app is closed, and can extend and rewrite
+itself, asking you before anything that matters.
 
 It runs on Android today; Flutter and Rust were chosen so that iOS and desktop can follow. It is also an
 experiment in building an app entirely with AI coding agents, so judge it by how it works rather than by how tidy
@@ -16,7 +17,8 @@ its internals are. Read the [known limits](docs/release/known-limits.md) before 
   draw or answer. Allow once, for a conversation, for an hour or always.
 - **Privacy.** Conversations and files are stored on your device. Models served through a verified secure enclave
   (Tinfoil) are supported today, and on-device models are planned.
-- **Screens made by the assistant.** Forms, lists and charts, in a conversation or pinned to Home.
+- **Screens made by the assistant.** Forms, lists and charts drawn natively with A2UI, in a conversation or pinned
+  to Home.
 - **Durable.** Conversations survive restarts; reminders and scheduled runs fire while the app is closed.
 - **Self-extending.** The assistant writes extensions and skills, and can change PiDroid's own code on the
   device, offline, once you approve.
@@ -52,14 +54,16 @@ Then add a model provider and start a conversation. Each version's changes are i
    | messages only                       | pipes                    | pipes
    v                                     v                          v
 +-- agent runtime (isolated) ---+  +-- code mode (isolated) --+  +-- converter (isolated) --+
-| QuickJS: Pi Durable, pi-ai,   |  | one QuickJS VM per       |  | HTML to text, images,    |
-| A2UI agent SDK, extensions    |  | script                   |  | TypeScript, Rolldown     |
+| QuickJS: Pi Durable, pi-ai,   |  | QuickJS, one process     |  | HTML to text, images,    |
+| A2UI agent SDK, extensions;   |  | per script               |  | TypeScript, Rolldown     |
+| extension tests run in copies |  |                          |  |                          |
 +-------------------------------+  +--------------------------+  +--------------------------+
 ```
 
 A trusted Rust core owns storage, network, secrets and permissions. The assistant (Pi Durable in QuickJS, in
-isolated processes) reaches the world only through messages the core checks. The screens it makes are drawn
-natively with [A2UI](https://github.com/a2ui-project/a2ui). The full design is in the
+isolated processes) reaches the world only through messages the core checks. Each box below the core is a
+kind of process, and Android starts a fresh one for each script, each extension test and each new version of the
+assistant's code. The full design is in the
 [architecture spec](docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md).
 
 ## Build from source
@@ -69,9 +73,9 @@ mise install && mise run setup-android && mise run setup-flutter
 mise exec -- scripts/test.sh      # the whole suite
 ```
 
-What you need first, and how to build an APK you can install, is in
-[ui/android/README.md](ui/android/README.md). The code is in `core/` (Rust), `runtime-js/` (the assistant's
-TypeScript) and `ui/` (Flutter).
+What you need first, how the tests are organised and where things are in the repository is in
+[docs/DEVELOPING.md](docs/DEVELOPING.md). Building an APK you can install is in
+[ui/android/README.md](ui/android/README.md).
 
 ## Project
 
