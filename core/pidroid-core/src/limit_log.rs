@@ -97,7 +97,8 @@ fn running(root: &Path) -> rusqlite::Result<Running> {
         .map(String::as_str)
         .collect();
     let mut out = Running::default();
-    let mut stmt = db.prepare("SELECT kind, record FROM tasks WHERE status <> 'terminal' LIMIT ?1")?;
+    let mut stmt =
+        db.prepare("SELECT kind, record FROM tasks WHERE status <> 'terminal' LIMIT ?1")?;
     let mut rows = stmt.query([MAX_TASKS as i64])?;
     while let Some(row) = rows.next()? {
         let kind: String = row.get(0)?;

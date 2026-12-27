@@ -32,9 +32,9 @@ use std::time::Duration;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
 use pidroid_runtime::bundle::{DURABLE_VERSION, INTERFACE_VERSION, MAX_DURABLE_VERSION_BYTES};
-use pidroid_runtime::runtime::{LimitStats, 
-    AgentRuntime, HostFn, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory,
-    RuntimeLimits, Trust, AGENT_MODULE, MIN_BYTECODE_BYTES,
+use pidroid_runtime::runtime::{
+    AgentRuntime, HostFn, HostTable, LimitStats, Message, ModuleSource, RuntimeError,
+    RuntimeFactory, RuntimeLimits, Trust, AGENT_MODULE, MIN_BYTECODE_BYTES,
 };
 use pidroid_runtime::wire::{
     check_message, read_runtime, write_runtime, RuntimeChild, RuntimeCore, WireModule,
@@ -639,7 +639,8 @@ impl Inner {
                         .unwrap_or_else(|e| e.into_inner())
                         .contains(c)
                 });
-                *self.culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some((culprit, LimitStats { cpu, heap_used }));
+                *self.culprit.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((culprit, LimitStats { cpu, heap_used }));
             }
             RuntimeChild::Alive => {}
             RuntimeChild::Started { .. } => return Err("a second answer to Start".into()),

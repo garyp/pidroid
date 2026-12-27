@@ -2909,9 +2909,9 @@ impl Agent {
     pub async fn mcp_reconnect(&self, name: &str) {
         let args = Message::json(json!([name]).to_string());
         let res = self
-            .with_runtime("mcpReconnect", 
-                |rt| async move { rt.call(MODULE, "mcpReconnect", args).await.map(|_| ()) },
-            )
+            .with_runtime("mcpReconnect", |rt| async move {
+                rt.call(MODULE, "mcpReconnect", args).await.map(|_| ())
+            })
             .await;
         if let Err(e) = res {
             log::warn!(target: "pidroid::agent", "reconnecting an MCP server: {e}");
@@ -3076,7 +3076,13 @@ impl Agent {
                 .then_some(parts.generation)
         };
         if let Some(generation) = outdated {
-            restart(self.parts.clone(), self.settings.clone(), generation, "activateExtension").await?;
+            restart(
+                self.parts.clone(),
+                self.settings.clone(),
+                generation,
+                "activateExtension",
+            )
+            .await?;
         }
         // Held until the version is active, so a restart cannot rebuild the runtime in between
         // (it would load the old active version).
@@ -3227,7 +3233,13 @@ impl Agent {
             Err(e) => {
                 log::warn!(target: "pidroid::agent", "uninstalling {name}: {e}; rebuilding the runtime");
                 drop(parts);
-                return restart(self.parts.clone(), self.settings.clone(), generation, "uninstallExtension").await;
+                return restart(
+                    self.parts.clone(),
+                    self.settings.clone(),
+                    generation,
+                    "uninstallExtension",
+                )
+                .await;
             }
         }
         // Its own task kinds have no definition now.
@@ -3584,7 +3596,13 @@ impl Agent {
                         tokio::time::sleep(delay).await;
                     }
                 }
-                restart(self.parts.clone(), self.settings.clone(), generation, "stop").await?;
+                restart(
+                    self.parts.clone(),
+                    self.settings.clone(),
+                    generation,
+                    "stop",
+                )
+                .await?;
                 Ok(StopOutcome::Discarded)
             }
         }
@@ -4066,8 +4084,10 @@ impl Agent {
         args_json: &str,
     ) -> Result<String, AgentError> {
         let args = Message::json(args_json);
-        self.with_runtime("debug", |rt| async move { json_result(rt.call(module, export, args).await?) })
-            .await
+        self.with_runtime("debug", |rt| async move {
+            json_result(rt.call(module, export, args).await?)
+        })
+        .await
     }
 
     /// Test-only: whether the runtime was ever replaced (poisoned by a limit and restarted).
@@ -4103,7 +4123,9 @@ impl Agent {
     async fn call(&self, export: &'static str, args: Value) -> Result<Value, AgentError> {
         let args = Message::json(args.to_string());
         let out = self
-            .with_runtime(export, |rt| async move { json_result(rt.call(MODULE, export, args).await?) })
+            .with_runtime(export, |rt| async move {
+                json_result(rt.call(MODULE, export, args).await?)
+            })
             .await?;
         serde_json::from_str(&out).map_err(|e| AgentError::BadResult(format!("{export}: {e}")))
     }
@@ -4396,7 +4418,13 @@ impl crate::jsbuild::InstallHost for AgentHost {
             log::error!(target: "pidroid::agent", "reloading secrets for the new build: {e}");
         }
         let generation = self.parts.read().await.generation;
-        let restarted = restart(self.parts.clone(), self.settings.clone(), generation, "restart").await;
+        let restarted = restart(
+            self.parts.clone(),
+            self.settings.clone(),
+            generation,
+            "restart",
+        )
+        .await;
         // The built-ins' tool views came from the build: whoever reads them reads them again.
         s.extensions.touch();
         restarted.map_err(|e| failure(e.to_string(), false))
@@ -5982,7 +6010,13 @@ async fn hot_load(
             drop(parts);
             // `note_trip` blames whoever was on the stack: this version, or another
             // extension's code (a timer).
-            restart(parts_lock.clone(), settings.clone(), generation, "activateExtension").await?;
+            restart(
+                parts_lock.clone(),
+                settings.clone(),
+                generation,
+                "activateExtension",
+            )
+            .await?;
             let now = settings
                 .extensions
                 .versions()?
@@ -5998,7 +6032,13 @@ async fn hot_load(
             log::warn!(target: "pidroid::agent", "{name} {version} did not finish loading");
             blame(TOO_MUCH_LOADING);
             drop(parts);
-            restart(parts_lock.clone(), settings.clone(), generation, "activateExtension").await?;
+            restart(
+                parts_lock.clone(),
+                settings.clone(),
+                generation,
+                "activateExtension",
+            )
+            .await?;
             Err(failed(TOO_MUCH_LOADING))
         }
     }

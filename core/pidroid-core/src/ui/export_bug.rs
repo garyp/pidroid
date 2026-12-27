@@ -652,11 +652,7 @@ fn fill(
 }
 
 /// Writes the runtime-limit record, when there is one.
-fn add_limits(
-    root: &Path,
-    zip: &mut ZipWriter<Sink>,
-    written: &mut Written,
-) -> Result<(), String> {
+fn add_limits(root: &Path, zip: &mut ZipWriter<Sink>, written: &mut Written) -> Result<(), String> {
     const NAME: &str = "runtime/limits.jsonl";
     let text = match std::fs::read(root.join(crate::limit_log::FILE)) {
         Ok(text) => text,
