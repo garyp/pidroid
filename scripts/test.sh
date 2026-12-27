@@ -473,6 +473,8 @@ elif section android; then
     "$ROOT/scripts/release-check-test.sh" "$release_apk"
     # The release notes' extraction from docs/CHANGELOG.md.
     "$ROOT/scripts/changelog-section-test.sh"
+    # What a "Release" run builds and drafts.
+    "$ROOT/scripts/release-decide-test.sh"
 
     so="$(mktemp)"
     rtl="$(mktemp)"

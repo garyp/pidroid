@@ -29,9 +29,10 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
 - [ ] **Data compatibility (release-blocking from the second release).** Data written by the last release opens:
   its data-dir fixture (`core/pidroid-core/tests/fixtures/datadir-<version>/`) passes, and every format changed since
   has a migration (`AGENTS.md`, "Data compatibility").
-- [ ] **Changelog (release-blocking).** The agent summarizes everything since the last `v*` tag (`git log
-  <tag>..origin/main` and the merged PRs) as `## <version>` in `docs/CHANGELOG.md`, in the version PR, where the owner
-  reviews it:
+- [ ] **Changelog (release-blocking).** The agent summarizes everything since the last `v*` tag (`git fetch --tags
+  origin`, then `git log --cherry-pick --right-only <tag>...origin/main`, which leaves out fixes the last release
+  already has from its own branch, and the merged PRs) as `## <version>` in `docs/CHANGELOG.md`, in the version PR,
+  where the owner reviews it:
   - `### For you`: changes the user can see or notice.
   - `### For the agent`: changes PiDroid's own agent can see or use (tools, extension APIs, prompts) that are not
     already under "For you".
@@ -77,6 +78,45 @@ with no release. With `publish` set, on `main`, it drafts the release of the cur
 published: for a failed release run, or after a fix to the code of a draft. A new draft replaces the version's
 older one, notes and all. Ask the owner to delete the draft of a version you give up.
 
+### Fix a draft while `main` has the next release's work
+
+`main` stays open while a draft waits. A `publish` run on `main` would put the next release's work in the draft, so
+build the fix from a branch off the draft's commit:
+
+1. Merge the fix into `main` first, in a normal PR, so that no later release lacks it. If the release notes change, the
+   PR also edits the version's entry in `docs/CHANGELOG.md`. A fix to code that `main` no longer has goes only on the
+   branch below.
+2. Start a branch at the draft's commit (its `target_commitish`, from the command in section 3; with no draft, the
+   version PR's merge commit). A second fix starts at the second draft's commit, which has the first. Any branch will
+   do, such as the session's own:
+
+   ```sh
+   git fetch origin && git checkout -B <branch> <draft commit>
+   git cherry-pick <the fix's commit on main>
+   git diff --stat HEAD origin/main -- .github/workflows
+   # Only if that listed files:
+   git restore --source=origin/main --staged --worktree .github scripts/pr-checks.sh &&
+     git commit -m "Take main's workflows"
+   git push origin <branch>   # --force-with-lease when reusing a merged branch
+   ```
+
+   The workflow files must be `main`'s because GitHub refuses the workflow's token a release whose own differ. They
+   are not in the APK. Leave `versionName` alone. The run's steps are `main`'s and use the commit's scripts and tool
+   pins, so the build can fail if `main`'s toolchain expects things the older commit lacks: bring those to the branch.
+3. Run `scripts/pr-checks.sh` on the branch, then run the workflow **on `main`** with `publish` and the branch's full
+   commit SHA as `commit`:
+
+   ```sh
+   gh api -X POST repos/garyp/pidroid/actions/workflows/release.yml/dispatches \
+     -f ref=main -F 'inputs[publish]=true' -f 'inputs[commit]=<full SHA>'
+   ```
+
+   It fails before the build (`scripts/release-decide.sh`) unless the commit is on a branch of this repository, descends
+   from the draft's commit (or the version's, with no draft), has the version's changelog entry and has `main`'s
+   workflow files.
+4. Continue with section 3 on that commit. Don't merge the branch, and don't reset or delete it before the release is
+   published: the tag then keeps its commits.
+
 ## 3. Publish (while the draft builds)
 
 Only the owner can publish: a cloud session is refused ("releases is not permitted for this session type"). Ask for
@@ -91,7 +131,9 @@ A new draft replaces the tried one, so it needs a new phone trial.
 
 The released commit is the one the "Release" run built: the version PR's merge commit
 (`gh api repos/garyp/pidroid/pulls/<pr> --jq .merge_commit_sha`), or, after a manual run with `publish`, that run's
-commit. Check it out for the tests below (`git fetch origin main && git checkout <released>`).
+commit, or its `commit` input when it had one (GitHub shows such a run with `main`'s commit). The draft's
+`target_commitish` names it in every case. Check it out for the tests below
+(`git fetch origin && git checkout <released>`).
 
 - [ ] **Tests on the released commit (release-blocking).** The suite, journeys and self-tests of section 1 need no
   rerun if they passed on a commit that differs only in `versionName`, `docs/CHANGELOG.md` and
@@ -106,9 +148,9 @@ commit. Check it out for the tests below (`git fetch origin main && git checkout
   with `UPGRADE TEST PASSED`: after a stop for a hand install, `--verify` checks the stopped step alone, so do the
   steps it lists as not run too, and record them.
   For 2.3.0 only: a "source folder is behind" Inbox item from the last release goes away once the folder is current.
-- [ ] **Publish (release-blocking: the draft is whole and of the tested commit).** The "Release" run for the released
-  commit must have passed. A later run replaces the draft, so just before publishing check that no "Release" run is
-  unfinished (this prints nothing):
+- [ ] **Publish (release-blocking: the draft is whole and of the tested commit).** The "Release" run that built the
+  released commit must have passed. A later run replaces the draft, so just before publishing check that no "Release"
+  run is unfinished (this prints nothing):
 
   ```sh
   gh api repos/garyp/pidroid/actions/workflows/release.yml/runs \

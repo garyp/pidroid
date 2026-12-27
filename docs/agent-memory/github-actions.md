@@ -1,7 +1,7 @@
 ---
 name: GitHub Actions from cloud sessions
 description: Read runs and job logs with gh api; workflow_dispatch needs main; test a workflow with a temporary branch push trigger
-last-checked: 2026-12-26
+last-checked: 2026-12-27
 ---
 
 - `gh api repos/garyp/pidroid/actions/runs?branch=<b>`, `.../runs/<id>/jobs` and `.../actions/jobs/<id>/logs` work,
@@ -26,3 +26,6 @@ last-checked: 2026-12-26
   (2026-12-22).
 - The runner's git is newer than a session's (2.56 against 2.43, 2026-12-26) and runs maintenance in the background,
   which broke tests that compare `.git` and passed locally. A test that runs `git` sets `maintenance.auto=false`.
+- A workflow's `GITHUB_TOKEN` cannot create a release, even a draft, whose target commit adds or changes a file under
+  `.github/workflows/` relative to `main`: that takes the Workflows permission, and the call gets a 404 or 403 (GitHub's
+  REST docs, "Create a release"). `scripts/release-decide.sh` refuses such a commit before the build.
