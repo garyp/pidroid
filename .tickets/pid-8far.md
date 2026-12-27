@@ -6,7 +6,7 @@ links: []
 created: 2026-12-12T00:00:00Z
 type: epic
 priority: 2
-tags: [phase-9, release-2-4]
+tags: [phase-9, release-2-5]
 ---
 # Phase 9: Upgrading npm packages on the phone
 
@@ -20,3 +20,7 @@ Upgrade Pi Durable, pi-ai and the other npm packages from the phone, with npm re
 **2026-12-27T01:50:30Z**
 
 Owner (2026-12-27): planned for the release after 2.3.0 (epic pid-tg2e, tag release-2-4). Starts with its own brainstorm and design ticket, as the phase rules say.
+
+**2026-12-27T02:38:15Z**
+
+Owner (2026-12-27): moved to 2.5.0 (epic pid-brni); 2.4.0 holds work that needs no owner input upfront.

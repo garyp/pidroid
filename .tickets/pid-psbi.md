@@ -16,3 +16,9 @@ Request bodies to inference.tinfoil.sh and websearch.tinfoil.sh are sealed (EHBP
 
 A decision, and if it is to be done, egress refuses a Tinfoil request that asks for page opening without the matching permission.
 
+
+## Notes
+
+**2026-12-27T02:38:15Z**
+
+2026-12-27: the owner's direction is now that the core holds no extension-specific code and had the git push check removed from Rust (pid-2qwm). A Rust check of Tinfoil's sealed body goes against that; revisit or close with the architect when pid-nwc3 is designed.

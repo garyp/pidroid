@@ -6,7 +6,7 @@ links: []
 created: 2026-12-22T01:29:40Z
 type: feature
 priority: 2
-tags: [core, ui, runtime-js, security, owner-observations]
+tags: [core, ui, runtime-js, security, owner-observations, release-2-4]
 ---
 # Install skills from a git URL and update them
 

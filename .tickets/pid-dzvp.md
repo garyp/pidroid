@@ -6,7 +6,7 @@ links: []
 created: 2026-12-19T00:00:00Z
 type: bug
 priority: 2
-tags: [phase-8, review, core, ui, ux]
+tags: [phase-8, review, core, ui, ux, release-2-4]
 ---
 # List extension commands in the / sheet before the runtime has booted
 
