@@ -99,9 +99,9 @@ use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, Sec
 use crate::signin::refresh::Refresher;
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
-use crate::ui::api::types::{UiConversationMeta, UiTemplate};
+use crate::ui::api::types::{UiConversationMeta, UiConversationSearch, UiTemplate};
 use crate::ui::conversation::{
-    parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
+    parse_conversations, parse_search, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
     FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::ui_runs::{CallKind, RunRecord, RunRequest, RunStarted, StoredRun};
@@ -2245,6 +2245,16 @@ impl Agent {
             .await?;
         let page = FeedPage::parse(&v).map_err(AgentError::BadResult)?;
         Ok((page.entries, page.more))
+    }
+
+    /// The listed conversations whose title or text holds every word of `query`
+    /// (`searchConversations` in the runtime, which reads the transcripts).
+    pub(crate) async fn search_conversations(
+        &self,
+        query: &str,
+    ) -> Result<UiConversationSearch, AgentError> {
+        let v = self.call("searchConversations", json!([query])).await?;
+        parse_search(&v).map_err(AgentError::BadResult)
     }
 
     /// The newest `limit` Durable reports, newest first.

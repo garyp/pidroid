@@ -22,7 +22,7 @@ use crate::vfs::path::check_folder;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
-    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiRunOutcome,
+    UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch, UiItem, UiItemKind, UiLive, UiRunOutcome,
     UiRunRow, UiSlot, UiToolCall,
 };
 
@@ -374,6 +374,49 @@ pub(crate) fn clean_title(raw: &str) -> String {
     } else {
         t.to_owned()
     }
+}
+
+/// The most hits of one search, and bytes of one excerpt.
+const MAX_SEARCH_HITS: usize = 50;
+const MAX_EXCERPT_BYTES: usize = 1000;
+
+/// Parses `searchConversations`'s `{hits: [{id, who?, excerpt?}], partial}`: hits past
+/// [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), a malformed id or speaker is an
+/// error, and excerpts lose card-unsafe characters and are cut to [`MAX_EXCERPT_BYTES`].
+pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
+    let bad = || format!("searchConversations: {}", cut_for_error(&v.to_string()));
+    let all = v["hits"].as_array().ok_or_else(bad)?;
+    let mut hits = Vec::new();
+    for hit in all.iter().take(MAX_SEARCH_HITS) {
+        let id = hit["id"].as_str().ok_or_else(bad)?;
+        if !valid_conversation_id(id) {
+            return Err(bad());
+        }
+        let who = match hit["who"].as_str() {
+            None => None,
+            Some(w @ ("user" | "assistant")) => Some(w.to_owned()),
+            Some(_) => return Err(bad()),
+        };
+        let excerpt = hit["excerpt"].as_str().map(|raw| {
+            let mut out = String::new();
+            for c in raw.chars().filter(|c| !card_unsafe(*c)) {
+                if out.len() + c.len_utf8() > MAX_EXCERPT_BYTES {
+                    break;
+                }
+                out.push(c);
+            }
+            out
+        });
+        hits.push(UiConversationHit {
+            id: id.to_owned(),
+            who,
+            excerpt,
+        });
+    }
+    Ok(UiConversationSearch {
+        hits,
+        partial: v["partial"].as_bool().ok_or_else(bad)? || all.len() > MAX_SEARCH_HITS,
+    })
 }
 
 /// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned}]}`:
