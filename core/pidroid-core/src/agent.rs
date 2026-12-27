@@ -3182,6 +3182,8 @@ impl Agent {
             )))
         };
         let approvals = self.approvals();
+        // A call still in flight must not file a card after the ones below are listed.
+        self.settings.broker.forgetting_extension();
         let waiting = || -> Result<Vec<ApprovalId>, AgentError> {
             Ok(approvals
                 .pending()

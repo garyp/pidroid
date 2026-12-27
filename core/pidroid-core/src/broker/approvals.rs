@@ -2,6 +2,7 @@
 //! (spec §7.3 "Approvals").
 
 use std::net::IpAddr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -448,6 +449,7 @@ impl Broker {
             agent_says,
             &[],
             None,
+            None,
         )
     }
 
@@ -457,7 +459,8 @@ impl Broker {
     /// request on a source with choices that would ask with no picker is refused `Required` (a
     /// card without its picker could not be answered), unless its choices call found every
     /// listed item covered for an `askArg` request ([`GatePick::Covered`], P7): it runs. One
-    /// whose earlier pick left none of its items is denied by default.
+    /// whose earlier pick left none of its items is denied by default. `resolved_at` is [`Broker::forgets`] as it was
+    /// before the requests' extension was looked up: a named request is denied if it has changed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gate_with(
         &self,
@@ -469,6 +472,7 @@ impl Broker {
         agent_says: Option<String>,
         pickers: &[GatePick],
         input: Option<InputDigest>,
+        resolved_at: Option<u64>,
     ) -> Result<GateVerdict, PolicyError> {
         let at = Attribution {
             conversation: conversation.map(str::to_owned),
@@ -493,6 +497,15 @@ impl Broker {
         let now = self.clock.now_ms();
         let mut rebound = false;
         let outcome = self.policy.with_tx(|tx| {
+            // Read under the store's lock, which listing the waiting cards takes too.
+            if resolved_at.is_some_and(|at| at != self.forgets.load(Ordering::SeqCst)) {
+                if let Some(request) = reqs.iter().find(|r| r.named().is_some()) {
+                    return Ok(Outcome::Refused {
+                        request: request.clone(),
+                        denied: Some(DenyReason::Default),
+                    });
+                }
+            }
             match self.bind_input(tx, task_id, input)? {
                 Binding::Ok { cancelled } => rebound = cancelled,
                 Binding::Changed => return Ok(Outcome::Changed),
@@ -1776,6 +1789,7 @@ impl Broker {
             Err(detail) => return Ok(json!({ "verdict": "invalid", "detail": detail })),
         };
         // The extension of a permission the call names is the tool's, never the request's.
+        let resolved_at = self.forgets.load(Ordering::SeqCst);
         let tools = self.ext_tools();
         let ext = crate::broker::ext_of_tool(&args.tool, &tools);
         let mut reqs = Vec::with_capacity(args.requests.len());
@@ -1828,6 +1842,10 @@ impl Broker {
             // the refusal's text: no card.
             Err(e) => return Ok(json!({ "verdict": "invalid", "detail": e.to_host_error() })),
         };
+        #[cfg(test)]
+        if let Some(hook) = self.before_gate.lock().unwrap().take() {
+            hook(self);
+        }
         let verdict = self
             .gate_with(
                 &args.task_id,
@@ -1838,6 +1856,7 @@ impl Broker {
                 args.agent_says,
                 &pickers,
                 args.input.as_deref().map(input::digest),
+                Some(resolved_at),
             )
             .map_err(|e| format!("CapabilityDenied: {e}"))?;
         Ok(match verdict {
@@ -2218,6 +2237,19 @@ mod tests {
         assert_eq!(v["verdict"], "ask", "{v}");
         let id = ApprovalId(v["approvalId"].as_str().unwrap().to_owned());
         b.answer(&id, ApprovalAnswer::Allow(scope)).unwrap();
+    }
+
+    #[test]
+    fn no_card_is_filed_for_an_extension_forgotten_while_its_gate_was_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = named_broker(dir.path());
+        *b.before_gate.lock().unwrap() = Some(Broker::forgetting_extension);
+        let v = check(&b, "t1", "demo_tool", named_bare("k", "a"));
+        assert_eq!(v["verdict"], "deny", "{v}");
+        assert!(b.pending().unwrap().is_empty());
+        // A gate that starts afterwards asks as usual.
+        let v = check(&b, "t2", "demo_tool", named_bare("k", "a"));
+        assert_eq!(v["verdict"], "ask", "{v}");
     }
 
     /// The extension in a named request is the one that owns the tool, or the run's: the card,
