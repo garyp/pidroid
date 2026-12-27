@@ -23,20 +23,20 @@ from the runtime's internals or from another extension.
   `ConversationRecord` has no title).
 - **Reach:** the conversations the list shows. Any other id is refused.
 - **Content:** what the user and the assistant wrote. No tool output, thinking or attachments' bytes.
-- **Search:** case-insensitive literal phrase over a linear scan, latest conversation first, at most 4 MiB of text
-  per call; the result says when the scan stopped early. No index.
+- **Search:** case-insensitive literal phrase over a linear scan, latest conversation first, at most 16 Mi characters of
+  entry content per call; the result says when the scan stopped early. No index.
 - **Scrubbing:** `pidroid:secrets` `redactSecrets(text)`, over the bug report's scrub, whole saved values only. It
   catches mistakes and is no boundary.
-- **Framing:** each result opens by saying it is data from past conversations, since a tool's `untrustedContent`
-  trait has no public declaration.
+- **Framing:** both tools declare `untrustedContent`, so the model sees results framed as data.
 
 ## Permission
 
-Two permissions, one for searching and one for reading, through the extension-named permission of pid-nwc3. No new
-broker root. The card says which phrase is searched, or which conversation is read.
+Two named permissions (`pidroid:permissions`, `namedRequest` with no address): `search` and `read`. Each call asks on a
+card unless the user chose a lasting answer for that key. The card says which phrase is searched, or which conversation
+is read (its title, through the document reader a computed declaration is given). No new broker root.
 
-The permission guards what the model can do through these tools. It is not a boundary against JavaScript: any
-installed extension can read transcripts through `Tx` (owner decision 13).
+The permission guards what the model can do through these tools. It is not a boundary against JavaScript: any installed
+extension can read transcripts through `Tx` (owner decision 13).
 
 ## Product rulings (product manager, 2026-12-27)
 
