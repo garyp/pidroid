@@ -572,6 +572,9 @@ pub struct App {
     /// The skills the built-in found but does not list ([`App::watch_skill_problems`]),
     /// forwarded as [`App::skills`] is.
     pub(crate) skill_problems: watch::Sender<Arc<Vec<String>>>,
+    /// Bumped by [`App::shutdown`]: a skill fetch waiting on a remote server ends at once,
+    /// so it never holds the agent's slot against a shutdown.
+    pub(crate) stop_fetches: watch::Sender<u64>,
     /// The MCP servers for Settings ([`App::watch_mcp_servers`]): published by every
     /// [`App::mcp_servers`] read and every save or removal.
     pub(crate) mcp_servers: watch::Sender<Arc<Vec<UiMcpServer>>>,
@@ -716,6 +719,7 @@ impl App {
             installed: watch::Sender::new(Arc::new(Vec::new())),
             skills: watch::Sender::new(Arc::new(Vec::new())),
             skill_problems: watch::Sender::new(Arc::new(Vec::new())),
+            stop_fetches: watch::Sender::new(0),
             mcp_servers: watch::Sender::new(Arc::new(Vec::new())),
             mcp_state,
             mcp_stored_needs: Mutex::new(std::collections::HashMap::new()),
@@ -1138,6 +1142,7 @@ impl App {
         self.end_sign_in().await;
         let _boot = self.boot_lock.lock().await;
         let bound = self.cfg.agent.close_timeout;
+        self.stop_fetches.send_modify(|n| *n = n.wrapping_add(1));
         let Ok(mut slot) = tokio::time::timeout(bound, self.agent.write()).await else {
             *self.wake.lock().unwrap() = None;
             self.set_status(AppStatus::Failed("shutdown timed out".into()));

@@ -32,8 +32,8 @@ use crate::ui::api::types::{
     UiConversationMeta, UiDeclaredSecret, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
     UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
     UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage,
-    UiRunNotice, UiSecret, UiSkill, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile,
-    UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep,
+    UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -2642,6 +2642,55 @@ impl App {
     pub async fn review_skill(&self, key: &str) -> Result<UiSkillReview, AppError> {
         let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
         self.on_skills(false, move |s| s.review(&key)).await
+    }
+
+    /// Fetches the skill at `url` (with `reference` and `folder`, both may be empty) and stages
+    /// its review (Settings → Skills → Add from git; trusted UI only). Refusals are the user's
+    /// text. Needs a running agent.
+    pub async fn add_skill_from_git(
+        &self,
+        url: &str,
+        reference: &str,
+        folder: &str,
+    ) -> Result<UiSkillFetch, AppError> {
+        let input = crate::skills::source::parse_input(url, reference, folder)
+            .map_err(AppError::Invalid)?;
+        self.fetch_skill(input, None).await
+    }
+
+    /// Fetches user skill `key`'s recorded source again, at `reference` when given (Change
+    /// version) or at the recorded one (Check for update).
+    pub async fn update_skill_from_git(
+        &self,
+        key: &str,
+        reference: Option<&str>,
+    ) -> Result<UiSkillFetch, AppError> {
+        let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
+        let source =
+            self.running_skills().await?.source(&key).ok_or_else(|| {
+                AppError::Invalid("That skill did not come from a git URL.".into())
+            })?;
+        let input = crate::skills::source::parse_input(
+            &source.url,
+            reference.unwrap_or(&source.reference),
+            &source.folder,
+        )
+        .map_err(AppError::Invalid)?;
+        self.fetch_skill(input, Some(key)).await
+    }
+
+    async fn fetch_skill(
+        &self,
+        input: crate::skills::source::SourceInput,
+        updating: Option<SkillKey>,
+    ) -> Result<UiSkillFetch, AppError> {
+        let mut stop = self.stop_fetches.subscribe();
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        tokio::select! {
+            fetched = agent.fetch_skill(input, updating) => fetched.map_err(AppError::Agent),
+            _ = stop.changed() => Err(AppError::Invalid("The fetch was stopped.".into())),
+        }
     }
 
     /// Reads the file Kotlin staged at `path` (directly inside the attachments staging

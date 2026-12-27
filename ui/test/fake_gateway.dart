@@ -355,6 +355,17 @@ class FakeGateway implements Gateway {
   @override
   Stream<List<String>> watchSkillProblems() => skillProblemsController.stream;
 
+  /// What [addSkillFromGit] and [updateSkillFromGit] answer.
+  UiSkillFetch nextFetch = const UiSkillFetch(folders: [], upToDate: true);
+
+  @override
+  Future<UiSkillFetch> addSkillFromGit(String url, String ref, String folder) =>
+      _call('addSkillFromGit($url, $ref, $folder)', nextFetch);
+
+  @override
+  Future<UiSkillFetch> updateSkillFromGit(String key, String? ref) =>
+      _call('updateSkillFromGit($key, $ref)', nextFetch);
+
   /// What [reviewSkill] and [importSkill] answer.
   UiSkillReview? nextReview;
 

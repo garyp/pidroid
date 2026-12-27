@@ -1,8 +1,8 @@
 ---
 id: pid-vl6x
-status: in_progress
+status: closed
 deps: []
-links: []
+links: [pid-82bs, pid-6w2b]
 created: 2026-12-22T01:29:40Z
 type: feature
 priority: 2
@@ -26,3 +26,9 @@ Open questions: which component does the clone (Settings is trusted UI while the
 Pointers: core/pidroid-core/src/skills.rs (review/import/approve and the record), ui/lib/settings/skills_page.dart and skill_review_page.dart, and the runtime git built-in (runtime-js/src/builtins/git) for the clone/fetch mechanics.
 
 Acceptance: a skill can be added from a git URL after reviewing its contents; a branch URL can be checked and updated after reviewing the diff; a tag/SHA URL can be repointed and reviewed; the source is shown in Settings; an update never bypasses review; an installed skill works offline.
+
+## Notes
+
+**2026-12-27T04:24:43Z**
+
+Built on branch claude/project-thread-hcvy0x; checked on an emulator against the mock git server and github.com; Product manager accepted. Left out on purpose: multi-select of skills, install from chat, private repositories on hosts other than github.com, automatic updates. Follow-ups: pid-82bs (needs a model provider), pid-6w2b (heap).

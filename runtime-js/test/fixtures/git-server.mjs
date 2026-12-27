@@ -99,6 +99,15 @@ export async function startGitServer({ repos, seed, from }) {
   return {
     url: `http://127.0.0.1:${port}`,
     requests,
+    /** Commits `text` as `file` on `repo`'s `main`. */
+    commit(repo, file, text) {
+      const work = fs.mkdtempSync(path.join(root, "work-"));
+      git(root, "clone", path.join(root, `${repo}.git`), work);
+      fs.writeFileSync(path.join(work, file), text);
+      git(work, "commit", "-am", "change");
+      git(work, "push", "origin", "HEAD:main");
+      fs.rmSync(work, { recursive: true, force: true });
+    },
     async refs(repo) {
       const out = git(path.join(root, `${repo}.git`), "for-each-ref", "--format=%(refname) %(objectname)");
       return new Map(out.split("\n").filter(Boolean).map(l => l.split(" ")));

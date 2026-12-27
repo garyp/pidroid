@@ -91,6 +91,7 @@ use crate::runtime::{
     RuntimeError, RuntimeFactory, RuntimeLimits, SandboxRuntime, Trust,
 };
 use crate::runtime_child::{DesktopSpawner, ProcessSandbox, RemoteFactory};
+mod skill_fetch;
 use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, SecretStore};
 use crate::signin::refresh::Refresher;
 use crate::storage::SqliteHost;
@@ -1728,6 +1729,12 @@ impl Agent {
         boot_phase("resources");
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let skills = crate::skills::Skills::open(&data_dir.config_dir(), &data_dir.vfs_root())?;
+        // A fetch cut off with the process left its folder.
+        let _ = std::fs::remove_dir_all(
+            data_dir
+                .vfs_root()
+                .join(skill_fetch::FETCH_DIR.trim_start_matches('/')),
+        );
         let secrets = Arc::new(SecretStore::open(
             data_dir.secrets_file(),
             cfg.cipher,

@@ -190,6 +190,13 @@ abstract interface class Gateway {
   /// plain text.
   Stream<List<String>> watchSkillProblems();
 
+  /// Fetches the skill at a git URL and stages its review ([approveSkill] writes it): Settings
+  /// → Skills → Add from git. A refusal is Rust's text.
+  Future<UiSkillFetch> addSkillFromGit(String url, String ref, String folder);
+
+  /// Fetches skill [key]'s recorded source again, at [ref] when given.
+  Future<UiSkillFetch> updateSkillFromGit(String key, String? ref);
+
   /// Stages skill [key] (a [UiSkill.key] of yours, `user/<dir>`) as its files are now for the
   /// review screen. Throws [UiError] (`invalid`: no such skill, past a cap).
   Future<UiSkillReview> reviewSkill(String key);

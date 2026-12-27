@@ -623,6 +623,30 @@ Stream<List<String>> watchSkillProblems() =>
 Future<UiSkillReview> reviewSkill({required String key}) =>
     RustLib.instance.api.crateUiApiReviewSkill(key: key);
 
+/// Add from git (Settings → Skills): fetches the skill at `url`, `reference` (a branch, tag or
+/// full commit id; empty for the default branch) and `folder` (empty for the top) and stages its
+/// review. Nothing is written until [`approve_skill`]. `invalid`: the input, the fetch or the
+/// files, as the user's text.
+Future<UiSkillFetch> addSkillFromGit({
+  required String url,
+  required String reference,
+  required String folder,
+}) => RustLib.instance.api.crateUiApiAddSkillFromGit(
+  url: url,
+  reference: reference,
+  folder: folder,
+);
+
+/// Check for update (`reference` none) or Change version of a skill added from git, staged for
+/// review like [`add_skill_from_git`]; `up_to_date` when the files are the installed ones.
+Future<UiSkillFetch> updateSkillFromGit({
+  required String key,
+  String? reference,
+}) => RustLib.instance.api.crateUiApiUpdateSkillFromGit(
+  key: key,
+  reference: reference,
+);
+
 /// Turn on, from the review screen: records exactly the reviewed files and turns the skill
 /// on; an imported skill's files are written first. `invalid`: `Changed while reviewing;
 /// review again`, or a review that is no longer open.

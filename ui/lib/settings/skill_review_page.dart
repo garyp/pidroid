@@ -85,6 +85,24 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
                   ),
                 if (scripts > 0)
                   Text('Has scripts PiDroid cannot run ($scripts)'),
+                if (r.origin case final o?) SkillOriginView(o),
+                if (r.changes case final changes?) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    'Changes from what you have',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  AgentContentFrame(
+                    key: const ValueKey('skill-review-changes'),
+                    child: Text(
+                      changes.isEmpty ? 'No files differ.' : changes,
+                      style: const TextStyle(fontFamily: 'monospace'),
+                    ),
+                  ),
+                  if (r.changesMoreLines.toInt() > 0)
+                    Text('${r.changesMoreLines} more lines not shown'),
+                ],
                 const SizedBox(height: 16),
                 Text('SKILL.md', style: theme.textTheme.titleSmall),
                 const SizedBox(height: 4),
@@ -137,6 +155,38 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Where a skill came from: the repository, ref and folder you typed, and the commit fetched.
+/// The text comes from outside PiDroid, so it sits in an [AgentContentFrame].
+class SkillOriginView extends StatelessWidget {
+  const SkillOriginView(this.origin, {super.key});
+
+  final UiSkillOrigin origin;
+
+  @override
+  Widget build(BuildContext context) {
+    final commit = origin.commit.length > 12
+        ? origin.commit.substring(0, 12)
+        : origin.commit;
+    final ref = origin.reference.isEmpty ? 'default branch' : origin.reference;
+    final version = commit.isEmpty
+        ? 'Edited since it was fetched ($ref)'
+        : '${origin.kind == 'commit' ? 'Commit' : ref} at $commit';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: AgentContentFrame(
+        capped: false,
+        child: Text(
+          [
+            'From ${origin.url}',
+            if (origin.folder.isNotEmpty) 'Folder ${origin.folder}',
+            version,
+          ].join('\n'),
+        ),
       ),
     );
   }

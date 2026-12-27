@@ -1,0 +1,131 @@
+//! "Add from git" end to end (`Agent::fetch_skill`): the runtime fetches from a loopback git
+//! smart-HTTP server (`https://git.test`, rewritten to it) under its job's lease, and Rust
+//! stages the review, records the source and leaves the installed skill alone until Turn on.
+
+use crate::common;
+
+use common::git_server::GitServer;
+use common::{test_config, within};
+use pidroid_core::agent::Agent;
+use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::skills::source::{parse_input, RefKind};
+use pidroid_core::skills::SkillKey;
+use pidroid_core::waker::RecordingPlatform;
+use test_support::ScriptedServer;
+
+const URL: &str = "https://git.test/demo.git";
+
+fn installed(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("vfs/files/skills/trip-notes/SKILL.md")).ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_check_and_update_a_skill_from_git() {
+    let mut server = GitServer::start();
+    let model = ScriptedServer::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.origin_rewrites
+        .push(("https://git.test".into(), server.url.clone()));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    let key: SkillKey = "user/trip-notes".parse().unwrap();
+    let fetch = |folder: &str, updating: Option<SkillKey>| {
+        let input = parse_input(URL, "", folder).unwrap();
+        within("fetch", agent.fetch_skill(input, updating))
+    };
+
+    // The top has no skill: its folders are listed and nothing is written.
+    let found = fetch("", None).await.unwrap();
+    assert_eq!(found.folders, ["skills/trip-notes"]);
+    assert!(found.review.is_none() && installed(dir.path()).is_none());
+
+    let review = fetch("skills/trip-notes", None)
+        .await
+        .unwrap()
+        .review
+        .unwrap();
+    assert_eq!(review.name, "trip-notes");
+    assert_eq!(review.origin.as_ref().unwrap().url, URL);
+    assert!(
+        installed(dir.path()).is_none(),
+        "nothing is written before Turn on"
+    );
+    agent.skills().approve_review(&review.id).unwrap();
+    assert!(installed(dir.path()).unwrap().contains("Body."));
+    let source = agent.skills().source(&key).unwrap();
+    assert_eq!((source.url.as_str(), source.kind), (URL, RefKind::Branch));
+    let first = source.commit;
+
+    let again = fetch("skills/trip-notes", Some(key.clone())).await.unwrap();
+    assert!(again.up_to_date && again.review.is_none());
+
+    server.commit_skill("New body.");
+    let update = fetch("skills/trip-notes", Some(key.clone())).await.unwrap();
+    let review = update.review.unwrap();
+    assert!(review.changes.as_ref().unwrap().contains("+New body."));
+    assert!(installed(dir.path()).unwrap().contains("Body."));
+    agent.skills().approve_review(&review.id).unwrap();
+    assert!(installed(dir.path()).unwrap().contains("New body."));
+    assert_ne!(agent.skills().source(&key).unwrap().commit, first);
+
+    // Changed while reviewing: the installed files are left as the user edited them.
+    server.commit_skill("Third body.");
+    let review = fetch("skills/trip-notes", Some(key.clone()))
+        .await
+        .unwrap()
+        .review
+        .unwrap();
+    let file = dir.path().join("vfs/files/skills/trip-notes/SKILL.md");
+    std::fs::write(&file, "---\nname: trip-notes\ndescription: Mine.\n---\n").unwrap();
+    let refused = agent.skills().approve_review(&review.id).unwrap_err();
+    assert_eq!(refused.to_string(), "Changed while reviewing; review again");
+    assert!(installed(dir.path()).unwrap().contains("Mine."));
+
+    // A failure says why and leaves the skill alone; no fetch folder is left.
+    let input = parse_input("https://git.test/absent.git", "", "").unwrap();
+    let refused = within("fetch", agent.fetch_skill(input, None))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("not found, or it is private"),
+        "{refused}"
+    );
+    assert!(installed(dir.path()).unwrap().contains("Mine."));
+    let left = std::fs::read_dir(dir.path().join("vfs/workspace/.skill-fetch"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 0);
+}
+
+/// A shutdown (a restore, say) does not wait for a server that never answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_stops_a_fetch() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), "http://127.0.0.1:9");
+    cfg.origin_rewrites.push((
+        "https://git.test".into(),
+        format!("http://{}", silent.local_addr().unwrap()),
+    ));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let fetch = {
+        let app = app.clone();
+        tokio::spawn(async move { app.add_skill_from_git(URL, "", "").await })
+    };
+    // The request has arrived once the server can accept it.
+    silent.set_nonblocking(true).unwrap();
+    within("the request", async {
+        while silent.accept().is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    let refused = within("fetch", fetch).await.unwrap().unwrap_err();
+    assert!(refused.to_string().contains("stopped"), "{refused}");
+    let left = std::fs::read_dir(dir.path().join("vfs/workspace/.skill-fetch"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 0);
+}

@@ -173,6 +173,14 @@ class RustGateway implements Gateway {
   Stream<List<String>> watchSkillProblems() => api.watchSkillProblems();
 
   @override
+  Future<UiSkillFetch> addSkillFromGit(String url, String ref, String folder) =>
+      api.addSkillFromGit(url: url, reference: ref, folder: folder);
+
+  @override
+  Future<UiSkillFetch> updateSkillFromGit(String key, String? ref) =>
+      api.updateSkillFromGit(key: key, reference: ref);
+
+  @override
   Future<UiSkillReview> reviewSkill(String key) => api.reviewSkill(key: key);
 
   @override

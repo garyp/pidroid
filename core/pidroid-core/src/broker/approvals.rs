@@ -1589,6 +1589,7 @@ impl Broker {
                 tool: tool.to_owned(),
                 conversation: at.conversation.clone(),
                 thread: at.thread.clone(),
+                job: None,
             },
         );
         Ok(token)

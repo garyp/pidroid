@@ -58,6 +58,7 @@
 //! a compromised runtime, which can already read `/files` (plan 2d, Security).
 
 mod proposal_store;
+pub mod source;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -87,6 +88,7 @@ use crate::ui::api::types::{
     UiSkillProposal, UiSkillReview, UiSkippedItem,
 };
 use crate::vfs::Vfs;
+use source::SkillSource;
 
 /// One skill directory: at most 256 regular files of at most 1 MiB each and 4 MiB in all, at
 /// most 8 path segments, any file type (assets may be binary).
@@ -298,6 +300,9 @@ pub enum SkillsError {
     /// takes (plan 2d Copy, "Import refusal").
     #[error("Not a skill: {0}")]
     NotASkill(String),
+    /// Fetching a skill from a git URL failed: the text is the screen's.
+    #[error("{0}")]
+    Fetch(String),
     /// [`Skills::approve_review`]: the files differ from the ones the review showed.
     #[error("Changed while reviewing; review again")]
     ChangedWhileReviewing,
@@ -324,6 +329,8 @@ struct Entry {
     /// The approved hash per version (`user` for a user skill).
     hashes: BTreeMap<String, [u8; 32]>,
     on: bool,
+    /// Where a user skill's approved files came from, if from a git URL.
+    source: Option<SkillSource>,
 }
 
 #[derive(Deserialize)]
@@ -339,6 +346,8 @@ struct StoredRecord {
 struct StoredEntry {
     hashes: BTreeMap<String, String>,
     on: bool,
+    #[serde(default)]
+    source: Option<SkillSource>,
 }
 
 /// The review record (`<config>/skills.json`; module docs). Every change is written before it
@@ -392,6 +401,19 @@ impl SkillRecord {
         version: &str,
         hash: [u8; 32],
     ) -> Result<(), SkillsError> {
+        self.approve_from(key, version, hash, None)
+    }
+
+    /// [`SkillRecord::approve`], also setting where the files came from when `written` is
+    /// `Some` (files written over whatever was there): the source, or `None` for files not from
+    /// a git URL. `None` keeps the source recorded.
+    pub fn approve_from(
+        &mut self,
+        key: &SkillKey,
+        version: &str,
+        hash: [u8; 32],
+        written: Option<Option<SkillSource>>,
+    ) -> Result<(), SkillsError> {
         if !is_version(version) {
             return Err(SkillsError::NotFound(format!(
                 "{:?} is not a version",
@@ -402,10 +424,26 @@ impl SkillRecord {
         let e = next.entry(key.clone()).or_insert(Entry {
             hashes: BTreeMap::new(),
             on: true,
+            source: None,
         });
-        e.hashes.insert(version.into(), hash);
+        let before = e.hashes.insert(version.into(), hash);
         e.on = true;
+        match written {
+            Some(source) => e.source = source,
+            // Approved with other files than were fetched: no commit names them.
+            None if before.is_some_and(|b| b != hash) => {
+                if let Some(source) = &mut e.source {
+                    source.commit.clear();
+                }
+            }
+            None => {}
+        }
         self.commit(next)
+    }
+
+    /// Where `key`'s approved files came from, when from a git URL.
+    pub fn source(&self, key: &SkillKey) -> Option<&SkillSource> {
+        self.skills.get(key).and_then(|e| e.source.as_ref())
     }
 
     /// Records that the user reviewed `key` at `version` with files hashing to `hash` (an
@@ -428,6 +466,7 @@ impl SkillRecord {
             .or_insert(Entry {
                 hashes: BTreeMap::new(),
                 on: true,
+                source: None,
             })
             .hashes
             .insert(version.into(), hash);
@@ -510,7 +549,11 @@ fn serialize(skills: &BTreeMap<SkillKey, Entry>) -> Vec<u8> {
                 .iter()
                 .map(|(v, h)| (v.clone(), Value::String(hex(h))))
                 .collect();
-            (k.to_string(), json!({"hashes": hashes, "on": e.on}))
+            let mut entry = json!({"hashes": hashes, "on": e.on});
+            if let Some(source) = &e.source {
+                entry["source"] = json!(source);
+            }
+            (k.to_string(), entry)
         })
         .collect();
     json!({"version": RECORD_VERSION, "skills": map})
@@ -570,7 +613,15 @@ fn parse_record(bytes: &[u8]) -> Result<BTreeMap<SkillKey, Entry>, SkillsError> 
                 unhex(&h).ok_or_else(|| corrupt(format!("{key}: a hash is not SHA-256 hex")))?;
             hashes.insert(version, h);
         }
-        out.insert(parsed, Entry { hashes, on: e.on });
+        let source = e.source;
+        out.insert(
+            parsed,
+            Entry {
+                hashes,
+                on: e.on,
+                source,
+            },
+        );
     }
     Ok(out)
 }
@@ -683,6 +734,9 @@ fn review_view(dir: &str, snapshot: &Snapshot, hash: [u8; 32], replaces: bool) -
             .count() as i64,
         replaces,
         hash: hex(&hash),
+        origin: None,
+        changes: None,
+        changes_more_lines: 0,
     }
 }
 
@@ -1161,6 +1215,11 @@ struct Staged {
     hash: [u8; 32],
     /// Whether `/files/skills/<dir>` was there when the review was made.
     replaces: bool,
+    /// Where `snapshot` came from, when from a git URL.
+    source: Option<SkillSource>,
+    /// The installed files the review compared with: Turn on is refused when they are no
+    /// longer these.
+    base: Option<[u8; 32]>,
 }
 
 /// A staged review of either kind (plan 2f Decision 3).
@@ -1246,6 +1305,8 @@ impl Skills {
                 snapshot: Some(snapshot),
                 hash,
                 replaces,
+                source: None,
+                base: None,
             };
             list.push((view, staged));
         }
@@ -1510,11 +1571,29 @@ impl Skills {
     /// it names the directory, `/files/skills/<name>`) and is no built-in skill's, and a
     /// description. Every refusal is [`SkillsError::NotASkill`].
     fn import_skill(&self, snapshot: Snapshot) -> Result<UiSkillReview, SkillsError> {
+        let name = self.checked_name(&snapshot)?;
+        let hash = snapshot.digest();
+        let replaces = std::fs::symlink_metadata(self.user_root().join(&name)).is_ok();
+        let review = review_view(&name, &snapshot, hash, replaces);
+        self.stage_skill(
+            review,
+            SkillKey::User(name.clone()),
+            USER_VERSION.into(),
+            Some(snapshot),
+            hash,
+            replaces,
+        )
+    }
+
+    /// The `name` of a single skill's files that come from outside `/files`: a `SKILL.md` in
+    /// UTF-8 with a `name` that passes the name rule and is no built-in skill's, and a
+    /// description. Every refusal is [`SkillsError::NotASkill`].
+    fn checked_name(&self, snapshot: &Snapshot) -> Result<String, SkillsError> {
         let not = |m: &str| SkillsError::NotASkill(m.into());
         let md = snapshot
             .files
             .get("SKILL.md")
-            .expect("read_archive checks it");
+            .ok_or_else(|| not("the folder has no SKILL.md"))?;
         let md = std::str::from_utf8(md).map_err(|_| not("SKILL.md is not UTF-8 text"))?;
         let fm = frontmatter(md);
         let name = fm
@@ -1533,17 +1612,80 @@ impl Skills {
                 "{name} is the name of a built-in skill"
             )));
         }
+        Ok(name)
+    }
+
+    /// Stages the files fetched into `dir` from `source` for review. `updating` is the skill
+    /// whose source is checked: the fetched skill keeps its name. When those files are
+    /// already the reviewed ones installed, `source` is recorded and there is nothing to
+    /// review (`None`). Nothing under `/files/skills` changes before Turn on.
+    pub fn review_fetched(
+        &self,
+        dir: &Path,
+        source: SkillSource,
+        updating: Option<&SkillKey>,
+    ) -> Result<Option<UiSkillReview>, SkillsError> {
+        let snapshot = read_with(dir, &SKILL_RULES).map_err(|e| match e {
+            ReadError::Rules(m) => SkillsError::NotASkill(self.vfs_text(&m)),
+            ReadError::Io(m) => SkillsError::Io(self.vfs_text(&m)),
+        })?;
+        let name = self.checked_name(&snapshot)?;
+        let key = SkillKey::User(name.clone());
+        if let Some(old) = updating.filter(|old| **old != key) {
+            return Err(SkillsError::NotASkill(format!(
+                "{old} is named {name} there now; add it as a new skill"
+            )));
+        }
         let hash = snapshot.digest();
-        let replaces = std::fs::symlink_metadata(self.user_root().join(&name)).is_ok();
-        let review = review_view(&name, &snapshot, hash, replaces);
-        self.stage_skill(
-            review,
-            SkillKey::User(name.clone()),
-            USER_VERSION.into(),
-            Some(snapshot),
+        let target = self.user_root().join(&name);
+        let replaces = std::fs::symlink_metadata(&target).is_ok();
+        let current = replaces
+            .then(|| read_with(&target, &SKILL_RULES).ok())
+            .flatten();
+        let base = current.as_ref().map(Snapshot::digest);
+        if updating.is_some() && base == Some(hash) {
+            let _one = lock(&self.writing);
+            let mut record = lock(&self.record);
+            if record.state(&key, USER_VERSION, Some(hash)) != SkillState::Changed
+                && record.is_reviewed(&key, USER_VERSION)
+            {
+                let on = record.state(&key, USER_VERSION, Some(hash)) == SkillState::On;
+                record.approve_from(&key, USER_VERSION, hash, Some(Some(source)))?;
+                if !on {
+                    record.set_on(&key, false)?;
+                }
+                drop(record);
+                self.changed();
+                return Ok(None);
+            }
+        }
+        let mut review = review_view(&name, &snapshot, hash, replaces);
+        review.origin = Some(source.view());
+        if replaces && current.is_none() {
+            review.changes = Some(format!(
+                "(Your skill {name} could not be read, so it cannot be compared: Turn on replaces it.)"
+            ));
+        }
+        if let Some(current) = &current {
+            let (diff, more) = crate::ext::proposal::source_diff(&current.files, &snapshot.files);
+            review.changes = Some(diff);
+            review.changes_more_lines = more as i64;
+        }
+        review.id = self.stage(StagedReview::Skill(Staged {
+            key,
+            version: USER_VERSION.into(),
+            snapshot: Some(snapshot),
             hash,
             replaces,
-        )
+            source: Some(source),
+            base,
+        }))?;
+        Ok(Some(review))
+    }
+
+    /// Where user skill `key` came from, when from a git URL.
+    pub fn source(&self, key: &SkillKey) -> Option<SkillSource> {
+        lock(&self.record).source(key).cloned()
     }
 
     /// Selects and stages a package's review (plan 2f; controller calls C0, C3, C5). In path
@@ -1725,6 +1867,8 @@ impl Skills {
             snapshot,
             hash,
             replaces,
+            source: None,
+            base: None,
         }))?;
         Ok(review)
     }
@@ -1872,6 +2016,11 @@ impl Skills {
             if std::fs::symlink_metadata(&path).is_ok() != staged.replaces {
                 return Err(SkillsError::ChangedWhileReviewing);
             }
+            let unchanged =
+                |base| matches!(read_with(&path, &SKILL_RULES), Ok(s) if s.digest() == base);
+            if !staged.base.is_none_or(unchanged) {
+                return Err(SkillsError::ChangedWhileReviewing);
+            }
             let io = |e: std::io::Error| SkillsError::Io(format!("writing the skill: {e}"));
             std::fs::create_dir_all(self.user_root()).map_err(io)?;
             snapshot.replace_at(&path, &SKILL_RULES).map_err(io)?;
@@ -1881,7 +2030,10 @@ impl Skills {
             Ok(s) if s.digest() == staged.hash => {}
             _ => return Err(SkillsError::ChangedWhileReviewing),
         }
-        self.approve(&staged.key, &staged.version, staged.hash)
+        let written = staged.snapshot.is_some().then_some(staged.source);
+        lock(&self.record).approve_from(&staged.key, &staged.version, staged.hash, written)?;
+        self.changed();
+        Ok(())
     }
 
     /// Deletes user skill `key`: its directory under `/files/skills` and its record entry (a
@@ -2021,6 +2173,8 @@ impl Skills {
             snapshot: Some(snapshot),
             hash,
             replaces,
+            source: None,
+            base: None,
         };
         {
             let mut list = lock(&self.proposals);
@@ -2445,6 +2599,9 @@ impl Skills {
             state_text,
             diagnostics,
             scripts: l.scripts,
+            origin: (l.source == Source::User)
+                .then(|| SkillKey::User(l.dir.clone()))
+                .and_then(|key| lock(&self.record).source(&key).map(SkillSource::view)),
         }
     }
 
@@ -2826,6 +2983,49 @@ mod tests {
     fn clean_replaces_and_cuts() {
         assert_eq!(clean("a\u{202e}b\tc\r\nd", 100), "a\u{fffd}b c  d");
         assert_eq!(clean("€€€", 2), "€€");
+    }
+
+    #[test]
+    fn a_source_is_kept_cleared_and_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        // A record PiDroid 2.3.0 wrote: no source.
+        let old = format!(
+            r#"{{"version":1,"skills":{{"user/a":{{"hashes":{{"user":"{}"}},"on":false}}}}}}"#,
+            "ab".repeat(32)
+        );
+        std::fs::write(dir.path().join(RECORD_FILE), old).unwrap();
+        let mut record = SkillRecord::open(dir.path()).unwrap();
+        let key: SkillKey = "user/a".parse().unwrap();
+        assert_eq!(record.source(&key), None);
+        let source = SkillSource {
+            url: "https://example.com/r".into(),
+            reference: String::new(),
+            folder: "a".into(),
+            commit: "c".repeat(40),
+            kind: source::RefKind::Branch,
+        };
+        record
+            .approve_from(&key, USER_VERSION, [1; 32], Some(Some(source.clone())))
+            .unwrap();
+        let reopened = SkillRecord::open(dir.path()).unwrap();
+        assert_eq!(reopened.source(&key), Some(&source));
+        // A restore keeps it.
+        let bytes = std::fs::read(dir.path().join(RECORD_FILE)).unwrap();
+        let merged = merge_records(Some(&bytes), None).unwrap().unwrap();
+        assert_eq!(
+            parse_record(&merged).unwrap()[&key].source,
+            Some(source.clone())
+        );
+        // The same files reviewed again keep the commit; edited ones have none.
+        record.approve(&key, USER_VERSION, [1; 32]).unwrap();
+        assert_eq!(record.source(&key), Some(&source));
+        record.approve(&key, USER_VERSION, [2; 32]).unwrap();
+        assert_eq!(record.source(&key).unwrap().commit, "");
+        // Files written from elsewhere have no source.
+        record
+            .approve_from(&key, USER_VERSION, [3; 32], Some(None))
+            .unwrap();
+        assert_eq!(record.source(&key), None);
     }
 
     #[test]
