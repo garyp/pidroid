@@ -1,6 +1,7 @@
 //! [`Agent::fetch_skill`]: one "Add from git" or update of a skill, from the checked input to a
 //! staged review ([`crate::skills::source`]).
 
+use pidroid_runtime::runtime::RuntimeError;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -160,7 +161,15 @@ impl Agent {
         }]);
         let out = tokio::time::timeout(CALL_TIMEOUT, self.call("fetchSkillSource", request))
             .await
-            .map_err(|_| fetch_error("The fetch took too long.".into()))??;
+            .map_err(|_| fetch_error("The fetch took too long.".into()))?
+            .map_err(|e| match e {
+                // One allocation the heap cap refused, such as a small delta expanding to a
+                // large file; the runtime goes on.
+                AgentError::Runtime(RuntimeError::HeapExhausted) => {
+                    fetch_error("The repository is too large for PiDroid to read.".into())
+                }
+                e => e,
+            })?;
         drop(job);
         let fetched = serde_json::from_value(out)
             .map_err(|e| AgentError::BadResult(format!("fetchSkillSource: {e}")))?;

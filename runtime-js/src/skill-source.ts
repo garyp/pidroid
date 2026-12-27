@@ -11,6 +11,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { bindSignal } from "./approvals.ts";
 import { envFs } from "./iso-fs.ts";
+import { ObjectTooLargeError } from "./node-shims/pako.ts";
 import { VfsExecutionEnv } from "./vfs-env.ts";
 
 /** What Rust asks for. */
@@ -276,13 +277,13 @@ export async function fetchSkillInto(
   } catch (e) {
     if (client.over) return { error: TOO_LARGE };
     const error = explain(e, signal, authorization !== null);
-    return { error, unreadable: !(e instanceof Refused) && !signal.aborted };
+    return { error, unreadable: !(e instanceof Refused || e instanceof ObjectTooLargeError) && !signal.aborted };
   }
 }
 
 /** The screen's text for a failed fetch. */
 function explain(e: unknown, signal: AbortSignal, signedIn: boolean): string {
-  if (e instanceof Refused) return e.message;
+  if (e instanceof Refused || e instanceof ObjectTooLargeError) return e.message;
   if (signal.aborted) return "The fetch took too long.";
   const text = e instanceof Error ? e.message : String(e);
   if (/HTTP Error: (401|403|404)\b/.test(text)) {

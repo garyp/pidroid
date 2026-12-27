@@ -119,6 +119,64 @@ async fn a_skill_is_added_with_no_model_provider() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A repository whose objects expand far past the runtime's heap is refused, and the runtime
+/// goes on: the next fetch works.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversized_object_fails_the_fetch_and_the_runtime_keeps_running() {
+    let bomb = GitServer::start_with("bomb");
+    let honest = GitServer::start();
+    let model = ScriptedServer::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.origin_rewrites
+        .push(("https://bomb.test".into(), bomb.url.clone()));
+    cfg.origin_rewrites
+        .push(("https://git.test".into(), honest.url.clone()));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+
+    let input = parse_input("https://bomb.test/demo.git", "", "skills/trip-notes").unwrap();
+    let refused = within("fetch", agent.fetch_skill(input, None))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("over 16 MB"), "{refused}");
+
+    let input = parse_input(URL, "", "skills/trip-notes").unwrap();
+    let found = within("fetch", agent.fetch_skill(input, None))
+        .await
+        .unwrap();
+    assert_eq!(found.review.unwrap().name, "trip-notes");
+}
+
+/// An object that a small delta expands past the runtime's heap is refused too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversized_delta_fails_the_fetch_and_the_runtime_keeps_running() {
+    let bomb = GitServer::start_with("delta-bomb");
+    let honest = GitServer::start();
+    let model = ScriptedServer::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.origin_rewrites
+        .push(("https://bomb.test".into(), bomb.url.clone()));
+    cfg.origin_rewrites
+        .push(("https://git.test".into(), honest.url.clone()));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+
+    let input = parse_input("https://bomb.test/demo.git", "", "skills/trip-notes").unwrap();
+    let refused = within("fetch", agent.fetch_skill(input, None))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("too large for PiDroid"),
+        "{refused}"
+    );
+
+    let input = parse_input(URL, "", "skills/trip-notes").unwrap();
+    let found = within("fetch", agent.fetch_skill(input, None))
+        .await
+        .unwrap();
+    assert_eq!(found.review.unwrap().name, "trip-notes");
+}
+
 /// A shutdown (a restore, say) does not wait for a server that never answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_stops_a_fetch() {

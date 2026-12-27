@@ -14,6 +14,7 @@
     "fs/promises": "src/node-shims/fs__promises.ts",
     "node:os": "src/node-shims/os.ts",
     "os": "src/node-shims/os.ts",
+    "pako": "src/node-shims/pako.ts",
     "node:path": "src/node-shims/path.ts",
     "path": "src/node-shims/path.ts",
     "node:process": "src/node-shims/process.ts",

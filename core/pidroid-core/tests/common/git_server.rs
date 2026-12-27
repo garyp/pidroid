@@ -23,6 +23,12 @@ impl GitServer {
         GitServer::with_args(&["large"])
     }
 
+    /// A server whose repository also holds a small-on-the-wire object too large for the
+    /// runtime: `"bomb"` a plain one, `"delta-bomb"` one sent as a delta.
+    pub fn start_with(bomb: &str) -> GitServer {
+        GitServer::with_args(&[bomb])
+    }
+
     fn with_args(args: &[&str]) -> GitServer {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/git_server.mjs");
         let mut child = Command::new("node")
