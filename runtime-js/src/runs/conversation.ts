@@ -11,6 +11,7 @@
 //
 // The row of a run that failed or was stopped is followed by an entry of kind `pidroid.ext-run-end`, which the model
 // does not see either, so the app can say how the run ended. A run that succeeded adds none.
+import { UserEntry } from "@earendil-works/pi-durable";
 import type { ConversationId, SubmissionDraft, Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { SendUserMessageOptions } from "../pidroid/ui.ts";
@@ -89,16 +90,19 @@ export function conversationCalls(
     const requestId = `run-${taskId}-${sent}`;
     sent += 1;
     const c = await conversation();
+    // Marks the entry as an extension's words, not the user's (`pidroid:conversations`).
+    const from = { origin: "extension", ext: request.ext };
     if (opts?.triggerTurn === false) {
       // A write the model sees and that starts nothing: placed at the next boundary, or at once while idle.
       const message = { role: "user" as const, content: text, timestamp: Date.now() };
       await c.submit(
-        { type: "write", requestId, entry: { kind: USER_INPUT_KIND, data: { attachments: [] }, model: [message] } },
+        { type: "write", requestId, entry: { kind: USER_INPUT_KIND, data: { attachments: [], ...from }, model: [message] } },
         context,
       );
       return;
     }
-    await c.submit({ type: "input", content: text, requestId, whenBusy: deliverAs }, context);
+    const entry = { kind: UserEntry.kind, data: from };
+    await c.submit({ type: "input", content: text, requestId, whenBusy: deliverAs, entry }, context);
   };
   return { row, send, written: () => rowWritten };
 }

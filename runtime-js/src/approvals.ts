@@ -584,6 +584,17 @@ export async function threadOf(
 }
 
 /**
+ * The title of the named permission with no address that `capability` (`call /ext/<extension>/<key> …`) stands for: its
+ * path means nothing to a reader. `undefined` for any other request.
+ */
+function titleOfNamed(capability: string, requests: Request[]): string | undefined {
+  const key = /^call \/ext\/[^/ ]+\/([^/ ]+)/.exec(capability)?.[1];
+  if (key === undefined) return undefined;
+  const named = requests.map(r => (r.path === EXT_PATH ? (r.args?.named as NamedPermission | undefined) : undefined));
+  return named.find(n => n?.key === key)?.title;
+}
+
+/**
  * One `broker_check` pass for tool call `taskId` of `tool` using `requests` (spec §7.3), for the `beforeTool` gate
  * (builtins/approvals) and `ensureBound`; internal to the approvals machinery, never a tool's. A nested call (a
  * codemode script's) asks like any call (plan 2c). `conversationId` is the conversation the call runs in and
@@ -629,7 +640,8 @@ export async function gateCall(
       const text = Object.hasOwn(DENY_TEXT, v.reason) ? DENY_TEXT[v.reason] : undefined;
       if (text === undefined) return unknown;
       // A changed call names no capability.
-      return { kind: "refused", text: `CapabilityDenied: ${text}${v.reason === "changed" ? "" : `: ${v.capability}`}` };
+      const what = v.reason === "changed" ? "" : `: ${titleOfNamed(v.capability, requests) ?? v.capability}`;
+      return { kind: "refused", text: `CapabilityDenied: ${text}${what}` };
     }
     case "invalid":
       return { kind: "refused", text: isDeviceErrorText(v.detail) ? v.detail : `CapabilityDenied: ${v.detail}` };

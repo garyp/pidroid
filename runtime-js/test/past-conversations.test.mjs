@@ -46,7 +46,7 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
       return [JSON.stringify({ text: clean }), []];
     },
   });
-  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m", contextWindow: 1_000_000_000 }] });
   const models = m.createModels();
   models.setProvider(faux.provider);
   const registry = m.createRegistry();
@@ -76,7 +76,26 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
     assert.equal(done.status, "done", JSON.stringify(done));
     return { text: result.content.map(c => c.text).join(""), isError: result.isError };
   }
-  return { harness, open, say, call, asked };
+  /** As `call`, searching `query`, with `text` steered into the turn before the search runs. */
+  async function steerAndSearch(conversation, text, query) {
+    let result;
+    faux.setResponses([
+      async () => {
+        await conversation.submit({ type: "input", content: text, whenBusy: "steer" }, ctx);
+        return m.fauxAssistantMessage([m.fauxToolCall("search_conversations", { query: "zzz" }, { id: "c0" })], { stopReason: "toolUse" });
+      },
+      m.fauxAssistantMessage([m.fauxToolCall("search_conversations", { query }, { id: "c1" })], { stopReason: "toolUse" }),
+      context => {
+        result = context.messages.findLast(msg => msg.role === "toolResult");
+        return m.fauxAssistantMessage("ok");
+      },
+    ]);
+    const done = await (await conversation.submit({ type: "input", content: `search ${query}` }, ctx)).wait(ctx);
+    assert.equal(done.status, "done", JSON.stringify(done));
+    return { text: result.content.map(c => c.text).join("") };
+  }
+  const fail = () => faux.setResponses([m.fauxAssistantMessage("", { stopReason: "error", errorMessage: "no" })]);
+  return { harness, open, say, call, steerAndSearch, fail, asked };
 }
 
 test("search_finds_a_phrase_from_a_reply_with_an_excerpt", async () => {
@@ -227,11 +246,11 @@ test("each_call_asks_by_name_saying_what_is_searched_or_read", async () => {
 });
 
 test("a_denied_call_returns_nothing_from_the_history", async () => {
-  const s = await setup({ verdict: { verdict: "deny", reason: "user", capability: "named:search" } });
+  const s = await setup({ verdict: { verdict: "deny", reason: "answer", capability: "call /ext/past-conversations/search /harness" } });
   await s.say(await s.open(), "Plan the garden", "rhubarb");
   const r = await s.call(await s.open(), "search_conversations", { query: "rhubarb" });
   assert.equal(r.isError, true);
-  assert.ok(!r.text.includes("garden") && r.text.includes("CapabilityDenied"), r.text);
+  assert.ok(!r.text.includes("garden") && r.text.includes("CapabilityDenied: Denied by the user: Search past conversations"), r.text);
   await s.harness.close(ctx);
 });
 
@@ -240,5 +259,88 @@ test("a_phrase_the_card_could_not_show_is_refused", async () => {
   const r = await s.call(await s.open(), "search_conversations", { query: "a\u202eb" });
   assert.equal(r.isError, true);
   assert.deepEqual(s.asked[0].requests, []);
+  await s.harness.close(ctx);
+});
+
+test("a_skill_invocation_shows_its_name_and_what_was_typed_not_the_skill", async () => {
+  const s = await setup();
+  const old = await s.open();
+  const block = '<skill name="garden" location="/resources/skills/garden/SKILL.md">\nReferences are relative to /x.\n\nBODY rhubarb\n</skill>';
+  const entry = { kind: "pidroid.user-input", data: { attachments: [], skill: { name: "garden" } } };
+  await (await old.submit({ type: "input", content: `${block}\n\nplant quince`, entry }, ctx)).wait(ctx);
+  await s.harness.commit(tx => m.touch(tx, String(old.id), "plant quince"), ctx);
+  const now = await s.open();
+  const read = await s.call(now, "read_conversation", { id: String(old.id) });
+  assert.ok(read.text.includes("User: [skill garden] plant quince"), read.text);
+  assert.ok(!read.text.includes("BODY"), read.text);
+  assert.match((await s.call(now, "search_conversations", { query: "rhubarb" })).text, /No past conversation/);
+  await s.harness.close(ctx);
+});
+
+test("a_message_an_extension_wrote_is_not_shown_as_the_users", async () => {
+  const s = await setup();
+  const old = await s.open();
+  await s.say(old, "Plan the garden", "fine");
+  const entry = { kind: "pi.user", data: { origin: "extension", ext: "acme" } };
+  await (await old.submit({ type: "input", content: "robot medlar", entry }, ctx)).wait(ctx);
+  const now = await s.open();
+  assert.ok(!(await s.call(now, "read_conversation", { id: String(old.id) })).text.includes("medlar"));
+  assert.match((await s.call(now, "search_conversations", { query: "medlar" })).text, /No past conversation/);
+  await s.harness.close(ctx);
+});
+
+test("a_message_steered_into_the_turn_in_progress_does_not_make_the_request_searchable", async () => {
+  const s = await setup();
+  const now = await s.open();
+  await s.say(now, "the quince is ripe", "yes");
+  // The request holds the phrase; a message steered in after it must not make it count as an earlier turn.
+  const r = await s.steerAndSearch(now, "steered in", "loquat");
+  assert.match(r.text, /No past conversation/, r.text);
+  await s.harness.close(ctx);
+});
+
+test("a_search_near_its_budget_matches_every_entry_it_loaded", async () => {
+  const s = await setup();
+  const now = await s.open();
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } };
+  const write = async (kind, message) => {
+    const entry = { kind, model: [{ timestamp: 1, ...message }] };
+    await (await now.submit({ type: "write", entry }, ctx)).wait(ctx);
+  };
+  const reply = text => write("pi.assistant", { role: "assistant", content: [{ type: "text", text }], stopReason: "stop", usage });
+  await write("pi.user", { role: "user", content: "a long turn" });
+  await reply("x".repeat(m.module.SEARCH_BUDGET_CHARS - 3000));
+  // The entry that spends the last of the budget.
+  await reply(`medlar ${"y".repeat(10_000)}`);
+  const r = await s.call(now, "search_conversations", { query: "medlar" });
+  assert.match(r.text, /Assistant: medlar/, r.text.slice(0, 500));
+  await s.harness.close(ctx);
+});
+
+test("a_search_still_finds_what_was_said_in_a_turn_that_failed", async () => {
+  const s = await setup();
+  const now = await s.open();
+  await s.say(now, "Plan the garden", "fine");
+  // The model fails: the turn ends with no finished answer.
+  s.fail();
+  await (await now.submit({ type: "input", content: "the medlar is ripe" }, ctx)).wait(ctx);
+  const r = await s.call(now, "search_conversations", { query: "medlar" });
+  assert.ok(r.text.includes("User: the medlar is ripe"), r.text);
+  await s.harness.close(ctx);
+});
+
+test("read_keeps_order_and_scrubs_across_more_than_one_batch", async () => {
+  const s = await setup();
+  const old = await s.open();
+  await s.say(old, `first ${"a".repeat(150_000)}`, `second ${"b".repeat(150_000)}`);
+  await s.say(old, "third \0 sk-SECRET-VALUE", "fourth");
+  const now = await s.open();
+  let text = "";
+  for (let page = 1; !text.includes("[end of the conversation]"); page++) {
+    text += (await s.call(now, "read_conversation", { id: String(old.id), page })).text;
+  }
+  const order = [...text.matchAll(/(User|Assistant): (first|second|third|fourth)/g)].map(x => `${x[1]} ${x[2]}`);
+  assert.deepEqual(order, ["User first", "Assistant second", "User third", "Assistant fourth"]);
+  assert.ok(text.includes("third \ufffd [redacted]") && !text.includes("SECRET"));
   await s.harness.close(ctx);
 });

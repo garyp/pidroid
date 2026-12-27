@@ -22,6 +22,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
 import { EXT_RUN_END_KIND, EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
 import type { RunEnd } from "./runs/index.ts";
+import { afterSkillBlock } from "./builtins/skills/block.ts";
 
 /** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
 export const MAX_UI_TEXT = 256 * 1024;
@@ -153,20 +154,6 @@ const USER = "pi.user";
  * expansion (after the skill block when both), shown as the text: the entry carries `template` too.
  */
 const USER_INPUT = "pidroid.user-input";
-
-/**
- * Splits a skill block off the start of a user message: upstream's `parseSkillBlock` regex (pi-coding-agent 1.8.0
- * `dist/core/agent-session.js` L63–73, which its interactive mode uses to show a skill invocation apart from the typed
- * text: `modes/interactive/interactive-mode.js` L3383) with two differences. The body is matched greedily, so a body
- * holding `\n</skill>\n\n` never shows as typed text (only the user's own text can then be cut); and what follows
- * the block may start after one newline, as an attachment's path line does when nothing was typed (`userContent`).
- */
-const SKILL_BLOCK = /^<skill name="[^"]+" location="[^"]+">\n[\s\S]*\n<\/skill>(?:\n\n?([\s\S]+))?$/;
-
-/** The text shown for a user message that starts with a skill block: what follows it, trimmed; `""` when none. */
-function afterSkillBlock(text: string): string {
-  return SKILL_BLOCK.exec(text)?.[1]?.trim() ?? "";
-}
 
 /** The skill name of a `pidroid.user-input` entry's `data.skill`, if any. */
 function skillOf(e: EntryRecord): string | undefined {

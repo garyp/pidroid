@@ -257,6 +257,11 @@ pub struct Broker {
     choices: std::sync::RwLock<Option<Arc<dyn ChoiceSource>>>,
     /// Which extension owns each tool ([`Broker::set_ext_tools`]).
     ext_tools: std::sync::RwLock<crate::ext::ExtTools>,
+    /// How often an extension's permissions began to be forgotten ([`Broker::forgetting_extension`]).
+    forgets: std::sync::atomic::AtomicU64,
+    /// Test-only: runs once, between a `broker_check` resolving its tool's extension and its gate.
+    #[cfg(test)]
+    before_gate: Mutex<Option<fn(&Broker)>>,
     /// The extension runs routed to the runtime and the tasks they are bound to
     /// ([`crate::ui_runs`]), in memory only.
     runs: crate::ui_runs::RunRoutes,
@@ -415,6 +420,9 @@ impl Broker {
             closing: AtomicBool::new(false),
             choices: std::sync::RwLock::default(),
             ext_tools: std::sync::RwLock::default(),
+            forgets: Default::default(),
+            #[cfg(test)]
+            before_gate: Mutex::default(),
         })
     }
 
@@ -423,6 +431,13 @@ impl Broker {
     /// for ([`named`]); until it is set, only a built-in's tools and extension runs have one.
     pub fn set_ext_tools(&self, tools: crate::ext::ExtTools) {
         *self.ext_tools.write().unwrap_or_else(|e| e.into_inner()) = tools;
+    }
+
+    /// Says that an extension's cards and permissions are about to be removed, after its tools stopped being its.
+    /// A gate that resolved an extension before this call files no card for a named permission, so none can outlive
+    /// the removal; one whose card is already filed is seen by whoever lists the waiting cards next.
+    pub(crate) fn forgetting_extension(&self) {
+        self.forgets.fetch_add(1, Ordering::SeqCst);
     }
 
     fn ext_tools(&self) -> crate::ext::ExtTools {

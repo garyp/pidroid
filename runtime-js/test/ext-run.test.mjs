@@ -660,6 +660,12 @@ test("send_user_message_is_deduped_on_rerun", async () => {
     assert.deepEqual(sent.filter(t => t === "quiet"), ["quiet"]);
     assert.deepEqual(sent.filter(t => t === "second"), ["second"]);
     assert.ok(sent.indexOf("first x") < sent.indexOf("second"));
+    // Each is marked as the extension's, so it is not read as the user's words.
+    const marks = settled.entries.filter(e => e.model?.[0]?.role === "user").map(e => [e.kind, e.data?.origin, e.data?.ext]);
+    assert.deepEqual(
+      marks.sort(),
+      [["pi.user", "extension", "acme"], ["pi.user", "extension", "acme"], ["pidroid.user-input", "extension", "acme"]],
+    );
     // `triggerTurn: false` writes a user message the model sees, shown like the user's own input.
     const quiet = settled.entries.find(e => text(e) === "quiet");
     assert.equal(quiet.kind, "pidroid.user-input");

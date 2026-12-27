@@ -143,7 +143,7 @@ mod tests {
             .into_iter()
             .collect();
         let input = (!input.is_empty()).then(|| digest(input));
-        b.gate_with("t", None, None, "write", &reqs, None, &[], input)
+        b.gate_with("t", None, None, "write", &reqs, None, &[], input, None)
             .unwrap()
     }
 

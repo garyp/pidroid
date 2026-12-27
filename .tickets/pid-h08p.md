@@ -24,6 +24,10 @@ The owner picks an option and wording; the chosen option is implemented in the m
 
 ## Notes
 
+**2026-12-27T19:53:39Z**
+
+Since pid-xjep, a sendUserMessage entry carries data.origin='extension' and data.ext=<name>, stamped by the runtime (runs/conversation.ts). Use that marker, through the feed's origin field, rather than adding another; entries without it count as the user's.
+
 **2026-12-27T20:09:38Z**
 
 2026-12-27. Decision (coordinator, on the product manager's recommendation; the owner was told and can object): option 2, a small 'via (extension name)' label on the bubble, always shown. Build after pid-wqqs merges. Use the marker PR 317 adds to sendUserMessage entries (data.origin='extension', data.ext) to tell these messages apart; do not add a second marker. Acceptance: an emulator screenshot of a message an extension sent with its label beside one the user typed, and a widget test.

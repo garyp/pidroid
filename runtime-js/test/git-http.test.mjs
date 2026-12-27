@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { startGitServer } from "./fixtures/git-server.mjs";
@@ -117,5 +118,42 @@ test("github_without_a_bound_token_is_retried_once_without_authorization", async
     assert.equal(seen.length, 1);
   } finally {
     globalThis.fetch = realFetch;
+  }
+});
+
+// What the agent is told about PiDroid's seeded source folder, which has a base tag and no remote-tracking refs: just
+// before pushing a new branch, fetch the remote's HEAD from that tag, or the whole tree is uploaded.
+test("a_new_branch_from_a_folder_with_no_tracking_refs_is_small_after_fetching_the_remotes_head", async () => {
+  const big = await startGitServer({ repos: ["big"], seed: dir => fs.writeFileSync(path.join(dir, "big.bin"), randomBytes(200_000)) });
+  try {
+    const url = `${big.url}/big.git`;
+    const http = m.fetchHttp(new AbortController().signal);
+    const dir = path.join(tmp, "seeded");
+    const author = { name: "T", email: "t@example.com" };
+    await m.git.clone({ fs, http, dir, url, ref: "main", singleBranch: true, depth: 1 });
+    fs.rmSync(path.join(dir, ".git", "refs", "remotes"), { recursive: true, force: true });
+    await m.git.tag({ fs, dir, ref: "pidroid-base-test" });
+    const pushed = async (name, fetchFirst) => {
+      // The remote moves on after the folder was made, and after any earlier fetch.
+      big.commit("big", "README.md", `${name}\n`);
+      await m.git.branch({ fs, dir, ref: name, object: "pidroid-base-test", checkout: true });
+      fs.writeFileSync(path.join(dir, `${name}.txt`), "one line\n");
+      await m.git.add({ fs, dir, filepath: `${name}.txt` });
+      await m.git.commit({ fs, dir, message: name, author });
+      if (fetchFirst) {
+        await m.git.fetch({ fs, http, dir, url, remote: "origin", ref: "pidroid-base-test", remoteRef: "HEAD", singleBranch: true });
+      }
+      const from = big.requests.length;
+      await m.git.push({ fs, http, dir, url, ref: name });
+      const post = big.requests.slice(from).find(r => r.method === "POST" && r.url.endsWith("/git-receive-pack"));
+      return Number(post.headers["content-length"]);
+    };
+    assert.ok((await pushed("unfetched", false)) > 200_000);
+    assert.ok((await pushed("fetched", true)) < 5_000);
+    // An earlier fetch does not serve once the remote's main has moved.
+    assert.ok((await pushed("stale", false)) > 200_000);
+    assert.ok((await pushed("refetched", true)) < 5_000);
+  } finally {
+    await big.close();
   }
 });
