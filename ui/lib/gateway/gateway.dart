@@ -40,8 +40,8 @@ abstract interface class Gateway {
   /// for the user).
   Future<String> setConversationFolder(String id, String folder);
 
-  /// The folders offered for a conversation: `/workspace`, then the clones under
-  /// `/files/repos`. The `/shared` trees come from [Host.folders].
+  /// The folders offered for a conversation: its own (if it has one), `/workspace`, then
+  /// the clones under `/files/repos`. The `/shared` trees come from [Host.folders].
   Future<List<String>> folderChoices(String conversationId);
 
   /// pi-ai's models of the usable providers, with their provider and thinking levels. Throws

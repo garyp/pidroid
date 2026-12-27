@@ -130,13 +130,16 @@ function trim(items: ConversationMeta[]): void {
   }
 }
 
-/** Adds the row of conversation `id` (unless listed), as just created at `now`. */
-function addRow(items: ConversationMeta[], id: string, now: number): ConversationMeta {
+/**
+ * Adds the row of conversation `id` (unless listed), as just created at `now`, and returns it; `undefined` when the
+ * cap drops it at once (every other row is pinned).
+ */
+function addRow(items: ConversationMeta[], id: string, now: number): ConversationMeta | undefined {
   const found = items.find(it => it.id === id);
   if (found) return found;
   items.push({ id, title: DEFAULT_TITLE, createdMs: now, updatedMs: now, pinned: false });
   trim(items);
-  return items.find(it => it.id === id) ?? items[items.length - 1]!;
+  return items.find(it => it.id === id);
 }
 
 /**
@@ -153,7 +156,8 @@ export async function conversationCreated(tx: Tx, record: ConversationRecord): P
 /** In the commit that creates conversation `id`: records its own `folder`. */
 export async function setOwnFolder(tx: Tx, id: string, folder: string): Promise<void> {
   const doc = await tx.doc(ConversationsDoc);
-  addRow(doc.items as ConversationMeta[], id, Date.now()).folder = folder;
+  const row = addRow(doc.items as ConversationMeta[], id, Date.now());
+  if (row) row.folder = folder;
 }
 
 /**
@@ -164,6 +168,7 @@ export async function touch(tx: Tx, id: string, text: string, now = Date.now()):
   if (id === String(ROOT_CONVERSATION_ID)) throw new Error("invalid: nothing is submitted to the root conversation");
   const doc = await tx.doc(ConversationsDoc);
   const row = addRow(doc.items as ConversationMeta[], id, now);
+  if (!row) return;
   if (row.title === DEFAULT_TITLE) row.title = titleFromText(text);
   row.updatedMs = Math.max(now, row.createdMs);
 }
