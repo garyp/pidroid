@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    anytype_url, binding, secret_name, shown_reason, McpAuth, McpAuthState, McpNeed, McpState, EndpointKind,
-    McpStore, Reported, ServerStatus,
+    anytype_url, binding, secret_name, shown_reason, EndpointKind, McpAuth, McpAuthState, McpNeed,
+    McpState, McpStore, Reported, ServerStatus,
 };
 use crate::anytype::{AnytypeLink, AnytypeState};
 use crate::broker::Clock;

@@ -26,3 +26,7 @@ Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it ha
 **2026-12-27T20:25:33Z**
 
 2026-12-27 (pid-prjd): source_install::rollback_to_base_only_and_to_an_older_generation also fails run alone under cargo nextest in a cloud session, on main's sources (converter calls 3, expected 2, source_install.rs:485), so for that one it is not a shared-process effect.
+
+**2026-12-27T21:41:15Z**
+
+2026-12-27: also source_install::cut_off_replay_reruns, run by cargo test in one process with providers_runtime::debug_model_provider_follows_conversation, failed 3 of 3 at source_install.rs:745 ('git runs: NotFound'); it passes alone and under nextest.

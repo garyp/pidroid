@@ -1,6 +1,6 @@
 ---
 id: pid-e74u
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-19T12:44:31Z
@@ -22,3 +22,7 @@ The test passes in a fresh cloud checkout after the documented setup, or the hel
 **2026-12-19T18:23:50Z**
 
 2026-12-19: passes inside scripts/test.sh (which builds runtime-js/dist/base-cache first); it fails only in a bare cargo test run where base-cache/ is absent. Fix still wanted: the helper should tolerate a missing base-cache/.
+
+**2026-12-27T21:41:14Z**
+
+2026-12-27: base-cache/ is only there after pidroid-prefill. The helper accepts its absence.

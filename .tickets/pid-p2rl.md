@@ -1,6 +1,6 @@
 ---
 id: pid-p2rl
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-27T12:52:40Z
@@ -18,3 +18,9 @@ Seen 2026-12-27 in a cloud container with cargo nextest (a process per test): 12
 
 The test passes in 20 runs in a row, with the cause recorded.
 
+
+## Notes
+
+**2026-12-27T21:41:14Z**
+
+2026-12-27 cause: cargo nextest -p pidroid-core does not build pidroid-runtime, so the generation's check does not run and reconcile returns Ok. Reproduced by removing the binary; 40 runs passed with it built. The test setup now says which binary is missing.
