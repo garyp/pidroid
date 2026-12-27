@@ -1,12 +1,12 @@
 ---
 id: pid-jcr9
 status: open
-deps: []
+deps: [pid-2jly]
 links: [pid-a2ta]
 created: 2026-12-25T10:12:46Z
 type: task
-priority: 3
-tags: [runtime-js, design]
+priority: 1
+tags: [runtime-js, design, release-2-4]
 ---
 # Let an extension declare requests computed from a call's arguments
 
@@ -16,3 +16,9 @@ The Tinfoil built-in declares its calls' requests with runtime internals (declar
 
 A design says whether to add the API; if so, the Tinfoil built-in can declare its requests with it.
 
+
+## Notes
+
+**2026-12-27T02:27:06Z**
+
+2026-12-27: raised to P1 for the release after 2.3.0 (epic pid-tg2e). It is the prerequisite for letting git, github and tinfoil ask for permission through public extension APIs. Source: the architect's analysis of the git push check in the core (2026-12-27), made after the owner said: "We should be able to handle all permissions from within the extension. If not, figure out the core functionality that is missing to allow extensions to handle this themselves rather than polluting the PiDroid core with extension-specific code." Owner decision 35 applies. Design it together with pid-jlvo (extensions as registered objects), so existing extensions are refactored once.

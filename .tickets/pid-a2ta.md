@@ -6,7 +6,7 @@ links: [pid-l81i, pid-jcr9]
 created: 2026-12-21T15:20:00Z
 type: task
 priority: 2
-tags: [runtime-js, design]
+tags: [runtime-js, core, design, release-2-4]
 ---
 # Sort the built-ins into standalone extensions and core
 
@@ -16,3 +16,9 @@ Owner decision 35 (AGENTS.md, "Extensions stand alone; the core stays lean"): an
 
 A short design doc lists every built-in with its verdict (extension, core primitive, or core module built on the primitives), the internals it uses, and the official APIs to add; follow-up tickets are filed for the moves and API additions.
 
+
+## Notes
+
+**2026-12-27T02:27:06Z**
+
+2026-12-27 (architect): extend the survey to the Rust core, not only the JavaScript side. Feature-specific code found there: tinfoil (pages, opens_pages, two grant kinds, card and Settings text); schedule (its own permission root /schedules in the broker, argument checks, the reminder and AI-run split, card text; decide whether scheduling is a core primitive); git and github (the push check in egress/push.rs, push request and card text in broker, the GitHub token preset); mcp-http (egress/mcp.rs reads MCP bodies, mcp/ holds its sign-in; partly deliberate, owner decisions 3 and 11); Anytype (a gate in egress and its own module). device and calendar use a declarative source table (device::decl), which is the pattern to copy. Related: pid-jcr9, pid-nwc3, pid-ntoq, pid-1at8.
