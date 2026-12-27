@@ -6,14 +6,10 @@ lockfile_version = 5
 version = "1.1.17205650"
 backend = "http:android-cli"
 specifiers = ["1"]
-
-[tools.android-cli."platforms.linux-arm64"]
-checksum = "sha256:5445dc858cd1f92ffb6c1dfed8e24c99f60784f8fb9fd94992b7b93681b9149b"
-url = "https://dl.google.com/android/cli/1.1.17205650/linux_arm64/android"
-
-[tools.android-cli."platforms.linux-arm64-musl"]
-checksum = "sha256:5445dc858cd1f92ffb6c1dfed8e24c99f60784f8fb9fd94992b7b93681b9149b"
-url = "https://dl.google.com/android/cli/1.1.17205650/linux_arm64/android"
+unsupported_platforms = [
+    "linux-arm64",
+    "linux-arm64-musl",
+]
 
 [tools.android-cli."platforms.linux-x64"]
 checksum = "sha256:9f1f16d70fb7b760920750161a51d2b91f82af6493b04b8c06c6cad938d7bd3d"
