@@ -29,3 +29,7 @@ A spec in docs/superpowers/specs, reviewed by the architect and approved by the 
 **2026-12-27T02:38:15Z**
 
 Owner (2026-12-27): moved to 2.5.0 (epic pid-brni), since it starts with a brainstorm with the owner. The push-guard question is settled: the owner had it removed from Rust (pid-2qwm), accepting enforcement only for code going through the extension.
+
+**2026-12-27T19:45:38Z**
+
+Architect's survey (pid-a2ta, section 4): decide here what happens to Anytype, the one named third-party product left in the Rust core, and cite the survey's Rust table.

@@ -1,6 +1,6 @@
 ---
 id: pid-a2ta
-status: open
+status: closed
 deps: []
 links: [pid-l81i, pid-jcr9]
 created: 2026-12-21T15:20:00Z
@@ -30,3 +30,7 @@ The github built-in still imports declareToolTraits from runtime internals (appr
 **2026-12-27T15:18:01Z**
 
 Product, 2026-12-27: moved to 2.5.0 when 2.4.0 was closed off. Not needed for the 2.4.0 release.
+
+**2026-12-27T19:45:38Z**
+
+2026-12-27: the survey is written (docs/superpowers/specs/2026-12-27-builtins-extensions-and-core-survey.md). Verdict: of 28 built-ins, 5 are standalone extensions today, 8 need a small change and 15 are core. Follow-ups filed: pid-10x0, pid-fics, pid-omnu, pid-i732. Status-line is decided in pid-jlvo and Anytype in pid-32cv.
