@@ -12,3 +12,9 @@ tags: [tooling, upstream]
 
 Left out of the 2026-12-22 upgrade. Ready to try: Kotlin 2.5.0 (check Flutter and AGP support), TypeScript 7 (tsc --noEmit matched 6 in a trial), Rust 1.100. Blocked: schemars 1.x (typify-impl 0.11.0 requires ^0.8.22), oxc 0.164 (Rolldown 1.5.1 requires ^0.163).
 
+
+## Notes
+
+**2026-12-27T02:27:56Z**
+
+2026-12-27 (pid-3l7q): oxc 0.164 is unblocked: rolldown 1.6.0 (2026-12-23) requires oxc ^0.164.0. It has a breaking change for export * from an external in CJS/IIFE/UMD output; check it against PiDroid's bundling. schemars 1.x is still blocked (typify-impl 0.11.0 is the latest).
