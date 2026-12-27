@@ -1,6 +1,6 @@
 ---
 id: pid-4dxw
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-26T17:07:51Z
@@ -18,3 +18,9 @@ Wanted: the source proposal's tool result also tells the assistant that the prop
 
 A proposal that leaves out the installed or waiting change returns a tool result that says so and names that change; the card warning is unchanged.
 
+
+## Notes
+
+**2026-12-27T03:11:10Z**
+
+Done in PR #281; merge waits for the 2.3.0 release to be clear.
