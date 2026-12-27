@@ -6,6 +6,7 @@ import '../gateway/gateway.dart';
 import '../relative_time.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
+import 'conversation_search.dart';
 
 /// [rows] as every list of conversations shows them: pinned first, then Rust's order (the most
 /// recently updated first).
@@ -19,8 +20,9 @@ List<UiConversationMeta> orderedConversations(List<UiConversationMeta> rows) =>
 /// What [ConversationListPage] pops with: the conversation to show, or a new one (`id` null).
 typedef ConversationChoice = ({String? id});
 
-/// Every conversation, full screen, with whole titles and a search that filters them by title,
-/// case-insensitively. A tap on a row or **New conversation** pops the page with a
+/// Every conversation, full screen, with whole titles and a search: the conversations whose
+/// title matches, at once, then under **In messages** those that match in their text only
+/// ([ConversationSearch]), each group in the list's order. A tap on a row or **New conversation** pops the page with a
 /// [ConversationChoice]; Back pops it with nothing, returning to where the user was. A long
 /// press offers [conversationActions].
 class ConversationListPage extends StatefulWidget {
@@ -45,10 +47,16 @@ class ConversationListPage extends StatefulWidget {
 
 class _ConversationListPageState extends State<ConversationListPage> {
   String _query = '';
+  late final _search = ConversationSearch(widget.gateway);
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final query = _query.toLowerCase();
     return Scaffold(
       appBar: AppBar(title: const Text('Chats')),
       floatingActionButton: FloatingActionButton.extended(
@@ -65,55 +73,82 @@ class _ConversationListPageState extends State<ConversationListPage> {
                 hintText: 'Search conversations',
                 leading: const Icon(Icons.search),
                 elevation: const WidgetStatePropertyAll(0),
-                onChanged: (q) => setState(() => _query = q),
+                onChanged: (q) {
+                  setState(() => _query = q);
+                  _search.query(q);
+                },
               ),
             ),
             Expanded(
-              child: ValueListenableBuilder(
-                valueListenable: widget.conversations,
-                builder: (context, all, _) {
-                  final rows = [
-                    for (final r in orderedConversations(all))
-                      if (r.title.toLowerCase().contains(query)) r,
-                  ];
-                  if (rows.isEmpty) {
-                    return Center(
-                      child: Text(
-                        query.isEmpty
-                            ? 'No conversations yet.'
-                            : 'No conversation titles match.',
-                      ),
-                    );
-                  }
-                  final now = DateTime.now();
-                  return ListView.builder(
-                    // Room for the button over the last row.
-                    padding: const EdgeInsets.only(bottom: 88),
-                    itemCount: rows.length,
-                    itemBuilder: (context, i) {
-                      final r = rows[i];
-                      return ConversationTile(
-                        key: ValueKey(r.id),
-                        row: r,
-                        selected: r.id == widget.shownId,
-                        now: now,
-                        fullTitle: true,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        onTap: () => Navigator.pop<ConversationChoice>(
-                          context,
-                          (id: r.id),
-                        ),
-                        onLongPress: () =>
-                            conversationActions(context, widget.gateway, r),
-                      );
-                    },
-                  );
-                },
+              child: ListenableBuilder(
+                listenable: Listenable.merge([widget.conversations, _search]),
+                builder: (context, _) => _results(context),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _results(BuildContext context) {
+    final words = searchWords(_query);
+    final hits = {
+      for (final h in _search.found?.hits ?? <UiConversationHit>[]) h.id: h,
+    };
+    final titled = <UiConversationMeta>[];
+    final inText = <UiConversationMeta>[];
+    for (final r in orderedConversations(widget.conversations.value)) {
+      if (titleMatches(r.title, words)) {
+        titled.add(r);
+      } else if (hits.containsKey(r.id)) {
+        inText.add(r);
+      }
+    }
+    final now = DateTime.now();
+    Widget tile(UiConversationMeta r, [UiConversationHit? hit]) =>
+        ConversationTile(
+          key: ValueKey(r.id),
+          row: r,
+          selected: r.id == widget.shownId,
+          now: now,
+          fullTitle: true,
+          excerpt: hit == null ? null : SearchExcerpt(hit, words: words),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          onTap: () => Navigator.pop<ConversationChoice>(context, (id: r.id)),
+          onLongPress: () => conversationActions(context, widget.gateway, r),
+        );
+    final theme = Theme.of(context);
+    Widget heading(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Text(text, style: theme.textTheme.titleSmall),
+    );
+    Widget line(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      child: Text(text, textAlign: TextAlign.center),
+    );
+    final state = _search.state;
+    final none = titled.isEmpty && inText.isEmpty;
+    if (words.isEmpty && none) {
+      return const Center(child: Text('No conversations yet.'));
+    }
+    final items = <Widget>[
+      if (inText.isNotEmpty && titled.isNotEmpty) heading('In titles'),
+      for (final r in titled) tile(r),
+      if (inText.isNotEmpty) heading('In messages'),
+      for (final r in inText) tile(r, hits[r.id]),
+      if (state == TextSearch.searching) line('Searching messages…'),
+      if (state == TextSearch.failed) line("Couldn't search message text."),
+      if (_search.found?.partial ?? false)
+        line('Only part of your history was searched.'),
+      if (none && (state == TextSearch.off || state == TextSearch.done))
+        line('No conversations match.'),
+    ];
+    return ListView.builder(
+      // Room for the button over the last row.
+      padding: const EdgeInsets.only(bottom: 88),
+      itemCount: items.length,
+      itemBuilder: (context, i) => items[i],
     );
   }
 }
@@ -130,6 +165,7 @@ class ConversationTile extends StatelessWidget {
     required this.onTap,
     required this.onLongPress,
     this.fullTitle = false,
+    this.excerpt,
   });
 
   final UiConversationMeta row;
@@ -142,6 +178,9 @@ class ConversationTile extends StatelessWidget {
   /// The title wraps in full rather than being cut to one line.
   final bool fullTitle;
 
+  /// A search's matching message, under the time.
+  final Widget? excerpt;
+
   @override
   Widget build(BuildContext context) => ListTile(
     contentPadding: padding,
@@ -149,12 +188,7 @@ class ConversationTile extends StatelessWidget {
     title: row.title.isEmpty
         ? const Text('Untitled')
         : ConversationTitle(row.title, full: fullTitle),
-    subtitle: Text(
-      relativeTime(
-        DateTime.fromMillisecondsSinceEpoch(row.updatedMs.toInt()),
-        now,
-      ),
-    ),
+    subtitle: _subtitle(),
     trailing: row.waiting || row.pinned
         ? Row(
             mainAxisSize: MainAxisSize.min,
@@ -173,6 +207,22 @@ class ConversationTile extends StatelessWidget {
     onTap: onTap,
     onLongPress: onLongPress,
   );
+
+  Widget _subtitle() {
+    final time = Text(
+      relativeTime(
+        DateTime.fromMillisecondsSinceEpoch(row.updatedMs.toInt()),
+        now,
+      ),
+    );
+    final excerpt = this.excerpt;
+    return excerpt == null
+        ? time
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [time, excerpt],
+          );
+  }
 }
 
 /// Asks Rust to show a conversation ([open]); [id] `null`: a new one. A refusal shows Rust's

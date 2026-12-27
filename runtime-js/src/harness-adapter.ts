@@ -79,6 +79,7 @@ import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
+import { bind as bindConversations } from "./pidroid/conversations.ts";
 import * as pastConversationsNs from "./builtins/past-conversations/index.ts";
 import { Codemode, closeCodemode } from "./builtins/codemode/index.ts";
 import codemodePkg from "./builtins/codemode/package.json";
@@ -906,6 +907,33 @@ export async function setConversationMeta(id: string, patch: { title?: string; p
       }),
     BACKGROUND_CONTEXT,
   );
+}
+
+/** The most conversations a search of the Chats list returns, and the longest query it takes. */
+const MAX_SEARCH_HITS = 50;
+const MAX_SEARCH_CHARS = 200;
+/** The number of the newest search; an older one stops. */
+let newestSearch = 0;
+
+/**
+ * The message half of the Chats list's search (the list matches titles itself): the conversations with one message
+ * holding every word of `query`, and no title that does (`pidroid:conversations` `search`), each with the latest such
+ * message's excerpt. The user's own search, so nothing is redacted. A newer search ends an older one. `partial`: some
+ * matches or some history are left out.
+ */
+export async function searchConversations(
+  query: string,
+): Promise<{ hits: { id: string; who: string; excerpt: string }[]; partial: boolean }> {
+  const mine = ++newestSearch;
+  const words = query.length > MAX_SEARCH_CHARS ? [] : query.split(/\s+/).filter(word => word !== "");
+  const { matches, unsearched } = await bindConversations("core").search(booted().harness, words, BACKGROUND_CONTEXT, {
+    // Title matches are dropped below, so they must not take a message match's place.
+    limit: Number.POSITIVE_INFINITY,
+    pick: "latest",
+    superseded: () => mine !== newestSearch,
+  });
+  const hits = matches.flatMap(({ conversation, said }) => (said ? [{ id: conversation.id, ...said }] : []));
+  return { hits: hits.slice(0, MAX_SEARCH_HITS), partial: hits.length > MAX_SEARCH_HITS || unsearched };
 }
 
 /**

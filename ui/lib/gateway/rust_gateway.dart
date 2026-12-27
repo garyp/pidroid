@@ -73,6 +73,10 @@ class RustGateway implements Gateway {
   Future<void> openConversation(String id) => api.openConversation(id: id);
 
   @override
+  Future<UiConversationSearch> searchConversations(String query) =>
+      api.searchConversations(query: query);
+
+  @override
   Future<void> setConversationMeta(String id, {String? title, bool? pinned}) =>
       api.setConversationMeta(id: id, title: title, pinned: pinned);
 

@@ -376,6 +376,24 @@ pub struct UiConversationMeta {
     pub waiting: bool,
 }
 
+/// What [`crate::app::App::search_conversations`] found, the conversation updated last first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiConversationSearch {
+    pub hits: Vec<UiConversationHit>,
+    /// Some matches or some of the history are left out.
+    pub partial: bool,
+}
+
+/// A conversation a search found by a message. Every field is runtime-reported: `excerpt` is untrusted text
+/// (card-unsafe characters stripped, at most 1000 bytes) that the UI shows as plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiConversationHit {
+    pub id: String,
+    /// `user` or `assistant`, whoever said `excerpt`.
+    pub who: String,
+    pub excerpt: String,
+}
+
 /// One tool call of the current round, live. Every field is runtime-reported, like all of
 /// [`UiLive`]: a `task_id` only positions a trusted card, never fills it.
 #[derive(Debug, Clone, PartialEq, Eq)]

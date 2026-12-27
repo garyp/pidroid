@@ -175,6 +175,16 @@ class FakeGateway implements Gateway {
       _call('openConversation($id)', null);
 
   @override
+  Future<UiConversationSearch> searchConversations(String query) {
+    calls.add('searchConversations($query)');
+    return onSearch(query);
+  }
+
+  /// What a search of message text answers.
+  Future<UiConversationSearch> Function(String query) onSearch = (_) async =>
+      const UiConversationSearch(hits: [], partial: false);
+
+  @override
   Future<void> setConversationMeta(String id, {String? title, bool? pinned}) =>
       _call('setConversationMeta($id, title: $title, pinned: $pinned)', null);
 

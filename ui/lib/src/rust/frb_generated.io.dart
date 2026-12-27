@@ -196,6 +196,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiCommand> dco_decode_list_ui_command(dynamic raw);
 
   @protected
+  List<UiConversationHit> dco_decode_list_ui_conversation_hit(dynamic raw);
+
+  @protected
   List<UiConversationMeta> dco_decode_list_ui_conversation_meta(dynamic raw);
 
   @protected
@@ -418,7 +421,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiConversation dco_decode_ui_conversation(dynamic raw);
 
   @protected
+  UiConversationHit dco_decode_ui_conversation_hit(dynamic raw);
+
+  @protected
   UiConversationMeta dco_decode_ui_conversation_meta(dynamic raw);
+
+  @protected
+  UiConversationSearch dco_decode_ui_conversation_search(dynamic raw);
 
   @protected
   UiCovered dco_decode_ui_covered(dynamic raw);
@@ -862,6 +871,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiCommand> sse_decode_list_ui_command(SseDeserializer deserializer);
 
   @protected
+  List<UiConversationHit> sse_decode_list_ui_conversation_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiConversationMeta> sse_decode_list_ui_conversation_meta(
     SseDeserializer deserializer,
   );
@@ -1148,7 +1162,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiConversation sse_decode_ui_conversation(SseDeserializer deserializer);
 
   @protected
+  UiConversationHit sse_decode_ui_conversation_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiConversationMeta sse_decode_ui_conversation_meta(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiConversationSearch sse_decode_ui_conversation_search(
     SseDeserializer deserializer,
   );
 
@@ -1658,6 +1682,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_conversation_hit(
+    List<UiConversationHit> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_conversation_meta(
     List<UiConversationMeta> self,
     SseSerializer serializer,
@@ -2027,8 +2057,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ui_conversation_hit(
+    UiConversationHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ui_conversation_meta(
     UiConversationMeta self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_conversation_search(
+    UiConversationSearch self,
     SseSerializer serializer,
   );
 

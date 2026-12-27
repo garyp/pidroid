@@ -29,11 +29,12 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
-    UiConversationMeta, UiDeclaredSecret, UiDiffLine, UiExportFile, UiExtension, UiExtensionFile,
-    UiExtensionProposal, UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
-    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage,
-    UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep,
-    UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiExportFile,
+    UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion,
+    UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink,
+    UiProviderCard, UiQuestion, UiRendererMessage, UiRunNotice, UiSecret, UiSkill, UiSkillFetch,
+    UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -937,6 +938,16 @@ impl App {
                 Err(not_found(e))
             }
         }
+    }
+
+    /// The listed conversations with a message (and no title) holding every word of `query`. A newer search
+    /// ends an older one. Needs a running agent.
+    pub async fn search_conversations(
+        &self,
+        query: &str,
+    ) -> Result<UiConversationSearch, AppError> {
+        let slot = self.slot().await;
+        Ok(self.running(&slot)?.search_conversations(query).await?)
     }
 
     /// Renames (`title`: 1 to 200 bytes, no control, format or line-break characters) and/or

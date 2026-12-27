@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/host.dart' show StagedFile;
 import 'package:pidroid/conversation/conversation_list_page.dart';
+import 'package:pidroid/conversation/conversation_search.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
@@ -49,6 +50,12 @@ void expectOnChat() {
   expect(appBarText('Home'), findsNothing);
 }
 
+/// Past the pause after which a query searches message text.
+Future<void> settleSearch(WidgetTester tester) async {
+  await tester.pump(ConversationSearch.pause);
+  await tester.pump();
+}
+
 /// The open drawer's Chats: the full-screen list.
 Future<void> openChats(WidgetTester tester) async {
   await tester.tap(inDrawer('Chats'));
@@ -81,8 +88,126 @@ void main() {
     expect(onPage('rome notes'), findsOneWidget);
     expect(onPage('Groceries'), findsNothing);
     await tester.enterText(find.byType(SearchBar), 'zzz');
-    await tester.pump();
-    expect(onPage('No conversation titles match.'), findsOneWidget);
+    await settleSearch(tester);
+    expect(onPage('No conversations match.'), findsOneWidget);
+  });
+
+  group('message text', () {
+    const inMessages = UiConversationSearch(
+      hits: [
+        UiConversationHit(
+          id: '2',
+          who: 'assistant',
+          excerpt: 'The Medlar is ripe',
+        ),
+        UiConversationHit(id: '1', who: 'user', excerpt: 'medlar again'),
+      ],
+      partial: false,
+    );
+
+    Future<FakeGateway> searching(
+      WidgetTester tester, {
+      Future<UiConversationSearch> Function(String)? answer,
+    }) async {
+      final gateway = FakeGateway();
+      if (answer != null) gateway.onSearch = answer;
+      await pumpList(tester, gateway, [
+        meta('1', 'Medlar jam'),
+        meta('2', 'Garden'),
+      ]);
+      await openChats(tester);
+      return gateway;
+    }
+
+    Finder onPage(String t) => find.descendant(
+      of: find.byType(ConversationListPage),
+      matching: find.textContaining(t),
+    );
+    double top(WidgetTester tester, String t) =>
+        tester.getTopLeft(onPage(t).first).dy;
+
+    testWidgets('comes_after_titles_with_the_words_in_bold', (tester) async {
+      await searching(tester, answer: (_) async => inMessages);
+      await tester.enterText(find.byType(SearchBar), 'medlar');
+      await settleSearch(tester);
+      expect(top(tester, 'In titles'), lessThan(top(tester, 'Medlar jam')));
+      expect(top(tester, 'Medlar jam'), lessThan(top(tester, 'In messages')));
+      expect(top(tester, 'In messages'), lessThan(top(tester, 'Garden')));
+      // Matching by title and text: once, without an excerpt.
+      expect(onPage('Medlar jam'), findsOneWidget);
+      expect(onPage('medlar again'), findsNothing);
+      final excerpt = tester.widget<Text>(
+        onPage('Assistant: The Medlar is ripe'),
+      );
+      final bold = [
+        for (final s in (excerpt.textSpan! as TextSpan).children!)
+          if ((s as TextSpan).style?.fontWeight == FontWeight.bold) s.text,
+      ];
+      expect(bold, ['Medlar']);
+      expect(excerpt.maxLines, 2);
+    });
+
+    testWidgets('titles_alone_have_no_heading', (tester) async {
+      await searching(tester);
+      await tester.enterText(find.byType(SearchBar), 'jam medlar');
+      await settleSearch(tester);
+      expect(onPage('Medlar jam'), findsOneWidget);
+      expect(onPage('In titles'), findsNothing);
+      expect(onPage('In messages'), findsNothing);
+    });
+
+    testWidgets('says_it_is_searching_until_it_has_the_answer', (tester) async {
+      final answer = Completer<UiConversationSearch>();
+      await searching(tester, answer: (_) => answer.future);
+      await tester.enterText(find.byType(SearchBar), 'zzz');
+      await settleSearch(tester);
+      expect(onPage('Searching messages…'), findsOneWidget);
+      expect(onPage('No conversations match.'), findsNothing);
+      answer.complete(const UiConversationSearch(hits: [], partial: true));
+      await tester.pump();
+      expect(onPage('Searching messages…'), findsNothing);
+      expect(onPage('No conversations match.'), findsOneWidget);
+      expect(onPage('Only part of your history was searched.'), findsOneWidget);
+    });
+
+    testWidgets('keeps_title_results_when_it_fails', (tester) async {
+      await searching(tester, answer: (_) async => throw StateError('gone'));
+      await tester.enterText(find.byType(SearchBar), 'jam');
+      await settleSearch(tester);
+      expect(onPage('Medlar jam'), findsOneWidget);
+      expect(onPage("Couldn't search message text."), findsOneWidget);
+    });
+
+    testWidgets('ignores_a_late_answer_to_an_older_query', (tester) async {
+      final older = Completer<UiConversationSearch>();
+      await searching(
+        tester,
+        answer: (q) => q == 'medlar'
+            ? older.future
+            : Future.value(
+                const UiConversationSearch(hits: [], partial: false),
+              ),
+      );
+      await tester.enterText(find.byType(SearchBar), 'medlar');
+      await settleSearch(tester);
+      await tester.enterText(find.byType(SearchBar), 'quince');
+      await settleSearch(tester);
+      older.complete(inMessages);
+      await tester.pump();
+      expect(onPage('Garden'), findsNothing);
+      expect(onPage('No conversations match.'), findsOneWidget);
+    });
+
+    testWidgets('waits_for_two_characters_and_a_pause', (tester) async {
+      final gateway = await searching(tester);
+      await tester.enterText(find.byType(SearchBar), 'm');
+      await settleSearch(tester);
+      await tester.enterText(find.byType(SearchBar), 'me');
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.enterText(find.byType(SearchBar), 'med ');
+      await settleSearch(tester);
+      expect(gateway.calls, ['searchConversations(med)']);
+    });
   });
 
   testWidgets('list_opens_the_tapped_conversation', (tester) async {
