@@ -42,3 +42,7 @@ Implemented on claude/project-thread-uq964f (architect's design): nested rows dr
 **2026-12-27T13:11:30Z**
 
 Reworked to the product note. Where it still differs: a nested row opens its arguments and error but no result (a script's call rows store none, and Pi Durable keeps none); nested rows have no expand button (a tap on the line opens them). Choices for product: more than ten waiting, failed or running calls are cut too (waiting, then failed, then running or sleeping, newest first), so a long failing script does not flood; a finished, expanded script picks its ten the same way; a cancelled call is not treated as failed; collapsing the script cuts the list to ten again. A running script's list still stops at 64 calls (pid-ymrd).
+
+**2026-12-27T14:22:37Z**
+
+Emulator check (2026-12-27, 411 dp): a nested call waiting for approval, under a script that also says Waiting for you, is cut to 'Fetch web…' with no summary (the approval card below shows the URL); it would be shorter still at 360 dp. A running one can show only the start of its URL. Screenshots: project files pid-dtdj/. The script line's wrong 'Waiting for you' while parked is pid-c1uu.
