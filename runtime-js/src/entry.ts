@@ -41,6 +41,7 @@ export {
   checkAgent,
   configureConversation,
   setConversationFolder,
+  ownFolder,
   conversationAgent,
   debugConfigureModel,
   debugCreateModelless,

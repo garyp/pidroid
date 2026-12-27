@@ -55,13 +55,16 @@ Owner direction:
 
 - A conversation's **folder** is its Pi Durable agent `cwd`, a VFS path. A new conversation starts in a folder of its
   own, `/workspace/conversations/<date>-<conversation id>` (`runtime-js/src/conversation-folder.ts`), so
-  conversations don't reuse the same space by accident (owner, 2026-12-27). It is never renamed, and stays until its
-  conversation is deleted (`pid-j4j6`); nothing cleans it up on a timer.
+  conversations don't reuse the same space by accident (owner, 2026-12-27). The directory is made at its first use (a
+  tool call or a prompt section, so the first send), not at creation, so a conversation nothing is sent to leaves
+  none. It is never renamed, and stays until its conversation is deleted (`pid-j4j6`); nothing cleans it up on a timer.
+- The path is recorded with the conversation's row in the list (`pidroid.conversations`), so it stays a choice after
+  the conversation switches away. A conversation that started in another folder has none.
 - The own folder is tidiness, not isolation: `/workspace` is read and written without asking from every
   conversation, and permissions are the same as for `/workspace` itself.
 - A fork or a task-owned (subagent) conversation works in its parent's folder, which Pi Durable copies with the agent
   (`dist/harness/agent.js` `createAgent`); a scheduled run is a turn of its own conversation, in its folder.
-- Allowed folders: an existing directory at or under `/workspace` or `/files`, or under a `/shared/<tree>` the user
+- Allowed folders: an existing directory (or a missing own folder, which is made at its first use) at or under `/workspace` or `/files`, or under a `/shared/<tree>` the user
   added in Settings → Folders. Not `/inbox`, `/extensions` or `/resources`. Rust checks the path (the VFS path rules
   it already has) and that it is a directory; anything else is `invalid: …`.
 - Rust normalizes the path (no trailing slash, no `.` or `..` segments) before storing it, so `/workspace` is one
@@ -88,10 +91,11 @@ Owner direction:
 - **New conversation:** it starts in its own folder, and the user can pick another from the **Folder** row of the
   chat's model sheet (`ui/lib/conversation/model_picker.dart`). A new conversation normally
   opens on the stored default with no sheet, so the row is not in the required picker shown when no model is usable.
-  The row shows the own folder by default. Tapping it lists the choices: the current folder, `/workspace`, the folders
+  The row shows the own folder by default. Tapping it lists the choices: the conversation's own folder, `/workspace`, the folders
   directly under `/files/repos/` (where the git tool's clones go), the `/shared` trees, and "Other folder…" (a path
   typed under `/workspace` or `/files`, checked by Rust when the user confirms; an invalid one keeps the sheet open
-  with Rust's message). The `/shared` trees come from the host's existing `folders()` (`ui/lib/host.dart`, the list
+  with Rust's message). A current folder that is none of
+  these heads the list. A path too long for its line keeps its end, the part that tells folders apart. The `/shared` trees come from the host's existing `folders()` (`ui/lib/host.dart`, the list
   Settings → Folders shows). Decision D1.
 - **An existing conversation:** the same row in the chat's model sheet (opened from the stats line) changes it with
   `configure({cwd})`, from the next request. Pi Durable reads the `cwd` again for each request and each tool call, so

@@ -1,6 +1,6 @@
 ---
 id: pid-9nrj
-status: in_progress
+status: closed
 deps: []
 links: [pid-xr3w]
 created: 2026-12-27T13:45:29Z
@@ -21,3 +21,9 @@ Deferred review findings from the per-conversation folder work (pid-xr3w).
 
 Each item is fixed or deliberately dropped with a note.
 
+
+## Notes
+
+**2026-12-27T14:26:52Z**
+
+Done: the own folder is recorded in the conversation's list row and offered by folder_choices; it is made at first use, not at creation (conversations with messages but no files still leave an empty one, accepted); the Folder row and dialog shorten a long path before its end; a runtime-js test ties the name pattern in ui/lib/app_catalog.dart to conversation-folder.ts.

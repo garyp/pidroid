@@ -203,7 +203,9 @@ abstract class RustLibApi extends BaseApi {
     required String callbackUrl,
   });
 
-  Future<List<String>> crateUiApiFolderChoices();
+  Future<List<String>> crateUiApiFolderChoices({
+    required String conversationId,
+  });
 
   Future<void> crateUiApiGrantFromNotice({
     required PlatformInt64 id,
@@ -1465,11 +1467,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<List<String>> crateUiApiFolderChoices() {
+  Future<List<String>> crateUiApiFolderChoices({
+    required String conversationId,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(conversationId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1482,14 +1487,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiFolderChoicesConstMeta,
-        argValues: [],
+        argValues: [conversationId],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateUiApiFolderChoicesConstMeta =>
-      const TaskConstMeta(debugName: "folder_choices", argNames: []);
+  TaskConstMeta get kCrateUiApiFolderChoicesConstMeta => const TaskConstMeta(
+    debugName: "folder_choices",
+    argNames: ["conversationId"],
+  );
 
   @override
   Future<void> crateUiApiGrantFromNotice({

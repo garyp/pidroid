@@ -251,7 +251,45 @@ void main() {
     await tester.tap(find.text('/workspace'));
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('setConversationFolder(1, /workspace)'));
+    // The choices asked for are this conversation's.
+    expect(gateway.calls, contains('folderChoices(1)'));
   });
+
+  for (final (width, start) in [(600.0, '/workspace/…'), (400.0, '…')]) {
+    testWidgets('a_long_folder_keeps_its_end_at_${width.round()}_wide', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const own = '/workspace/conversations/2026-12-27-1';
+      await pumpStatusChat(
+        tester,
+        FakeGateway()
+          ..modelsResult = [haikuModel]
+          ..nextFolderChoices = [own, '/workspace'],
+        conv: conversation([]),
+        state: live(agent: chatAgent(folder: own)),
+      );
+      String shownIn(Finder within) => tester
+          .widget<Text>(
+            find.descendant(
+              of: within,
+              matching: find.byWidgetPredicate(
+                (w) => w is Text && w.semanticsLabel == own,
+              ),
+            ),
+          )
+          .data!;
+      final shortened = allOf(startsWith(start), endsWith('12-27-1'));
+      await tester.tap(statusTap());
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, 'Folder'));
+      await tester.pumpAndSettle();
+      expect(shownIn(find.byType(AlertDialog)), shortened);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('folder_typed_and_refused_keeps_the_dialog', (tester) async {
     const refused = UiError(

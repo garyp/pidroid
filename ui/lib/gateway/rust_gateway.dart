@@ -33,7 +33,8 @@ class RustGateway implements Gateway {
       api.setConversationFolder(conversationId: id, folder: folder);
 
   @override
-  Future<List<String>> folderChoices() => api.folderChoices();
+  Future<List<String>> folderChoices(String conversationId) =>
+      api.folderChoices(conversationId: conversationId);
 
   @override
   Future<List<UiModel>> models() => api.models();

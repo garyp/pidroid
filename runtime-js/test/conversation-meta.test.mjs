@@ -10,7 +10,7 @@ import path from "node:path";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "conversation-meta-"));
 const out = path.join(dir, "conversation-meta.mjs");
 await bundleNode({ entry: "src/builtins/conversation-meta/index.ts", out });
-const { titleFromText, cleanTitle, conversationCreated, touch, setMeta, DEFAULT_TITLE, TITLE_CHARS, MAX_TITLE_BYTES, MAX_CONVERSATIONS } =
+const { titleFromText, cleanTitle, conversationCreated, setOwnFolder, touch, setMeta, DEFAULT_TITLE, TITLE_CHARS, MAX_TITLE_BYTES, MAX_CONVERSATIONS } =
   await import(pathToFileURL(out).href);
 
 /** A transaction whose session document is `doc` (plain objects stand in for Durable's draft). */
@@ -81,4 +81,15 @@ test("rows_registered_capped_and_touched", async () => {
   assert.equal(row.updatedMs, now + 1);
   await assert.rejects(setMeta(tx, "9999", { title: "x" }), /NotFound:/);
   await assert.rejects(setMeta(tx, "101", { title: "\u200B" }), /invalid:/);
+});
+
+test("a_row_dropped_at_once_writes_to_no_other", async () => {
+  const items = Array.from({ length: MAX_CONVERSATIONS }, (_, i) => (
+    { id: String(100 + i), title: DEFAULT_TITLE, createdMs: 0, updatedMs: 0, pinned: true }
+  ));
+  const doc = { items };
+  const before = structuredClone(items);
+  await setOwnFolder(fakeTx(doc), "2", "/workspace/2");
+  await touch(fakeTx(doc), "2", "hi");
+  assert.deepEqual(doc.items, before);
 });

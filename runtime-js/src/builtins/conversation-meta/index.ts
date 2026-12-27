@@ -1,5 +1,5 @@
 // The `conversation-meta` built-in (plan 1d Task 10): the conversation list (id, title, created and updated times,
-// pinned) in one Pi Durable session document, `pidroid.conversations`.
+// pinned, own folder) in one Pi Durable session document, `pidroid.conversations`.
 //
 // Upstream pattern (pi-durable 1.6.1 README "Your Own State" and "Busy Conversations"; `dist/harness/types.d.ts`
 // `HarnessOptions.conversationCreated`, `Conversation.admit`; `dist/types.d.ts` `watchDoc`; `test/examples/
@@ -22,7 +22,18 @@ import type { ConversationRecord, DocumentWatch, Harness, Tx } from "@earendil-w
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "../../host.ts";
 
-export type ConversationMeta = { id: string; title: string; createdMs: number; updatedMs: number; pinned: boolean };
+export type ConversationMeta = {
+  id: string;
+  title: string;
+  createdMs: number;
+  updatedMs: number;
+  pinned: boolean;
+  /**
+   * The conversation's own folder (`conversation-folder.ts`), kept while it works elsewhere; none for one that started
+   * in another. Not pushed with the list.
+   */
+  folder?: string;
+};
 export type Conversations = { items: ConversationMeta[] };
 
 /** The title of a conversation with no user text yet. */
@@ -119,13 +130,16 @@ function trim(items: ConversationMeta[]): void {
   }
 }
 
-/** Adds the row of conversation `id` (unless listed), as just created at `now`. */
-function addRow(items: ConversationMeta[], id: string, now: number): ConversationMeta {
+/**
+ * Adds the row of conversation `id` (unless listed), as just created at `now`, and returns it; `undefined` when the
+ * cap drops it at once (every other row is pinned).
+ */
+function addRow(items: ConversationMeta[], id: string, now: number): ConversationMeta | undefined {
   const found = items.find(it => it.id === id);
   if (found) return found;
   items.push({ id, title: DEFAULT_TITLE, createdMs: now, updatedMs: now, pinned: false });
   trim(items);
-  return items.find(it => it.id === id) ?? items[items.length - 1]!;
+  return items.find(it => it.id === id);
 }
 
 /**
@@ -139,6 +153,13 @@ export async function conversationCreated(tx: Tx, record: ConversationRecord): P
   addRow(doc.items as ConversationMeta[], String(record.id), Date.now());
 }
 
+/** In the commit that creates conversation `id`: records its own `folder`. */
+export async function setOwnFolder(tx: Tx, id: string, folder: string): Promise<void> {
+  const doc = await tx.doc(ConversationsDoc);
+  const row = addRow(doc.items as ConversationMeta[], id, Date.now());
+  if (row) row.folder = folder;
+}
+
 /**
  * In the commit that admits user input `text` to conversation `id`: sets the title from the text while the row still
  * has the default one (the first submission with text), and `updatedMs`. Call it before or after the admission.
@@ -147,6 +168,7 @@ export async function touch(tx: Tx, id: string, text: string, now = Date.now()):
   if (id === String(ROOT_CONVERSATION_ID)) throw new Error("invalid: nothing is submitted to the root conversation");
   const doc = await tx.doc(ConversationsDoc);
   const row = addRow(doc.items as ConversationMeta[], id, now);
+  if (!row) return;
   if (row.title === DEFAULT_TITLE) row.title = titleFromText(text);
   row.updatedMs = Math.max(now, row.createdMs);
 }

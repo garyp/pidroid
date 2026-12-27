@@ -3746,6 +3746,15 @@ impl Agent {
         applied("configureConversation", v)
     }
 
+    /// Listed conversation `id`'s own folder as the runtime records it (`None`: it started in
+    /// another). Untrusted: a folder to offer, after
+    /// [`check_folder`](crate::vfs::path::check_folder).
+    pub async fn own_folder(&self, id: &str) -> Result<Option<String>, AgentError> {
+        check_conversation_id(Some(id))?;
+        let v = self.call("ownFolder", json!([id])).await?;
+        Ok(v.as_str().map(str::to_owned))
+    }
+
     /// Sets listed conversation `id`'s working directory (its agent `cwd`, Pi Durable's
     /// `configure`; from its next request). `folder` must have passed
     /// [`check_folder`](crate::vfs::path::check_folder). Not a folder: a runtime `invalid: …`

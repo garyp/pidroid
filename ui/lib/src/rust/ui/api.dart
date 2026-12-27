@@ -87,10 +87,13 @@ Future<String> setConversationFolder({
   folder: folder,
 );
 
-/// The folders the Folder row offers before the shared ones: `/workspace`, then the folders
-/// directly under `/files/repos` (where the `git` tool's clones go), by name.
-Future<List<String>> folderChoices() =>
-    RustLib.instance.api.crateUiApiFolderChoices();
+/// The folders the Folder row of conversation `conversation_id` offers before the shared ones:
+/// its own, `/workspace`, then the folders directly under `/files/repos` (where the `git`
+/// tool's clones go), by name.
+Future<List<String>> folderChoices({required String conversationId}) => RustLib
+    .instance
+    .api
+    .crateUiApiFolderChoices(conversationId: conversationId);
 
 /// pi-ai's chat models of the usable providers (built-ins in table order, then custom
 /// providers by name), with their thinking levels and provider names. Needs the running agent.

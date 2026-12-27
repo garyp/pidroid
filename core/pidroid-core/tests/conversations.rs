@@ -880,6 +880,19 @@ async fn folder(app: &App, id: &str) -> String {
     agent.folder.clone().unwrap_or("/workspace".into())
 }
 
+/// Waits until conversation `id` shows folder `want`: the feed follows a change.
+async fn shows_folder(app: &App, id: &str, want: &str) {
+    within("open", app.open_conversation(id)).await.unwrap();
+    shown(app, id).await;
+    let mut live = app.watch_live();
+    until(want, &mut live, |l| {
+        l.agent
+            .as_ref()
+            .is_some_and(|a| a.folder.as_deref().unwrap_or("/workspace") == want)
+    })
+    .await;
+}
+
 /// Whether `folder` is `/workspace/conversations/<date>-<id>`.
 fn is_own(folder: &str, id: &str) -> bool {
     folder
@@ -932,7 +945,8 @@ async fn each_new_conversation_works_in_its_own_folder() {
     let folders = [folder(&app, FIRST).await, folder(&app, &second).await];
     assert!(is_own(&folders[0], FIRST), "{folders:?}");
     assert!(is_own(&folders[1], &second), "{folders:?}");
-    assert!(folders.iter().all(|f| disk(f).is_dir()), "{folders:?}");
+    // Neither folder is made before it is used.
+    assert!(!folders.iter().any(|f| disk(f).exists()), "{folders:?}");
 
     // The same relative name is a file of its own in each, and neither write asks the user.
     turn_in(&app, FIRST).await;
@@ -949,7 +963,7 @@ async fn each_new_conversation_works_in_its_own_folder() {
     within("folder", app.set_conversation_folder(&second, "/workspace"))
         .await
         .unwrap();
-    assert_eq!(folder(&app, &second).await, "/workspace");
+    shows_folder(&app, &second, "/workspace").await;
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -963,7 +977,7 @@ async fn a_conversations_own_folder_comes_back_when_it_is_missing() {
     let own = folder(&app, FIRST).await;
     within("shutdown", app.shutdown()).await.unwrap();
     // What a restore leaves of the workspace.
-    std::fs::remove_dir_all(&workspace).unwrap();
+    std::fs::remove_dir_all(&workspace).ok();
     std::fs::create_dir(&workspace).unwrap();
 
     let app = running(dir.path(), &server, None).await;
@@ -971,16 +985,6 @@ async fn a_conversations_own_folder_comes_back_when_it_is_missing() {
     assert!(!listed.contains("not_found"), "{listed}");
     let on_disk = dir.path().join("vfs").join(&own[1..]);
     assert!(on_disk.is_dir(), "{own} is still missing: {listed}");
-
-    // It can be picked again after it was deleted.
-    within("away", app.set_conversation_folder(FIRST, "/files"))
-        .await
-        .unwrap();
-    std::fs::remove_dir(&on_disk).unwrap();
-    within("back", app.set_conversation_folder(FIRST, &own))
-        .await
-        .unwrap();
-    assert!(on_disk.is_dir());
 
     // A folder the user picked stays missing.
     let mine = workspace.join("mine");
@@ -994,6 +998,55 @@ async fn a_conversations_own_folder_comes_back_when_it_is_missing() {
     std::fs::remove_dir(&mine).unwrap();
     turn_in(&app, FIRST).await;
     assert!(!mine.exists());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_conversations_own_folder_stays_a_choice_and_is_made_only_when_used() {
+    let ls = ("ls", json!({"path": "."}));
+    let server = calling(std::slice::from_ref(&ls)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let own = folder(&app, FIRST).await;
+    let on_disk = dir.path().join("vfs").join(&own[1..]);
+    let choices = async |id: &str| within("choices", app.folder_choices(id)).await;
+    assert_eq!(choices(FIRST).await, [own.as_str(), "/workspace"]);
+
+    // Another conversation is offered its own, not this one.
+    let second = within("new", app.new_conversation(None)).await.unwrap();
+    let theirs = choices(&second).await;
+    assert!(is_own(&theirs[0], &second), "{theirs:?}");
+
+    // Away and back, before anything used it.
+    within("away", app.set_conversation_folder(FIRST, "/files"))
+        .await
+        .unwrap();
+    assert_eq!(choices(FIRST).await, [own.as_str(), "/workspace"]);
+    within("back", app.set_conversation_folder(FIRST, &own))
+        .await
+        .unwrap();
+    shows_folder(&app, FIRST, &own).await;
+    assert!(!on_disk.exists(), "{own} was made before it was used");
+    turn_in(&app, FIRST).await;
+    assert!(on_disk.is_dir());
+
+    // A file of that name is not a folder.
+    within("away", app.set_conversation_folder(FIRST, "/files"))
+        .await
+        .unwrap();
+    std::fs::remove_dir(&on_disk).unwrap();
+    std::fs::write(&on_disk, "").unwrap();
+    let refused = within("back", app.set_conversation_folder(FIRST, &own)).await;
+    assert!(refused.is_err(), "{refused:?}");
+
+    // A conversation started in a picked folder has none of its own.
+    let picked = within(
+        "new",
+        app.new_conversation_in(None, Some("/workspace".into())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(choices(&picked).await, ["/workspace"]);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

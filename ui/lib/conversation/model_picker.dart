@@ -53,22 +53,63 @@ class _Badge extends StatelessWidget {
   }
 }
 
-/// Runtime-reported text (a model name) as one plain line in an [AgentContentFrame].
-class _AgentLine extends StatelessWidget {
-  const _AgentLine(this.text);
+/// A folder's path as one plain line in an [AgentContentFrame]. A path too long for the line
+/// keeps its end, the part that tells folders apart, after its mount when that leaves room for
+/// the whole last name (`/workspace/…-12-27-14`, else `…-12-27-14`): Flutter's [TextOverflow]
+/// can only cut the end. Screen readers get the whole path.
+class _FolderLine extends StatelessWidget {
+  const _FolderLine(this.path);
 
-  final String text;
+  final String path;
 
   @override
   Widget build(BuildContext context) => AgentContentFrame(
     capped: false,
-    child: Text(
-      text,
-      maxLines: 1,
-      softWrap: false,
-      overflow: TextOverflow.ellipsis,
+    child: LayoutBuilder(
+      builder: (context, constraints) => Text(
+        _fit(context, constraints.maxWidth),
+        semanticsLabel: path,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.clip,
+      ),
     ),
   );
+
+  /// [path], or what the class keeps of it in [width].
+  String _fit(BuildContext context, double width) {
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    );
+    final style = DefaultTextStyle.of(context).style;
+    bool fits(String text) {
+      painter.text = TextSpan(text: text, style: style);
+      painter.layout();
+      return painter.width <= width;
+    }
+
+    try {
+      if (fits(path)) return path;
+      var mount = RegExp(r'^/[^/]+/').stringMatch(path) ?? '';
+      if (!fits('$mount…${path.split('/').last}')) mount = '';
+      final rest = path.substring(mount.length).characters;
+      // The most characters of the end that fit after the mount.
+      var low = 0, high = rest.length;
+      while (low < high) {
+        final mid = (low + high + 1) ~/ 2;
+        if (fits('$mount…${rest.takeLast(mid)}')) {
+          low = mid;
+        } else {
+          high = mid - 1;
+        }
+      }
+      return '$mount…${rest.takeLast(low)}';
+    } finally {
+      painter.dispose();
+    }
+  }
 }
 
 /// The chat's picker for conversation [conversationId], whose agent is [current] (null: not
@@ -107,6 +148,7 @@ Future<void> showModelPicker(
     folder: current?.folder ?? defaultFolder,
     setFolder: (folder) =>
         gateway.setConversationFolder(conversationId, folder),
+    folderChoices: () => gateway.folderChoices(conversationId),
   ),
 );
 
@@ -323,9 +365,11 @@ class _ModelSheet extends StatefulWidget {
     this.offerDefault = _OfferDefault.never,
     this.folder,
     this.setFolder,
+    this.folderChoices,
   }) : assert((apply == null) != (onContinue == null)),
        assert((message == null) == (onContinue == null)),
-       assert((folder == null) == (setFolder == null));
+       assert((folder == null) == (setFolder == null)),
+       assert((folder == null) == (folderChoices == null));
 
   final Gateway gateway;
 
@@ -358,6 +402,9 @@ class _ModelSheet extends StatefulWidget {
   /// Sets the conversation's folder and returns it normalized; throws [UiError] when Rust
   /// refuses it.
   final Future<String> Function(String folder)? setFolder;
+
+  /// The folders the Folder dialog offers before the shared ones; present with [setFolder].
+  final Future<List<String>> Function()? folderChoices;
 
   @override
   State<_ModelSheet> createState() => _ModelSheetState();
@@ -464,7 +511,7 @@ class _ModelSheetState extends State<_ModelSheet> {
     final picked = await showDialog<String>(
       context: context,
       builder: (_) => _FolderDialog(
-        gateway: widget.gateway,
+        choices: () => widget.folderChoices!(),
         host: widget.host,
         current: _folder!,
         apply: widget.setFolder!,
@@ -701,7 +748,7 @@ class _ModelSheetState extends State<_ModelSheet> {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.folder_outlined),
               title: const Text('Folder'),
-              subtitle: _AgentLine(folder),
+              subtitle: _FolderLine(folder),
               enabled: !_busy,
               onTap: _pickFolder,
             ),
@@ -788,9 +835,9 @@ class _ModelSheetState extends State<_ModelSheet> {
   }
 }
 
-/// The folder picker: [current] checked among `/workspace` and the clones under
-/// `/files/repos` ([Gateway.folderChoices]) and the `/shared` trees ([Host.folders]), or above
-/// them when it is none of these (the conversation's own folder, a typed one), then
+/// The folder picker: [current] checked among the conversation's own folder, `/workspace`, the
+/// clones under `/files/repos` ([choices], [Gateway.folderChoices]) and the `/shared` trees
+/// ([Host.folders]), or above them when it is none of these (a typed one), then
 /// `Other folder…`, a path typed under `/workspace`, `/files` or a `/shared` tree. A pick is
 /// applied at once ([apply]); the dialog closes with the folder Rust stored, or stays open with
 /// Rust's message when it is refused (a busy conversation too). While a pick is applied, the
@@ -798,13 +845,13 @@ class _ModelSheetState extends State<_ModelSheet> {
 /// the choices sit in an [AgentContentFrame].
 class _FolderDialog extends StatefulWidget {
   const _FolderDialog({
-    required this.gateway,
+    required this.choices,
     required this.host,
     required this.current,
     required this.apply,
   });
 
-  final Gateway gateway;
+  final Future<List<String>> Function() choices;
   final Host host;
   final String current;
   final Future<String> Function(String folder) apply;
@@ -839,7 +886,7 @@ class _FolderDialogState extends State<_FolderDialog> {
     var shared = const <String>[];
     // Either list may fail; the other choices and `Other folder…` stay offered.
     try {
-      own = await widget.gateway.folderChoices();
+      own = await widget.choices();
     } catch (e) {
       _error = e is UiError ? e.message : '$e';
     }
@@ -901,7 +948,7 @@ class _FolderDialogState extends State<_FolderDialog> {
             for (final f in choices ?? const <String>[])
               ListTile(
                 enabled: !_busy,
-                title: _AgentLine(f),
+                title: _FolderLine(f),
                 trailing: f == widget.current ? const Icon(Icons.check) : null,
                 onTap: () => _use(f),
               ),

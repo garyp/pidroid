@@ -51,7 +51,7 @@ import type { SqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
 import { hostCall } from "./host.ts";
 import { hostSqliteDatabase } from "./storage.ts";
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
-import { conversationEnv, conversationFolder, ensureConversationFolder, localDate } from "./conversation-folder.ts";
+import { conversationEnv, conversationFolder, isConversationFolder, localDate } from "./conversation-folder.ts";
 import { DEFAULT_CWD, VfsExecutionEnv } from "./vfs-env.ts";
 import { hostImageProcessor } from "./image-processor.ts";
 import { createImageBudget } from "./image-budget.ts";
@@ -88,6 +88,7 @@ import { Schedule } from "./builtins/schedule/index.ts";
 import {
   ConversationMetaExtension,
   ConversationsDoc,
+  setOwnFolder,
   DEFAULT_TITLE,
   conversationCreated,
   newest,
@@ -687,23 +688,37 @@ export async function createConversation(agent?: AgentChoice | null, folder?: st
   if (options?.model === undefined) throw new Error("ModelUnavailable: ");
   if (folder != null) await checkFolder(folder);
   const date = await localDate();
-  const folderOf = (id: ConversationId) => folder ?? options.cwd ?? conversationFolder(date, String(id));
+  const given = folder ?? options.cwd;
   const c = await harness.createConversation(
-    { ownership: { kind: "ownerless" }, agent: options, init: (tx, id) => configure(tx, id, { cwd: folderOf(id) }) },
+    {
+      ownership: { kind: "ownerless" },
+      agent: options,
+      init: async (tx, id) => {
+        const cwd = given ?? conversationFolder(date, String(id));
+        await configure(tx, id, { cwd });
+        if (given == null) await setOwnFolder(tx, String(id), cwd);
+      },
+    },
     BACKGROUND_CONTEXT,
   );
-  await ensureConversationFolder(folderOf(c.id));
   return String(c.id);
 }
 
+/** Listed conversation `id`'s own folder, made or not; null when it has none. Unknown conversation: `NotFound: …`. */
+export async function ownFolder(id: string): Promise<string | null> {
+  const conversation = await conversationFor(id);
+  const list = await booted().harness.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
+  return list?.items.find(it => it.id === String(conversation.id))?.folder ?? null;
+}
+
 /**
- * Throws `invalid: <folder> is not a folder` unless `folder` is an existing directory of the VFS. A conversation's own
- * folder is made when it is missing.
+ * Throws `invalid: <folder> is not a folder` unless `folder` is an existing directory of the VFS, or a conversation's
+ * own folder that is missing: that one is made when it is used.
  */
 async function checkFolder(folder: string): Promise<void> {
-  await ensureConversationFolder(folder);
   const info = await new VfsExecutionEnv(DEFAULT_CWD).fileInfo(String(folder), BACKGROUND_CONTEXT);
-  if (!info.ok || info.value.kind !== "directory") throw new Error(`invalid: ${folder} is not a folder`);
+  if (info.ok ? info.value.kind === "directory" : info.error.code === "not_found" && isConversationFolder(folder)) return;
+  throw new Error(`invalid: ${folder} is not a folder`);
 }
 
 /**
