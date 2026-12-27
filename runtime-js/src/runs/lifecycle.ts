@@ -27,7 +27,7 @@
 // once it asks the user: its gated requests ask in Rust, inside the host call, and Rust reports the tasks whose host
 // call waits on a card (`waitingChanged`), which reaches `runsWaitingOnCards` here.
 import { defineExtension, defineTask } from "@earendil-works/pi-durable";
-import type { ConversationId, Harness, TaskId, TaskOutcome } from "@earendil-works/pi-durable";
+import type { ConversationId, Harness, ReportInfo, TaskId, TaskOutcome } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import { bindCall, bindSignal, gateCall } from "../approvals.ts";
@@ -217,6 +217,16 @@ export const RunTask = defineTask<RunInput, RunState, null>({
     await endRun(String(task.id));
   },
 });
+
+/**
+ * For a report that Durable ended a task itself (`task_faulted`, or `task_interrupted` for crashes): when the task is a
+ * run, marks its row failed. Such a run commits no end of its own, and its row would read as done.
+ */
+export async function failEndedRun(harness: Harness, r: ReportInfo): Promise<void> {
+  if ((r.kind !== "task_faulted" && r.kind !== "task_interrupted") || r.task.kind !== EXT_RUN_TASK) return;
+  const { conversationId, id } = r.task;
+  await harness.commit(tx => appendRunEnd(tx, conversationId, String(id), "failed"), BACKGROUND_CONTEXT);
+}
 
 /** The Durable extension that registers the run task kind. */
 export const RunExtension = defineExtension({ name: "ext-run", tasks: [RunTask] });

@@ -21,3 +21,9 @@ Deferred from pid-qyw0 (design: docs/superpowers/specs/2026-12-27-agent-question
 
 Each item is done or closed with a reason.
 
+
+## Notes
+
+**2026-12-27T05:55:08Z**
+
+From the product review of pid-qyw0, P3: the disabled Send looks like an enabled one, so nothing says why a tap does nothing; the bottom edge of Send is cut off by the question card's border.

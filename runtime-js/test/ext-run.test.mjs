@@ -19,7 +19,7 @@ await bundleNode({
   nodeExternal: true,
   unchecked: true,
   contents: [
-    'export { RunExtension, answerRun, runsWaitingOnCards, startRun } from "./src/runs/index.ts";',
+    'export { RunExtension, answerRun, failEndedRun, runsWaitingOnCards, startRun } from "./src/runs/index.ts";',
     'export { bind } from "./src/pidroid/ui.ts";',
     'export { forgetExtensionUi } from "./src/pidroid/ui.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
@@ -943,6 +943,45 @@ test("memo_in_an_aborted_run_rejects_without_a_notice", async () => {
     assert.equal(outcomes.length <= 1, true, JSON.stringify(outcomes));
     if (outcomes.length === 1) assert.equal(outcomes[0][0], "rejected", JSON.stringify(outcomes));
     assert.deepEqual(calls.ui_run_notice, []);
+  } finally {
+    await harness.close(ctx);
+    m.forgetExtensionUi("acme");
+  }
+});
+
+// A run that Durable ends itself commits no end of its own: its report marks the row.
+for (const kind of ["task_faulted", "task_interrupted"]) test(`a_run_reported_${kind}_is_marked_failed`, async () => {
+  host();
+  let started;
+  const running = new Promise(resolve => (started = resolve));
+  m.bind("acme").registerCommand("review", {
+    description: "Review",
+    handler: async () => {
+      started();
+      await new Promise(() => {});
+    },
+  });
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const registry = m.createRegistry();
+  registry.install(m.RunExtension);
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    const taskId = await m.startRun(harness, conversation.id, command("acme", "review", ""), "route-1");
+    harness.resume();
+    await running;
+    const task = { id: taskId, conversationId: conversation.id };
+    await m.failEndedRun(harness, { kind: "task_faulted", task: { ...task, kind: "pi.tool" }, reason: "threw" });
+    await m.failEndedRun(harness, { kind: "task_outdated", task: { ...task, kind: "pidroid.ext-run" }, reason: "missing_task" });
+    assert.deepEqual(ends(await entriesOf(harness, conversation.id)), []);
+    await m.failEndedRun(harness, { kind, task: { ...task, kind: "pidroid.ext-run" }, reason: "restart_limit" });
+    assert.deepEqual(ends(await entriesOf(harness, conversation.id)), [{ taskId: String(taskId), outcome: "failed" }]);
+    await harness.abortTask(taskId, ctx);
   } finally {
     await harness.close(ctx);
     m.forgetExtensionUi("acme");
