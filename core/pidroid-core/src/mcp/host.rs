@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    anytype_url, binding, secret_name, shown_reason, McpAuth, McpAuthState, McpNeed, McpState,
+    anytype_url, binding, secret_name, shown_reason, McpAuth, McpAuthState, McpNeed, McpState, EndpointKind,
     McpStore, Reported, ServerStatus,
 };
 use crate::anytype::{AnytypeLink, AnytypeState};
@@ -97,7 +97,7 @@ struct ConfigArgs {
 /// token). An `oauth` entry has `"auth": "oauth"` and `authorization: Bearer
 /// pidroid-secret:mcp-<name>`.
 ///
-/// The Anytype server is listed only while its link is `Ready`, at
+/// The Anytype server is listed only while its link is `Ready` and has published the endpoint, at
 /// `http://127.0.0.1:<port>/mcp/<tier>` with its key's placeholder in `authorization`
 /// (`DESIGN` "Connection state machine"); `kind` and `sessionScoped` are non-secret hints
 /// (`anytype` / `true`; `http` / `false` for the others). Its `install` numbers the link's key
@@ -128,6 +128,16 @@ fn config_fn(h: McpHost) -> HostFn {
                     let Some((addr, tier)) = h.anytype.installed().filter(|_| ready) else {
                         continue;
                     };
+                    // The link is `Ready` before it publishes the endpoint, which egress checks
+                    // and reports are recorded against: an entry listed in between would be
+                    // refused, and the runtime keeps the failed session, the entry being the same.
+                    // Publishing ends with `mcpChanged`, which reads this again.
+                    let published = h.state.anytype_endpoint().is_some_and(|e| {
+                        e.server == s.name && e.kind == EndpointKind::Anytype { addr }
+                    });
+                    if !published {
+                        continue;
+                    }
                     let Some((_, install)) = h.anytype.ticket().filter(|(a, _)| *a == addr) else {
                         continue;
                     };
