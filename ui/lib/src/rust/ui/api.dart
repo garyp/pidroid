@@ -196,6 +196,33 @@ Future<void> setComposerDraft({
   draft: draft,
 );
 
+/// Take back: withdraws waiting message `send_id` ([`UiWaiting::id`](types::UiWaiting)) of conversation
+/// `conversation_id`; `false` when it has already been sent. It then shows as `Returned`.
+Future<bool> takeBack({
+  required String conversationId,
+  required String sendId,
+}) => RustLib.instance.api.crateUiApiTakeBack(
+  conversationId: conversationId,
+  sendId: sendId,
+);
+
+/// The withdrawn messages of conversation `conversation_id` its draft does not hold yet, in send order.
+Future<List<UiReturnedSend>> returnedSends({required String conversationId}) =>
+    RustLib.instance.api.crateUiApiReturnedSends(
+      conversationId: conversationId,
+    );
+
+/// Stores `draft`, which now holds the returned messages `ids`, and forgets them.
+Future<void> takeReturned({
+  required String conversationId,
+  required UiDraft draft,
+  required List<String> ids,
+}) => RustLib.instance.api.crateUiApiTakeReturned(
+  conversationId: conversationId,
+  draft: draft,
+  ids: ids,
+);
+
 /// The prompt templates in `/files/prompts` for the composer's Prompts section, by name
 /// (untrusted text, capped and cleaned: show it inside `AgentContentFrame`). `not_running`
 /// while PiDroid starts.
@@ -851,4 +878,7 @@ enum UiSubmitStatus {
   /// The user stopped the turn ([`stop_turn`]): the runtime's `Unanswered: aborted`. Not a
   /// failure; the transcript shows it as `Stopped.`.
   stopped,
+
+  /// The message was taken out of the queue (Stop, Take back) before it was sent; the composer takes it back.
+  withdrawn,
 }

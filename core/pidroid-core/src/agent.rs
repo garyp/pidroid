@@ -657,7 +657,13 @@ pub enum SubmitOutcome {
     Parked,
     /// A surface's message became no turn ([`Agent::submit_ui_message`]).
     Dropped,
+    /// Taken out of the queue (Stop, Take back) before it reached the transcript
+    /// ([`Agent::submit_input`] only).
+    Withdrawn,
 }
+
+/// Told once a submission is admitted: stored, whatever becomes of its run.
+pub type Admitted<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
 
 /// What the harness needs next ([`Agent::resume`]): `active` while work can run, `at_ms` the
 /// earliest sleep (epoch ms), if any.
@@ -3314,6 +3320,30 @@ impl Agent {
         skill: Option<&str>,
         template: Option<&str>,
     ) -> Result<SubmitOutcome, AgentError> {
+        self.submit_reporting(
+            text,
+            request_id,
+            conversation,
+            attachments,
+            skill,
+            template,
+            None,
+        )
+        .await
+    }
+
+    /// [`Agent::submit_input`], polling `admitted` once the input is stored, before waiting for its outcome.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_reporting(
+        &self,
+        text: &str,
+        request_id: &str,
+        conversation: Option<&str>,
+        attachments: &[String],
+        skill: Option<&str>,
+        template: Option<&str>,
+        admitted: Option<Admitted<'_>>,
+    ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
         if let Some(name) = template {
             if !crate::templates::is_template_name(name) {
@@ -3329,9 +3359,9 @@ impl Agent {
         }
         self.admit_model(conversation).await?;
         let _turn = self.turn(conversation);
-        let v = self
+        let stored = self
             .call(
-                "submit",
+                "admitSend",
                 json!([text, request_id, conversation, attachments, skill, template]),
             )
             .await
@@ -3344,11 +3374,43 @@ impl Agent {
                 }
                 e => e,
             })?;
+        if let Some(admitted) = admitted {
+            admitted.await;
+        }
+        let v = self.call("awaitSend", json!([stored])).await?;
         match v["status"].as_str() {
             Some("answered") => Ok(SubmitOutcome::Answered),
             Some("parked") => Ok(SubmitOutcome::Parked),
-            _ => Err(AgentError::BadResult(format!("submit: {v}"))),
+            Some("withdrawn") => Ok(SubmitOutcome::Withdrawn),
+            _ => Err(AgentError::BadResult(format!("awaitSend: {v}"))),
         }
+    }
+
+    /// Take back: withdraws waiting send `send` of conversation `conversation`; `false` when it has already reached the
+    /// transcript.
+    pub async fn take_back(&self, conversation: &str, send: &str) -> Result<bool, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let v = self.call("takeBack", json!([conversation, send])).await?;
+        v.as_bool()
+            .ok_or_else(|| AgentError::BadResult(format!("takeBack: {v}")))
+    }
+
+    /// The withdrawn sends of conversation `conversation` in send order, as the runtime reports them.
+    pub(crate) async fn withdrawn_sends(&self, conversation: &str) -> Result<Value, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        self.call("withdrawnSends", json!([conversation])).await
+    }
+
+    /// Has the runtime forget sends the composer's draft now holds.
+    pub(crate) async fn forget_withdrawn(
+        &self,
+        conversation: &str,
+        sends: &[String],
+    ) -> Result<(), AgentError> {
+        check_conversation_id(Some(conversation))?;
+        self.call("forgetWithdrawn", json!([conversation, sends]))
+            .await
+            .map(drop)
     }
 
     /// Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`,

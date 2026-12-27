@@ -274,6 +274,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiQuestion> dco_decode_list_ui_question(dynamic raw);
 
   @protected
+  List<UiReturnedSend> dco_decode_list_ui_returned_send(dynamic raw);
+
+  @protected
   List<UiSecret> dco_decode_list_ui_secret(dynamic raw);
 
   @protected
@@ -308,6 +311,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiToolView> dco_decode_list_ui_tool_view(dynamic raw);
+
+  @protected
+  List<UiWaiting> dco_decode_list_ui_waiting(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -559,6 +565,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiRendererMessage dco_decode_ui_renderer_message(dynamic raw);
 
   @protected
+  UiReturnedSend dco_decode_ui_returned_send(dynamic raw);
+
+  @protected
   UiRunNotice dco_decode_ui_run_notice(dynamic raw);
 
   @protected
@@ -647,6 +656,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolView dco_decode_ui_tool_view(dynamic raw);
+
+  @protected
+  UiWaiting dco_decode_ui_waiting(dynamic raw);
+
+  @protected
+  UiWaitingState dco_decode_ui_waiting_state(dynamic raw);
 
   @protected
   void dco_decode_unit(dynamic raw);
@@ -968,6 +983,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiQuestion> sse_decode_list_ui_question(SseDeserializer deserializer);
 
   @protected
+  List<UiReturnedSend> sse_decode_list_ui_returned_send(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiSecret> sse_decode_list_ui_secret(SseDeserializer deserializer);
 
   @protected
@@ -1010,6 +1030,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiToolView> sse_decode_list_ui_tool_view(SseDeserializer deserializer);
+
+  @protected
+  List<UiWaiting> sse_decode_list_ui_waiting(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -1301,6 +1324,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiReturnedSend sse_decode_ui_returned_send(SseDeserializer deserializer);
+
+  @protected
   UiRunNotice sse_decode_ui_run_notice(SseDeserializer deserializer);
 
   @protected
@@ -1389,6 +1415,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolView sse_decode_ui_tool_view(SseDeserializer deserializer);
+
+  @protected
+  UiWaiting sse_decode_ui_waiting(SseDeserializer deserializer);
+
+  @protected
+  UiWaitingState sse_decode_ui_waiting_state(SseDeserializer deserializer);
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
@@ -1799,6 +1831,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_returned_send(
+    List<UiReturnedSend> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_secret(List<UiSecret> self, SseSerializer serializer);
 
   @protected
@@ -1858,6 +1896,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ui_tool_view(
     List<UiToolView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_waiting(
+    List<UiWaiting> self,
     SseSerializer serializer,
   );
 
@@ -2231,6 +2275,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ui_returned_send(
+    UiReturnedSend self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ui_run_notice(UiRunNotice self, SseSerializer serializer);
 
   @protected
@@ -2340,6 +2390,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_tool_view(UiToolView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_waiting(UiWaiting self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_waiting_state(
+    UiWaitingState self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);

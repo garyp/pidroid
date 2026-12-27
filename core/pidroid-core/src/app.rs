@@ -549,6 +549,8 @@ pub struct App {
     /// The conversation feed ([`App::watch_conversation`], [`App::watch_live`]); outlives
     /// agent restarts.
     pub(crate) feed: Arc<ConvFeed>,
+    /// The request ids of the composer sends this process is waiting to see admitted ([`App::begin_send`]).
+    pub(crate) sending: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The Inbox ([`App::watch_inbox`]): recomputed on every approval or notice change while
     /// the agent runs, empty otherwise.
     pub(crate) inbox: watch::Sender<Arc<UiInbox>>,
@@ -714,6 +716,7 @@ impl App {
             inbox_lock: Mutex::new(None),
             asked: Mutex::new(None),
             installed: watch::Sender::new(Arc::new(Vec::new())),
+            sending: std::sync::Mutex::default(),
             skills: watch::Sender::new(Arc::new(Vec::new())),
             skill_problems: watch::Sender::new(Arc::new(Vec::new())),
             stop_fetches: watch::Sender::new(0),
@@ -965,7 +968,7 @@ impl App {
     /// [`App::open_conversation`] asked for; before any push, the one the agent shows; never
     /// root) and waits until it is answered or that conversation parks.
     pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AppError> {
-        self.submit_with(None, text, request_id, &[], None, None)
+        self.submit_with(None, text, request_id, &[], None, None, None)
             .await
     }
 
@@ -983,6 +986,7 @@ impl App {
         attachments: &[String],
         skill: Option<&str>,
         template: Option<&str>,
+        admitted: Option<crate::agent::Admitted<'_>>,
     ) -> Result<SubmitOutcome, AppError> {
         // New input reopens an agent closed while it waited on the user.
         let (slot, reopened) = self.slot_reopened().await;
@@ -998,13 +1002,14 @@ impl App {
         };
         crate::ui::attachments::check_attachments(&self.vfs_root(), &target, attachments)?;
         agent
-            .submit_input(
+            .submit_reporting(
                 text,
                 request_id,
                 Some(&target),
                 attachments,
                 skill,
                 template,
+                admitted,
             )
             .await
             .map_err(|e| model_unavailable(e, false))

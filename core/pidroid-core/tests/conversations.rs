@@ -15,7 +15,9 @@ use common::test_config;
 use pidroid_core::agent::{AgentState, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::runtime::Message;
-use pidroid_core::ui::api::types::{UiConversation, UiConversationMeta, UiItemKind};
+use pidroid_core::ui::api::types::{
+    UiConversation, UiConversationMeta, UiDraft, UiItemKind, UiWaitingState,
+};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::json;
 use test_support::{ScriptedServer, Step};
@@ -342,6 +344,64 @@ async fn stop_is_per_conversation() {
         "{out:?}"
     );
     assert_eq!(transcript_of(&app, &b).await.len(), 2);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A message sent during a reply waits; Take back and Stop withdraw it, its send ends as withdrawn, and it is
+/// handed back once, until the draft that holds it is stored.
+#[tokio::test]
+async fn waiting_messages_are_handed_back() {
+    let gate = Arc::new(Notify::new());
+    let mut first = script(HELLO);
+    first.insert(2, Step::Gate(gate.clone()));
+    let server = server(first).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut live = app.watch_live();
+    let send = |text: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { app.submit_composer(FIRST, text, vec![], None, None).await })
+    };
+    let running_turn = send("first");
+    until("busy", &mut live, |l| l.busy).await;
+    let second = send("second");
+    until("second waits", &mut live, |l| l.waiting.len() == 1).await;
+    let third = send("third");
+    let l = until("third waits", &mut live, |l| l.waiting.len() == 2).await;
+    assert!(l.waiting.iter().all(|w| w.state == UiWaitingState::Waiting));
+    assert_eq!(l.waiting[0].text, "second");
+
+    assert!(within("take back", app.take_back(FIRST, &l.waiting[0].id))
+        .await
+        .unwrap());
+    assert_eq!(
+        within("second ends", second).await.unwrap().unwrap(),
+        SubmitOutcome::Withdrawn
+    );
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
+    assert_eq!(
+        within("third ends", third).await.unwrap().unwrap(),
+        SubmitOutcome::Withdrawn
+    );
+    assert!(within("first ends", running_turn).await.unwrap().is_err());
+
+    let back = within("returned", app.returned_sends(FIRST)).await.unwrap();
+    let texts: Vec<&str> = back.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, ["second", "third"]);
+    let draft = UiDraft {
+        text: "second\n\nthird".into(),
+        ..UiDraft::default()
+    };
+    let ids = back.iter().map(|s| s.id.clone()).collect();
+    within("taken", app.take_returned(FIRST, draft.clone(), ids))
+        .await
+        .unwrap();
+    assert!(within("none left", app.returned_sends(FIRST))
+        .await
+        .unwrap()
+        .is_empty());
+    // The draft stored is the one handed over, and no send is left pending to be added to it.
+    assert_eq!(app.composer_draft(FIRST).await.unwrap(), Some(draft));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
