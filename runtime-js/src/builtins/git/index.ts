@@ -8,8 +8,8 @@
 // makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
 // repository does not cover pushing to it. A force push or remote delete declares one more request
 // (`gitPushRequest`), which no other grant covers: the user is asked, unless they chose on that card to allow
-// such pushes to the remote. Rust reads each push as it is sent and holds it to that answer; a push that is not forced
-// carries the commits that show it to be a fast-forward (`ancestry.ts`), so it is not taken for one.
+// such pushes to the remote. Only this tool's declaration asks: code that makes its own requests needs no more than a
+// permission to push.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
@@ -25,9 +25,8 @@ import {
 } from "../../approvals.ts";
 import { toolPath } from "../../tool-paths.ts";
 import { envFs } from "../../iso-fs.ts";
-import { ancestry } from "./ancestry.ts";
 import { addKeepingSymlinks, undoableFetch } from "./fs.ts";
-import { fetchHttp, type PushProof } from "./http.ts";
+import { fetchHttp } from "./http.ts";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
 const NOT_COMMANDS = new Set(["STAGE", "TREE", "WORKDIR", "Errors", "default"]);
@@ -284,19 +283,11 @@ const tool = defineTool({
         };
       }
       const fs = envFs(env, context);
-      const proof: PushProof = {};
-      const http = fetchHttp(signal, proof);
+      const http = fetchHttp(signal);
       const report = progressTo(v => api.details(v, context), signal);
       // An empty `corsProxy` also stops isomorphic-git reading `http.corsProxy` from the repository's config, which would
       // send the requests to a host no card names.
       const base = { fs, http, dir, cache: {}, onProgress: report, corsProxy: "" };
-      if (op === "push" && !(options.force || options.delete)) {
-        // The library's own hook, called with both tips before anything is sent.
-        options.onPrePush = async (tips: { localRef: { oid: string }; remoteRef: { oid: string } }) => {
-          proof.ancestry = await ancestry(git, { fs, dir, cache: base.cache }, tips.remoteRef.oid, tips.localRef.oid);
-          return true;
-        };
-      }
       const identity = IDENTITY[op] ?? [];
       const author = options.author ?? AGENT;
       for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;

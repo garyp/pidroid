@@ -11,8 +11,6 @@
 // the saved one has no `Basic` slot. The request is then sent once more without `authorization`, so a public
 // repository can be read without a token; GitHub's own 401 answers a push.
 
-import { ANCESTRY_HEADER } from "./ancestry.ts";
-
 const GITHUB_ORIGIN = "https://github.com";
 const GITHUB_TOKEN = "pidroid-secret:github-token";
 const GITHUB_AUTHORIZATION = `Basic ${GITHUB_TOKEN}`;
@@ -76,14 +74,8 @@ async function* readBody(body: ReadableStream<Uint8Array> | null): AsyncGenerato
   }
 }
 
-/** What a push gives egress as proof that it only adds commits, set once its tips are known. */
-export interface PushProof {
-  /** The value of [`ANCESTRY_HEADER`]. */
-  ancestry?: string;
-}
-
-/** An isomorphic-git `http` client whose requests are cancelled by `signal`; a push it sends carries `proof`. */
-export function fetchHttp(signal: AbortSignal, proof: PushProof = {}): { request(req: GitHttpRequest): Promise<GitHttpResponse> } {
+/** An isomorphic-git `http` client whose requests are cancelled by `signal`. */
+export function fetchHttp(signal: AbortSignal): { request(req: GitHttpRequest): Promise<GitHttpResponse> } {
   return {
     async request({ url, method = "GET", headers = {}, body }) {
       signal.throwIfAborted();
@@ -91,7 +83,6 @@ export function fetchHttp(signal: AbortSignal, proof: PushProof = {}): { request
       for (const [name, value] of Object.entries(headers)) {
         if (name.toLowerCase() !== "authorization") sent[name.toLowerCase()] = value;
       }
-      if (proof.ancestry !== undefined && url.endsWith("/git-receive-pack")) sent[ANCESTRY_HEADER] = proof.ancestry;
       const payload = await collect(body);
       let res: Response;
       if (new URL(url).origin === GITHUB_ORIGIN) {

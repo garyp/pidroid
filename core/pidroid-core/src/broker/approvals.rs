@@ -2172,8 +2172,6 @@ mod tests {
         let names: Vec<String> = r.push().into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["refs/heads/x", "refs/tags/v1"]);
         assert_eq!(Request::from_json(&r.to_json()).unwrap(), r);
-        let repo = url::Url::parse("https://github.com/o/r.git/?q=1").unwrap();
-        assert_eq!(Request::git_push(&repo, &r.push()).unwrap(), r);
 
         for bad in [
             json!([]),

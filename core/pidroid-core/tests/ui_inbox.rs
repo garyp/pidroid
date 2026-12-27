@@ -1151,7 +1151,7 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         note("t9").as_deref(),
         Some(
             "Allow covers every force push to, and every delete of, any branch or tag in \
-             https://git.example.com/o/r.git, by any tool, without asking. Such changes may not \
+             https://git.example.com/o/r.git, without asking. Such changes may not \
              be reversible. Deny blocks every push, fetch and clone at git.example.com, and \
              anything else that can change things there, not only this push. You can remove either \
              in Settings."

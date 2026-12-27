@@ -162,9 +162,9 @@ export function readsPages(request: Request, pages: string[]): Request {
 export type RefChange = { op: "delete" | "force"; ref: string };
 
 /**
- * What a git push to the repository at `url` that makes `changes` needs the user's answer for, besides its ordinary
- * requests (Rust `Request::git_push`): Rust reads the push itself and lets it go only under an answer to exactly this
- * request. Throws as [`netRequest`] does.
+ * What a git push to the repository at `url` that makes `changes` asks the user for, besides its ordinary requests: a
+ * `call` on the repository's address with `/force-push` added, marked always asked. Nothing is sent there; only the
+ * gate asks about it. Throws as [`netRequest`] does.
  */
 export function gitPushRequest(url: string, changes: RefChange[]): Request {
   const repo = new URL(url);

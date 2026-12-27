@@ -96,10 +96,6 @@
 //! | `fetch_read` | `{id}` | `{done, chunk: {$buf} \| null}` |
 //! | `fetch_abort` | `{id}` or `{requestId}` | `{}` |
 //!
-//! **Git pushes** ([`push`]). A request that pushes to a git repository is read before it is sent, on
-//! every hop, and one that deletes or overwrites a branch or tag needs an answer of its own, besides
-//! whatever allowed the hop.
-//!
 //! Bodies are attached buffers: the request body is one buffer of at most
 //! [`MAX_CALL_BYTES`](crate::runtime::MAX_CALL_BYTES) (the bridge refuses more), and each
 //! response chunk is one buffer. `fetch_read` and `fetch_abort` refuse a request with buffers.
@@ -171,7 +167,6 @@
 
 pub mod auth_http;
 pub mod mcp;
-mod push;
 pub mod routes;
 mod secrets;
 mod ssrf;
@@ -1260,13 +1255,6 @@ impl Inner {
                 req.url.scheme()
             )));
         };
-        req.headers.retain(|h| {
-            let proof = h.name.eq_ignore_ascii_case(push::ANCESTRY);
-            if proof {
-                req.git_ancestry.push(h.value.clone());
-            }
-            !proof
-        });
         self.sign_in_gate(req, &origin, pin, who)?;
         let anytype = self.anytype_gate(req, &origin, pin, redirected, who)?;
         if let Some(a) = &anytype {
@@ -1388,8 +1376,6 @@ impl Inner {
             )
             .await?;
         hop.anytype = anytype;
-        self.authorize_push(req, &hop.origin, who, cancelled.as_deref_mut())
-            .await?;
         // A body to an endpoint goes as exactly `application/json`, so the server decodes the
         // very bytes egress parsed (fix round 3, I1; `classify_hop` allowed at most
         // `charset=utf-8`).
@@ -1461,7 +1447,6 @@ impl Inner {
             headers: req.headers.clone(),
             body: req.body.take(),
             provider_tag: req.provider_tag.clone(),
-            git_ancestry: Vec::new(),
         };
         // An expired sign-in (an empty value) lost its route with its provider: it is refused
         // `sign_in_expired` next, not as off its route.
@@ -1664,55 +1649,6 @@ impl Inner {
             self.ask(&call, who, None, cancelled).await?;
         }
         Ok(hop)
-    }
-
-    /// The rule for git pushes ([`push`]), for a hop to `origin` that its own check allowed: one that deletes or
-    /// overwrites a branch or tag also needs the user's answer for exactly that
-    /// ([`Request::git_push`]); one that cannot be read is refused. `cancelled` turning `true` ends
-    /// the reading and the wait for the answer.
-    async fn authorize_push(
-        &self,
-        req: &mut PreparedRequest,
-        origin: &str,
-        who: Who<'_>,
-        cancelled: Option<&mut watch::Receiver<bool>>,
-    ) -> Result<(), EgressError> {
-        if !push::is_push(req) {
-            return Ok(());
-        }
-        let method = req.method.clone();
-        let refuse = |why: String| {
-            let e = EgressError::CapabilityDenied(format!("{origin}: {why}"));
-            self.refuse_socket(who, &method, origin, e)
-        };
-        // Reading a pack is slow work: off the runtime's async threads, with the request moved
-        // there and back, not copied.
-        let taken = PreparedRequest {
-            method: req.method.clone(),
-            url: req.url.clone(),
-            headers: req.headers.clone(),
-            body: req.body.take(),
-            provider_tag: None,
-            git_ancestry: std::mem::take(&mut req.git_ancestry),
-        };
-        let aborts = cancelled.as_deref().cloned();
-        let aborted = move || aborts.as_ref().is_some_and(|rx| *rx.borrow());
-        let stop = aborted.clone();
-        let (taken, read) = tokio::task::spawn_blocking(move || {
-            let read = push::destructive(&taken, &stop);
-            (taken, read)
-        })
-        .await
-        .map_err(|e| refuse(format!("this git push could not be read: {e}")))?;
-        req.body = taken.body;
-        req.git_ancestry = taken.git_ancestry;
-        if aborted() {
-            return Err(EgressError::Aborted("fetch was aborted".into()));
-        }
-        if let Some(changes) = read.map_err(refuse)? {
-            self.ask(&changes, who, None, cancelled).await?;
-        }
-        Ok(())
     }
 
     /// The model route of the hop to `origin` (spec "The request names its provider", Q16):
@@ -2078,7 +2014,6 @@ impl Inner {
             headers,
             body,
             provider_tag: None,
-            git_ancestry: Vec::new(),
         };
         // Registered before the first await, so a `fetch_abort` sent after this call finds it.
         let cancel = match a.request_id.as_deref() {
@@ -2717,7 +2652,6 @@ mod tests {
             headers: Vec::new(),
             body: None,
             provider_tag: None,
-            git_ancestry: Vec::new(),
         }
     }
 
