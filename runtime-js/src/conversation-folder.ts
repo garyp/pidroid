@@ -3,9 +3,10 @@
 // for tidiness only: every conversation may read and write all of `/workspace`. The conversation's id in the name
 // tells its own folder from another's (the app reads it too: `ui/lib/app_catalog.dart`).
 //
-// The folder can be missing: a backup leaves `/workspace` out, so a restore empties it, and the agent can delete it.
-// Pi Durable builds a conversation's environment for each tool call and prompt section (`HarnessOptions.env`), a
-// scheduled run's included, so the environment makes it again there. The path's form alone decides: a folder the user
+// The folder is made at its first use, so a conversation nothing is sent to leaves none. It can also go missing
+// later: a backup leaves `/workspace` out, so a restore empties it, and the agent can delete it. Pi Durable builds a
+// conversation's environment for each tool call and prompt section (`HarnessOptions.env`), a scheduled run's
+// included, so the environment makes it there. The path's form alone decides: a folder the user
 // picked that has it (another conversation's own folder) is made again too, and any other stays missing
 // (docs/superpowers/specs/2026-12-15-pidroid-v2-conversation-folder-design.md, D6).
 import type { Context } from "@earendil-works/chord/context";
@@ -34,7 +35,7 @@ export async function localDate(): Promise<string> {
  * Makes `folder` when it is a conversation's own folder and is missing. One that cannot be made is left missing: what
  * uses it reports that.
  */
-export async function ensureConversationFolder(folder: string): Promise<void> {
+async function ensureConversationFolder(folder: string): Promise<void> {
   if (!isConversationFolder(folder)) return;
   const env = new VfsExecutionEnv(DEFAULT_CWD);
   const there = await env.exists(folder, BACKGROUND_CONTEXT);

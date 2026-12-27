@@ -167,8 +167,8 @@ class FakeGateway implements Gateway {
   List<String> nextFolderChoices = ['/workspace'];
 
   @override
-  Future<List<String>> folderChoices() =>
-      _call('folderChoices', List.of(nextFolderChoices));
+  Future<List<String>> folderChoices(String conversationId) =>
+      _call('folderChoices($conversationId)', List.of(nextFolderChoices));
 
   @override
   Future<void> openConversation(String id) =>

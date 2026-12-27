@@ -6,8 +6,8 @@
 
 **Architecture:** Only the default of the conversation's existing folder (Pi Durable's agent `cwd`) changes. The
 runtime's `createConversation`, which both Rust's `new_conversation` and boot use, names the folder in the creating
-commit and makes it through the VFS. The environment builder, which Pi Durable runs for every tool call and section,
-makes a missing one again. No stored format, host function or bridge function is added.
+commit and records it in the conversation's list row. The environment builder, which Pi Durable runs for every tool
+call and section, makes it when it is missing, the first use included. No host function is added.
 
 **Tech Stack:** runtime-js (TypeScript, Pi Durable 1.12.0), pidroid-core (Rust), Flutter.
 
@@ -32,13 +32,16 @@ makes a missing one again. No stored format, host function or bridge function is
 
 - **Who creates it:** the runtime, through `vfs_mkdir`, not `App::new_conversation`. Boot creates a conversation the
   user sees without going through Rust's function, and only the runtime knows the id while creating.
+- **It is made at first use, not at creation,** so unused New conversation taps leave no empty folders. A conversation
+  with messages but no files still has an empty one.
 - **The short id is the conversation's id.** The app can tell a conversation's own folder from another's (for the
   stats line, and later for deleting it, `pid-j4j6`) with nothing stored. The date is the phone's local one.
-- **When it is made again:** at each use (a tool call or a prompt section), which covers scheduled runs that fire with
+- **When it is made:** at each use (a tool call or a prompt section), which covers scheduled runs that fire with
   no UI and a folder deleted while the app runs. Opening a conversation reads nothing from it, so needs no step.
 - **A fork's stats line** shows the folder, since it is its parent's.
-- **The Folder dialog** lists the current folder first when it is not among the choices, so the own folder shows
-  checked. After a switch away it is no longer offered, only typed: listing it needs a new bridge function.
+- **The Folder dialog** offers the conversation's own folder first, from the path recorded in its row
+  (`folder_choices(conversation_id)`), so it stays a choice after a switch away. A path too long for its line keeps
+  its end: Flutter's `TextOverflow` only cuts the end, so the line measures the text itself.
 - **The ticket closes in the PR** (tickets skill: close in the commit that finishes it).
 
 ## Review Focus

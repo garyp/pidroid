@@ -43,6 +43,13 @@ test("a_folder_is_named_by_date_and_conversation", () => {
   assert.equal(m.isConversationFolder(OWN), true);
 });
 
+test("the_app_recognises_the_folders_the_runtime_names", () => {
+  const dart = fs.readFileSync(new URL("../../ui/lib/app_catalog.dart", import.meta.url), "utf8");
+  const pattern = /_isOwnFolder[^;]*?RegExp\(r'([^']+)'\)/s.exec(dart)?.[1];
+  assert.ok(pattern, "no folder pattern in ui/lib/app_catalog.dart");
+  assert.equal(new RegExp(pattern).exec(m.conversationFolder("2026-12-27", "14"))?.[1], "14");
+});
+
 test("only_folders_pidroid_named_are_conversation_folders", () => {
   for (const other of ["/workspace", "/workspace/conversations", `${OWN}/sub`, "/workspace/conversations/notes", "/files/conversations/2026-12-27-14"]) {
     assert.equal(m.isConversationFolder(other), false, other);

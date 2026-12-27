@@ -1249,11 +1249,12 @@ fn wire__crate__ui__api__folder_choices_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_conversation_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
-                        let output_ok = crate::ui::api::folder_choices().await?;
+                        let output_ok = crate::ui::api::folder_choices(api_conversation_id).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

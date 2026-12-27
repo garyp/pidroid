@@ -694,7 +694,7 @@ impl App {
     }
 
     /// [`App::new_conversation`] in `folder` (its working directory; `None`: one of its
-    /// own, `/workspace/conversations/<date>-<id>`, which the runtime makes).
+    /// own, `/workspace/conversations/<date>-<id>`, which the runtime makes at its first use).
     /// [`AppError::Invalid`] for a folder [`check_folder`] refuses or one that is not a folder.
     pub async fn new_conversation_in(
         &self,
@@ -779,10 +779,17 @@ impl App {
         Ok(())
     }
 
-    /// `/workspace`, then the directories directly under `/files/repos`, by name (no symlinks;
-    /// hidden names and names [`check_folder`] refuses are left out). Only `/workspace` when
-    /// `/files/repos` can't be read.
-    pub fn folder_choices(&self) -> Vec<String> {
+    /// Conversation `id`'s own folder when it has one, `/workspace`, then the directories
+    /// directly under `/files/repos`, by name (no symlinks; hidden names and names
+    /// [`check_folder`] refuses are left out). What can't be read is left out.
+    pub async fn folder_choices(&self, id: &str) -> Vec<String> {
+        let own = {
+            let slot = self.slot().await;
+            match self.running(&slot) {
+                Ok(agent) => agent.own_folder(id).await.ok().flatten(),
+                Err(_) => None,
+            }
+        };
         let mut repos: Vec<String> = std::fs::read_dir(self.vfs_root().join("files/repos"))
             .into_iter()
             .flatten()
@@ -794,7 +801,9 @@ impl App {
             .filter(|p| p.matches('/').count() == 3)
             .collect();
         repos.sort();
-        std::iter::once("/workspace".to_owned())
+        own.and_then(|f| check_folder(&f).ok())
+            .into_iter()
+            .chain(std::iter::once("/workspace".to_owned()))
             .chain(repos)
             .collect()
     }

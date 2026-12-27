@@ -479,10 +479,11 @@ pub async fn set_conversation_folder(
         .await
 }
 
-/// The folders the Folder row offers before the shared ones: `/workspace`, then the folders
-/// directly under `/files/repos` (where the `git` tool's clones go), by name.
-pub async fn folder_choices() -> Result<Vec<String>, UiError> {
-    run(|app| async move { Ok(app.folder_choices()) }).await
+/// The folders the Folder row of conversation `conversation_id` offers before the shared ones:
+/// its own, `/workspace`, then the folders directly under `/files/repos` (where the `git`
+/// tool's clones go), by name.
+pub async fn folder_choices(conversation_id: String) -> Result<Vec<String>, UiError> {
+    run(move |app| async move { Ok(app.folder_choices(&conversation_id).await) }).await
 }
 
 /// pi-ai's chat models of the usable providers (built-ins in table order, then custom

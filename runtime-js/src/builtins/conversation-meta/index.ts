@@ -1,5 +1,5 @@
 // The `conversation-meta` built-in (plan 1d Task 10): the conversation list (id, title, created and updated times,
-// pinned) in one Pi Durable session document, `pidroid.conversations`.
+// pinned, own folder) in one Pi Durable session document, `pidroid.conversations`.
 //
 // Upstream pattern (pi-durable 1.6.1 README "Your Own State" and "Busy Conversations"; `dist/harness/types.d.ts`
 // `HarnessOptions.conversationCreated`, `Conversation.admit`; `dist/types.d.ts` `watchDoc`; `test/examples/
@@ -22,7 +22,18 @@ import type { ConversationRecord, DocumentWatch, Harness, Tx } from "@earendil-w
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "../../host.ts";
 
-export type ConversationMeta = { id: string; title: string; createdMs: number; updatedMs: number; pinned: boolean };
+export type ConversationMeta = {
+  id: string;
+  title: string;
+  createdMs: number;
+  updatedMs: number;
+  pinned: boolean;
+  /**
+   * The conversation's own folder (`conversation-folder.ts`), kept while it works elsewhere; none for one that started
+   * in another. Not pushed with the list.
+   */
+  folder?: string;
+};
 export type Conversations = { items: ConversationMeta[] };
 
 /** The title of a conversation with no user text yet. */
@@ -137,6 +148,12 @@ export async function conversationCreated(tx: Tx, record: ConversationRecord): P
   if (record.owner !== undefined || record.id === ROOT_CONVERSATION_ID) return;
   const doc = await tx.doc(ConversationsDoc);
   addRow(doc.items as ConversationMeta[], String(record.id), Date.now());
+}
+
+/** In the commit that creates conversation `id`: records its own `folder`. */
+export async function setOwnFolder(tx: Tx, id: string, folder: string): Promise<void> {
+  const doc = await tx.doc(ConversationsDoc);
+  addRow(doc.items as ConversationMeta[], id, Date.now()).folder = folder;
 }
 
 /**
