@@ -1111,7 +1111,10 @@ mod tests {
 
     #[test]
     fn declared_items_read_as_what_may_be_asked_for() {
-        assert_eq!(describe_declared("fs"), "Ask for files, chosen at each call");
+        assert_eq!(
+            describe_declared("fs"),
+            "Ask for files, chosen at each call"
+        );
         assert_eq!(
             describe_declared("net"),
             "Ask for web requests to any site, chosen at each call"
