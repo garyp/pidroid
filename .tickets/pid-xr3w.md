@@ -6,11 +6,11 @@ links: [pid-j4j6, pid-zb5j, pid-vys6]
 created: 2026-12-27T11:29:00Z
 type: feature
 priority: 2
-tags: [core, ui, ux, owner, release-2-4]
+tags: [core, ui, ux, release-2-4]
 ---
 # Start each new conversation in its own folder
 
-**Proposal only: DO NOT BUILD until the owner agrees.**
+**Agreed by the owner, 2026-12-27: build in 2.4.0, and keep the folder until its conversation is deleted (no timed clean-up).**
 
 Owner, 2026-12-27: "An idea: I wonder if it would make sense for each conversation to start with its own temporary directory in the workspace rather than in the top level directory. So, it can still discover files and directories outside of its working directory, of course. But this way, each conversation starts out with a clean environment, and multiple conversations don't automatically try to reuse the same space."
 
@@ -41,5 +41,5 @@ The product manager recommends 2.4.0 as a small lane. The architect agrees it is
 
 ## Acceptance Criteria
 
-The owner has agreed or declined. If agreed: a new conversation starts in its own folder as described under Proposed, existing conversations stay in /workspace, and no lasting permission is widened.
+A new conversation starts in its own folder as described under Proposed, existing conversations stay in /workspace, and no lasting permission is widened.
 
