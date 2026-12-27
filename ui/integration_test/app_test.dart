@@ -124,7 +124,7 @@ void _log(String line) => debugPrint('PidroidTest $line');
 var _drives = 0;
 
 /// Asks the run's driver to do [commands] on the device (see scripts/emulator-selftest.sh:
-/// `home`, `back`, `launch`, `shade`, `tap <label>`, `tap? <label>`, `expect <label>`,
+/// `home`, `back`, `launch`, `shade`, `tap <label>`, `tap? <label>`, `expect <label>`, `root <label>`,
 /// `type <text>`, `upload <file>`, `sleep <s>`, separated by `;`). It returns at once: the
 /// driver runs them within a few seconds, and the caller waits for their effect.
 void drive(String commands) => _log('DRIVE ${++_drives} $commands');
@@ -2467,7 +2467,7 @@ void journeys() {
     await waitFor(tester, find.byType(SkillsPage));
     final away = _lifecycle.away;
     drive(
-      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick j29-skill.zip',
+      'sleep 2 ; root Downloads ; sleep 2 ; pick j29-skill.zip',
     );
     await tapAway(tester, find.widgetWithText(TextButton, 'Import'));
     await awayAndBack(tester, away);
@@ -3935,7 +3935,7 @@ describe("$name", () => {
     await waitFor(tester, find.text('No folders added.'));
     final away = _lifecycle.away;
     drive(
-      'tap Show roots ; tap PiDroid test docs ; press USE THIS FOLDER ; press ALLOW',
+      'root PiDroid test docs ; press USE THIS FOLDER ; press ALLOW',
     );
     await tapAway(tester, find.text('Add folder'));
     await awayAndBack(tester, away);
@@ -4087,7 +4087,7 @@ describe("$name", () => {
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick plan.txt',
+      'sleep 2 ; root Downloads ; sleep 2 ; pick plan.txt',
       2,
     );
     await waitUntil(
@@ -4296,7 +4296,7 @@ describe("$name", () => {
     final before = _newestMarkdown()?.path;
     await tap(tester, find.byTooltip('Conversation options'));
     final away = _lifecycle.away;
-    drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; press SAVE');
+    drive('sleep 2 ; root PiDroid test docs ; press SAVE');
     await tapAway(tester, find.text('Save as Markdown…'));
     await awayAndBack(tester, away);
     await waitFor(
@@ -4356,7 +4356,7 @@ describe("$name", () => {
     await waitFor(tester, find.byType(SkillsPage));
     final away = _lifecycle.away;
     drive(
-      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick j36-pack.tgz',
+      'sleep 2 ; root Downloads ; sleep 2 ; pick j36-pack.tgz',
     );
     await tapAway(tester, find.widgetWithText(TextButton, 'Import'));
     await awayAndBack(tester, away);
@@ -6244,7 +6244,7 @@ describe("$name", () => {
     await ensureConversation(tester, 'Garden plans');
     await openSettings(tester, 'Backup');
     var away = _lifecycle.away;
-    drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; press SAVE');
+    drive('sleep 2 ; root PiDroid test docs ; press SAVE');
     await tapAway(tester, find.text('Export…'));
     await awayAndBack(tester, away);
     final fields = find.descendant(
@@ -6281,7 +6281,7 @@ describe("$name", () => {
     away = _lifecycle.away;
     drive(
       // The restore screen by keyboard: its window reports bounds under its action bar.
-      'sleep 3 ; tap Show roots ; tap PiDroid test docs ; pick pidroid-backup.age ; sleep 3 ; '
+      'sleep 3 ; root PiDroid test docs ; pick pidroid-backup.age ; sleep 3 ; '
       'passphrase $_backupPass ; focus Files ; key enter ; '
       'focus Replace ticked parts ; key enter',
     );
