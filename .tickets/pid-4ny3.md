@@ -5,8 +5,8 @@ deps: []
 links: []
 created: 2026-12-22T16:45:42Z
 type: chore
-priority: 3
-tags: [a2ui, runtime-js, upstream]
+priority: 2
+tags: [a2ui, runtime-js, upstream, release-2-4]
 ---
 # Upgrade @a2ui/web_core to 0.19 and @a2ui/agent to 0.4.1
 
