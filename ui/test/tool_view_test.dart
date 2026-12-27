@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/conversation/nested_calls.dart';
 import 'package:pidroid/conversation/overlay.dart';
 import 'package:pidroid/conversation/tool_row.dart';
 import 'package:pidroid/conversation/tool_view.dart';
@@ -229,9 +230,8 @@ void main() {
     }
   });
 
-  // Plan 2c Task 8: codemode's view lists the script's calls (a template `List` over
-  // `/details/calls`, each row bound to its item: A2UI basic catalog v1 "Dynamic list with
-  // templates") under `Run script` and the call count, with the `code` icon.
+  // Codemode's view names the row `Run script`, with the call count and the `code` icon;
+  // the script's calls (`details.calls`) show as nested rows.
   testWidgets('codemode_view_lists_calls', (tester) async {
     expect(toolViewIcon('code'), Icons.code);
     final item = UiItem(
@@ -258,28 +258,26 @@ void main() {
       redacted: false,
       truncatedBytes: 0,
     );
-    await pumpRow(tester, item, declaredViews('codemode'));
+    await pumpRow(tester, item, builtViews());
     expect(find.text('Run script'), findsOneWidget);
     expect(find.text('2 tool calls'), findsOneWidget);
     expect(find.byIcon(Icons.code), findsOneWidget);
     expect(find.byType(BrokenSurface), findsNothing);
-    final view = find.byType(ToolViewSurface);
-    for (final text in ['read', 'ok', 'web_fetch', 'error']) {
-      expect(
-        find.descendant(of: view, matching: find.text(text)),
-        findsOneWidget,
-        reason: text,
-      );
-    }
-    // Expanded (review Minors 1 and 3): the tool name and the arguments sit directly
-    // under the header, above the view's components; the facts line does not repeat the
-    // header's call count.
+    expect(find.byType(ToolViewSurface), findsNothing);
+    // Collapsed, only the failed call shows.
+    expect(find.byType(NestedCallRow), findsOneWidget);
+    expect(find.text('Fetch web page'), findsOneWidget);
+    expect(find.text('Failed'), findsOneWidget);
+    // Expanded: the tool name and the arguments sit directly under the header, above the
+    // calls; the facts line does not repeat the header's call count.
     await tester.tap(find.byTooltip('Show output'));
     await tester.pumpAndSettle();
     final args = find.text('code: await tools.read({path: "/files/a"})');
     expect(find.text('codemode'), findsOneWidget);
     expect(args, findsOneWidget);
-    final top = tester.getTopLeft(view).dy;
+    expect(find.byType(NestedCallRow), findsNWidgets(2));
+    expect(find.text('Read file'), findsOneWidget);
+    final top = tester.getTopLeft(find.byType(NestedCallRow).first).dy;
     expect(tester.getBottomLeft(find.text('codemode')).dy, lessThan(top));
     expect(tester.getBottomLeft(args).dy, lessThanOrEqualTo(top));
     expect(
@@ -290,8 +288,8 @@ void main() {
     expect(find.textContaining('call summary'), findsNothing);
   });
 
-  // Review Minor 2: a running script's row is an unstamped slot whose details the feed
-  // built from its nested calls; the built-in view stands in for it by tool name.
+  // A running script's row is an unstamped slot whose details the feed built from its
+  // nested calls; the built-in view stands in for it by tool name.
   testWidgets('live_codemode_slot_uses_view', (tester) async {
     await tester.pumpWidget(
       withSurfaceServices(
@@ -330,10 +328,11 @@ void main() {
     await tester.pump();
     expect(find.text('Run script'), findsOneWidget);
     expect(find.text('2 tool calls'), findsOneWidget);
-    final view = find.byType(ToolViewSurface);
-    for (final text in ['read', 'ok', 'web_fetch', 'sleeping']) {
+    final row = find.byType(NestedCallRow);
+    expect(row, findsOneWidget);
+    for (final text in ['Fetch web page', 'Sleeping']) {
       expect(
-        find.descendant(of: view, matching: find.text(text)),
+        find.descendant(of: row, matching: find.text(text)),
         findsOneWidget,
         reason: text,
       );

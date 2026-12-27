@@ -512,7 +512,7 @@ test("codemode_slot_details_synthesized_from_nested", () => {
   const long = "x".repeat(300);
   const nestedTools = [
     { ...nested(11, 10, "done"), name: "read", arguments: { path: "/files/a" }, summary: { isError: false } },
-    { ...nested(12, 10, "done"), name: "write", arguments: { path: "/files/b" }, summary: { isError: true } },
+    { ...nested(12, 10, "done"), name: "write", arguments: { path: "/files/b" }, summary: { isError: true, error: "no \uD83D" } },
     { ...nested(13, 10, "sleeping"), arguments: { url: long } },
     // A descendant of a nested call is not one of the script's calls.
     nested(14, 13, "running"),
@@ -521,13 +521,13 @@ test("codemode_slot_details_synthesized_from_nested", () => {
   const args = JSON.stringify({ url: long });
   assert.deepEqual(slot.details, {
     calls: [
-      { name: "read", args: '`{"path":"/files/a"}`', status: "ok" },
-      { name: "write", args: '`{"path":"/files/b"}`', status: "error" },
-      { name: "web_fetch", args: `\`${args.slice(0, 197)}...\``, status: "sleeping" },
+      { name: "read", args: '{"path":"/files/a"}', status: "ok", taskId: "11" },
+      { name: "write", args: '{"path":"/files/b"}', status: "error", taskId: "12", error: "no \uFFFD" },
+      { name: "web_fetch", args: `${args.slice(0, 197)}...`, status: "sleeping", taskId: "13" },
     ],
-    callSummary: "3 tool calls",
+    callSummary: "3 tool calls, 1 failed",
   });
-  assert.equal(slot.details.calls[2].args.length, 202);
+  assert.equal(slot.details.calls[2].args.length, 200);
   const [one] = shapeLive({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }).slots;
   assert.equal(one.details.callSummary, "1 tool call");
   const [none] = shapeLive({ run, tools: [top("running")] }).slots;
@@ -547,18 +547,18 @@ test("codemode_args_cut_keeps_surrogate_pairs", () => {
   const [slot] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url } }] }).slots;
   assert.ok(slot.details, "details kept");
   const args = slot.details.calls[0].args;
-  assert.equal(args, `\`${JSON.stringify({ url }).slice(0, 196)}...\``);
-  assert.equal(args.length, 201);
+  assert.equal(args, `${JSON.stringify({ url }).slice(0, 196)}...`);
+  assert.equal(args.length, 199);
   // One unit later, the pair fits whole.
   const later = "x".repeat(187) + "😀".repeat(10);
   const [s2] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url: later } }] }).slots;
-  assert.equal(s2.details.calls[0].args.length, 202);
+  assert.equal(s2.details.calls[0].args.length, 200);
   // A done result whose upstream rows were cut mid-pair keeps its details: lone surrogates become U+FFFD.
   const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
   const calls = [{ id: 1, name: "web_fetch", args: `${'{"url":"' + "x".repeat(188)}\uD83D...`, status: "ok", error: "bad \uDE00" }];
   const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
   assert.ok(done.details, "details kept");
-  assert.equal(done.details.calls[0].args, `\`${'{"url":"' + "x".repeat(188)}�...\``);
+  assert.equal(done.details.calls[0].args, `${'{"url":"' + "x".repeat(188)}�...`);
   assert.equal(done.details.calls[0].error, "bad �");
   assert.equal(done.details.callSummary, "1 tool call");
 });
@@ -581,7 +581,7 @@ test("codemode_result_gets_call_summary", () => {
   const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
   const result = (details, toolName = "codemode") => toolResult("e1", "ok", { toolName, details });
   const [done] = shapeEntries([result({ calls, ...stamp })]);
-  assert.deepEqual(done.details, { calls: calls.map(c => ({ ...c, args: "`{}`" })), callSummary: "2 tool calls" });
+  assert.deepEqual(done.details, { calls, callSummary: "2 tool calls, 1 failed" });
   assert.equal(shapeEntries([result({ calls: [calls[0]], ...stamp })])[0].details.callSummary, "1 tool call");
   // Another tool's result, or details without a calls list, are left as they are, less the stamp.
   assert.deepEqual(shapeEntries([result({ calls, ...stamp }, "write")])[0].details, { calls });
@@ -709,29 +709,26 @@ test("codemode_renders_survive_the_details_cap", () => {
   assert.deepEqual(shaped.details, { callSummary: "2000 tool calls", renders });
 });
 
-// A call that declared a `subject` (pi-durable `ToolRegistration.subject`) lists it in place of its arguments.
-test("codemode_rows_show_the_subject", () => {
+// A call that declared a `subject` (pi-durable `ToolRegistration.subject`) lists it as a line beside its arguments.
+test("codemode_rows_carry_the_subject", () => {
   const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
   const calls = [
     { id: 1, name: "git", args: '{"op":"commit","dir":"/files/r","args":{}}', status: "ok", subject: { op: "commit", dir: "/files/r" } },
     { id: 2, name: "x", args: "{}", status: "ok", subject: { n: 2, long: "y".repeat(300) } },
     { id: 3, name: "read", args: '{"path":"/a"}', status: "error", subject: {} },
+    { id: 4, name: "x", args: "{}", status: "ok", subject: { query: "a\n\n# b  `c`" } },
+    // The cut in the middle would split an emoji.
+    { id: 5, name: "x", args: "{}", status: "ok", subject: { q: "z".repeat(97) + "😀".repeat(100) } },
   ];
   const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
-  const [git, long, empty] = done.details.calls;
-  assert.deepEqual(git, { id: 1, name: "git", args: "`commit /files/r`", status: "ok" });
+  const [git, long, empty, lines, emoji] = done.details.calls;
+  assert.deepEqual(git, { id: 1, name: "git", args: calls[0].args, status: "ok", subject: "commit /files/r" });
   // A long one is cut in the middle, keeping the end of a path.
-  assert.equal(long.args, `\`2 ${"y".repeat(96)}...${"y".repeat(99)}\``);
-  assert.deepEqual(empty, { id: 3, name: "read", args: '`{"path":"/a"}`', status: "error" });
-});
-
-// The view renders a row's text as Markdown: a code span shows it as it is, on one line.
-test("codemode_row_target_is_literal_and_one_line", () => {
-  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
-  const call = (subject, id) => ({ id, name: "x", args: "{}", status: "ok", subject });
-  const calls = [call({ path: "/p/__init__.py" }, 1), call({ query: "a\n\n# b  `c`" }, 2), call({ path: "" }, 3)];
-  const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
-  assert.deepEqual(done.details.calls.map(c => c.args), ["`/p/__init__.py`", "`` a # b `c` ``", "`{}`"]);
+  assert.equal(long.subject, `2 ${"y".repeat(96)}...${"y".repeat(99)}`);
+  assert.equal(long.subject.length, 200);
+  assert.deepEqual(empty, { id: 3, name: "read", args: '{"path":"/a"}', status: "error" });
+  assert.equal(lines.subject, "a # b `c`");
+  assert.ok(emoji.subject.isWellFormed(), emoji.subject);
 });
 
 

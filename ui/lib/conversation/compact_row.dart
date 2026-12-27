@@ -1,8 +1,184 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 /// The height of a collapsed tool call or thinking line. The conversation keeps these lines
 /// slim, so it is under Material's 48 dp target; the whole width of the line takes the tap.
 const compactRowHeight = 36.0;
+
+/// The icon, the words and the colour of a call's [status]: `pending`, `running`,
+/// `sleeping`, `waiting`, `done`, `error` or `cancelled`.
+({IconData icon, String label, Color color}) _statusStyle(
+  ColorScheme scheme,
+  String status,
+) => switch (status) {
+  'running' => (icon: Icons.sync, label: 'Running', color: scheme.primary),
+  'sleeping' => (
+    icon: Icons.bedtime_outlined,
+    label: 'Sleeping',
+    color: scheme.onSurfaceVariant,
+  ),
+  'waiting' => (
+    icon: Icons.pan_tool_outlined,
+    label: 'Waiting for you',
+    color: scheme.tertiary,
+  ),
+  'done' => (
+    icon: Icons.check_circle_outline,
+    label: 'Done',
+    color: scheme.primary,
+  ),
+  'error' => (icon: Icons.error_outline, label: 'Failed', color: scheme.error),
+  'cancelled' => (
+    icon: Icons.cancel_outlined,
+    label: 'Cancelled',
+    color: scheme.onSurfaceVariant,
+  ),
+  _ => (icon: Icons.schedule, label: 'Pending', color: scheme.onSurfaceVariant),
+};
+
+/// The status icon at the start of a call's line, a spinner while the call runs, so that a
+/// live call stands out from the finished ones without expanding.
+class CompactStatusIcon extends StatelessWidget {
+  const CompactStatusIcon({super.key, required this.status});
+
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = _statusStyle(Theme.of(context).colorScheme, status);
+    return SizedBox(
+      width: 16,
+      height: compactRowHeight,
+      child: Tooltip(
+        message: style.label,
+        child: status == 'running'
+            ? Center(
+                widthFactor: 1,
+                child: SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: style.color,
+                  ),
+                ),
+              )
+            : Icon(style.icon, size: 16, color: style.color),
+      ),
+    );
+  }
+}
+
+/// The status in words, for every status but `done` and `pending`; empty for those two.
+class CompactStatusWord extends StatelessWidget {
+  const CompactStatusWord({super.key, required this.status});
+
+  final String status;
+
+  /// Whether [status] is said in words.
+  static bool says(String status) => status != 'done' && status != 'pending';
+
+  @override
+  Widget build(BuildContext context) {
+    if (!says(status)) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final style = _statusStyle(theme.colorScheme, status);
+    // The icon's tooltip already names the status to a screen reader.
+    return ExcludeSemantics(
+      child: Text(
+        style.label,
+        style: theme.textTheme.labelSmall?.copyWith(color: style.color),
+      ),
+    );
+  }
+}
+
+/// A call line's [CompactStatusWord] as a column at its end.
+class CompactStatusLabel extends StatelessWidget {
+  const CompactStatusLabel({super.key, required this.status});
+
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!CompactStatusWord.says(status)) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(left: 6),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: compactRowHeight,
+          maxWidth: MediaQuery.sizeOf(context).width * 0.3,
+        ),
+        child: Center(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: CompactStatusWord(status: status),
+        ),
+      ),
+    );
+  }
+}
+
+/// A call's one-line header: its view's icon, if any, its name and its argument summary.
+/// Expanded, both wrap instead of being cut.
+class CompactCallHeader extends StatelessWidget {
+  const CompactCallHeader({
+    super.key,
+    this.icon,
+    required this.name,
+    required this.summary,
+    required this.expanded,
+  });
+
+  final IconData? icon;
+  final String name;
+  final String summary;
+  final bool expanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final lines = expanded ? null : 1;
+    final overflow = expanded ? null : TextOverflow.ellipsis;
+    return LayoutBuilder(
+      builder: (context, constraints) => Row(
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 16, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 6),
+          ],
+          // The name takes what it needs, up to 60 % of the room left when there is a
+          // summary, which gets the rest.
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth:
+                  math.max(0, constraints.maxWidth - (icon == null ? 8 : 30)) *
+                  (summary.isEmpty ? 1 : 0.6),
+            ),
+            child: Text(
+              name,
+              maxLines: lines,
+              overflow: overflow,
+              style: theme.textTheme.labelLarge,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              summary,
+              maxLines: lines,
+              overflow: overflow,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 /// The expand button at the end of a compact line.
 class CompactExpandButton extends StatelessWidget {

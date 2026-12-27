@@ -1,10 +1,9 @@
-import 'dart:math' as math;
-
 import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../src/rust/ui/api/types.dart';
 import 'compact_row.dart';
+import 'nested_calls.dart';
 import 'overlay.dart';
 import 'tool_view.dart';
 
@@ -12,6 +11,9 @@ import 'tool_view.dart';
 /// stand out: a status icon, then the tool's name and a one-line argument summary (a tap on
 /// them expands the call), and the status in words unless the call is pending or done. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
 /// and summary line instead, and its `components`, if any, in a [ToolViewSurface].
+/// Without `components`, the calls its details list ([parseNestedCalls]) show as slim
+/// [NestedCallRow]s: collapsed, only the running, sleeping, waiting and failed ones, at
+/// most [_maxNestedShown] and then how many more; expanded, all of them.
 /// Expanded, the header wraps instead of being cut, and under it come the tool's own name
 /// (when a view renames it) and one line per argument ([argsLines], as upstream's expanded
 /// `formatToolCallWithArgs`), then the text output (monospace, selectable) and the
@@ -43,6 +45,9 @@ class ToolRow extends StatefulWidget {
   @override
   State<ToolRow> createState() => _ToolRowState();
 }
+
+/// Most nested calls a collapsed row shows.
+const _maxNestedShown = 5;
 
 class _ToolRowState extends State<ToolRow> {
   bool _expanded = false;
@@ -93,76 +98,41 @@ class _ToolRowState extends State<ToolRow> {
             m[1]!,
       },
     );
-    final headerLines = _expanded ? null : 1;
-    final headerOverflow = _expanded ? null : TextOverflow.ellipsis;
     final truncated = slot?.truncatedBytes ?? item?.truncatedBytes ?? 0;
     final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace');
-    final (icon, tip, color) = switch (_status) {
-      'running' => (Icons.sync, 'Running', scheme.primary),
-      'sleeping' => (
-        Icons.bedtime_outlined,
-        'Sleeping',
-        scheme.onSurfaceVariant,
-      ),
-      'waiting' => (
-        Icons.pan_tool_outlined,
-        'Waiting for you',
-        scheme.tertiary,
-      ),
-      'done' => (Icons.check_circle_outline, 'Done', scheme.primary),
-      'error' => (Icons.error_outline, 'Failed', scheme.error),
-      _ => (Icons.schedule, 'Pending', scheme.onSurfaceVariant),
-    };
-    final canExpand = output.isNotEmpty || facts != null || args.isNotEmpty;
-    final labelled = switch (_status) {
-      'done' || 'pending' => false,
-      _ => true,
-    };
+    final calls = hasComponents
+        ? const <NestedCall>[]
+        : parseNestedCalls(details);
+    final waiting = {for (final a in row.approvals) a.taskId};
+    String statusOf(NestedCall c) =>
+        waiting.contains(c.taskId) ? 'waiting' : c.status;
+    final active = [
+      for (final (i, c) in calls.indexed)
+        if (const {
+          'running',
+          'sleeping',
+          'waiting',
+          'error',
+        }.contains(statusOf(c)))
+          i,
+    ];
+    final shown = _expanded
+        ? [for (var i = 0; i < calls.length; i++) i]
+        : active.take(_maxNestedShown).toList();
+    final more = _expanded ? 0 : active.length - shown.length;
+    final canExpand =
+        output.isNotEmpty ||
+        facts != null ||
+        args.isNotEmpty ||
+        calls.isNotEmpty;
     void toggle() => setState(() => _expanded = !_expanded);
     final header = InkWell(
       onTap: canExpand ? toggle : null,
-      child: LayoutBuilder(
-        builder: (context, constraints) => Row(
-          children: [
-            if (view != null) ...[
-              Icon(
-                toolViewIcon(view.icon),
-                size: 16,
-                color: scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-            ],
-            // The name takes what it needs, up to 60 % of the room left when there is a
-            // summary, which gets the rest.
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth:
-                    math.max(
-                      0,
-                      constraints.maxWidth - (view == null ? 8 : 30),
-                    ) *
-                    (summary.isEmpty ? 1 : 0.6),
-              ),
-              child: Text(
-                view?.displayName ?? name,
-                maxLines: headerLines,
-                overflow: headerOverflow,
-                style: theme.textTheme.labelLarge,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                summary,
-                maxLines: headerLines,
-                overflow: headerOverflow,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
+      child: CompactCallHeader(
+        icon: view == null ? null : toolViewIcon(view.icon),
+        name: view?.displayName ?? name,
+        summary: summary,
+        expanded: _expanded,
       ),
     );
     // The status icon and word and the expand button are PiDroid's; everything else is what
@@ -176,27 +146,7 @@ class _ToolRowState extends State<ToolRow> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 16,
-            height: compactRowHeight,
-            child: Tooltip(
-              message: tip,
-              // A spinner while running, so that a live call stands out from the finished
-              // ones without expanding.
-              child: _status == 'running'
-                  ? Center(
-                      widthFactor: 1,
-                      child: SizedBox.square(
-                        dimension: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: color,
-                        ),
-                      ),
-                    )
-                  : Icon(icon, size: 16, color: color),
-            ),
-          ),
+          CompactStatusIcon(status: _status),
           const SizedBox(width: 8),
           Expanded(
             child: Padding(
@@ -228,6 +178,23 @@ class _ToolRowState extends State<ToolRow> {
                         '$truncated bytes not shown',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    for (final i in shown)
+                      NestedCallRow(
+                        key: ValueKey(('call', i)),
+                        call: calls[i],
+                        status: statusOf(calls[i]),
+                        views: widget.views,
+                      ),
+                    if (more > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 22, bottom: 4),
+                        child: Text(
+                          '$more more',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     if (view != null && hasComponents)
@@ -280,27 +247,7 @@ class _ToolRowState extends State<ToolRow> {
               ),
             ),
           ),
-          if (labelled)
-            Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: compactRowHeight,
-                  maxWidth: MediaQuery.sizeOf(context).width * 0.3,
-                ),
-                child: Center(
-                  widthFactor: 1,
-                  heightFactor: 1,
-                  // The icon's tooltip already names the status to a screen reader.
-                  child: ExcludeSemantics(
-                    child: Text(
-                      tip,
-                      style: theme.textTheme.labelSmall?.copyWith(color: color),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          CompactStatusLabel(status: _status),
           if (canExpand)
             CompactExpandButton(
               expanded: _expanded,
