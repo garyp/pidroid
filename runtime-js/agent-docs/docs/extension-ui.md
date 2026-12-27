@@ -163,6 +163,25 @@ handler: async (args, ctx) => {
 },
 ```
 
+### Dialogs from a tool
+
+A tool can ask the user too, with `ask` from `pidroid:ui`. The dialog is the same: in place of the composer, listed in the Inbox, and it waits without holding a process, also across restarts.
+
+```typescript
+import { ask } from "pidroid:ui";
+
+execute: async (args, api, context) => {
+  const q = await ask(surface, { title: "Rate it" }, api, context);
+  if (q.park) return q.park;       // Pi Durable runs execute() again once the user has answered
+  const answer = q.answer;         // { name, context }, or undefined for a cancel
+  // ...
+}
+```
+
+- `surface` is what `ctx.ui.custom` takes. Never build its components from text the model wrote as JSON or markup: dialogs get the `pidroid-app` catalog, whose functions act on the app. Put the model's words only in texts of components you write yourself, or set `catalogId` to the basic catalog.
+- A call asks one question. `execute` runs again from the top, so make the tool `replay: "safe"` and keep what comes before `ask` safe to repeat.
+- The built-in `ask_user` tool is a short example.
+
 ## Taps
 
 `onAction` handles taps on the extension's own slot surfaces: a component whose action is an A2UI `event`.

@@ -1514,3 +1514,114 @@ async fn stop_with_no_turn_cancels_shown_conversations_runs() {
     assert_eq!(runs(dir.path()), 0);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+// ---- `ask_user` ----
+
+/// A model that calls `ask_user` and, once it has the result, answers.
+async fn asking_server() -> ScriptedServer {
+    let call = common::tool_call_sse(
+        "ask_user",
+        &json!({"question": "Which colour?", "options": ["red", "green"]}),
+    );
+    ScriptedServer::start(vec![("/v1/messages", vec![script(&call), script(HELLO)])]).await
+}
+
+/// Asks, and returns the question once it shows with the turn parked on it.
+async fn asked(dir: &Path, app: &App) -> UiCustomInput {
+    let out = within("submit", app.submit("pick a colour", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Parked);
+    shows(dir, 1).await
+}
+
+/// The tool result the model got in its second request.
+async fn told(server: &ScriptedServer) -> String {
+    within("the model's next request", async {
+        while server.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    String::from_utf8_lossy(&server.requests()[1].body).into_owned()
+}
+
+fn choose(index: u32) -> Option<Value> {
+    Some(json!({"name": "choose", "context": {"index": index}}))
+}
+
+/// The question waits across a restart of the whole app, and its answer reaches the model.
+#[tokio::test]
+async fn ask_user_is_answered_after_a_restart() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    assert_eq!(question.ext, "ask-user");
+    assert!(
+        question.components_json.contains("Which colour?"),
+        "{question:?}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let app = running(dir.path(), &server).await;
+    assert_eq!(shows(dir.path(), 1).await, question);
+    within(
+        "answer",
+        app.answer_custom_input(&question.run_id, 1, choose(1)),
+    )
+    .await
+    .unwrap();
+    assert!(told(&server)
+        .await
+        .contains("The user answered: green"));
+    assert_eq!(shown(dir.path()), None);
+    within("the call's end", async {
+        while runs(dir.path()) != 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn ask_user_takes_typed_text_and_a_cancel() {
+    for (answer, told_text) in [
+        (
+            Some(json!({"name": "send", "context": {"value": " blue "}})),
+            "The user answered: blue",
+        ),
+        (None, "The user dismissed the question."),
+    ] {
+        let server = asking_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = running(dir.path(), &server).await;
+        let question = asked(dir.path(), &app).await;
+        within(
+            "answer",
+            app.answer_custom_input(&question.run_id, 1, answer),
+        )
+        .await
+        .unwrap();
+        let got = told(&server).await;
+        assert!(got.contains(told_text), "{got}");
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stop_drops_a_question() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
+    assert_eq!(shown(dir.path()), None);
+    assert_eq!(runs(dir.path()), 0);
+    let late = app
+        .answer_custom_input(&question.run_id, 1, choose(0))
+        .await;
+    assert!(late.is_err(), "{late:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

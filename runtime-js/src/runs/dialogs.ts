@@ -4,6 +4,8 @@
 // key (the lifecycle then sleeps the task on it). The answer wakes the task, and the handler runs again from its top:
 // the dialogs it already passed return their stored answers (README "Signals": a key holds its value), so the handler
 // reaches the next unanswered one. Code before a dialog therefore runs again on every wake.
+import { defineSignal } from "@earendil-works/pi-durable";
+import { bool, obj, opt, unknown } from "@earendil-works/pi-schema";
 import type { CustomAnswer, CustomSurface } from "../pidroid/ui.ts";
 import { hostCall } from "../host.ts";
 import { isObject, isString } from "./guards.ts";
@@ -19,6 +21,36 @@ function button(id: string, label: string, event: { name: string; context: Recor
     { id, component: "Button", child: `${id}_label`, action: { event }, ...(primary ? { variant: "primary" } : {}) },
     { id: `${id}_label`, component: "Text", text: label },
   ];
+}
+
+/** The answer to a dialog of a run or a tool call: its value, or `cancelled`. */
+export const UiAnswerSignal = defineSignal({
+  name: "pidroid.ui-answer",
+  version: 1,
+  schema: obj({ value: opt(unknown()), cancelled: bool() }),
+});
+
+/** The signal key of a task's `n`th dialog. */
+export const dialogKey = (n: number): string => `ui-${n}`;
+
+/** A stored answer as a dialog call returns it: `undefined` for a cancel. */
+export function customAnswer(stored: { value?: unknown; cancelled: boolean }): CustomAnswer | undefined {
+  if (stored.cancelled || !isObject(stored.value)) return undefined;
+  const { name, context } = stored.value;
+  return { name: isString(name) ? name : "", context: isObject(context) ? context : {} };
+}
+
+/** Has Rust show `surface` as dialog `n` of the run or tool call holding `lease` (`ui_custom_show`). */
+export async function showDialog(lease: string, n: number, surface: CustomSurface, title?: string): Promise<void> {
+  if (surface === null || typeof surface !== "object" || !Array.isArray(surface.components)) {
+    throw new Error("invalid: a custom input is {components, data?, catalogId?}");
+  }
+  await hostCall("ui_custom_show", {
+    call: lease,
+    n,
+    surface: { catalogId: surface.catalogId ?? APP_CATALOG, components: surface.components, data: surface.data ?? {} },
+    ...(title === undefined ? {} : { title: String(title) }),
+  });
 }
 
 /** `select`'s surface: one button per option, each answering its index. */
@@ -92,19 +124,10 @@ export function dialogs(lease: string, read: (n: number) => Promise<{ value?: un
     const n = count;
     const stored = await read(n);
     if (parking !== undefined) return never();
-    if (stored !== undefined) {
-      if (stored.cancelled || !isObject(stored.value)) return undefined;
-      const { name, context } = stored.value;
-      return { name: isString(name) ? name : "", context: isObject(context) ? context : {} };
-    }
+    if (stored !== undefined) return customAnswer(stored);
     parking = n;
     try {
-      await hostCall("ui_custom_show", {
-        call: lease,
-        n,
-        surface: { catalogId: surface.catalogId ?? APP_CATALOG, components: surface.components, data: surface.data ?? {} },
-        ...(opts?.title === undefined ? {} : { title: String(opts.title) }),
-      });
+      await showDialog(lease, n, surface, opts?.title);
     } catch (e) {
       // Nothing shows: the handler may catch this and ask again.
       parking = undefined;

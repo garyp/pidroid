@@ -59,6 +59,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { ApprovalResults } from "./builtins/approvals/results.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
+import { AskUser } from "./builtins/ask-user/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
 import { Skills, primeSkills, setBuiltinSkills, stopSkills } from "./builtins/skills/index.ts";
 import type { BuiltinSkillInfo } from "./builtins/skills/index.ts";
@@ -97,6 +98,7 @@ import { Stamp } from "./builtins/stamp/index.ts";
 import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
 import requestGrantPkg from "./builtins/request-grant/package.json";
+import askUserPkg from "./builtins/ask-user/package.json";
 import docsPkg from "./builtins/docs/package.json";
 import skillsPkg from "./builtins/skills/package.json";
 import promptTemplatesPkg from "./builtins/prompt-templates/package.json";
@@ -476,6 +478,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "user-instructions", userInstructionsPkg, UserInstructions);
   installBuiltin(registry, "fs-search", fsSearchPkg, FsSearch);
   installBuiltin(registry, "web-fetch", webFetchPkg, WebFetch);
+  installBuiltin(registry, "ask-user", askUserPkg, AskUser);
   // On by default (plan 2c Task 3): every model PiDroid offers is a cloud model.
   installBuiltin(registry, "codemode", codemodePkg, Codemode);
   installBuiltin(registry, "device", devicePkg, Device);

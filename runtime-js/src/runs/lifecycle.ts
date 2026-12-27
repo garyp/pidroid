@@ -26,18 +26,17 @@
 // A command run writes its row in the chat (conversation.ts) when its handler starts. An `onAction` run writes it only
 // once it asks the user: its gated requests ask in Rust, inside the host call, and Rust reports the tasks whose host
 // call waits on a card (`waitingChanged`), which reaches `runsWaitingOnCards` here.
-import { defineExtension, defineSignal, defineTask } from "@earendil-works/pi-durable";
+import { defineExtension, defineTask } from "@earendil-works/pi-durable";
 import type { ConversationId, Harness, TaskId, TaskOutcome } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
-import { bool, obj, opt, unknown } from "@earendil-works/pi-schema";
 import { bindCall, bindSignal, gateCall } from "../approvals.ts";
 import type { GateOutcome } from "../approvals.ts";
 import { hostCall } from "../host.ts";
 import type { NotifyLevel, RunContext } from "../pidroid/ui.ts";
 import { appendRunEnd, conversationCalls } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
-import { dialogs } from "./dialogs.ts";
+import { dialogKey, dialogs, UiAnswerSignal } from "./dialogs.ts";
 import { memoCalls } from "./memo.ts";
 import type { MemoStore } from "./memo.ts";
 import { handlerFor, missing, pseudoTool } from "./request.ts";
@@ -46,19 +45,9 @@ import type { RunRequest } from "./request.ts";
 /** The task kind of an extension run. */
 export const EXT_RUN_TASK = "pidroid.ext-run";
 
-/** The answer to a run's dialog: its value, or `cancelled`. */
-export const UiAnswerSignal = defineSignal({
-  name: "pidroid.ui-answer",
-  version: 1,
-  schema: obj({ value: opt(unknown()), cancelled: bool() }),
-});
-
 type RunInput = { conversationId: string; routeToken: string; request: RunRequest };
 /** `waiting`: the dialog the run sleeps on, once one parked it. */
 type RunState = { phase: "run"; waiting?: number };
-
-/** The signal key of a run's `n`th dialog. */
-const dialogKey = (n: number): string => `ui-${n}`;
 
 /**
  * Tells Rust that the gate refused a run of `ext` in conversation `conversationId`, or, `unanswered`, that the gate call

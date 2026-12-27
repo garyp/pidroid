@@ -44,6 +44,7 @@
   "pidroidModules": {
     "ui": [
       "ext",
+      "ask",
       "setSlot",
       "updateSlot",
       "onAction",
@@ -73,7 +74,8 @@
     ]
   },
   "publicBuiltins": [
-    "web-fetch"
+    "web-fetch",
+    "ask-user"
   ],
   "virtualSpecs": [
     "@earendil-works/pi-durable",

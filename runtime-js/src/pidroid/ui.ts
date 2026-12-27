@@ -11,10 +11,12 @@
 // here, in maps keyed by extension that the extensions' modules fill as they load (every boot). Rust clears an
 // extension's handlers (`forgetExtensionUi`) before it loads a version of it, and `uninstallExtension` clears them
 // too. Whenever the commands change, the whole list goes to Rust (`ui_commands`), which names them in the sheet.
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { callOf } from "../approvals.ts";
 import { hostCall, hostCallUntil } from "../host.ts";
+import { customAnswer, dialogKey, showDialog, UiAnswerSignal } from "../runs/dialogs.ts";
 
 /** How a run's `ctx.ui.notify` message reads: the app's transient message shows it. */
 export type NotifyLevel = "info" | "warning" | "error";
@@ -30,6 +32,34 @@ export interface CustomSurface {
 export interface CustomAnswer {
   name: string;
   context: Record<string, unknown>;
+}
+
+/**
+ * What a tool's `ask` gives: `park`, which the tool returns as it is (Durable runs `execute` again once the user has
+ * answered), or the user's `answer`, `undefined` when they cancelled.
+ */
+export type Asked =
+  | { park: { kind: "sleep"; signals: ReturnType<typeof UiAnswerSignal.key>[] }; answer?: undefined }
+  | { park?: undefined; answer: CustomAnswer | undefined };
+
+/**
+ * Shows `surface` to the user from inside a tool call, as a run's `ctx.ui.custom` does, and returns how to go on
+ * (`Asked`). The wait holds no process and survives a restart. A call asks one question: `execute` runs from the top
+ * once it is answered, so code before `ask` must be safe to repeat (`replay: "safe"`). `api` and `context` are the
+ * tool call's own.
+ */
+export async function ask(
+  surface: CustomSurface,
+  opts: { title?: string },
+  api: ToolExecutionApi,
+  context: Context,
+): Promise<Asked> {
+  const stored = await api.readSignal(UiAnswerSignal, dialogKey(1), context);
+  if (stored?.kind === "value") return { answer: customAnswer(stored.value) };
+  const lease = callOf(context);
+  if (lease === undefined) throw new Error("invalid: ask takes the tool call's own context");
+  await showDialog(lease, 1, surface, opts.title);
+  return { park: { kind: "sleep", signals: [UiAnswerSignal.key(dialogKey(1))] } };
 }
 
 /**
@@ -171,6 +201,8 @@ export interface SlotSurface {
 export function bind(ext: string): {
   /** The extension this instance is bound to. */
   readonly ext: string;
+  /** A tool call's dialog (`ask`). */
+  ask: typeof ask;
   /**
    * Sets (or, with `surface` undefined, removes) the surface under `key` in `slot` (`status`, `statusLine`,
    * `aboveComposer` or `belowComposer`). With `opts.conversationId` the surface shows in that conversation only;
@@ -214,6 +246,7 @@ export function bind(ext: string): {
 } {
   return {
     ext,
+    ask,
     setSlot: async (slot, key, surface, opts, context) => {
       const call = context === undefined ? undefined : callOf(context);
       await hostCallUntil<unknown>(
