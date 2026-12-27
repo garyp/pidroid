@@ -20,7 +20,8 @@ Send during its own send, and Stop drops the withdrawn messages.
 
 The message itself stays in Durable's inbox. PiDroid adds one conversation document (`pidroid.composer-sends`),
 written in the admission commit: for each composer send, the submission id and the draft as composed (typed text,
-attachment paths, names and types, skill, prompt template and its hint). Nothing is shown before that commit.
+attachment paths, skill, prompt template; a returned file is named from its path, and a returned prompt's argument
+hint is not kept). Nothing is shown before that commit.
 
 The inbox alone is not enough: its content is the built message (skill block, expanded prompt, attachment lines and
 images), and once a message is withdrawn it is gone. `abort()`'s return value lives only in memory, so a killed app
@@ -99,3 +100,11 @@ behave as today.
 
 Runtime: queue, order, Stop, Take back, failed run, reopen with a waiting and a returned message. Rust: the discard
 path. Flutter: composer buttons, merge order, rows. Emulator: the ticket's acceptance list.
+
+## As built
+
+- The sent message is kept until admission by Rust, in `policy.db`'s `settings` (`composer.pending.<id>`), and the ids
+  of returned entries the draft holds in `composer.held.<id>`. No schema change; a backup keeps neither.
+- The runtime's `submit` is split into `admitSend` and `awaitSend`, so Rust knows when the message is stored.
+- Limits: 20 waiting messages per conversation, 256 KiB of typed text each.
+- The bug report carries the document with the conversation's other documents, through the same redaction.
