@@ -40,6 +40,10 @@ The live feed carries, for the shown conversation, one row per entry of the docu
 
 Entries whose submission was placed are dropped from the document.
 
+The document is not a second queue: delivery, order and withdrawal are Durable's alone, and Rust and Dart only show
+what the feed says. The page is built on the folding change (pid-wqqs): a waiting message is content, so it ends a
+run of steps.
+
 ## What Stop returns
 
 Stop itself returns nothing new. The composer takes every `returned` row instead, so Stop, Take back, a discarded
