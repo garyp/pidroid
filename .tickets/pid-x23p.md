@@ -1,6 +1,6 @@
 ---
 id: pid-x23p
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-27T11:01:15Z

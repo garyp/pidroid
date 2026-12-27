@@ -29,3 +29,5 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [An arm64 APK crashes at startup on run.cloud](arm64-on-runcloud.md): a translation artifact (JNI jboolean upper bits), not an app bug; test x86_64
 - [Getting a model reply in the debug app by hand](emulator-chat-reply.md): save the key `test-key` and use `pidroid-call:` to script the mock's reply on a run.cloud emulator
 - [Tunnel to a run.cloud emulator](runcloud-tunnel.md): tunnel.mjs and mock-github.mjs: GitHub checks without an account; needs *.run.cloud
+- [Lightest design first](lightest-design.md): a plan adding hand-kept data or a recurring chore names the lightest alternative and what it gives up, and the architect checks it before building
+- [Product acceptance requests](acceptance-requests.md): the first request holds a screenshot of every changed card or screen in each variant, and the implementer's own choices
