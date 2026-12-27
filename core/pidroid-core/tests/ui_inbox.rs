@@ -439,11 +439,8 @@ async fn status_watch_follows() {
     let cfg = config_without_key(dir.path(), &server.origin());
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     let mut status = app.watch_status();
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
-    assert_eq!(*status.borrow_and_update(), AppStatus::MissingKey);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    assert_eq!(*status.borrow_and_update(), AppStatus::Running);
     let row = common::keyed_row().expect("a built-in ships");
     let set = within("key", app.set_provider_key(&row.id, TEST_KEY))
         .await

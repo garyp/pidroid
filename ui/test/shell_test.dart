@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/composer.dart';
 import 'package:pidroid/host.dart' show HostError;
 import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/settings/whats_new_page.dart';
@@ -11,6 +12,7 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'chat_fixtures.dart';
 import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
+import 'model_picker_test.dart' show model;
 
 Future<void> openChat(WidgetTester tester) => goTo(tester, 'Chat');
 
@@ -119,25 +121,26 @@ void main() {
     expect(find.textContaining('boom'), findsOneWidget);
   });
 
-  testWidgets('missing_key_hint', (tester) async {
-    final gateway = FakeGateway();
+  testWidgets('chat_with_no_provider_asks_for_one', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: false);
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
-    gateway.pushStatus(const UiStatus(status: 'missing_key', service: false));
+    gateway.conversationController.add(conversation([], conversationId: ''));
     await openChat(tester);
-    final status = find.text('PiDroid: missing_key');
-    final hint = find.text('Add a provider in Settings → Providers.');
-    expect(status, findsOneWidget);
-    expect(hint, findsOneWidget);
-    expect(
-      tester.getTopLeft(hint).dy,
-      greaterThan(tester.getTopLeft(status).dy),
-    );
-    // Only `missing_key` gets the hint.
-    gateway.pushStatus(
-      const UiStatus(status: 'failed', error: 'boom', service: false),
-    );
-    await tester.pump();
-    expect(hint, findsNothing);
+    await tester.pumpAndSettle();
+    const prompt = 'Add a model provider to start chatting.';
+    expect(find.text(prompt), findsOneWidget);
+    expect(find.byType(Composer), findsNothing);
+
+    // Back from Providers with a model listed, Chat takes a message again.
+    await tester.tap(find.widgetWithText(FilledButton, 'Add a provider'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProvidersPage), findsOneWidget);
+    gateway.modelsResult = [model('anthropic', 'Anthropic', 'm1')];
+    tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+    await tester.pumpAndSettle();
+    expect(find.text(prompt), findsNothing);
+    expect(find.byType(Composer), findsOneWidget);
   });
 
   testWidgets('follows_status_stream', (tester) async {
@@ -172,9 +175,9 @@ void main() {
     await tester.pump();
     expect(find.text('Starting…'), findsOneWidget);
     expect(find.textContaining('keys: unwrap failed'), findsNothing);
-    gateway.pushStatus(const UiStatus(status: 'missing_key', service: false));
+    gateway.pushStatus(const UiStatus(status: 'paused', service: false));
     await tester.pump();
-    expect(find.text('PiDroid: missing_key'), findsOneWidget);
+    expect(find.text('PiDroid: paused'), findsOneWidget);
   });
 
   testWidgets('drawer_has_destinations_and_conversations', (tester) async {

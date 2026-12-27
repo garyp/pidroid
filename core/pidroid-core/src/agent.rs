@@ -718,9 +718,6 @@ impl WakeState {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
-    /// No provider has an API key stored (C14: status `missing_key`, "no provider is set up").
-    #[error("no model provider has a key stored")]
-    MissingSecret,
     /// Not a built-in provider's id.
     #[error("unknown provider {0}")]
     UnknownProvider(String),
@@ -1661,7 +1658,7 @@ impl Agent {
     pub async fn start(cfg: AgentConfig) -> Result<Self, AgentError> {
         let (disk, root) = (cfg.disk.clone(), cfg.data_dir.clone());
         let status = cfg.js_status.clone();
-        // A retry may end before it loads any code (no key yet), so it cannot count on the load to clear this.
+        // A retry may end before it loads any code, so it cannot count on the load to clear this.
         status.set(crate::jsbuild::JsStatus::Idle);
         match Self::start_here(cfg).await {
             Err(e) if storage_may_be_why(&e) && disk.low(&root) => {
@@ -1746,28 +1743,15 @@ impl Agent {
             cfg.cipher,
             policy.clone(),
         ));
-        // Any usable provider boots (C21, Decision 8); none is required. An unreadable
-        // `providers.json` fails the start rather than leave a provider's reach unknown.
+        // No provider is needed to start (C21): without a usable one, only what calls a model is refused. An
+        // unreadable `providers.json` fails the start rather than leave a provider's reach unknown.
         let bindings = secrets.bindings_with_values()?;
         let stored = secrets.list()?;
         let customs = CustomStore::open(&data_dir.config_dir())?
             .providers()
             .to_vec();
-        // Built-ins and extensions are not known yet (the JS build and the store come after this
-        // check), so only a built-in or custom provider can let the agent start here. A stored
-        // extension-provider key may count once the extensions are known, so it passes this check
-        // and the registry below decides.
-        let gate = Registry::new(customs.clone(), Vec::new(), stored.clone());
-        let ext_key_stored = stored.iter().any(|(b, _)| {
-            b.name
-                .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
-                .is_some_and(|id| id.starts_with(crate::ext::providers::EXT_ID_PREFIX))
-        });
-        if gate.usable().is_empty() && !ext_key_stored {
-            return Err(AgentError::MissingSecret);
-        }
         // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
-        // bytecode cache. After the checks above (no key, no build); a failure here is reported
+        // bytecode cache. A failure here is reported
         // to the UI and fails the start, and the user's retry comes back through here.
         // The boot watchdog first: an overlay generation that already kept the app from starting twice
         // in a row is set aside here, so the load below builds the base.
@@ -1854,10 +1838,6 @@ impl Agent {
         // The routes, and the providers `model:<id>` is allowed for, from the registry; every
         // change through `Agent::secrets` or `Agent::apply_providers` rebuilds both.
         let registry = Registry::new(customs, current_ext_providers(&extensions), stored);
-        // The extension providers are known now: a key stored for one of them lets the agent start.
-        if registry.usable().is_empty() {
-            return Err(AgentError::MissingSecret);
-        }
         let bindings = registry.live_bindings(bindings);
         let model_routes = EgressRoutes::new(registry.routes());
         let defaults = Defaults {
@@ -4469,8 +4449,7 @@ impl crate::jsbuild::InstallHost for AgentHost {
 fn storage_may_be_why(e: &AgentError) -> bool {
     !matches!(
         e,
-        AgentError::MissingSecret
-            | AgentError::DataDirLocked
+        AgentError::DataDirLocked
             | AgentError::Backup(
                 crate::backup::BackupError::NoSpace { .. }
                     | crate::backup::BackupError::Newer { .. }

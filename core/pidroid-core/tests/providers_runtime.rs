@@ -185,18 +185,14 @@ async fn debug(app: &App, export: &str, args: Value) -> Value {
 
 // ---- boot gate ----
 
-/// Decision 8 (refining Task 3's gate): no provider → `missing_key`; a saved keyless custom
-/// provider without models is not usable, so the core still does not boot; its first model
-/// makes it usable, and the save boots the stopped core, which then answers on it.
+/// The core runs with no provider. A saved keyless custom provider without models is not
+/// usable; its first model makes it usable, and the running core then answers on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn boot_gate() {
     let server = openai_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_of(config_without_key(dir.path(), &server.origin()));
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let base = format!("{}/v1", server.origin());
     let status = within(
         "save",
@@ -204,8 +200,8 @@ async fn boot_gate() {
     )
     .await
     .unwrap();
-    assert_eq!(status, AppStatus::MissingKey);
-    assert_eq!(app.status(), AppStatus::MissingKey);
+    assert_eq!(status, AppStatus::Running);
+    assert_eq!(app.status(), AppStatus::Running);
     let status = within(
         "save with a model",
         app.save_custom_provider(
@@ -228,10 +224,7 @@ async fn extension_provider_key_boots() {
     let server = openai_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_of(config_without_key(dir.path(), &server.origin()));
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let status = within("key", app.set_provider_key("ext-tinfoil", TEST_KEY))
         .await
         .unwrap();
@@ -239,22 +232,16 @@ async fn extension_provider_key_boots() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Refreshing an extension provider's models needs the running agent and a provider the
-/// extensions declare: stopped is `NotRunning`, an unknown id is `Invalid`.
+/// Refreshing an extension provider's models needs its key and a provider the extensions
+/// declare: without a key it fails saying so, an unknown id is `Invalid`.
 #[tokio::test(flavor = "multi_thread")]
 async fn refresh_provider_models_checks_state_and_id() {
     let server = openai_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_of(config_without_key(dir.path(), &server.origin()));
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
-    let stopped = within("refresh", app.refresh_provider_models("ext-tinfoil")).await;
-    assert!(
-        matches!(stopped, Err(AppError::NotRunning(_))),
-        "{stopped:?}"
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let keyless = within("refresh", app.refresh_provider_models("ext-tinfoil")).await;
+    assert!(matches!(keyless, Err(AppError::Failed(_))), "{keyless:?}");
     within("key", app.set_provider_key("ext-tinfoil", TEST_KEY))
         .await
         .unwrap();
@@ -272,8 +259,7 @@ async fn refresh_provider_models_checks_state_and_id() {
 
 /// C21, Decision 8 (moved from Task 4, preflight P6): no provider is required. With only one
 /// chat row's key stored (each row in turn, a fresh data directory each), the agent boots and
-/// a turn reaches that row's mock with the key in one of the row's header slots; with no key
-/// stored it does not start.
+/// a turn reaches that row's mock with the key in one of the row's header slots.
 #[tokio::test]
 async fn first_key_of_any_row_boots() {
     for row in chat_rows() {
@@ -284,13 +270,6 @@ async fn first_key_of_any_row_boots() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config_without_key(dir.path(), &server.origin());
         cfg.retry_base_delay_ms = Some(1);
-        let res = Agent::start(cfg.clone()).await;
-        assert!(
-            matches!(res, Err(AgentError::MissingSecret)),
-            "{}: {:?}",
-            row.id,
-            res.err()
-        );
         store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, TEST_KEY).unwrap();
         let agent = within("start", Agent::start(cfg))
             .await
@@ -368,15 +347,8 @@ async fn provider_neutrality() {
     let server = openai_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_of(config_without_key(dir.path(), &server.origin()));
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
-    let missing = vec![
-        app.status().name().to_owned(),
-        UiError::from(app.models().await.unwrap_err()).message,
-    ];
-    assert_neutral("no provider", &missing);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    assert!(app.models().await.unwrap().is_empty());
     let base = format!("{}/v1", server.origin());
     within(
         "save",
@@ -396,10 +368,7 @@ async fn provider_neutrality() {
     let server = row_server(&row).await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_of(config_without_key(dir.path(), &server.origin()));
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let status = within("key", app.set_provider_key(&row.id, TEST_KEY))
         .await
         .unwrap();
@@ -425,10 +394,7 @@ async fn keys_never_reach_js() {
     let mut cfg = config_without_key(dir.path(), &server.origin());
     cfg.debug_tools = true;
     let app = app_of(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     assert_eq!(
         within("key", app.set_provider_key(&keyed.id, TEST_KEY))
             .await
@@ -756,10 +722,7 @@ async fn widened_ids_round_trip() {
     cfg.export_staging = Some(cache.path().join(EXPORT_STAGING_DIR));
     let app = App::new(cfg);
     app.set_ui_visible(true);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let base = format!("{}/v1", server.origin());
     within(
         "save",
@@ -1009,10 +972,7 @@ async fn shared_origin_rows_keep_their_keys() {
     let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
     rewrite(&mut cfg, &rx, &server);
     let app = app_of(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     for (row, value) in [(&rx, "key-x"), (&ry, "key-y")] {
         within("key", app.set_provider_key(&row.id, value))
             .await
@@ -1075,10 +1035,7 @@ async fn customs_share_base_url() {
     cfg.origin_rewrites
         .push(("http://llm.test".into(), server.origin()));
     let app = app_of(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     within(
         "save one",
         app.save_custom_provider(custom("one", BASE, false, &["m1"]), None, None),
@@ -1156,10 +1113,7 @@ async fn custom_on_builtin_origin_keeps_keys_apart() {
     let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
     rewrite(&mut cfg, &row, &server);
     let app = app_of(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     within("key", app.set_provider_key(&row.id, TEST_KEY))
         .await
         .unwrap();
@@ -1203,10 +1157,7 @@ async fn removing_one_shared_row_key_leaves_other() {
     let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
     rewrite(&mut cfg, &rx, &server);
     let app = app_of(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     for (row, value) in [(&rx, "key-x"), (&ry, "key-y")] {
         within("key", app.set_provider_key(&row.id, value))
             .await

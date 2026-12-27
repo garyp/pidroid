@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
-import '../src/rust/ui/api.dart';
 import 'settings_page.dart';
 import 'skill_review_page.dart';
 
@@ -22,15 +21,6 @@ import 'skill_review_page.dart';
     folder: s.sublist(4).join('/'),
   );
 }
-
-/// The error a fetch shows. The fetch runs in the agent's runtime, which does not start
-/// before a model provider is set up.
-String fetchErrorText(Object e) => switch (e) {
-  UiError(code: 'not_running', :final message)
-      when message.contains('missing_key') =>
-    'Fetching needs a model provider. Add one in Settings → Providers.',
-  _ => errorText(e),
-};
 
 /// Settings → Skills → Add from git: the repository's address, ref and folder. **Fetch**
 /// ([Gateway.addSkillFromGit]) stages a review and opens [SkillReviewPage]; when the folder
@@ -95,7 +85,7 @@ class _AddSkillPageState extends State<AddSkillPage> {
         setState(() => _folders = found.folders);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = fetchErrorText(e));
+      if (mounted) setState(() => _error = errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

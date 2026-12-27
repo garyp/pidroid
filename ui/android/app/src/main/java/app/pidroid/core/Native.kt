@@ -18,7 +18,7 @@ object Native {
     external fun init(configJson: String, bridge: HostBridge): String
 
     /**
-     * `{"status":"paused|starting|running|missing_key|failed","error"?,
+     * `{"status":"paused|starting|running|failed","error"?,
      * "plan":{"service","wakelockMs","alarmAtMs"}|null,"bootMs"}`.
      */
     @JvmStatic

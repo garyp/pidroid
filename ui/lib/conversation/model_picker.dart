@@ -448,9 +448,7 @@ class _ModelSheetState extends State<_ModelSheet> {
 
   bool get _required => widget.message != null;
 
-  @override
-  void initState() {
-    super.initState();
+  void _loadModels() {
     widget.gateway.models().then(
       (m) {
         if (mounted) setState(() => _models = m);
@@ -459,6 +457,12 @@ class _ModelSheetState extends State<_ModelSheet> {
         if (mounted) setState(() => _loadError = _text(e));
       },
     );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadModels();
     if (_offerDefault == null) {
       widget.gateway.defaultAgent().then(
         (d) {
@@ -656,12 +660,16 @@ class _ModelSheetState extends State<_ModelSheet> {
           const Text('No models. Add a key in Settings → Providers.'),
           const SizedBox(height: 8),
           FilledButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) =>
-                    ProvidersPage(gateway: widget.gateway, host: widget.host),
-              ),
-            ),
+            onPressed: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      ProvidersPage(gateway: widget.gateway, host: widget.host),
+                ),
+              );
+              // A key added there lists its models here.
+              if (mounted) _loadModels();
+            },
             child: const Text('Open Providers'),
           ),
         ],

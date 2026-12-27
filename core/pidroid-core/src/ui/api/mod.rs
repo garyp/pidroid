@@ -46,7 +46,7 @@ const MAX_ACTIVITY: i32 = 1_000;
 /// The core's state as the UI shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiStatus {
-    /// `paused`, `starting`, `running`, `missing_key` or `failed`.
+    /// `paused`, `starting`, `running` or `failed`.
     pub status: String,
     pub error: Option<String>,
     /// How long the last agent start took.
@@ -1405,10 +1405,10 @@ mod tests {
     #[test]
     fn ui_api_errors() {
         assert_eq!(
-            code(AppError::NotRunning(AppStatus::MissingKey)),
+            code(AppError::NotRunning(AppStatus::Paused)),
             (
                 "not_running".into(),
-                "PiDroid is not running (missing_key)".into()
+                "PiDroid is not running (paused)".into()
             )
         );
         assert_eq!(

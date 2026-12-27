@@ -66,9 +66,10 @@ struct Env {
     mcp: Arc<McpState>,
 }
 
-/// An app over a fresh data directory with no key (no agent runs: `missing_key`, or `paused`),
+/// An app over a fresh data directory with no key, started paused (no agent runs, so the tests read its data
+/// directory),
 /// every built-in, auth and MCP test origin rewritten to a fresh mock.
-async fn env_with(paused: bool, edit: impl FnOnce(&mut AppConfig)) -> Env {
+async fn env_with(edit: impl FnOnce(&mut AppConfig)) -> Env {
     let mock = MockProvider::start(0).unwrap();
     mock.configure_mcp_oauth(McpOAuthConfig::default());
     let dir = tempfile::tempdir().unwrap();
@@ -90,12 +91,7 @@ async fn env_with(paused: bool, edit: impl FnOnce(&mut AppConfig)) -> Env {
     });
     edit(&mut cfg);
     let app = App::new(cfg);
-    let want = if paused {
-        AppStatus::Paused
-    } else {
-        AppStatus::MissingKey
-    };
-    assert_eq!(within("start", app.start(paused)).await, want);
+    assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
     Env {
         mock,
         dir,
@@ -105,7 +101,7 @@ async fn env_with(paused: bool, edit: impl FnOnce(&mut AppConfig)) -> Env {
 }
 
 async fn env() -> Env {
-    env_with(false, |_| {}).await
+    env_with(|_| {}).await
 }
 
 fn input(name: &str, auth_kind: &str) -> UiMcpServerInput {
@@ -329,7 +325,7 @@ fn text<T: std::fmt::Debug>(r: Result<T, AppError>) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn signed_in_host_is_the_confirmed_one() {
     const LOGIN: &str = "https://login.test:8443";
-    let e = env_with(false, |cfg| {
+    let e = env_with(|cfg| {
         let rewrites = &mut cfg.agent.origin_rewrites;
         let mock = rewrites
             .iter()
@@ -892,7 +888,7 @@ async fn failure_keeps_old_sign_in() {
 /// reaches `connected` (its `mcp_config` entry carries the sign-in's placeholder header).
 #[tokio::test(flavor = "multi_thread")]
 async fn sign_in_without_runtime() {
-    let e = env_with(true, |_| {}).await;
+    let e = env_with(|_| {}).await;
     add(&e.app, "s", "oauth").await;
     assert_eq!(sign_in(&e.app, "s").await, done("s"));
     assert_eq!(e.app.status(), AppStatus::Paused);
@@ -1012,7 +1008,7 @@ async fn kind_change_deletes_credential() {
 /// budget still exchanges.
 #[tokio::test(flavor = "multi_thread")]
 async fn exchange_after_budget() {
-    let e = env_with(false, |cfg| {
+    let e = env_with(|cfg| {
         cfg.debug_mcp_timeouts = Some((Duration::from_millis(500), Duration::from_secs(1)));
     })
     .await;

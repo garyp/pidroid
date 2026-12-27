@@ -767,7 +767,7 @@ class UiError implements FrbException {
 
 /// The core's state as the UI shows it.
 class UiStatus {
-  /// `paused`, `starting`, `running`, `missing_key` or `failed`.
+  /// `paused`, `starting`, `running` or `failed`.
   final String status;
   final String? error;
 

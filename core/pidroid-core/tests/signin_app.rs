@@ -19,6 +19,7 @@ use pidroid_core::policy::PolicyStore;
 use pidroid_core::providers::auth_origins;
 use pidroid_core::secrets::{Credential, SecretStore};
 use pidroid_core::signin::session::{SignInStart, SignInState};
+use pidroid_core::surfaces::SURFACES_DB;
 use pidroid_core::ui::api::types::UiProvider;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::Value;
@@ -86,7 +87,7 @@ fn debug_sign_in() -> DebugSignIn {
 }
 
 /// An app over a fresh data directory with no key, every built-in and auth origin rewritten to
-/// a fresh mock, started (`missing_key`).
+/// a fresh mock, started.
 async fn env_with(debug: DebugSignIn) -> Env {
     env_with_cfg(debug, |_| {}).await
 }
@@ -107,9 +108,10 @@ async fn env_with_cfg(debug: DebugSignIn, edit: impl FnOnce(&mut AppConfig)) -> 
     cfg.debug_sign_in = Some(debug);
     edit(&mut cfg);
     let app = App::new(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
+    let status = within("start", app.start(false)).await;
+    assert!(
+        matches!(status, AppStatus::Running | AppStatus::Failed(_)),
+        "{status:?}"
     );
     Env { mock, dir, app }
 }
@@ -118,11 +120,27 @@ async fn env() -> Env {
     env_with(debug_sign_in()).await
 }
 
-/// [`env`] whose every boot waits for `gate` (`AppConfig::debug_boot_gate`). The start's own
-/// boot (which finds no key) is let through.
-async fn env_gated(gate: Arc<tokio::sync::Notify>) -> Env {
+/// [`env`] left `Failed` by a surface store of another version, which is then removed, so the
+/// next boot succeeds. Every boot waits for `gate` (`AppConfig::debug_boot_gate`); the start's
+/// own is let through.
+async fn env_failed_gated(gate: Arc<tokio::sync::Notify>) -> Env {
     gate.notify_one();
-    env_with_cfg(debug_sign_in(), |cfg| cfg.debug_boot_gate = Some(gate)).await
+    let mut db = None;
+    let e = env_with_cfg(debug_sign_in(), |cfg| {
+        let dir = cfg.agent.data_dir.join("db");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(SURFACES_DB);
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .pragma_update(None, "user_version", 1)
+            .unwrap();
+        db = Some(file);
+        cfg.debug_boot_gate = Some(gate);
+    })
+    .await;
+    assert!(matches!(e.app.status(), AppStatus::Failed(_)));
+    std::fs::remove_file(db.unwrap()).unwrap();
+    e
 }
 
 fn plain() -> reqwest::Client {
@@ -421,7 +439,7 @@ async fn openrouter_sign_in_end_to_end() {
 #[tokio::test(flavor = "multi_thread")]
 async fn signin_boots_stopped_agent() {
     let e = env().await;
-    assert_eq!(e.app.status(), AppStatus::MissingKey);
+    assert_eq!(e.app.status(), AppStatus::Running);
     assert_eq!(sign_in(&e.app, "openai", "chatgpt").await, done("OpenAI"));
     assert_eq!(e.app.status(), AppStatus::Running);
     let p = provider(&e.app, "openai").await;
@@ -642,7 +660,7 @@ async fn exchange_failure_502_and_failed() {
     );
     let p = provider(&e.app, "openai").await;
     assert_eq!(p.active_method, None);
-    assert_eq!(e.app.status(), AppStatus::MissingKey);
+    assert_eq!(e.app.status(), AppStatus::Running);
     e.app.shutdown().await.unwrap();
 }
 
@@ -668,7 +686,7 @@ async fn busy_fixed_port() {
 /// Class D (Decision 20; Phase 4b G2, `busy_fixed_port` on the real port): a local app squatting
 /// on Sign in with ChatGPT's own port, 1455, before the start makes the sign-in fail closed with
 /// the port Copy: no listener, no authorize URL, nothing stored, and the core stays
-/// `missing_key`.
+/// without a provider.
 #[tokio::test(flavor = "multi_thread")]
 async fn port_squatted_fails_closed() {
     // Held for the whole test; if another process holds 1455 already, the start must fail
@@ -687,7 +705,7 @@ async fn port_squatted_fails_closed() {
     assert_eq!(e.mock.oauth_exchanges(), 0);
     let p = provider(&e.app, "openai").await;
     assert_eq!(p.active_method, None);
-    assert_eq!(e.app.status(), AppStatus::MissingKey);
+    assert_eq!(e.app.status(), AppStatus::Running);
     e.app.shutdown().await.unwrap();
     let (rows, _) = audit(e.dir.path());
     assert!(
@@ -825,12 +843,12 @@ async fn cancel_before_store_stores_nothing() {
 async fn cancel_after_store_is_done() {
     use pidroid_core::ui::api::types::UiSignInState;
     let gate = Arc::new(tokio::sync::Notify::new());
-    let e = env_gated(gate.clone()).await;
+    let e = env_failed_gated(gate.clone()).await;
     let s = start(&e.app, "openrouter", "openrouter_oauth").await;
     let mut rx = e.app.watch_sign_in(&s.id).unwrap();
     let href = allow(&s).await;
     let browser = tokio::spawn(async move { get(&href).await.map(|(status, _)| status) });
-    // The store wrote the key, then began booting the stopped core (status `Starting`), which
+    // The store wrote the key, then began booting the failed core (status `Starting`), which
     // waits on the gate.
     within("store written, boot begun", async {
         while e.app.status() != AppStatus::Starting {

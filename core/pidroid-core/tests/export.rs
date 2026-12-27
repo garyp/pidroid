@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
-use pidroid_core::agent::{store_provider_key, Agent, AgentError};
+use pidroid_core::agent::{store_provider_key, Agent};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Verb};
 use pidroid_core::broker::{GrantScope, GrantSpec, SystemClock};
@@ -346,12 +346,15 @@ async fn roundtrip() {
     }
 
     let server = hello_server(1).await;
-    let res = Agent::start(config_without_key(&dest, &server.origin())).await;
-    assert!(
-        matches!(&res, Err(AgentError::MissingSecret)),
-        "{:?}",
-        res.err()
-    );
+    // The restored data starts with no key.
+    let agent = within(
+        "start without a key",
+        Agent::start(config_without_key(&dest, &server.origin())),
+    )
+    .await
+    .unwrap();
+    assert!(agent.registry().unwrap().usable().is_empty());
+    within("close", agent.close()).await.unwrap();
     let agent = within("start", Agent::start(test_config(&dest, &server.origin())))
         .await
         .unwrap();

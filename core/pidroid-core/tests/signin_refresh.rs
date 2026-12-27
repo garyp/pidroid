@@ -72,10 +72,7 @@ async fn env() -> Env {
         timeout: None,
     });
     let app = App::new(cfg);
-    assert_eq!(
-        within("start", app.start(false)).await,
-        AppStatus::MissingKey
-    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let e = Env {
         mock,
         dir,

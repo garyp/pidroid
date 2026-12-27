@@ -24,7 +24,7 @@
 //! process start (a kill recovered by the alarm, a boot) would cancel the backstop alarm and
 //! stop the service before the agent had looked at its work. A plan that runs the service (the
 //! resumed work reported itself active) is applied at once; a status other than `Starting` or
-//! `Running` settles the boot (`MissingKey`, no usable provider, and `Failed` disarm).
+//! `Running` settles the boot (`Failed` disarms).
 //! Meanwhile each such pass arms a backstop alarm [`AppConfig::heartbeat_ms`] ahead
 //! ([`Platform::backstop`]), so a crash before the boot settles (in [`Agent::start`], say) is
 //! still recovered (spec §7.1: always one exact alarm).
@@ -320,11 +320,6 @@ pub enum AppStatus {
     Paused,
     Starting,
     Running,
-    /// No provider is usable (C14: the name is kept and means "no provider is set up"): no
-    /// built-in has a key, and no custom provider has a model and its key or none needed. The
-    /// first usable provider boots the agent ([`App::set_provider_key`],
-    /// [`App::save_custom_provider`]).
-    MissingKey,
     /// The agent failed to start; [`App::app_opened`] tries again.
     Failed(String),
 }
@@ -336,7 +331,6 @@ impl AppStatus {
             Self::Paused => "paused",
             Self::Starting => "starting",
             Self::Running => "running",
-            Self::MissingKey => "missing_key",
             Self::Failed(_) => "failed",
         }
     }
@@ -772,7 +766,7 @@ impl App {
 
     /// The process started. Loads Home first ([`App::watch_home`]), before any boot.
     /// `paused` (the user stopped the agent): applies [`WakePlan::OFF`] and does not boot.
-    /// Otherwise boots the agent (if a key is stored) and wakes it.
+    /// Otherwise boots the agent and wakes it.
     pub async fn start(self: &Arc<Self>, paused: bool) -> AppStatus {
         self.reload_home();
         if self.rt.set(tokio::runtime::Handle::current()).is_ok() {
@@ -846,7 +840,7 @@ impl App {
     }
 
     /// The user opened the app: unpauses (a user Stop and the awake cap's pause), boots the
-    /// agent if it is not running (from `Paused`, `MissingKey` or `Failed`) and wakes it. The
+    /// agent if it is not running (from `Paused` or `Failed`) and wakes it. The
     /// app is visible from now on ([`App::set_ui_visible`]).
     pub async fn app_opened(self: &Arc<Self>) -> AppStatus {
         self.paused.store(false, Ordering::SeqCst);
@@ -1375,7 +1369,6 @@ impl App {
                 self.reload_home();
                 AppStatus::Running
             }
-            Err(AgentError::MissingSecret) => AppStatus::MissingKey,
             Err(e) => {
                 log::error!(target: LOG, "agent start failed: {e}");
                 AppStatus::Failed(e.to_string())
