@@ -6,7 +6,7 @@ links: []
 created: 2026-12-27T12:52:40Z
 type: bug
 priority: 2
-tags: [core, tests, flaky]
+tags: [core, tests, flaky, release-2-5]
 ---
 # Integration test cut_off_replay_reruns fails intermittently
 

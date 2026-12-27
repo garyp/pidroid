@@ -6,7 +6,7 @@ links: []
 created: 2026-12-19T12:44:31Z
 type: bug
 priority: 2
-tags: [tests, core]
+tags: [tests, core, release-2-5]
 ---
 # Fix tests/app.rs failed_js_build_retries_into_running: base-cache/ missing
 

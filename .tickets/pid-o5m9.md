@@ -6,7 +6,7 @@ links: []
 created: 2026-12-22T03:25:22Z
 type: chore
 priority: 2
-tags: [tests, flaky, core]
+tags: [tests, flaky, core, release-2-5]
 ---
 # Flaky codemode app_killed_while_child_runs_replays (10 s script compute limit)
 

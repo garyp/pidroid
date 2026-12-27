@@ -6,7 +6,7 @@ links: []
 created: 2026-12-15T02:10:40Z
 type: chore
 priority: 2
-tags: [tests, flaky, core]
+tags: [tests, flaky, core, release-2-5]
 ---
 # Find why egress abort_before_headers_cancels hung once under full-suite load
 
