@@ -42,8 +42,10 @@
 - A command run that failed on its own now reads as Failed, and extension commands are listed in the / sheet right after
   a restart. (pid-liy3, pid-dzvp, #298)
 - A pull request update without a link now says which pull request it is editing. (pid-r9bs)
-- PENDING: the out-of-memory error when opening a conversation (pid-jm8t), and bug reports now record what was running
-  when the assistant ran out of memory or time, without any content. (pid-141c)
+- An out-of-memory error, which could show up when opening a conversation after heavy work such as a large git clone,
+  is fixed. A very large clone can still run out of memory by itself. (pid-jm8t, #309)
+- Bug reports now record what was running when the assistant ran out of memory or time: counts and built-in tool
+  names, never content. (pid-141c, #311)
 
 ### For the agent
 
