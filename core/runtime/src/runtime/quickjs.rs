@@ -23,8 +23,8 @@ use rquickjs::{
 
 use super::cpu::ThreadCpuClock;
 use super::{
-    HostFn, LimitStats, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS,
-    MAX_CALL_BYTES, MIN_BYTECODE_BYTES,
+    HostFn, LimitStats, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust,
+    MAX_CALL_BUFS, MAX_CALL_BYTES, MIN_BYTECODE_BYTES,
 };
 use crate::boundary::{BIGINT_TAG, BUF_TAG};
 use crate::shims::{install_shims, ResumeHook};
@@ -272,7 +272,7 @@ impl CappedAllocator {
     fn admit(&mut self, more: usize, freed: usize) -> bool {
         let used = self.used.load(Ordering::Relaxed).saturating_sub(freed);
         if used.saturating_add(more) > self.cap {
-            self.trip.heap_refused(used);
+            self.trip.heap_refused(self.used.load(Ordering::Relaxed));
             return false;
         }
         self.collect_before_cap(used + more);

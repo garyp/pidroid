@@ -128,6 +128,7 @@ mod key_notes;
 mod lazy_chunks;
 #[cfg(feature = "test-hooks")]
 mod limit_log;
+#[cfg(feature = "test-hooks")]
 mod mcp_config;
 #[cfg(feature = "test-hooks")]
 mod mcp_conformance;

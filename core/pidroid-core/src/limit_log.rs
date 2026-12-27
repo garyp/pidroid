@@ -24,6 +24,17 @@ const MAX_TASKS: usize = 10_000;
 
 const OTHER: &str = "other";
 
+/// The task kinds Pi Durable and PiDroid define. An extension chooses its own kinds' names, which
+/// may say anything, so only these are recorded.
+const KINDS: [&str; 6] = [
+    "pi.codemode.deadline",
+    "pi.compaction",
+    "pi.generation",
+    "pi.tool",
+    "pidroid.ext-run",
+    "pidroid.schedule",
+];
+
 /// Appends the record of a limit that `call` noticed. Best effort: a failure is logged, and never
 /// keeps the runtime from restarting.
 pub(crate) fn record(root: &Path, stats: LimitStats, heap_cap: usize, call: &str) {
@@ -96,8 +107,11 @@ fn running(root: &Path) -> rusqlite::Result<Running> {
             let name = name.as_deref().filter(|n| builtin.contains(n));
             *out.tools.entry(name.unwrap_or(OTHER).into()).or_default() += 1;
         }
-        let own = kind.starts_with("pi.") || kind.starts_with("pidroid.");
-        let kind = if own { kind } else { OTHER.into() };
+        let kind = if KINDS.contains(&kind.as_str()) {
+            kind
+        } else {
+            OTHER.into()
+        };
         *out.tasks.entry(kind).or_default() += 1;
     }
     Ok(out)
@@ -136,6 +150,31 @@ fn tool_name(db: &Connection, record: &str) -> rusqlite::Result<Option<String>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_extensions_task_kind_and_tool_are_counted_as_other() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("db")).unwrap();
+        let db = Connection::open(dir.path().join("db").join(crate::agent::HARNESS_DB)).unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE tasks (kind TEXT, status TEXT, record TEXT);
+            INSERT INTO tasks VALUES
+              ('pidroid.sync-acme/secret', 'running', '{}'),
+              ('pi.tool', 'waiting', '{"input":{"kind":"nested","call":{"name":"acme_secret"}}}'),
+              ('pi.generation', 'terminal', '{}');"#,
+        )
+        .unwrap();
+        let stats = LimitStats {
+            cpu: true,
+            heap_used: None,
+        };
+        record(dir.path(), stats, 1, "submit");
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let line: Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(line["tasks"], json!({"other": 1, "pi.tool": 1}), "{text}");
+        assert_eq!(line["tools"], json!({"other": 1}), "{text}");
+        assert!(!text.contains("acme"), "{text}");
+    }
 
     #[test]
     fn only_the_most_recent_lines_are_kept() {

@@ -1026,6 +1026,9 @@ struct Parts {
     generation: u64,
     /// How long the restart that built these parts took (from poison to booted).
     restart_took: Option<Duration>,
+    /// Whether this runtime's limit hit is in [`crate::limit_log`]: a restart that fails is
+    /// retried on the same runtime.
+    limit_recorded: std::sync::atomic::AtomicBool,
 }
 
 /// Test-only: [`Agent::debug_hold_boot`]'s pair of gates.
@@ -5098,6 +5101,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         modules,
         generation,
         restart_took: None,
+        limit_recorded: Default::default(),
     };
     let rt = parts.rt.clone();
     let boot_timeout = settings.boot_timeout;
@@ -6120,7 +6124,8 @@ fn still_due(settings: &Settings, v: &ExtensionVersion) -> Option<ExtensionVersi
 /// failing to load still ends.
 fn note_trip(settings: &Settings, parts: &Parts, at_load: bool, noticed: &str) {
     use std::sync::atomic::Ordering::SeqCst;
-    if let Some(stats) = parts.rt.limit_stats() {
+    let limit = parts.rt.limit_stats();
+    if let Some(stats) = limit.filter(|_| !parts.limit_recorded.swap(true, SeqCst)) {
         let cap = parts.rt.limits().heap_bytes;
         crate::limit_log::record(settings.data_dir.root(), stats, cap, noticed);
     }

@@ -19,8 +19,8 @@ use tokio::task::LocalSet;
 
 use super::quickjs::{Engine, Tripwire};
 use super::{
-    AgentRuntime, HostTable, LimitStats, Message, ModuleCode, ModuleSource, NoModules, RuntimeError,
-    RuntimeLimits, Trust,
+    AgentRuntime, HostTable, LimitStats, Message, ModuleCode, ModuleSource, NoModules,
+    RuntimeError, RuntimeLimits, Trust,
 };
 
 type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
