@@ -673,6 +673,30 @@ test("codemode_slot_keeps_unfinished_and_failed_calls_past_the_cap", () => {
   assert.equal(slot.details.callSummary, "200 tool calls, 1 failed");
 });
 
+// A call parked on an approval is kept ahead of running ones: its card needs its row.
+test("codemode_slot_keeps_parked_calls_ahead_of_running_ones", () => {
+  for (const status of ["sleeping", "waiting"]) {
+    const nestedTools = Array.from({ length: 100 }, (_, i) => nested(100 + i, 10, i === 0 ? status : "running"));
+    const [slot] = shapeLive({ run, tools: [top("running")], nestedTools }).slots;
+    assert.equal(slot.details.calls[0].at, 0, status);
+    assert.equal(slot.details.calls.length, MAX_SLOT_CALLS);
+  }
+});
+
+// Each live push fits the rows again, so only those that can be kept are serialized.
+test("codemode_slot_measures_only_the_rows_it_can_keep", t => {
+  const nestedTools = Array.from({ length: 500 }, (_, i) => nested(100 + i, 10, "done"));
+  const stringify = JSON.stringify;
+  let measured = 0;
+  t.mock.method(JSON, "stringify", (v, ...rest) => {
+    if (v?.taskId !== undefined) measured++;
+    return stringify(v, ...rest);
+  });
+  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools }).slots;
+  assert.equal(slot.details._omittedCalls, 500 - MAX_SLOT_CALLS);
+  assert.ok(measured <= MAX_SLOT_CALLS, `${measured}`);
+});
+
 // Long non-ASCII error previews: the rows are cut to what fits, so the running slot keeps its details.
 test("codemode_slot_over_cap_in_bytes_keeps_rows", () => {
   const error = "\u4e16".repeat(500);
@@ -841,6 +865,17 @@ test("codemode_renders_survive_the_details_cap", () => {
   assert.equal(shaped.details.callSummary, "2000 tool calls");
   assert.deepEqual(shaped.details.renders, renders);
   assert.equal(shaped.details.calls.length + shaped.details._omittedCalls, 2000);
+});
+
+// Surfaces too large for the feed are left out on their own: the call rows, with the failed ones, still list.
+test("codemode_renders_over_the_cap_keep_the_call_rows", () => {
+  const calls = [{ id: 0, name: "web_fetch", args: "{}", status: "error", error: "no" }];
+  const renders = [{ surfaceId: "s", blob: "x".repeat(70 * KIB) }];
+  const [shaped] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, renders } })]);
+  assert.deepEqual(shaped.details.calls, calls);
+  assert.equal(shaped.details.renders, undefined);
+  assert.equal(shaped.details.callSummary, "1 tool call, 1 failed");
+  assert.ok(shaped.truncatedBytes >= 70 * KIB);
 });
 
 // A call that declared a `subject` (pi-durable `ToolRegistration.subject`) lists it as a line beside its arguments.

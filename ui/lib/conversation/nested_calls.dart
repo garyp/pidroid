@@ -56,6 +56,21 @@ const _statuses = {
   'waiting': 'waiting',
 };
 
+/// Each call's place, which keys its row: [NestedCall.at] when every call has one and
+/// they strictly increase, else its index in [calls]. The feed's lists do; a tool's own
+/// list may give some or repeat them.
+List<int> callPlaces(List<NestedCall> calls) {
+  var last = -1;
+  for (final c in calls) {
+    final at = c.at;
+    if (at == null || at <= last) {
+      return [for (var i = 0; i < calls.length; i++) i];
+    }
+    last = at;
+  }
+  return [for (final c in calls) c.at!];
+}
+
 /// How many calls [detailsJson]'s `calls` list leaves out (`_omittedCalls`).
 int omittedCalls(String? detailsJson) {
   final details = decodeOrNull(detailsJson);
@@ -196,7 +211,8 @@ class _NestedCallRowState extends State<NestedCallRow> {
   @override
   void didUpdateWidget(NestedCallRow old) {
     super.didUpdateWidget(old);
-    // Rows are keyed by the call's place: an open one closes when another call takes it. A call's task tells it apart while it is live, else its arguments do.
+    // Rows are keyed by the call's place: an open one closes when another call takes it.
+    // A call's task tells it apart while it is live, else its arguments do.
     final a = old.call;
     final b = widget.call;
     final same =

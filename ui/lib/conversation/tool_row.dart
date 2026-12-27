@@ -140,6 +140,7 @@ class _ToolRowState extends State<ToolRow> {
     final calls = hasComponents
         ? const <NestedCall>[]
         : parseNestedCalls(details);
+    final places = callPlaces(calls);
     final waiting = {for (final a in row.approvals) a.taskId, ?row.askingTask};
     final statuses = [
       for (final c in calls) waiting.contains(c.taskId) ? 'approval' : c.status,
@@ -238,7 +239,7 @@ class _ToolRowState extends State<ToolRow> {
                               children: [
                                 for (final i in shown)
                                   NestedCallRow(
-                                    key: ValueKey(('call', calls[i].at ?? i)),
+                                    key: ValueKey(('call', places[i])),
                                     call: calls[i],
                                     status: statuses[i],
                                     views: widget.views,

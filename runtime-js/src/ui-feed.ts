@@ -227,6 +227,11 @@ export class Cut {
     this.caps = caps;
   }
 
+  /** The longest serialized `args`/`details`, in bytes. */
+  get jsonCap(): number {
+    return this.caps.json;
+  }
+
   /** `s` made well-formed and cut to `max` UTF-8 bytes at a character boundary. */
   text(s: string, max = this.caps.text): string {
     const t = s.replace(LONE_SURROGATE, "�");
@@ -417,48 +422,58 @@ function subjectLine(subject: unknown): string {
 /** Which call rows are kept when not all can be, lowest first; the newest first within each. */
 function keepRank(status: unknown): number {
   switch (status) {
-    case "running":
     case "sleeping":
     case "waiting":
       return 0;
-    case "error":
+    case "running":
       return 1;
-    case "pending":
+    case "error":
       return 2;
-    case "cancelled":
+    case "pending":
       return 3;
-    default:
+    case "cancelled":
       return 4;
+    default:
+      return 5;
   }
 }
 
 /**
- * `details` with at most `maxRows` of its `calls`, as many of those as keep its JSON within `maxBytes`: unfinished ones
- * first, then failed, pending, cancelled and the rest ({@link keepRank}). The kept rows stay in call order, each with
+ * `details` with at most `maxRows` of its `calls`, as many of those as keep its JSON within `maxBytes`: calls parked on
+ * an approval first, then running, failed, pending, cancelled and the rest ({@link keepRank}). The kept rows stay in call order, each with
  * `at`, its place among all the calls, and `_omittedCalls` counts the others. Details that already fit, or without a
- * `calls` list, are returned as they are. `dropped`: the bytes of the rows left out.
+ * `calls` list, are returned as they are. `dropped`: the bytes of the rows left out; of more than `maxRows` calls, only
+ * those of the first `maxRows` by rank are measured and counted.
  */
 function fitCalls(details: unknown, maxBytes: number, maxRows = Infinity): { details: unknown; dropped: number } {
   const calls = (details as { calls?: unknown } | null | undefined)?.calls;
   if (!Array.isArray(calls)) return { details, dropped: 0 };
-  const sizes = calls.map(c => utf8Length(JSON.stringify(c) ?? "null"));
-  const bare = utf8Length(JSON.stringify({ ...(details as object), calls: [] }));
-  // One comma between rows.
-  const whole = sizes.reduce((sum, n) => sum + n + 1, bare);
-  if (calls.length <= maxRows && whole <= maxBytes) return { details, dropped: 0 };
+  const size = (i: number) => utf8Length(JSON.stringify(calls[i]) ?? "null");
+  const sizes = new Map<number, number>();
+  if (calls.length <= maxRows) {
+    for (let i = 0; i < calls.length; i++) sizes.set(i, size(i));
+    const bare = utf8Length(JSON.stringify({ ...(details as object), calls: [] }));
+    // One comma between rows.
+    const whole = [...sizes.values()].reduce((sum, n) => sum + n + 1, bare);
+    if (whole <= maxBytes) return { details, dropped: 0 };
+  }
   const status = (i: number) => (calls[i] as { status?: unknown } | null | undefined)?.status;
-  const ranked = calls.map((_, i) => i).sort((a, b) => keepRank(status(a)) - keepRank(status(b)) || b - a);
+  const ranked = calls
+    .map((_, i) => i)
+    .sort((a, b) => keepRank(status(a)) - keepRank(status(b)) || b - a)
+    .slice(0, maxRows);
+  for (const i of ranked) if (!sizes.has(i)) sizes.set(i, size(i));
   let bytes = utf8Length(JSON.stringify({ ...(details as object), calls: [], _omittedCalls: calls.length }));
   const kept: number[] = [];
   for (const i of ranked) {
     // The row's `at` and comma.
-    const n = sizes[i]! + `,"at":${i}`.length + 1;
-    if (kept.length >= maxRows || bytes + n > maxBytes) break;
+    const n = sizes.get(i)! + `,"at":${i}`.length + 1;
+    if (bytes + n > maxBytes) break;
     bytes += n;
     kept.push(i);
   }
   kept.sort((a, b) => a - b);
-  const dropped = sizes.reduce((sum, n) => sum + n, 0) - kept.reduce((sum, i) => sum + sizes[i]!, 0);
+  const dropped = [...sizes.values()].reduce((sum, n) => sum + n, 0) - kept.reduce((sum, i) => sum + sizes.get(i)!, 0);
   const rows = kept.map(i => ({ ...(calls[i] as object), at: i }));
   return { details: { ...(details as object), calls: rows, _omittedCalls: calls.length - kept.length }, dropped };
 }
@@ -631,7 +646,8 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const own = withoutStamp(m.details);
     const codemode = m.toolName === CODEMODE ? withCallSummary(own) : undefined;
     // A codemode result over the cap lists the calls that fit beside the rest of its details.
-    const fitted = codemode === undefined ? { details: own, dropped: 0 } : fitCalls(codemode, caps.json);
+    const fitted =
+      codemode === undefined ? { details: own, dropped: 0 } : fitCalls(listable(codemode, cut), caps.json);
     cut.bytes += fitted.dropped;
     let details = cut.json(fitted.details);
     // Details still over the cap are dropped; a codemode result keeps its call count for the row's summary, and the
@@ -657,6 +673,19 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     };
   }
   return undefined;
+}
+
+/**
+ * A codemode result's `details` as its `calls` are fitted: without `renders` when the feed cannot carry them even beside
+ * no call rows, so that they do not take the rows, the failed ones among them, with them. Counts what it leaves out.
+ */
+function listable(details: unknown, cut: Cut): unknown {
+  const { calls, renders, ...rest } = (details ?? {}) as { calls?: unknown; renders?: unknown };
+  if (!Array.isArray(calls) || renders === undefined) return details;
+  const probe = new Cut({ text: MAX_UI_TEXT, json: cut.jsonCap });
+  if (probe.json({ ...rest, renders, calls: [], _omittedCalls: calls.length }) !== undefined) return details;
+  cut.bytes += utf8Length(JSON.stringify(renders) ?? "");
+  return { ...rest, calls };
 }
 
 /** What is left of details too large for the feed, so that a call that stays in view in the chat still does. */

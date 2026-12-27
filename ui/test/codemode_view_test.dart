@@ -251,6 +251,23 @@ void main() {
     expect(find.textContaining('omitted'), findsNothing);
   });
 
+  testWidgets('a_tools_own_places_that_repeat_or_are_partial_are_not_keys', (
+    tester,
+  ) async {
+    for (final places in [
+      [1, 1, 2],
+      [null, 0, null],
+      [2, 1, 3],
+    ]) {
+      await pumpScript(tester, [
+        for (final (i, at) in places.indexed)
+          call('read', 'ok', args: {'path': '/files/$i'}, at: at),
+      ]);
+      expect(tester.takeException(), isNull, reason: '$places');
+      expect(shownPaths(tester), paths([0, 1, 2]), reason: '$places');
+    }
+  });
+
   testWidgets('an_opened_call_stays_open_as_older_calls_leave_the_list', (
     tester,
   ) async {

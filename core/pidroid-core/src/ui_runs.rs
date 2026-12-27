@@ -1061,15 +1061,16 @@ impl ExtCommands {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Has `changed` called after each change of the listed commands. It runs on the thread
+    /// Has `changed` called after each change of the listed commands or of the load order a
+    /// boot reports. It runs on the thread
     /// that made the change, outside the list's lock.
     pub fn on_change(&self, changed: impl Fn() + Send + Sync + 'static) {
         self.lock().on_change = Some(Arc::new(changed));
     }
 
-    /// Releases `list`, and tells the listener if its commands are no longer `before`.
-    fn changed_from(list: std::sync::MutexGuard<'_, CommandList>, before: &[ReportedCommand]) {
-        let on_change = (list.commands != before).then(|| list.on_change.clone());
+    /// Releases `list`, and tells the listener if `changed`.
+    fn release(list: std::sync::MutexGuard<'_, CommandList>, changed: bool) {
+        let on_change = changed.then(|| list.on_change.clone());
         drop(list);
         if let Some(changed) = on_change.flatten() {
             changed();
@@ -1095,9 +1096,12 @@ impl ExtCommands {
         let before = list.commands.clone();
         list.booting = false;
         list.commands = list.reported.take().unwrap_or_default();
+        // The labels' `:n` suffixes follow the order.
+        let reordered = list.order != load_order;
         list.order = load_order;
         list.save();
-        Self::changed_from(list, &before);
+        let changed = reordered || list.commands != before;
+        Self::release(list, changed);
     }
 
     /// The load order of the last boot, empty before the first one.
@@ -1147,7 +1151,8 @@ impl ExtCommands {
             list.commands = checked;
         }
         list.save();
-        Self::changed_from(list, &before);
+        let changed = list.commands != before;
+        Self::release(list, changed);
         Ok(())
     }
 
@@ -1640,5 +1645,33 @@ mod tests {
         list.booting();
         list.booted(order.to_vec());
         assert!(exts(&ExtCommands::stored(path)).is_empty());
+    }
+
+    /// The labels' `:n` suffixes follow the load order, so a boot that only changes the order
+    /// is a change of the list too.
+    #[test]
+    fn a_new_load_order_is_a_change() {
+        let command = |ext: &str| ReportedCommand {
+            ext: ext.into(),
+            name: "go".into(),
+            description: String::new(),
+        };
+        let order = ["a".to_owned(), "b".to_owned()];
+        let list = ExtCommands::default();
+        list.booted(order.to_vec());
+        list.replace(vec![command("a"), command("b")]).unwrap();
+        let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = changes.clone();
+        list.on_change(move || {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let boot = |order: &[String]| {
+            list.booting();
+            list.replace(vec![command("a"), command("b")]).unwrap();
+            list.booted(order.to_vec());
+            changes.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!(boot(&order), 0);
+        assert_eq!(boot(&[order[1].clone(), order[0].clone()]), 1);
     }
 }
