@@ -1628,7 +1628,7 @@ async fn schedules_with_no_provider() {
         asked,
         "no model request without a key"
     );
-    let text = "Couldn't run: no model provider is set up. Add one in Settings, then ask again.";
+    let text = "Couldn't run: no model provider is set up. Add one in Settings, then retry.";
     assert_eq!(
         run_failed_notices(&app).await,
         vec![("Check".to_owned(), text.to_owned())]

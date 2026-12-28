@@ -64,7 +64,7 @@ Tickets: pid-jly5 (pid-kb55 duplicates it), pid-1faf, pid-z2x7, pid-jfkc, pid-5e
 - Exactly one notice, for `report` runs too (no extra `"<label>" didn't finish.`). Reminders and foreground runs are
   unchanged.
 - Notification title: the schedule's label. Text: "Couldn't run: no model provider is set up. Add one in Settings, then
-  ask again." Transcript row: "No model provider is set up, so this didn't run. Add one in Settings."
+  retry." Transcript row: "No model provider is set up, so this didn't run. Add one in Settings."
 - Tests: extend `schedules_with_no_provider` in `core/pidroid-core/tests/app.rs`; an ordinary failed chat adds none.
 
 ## Task E: open at the match, and folded runs (pid-jly5, pid-1faf), after A and B

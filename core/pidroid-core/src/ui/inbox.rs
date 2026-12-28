@@ -16,7 +16,7 @@ use crate::ui::api::types::{
 
 /// A scheduled run's card and notification when no model provider could take it.
 const NO_PROVIDER_NOTICE: &str =
-    "Couldn't run: no model provider is set up. Add one in Settings, then ask again.";
+    "Couldn't run: no model provider is set up. Add one in Settings, then retry.";
 
 /// The same run's line in its conversation.
 pub(crate) const NO_PROVIDER_ROW: &str =
@@ -1298,7 +1298,7 @@ mod tests {
             notice_text(&n),
             (
                 "Check".to_string(),
-                "Couldn't run: no model provider is set up. Add one in Settings, then ask again."
+                "Couldn't run: no model provider is set up. Add one in Settings, then retry."
                     .to_string()
             )
         );
