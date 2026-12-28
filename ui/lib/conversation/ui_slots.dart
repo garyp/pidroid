@@ -274,7 +274,7 @@ class _UiSlotSurfaceViewState extends State<UiSlotSurfaceView> {
 /// with nothing (the close button; the shell sends Android Back there too). [onStop] is the
 /// composer's Stop, which the dialog hides: it cancels the conversation's runs (spec
 /// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6).
-class UiCustomInputView extends StatelessWidget {
+class UiCustomInputView extends StatefulWidget {
   const UiCustomInputView({
     super.key,
     required this.input,
@@ -296,20 +296,37 @@ class UiCustomInputView extends StatelessWidget {
   /// [customInputMaxFraction] of it.
   final double room;
 
+  @override
+  State<UiCustomInputView> createState() => _UiCustomInputViewState();
+}
+
+class _UiCustomInputViewState extends State<UiCustomInputView> {
+  /// Moves the surface, with what the user typed in it and the focus, between the two
+  /// layouts of [build]: the keyboard opening or closing can switch them while the user types.
+  final _surfaceKey = GlobalKey();
+
   void _openModelPicker(BuildContext context) {
     final services = SurfaceServices.of(context);
     showModelPicker(
       context,
       services.gateway,
       services.host,
-      conversationId,
-      live?.agent,
+      widget.conversationId,
+      widget.live?.agent,
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final UiCustomInputView(
+      :input,
+      :conversationId,
+      :onCancel,
+      :onStop,
+      :live,
+      :room,
+    ) = widget;
     final title = input.title;
     final cap = room * customInputMaxFraction;
     final heading = '${input.asker} asks';
@@ -347,6 +364,7 @@ class UiCustomInputView extends StatelessWidget {
               child: Text(title, style: theme.textTheme.titleSmall),
             ),
           SurfaceView(
+            key: _surfaceKey,
             framed: false,
             surface: UiSurface(
               id: 'custom-${input.runId}-${input.n}',
