@@ -724,8 +724,41 @@ impl WakeState {
     }
 }
 
+/// The user's text for a send the runtime refused because it would wait behind a reply past the
+/// limits (`runtime-js/src/composer-sends.ts`); `None` for any other error.
+fn waiting_refusal(message: &str) -> Option<&'static str> {
+    let m = message.strip_prefix("Error: ").unwrap_or(message);
+    let m = m.strip_prefix("LimitExceeded: ")?;
+    if m.starts_with("20 messages are already waiting") {
+        Some("20 messages are already waiting. Take one back, or send this after the reply.")
+    } else if m.starts_with("that message is too long to wait") {
+        Some("That message is too long to wait behind a reply. Send it after the reply.")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod waiting_refusal_tests {
+    use super::waiting_refusal;
+
+    #[test]
+    fn the_runtimes_waiting_limits_have_the_users_words() {
+        let count = waiting_refusal("Error: LimitExceeded: 20 messages are already waiting");
+        assert!(count.is_some_and(|t| t.starts_with("20 messages")));
+        let long =
+            waiting_refusal("LimitExceeded: that message is too long to wait behind a reply");
+        assert!(long.is_some_and(|t| t.starts_with("That message is too long")));
+        assert_eq!(waiting_refusal("LimitExceeded: something else"), None);
+        assert_eq!(waiting_refusal("boom"), None);
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
+    /// A send that would wait behind a reply is past the waiting limits; the text is the user's.
+    #[error("{0}")]
+    CannotWait(&'static str),
     /// Not a built-in provider's id.
     #[error("unknown provider {0}")]
     UnknownProvider(String),
@@ -3385,6 +3418,9 @@ impl Agent {
             .await
             .map_err(|e| match e {
                 AgentError::Runtime(RuntimeError::Js(m)) => {
+                    if let Some(text) = waiting_refusal(&m) {
+                        return AgentError::CannotWait(text);
+                    }
                     match crate::templates::runtime_refusal(&m, template) {
                         Some(refusal) => refusal.into(),
                         None => AgentError::Runtime(RuntimeError::Js(m)),

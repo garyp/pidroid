@@ -177,7 +177,8 @@ impl From<AppError> for UiError {
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
             | AppError::LimitExceeded(_)
             | AppError::Agent(AgentError::Skills(SkillsError::InvokeTooLarge { .. }))
-            | AppError::Agent(AgentError::Templates(TemplatesError::TooLarge(_))) => "limit",
+            | AppError::Agent(AgentError::Templates(TemplatesError::TooLarge(_)))
+            | AppError::Agent(AgentError::CannotWait(_)) => "limit",
             AppError::ProviderKey(_) => "provider_key",
             AppError::Refused(_) => "refused",
             AppError::ModelUnavailable { .. } => "model_unavailable",
@@ -1487,6 +1488,10 @@ mod tests {
         assert_eq!(
             code(AppError::Surface(SurfaceError::NotFound("srf_1".into()))).0,
             "invalid"
+        );
+        assert_eq!(
+            code(AppError::Agent(AgentError::CannotWait("Too many."))),
+            ("limit".to_owned(), "Too many.".to_owned())
         );
         assert_eq!(code(AppError::Surface(SurfaceError::Full)).0, "limit");
         assert_eq!(
