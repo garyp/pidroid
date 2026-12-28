@@ -4,7 +4,7 @@
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { type Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, int, lit, obj, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { netRequest, type Declarations } from "pidroid:permissions";
 import { API, Refused, send } from "./api.ts";
 import { definePiDroidExtension } from "pidroid:extension";
@@ -99,6 +99,18 @@ function failure(text: string) {
   return { output: [{ type: "text" as const, text }], isError: true };
 }
 
+const pullRequest = () => obj({ url: str(), number: int(), title: str() });
+
+/** What a script gets, by `mode`: the pull request opened or updated, or those found. */
+const output = union([
+  obj({ mode: lit("pullRequest"), pullRequest: pullRequest() }),
+  obj({
+    mode: lit("openPullRequests"),
+    openPullRequests: arr(pullRequest()),
+    truncated: bool({ description: "GitHub has more than these; this tool cannot page them." }),
+  }),
+]);
+
 const tool = defineTool({
   name: "github",
   subject: ({ op, repository }) => ({ op, repository }),
@@ -117,19 +129,25 @@ const tool = defineTool({
     title: opt(str()),
     body: opt(str()),
   }),
+  structuredOutputSchema: output,
   deferred: true,
   replay: "unsafe",
   execute: async (input, _api, context: Context) => {
     const made = plan(input as Record<string, unknown>);
     if (typeof made === "string") return failure(made);
     try {
-      const answer = await send(context, made.method, made.url, made.body);
+      const { json, nextPage } = await send(context, made.method, made.url, made.body);
       const named = (pr: any) => ({ url: String(pr.html_url), number: pr.number as number, title: String(pr.title) });
-      const shown: { [key: string]: JsonValue } =
+      const structuredOutput: Static<typeof output> =
         made.method === "GET"
-          ? { openPullRequests: (Array.isArray(answer) ? answer : []).map(named) }
-          : { pullRequest: named(answer) };
-      return { output: [{ type: "text" as const, text: JSON.stringify(shown) }], details: shown };
+          ? { mode: "openPullRequests", openPullRequests: (Array.isArray(json) ? json : []).map(named), truncated: nextPage }
+          : { mode: "pullRequest", pullRequest: named(json) };
+      // The text holds the pull requests alone.
+      const shown: { [key: string]: JsonValue } =
+        structuredOutput.mode === "pullRequest"
+          ? { pullRequest: structuredOutput.pullRequest }
+          : { openPullRequests: structuredOutput.openPullRequests };
+      return { output: [{ type: "text" as const, text: JSON.stringify(shown) }], structuredOutput, details: shown };
     } catch (e) {
       if (!(e instanceof Refused) || context.abortSignal?.aborted) throw e;
       // GitHub refuses a second pull request for a branch with a validation error that does not name the first.

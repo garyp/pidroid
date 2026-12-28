@@ -27,3 +27,7 @@ docs/CHANGELOG.md's 2.5.0 entry names the break
 **2026-12-28T15:40:26Z**
 
 pid-hep8: name in the notes, in plain words, that scripts which read these tools' results as text need updating (scripts now get objects).
+
+**2026-12-28T19:24:15Z**
+
+pid-hep8: the github tool is one of the tools whose results scripts now get as objects.
