@@ -174,7 +174,7 @@ After the table: no row starting `named:` may remain (delete any that does). Eve
 
 **Waiting and unused answers**, as 2.4.0 did for 2.3.0's: an unused Once grant whose pin holds `named` or `always_ask` is deleted; a waiting approval whose arguments hold either is set `cancelled`, `delivered = 0`, which wakes its call and asks again. Answered approvals and the audit log are left as history; nothing parses them.
 
-**Restoring one side only.** An `/ext` path may hold a conversation's id, which means another conversation in another `harness.db`. When a restore takes Permissions without Conversations, or the reverse, the always grants on exact `/ext` paths are dropped, allow and deny (`export/compose.rs`), and the user is asked again. Prefix ones stay. The rule names no extension, so it also drops exact paths that hold no id. Where a dropped exact Deny sat below a prefix Allow that stays ("Deny this one" under "Allow all"), that Allow then covers its path.
+**Restoring one side only.** An `/ext` path may hold a conversation's id, which means another conversation in another `harness.db`. When a restore takes Permissions without Conversations, or the reverse, the always grants on exact `/ext` paths are dropped, allow and deny (`export/compose.rs`), and the user is asked again. A prefix Allow that covers the path of a dropped exact Deny (same verb, "Deny this one" under "Allow all") is dropped with it, at every scope, so nothing the user denied becomes allowed; other prefix grants stay. The rule names no extension, so it also drops exact paths that hold no id.
 
 **Also:** `statements` and `check_schema` gain 17, so a 2.4.0 export restores. No downgrade path, as for every schema step.
 

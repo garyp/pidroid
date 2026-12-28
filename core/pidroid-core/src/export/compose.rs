@@ -9,7 +9,8 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::ExportError;
-use crate::broker::path::{Match, Root};
+use crate::broker::capability::Mode;
+use crate::broker::path::{covers, Match, Root};
 use crate::broker::Grant;
 use crate::datadir::{CONFIG, INSTRUCTIONS, MCP_CONFIG, PROVIDERS_CONFIG, SKILLS_RECORD, SWAPPED};
 use crate::gateway::{BudgetLimits, LIMITS_KEY};
@@ -323,8 +324,42 @@ pub(super) fn held(staging: &Path, policy: &PolicyStore) -> Result<Held, ExportE
 
 /// Whether `g` is for one exact path of an extension's own, which may hold an id that means
 /// something only in the database of conversations it was made with.
-pub(super) fn is_exact_own(g: &Grant) -> bool {
+fn is_exact_own(g: &Grant) -> bool {
     g.path.root() == Root::Ext && g.matching == Match::Exact
+}
+
+/// Removes from `grants`, all of them "always", what a restore that takes only one of the
+/// permissions and the conversations leaves out: each grant on an exact path of an extension's
+/// own, and each prefix Allow that covers the path of a Deny left out that way. Without the
+/// Deny, the Allow would let through what the user denied.
+pub(super) fn drop_unmatched(grants: &mut Vec<Grant>) {
+    let (exact, kept): (Vec<Grant>, Vec<Grant>) = grants.drain(..).partition(is_exact_own);
+    grants.extend(kept.into_iter().filter(|g| {
+        !(g.mode == Mode::Allow
+            && g.matching == Match::Prefix
+            && exact.iter().any(|d| {
+                d.mode == Mode::Deny && d.verb == g.verb && covers(&g.path, g.matching, &d.path)
+            }))
+    }));
+}
+
+/// The same for the rows of `main.grants` on the base of a restore. A prefix Allow of any scope
+/// over a dropped Deny goes, since it would let through what the user denied.
+fn drop_unmatched_rows(tx: &rusqlite::Transaction) -> Result<(), ExportError> {
+    // Extension paths hold no `%` or `_` that `LIKE` would need escaping: the pattern is fixed.
+    const EXACT: &str = "scope = 'always' AND match_kind = 'exact' AND path LIKE '/ext/%'";
+    // `covers`, as SQL: the same path, or one below it that adds no address.
+    tx.execute_batch(&format!(
+        "DELETE FROM main.grants AS a
+         WHERE a.mode = 'allow' AND a.match_kind = 'prefix' AND a.path LIKE '/ext/%'
+           AND EXISTS (SELECT 1 FROM main.grants AS d
+                       WHERE d.mode = 'deny' AND d.verb = a.verb AND d.{EXACT}
+                         AND (d.path = a.path
+                              OR (substr(d.path, 1, length(a.path) + 1) = a.path || '/'
+                                  AND instr(substr(d.path, length(a.path) + 1), '/@net/') = 0)));
+         DELETE FROM main.grants WHERE {EXACT};"
+    ))
+    .map_err(sql)
 }
 
 /// Writes `staged`, the filtered `policy.db` of the backup, as the restore of `parts` leaves
@@ -365,8 +400,7 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
         )?;
         // Those grants and the conversations are of two sides. An exact path of an extension's own may
         // hold the id of a conversation, which names another one there ([`is_exact_own`]).
-        run("DELETE FROM main.grants
-             WHERE scope = 'always' AND match_kind = 'exact' AND path LIKE '/ext/%'")?;
+        drop_unmatched_rows(&tx)?;
     }
     if elsewhere(Extensions) {
         take(
@@ -428,6 +462,7 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::path::Verb;
 
     /// A `policy.db` with one row per table (and per kind of grant), each marked `who`.
     fn database(path: &Path, who: &str) {
@@ -646,6 +681,10 @@ mod tests {
                            ('read', '/ext/e/{who}/12', 'exact', 'allow', 'always', 1),
                            ('read', '/ext/e/{who}/13', 'exact', 'deny', 'always', 1),
                            ('read', '/ext/e/{who}', 'prefix', 'allow', 'always', 1),
+                           ('read', '/ext/e/{who}2', 'prefix', 'allow', 'always', 1),
+                           ('write', '/ext/e/{who}', 'prefix', 'allow', 'always', 1),
+                           ('call', '/ext/e/{who}/13', 'prefix', 'allow', 'always', 1),
+                           ('call', '/ext/e/{who}/13', 'exact', 'deny', 'always', 1),
                            ('read', '/fs/files/{who}', 'exact', 'allow', 'always', 1);"
                     ))?;
                     Ok(())
@@ -659,46 +698,101 @@ mod tests {
                 tx.execute_batch(
                     "INSERT INTO grants(verb, path, match_kind, mode, scope, conversation,
                          created_ms)
-                       VALUES ('read', '/ext/e/d/14', 'exact', 'allow', 'conversation', '1', 1);",
+                       VALUES ('read', '/ext/e/d/14', 'exact', 'allow', 'conversation', '1', 1),
+                         ('read', '/ext/e/a', 'prefix', 'allow', 'conversation', '1', 1);",
                 )?;
                 Ok(())
             })
             .unwrap();
         policy_db(&archive, &device, &parts.iter().copied().collect()).unwrap();
         let c = Connection::open(&archive).unwrap();
-        let mut s = c.prepare("SELECT path FROM grants ORDER BY path").unwrap();
+        let mut s = c
+            .prepare("SELECT verb || ' ' || path || ' ' || scope FROM grants ORDER BY path, 1")
+            .unwrap();
         let rows = s.query_map([], |r| r.get(0)).unwrap();
         rows.map(Result::unwrap).collect()
     }
 
     /// An extension's exact path may hold the id of a conversation, which means another one in
     /// another database: it goes when the permissions and the conversations are not of one side.
+    /// So does a prefix Allow over a Deny that goes, or the restore would allow what was denied.
     #[test]
     fn exact_extension_grants_stay_with_their_conversations() {
         use Part::*;
-        // The backup's permissions, over the device's conversations.
+        // The backup's permissions, over the device's conversations: the Allows over the
+        // backup's denied paths go, the device's for one conversation among them.
         assert_eq!(
             composed_grants(&[Permissions]),
-            ["/ext/e/a", "/ext/e/d/14", "/fs/files/a"]
+            [
+                "write /ext/e/a always",
+                "read /ext/e/a2 always",
+                "read /ext/e/d/14 conversation",
+                "read /fs/files/a always",
+            ]
         );
         // The device's permissions, over the backup's conversations.
         assert_eq!(
             composed_grants(&[Conversations]),
-            ["/ext/e/d", "/fs/files/d"]
+            [
+                "write /ext/e/d always",
+                "read /ext/e/d2 always",
+                "read /fs/files/d always",
+            ]
         );
         // Both of one side.
         assert_eq!(
             composed_grants(&[Conversations, Permissions]),
-            ["/ext/e/a", "/ext/e/a/12", "/ext/e/a/13", "/fs/files/a"]
-        );
-        assert_eq!(
-            composed_grants(&[Settings]),
             [
-                "/ext/e/d",
-                "/ext/e/d/12",
-                "/ext/e/d/13",
-                "/ext/e/d/14",
-                "/fs/files/d"
+                "read /ext/e/a always",
+                "write /ext/e/a always",
+                "read /ext/e/a/12 always",
+                "call /ext/e/a/13 always",
+                "call /ext/e/a/13 always",
+                "read /ext/e/a/13 always",
+                "read /ext/e/a2 always",
+                "read /fs/files/a always",
+            ]
+        );
+        assert_eq!(composed_grants(&[Settings]).len(), 10);
+    }
+
+    /// The confirmation lists what such a restore brings in, so it leaves out the same ones.
+    #[test]
+    fn the_summary_leaves_out_the_same_grants() {
+        use crate::broker::GrantScope;
+        let grant = |verb, path: &str, matching, mode| Grant {
+            id: 0,
+            verb,
+            path: crate::broker::path::parse(path).unwrap(),
+            matching,
+            args_pin: None,
+            mode,
+            scope: GrantScope::Always,
+            conversation: None,
+            label: None,
+            created_ms: 1,
+            expires_ms: None,
+            consumed: false,
+            approval: None,
+        };
+        let mut grants = vec![
+            grant(Verb::Read, "/ext/e/a/13", Match::Exact, Mode::Deny),
+            grant(Verb::Read, "/ext/e/a", Match::Prefix, Mode::Allow),
+            grant(Verb::Read, "/ext/e/a", Match::Prefix, Mode::Deny),
+            grant(Verb::Write, "/ext/e/a", Match::Prefix, Mode::Allow),
+            grant(Verb::Read, "/ext/e/a2", Match::Prefix, Mode::Allow),
+        ];
+        drop_unmatched(&mut grants);
+        let left: Vec<String> = grants
+            .iter()
+            .map(|g| format!("{:?} {} {:?}", g.verb, g.path, g.mode))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                "Read /ext/e/a Deny",
+                "Write /ext/e/a Allow",
+                "Read /ext/e/a2 Allow"
             ]
         );
     }

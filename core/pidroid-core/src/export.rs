@@ -992,9 +992,7 @@ fn restore_inner(
     }
     // `compose::policy_db` drops these: they were made with the backup's conversations.
     if !has(Part::Conversations) {
-        summary
-            .grants_restored
-            .retain(|g| !compose::is_exact_own(g));
+        compose::drop_unmatched(&mut summary.grants_restored);
     }
     // `policy.db`, `config` and `vfs/files` take from both sides. The device's policy
     // database is brought to this build's schema first.
