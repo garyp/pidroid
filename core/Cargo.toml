@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pidroid-core", "pidroid-cli", "convert", "convert-wire", "codemode", "runtime", "test-support", "bundle", "gitpack"]
+members = ["pidroid-core", "pidroid-cli", "convert", "convert-wire", "codemode", "runtime", "test-support", "bundle"]
 
 [workspace.package]
 version = "0.0.0"
@@ -154,14 +154,6 @@ opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
 [profile.dev.package.flate2]
-opt-level = 3
-# gitpack inflates, hashes and applies deltas for every byte of a repository, and its tests receive hundreds of
-# megabytes. sha1dc is the SHA-1 it and gix use, and zlib-rs is flate2's backend in a build of the whole workspace.
-[profile.dev.package.pidroid-gitpack]
-opt-level = 3
-[profile.dev.package.sha1dc]
-opt-level = 3
-[profile.dev.package.zlib-rs]
 opt-level = 3
 [profile.dev.package.tar]
 opt-level = 3
