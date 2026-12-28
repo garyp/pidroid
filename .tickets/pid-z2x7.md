@@ -1,6 +1,6 @@
 ---
 id: pid-z2x7
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-28T00:41:53Z
