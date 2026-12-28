@@ -17,3 +17,9 @@ Owner (2026-12-28): 'Update both conversation tools and also any other impacted 
 
 conversation_search, conversation_read and every other impacted built-in tool declare an outputSchema and return matching structuredOutput; the model-facing text is unchanged
 
+
+## Notes
+
+**2026-12-28T17:54:25Z**
+
+PR 357 did the first group: search_conversations, read_conversation, grep, find, ls, schedule_list, web_search, tinfoil_web_fetch and web_fetch. The git, github and ticket tools remain.

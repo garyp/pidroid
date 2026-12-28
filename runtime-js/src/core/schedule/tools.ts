@@ -281,6 +281,8 @@ export const scheduleList = defineTool({
       items = (await api.snapshot(Schedules, api.conversationId, context))?.items ?? [];
     }
 
+    // The list is not capped here: with `include_finished`, its finished items are bounded only by `prune` (doc.ts),
+    // which runs when a schedule is created.
     const shown = items.filter(item => args.include_finished === true || !isFinished(item)).sort((a, b) => a.dueAt - b.dueAt);
     const structuredOutput: Static<typeof listOutput> = { schedules: shown.map(listed) };
     if (shown.length === 0) {

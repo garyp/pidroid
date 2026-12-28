@@ -173,16 +173,16 @@ test("request_grant_description_ahead_only", () => {
 });
 
 /** `web_fetch` of a response of `type` holding `body`: its text, and its value checked as a script's. */
-async function fetched(type, body, args = {}, status = 200) {
+async function fetched(type, body, args = {}, status = 200, url = "https://a.example/p") {
   const tool = m.WebFetch.tools[0];
   const real = globalThis.fetch;
   globalThis.fetch = async () => {
     const res = new Response(body, { status, headers: { "content-type": type } });
-    Object.defineProperty(res, "url", { value: "https://a.example/p" });
+    Object.defineProperty(res, "url", { value: url });
     return res;
   };
   try {
-    const r = await tool.execute({ url: "https://a.example/p", ...args }, {}, {});
+    const r = await tool.execute({ url, ...args }, {}, {});
     return { text: r.output[0].text, value: r.isError ? undefined : checkStructured(tool, r.structuredOutput) };
   } finally {
     globalThis.fetch = real;
@@ -204,4 +204,13 @@ test("a_script_gets_the_response_and_its_body", async () => {
   useHost({ html_text: async () => [JSON.stringify({ text: "Title", cut: true }), []] });
   const html = await fetched("text/html", "<h1>Title</h1>");
   assert.deepEqual(html.value, { ...base, contentType: "text/html", bytes: 14, body: "Title", cut: true });
+});
+
+test("a_final_url_past_the_output_budget_leaves_an_empty_body_marked_cut", async () => {
+  const url = `https://a.example/${"p".repeat(100_000)}`;
+  const { text, value } = await fetched("text/plain", "hello", {}, 200, url);
+  assert.ok(!text.includes("hello"));
+  assert.ok(text.endsWith(`\n\n[output cut at ${m.MAX_OUTPUT_BYTES / 1024} KB]`));
+  assert.ok(Buffer.byteLength(text) <= m.MAX_OUTPUT_BYTES);
+  assert.deepEqual(value, { status: 200, url, contentType: "text/plain", bytes: 5, body: "", cut: true });
 });
