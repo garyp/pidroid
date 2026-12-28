@@ -518,25 +518,33 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 textAlign: TextAlign.end,
                 style: label,
               ),
-            if (a.toolSays case final says?
-                when (lasting || denyWider) &&
-                    (says.covers != null || says.wider != null)) ...[
+            // What the extension says each lasting scope covers, clipped as its words above.
+            if (a.toolSays?.covers case final covers?
+                when lasting || denyWider) ...[
               const SizedBox(height: 8),
               Text('The tool says', style: label),
               const SizedBox(height: 4),
-              _Quoted(
-                key: const ValueKey('tool-covers'),
-                children: [
-                  if (says.covers case final covers?)
-                    Text(covers, style: quoted),
-                  if (says.wider case final wider?) ...[
-                    if (says.covers != null) const SizedBox(height: 8),
-                    Text(wider.covers, style: quoted),
-                  ],
-                ],
+              ClipRect(
+                child: _Quoted(
+                  key: const ValueKey('tool-covers'),
+                  children: [Text(covers, style: quoted)],
+                ),
               ),
-              const SizedBox(height: 8),
             ],
+            if (wider != null && (allowWider || denyWider)) ...[
+              const SizedBox(height: 8),
+              Text('For all, the tool says', style: label),
+              const SizedBox(height: 4),
+              ClipRect(
+                child: _Quoted(
+                  key: const ValueKey('tool-covers-all'),
+                  children: [Text(wider.covers, style: quoted)],
+                ),
+              ),
+            ],
+            if ((lasting || denyWider) &&
+                (a.toolSays?.covers != null || wider != null))
+              const SizedBox(height: 8),
           ],
           if (_error case final error?) ...[
             const SizedBox(height: 8),
@@ -571,7 +579,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
               if (denyWider)
                 OutlinedButton(
                   onPressed: open ? () => _answer(false, UiReach.wider) : null,
-                  child: Text('Deny ${wider.name}'),
+                  // Clipped: the name is the extension's, as the covers boxes are.
+                  child: ClipRect(child: Text('Deny ${wider.name}')),
                 ),
               if (denyOnly)
                 ...[]
@@ -607,7 +616,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     onPressed: allow
                         ? () => _answer(true, UiReach.wider)
                         : null,
-                    child: Text('Allow ${wider.name}'),
+                    child: ClipRect(child: Text('Allow ${wider.name}')),
                   ),
               ] else if (a.choicesTitle != null)
                 // A picker card allows only with at least one new tick.

@@ -86,7 +86,7 @@ extRequest("read", ["conversations", conversation.id], {
 ```
 
 - The module is bound to its extension, so it writes the full path. `card` is the only new field name; there is no key only a built-in may use.
-- `wider.path` must be a strict parent of `path` with at least one segment (never the whole `/ext/<extension>`). `wider.name` is at most 40 characters. One wider scope, not a list. `wider` with `net` is refused, because section 2 would make such a grant cover nothing.
+- `wider.path` must be a strict parent of `path` with at least one segment (never the whole `/ext/<extension>`). `wider.name` is at most 40 characters and is `all ` followed by text that is not blank, so that no wider button reads as one of PiDroid's ("Allow this one", "Allow once"). One wider scope, not a list. `wider` with `net` is refused, because section 2 would make such a grant cover nothing.
 - `net` must be a method other than GET or HEAD, the verb must be `call`, and the path must end in `@net/` and that address. The call's plain request of the same method and URL then runs under the card's answer, as in 2.4.0. This exists for Tinfoil: the request it sends is the same `POST` as a plain search, so without it the user would get two cards, and an "always allow" from 2.4.0 would start asking again.
 - `listed` must be clipped by the extension; a request over a limit refuses the call, as in 2.4.0. Text checks are today's (`named.rs` `text`): not blank, no control or format characters.
 - A tool that asks one must still be replay `"unsafe"`.
@@ -121,11 +121,13 @@ Line 1, `rows`, `title` and the "PiDroid asks" frame stay as 2.4.0. **No `/ext` 
 |---|---|---|
 | Once selected (the default) | Deny, Allow | Deny, **Allow this one** |
 | A lasting duration selected | Deny, Allow | **Deny this one**, **Deny all past conversations**, **Allow this one**, **Allow all past conversations** |
-| Under the durations | Rust's note, then `covers` | Rust's note, then `covers` if given, then `wider.covers` |
+| Under the durations | Rust's note, then `covers` under "The tool says" | Rust's note, then `covers` if given under "The tool says", then `wider.covers` under "For all, the tool says" |
 
 - "Allow this one", "Deny this one" and the words "Allow " and "Deny " are PiDroid's; `wider.name` completes the wider buttons. The wider buttons show only for a lasting duration, exactly as "Allow site" does today. For Once they would mean nothing.
 - "Allow this one" is first of the Allow buttons and filled; the wider one is tonal, as on the web page card.
-- One Rust note replaces 2.4.0's two: "A lasting answer applies whenever `<extension>` asks this again, even if the details above differ. You can remove it in Settings." (On an addressed card: "asks this again at `<url without its query>`, with any query and any method that can change things, even if …": the grant pins neither, so the note must not read as if the exact URL shown were all it covers.)
+- The extension's boxes and the wider button labels are clipped, so that stacked combining marks cannot paint over PiDroid's words.
+- On a card with `wider`, Rust's note reads: "A lasting answer for this one applies whenever this same item is asked for again. You can remove it in Settings."
+- On a card without `wider`, one Rust note replaces 2.4.0's two: "A lasting answer applies whenever `<extension>` asks this again, even if the details above differ. You can remove it in Settings." (On an addressed card: "asks this again at `<url without its query>`, with any query and any method that can change things, even if …": the grant pins neither, so the note must not read as if the exact URL shown were all it covers.)
 - **"This conversation"** becomes **"In this chat"** on every card for an extension's own permission (the UI tests `toolSays != null`, not a name). Its help lines are "When asked in this chat, until you revoke it." and, for 1 hour, "When asked in this chat, for one hour." Settings' status for such a grant says "In this chat" too. Other cards keep their words.
 - A lasting Deny is stored on the same path and match as the Allow beside it, so one may sit below an Allow ("Deny this one" under "Allow all"). That is an exception to the architecture spec's rule that denies sit at a family root; it is safe because Deny wins over Allow at any depth, as everywhere.
 - The notification offers Deny only, as in 2.4.0.
@@ -180,7 +182,7 @@ After the table: no row starting `named:` may remain (delete any that does). Eve
 - **Permissions without Conversations** replaces the device's "always" grants. The device's Allows that overlap one of its "always" Denies go first: that Deny is removed, and the next rule may keep the backup's from replacing it.
 - **Only one of Permissions and Conversations.** An `/ext` path may hold a conversation's id, which means another conversation in another `harness.db`. The "always" grants on exact `/ext` paths taken from one side are dropped, allow and deny, with the Allows of every scope that overlap a Deny among them.
 
-The restore screen's Permissions line says that some are removed while exactly one of the two parts is ticked.
+While exactly one of the two parts is ticked, the restore screen's Permissions line adds: "Restoring only one of Conversations and Permissions removes some extension permissions. PiDroid will ask again when they are needed."
 
 The restore summary and the audit entry count the grants that are left. A 2.4.0 backup holding a past-conversations read denied in one chat therefore restores without "Read all past conversations".
 
@@ -330,9 +332,9 @@ Request `args` on `/ext`: `{card}` or `{card, method, url}`; `wider.path` is sto
 
 ### Task 7: Emulator check and product review (Sonnet)
 
-- [ ] run.cloud, x86_64: the read card at Once and at Always; allow one conversation, then another still asks; allow all, then neither asks and search still asks; Deny both ways; the search and force-push cards; the Tinfoil card (tests only if no key).
-- [ ] Update from 2.4.0 with an Always for all past conversations, a 1 hour grant, a force-push Allow and an installed `namedRequest` extension: no new card, the end time unchanged, Settings lists them in words and removes each, the extension is off with its notice.
-- [ ] Send the product manager a screenshot of every changed card and Settings row, with the three choices in section 12. Stop the emulator and confirm none is left.
+- [x] run.cloud, x86_64: the read card at Once and at Always; allow one conversation, then another still asks; allow all, then neither asks and search still asks; Deny both ways; the search and force-push cards; the Tinfoil card (tests only if no key).
+- [x] Update from 2.4.0 with an Always for all past conversations, a 1 hour grant, a force-push Allow and an installed `namedRequest` extension: no new card, the end time unchanged, Settings lists them in words and removes each, the extension is off with its notice.
+- [x] Send the product manager a screenshot of every changed card and Settings row, with the three choices in section 12. Stop the emulator and confirm none is left.
 
 ## Requirement coverage
 

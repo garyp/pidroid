@@ -70,8 +70,8 @@ class RestoreSummaryTest {
     @Test
     fun oneOfConversationsAndPermissionsSaysSomePermissionsAreDropped() {
         val line = partLines(BackupContents(permissions = listOf("Allow a"))).single { it.id == "permissions" }
-        val note = "\nWith only one of Conversations and Permissions ticked, " +
-            "some permissions of extensions are removed, and PiDroid asks again."
+        val note = "\nRestoring only one of Conversations and Permissions removes some " +
+            "extension permissions. PiDroid will ask again when they are needed."
         for (ticked in listOf(setOf("conversations"), setOf("permissions"), setOf("permissions", "files"))) {
             assertEquals("Allow a$note", shownDetail(line, ticked))
         }

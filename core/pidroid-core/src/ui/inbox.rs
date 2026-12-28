@@ -464,6 +464,12 @@ const LASTING_FOLDER_READ_NOTE: &str =
 /// What a lasting answer on the card of extension `ext`'s own permission reaches, in Rust's
 /// words, whatever the extension's own say.
 fn ext_note(req: &Request, ext: &str) -> String {
+    // Such a card has no address, and two scopes: the note is about the narrower one.
+    if req.card().is_some_and(|c| c.wider.is_some()) {
+        return "A lasting answer for this one applies whenever this same item is asked for again. \
+                You can remove it in Settings."
+            .into();
+    }
     let plain = req.lets_run();
     // The permission is kept on the address's path alone: neither the query nor the method pins it.
     let at = plain

@@ -1257,6 +1257,13 @@ async fn a_wider_scope_reaches_the_card_and_settings() {
         "\u{201c}Every item, not just this one.\u{201d}"
     );
     assert!(!format!("{card:?}").contains("/ext"), "{card:?}");
+    assert_eq!(
+        card.lasting_note.as_deref(),
+        Some(
+            "A lasting answer for this one applies whenever this same item is asked for again. \
+             You can remove it in Settings."
+        )
+    );
     app.answer_approval(&card.id, ApprovalAnswer::AllowWider(GrantScope::Always))
         .await
         .unwrap();

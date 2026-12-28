@@ -263,8 +263,8 @@ internal fun partLines(c: BackupContents): List<PartLine> {
  */
 internal fun shownDetail(line: PartLine, ticked: Set<String>): String =
     if (line.id == "permissions" && ("conversations" in ticked) != (line.id in ticked)) {
-        "${line.detail}\nWith only one of Conversations and Permissions ticked, " +
-            "some permissions of extensions are removed, and PiDroid asks again."
+        "${line.detail}\nRestoring only one of Conversations and Permissions removes some " +
+            "extension permissions. PiDroid will ask again when they are needed."
     } else {
         line.detail
     }

@@ -807,7 +807,9 @@ void main() {
   group('a card with a wider scope', () {
     const covers = '“Only this conversation.”';
     const widerCovers = '“Every past conversation, not just this one.”';
-    const note = 'A lasting answer applies whenever past-conversations asks.';
+    const note =
+        'A lasting answer for this one applies whenever this same item is asked '
+        'for again. You can remove it in Settings.';
 
     UiApproval wider({bool onceAllowed = true, String? title}) => UiApproval(
       id: 'apr_wider',
@@ -851,7 +853,10 @@ void main() {
       for (final b in tester.widgetList<ButtonStyleButton>(
         inCard(find.byWidgetPredicate((w) => w is ButtonStyleButton)),
       ))
-        (b.child! as Text).data!,
+        switch (b.child!) {
+          ClipRect(:final Text child) => child.data!,
+          final child => (child as Text).data!,
+        },
     ];
 
     testWidgets('once offers this one only', (tester) async {
@@ -864,6 +869,7 @@ void main() {
       expect(selectedScopes(tester), {UiScope.once});
       expect(buttons(tester), ['Deny', allowThis]);
       expect(find.text(widerCovers), findsNothing);
+      expect(find.text('For all, the tool says'), findsNothing);
       await tester.tap(find.text(allowThis));
       await tester.pumpAndSettle();
       expect(answers, [(true, UiScope.once, UiReach.page)]);
@@ -880,7 +886,7 @@ void main() {
         await pumpCard(
           tester,
           wider(),
-          size: const Size(400, 900),
+          size: const Size(400, 1200),
           onAnswer: (a, s, r) async => answers.add((a, s, r)),
         );
         await tester.tap(find.byKey(const ValueKey('scope-always')));
@@ -894,23 +900,53 @@ void main() {
     }
 
     testWidgets('says what each scope covers, in order', (tester) async {
-      await pumpCard(tester, wider(), size: const Size(400, 900));
+      await pumpCard(tester, wider(), size: const Size(400, 1200));
       await tester.tap(find.byKey(const ValueKey('scope-1h')));
       await tester.pumpAndSettle();
-      final box = find.byKey(const ValueKey('tool-covers'));
-      for (final text in [covers, widerCovers]) {
+      for (final (key, text) in [
+        ('tool-covers', covers),
+        ('tool-covers-all', widerCovers),
+      ]) {
+        final box = find.byKey(ValueKey(key));
         expect(
           find.descendant(of: box, matching: find.text(text)),
           findsOneWidget,
         );
+        // Stacked combining marks cannot paint past the box.
+        expect(
+          find.ancestor(of: box, matching: find.byType(ClipRect)),
+          findsWidgets,
+        );
       }
+      // Each block under its own heading: "this one", then the wider scope.
+      expect(inCard(find.text('The tool says')), findsNWidgets(2));
       final y = [
         note,
         covers,
+        'For all, the tool says',
         widerCovers,
       ].map((t) => tester.getTopLeft(find.text(t)).dy).toList();
       expect(y, [...y]..sort());
       expect(find.textContaining('/ext'), findsNothing);
+    });
+
+    testWidgets('clips the wider button labels', (tester) async {
+      await pumpCard(tester, wider(), size: const Size(400, 1200));
+      await tester.tap(find.byKey(const ValueKey('scope-always')));
+      await tester.pumpAndSettle();
+      for (final text in [denyAll, allowAll]) {
+        expect(
+          find.ancestor(
+            of: find.text(text),
+            matching: find.descendant(
+              of: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+              matching: find.byType(ClipRect),
+            ),
+          ),
+          findsOneWidget,
+          reason: text,
+        );
+      }
     });
 
     testWidgets('a preselected duration never makes Deny lasting', (
@@ -920,7 +956,7 @@ void main() {
       await pumpCard(
         tester,
         wider(onceAllowed: false),
-        size: const Size(400, 900),
+        size: const Size(400, 1200),
         onAnswer: (a, s, r) async => answers.add((a, s, r)),
       );
       expect(selectedScopes(tester), {UiScope.thisConversation});
@@ -949,7 +985,7 @@ void main() {
     });
 
     testWidgets('its durations say chat, not conversation', (tester) async {
-      await pumpCard(tester, wider(), size: const Size(400, 900));
+      await pumpCard(tester, wider(), size: const Size(400, 1200));
       expect(inCard(find.text('This conversation')), findsNothing);
       await tester.tap(inCard(find.text('In this chat')));
       await tester.pumpAndSettle();
