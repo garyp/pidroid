@@ -8,13 +8,13 @@ where this page and a source differ, the source wins. OD-n is a row of the
 
 - The Rust core is the only hard security boundary. All JavaScript, Pi Durable and every extension included, is
   untrusted. (OD-13)
-- This will change, by the owner's decision of 2026-12-28 (OD-38): the Rust core is to shrink to a kernel, and the
-  policy code (permission decisions, approval and review cards) is to move into signed JavaScript in a process of
-  its own. The Rust split into kernel and policy is a milestone, not the end. From the release that ships the first
-  trusted JavaScript, the rule reads: the kernel is the hard boundary for secrets, the addresses the app may reach,
-  the user's taps, spending limits and process confinement; the signed policy part is trusted because the release
-  key or the user signed it; all other JavaScript stays untrusted. Until then the first bullet holds. Design the
-  core's interfaces for the move. (`docs/superpowers/specs/2026-12-28-trusted-side-design.md`)
+- This will change, by the owner's decisions of 2026-12-28 (OD-38): the Rust core is to shrink to a kernel, and the
+  code that decides (permissions, approvals, review, and later more) is to move into signed JavaScript in a process
+  of its own. The Rust split is a milestone, not the end. The trusted JavaScript is trusted nearly as much as the
+  Rust code: do not design against it as if it were hostile. It has network access through the kernel. The kernel
+  keeps secrets out of all JavaScript, runs only trusted code that the release shipped or the owner approved, and
+  confines each process. All other JavaScript stays untrusted. The first bullet holds until the release that ships
+  the first trusted JavaScript. (`docs/superpowers/specs/2026-12-28-trusted-side-design.md`)
 - The user is trusted: a choice made with the information to decide is as trusted as the app's default. This does not
   extend to model output or JavaScript. (OD-36)
 
