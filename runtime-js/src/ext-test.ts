@@ -120,6 +120,7 @@ function mockDeviceOp(
  * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html); `pidroid:model`'s `providerFetch` is a spy over the real tagging fetch and its `providerKey` returns `undefined` (no key stored). `pidroid:time`'s functions resolve `MOCK_TIME` (`now` with its
  * date and weekday), and `pidroid:images`' `prepare` gives the image back as it is. A device op settles as `DEVICE_MOCK_RESULTS` says
  * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
+ * `NotificationTapped`, `DeviceError`, `toolResult` and `errorResult` call no host by themselves, so they are the real ones.
  */
 export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files" | "time" | "images", ext: string): object {
   const key = `${module}@${ext}`;
@@ -136,20 +137,17 @@ export function pidroidMock(module: "extension" | "surface" | "device" | "html" 
       mock = { ...mockAll(calls, ext, () => ({})), onAction, registerCommand };
       break;
     }
-    case "device":
-      mock = Object.fromEntries(
-        Object.entries(bindDevice(ext)).map(([k, v]) => [
-          k,
-          k === "ext"
-            ? ext
-            : k === "NotificationTapped"
-              ? v
-              : typeof v === "function"
-              ? mockDeviceOp(k, v)
-              : Object.freeze(Object.fromEntries(Object.entries(v).map(([op, f]) => [op, mockDeviceOp(`${k}.${op}`, f)]))),
-        ]),
-      );
+    case "device": {
+      const { ext: name, NotificationTapped, DeviceError, toolResult, errorResult, ...sources } = bindDevice(ext);
+      const ops = Object.entries(sources).map(([k, v]) => [
+        k,
+        typeof v === "function"
+          ? mockDeviceOp(k, v)
+          : Object.freeze(Object.fromEntries(Object.entries(v).map(([op, f]) => [op, mockDeviceOp(`${k}.${op}`, f)]))),
+      ]);
+      mock = { ext: name, NotificationTapped, DeviceError, toolResult, errorResult, ...Object.fromEntries(ops) };
       break;
+    }
     case "html":
       mock = mockAll(bindHtml(ext), ext, () => ({ text: "", cut: false }));
       break;

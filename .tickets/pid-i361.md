@@ -2,7 +2,7 @@
 id: pid-i361
 status: open
 deps: []
-links: []
+links: [pid-6bon]
 created: 2026-12-28T18:17:30Z
 type: bug
 priority: 3

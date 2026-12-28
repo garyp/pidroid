@@ -6,7 +6,7 @@
 // code and writes no text into results.
 //
 // Each tool declares its request with the op's builder (`calendar.events.request(args)`), so the approval card shows
-// it before the call runs; returns the op's value as data (`deviceToolResult`, src/device-tool.ts, P5): the value as
+// it before the call runs; returns the op's value as data (`toolResult`): the value as
 // `structuredOutput` and its JSON for the model (a list one entry a line, by the op's `listPointer`, so a cut keeps
 // whole entries), a typed `DeviceError` as `{error: {code, …}}`, both checked by Durable against the op's
 // `toolSchema`; and `details {count, truncated}`, never event text.
@@ -25,15 +25,14 @@
 // `timeZone`, and `utcStart` is the same instant in UTC. A `section` names the phone's zone and today's date to the
 // model: that text changes once a day at most, so the prompt cache holds.
 //
-// Imports: pi-durable, pi-schema, `pidroid:device`, `pidroid:time`, `declareCapabilities` and `declareToolTraits`, and the internal
-// `deviceToolResult` (P5, a design defect: an installed extension copies the helper; P29: it cannot frame).
+// Imports: pi-durable, pi-schema, `pidroid:device`, `pidroid:time`, and the internal `declareCapabilities` and
+// `declareToolTraits`.
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import { calendar } from "pidroid:device";
+import { calendar, toolResult } from "pidroid:device";
 import { now } from "pidroid:time";
 import { declareCapabilities, declareToolTraits } from "../../approvals.ts";
-import { deviceToolResult } from "../../device-tool.ts";
 
 /** The model's output cap of each tool (P30, B29). */
 const MAX_OUTPUT_BYTES = 65_536;
@@ -88,11 +87,10 @@ const calendarList = defineTool({
   }),
   ...READ,
   execute: async (args, _api, context: Context) =>
-    deviceToolResult(
-      () => calendar.list(args, context),
-      ({ calendars, truncated }) => ({ count: calendars.length, truncated }),
-      calendar.list.listPointer,
-    ),
+    toolResult(() => calendar.list(args, context), {
+      details: ({ calendars, truncated }) => ({ count: calendars.length, truncated }),
+      listPointer: calendar.list.listPointer,
+    }),
 });
 
 const calendarEvents = defineTool({
@@ -111,7 +109,7 @@ const calendarEvents = defineTool({
   }),
   ...READ,
   execute: async (args, _api, context: Context) =>
-    deviceToolResult(() => calendar.events(args, context), eventsDetails, calendar.events.listPointer),
+    toolResult(() => calendar.events(args, context), { details: eventsDetails, listPointer: calendar.events.listPointer }),
 });
 
 const calendarSearch = defineTool({
@@ -129,7 +127,7 @@ const calendarSearch = defineTool({
   }),
   ...READ,
   execute: async (args, _api, context: Context) =>
-    deviceToolResult(() => calendar.search(args, context), eventsDetails, calendar.search.listPointer),
+    toolResult(() => calendar.search(args, context), { details: eventsDetails, listPointer: calendar.search.listPointer }),
 });
 
 const calendarEvent = defineTool({
@@ -145,7 +143,7 @@ const calendarEvent = defineTool({
   }),
   ...READ,
   execute: async (args, _api, context: Context) =>
-    deviceToolResult(() => calendar.event(args, context), () => ({ count: 1, truncated: false })),
+    toolResult(() => calendar.event(args, context), { details: () => ({ count: 1, truncated: false }) }),
 });
 
 export const Calendar = defineExtension({

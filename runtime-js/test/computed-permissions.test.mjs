@@ -15,7 +15,7 @@ const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-perm-")), "
 await bundleNode({
   contents:
     'export * from "./src/computed-permissions.ts";\n' +
-    'export { netRequest, fsRequest, extRequest, toolTraits } from "./src/approvals.ts";\n' +
+    'export { deviceRequest, netRequest, fsRequest, extRequest, toolTraits } from "./src/approvals.ts";\n' +
     'export { installBuiltin } from "./src/core/install.ts";\n' +
     'export { createRegistry, defineExtension } from "@earendil-works/pi-durable";\n',
   out,
@@ -132,6 +132,46 @@ test("an_own_request_has_the_shape_the_helper_gives", async () => {
   ]) {
     await assert.rejects(give(bad), /t's permissions/, JSON.stringify(bad));
   }
+});
+
+test("a_device_request_is_declared_only_when_the_manifest_lists_its_verb_and_source", async () => {
+  const share = m.deviceRequest("call", "/device/share", "share", { path: "/files/a" });
+  const events = m.deviceRequest("read", "/device/calendar", "events", { from: "a", to: "b" });
+  const give = (r, declares) => one(declares, { requests: () => [r] });
+  assert.deepEqual(await give(share, ["call /device/share"]), [share]);
+  assert.deepEqual(await give(events, ["net", "read /device/calendar"]), [events]);
+  for (const declares of [[], ["fs", "net"], ["read /device/share"], ["call /device/open"], ["call /device"]]) {
+    await assert.rejects(give(share, declares), /t declares no permission to ask for call \/device\/share/, JSON.stringify(declares));
+  }
+  // The source itself, not what is below it.
+  const below = { ...events, path: "/device/calendar/2" };
+  await assert.rejects(give(below, ["read /device/calendar"]), /declares no permission to ask for read \/device\/calendar\/2/);
+  await assert.rejects(give({ ...share, verb: "read" }, ["call /device/share"]), /declares no permission/);
+});
+
+test("a_device_request_is_rebuilt_and_its_op_and_arguments_are_left_to_rust", async () => {
+  const give = r => one(["call /device/share", "write /device/share"], { requests: () => [r] });
+  // Keys sorted, and nothing beside the verb, path and arguments.
+  const given = { verb: "call", path: "/device/share", args: { text: "x", op: "nope", card: 1 }, always_ask: true };
+  const [made] = await give(given);
+  assert.deepEqual(made, { verb: "call", path: "/device/share", args: { card: 1, op: "nope", text: "x" } });
+  assert.deepEqual(Object.keys(made.args), ["card", "op", "text"]);
+  for (const bad of [
+    { verb: "call", path: "/device/share" },
+    { verb: "call", path: "/device/share", args: {} },
+    { verb: "call", path: "/device/share", args: { op: 1 } },
+    { verb: "call", path: "/device/share", args: ["op"] },
+    { verb: "write", path: "/device/share", args: { op: "share" } },
+    { verb: "delete", path: "/device/share", args: { op: "share" } },
+  ]) {
+    await assert.rejects(give(bad), /t's permissions gave something/, JSON.stringify(bad));
+  }
+});
+
+test("an_empty_list_declares_a_tool_that_asks_for_nothing", async () => {
+  assert.deepEqual(await one([], { requests: () => [] }), []);
+  await assert.rejects(one([]), /declares no permission/);
+  await assert.rejects(one([], { requests: () => [own()] }), /declares no permission/);
 });
 
 test("a_built_ins_computed_permissions_declare_its_untrusted_content", () => {
