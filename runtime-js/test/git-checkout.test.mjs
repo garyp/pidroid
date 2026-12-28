@@ -1,0 +1,300 @@
+// The git tool's clone (src/builtins/git/checkout.ts): real git checks what it writes, and a loopback
+// `git http-backend` serves it.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { bundleNode } from "../build-plugin.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
+import { startGitServer } from "./fixtures/git-server.mjs";
+import { installNativeBytes } from "./native-bytes.mjs";
+import { git, oidOf, withShared } from "./packs.mjs";
+
+installFakeHost();
+installNativeBytes();
+useHost({});
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-checkout-"));
+await bundleNode({
+  agent: true,
+  nodeExternal: true,
+  entry: "src/builtins/git/probe.ts",
+  contents: [
+    'export { Git } from "./index.ts";',
+    'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
+    'export { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";',
+  ].join("\n"),
+  out: path.join(tmp, "checkout.mjs"),
+});
+const m = await import(pathToFileURL(path.join(tmp, "checkout.mjs")).href);
+const tool = m.Git.tools.find(t => t.name === "git");
+
+const line = text => git(bare, ["hash-object", "-w", "--stdin"], text).toString().trim();
+let bare;
+/** Stores a tree of `[mode, name, oid]` just as given, and gives its id. */
+function tree(...entries) {
+  const bytes = Buffer.concat(entries.map(([mode, name, oid]) => Buffer.concat([Buffer.from(`${mode} `), Buffer.from(name), Buffer.from([0]), Buffer.from(oid, "hex")])));
+  return git(bare, ["hash-object", "-w", "-t", "tree", "--literally", "--stdin"], bytes).toString().trim();
+}
+/** Makes `branch` a commit of `root`. */
+function branch(name, root) {
+  git(bare, ["update-ref", `refs/heads/${name}`, git(bare, ["commit-tree", root, "-m", name]).toString().trim()]);
+}
+const long = "n".repeat(256);
+const server = await startGitServer({
+  repos: ["demo"],
+  finish(dir) {
+    bare = dir;
+    const x = line("x\n");
+    const dirOf = (...entries) => tree(...entries);
+    branch("modes", tree(
+      ["100644", "a.c", x], ["40000", "a", dirOf(["100644", "b", x], ["40000", "deep", dirOf(["100755", "run.sh", line("#!/bin/sh\n")])])],
+      ["100644", "a0", line("")], ["120000", "link", line("a/b")], ["160000", "module", "1".repeat(40)], ["100644", "é ü.txt", x],
+    ));
+    git(bare, ["tag", "-a", "v1", "modes", "-m", "v1"]);
+    git(bare, ["tag", "light", "modes"]);
+    branch("dotdot", tree(["40000", "..", dirOf(["100644", "evil", x])]));
+    branch("dot", tree(["40000", ".", dirOf(["100644", "evil", x])]));
+    branch("dotgit", tree(["40000", "sub", dirOf(["40000", ".GIT", dirOf(["100644", "config", x])])]));
+    branch("dotgit-file", tree(["100644", ".git", x]));
+    branch("slash", tree(["100644", "../evil", x]));
+    branch("backslash", tree(["100644", "..\\evil", x]));
+    branch("twice", tree(["100644", "a", x], ["100644", "a", line("y")]));
+    branch("unordered", tree(["100644", "b", x], ["100644", "a", x]));
+    branch("unstorable", tree(
+      ["100644", Buffer.from([0x66, 0xff]), x], ["100644", "good", x], ["100644", long, x], ["40000", Buffer.from([0x7a, 0xfe]), dirOf(["100644", "in", x])],
+    ));
+    branch("many-unstorable", tree(...Array.from({ length: 150 }, (_, i) => ["100644", `${long}${String(i).padStart(3, "0")}`, x])));
+    branch("case", tree(["40000", "Dir", dirOf(["100644", "one", x])], ["100644", "README", x], ["40000", "dir", dirOf(["100644", "two", x])], ["100644", "readme", line("other")]));
+    git(bare, ["symbolic-ref", "refs/heads/other", "refs/heads/main"]);
+  },
+});
+const empty = path.join(path.dirname(bare), "empty.git");
+git(path.dirname(bare), ["init", "-q", "--bare", "--initial-branch=trunk", empty]);
+after(async () => {
+  await server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+const env = new m.NodeExecutionEnv({ cwd: tmp });
+const url = `${server.url}/demo.git`;
+let n = 0;
+const fresh = () => path.join(tmp, `d${n++}`);
+
+async function run(op, dir, args = {}, { on = env, signal, details = async () => {} } = {}) {
+  const context = signal === undefined ? m.BACKGROUND_CONTEXT : m.withAbortSignal(signal, m.BACKGROUND_CONTEXT);
+  const res = await tool.execute({ op, dir, args }, { env: on, details }, context);
+  const text = res.output.map(o => o.text).join("");
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {}
+  return { text, value, isError: res.isError === true };
+}
+async function good(...args) {
+  const r = await run(...args);
+  assert.equal(r.isError, false, r.text);
+  return r.value;
+}
+const status = dir => git(dir, ["status", "--porcelain", "-z"]).toString();
+
+test("real_git_sees_a_clean_status", async () => {
+  for (const ref of ["modes", "v1", "light"]) {
+    const dir = fresh();
+    assert.equal(await good("clone", dir, { url, ref }), null);
+    // The index has the files' times and sizes, so a status needs to read none of them.
+    const { mtimeMs, size } = fs.statSync(path.join(dir, "a/b"));
+    const noted = git(dir, ["ls-files", "--debug", "a/b"]).toString();
+    assert.match(noted, new RegExp(`mtime: ${Math.floor(mtimeMs / 1000)}:`));
+    assert.match(noted, new RegExp(`size: ${size}\\b`));
+    assert.equal(await good("status", dir, { filepath: "a/b" }), "unmodified");
+    assert.equal(status(dir), "", ref);
+    git(dir, ["fsck", "--strict"]);
+    assert.equal(git(dir, ["ls-files", "-s"]).toString(), git(dir, ["-c", "core.quotePath=true", "ls-tree", "-r", "HEAD"]).toString().replace(/^(\d+) \w+ (\w+)\t/gm, "$1 $2 0\t"));
+    assert.equal(fs.readFileSync(path.join(dir, "link"), "utf8"), "a/b");
+    assert.deepEqual(fs.readdirSync(path.join(dir, "module")), []);
+    assert.equal(fs.readFileSync(path.join(dir, "a/deep/run.sh"), "utf8"), "#!/bin/sh\n");
+    assert.deepEqual(fs.readdirSync(path.join(dir, ".git")).filter(f => /pidroid|lock|tmp/.test(f)), []);
+    const head = git(dir, ["rev-parse", "HEAD"]).toString().trim();
+    assert.equal(head, git(bare, ["rev-parse", "modes^{commit}"]).toString().trim());
+    if (ref === "modes") assert.equal(git(dir, ["symbolic-ref", "HEAD"]).toString().trim(), "refs/heads/modes");
+  }
+  const none = fresh();
+  await good("clone", none, { url: `${server.url}/empty.git` });
+  assert.equal(status(none), "");
+  assert.deepEqual(fs.readdirSync(none), [".git"]);
+  const bareOf = fresh();
+  await good("clone", bareOf, { url, noCheckout: true });
+  assert.deepEqual(fs.readdirSync(bareOf), [".git"]);
+  assert.ok(!fs.existsSync(path.join(bareOf, ".git/index")));
+});
+
+test("a_tree_out_of_order_is_checked_out", async () => {
+  const dir = fresh();
+  await good("clone", dir, { url, ref: "unordered" });
+  assert.equal(git(dir, ["ls-files"]).toString(), "a\nb\n");
+});
+
+test("unsafe_names_fail_the_clone", async () => {
+  for (const ref of ["dotdot", "dot", "dotgit", "dotgit-file", "slash", "backslash", "twice"]) {
+    const dir = path.join(fresh(), "in");
+    const r = await run("clone", dir, { url, ref });
+    assert.ok(r.isError, `${ref}: ${r.text}`);
+    assert.match(r.text, /^The repository's data is damaged: /, ref);
+    assert.equal(fs.existsSync(dir), false, ref);
+    assert.deepEqual(fs.readdirSync(path.dirname(dir)), [], ref);
+  }
+});
+
+test("names_that_cannot_be_stored_are_listed", async () => {
+  const dir = fresh();
+  const r = await good("clone", dir, { url, ref: "unstorable" });
+  assert.deepEqual(r, { skipped: ["f\ufffd", long, "z\ufffd/in"] });
+  assert.deepEqual(fs.readdirSync(dir).sort(), [".git", "good"]);
+  // They stay in the index, so that a commit keeps them, and are not seen as deleted.
+  assert.equal(status(dir), "");
+  const root = git(dir, ["rev-parse", "HEAD^{tree}"]).toString();
+  assert.equal(git(dir, ["write-tree"]).toString(), root);
+  const many = await good("clone", fresh(), { url, ref: "many-unstorable" });
+  assert.equal(many.skipped.length, 100);
+  assert.equal(many.count, 150);
+});
+
+test("names_that_differ_by_case_in_shared", async () => {
+  const root = fresh();
+  fs.mkdirSync(root);
+  const on = withShared(env, root);
+  assert.deepEqual(await good("clone", "/shared/r", { url, ref: "case" }, { on }), { skipped: ["dir/two", "readme"] });
+  assert.deepEqual(fs.readdirSync(path.join(root, "r")).sort(), [".git", "Dir", "README"]);
+  assert.equal(status(path.join(root, "r")), "");
+  const dir = fresh();
+  assert.equal(await good("clone", dir, { url, ref: "case" }), null);
+  assert.equal(fs.readFileSync(path.join(dir, "readme"), "utf8"), "other");
+});
+
+test("an_unfinished_clone_is_named_and_replaced", async () => {
+  const dir = fresh();
+  // The app is killed in the middle: what is on storage then is what a later call finds.
+  const killed = fresh();
+  const on = Object.create(env);
+  on.writeFile = async (p, ...rest) => {
+    if (p === path.join(dir, "link")) fs.cpSync(dir, killed, { recursive: true });
+    return env.writeFile(p, ...rest);
+  };
+  await good("clone", dir, { url, ref: "modes" }, { on });
+  assert.ok(fs.existsSync(path.join(killed, ".git/HEAD")));
+  fs.writeFileSync(path.join(killed, "left"), "over");
+  for (const op of ["status", "log", "add", "fetch", "commit"]) {
+    const r = await run(op, killed, { filepath: "a.c", message: "m" });
+    assert.deepEqual([r.isError, r.text], [true, `The clone in ${killed} did not finish. Clone it again.`]);
+  }
+  await good("clone", killed, { url, ref: "modes" });
+  assert.equal(status(killed), "");
+  assert.ok(!fs.existsSync(path.join(killed, "left")));
+  assert.equal((await good("log", killed)).length, 1);
+});
+
+test("a_command_during_a_clone_waits_for_it", async () => {
+  const dir = fresh();
+  const calls = [];
+  const on = Object.create(env);
+  on.writeFile = async (p, ...rest) => {
+    if (p === path.join(dir, "link")) {
+      calls.push(good("log", dir), run("clone", dir, { url }));
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return env.writeFile(p, ...rest);
+  };
+  await good("clone", dir, { url, ref: "modes" }, { on });
+  const [log, second] = await Promise.all(calls);
+  assert.equal(log.length, 1);
+  assert.match(second.text, /already has files/);
+  assert.equal(status(dir), "");
+});
+
+test("a_failed_checkout_leaves_nothing", async () => {
+  const dir = fresh();
+  fs.mkdirSync(dir);
+  for (const [what, want] of [["disk full", /^No$/], ["your phone's storage is full", /^Your phone's storage is full\. The files need \d+ kB\.$/]]) {
+    const on = Object.create(env);
+    on.writeFile = async (p, ...rest) => {
+      if (p === path.join(dir, "link")) return { ok: false, error: Object.assign(new Error(what === "disk full" ? "No" : `${p}: ${what}`), { code: "unknown" }) };
+      return env.writeFile(p, ...rest);
+    };
+    const r = await run("clone", dir, { url, ref: "modes" }, { on });
+    assert.ok(r.isError);
+    assert.match(r.text, want);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }
+});
+
+test("stop_during_the_checkout_leaves_nothing", async () => {
+  for (const at of ["a.c", "link", ".git/index.lock"]) {
+    const dir = fresh();
+    const abort = new AbortController();
+    const on = Object.create(env);
+    on.writeFile = async (p, ...rest) => {
+      if (p === path.join(dir, at)) abort.abort(new Error("stopped"));
+      return env.writeFile(p, ...rest);
+    };
+    await assert.rejects(run("clone", dir, { url, ref: "modes" }, { on, signal: abort.signal }));
+    assert.equal(fs.existsSync(dir), false, at);
+  }
+});
+
+test("a_checkout_waits_for_another_large_job", async () => {
+  const phases = [];
+  let waits;
+  const waiting = new Promise(resolve => (waits = resolve));
+  const details = async v => {
+    phases.push(v.phase);
+    if (v.phase === "Waiting for another git download") waits();
+  };
+  let second;
+  const on = Object.create(env);
+  on.writeFile = async (p, ...rest) => {
+    if (p.endsWith("/link")) {
+      second = good("clone", fresh(), { url, ref: "modes" }, { details });
+      await waiting;
+    }
+    return env.writeFile(p, ...rest);
+  };
+  await good("clone", fresh(), { url, ref: "modes" }, { on });
+  await second;
+  assert.ok(phases.includes("Waiting for another git download"), phases.join());
+});
+
+test("progress_never_pauses_for_a_second", async () => {
+  git(bare, ["fast-import", "--quiet", "--force"], ["commit refs/heads/wide\ncommitter T <t@e> 1 +0000\ndata 1\nm\n",
+    ...Array.from({ length: 6000 }, (_, i) => `M 100644 inline d${i % 100}/${i}\ndata ${String(i).length}\n${i}\n`)].join(""));
+  const dir = fresh();
+  const seen = [];
+  const start = Date.now();
+  await good("clone", dir, { url, ref: "wide" }, { details: async v => void seen.push([v.phase, Date.now(), v.loaded, v.total]) });
+  let last = start;
+  for (const [phase, at] of [...seen, ["the end", Date.now()]]) {
+    assert.ok(at - last < 1000, `${at - last} ms before ${phase}`);
+    last = at;
+  }
+  const phases = seen.map(s => s[0]).filter((p, i, all) => p !== all[i - 1]);
+  const order = ["Connecting", "Counting objects", "Receiving objects", "Writing the index", "Finding files", "Updating workdir", "Finishing"];
+  assert.deepEqual(phases.filter(p => order.includes(p)), order, phases.join());
+  assert.ok(seen.filter(s => s[0] === "Updating workdir").every(s => s[3] === 6000));
+  assert.equal(status(dir), "");
+});
+
+test("a_checkout_of_a_file_over_32_mb_names_it", async () => {
+  const dir = fresh();
+  const big = Buffer.alloc(33 << 20, "big ");
+  const oid = line(big);
+  assert.equal(oid, oidOf("blob", big).toString("hex"));
+  branch("big", tree(["40000", "media", tree(["100644", "film.bin", oid])]));
+  await good("clone", dir, { url, ref: "big" });
+  assert.equal(status(dir), "");
+  assert.ok(fs.readFileSync(path.join(dir, "media/film.bin")).equals(big));
+  await good("fetch", dir, { url, ref: "main", singleBranch: true });
+  await good("checkout", dir, { ref: "main" });
+  assert.ok(!fs.existsSync(path.join(dir, "media/film.bin")));
+  const r = await run("checkout", dir, { ref: "big" });
+  assert.deepEqual([r.isError, r.text], [true, "media/film.bin is over 32 MB. PiDroid can clone a file that large but not check it out later."]);
+});

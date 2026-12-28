@@ -7,13 +7,16 @@ use crate::common;
 use common::git_server::GitServer;
 use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pidroid_core::agent::{Agent, SubmitOutcome};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Verb};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
+use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
 use serde_json::{json, Value};
 use test_support::ScriptedServer;
 
@@ -480,6 +483,290 @@ async fn the_largest_pack_leaves_the_heap_room() {
     let index = std::fs::metadata(&names[0]).unwrap().len();
     assert_eq!(index, 1_500_000 * 28 + 1024 + 48);
     within("close", agent.close()).await.unwrap();
+}
+
+/// An agent in a runtime process of its own whose model makes one `git` call a turn, each allowed, in `/files/repos/r`.
+/// Its heap is the default one.
+struct Rig {
+    agent: Arc<Agent>,
+    /// The process of the runtime. Another one means that it was restarted.
+    pid: u32,
+    conversation: String,
+    turn: usize,
+    _model: ScriptedServer,
+}
+
+const REPO: &str = "/files/repos/r";
+
+impl Rig {
+    async fn start(data: &Path, server: &GitServer, calls: &[Value], slice: Duration) -> Rig {
+        let mut scripts = vec![
+            script(&tool_call_sse(
+                "tool_search",
+                &json!({"query": "isomorphic-git"}),
+            )),
+            script(HELLO),
+        ];
+        for call in calls {
+            let mut call = call.clone();
+            call["dir"] = REPO.into();
+            scripts.push(script(&tool_call_sse("git", &call)));
+            scripts.push(script(HELLO));
+        }
+        // For what another conversation asks meanwhile.
+        scripts.extend((0..4).map(|_| script(HELLO)));
+        let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+        let mut cfg = test_config(data, &model.origin());
+        cfg.origin_rewrites
+            .push((REMOTE.into(), server.url.clone()));
+        cfg.limits.cpu_slice = slice;
+        let factory = Arc::new(RemoteFactory::new(Arc::new(
+            DesktopSpawner::beside_current_exe(),
+        )));
+        cfg.runtime_factory = factory.clone();
+        let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
+        common::set_origin(&agent.grants(), REMOTE, Mode::Allow, GrantScope::Always).unwrap();
+        grant(&agent, Verb::Write, "/files");
+        grant(&agent, Verb::Read, "/files");
+        let conversation = within("create", agent.create_conversation(None))
+            .await
+            .unwrap();
+        within("select", agent.select_conversation(&conversation))
+            .await
+            .unwrap();
+        let mut rig = Rig {
+            agent,
+            pid: factory.last_pid().unwrap(),
+            conversation,
+            turn: 0,
+            _model: model,
+        };
+        rig.next().await;
+        rig
+    }
+
+    /// Makes the model's next call, and gives its result and how long it took.
+    async fn next(&mut self) -> (String, Duration) {
+        self.turn += 1;
+        let before = tool_results(&self.agent).await.len();
+        let started = Instant::now();
+        let request = format!("t{}", self.turn);
+        let turn = self.agent.submit("go", &request, Some(&self.conversation));
+        let outcome = tokio::time::timeout(Duration::from_secs(900), turn)
+            .await
+            .expect("a turn ends");
+        assert!(
+            matches!(outcome, Ok(SubmitOutcome::Answered)),
+            "{outcome:?}"
+        );
+        let took = started.elapsed();
+        self.assert_not_restarted();
+        let results = tool_results(&self.agent).await;
+        assert!(results.len() > before, "no result");
+        (results.last().unwrap().clone(), took)
+    }
+
+    /// [`Rig::next`] of a call that has to succeed.
+    async fn ok(&mut self, what: &str) -> Duration {
+        let (text, took) = self.next().await;
+        assert!(
+            !text.contains("rror") && !text.contains("PiDroid c"),
+            "{what}: {text}"
+        );
+        println!("{what}: {took:.1?}, peak {} MiB", self.peak() >> 20);
+        took
+    }
+
+    async fn close(self) {
+        let Ok(agent) = Arc::try_unwrap(self.agent) else {
+            panic!("the agent is still in use");
+        };
+        within("close", agent.close()).await.unwrap();
+    }
+
+    fn assert_not_restarted(&self) {
+        assert!(
+            Path::new(&format!("/proc/{}", self.pid)).exists(),
+            "the runtime was restarted"
+        );
+    }
+
+    /// The most memory the runtime's process has had, in bytes.
+    fn peak(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.pid)).unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+        let kib: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+        kib << 10
+    }
+}
+
+fn clone_of(branch: &str) -> Value {
+    json!({"op": "clone", "args": {"url": format!("{REMOTE}/demo.git"), "ref": branch}})
+}
+
+const SLICE: Duration = Duration::from_secs(2);
+/// A quarter of the default CPU slice, as a slow phone has.
+const SHORT_SLICE: Duration = Duration::from_millis(500);
+
+/// What real git says of the work tree at `dir`.
+fn real_git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "safe.directory=*", "-c", "core.fileMode=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+async fn clones_many(files: usize) {
+    let server = GitServer::with_args(&[&format!("files={files}")]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::start(dir.path(), &server, &[clone_of("many")], SLICE).await;
+    rig.ok(&format!("clone of {files} files")).await;
+    assert!(rig.peak() < 200 << 20, "{} MiB", rig.peak() >> 20);
+    let repo = dir.path().join("vfs/files/repos/r");
+    assert_eq!(real_git(&repo, &["ls-files"]).lines().count(), files);
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clones_100_000_files() {
+    clones_many(100_000).await;
+}
+
+/// Takes minutes: for a release.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn clones_500_000_files() {
+    clones_many(500_000).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clones_a_file_of_300_mb() {
+    let server = GitServer::with_args(&["film"]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::start(dir.path(), &server, &[clone_of("film")], SLICE).await;
+    rig.ok("clone of a 300 MB file").await;
+    assert!(rig.peak() < 150 << 20, "{} MiB", rig.peak() >> 20);
+    let repo = dir.path().join("vfs/files/repos/r");
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    assert_eq!(
+        std::fs::metadata(repo.join("film.bin")).unwrap().len(),
+        300_000_000
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clones_with_a_quarter_of_the_cpu_slice() {
+    let hostile = json!({"op": "clone", "args": {"url": format!("{REMOTE}/hostile.git")}});
+    for (args, call) in [("files=20000", clone_of("many")), ("hostile", hostile)] {
+        let server = GitServer::with_args(&[args]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::start(dir.path(), &server, &[call], SHORT_SLICE).await;
+        rig.ok(args).await;
+        rig.close().await;
+    }
+}
+
+/// A file system of its own, unmounted when dropped.
+struct Tmpfs(PathBuf);
+
+impl Tmpfs {
+    /// `None` where one cannot be mounted.
+    fn new(size: &str) -> Option<Tmpfs> {
+        let at = tempfile::tempdir().unwrap().keep();
+        let mounted = Command::new("mount")
+            .args(["-t", "tmpfs", "-o", &format!("size={size}"), "tmpfs"])
+            .arg(&at)
+            .status()
+            .is_ok_and(|s| s.success());
+        mounted.then_some(Tmpfs(at))
+    }
+}
+
+impl Drop for Tmpfs {
+    fn drop(&mut self) {
+        let _ = Command::new("umount").arg("-l").arg(&self.0).status();
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// Storage fills during a clone while another conversation works: the clone's folder goes, and the other conversation
+/// is answered and saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_leaves_nothing() {
+    let Some(disk) = Tmpfs::new("160m") else {
+        eprintln!("skipped: a tmpfs cannot be mounted here");
+        return;
+    };
+    let server = GitServer::with_args(&["film"]);
+    let mut rig = Rig::start(&disk.0, &server, &[clone_of("film")], SLICE).await;
+    let other = within("create", rig.agent.create_conversation(None))
+        .await
+        .unwrap();
+    let repo = disk.0.join("vfs/files/repos/r");
+    let agent = rig.agent.clone();
+    let meanwhile = async {
+        while !repo.join(".git/objects/pack").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        agent.submit("hello", "other", Some(&other)).await
+    };
+    let ((text, _), answered) = tokio::join!(rig.next(), meanwhile);
+    assert!(text.contains("Your phone's storage is full. "), "{text}");
+    assert!(text.contains(" had arrived."), "{text}");
+    assert!(
+        matches!(answered, Ok(SubmitOutcome::Answered)),
+        "{answered:?}"
+    );
+    assert!(!repo.exists());
+    within("select", agent.select_conversation(&other))
+        .await
+        .unwrap();
+    drop(agent);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_a_clone_in_each_phase() {
+    let server = GitServer::with_args(&["files=60000"]);
+    // What is there once a phase has started: receiving, checking out, and writing the index.
+    for started in [".git/objects/pack", "src/d1", ".git/index.lock"] {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::start(dir.path(), &server, &[clone_of("many")], SLICE).await;
+        let repo = dir.path().join("vfs/files/repos/r");
+        let turn = {
+            let (agent, id) = (rig.agent.clone(), rig.conversation.clone());
+            tokio::spawn(async move { agent.submit("go", "stopped", Some(&id)).await })
+        };
+        within(started, async {
+            while !repo.join(started).exists() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        let at = Instant::now();
+        within("stop", rig.agent.stop_turn(&rig.conversation))
+            .await
+            .unwrap();
+        let _ = within("the turn", turn).await.unwrap();
+        assert!(
+            at.elapsed() < Duration::from_secs(2),
+            "{started}: {:?}",
+            at.elapsed()
+        );
+        rig.assert_not_restarted();
+        assert!(!repo.exists(), "{started}");
+        rig.close().await;
+    }
 }
 
 /// The binding of the `github-token` secret, as the `git` built-in declares it.

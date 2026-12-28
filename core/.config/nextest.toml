@@ -73,6 +73,14 @@ filter = 'test(=runtime_remote::turn_times_cross_check)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 threads-required = "num-cpus"
 
+# A clone of 100,000 files or more takes minutes in a debug build, and has all the CPUs so that it takes no longer.
+[[profile.default.overrides]]
+filter = '''
+  test(=git_tool::clones_100_000_files) | test(=git_tool::clones_500_000_files)
+'''
+slow-timeout = { period = "120s", terminate-after = 15 }
+threads-required = "num-cpus"
+
 # The quick tier (`scripts/test.sh --quick`, which PR CI runs): every package's unit tests, the
 # integration tests of the small crates, and pidroid-core's guard tests. The rest of pidroid-core's and
 # pidroid-cli's integration tests start agents and take about 70 min in all on a 2-vCPU runner, so they

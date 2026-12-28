@@ -4,7 +4,9 @@
 // the headers of every request so far. With the argument `large`, `demo` also holds 1500 files of text that does not
 // compress well, so its pack takes seconds of CPU to index. With `bomb`, `demo` also holds a file of 300 MiB of zeros,
 // and with `delta-bomb` one of 300 MiB sent as a small delta: either is under 1 MiB on the wire. With `largest`, a
-// repository `largest` is served too, whose pack has as many objects as PiDroid takes.
+// repository `largest` is served too, whose pack has as many objects as PiDroid takes, and with `hostile` a repository
+// `hostile`, whose small pack makes many large objects. With `files=N`, `demo` has a branch `many` of N small files, 20
+// to a folder; with `film`, a branch `film` with one file of 300 MB that does not compress.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -72,12 +74,44 @@ function addDeltaBomb(bare) {
   git(["update-ref", "refs/heads/main", commit]);
 }
 
+/** Adds the branch `name` to the bare repository `bare`: a commit of the files that `files` gives as `[path, content]`. */
+function addBranch(bare, name, files) {
+  const input = path.join(bare, "import");
+  const fd = fs.openSync(input, "w");
+  let text = `commit refs/heads/${name}\ncommitter F <f@example.com> 1700000000 +0000\ndata 1\nm\n`;
+  for (const [file, content] of files) {
+    fs.writeSync(fd, `${text}M 100644 inline ${file}\ndata ${content.length}\n`);
+    fs.writeSync(fd, content);
+    text = "\n";
+  }
+  fs.closeSync(fd);
+  const from = fs.openSync(input, "r");
+  execFileSync("git", ["-c", "core.bigFileThreshold=1m", "-c", "core.compression=0", "fast-import", "--quiet"], { cwd: bare, stdio: [from, "inherit", "inherit"] });
+  fs.closeSync(from);
+  fs.rmSync(input);
+}
+
+function* manyFiles(count) {
+  for (let i = 0; i < count; i++) {
+    const d = Math.floor(i / 20);
+    yield [`src/d${Math.floor(d / 40)}/e${d % 40}/file${i}.txt`, `file ${i} ${crypto.createHash("sha256").update(String(i)).digest("hex").slice(0, 40)}\n`];
+  }
+}
+
+/** What `name=` is followed by in the arguments. */
+const option = name => process.argv.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
+
+function finish(bare) {
+  if (process.argv.includes("delta-bomb")) addDeltaBomb(bare);
+  if (option("files")) addBranch(bare, "many", manyFiles(Number(option("files"))));
+  if (process.argv.includes("film")) addBranch(bare, "film", [["film.bin", crypto.randomBytes(300e6)]]);
+}
+
 /**
- * A pack of 1,500,000 objects and the commit in it: a commit of an empty tree, a wide tree of deltas that each make
+ * A pack of `objects` objects and the commit in it: a commit of an empty tree, a wide tree of deltas that each make
  * 4 MiB, and small blobs that all differ. Nothing refers to the blobs, which a client that only stores a pack does not see.
  */
-function largestPack() {
-  const objects = 1_500_000;
+function largestPack(objects) {
   const id = (type, bytes) => crypto.createHash("sha1").update(`${type} ${bytes.length}\0`).update(bytes).digest("hex");
   const header = (type, size) => {
     const out = [(type << 4) | (size & 15)];
@@ -143,14 +177,14 @@ function largestPack() {
   return { commit: id("commit", commit), pack: Buffer.concat([body, crypto.createHash("sha1").update(body).digest()]) };
 }
 
-/** Answers for the repository `largest`, as `git http-backend` would for a clone of its one commit. */
-function largestAnswer() {
-  const { commit, pack } = largestPack();
+/** Answers for the repository `name`, whose pack has `objects` objects, as `git http-backend` would for a clone of its one commit. */
+function packAnswer(name, objects) {
+  const { commit, pack } = largestPack(objects);
   const packet = b => Buffer.concat([Buffer.from((b.length + 4).toString(16).padStart(4, "0")), b]);
   const line = text => packet(Buffer.from(text));
   const flush = Buffer.from("0000");
   return (req, res) => {
-    if (!req.url.startsWith("/largest.git/")) return false;
+    if (!req.url.startsWith(`/${name}.git/`)) return false;
     if (req.method === "GET") {
       const caps = "shallow side-band-64k ofs-delta symref=HEAD:refs/heads/main";
       res.end(Buffer.concat([line("# service=git-upload-pack\n"), flush, line(`${commit} HEAD\0${caps}\n`), line(`${commit} refs/heads/main\n`), flush]));
@@ -167,8 +201,8 @@ function largestAnswer() {
 
 const server = await startGitServer({
   repos: ["demo"],
-  answer: process.argv.includes("largest") ? largestAnswer() : undefined,
-  finish: process.argv.includes("delta-bomb") ? addDeltaBomb : undefined,
+  answer: process.argv.includes("largest") ? packAnswer("largest", 1_500_000) : process.argv.includes("hostile") ? packAnswer("hostile", 200) : undefined,
+  finish,
   seed(work) {
     for (let i = 0; i < 300; i++) {
       const dir = path.join(work, "src", `module-${i % 15}`);

@@ -515,9 +515,8 @@ function guardedFs(fs, env, context, gitdir, op, writes): NodeFsPromises  // the
 - [x] Commit `Fetch through the git extension's own pack reader (pid-5sk5)`.
 
 Until Task 6, `add`, `remove`, `status` and `commit` load an index of any size as before (`TAKES_ANY_INDEX` in `iso.ts`).
-Until Task 5, a clone's checkout runs outside the large-job turn, and a file over 32 MiB fails with "A file in the repository
-is over 32 MB, too large for PiDroid to read." (`ObjectTooLarge`, which carries the object's id); Task 5 gives `checkout`,
-`merge` and `pull` the message of section 4, with the path.
+Task 5 adds to the design: a name that cannot be stored stays in the index, marked `skip-worktree` (index version 3), so
+that a commit keeps the file; the result has a `count` only when more than 100 names were skipped.
 
 ### Task 5: Clone
 
@@ -527,11 +526,11 @@ is over 32 MB, too large for PiDroid to read." (`ObjectTooLarge`, which carries 
 **Interfaces:** Consumes `ObjectStore`, `receivePack`. Produces
 `checkoutNew(env, context, store: ObjectStore, dir: string, commit: string, pace: Pace, report: Progress): Promise<{ skipped: string[] }>`.
 
-- [ ] Failing Node tests: `real_git_sees_a_clean_status` (modes 100644, 100755, 120000, 160000, empty repository, unborn
+- [x] Failing Node tests: `real_git_sees_a_clean_status` (modes 100644, 100755, 120000, 160000, empty repository, unborn
   branch, a tag as `ref`, `noCheckout`), `unsafe_names_fail_the_clone`, `names_that_cannot_be_stored_are_listed`,
   `names_that_differ_by_case_in_shared`, `an_unfinished_clone_is_named_and_replaced`,
   `progress_never_pauses_for_a_second` (all phases, in section 3's order).
-- [ ] Failing Rust tests in `git_tool.rs`, in the real runtime child, with the default heap:
+- [x] Failing Rust tests in `git_tool.rs`, in the real runtime child, with the default heap:
 
 ```rust
 clones_100_000_files                    // and 500,000 files, #[ignore] for the release: peak of the child under 200 MiB
@@ -541,8 +540,8 @@ a_full_disk_leaves_nothing              // data on a 64 MB tmpfs (skipped withou
 stop_ends_a_clone_in_each_phase         // within 2 s, and no folder left
 ```
 
-- [ ] Implement. Keep names in one byte array with offsets. Sort places with two typed arrays, not one float that packs both.
-- [ ] Run both. Expected: PASS. Commit `Check a clone out in pieces (pid-5sk5)`.
+- [x] Implement. Keep names in one byte array with offsets. Sort places with two typed arrays, not one float that packs both.
+- [x] Run both. Expected: PASS. Commit `Check a clone out in pieces (pid-5sk5)`.
 
 ### Task 6: Index: add, remove, status, commit
 

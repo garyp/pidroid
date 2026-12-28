@@ -28,6 +28,8 @@ const INDEX_PAGE = 16 << 10;
 const INDEX_PAGES = 16;
 /** An index's header and its table of counts by first byte. */
 const INDEX_HEAD = 8 + 1024;
+/** More than the size of a pack: `locate` gives the number of a pack times this, plus an offset in it. */
+const PACK_SPAN = 2 ** 42;
 /** The most matches an ambiguous short id is answered with. */
 const MAX_MATCHES = 20;
 
@@ -172,11 +174,51 @@ export class ObjectStore {
     });
   }
 
-  /** Gives the object `oid`, of any size, to what `start` makes for its type and size. */
-  stream(oid: string, start: Start): Promise<void> {
+  /**
+   * Gives the object `oid`, of any size, to what `start` makes for its type and size. A `place` that `locate` gave for it
+   * saves looking it up again.
+   */
+  stream(oid: string, start: Start, place = -1): Promise<void> {
     return this.turn(async () => {
-      const whole = await this.make(oid, start);
+      const whole = await this.make(oid, start, place);
       if (whole !== undefined) await start(whole.type, whole.bytes.length)(whole.bytes);
+    });
+  }
+
+  /** The size of the object `oid`, without making it. */
+  size(oid: string): Promise<number> {
+    return this.turn(async () => {
+      const place = await this.find(bytesOf(oid));
+      let size = 0;
+      if (place === undefined) {
+        // Told of the size, it reads no more.
+        const known = new Error();
+        await this.fromLoose(oid, (_, n) => {
+          size = n;
+          throw known;
+        }).catch(e => {
+          if (e !== known) throw e;
+        });
+        return size;
+      }
+      const file = await this.packFiles.get(`${place.pack.path}.pack`);
+      await headerAt(file, place.at);
+      if (header.type < OFS_DELTA) return header.size;
+      const at = place.at + header.end;
+      const raw = await file.read(at, Math.min(file.size, at + 256));
+      this.z.reset();
+      // A delta starts with the size of its base, and then that of its result.
+      const b = this.z.push(raw, 0, raw.length, 32);
+      let p = 0;
+      for (let number = 0; number < 2; number++) {
+        size = 0;
+        for (let m = 1, c = 128; c & 128; m *= 128) {
+          if (p === b.length) throw new PackError("a delta is cut off");
+          c = b[p++];
+          size += (c & 127) * m;
+        }
+      }
+      return size;
     });
   }
 
@@ -184,7 +226,7 @@ export class ObjectStore {
   locate(oid: Uint8Array): Promise<number> {
     return this.turn(async () => {
       const place = await this.find(oid);
-      return place === undefined ? -1 : place.pack.number * 2 ** 42 + place.at;
+      return place === undefined ? -1 : place.pack.number * PACK_SPAN + place.at;
     });
   }
 
@@ -341,9 +383,13 @@ export class ObjectStore {
   }
 
   /** The object `oid`: given back when it was made in memory, and else to what `start` makes. */
-  private async make(oid: string, start: Start): Promise<{ type: string; bytes: Uint8Array } | undefined> {
+  private async make(oid: string, start: Start, known = -1): Promise<{ type: string; bytes: Uint8Array } | undefined> {
     if (oid === EMPTY_TREE) return { type: "tree", bytes: new Uint8Array(0) };
     if (this.pace.due()) await this.pace.pause();
+    if (known >= 0) {
+      const pack = this.packs.find(p => p.number === Math.floor(known / PACK_SPAN));
+      if (pack !== undefined) return this.fromPack({ pack, at: known % PACK_SPAN }, start);
+    }
     const place = /^[0-9a-f]{40}$/.test(oid) ? await this.find(bytesOf(oid)) : undefined;
     if (place !== undefined) return this.fromPack(place, start);
     if (!(await this.isLoose(oid))) throw new git.Errors.NotFoundError(oid);

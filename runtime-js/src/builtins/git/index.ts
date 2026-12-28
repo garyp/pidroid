@@ -17,13 +17,15 @@ import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable
 import git from "isomorphic-git";
 import { fsFolderRequest, namedRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
 import { envFs, resolvePath, type NodeFsPromises } from "pidroid:files";
-import { must, Pages } from "./files.ts";
+import { checkoutNew } from "./checkout.ts";
+import { must, Pages, TooLarge } from "./files.ts";
 import { addKeepingSymlinks } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
 import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, Writes } from "./iso.ts";
-import { ObjectStore } from "./objects.ts";
-import { largeJob, Pace } from "./pace.ts";
+import { ObjectStore, ObjectTooLarge } from "./objects.ts";
+import { largeJob, Pace, repoTurns } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
+import { pathOf } from "./trees.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -280,6 +282,67 @@ async function gitFolder(env: ExecutionEnv, context: Context, dir: string): Prom
   return named === undefined ? path : resolvePath(named, dir);
 }
 
+/** The file in the git folder that is there until the clone is complete. */
+const UNFINISHED = "pidroid-clone";
+
+/** Whether `gitdir` is of a clone that did not finish. */
+async function isUnfinished(env: ExecutionEnv, context: Context, gitdir: string): Promise<boolean> {
+  return must(await env.exists(`${gitdir}/${UNFINISHED}`, context));
+}
+
+/**
+ * Runs `clone` in the folder `dir`, which is new, empty or has a clone that did not finish. When it fails or is stopped,
+ * what it made is removed: the folder if it was new, else what is in it.
+ */
+async function intoNewFolder<T>(env: ExecutionEnv, context: Context, dir: string, clone: () => Promise<T>): Promise<T> {
+  const mark = `${dir}/.git/${UNFINISHED}`;
+  const existing = must(await env.exists(dir, context));
+  if (existing) {
+    if (must(await env.fileInfo(dir, context)).kind !== "directory") throw new Refused(`${dir} exists and is not a folder; clone into an empty or new folder.`);
+    if (must(await env.listDir(dir, context)).length > 0) {
+      if (!must(await env.exists(mark, context))) throw new Refused(`${dir} already has files; clone into an empty or new folder.`);
+      must(await emptyDir(env, dir, context));
+    }
+  }
+  try {
+    // Made here with its missing parents, which isomorphic-git would make one by one outside the folder the call asked
+    // for.
+    must(await env.createDir(dir, { recursive: true }, context));
+    must(await env.writeFile(mark, "", context));
+    const result = await clone();
+    must(await env.remove(mark, { force: true }, context));
+    return result;
+  } catch (e) {
+    const cleanup = withoutAbortSignal(context);
+    const cleaned = existing ? await emptyDir(env, dir, cleanup) : await env.remove(dir, { recursive: true, force: true }, cleanup);
+    if (!cleaned.ok) {
+      const why = e instanceof Error ? e.message : String(e);
+      throw new Refused(`${why} The partial clone in ${dir} could not be removed: ${cleaned.error.message}`);
+    }
+    throw e;
+  }
+}
+
+/** The commands that write the files of a commit into the work tree. */
+const WRITES_FILES = new Set(["checkout", "merge", "pull", "fastForward", "cherryPick", "stash"]);
+
+/** `e` with the path of the file it is about, looked for in the commits that a command with `options` may write. */
+async function named(e: ObjectTooLarge, fs: { promises: NodeFsPromises; objects: ObjectStore }, dir: string, options: Record<string, any>, pace: Pace): Promise<Error> {
+  const roots: string[] = [];
+  const branch = options.ref ?? (await git.currentBranch({ fs, dir }).catch(() => undefined));
+  for (const ref of ["HEAD", "FETCH_HEAD", options.ours, options.oid, options.theirs, branch && `refs/remotes/${options.remote ?? "origin"}/${branch}`, options.ref]) {
+    if (typeof ref !== "string") continue;
+    try {
+      const oid = await git.expandOid({ fs, dir, oid: ref }).catch(() => git.resolveRef({ fs, dir, ref }));
+      roots.push((await git.readCommit({ fs, dir, oid })).commit.tree);
+    } catch {
+      // Not every one of them exists.
+    }
+  }
+  const path = await pathOf(fs.objects, roots, e.oid, pace);
+  return path === undefined ? e : new TooLarge(`${path} is over 32 MB. PiDroid can clone a file that large but not check it out later.`);
+}
+
 /** The bytes of the file at `path`, in pieces. */
 async function* fileBytes(env: ExecutionEnv, context: Context, path: string): AsyncGenerator<Uint8Array> {
   const piece = 256 << 10;
@@ -371,45 +434,40 @@ const tool = defineTool({
       const identity = IDENTITY[op] ?? [];
       const author = options.author ?? AGENT;
       for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;
+      const waiting = () => tell("Waiting for another git download", 0);
       if (op === "clone") {
         if (typeof options.url !== "string") return failure("clone needs args.url.");
         options.singleBranch ??= true;
         options.depth ??= 1;
-        const existing = await env.exists(dir, context);
-        if (!existing.ok) return failure(existing.error.message);
-        if (existing.value) {
-          const info = await env.fileInfo(dir, context);
-          if (!info.ok) return failure(info.error.message);
-          if (info.value.kind !== "directory") return failure(`${dir} exists and is not a folder; clone into an empty or new folder.`);
-          const entries = await env.listDir(dir, context);
-          if (!entries.ok) return failure(entries.error.message);
-          if (entries.value.length > 0) return failure(`${dir} already has files; clone into an empty or new folder.`);
-        }
-        // Made here with its missing parents, which isomorphic-git would make one by one outside the folder the
-        // call asked for.
-        const made = await env.createDir(dir, { recursive: true }, context);
-        if (!made.ok) return failure(made.error.message);
-        try {
-          await git.clone({ ...base, ...options } as any);
-        } catch (e) {
-          // Only what the clone made is removed: the folder if it was new, else the contents of the empty folder.
-          const cleanup = withoutAbortSignal(context);
-          const cleaned = existing.value ? await emptyDir(env, dir, cleanup) : await env.remove(dir, { recursive: true, force: true }, cleanup);
-          if (!cleaned.ok) {
-            const why = e instanceof Error ? e.message : String(e);
-            throw new Refused(`${why} The partial clone in ${dir} could not be removed: ${cleaned.error.message}`);
-          }
-          throw e;
-        }
-        const out = render(null);
-        return { output: [{ type: "text", text: out.text }] };
+        const clone = async (): Promise<unknown> => {
+          tell("Connecting", 0);
+          await git.clone({ ...base, ...options, noCheckout: true } as any);
+          if (options.noCheckout) return null;
+          const head = await git.resolveRef({ fs, dir, ref: "HEAD" }).catch(e => {
+            // The remote has no commit yet.
+            if (e instanceof git.Errors.NotFoundError) return undefined;
+            throw e;
+          });
+          if (head === undefined) return null;
+          const { commit } = await git.readCommit({ fs, dir, oid: head });
+          const { skipped, count } = await largeJob(signal, () => checkoutNew(env, context, objects, dir, commit.tree, pace, tell), waiting);
+          if (count === 0) return null;
+          return count > skipped.length ? { skipped, count } : { skipped };
+        };
+        const result = await repoTurns.run(gitdir, signal, () => intoNewFolder(env, context, dir, clone));
+        const out = render(result);
+        return { output: [{ type: "text", text: out.text }], ...(result === null ? {} : { details: out.json as any }) };
+      }
+      if (await isUnfinished(env, context, gitdir)) {
+        // One that is still under way ends first.
+        await repoTurns.run(gitdir, signal, async () => {});
+        if (await isUnfinished(env, context, gitdir)) return failure(`The clone in ${dir} did not finish. Clone it again.`);
       }
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
       if (needsIndexFirst(op, options)) await checkIndex(env, context, gitdir);
       if (op === "indexPack") {
         if (typeof options.filepath !== "string") return failure("indexPack needs args.filepath, the pack's path in the folder.");
         const pack = fileBytes(env, context, resolvePath(options.filepath, dir));
-        const waiting = () => tell("Waiting for another git download", 0);
         const made = await largeJob(signal, () => receive(pack).finally(() => pack.return(undefined)), waiting);
         const result = { packfile: made === undefined ? null : `${made.path.slice(gitdir.length + 1)}.pack`, objects: made?.objects ?? 0 };
         return { output: [{ type: "text", text: JSON.stringify(result) }], details: result };
@@ -424,7 +482,13 @@ const tool = defineTool({
           note = most < LOG_MAX ? "Only the newest 1,000 commits are shown. Pass `depth` for more." : "Only the newest 10,000 commits are shown.";
         }
         result = commits.slice(0, most);
-      } else result = await (git as any)[op]({ ...base, ...options });
+      } else {
+        result = await (git as any)[op]({ ...base, ...options }).catch(async (e: any) => {
+          // Several files at once fail in one error of isomorphic-git's.
+          const large = [e, ...(e?.errors ?? [])].find((x: unknown) => x instanceof ObjectTooLarge);
+          throw large !== undefined && WRITES_FILES.has(op) ? await named(large, fs, dir, options, pace) : e;
+        });
+      }
       const out = render(result);
       return {
         // First, so that it stays when the text is cut.
