@@ -171,6 +171,12 @@
 - `docs/CHANGELOG.md` is written only when a release is cut, never with each PR: see "Changelog" in
   `docs/release/checklist.md`.
 
+## Releases (owner, 2026-12-28)
+
+- The owner reviews the release notes once they are ready and before the release is finished.
+- Ask the owner to test on their phone only when that release has something specific that needs an on-device test.
+  Otherwise publish it without asking for a smoke test first. `docs/release/checklist.md` has the steps.
+
 ## Known limits (owner, 2026-12-26)
 
 - `docs/release/known-limits.md` lists only the major unresolved issues and the things that would surprise the user
