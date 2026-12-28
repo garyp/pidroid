@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T11:57:02Z
 type: chore
 priority: 3
-tags: [tooling]
+tags: [tooling, release-2-5]
 ---
 # Run CI on pushes to main
 

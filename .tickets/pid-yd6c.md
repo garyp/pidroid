@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T11:57:02Z
 type: task
 priority: 2
-tags: [docs, tooling]
+tags: [docs, tooling, release-2-5]
 ---
 # Start the release test round only after the last scoped change merges
 
@@ -16,3 +16,9 @@ tags: [docs, tooling]
 
 The checklist says when the full round may start.
 
+
+## Notes
+
+**2026-12-28T12:00:42Z**
+
+Product, 2026-12-28: P2; must be in before 2.5.0's release round.
