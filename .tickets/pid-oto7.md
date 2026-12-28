@@ -1,6 +1,6 @@
 ---
 id: pid-oto7
-status: in_progress
+status: closed
 deps: []
 links: [pid-xa82]
 created: 2026-12-28T10:34:21Z
