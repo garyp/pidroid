@@ -2118,7 +2118,10 @@ mod tests {
         let mut h = ConvHolder::default();
         h.merge_window(None, vec![user(1, "hi"), refused(2, pi), reminder(3)]);
         assert_eq!(h.snapshot().items[1].error.as_deref(), Some(pi));
-        assert_eq!(h.shown_failure(Some(failure.clone())), Some(failure.clone()));
+        assert_eq!(
+            h.shown_failure(Some(failure.clone())),
+            Some(failure.clone())
+        );
         let gone = Some("no_model: Model a/b is not available".to_string());
         assert_eq!(h.shown_failure(gone.clone()), gone);
         let mut h = ConvHolder::default();
