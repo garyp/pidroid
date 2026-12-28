@@ -180,7 +180,9 @@ therefore need a file environment; that goes into their design.
   how many and of what kind), or delete the extension and keep them. Kept items stay listed in Settings, where they
   can be deleted. Its waiting reviews are withdrawn.
 - A different extension installed later under the same name gets the kept items only after the user says yes on its
-  install card, which lists them.
+  install card, which lists them. Reading `/reviewed` is allowed by default, so this needs a rule of its own: kept
+  items of a deleted extension cannot be read by the runtime until the user says yes on that install card. After a
+  no they stay listed in Settings, still unreadable.
 
 ## 5. Kinds
 
