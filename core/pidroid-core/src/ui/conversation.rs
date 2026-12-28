@@ -2173,7 +2173,10 @@ mod tests {
         let mut h = ConvHolder::default();
         h.merge_window(None, vec![scheduled(1)]);
         let gone = Some("no_model: Model a/b is not available".to_string());
-        assert_eq!(h.shown_failure(gone).as_deref(), Some(MODEL_UNAVAILABLE_ROW));
+        assert_eq!(
+            h.shown_failure(gone).as_deref(),
+            Some(MODEL_UNAVAILABLE_ROW)
+        );
         let none = Some(format!("no_model: {NO_MODEL_CONFIGURED}"));
         assert_eq!(h.shown_failure(none).as_deref(), Some(row));
         let other = Some("model_error: 400".to_string());
@@ -2254,10 +2257,7 @@ mod tests {
         }
         assert_eq!(h.shown_failure(failure.clone()).as_deref(), Some(IN_ROW));
         let mut h = ConvHolder::default();
-        h.merge_window(
-            None,
-            vec![skipped(1), by(2, "7"), by(3, "7"), by(4, "9")],
-        );
+        h.merge_window(None, vec![skipped(1), by(2, "7"), by(3, "7"), by(4, "9")]);
         let items = h.snapshot().items;
         assert_eq!(items[2].error.as_deref(), Some(SKIPPED_ROW));
         assert_eq!(items[3].error.as_deref(), Some("fetch failed"));
