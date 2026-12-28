@@ -169,9 +169,9 @@ up unless the coordinator sees the core is quiet.
 | Step | What | Release | Security boundary |
 |---|---|---|---|
 | 0 | Less policy to move: one "waiting on you" mechanism (pid-fixt), one review (pid-qabj), named permissions replaced by paths | 2.5.0 and 2.6.0, already planned | Unchanged |
-| 0b | **A trial on a phone [T5]:** a confined QuickJS process answering one question next to the runtime, the script child and a local model. Start time and memory decide whether the plan works at all. Also: the interface written down, and 2.6.0's new core code (package store, shared review) placed on the side of the line it will live on | 2.6.0 | Unchanged |
+| 0b | **Measure the process we already have [T5].** The app already runs a second confined QuickJS process, the script child of code mode, so no special build is needed (owner, 2026-12-28). On an emulator, measure that process: start time, the time for one question and answer across the process boundary, and its memory beside the runtime. Limits named beforehand: start under 300 ms, one question and answer under 5 ms at the median, under 20 MB resident when idle. Use a release build; load a bundle of about the size policy will be (generated code is enough), since the script child starts nearly empty; measure the start both cold and right after a kill; report the slowest 5% as well as the median. A check on a phone follows only if a time is over a quarter of its limit or memory over half, since an emulator runs on server cores and does not show how Android reclaims memory under pressure. The case beside a local model waits until local models are in use. Also: the interface written down, and 2.6.0's new core code (package store, shared review) placed on the side of the line it will live on | 2.6.0 | Unchanged |
 | 1 | **The split in Rust:** kernel and policy crates, the interface of section 4, an owner for every table, kernel-drawn address lines, the recorded exchanges, the hostile-policy floor test, the hop measured | 2.7.0 | Unchanged |
-| 2 | **Security design review, then the trusted process:** the kernel starts a confined JavaScript process from a bundle shipped in the APK and signed with the release key; signature check, fail closed. First slice: `describe` and `notify` | 2.8.0 | Changes here (OD-13) |
+| 2 | **Security design review, then the trusted process:** the kernel starts a confined JavaScript process from a bundle shipped in the APK and signed with the release key; signature check, fail closed. First slice: `describe` and `notify`. Checked on a phone before this ships: whether Android kills the policy process in the background, for example during a scheduled run with the screen off, and what a request then costs | 2.8.0 | Changes here (OD-13) |
 | 3 | **Move the rest:** `decide`, `answer` and `ended` together, since each reads the rows the others write; then `check`, `restore`, `migrate`. A slice ships when the JavaScript passes the recorded exchanges, and its Rust is deleted in the same change. Adversarial review rerun before the release | 2.9.0 | As step 2 |
 | 4 | **Change the policy part from the phone:** the assistant proposes, the user sees the diff on a kernel screen and confirms; device key; downgrade refusal and fallback; offline (OD-34). A review of this path | 2.10.0 | As step 2 |
 
@@ -247,7 +247,12 @@ part.
 ## 12. Not verified
 
 - Nothing was run. The hop's cost, a second QuickJS process's start time and memory, and the policy crate's real size
-  are unknown until steps 0b and 1.
+  are unknown until steps 0b and 1. The three limits in step 0b are my judgment, not measured needs: the policy
+  process starts once with the app, a permission check happens on every file and network request, and the process
+  is idle most of the time.
+- Whether Android kills a long-lived policy process in the background. The script child lives for one script, so the
+  existing process cannot show this. If it is killed, every request waits for a cold start or is refused. It is
+  checked on a phone before step 2 ships, not before step 1.
 - How `ui/` separates into transport and content was not read in full. The reviewer did not read `mcp/`, `skills.rs`
   or `jsbuild/` beyond names and call sites, and nor did I for this revision.
 
@@ -259,7 +264,7 @@ part.
 | T2 | Eight questions instead of six: several requests per call, "would this be allowed", `ended`, Settings and Inbox answers, grants in words, `restore`. Facts come in the request. Live state stays in the kernel; policy remembers nothing. | 3, 4.1, 4.2 |
 | T3 | One `policy.db` with tables marked by owner, not two files. Policy only reads; replies carry row changes with a store revision. | 4.3 |
 | T4 | An allow is reused only for the same request, never from a Once answer. | 4.4 |
-| T5 | Proofs: crates and recorded exchanges kept; the suite in a Rust policy process replaced by encoding every message in tests. A phone trial of a second QuickJS process moved before step 1. | 4.5, 6 |
+| T5 | Proofs: crates and recorded exchanges kept; the suite in a Rust policy process replaced by encoding every message in tests. A measurement of a second QuickJS process moved before step 1; after the owner's question (2026-12-28) it measures the existing code mode process on an emulator, not a special phone build. | 4.5, 6 |
 | Second look | The address record's one-time fill at update and restore; revoking removes an address on the tap; what failing closed means per question; kernel tables refused in row changes and a limit on asking again; question 2 reworded. | 3.1, 4.1, 4.3, 11 |
 | T6 | Step 2 is not "text only". `decide`, `answer` and `ended` move together. Rules for fallback and for an update meeting an on-phone change. Owner questions reworded and one added. | 6, 7, 11 |
 
@@ -287,5 +292,5 @@ part.
 > part then moves into signed JavaScript ("We're not going to stop at just having 2 separate halves in Rust").
 > Recorded as owner decision 38, which amends decision 13 from the release that ships the first trusted JavaScript.
 > The design is docs/superpowers/specs/2026-12-28-trusted-side-design.md: the interface is drawn for the move, in
-> steps aimed at 2.6.0 (a phone trial) to 2.10.0, the split itself at 2.7.0. For the owner: the three questions in
+> steps aimed at 2.6.0 (a measurement of the existing code mode process) to 2.10.0, the split itself at 2.7.0. For the owner: the three questions in
 > its section 11.
