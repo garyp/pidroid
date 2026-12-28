@@ -6,19 +6,22 @@ links: []
 created: 2026-12-28T13:58:17Z
 type: bug
 priority: 2
-tags: [release-2-5, runtime-js]
+tags: [release-2-6, runtime-js]
 ---
-# Keep add, commit and status working on a repository with many files
+# Run git status, checkout, switch and pull on a repository of more than 10,000 files
 
-isomorphic-git parses the whole git index in one go. In a spike (desktop, default heap and CPU slice, 2026-12-28) add restarted the runtime at 10,000 files (5,000 worked), commit took 21 s at 10,000 and status failed at 60,000. Whether main behaves the same is not verified. Needs an index reader and writer that work in pieces. Related: pid-5sk5.
+The git tool refuses commands that load the whole index above 10,000 files (`MAX_INDEX_FILES` in runtime-js/src/builtins/git/iso.ts), because isomorphic-git parses it in one go and restarts the runtime at about 20,000. add, remove, commit, push and status of one file already read it in pieces (`git-index.ts`). Do the same for `statusMatrix` first, then for checkout, switch and pull. Design: docs/superpowers/plans/2026-12-28-git-packs-in-the-extension.md, section 4.
 
 ## Acceptance Criteria
 
-add, commit and status on a repository with 100,000 files finish or refuse with a message, without restarting the runtime.
-
+statusMatrix, checkout, merge and pull on a repository with 100,000 files finish without restarting the runtime, and the refusal and its entry in docs/release/known-limits.md go.
 
 ## Notes
 
 **2026-12-28T16:04:22Z**
 
 Product manager, 2026-12-28: P2. add, commit and push at any file count move into 2.5.0 (pid-5sk5, docs/superpowers/plans/2026-12-28-git-packs-in-the-extension.md, Tasks 6 and 7). What is left here lifts the refusal of whole-tree commands above 10,000 files. git status (statusMatrix) comes first, then checkout, switch and pull.
+
+**2026-12-28T20:55:51Z**
+
+2026-12-28: moves to 2.6.0. add, commit, status of one file and push work at any file count (98,000 files on an emulator). With 9,999 files and a 0.5 s CPU slice on a desktop, and 9,990 files on an emulator, statusMatrix, checkout, merge, pull and resetIndex all work, so the limit stays 10,000.
