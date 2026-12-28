@@ -34,6 +34,9 @@ migration. The bug-report export must redact it like the rest of the conversatio
 
 The feature is core (it needs the admission commit and the feed), in its own module `runtime-js/src/composer-sends.ts`.
 
+The `composer.pending.<conversation>` and `composer.held.<conversation>` settings keys in policy.db are stored data
+first shipped in 2.5.0 too: a later change to them needs a migration.
+
 ## What the UI is told
 
 The live feed carries, for the shown conversation, one row per entry of the document whose submission is not placed:
