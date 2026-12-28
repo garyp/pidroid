@@ -9,7 +9,7 @@ priority: 3
 parent: pid-sov5
 tags: [phase-10, android, security, owner]
 ---
-# Check on a phone that Android does not kill a long-lived policy process in the background
+# Check on a phone before the trusted JavaScript ships: start time, memory, and background kills of a long-lived process
 
 docs/superpowers/specs/2026-12-28-trusted-side-design.md, sections 6 (step 2) and 12: the code mode script process lives for one script, so it cannot show whether Android kills a long-lived confined process in the background, for example during a scheduled run with the screen off. If it is killed, every request waits for a cold start or is refused. Check this on a real phone before step 2 (the trusted JavaScript process) ships, aimed at 2.8.0; not needed now. Keep what the owner has to do small. If the owner tests a release on a phone before then anyway, the script process's start time there is a useful number at no extra cost, but nothing is asked of him for it.
 
@@ -23,3 +23,7 @@ Recorded on a phone before step 2 ships: whether the process survives in the bac
 **2026-12-28T20:40:00Z**
 
 From pid-kmjn: also measure the trusted process's start time and memory on the phone, loaded as stripped bytecode, against the table in docs/superpowers/spikes/2026-12-28-trusted-process-cost.md.
+
+**2026-12-28T20:41:15Z**
+
+2026-12-28: outcome of the emulator measurement (pid-kmjn, docs/superpowers/spikes/2026-12-28-trusted-process-cost.md), with 1 MB of code: cold start 88 ms (limit 300), one event and reply 0.29 ms (limit 5), memory 22.6 MiB by PSS (limit 20). By the thresholds named beforehand, memory is over its limit and the start is over a quarter of its limit, so both call for a check on a phone. The architect's reading: neither puts the plan in doubt, and the split in 2.7.0 does not wait. So this ticket measures three things on a phone before step 2 ships (2.8.0): start time; memory (PSS) with a bundle of realistic size; and whether Android kills a long-lived process in the background. It also tries stripped bytecode, which is unmeasured and the obvious way to bring memory down. Still nothing is asked of the owner for it now.
