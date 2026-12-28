@@ -4830,6 +4830,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pidroid-gitpack"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "gix-hash",
+ "proptest",
+ "rustix",
+ "sha1",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pidroid-runtime"
 version = "0.0.0"
 dependencies = [

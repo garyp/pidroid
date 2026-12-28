@@ -2,7 +2,8 @@
 //!
 //! `pidroid-runtime` (the JS runtime, its shims, the boundary encoding and the agent bundle) runs
 //! in an isolated process of its own, so it must never link `pidroid-core`, as `pidroid-codemode`
-//! must not (`core/codemode/Cargo.toml`).
+//! must not (`core/codemode/Cargo.toml`). `pidroid-gitpack`, which parses packs from remote servers, must not either,
+//! so that it can move to such a process.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -10,10 +11,19 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Rust keeps `pidroid-core` out of `pidroid-runtime`'s resolved dependency graph, directly or
-/// through any other crate, on every target.
 #[test]
 fn runtime_crate_never_depends_on_core() {
+    never_depends_on_core("pidroid-runtime");
+}
+
+#[test]
+fn gitpack_never_depends_on_core() {
+    never_depends_on_core("pidroid-gitpack");
+}
+
+/// Checks that `pidroid-core` is not in the crate's resolved dependency graph, directly or through any other crate, on
+/// every target.
+fn never_depends_on_core(krate: &str) {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml");
     let out = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--manifest-path"])
@@ -54,16 +64,16 @@ fn runtime_crate_never_depends_on_core() {
         .collect();
     let root = name_of
         .iter()
-        .find(|(_, name)| **name == "pidroid-runtime")
+        .find(|(_, name)| **name == krate)
         .map(|(id, _)| *id)
-        .expect("the workspace has pidroid-runtime");
+        .unwrap_or_else(|| panic!("the workspace has no {krate}"));
     let mut seen = HashSet::from([root]);
     let mut todo = vec![root];
     while let Some(id) = todo.pop() {
         for dep in &deps[id] {
             assert_ne!(
                 name_of[dep], "pidroid-core",
-                "pidroid-runtime depends on pidroid-core (through {})",
+                "{krate} depends on pidroid-core (through {})",
                 name_of[id]
             );
             if seen.insert(dep) {
@@ -71,7 +81,7 @@ fn runtime_crate_never_depends_on_core() {
             }
         }
     }
-    assert!(seen.len() > 1, "pidroid-runtime resolved no dependencies");
+    assert!(seen.len() > 1, "{krate} resolved no dependencies");
 }
 
 /// The runtime reports the Pi Durable version `runtime-js/package.json` pins, read at build time
