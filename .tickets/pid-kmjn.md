@@ -28,3 +28,7 @@ The three numbers recorded from an emulator against their limits, with a yes or 
 **2026-12-28T19:11:23Z**
 
 2026-12-28, from the design's reviewer (spec section 6 step 0b, already in the committed spec): use a release build; load a bundle of about the size the policy code will be (generated code is enough), because the script process starts nearly empty and would look too good; measure the start both cold and right after a kill; report the slowest 5% as well as the median. A phone check follows if a time is over a quarter of its limit, or memory over half its limit (this replaces 'over half' for the two times).
+
+**2026-12-28T19:43:00Z**
+
+2026-12-28: runs now, during 2.5.0; it changes no shipped code. Stays tagged 2.6.0.
