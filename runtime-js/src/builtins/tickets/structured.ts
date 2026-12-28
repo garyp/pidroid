@@ -44,12 +44,10 @@ const related = () => obj({ id: str(), status: str(), title: str(), malformed: o
 const treeRow = () => obj({ id: str(), status: str(), title: str(), depth: int(), lead: str(), ...rowFlags() });
 const skippedFile = () => obj({ file: str(), reason: str(), ...rowFlags() });
 
-export const listOutput = obj({
-  tickets: opt(arr(view(), { description: "Every view but cycles." })),
-  cycles: opt(arr(cycle(), { description: "The cycles view." })),
-  skipped: arr(skippedFile()),
-  truncated: listTruncated(),
-});
+export const listOutput = union([
+  obj({ mode: lit("tickets"), tickets: arr(view()), skipped: arr(skippedFile()), truncated: listTruncated() }),
+  obj({ mode: lit("cycles"), cycles: arr(cycle()), skipped: arr(skippedFile()), truncated: listTruncated() }),
+]);
 
 export const showOutput = union([
   obj({

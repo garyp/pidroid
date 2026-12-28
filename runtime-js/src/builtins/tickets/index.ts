@@ -123,11 +123,14 @@ function jsonRows(rows: unknown[], skipped: Listing["skipped"]): string {
 }
 
 /** A listing as a script gets it. `left` says that rows are missing before the caps apply. */
-function listValue(key: "tickets" | "cycles", rows: readonly object[], skipped: Listing["skipped"], left: boolean): ListOutput {
+function listValue(mode: ListOutput["mode"], rows: readonly object[], skipped: Listing["skipped"], left: boolean): ListOutput {
   const budget = rowBudget();
-  const listed = budget.take(key === "tickets" ? (rows as View[]).map(scriptView) : rows);
+  const listed = budget.take(mode === "tickets" ? (rows as View[]).map(scriptView) : rows);
   const files = budget.take<ListOutput["skipped"][number]>(skippedEntries(skipped));
-  return { [key]: listed, skipped: files, truncated: left || budget.truncated };
+  const rest = { skipped: files, truncated: left || budget.truncated };
+  return mode === "tickets"
+    ? { mode, tickets: listed as Extract<ListOutput, { mode: "tickets" }>["tickets"], ...rest }
+    : { mode, cycles: listed as Extract<ListOutput, { mode: "cycles" }>["cycles"], ...rest };
 }
 
 /** The listing, then a line for each ticket file it left out because its frontmatter is malformed. */

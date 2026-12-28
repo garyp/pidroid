@@ -30,4 +30,4 @@ The github tool is done: structuredOutput tagged by mode ('pullRequest' | 'openP
 
 **2026-12-28T19:54:44Z**
 
-The ticket tools are done: ticket_list gives {tickets|cycles, skipped, truncated}; ticket_show is tagged by mode ('ticket' | 'tree' | 'body'). Only git remains.
+The ticket tools are done: ticket_list is tagged by mode ('tickets' | 'cycles'), each with skipped and truncated; ticket_show is tagged by mode ('ticket' | 'tree' | 'body'). Only git remains.

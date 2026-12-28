@@ -315,7 +315,7 @@ test("list_gives_a_script_the_rows_of_every_view_whether_or_not_json_is_asked", 
   const plain = await list(dir);
   assert.ok(plain.text.startsWith("a-1      [open] - Alpha\nb-1      [open] - Beta <- [a-1]\nSkipped .tickets/bad-1.md: "), plain.text);
   const { skipped, ...rest } = plain.structured;
-  assert.deepEqual(rest, { tickets: [a, b], truncated: false });
+  assert.deepEqual(rest, { mode: "tickets", tickets: [a, b], truncated: false });
   assert.deepEqual(skipped.map(s => s.file), [".tickets/bad-1.md"]);
   assert.match(skipped[0].reason, /^malformed frontmatter: /);
   const json = await list(dir, { json: true });
@@ -330,14 +330,14 @@ test("list_gives_a_script_the_rows_of_every_view_whether_or_not_json_is_asked", 
   assert.deepEqual((await list(dir, { view: "ready" })).structured.tickets, [a]);
   assert.deepEqual((await list(dir, { view: "closed" })).structured.tickets, []);
   const none = (await list(dir, { view: "cycles" })).structured;
-  assert.deepEqual([none.cycles, none.tickets, none.truncated, none.skipped.length], [[], undefined, false, 1]);
+  assert.deepEqual([none.mode, none.cycles, none.tickets, none.truncated, none.skipped.length], ["cycles", [], undefined, false, 1]);
 });
 
 test("list_gives_cycles_under_their_own_key_and_the_json_text_is_unchanged", async () => {
   const dir = "/files/s-cycle";
   seed(dir, { "a-1": file("a-1", "A", ["status: open", "deps: [b-1]"]), "b-1": file("b-1", "B", ["status: open", "deps: [a-1]"]) });
   const cycles = [{ path: ["a-1", "b-1", "a-1"], members: ["a-1", "b-1"] }];
-  assert.deepEqual((await list(dir, { view: "cycles" })).structured, { cycles, skipped: [], truncated: false });
+  assert.deepEqual((await list(dir, { view: "cycles" })).structured, { mode: "cycles", cycles, skipped: [], truncated: false });
   assert.equal((await list(dir, { view: "cycles", json: true })).text, JSON.stringify({ tickets: cycles, skipped: [] }));
 });
 
@@ -538,8 +538,10 @@ test("a_code_mode_script_reads_fields_from_ticket_list_and_ticket_show", async (
   const dir = "/files/s-script";
   seed(dir, { "a-1": file("a-1", "Alpha"), "b-1": file("b-1", "Beta", ["status: open", "deps: [a-1]"], "\nMore.\n") });
   const out = await script(`
-    const { tickets, truncated } = await tools.ticket_list({ dir: "${dir}", view: "blocked" });
-    text([tickets[0].id, tickets[0].blockedBy[0], truncated].join(" "));
+    const { mode, tickets, truncated } = await tools.ticket_list({ dir: "${dir}", view: "blocked" });
+    text([mode, tickets[0].id, tickets[0].blockedBy[0], truncated].join(" "));
+    const found = await tools.ticket_list({ dir: "${dir}", view: "cycles" });
+    text([found.mode, found.cycles.length, "tickets" in found].join(" "));
     const shown = await tools.ticket_show({ dir: "${dir}", id: tickets[0].id });
     text([shown.mode, shown.ticket.title, shown.blockers[0].title].join(" "));
     const { body } = await tools.ticket_show({ dir: "${dir}", id: "b-1", body: true });
@@ -550,7 +552,8 @@ test("a_code_mode_script_reads_fields_from_ticket_list_and_ticket_show", async (
       text("caught " + e.message);
     }
   `);
-  assert.match(out, /b-1 a-1 false/);
+  assert.match(out, /tickets b-1 a-1 false/);
+  assert.match(out, /cycles 0 false/);
   assert.match(out, /ticket Beta Alpha/);
   assert.match(out, /body More\./);
   assert.match(out, /caught Error: ticket 'nope' not found/);
