@@ -6,6 +6,10 @@
 //   taps the notification, within 7 days).
 // - `report`: waits for the agent's reply (at most a day) and posts the start of it as a notification.
 //
+// A prompt due while the phone is offline is held: the deliver phase sleeps and looks again (`hold.ts`), and the
+// conversation says it is waiting. Held or not, a prompt more than 24 hours past due that finds no network is
+// delivered marked `skipped`, so that its run fails and can be retried (`scheduled-failure.ts` says it was skipped).
+//
 // A schedule whose due work starts more than five minutes after its due time (the app was stopped, the phone was off,
 // Android delayed the alarm) says so: the reminder's text gets a "shown late" line, the entries carry `lateMs`, the
 // delivered prompt tells the agent, and the item's note says `ran late`.
@@ -22,6 +26,7 @@ import { BACKGROUND_WAIT_MS, unlistedModel } from "../../model-wait.ts";
 import { lacksProvider } from "../../scheduled-failure.ts";
 import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND } from "../../ui-feed.ts";
 import { Cancel, Schedules, type ScheduleItem, type ScheduleTaskInput } from "./doc.ts";
+import { HOLD_WINDOW, holdPause, reachable } from "./hold.ts";
 import { dueShort, LATE_AFTER_MS, localText } from "./time.ts";
 
 declare const crypto: { getRandomValues<T extends Uint8Array>(a: T): T };
@@ -33,12 +38,16 @@ type Phase =
    * `unshown`: the `on_open` reminder could not be posted, so the prompt goes now and says so. `lateMs`: the prompt goes
    * right after a late due phase (not after the user's tap), by that much.
    */
-  | { phase: "deliver"; unshown?: boolean; lateMs?: number }
-  | { phase: "report" };
+  | { phase: "deliver"; unshown?: boolean; lateMs?: number; held?: number }
+  | { phase: "report"; skipped?: boolean };
 
 export const SCHEDULE_TASK = "pidroid.schedule";
 
 const DAY = 86_400_000;
+/** The line the conversation shows, once, while a run waits for a network. */
+const WAITING_LINE = "Waiting for a connection to run this.";
+/** The item's note while it waits. */
+const WAITING_NOTE = "waiting for a connection";
 /** How long an `on_open` schedule waits for the user's tap. */
 const OPEN_WINDOW = 7 * DAY;
 /** How long a reporting schedule waits for the agent's reply. */
@@ -61,8 +70,10 @@ export function deliveryText(
   input: Pick<ScheduleTaskInput, "label" | "prompt" | "report">,
   unshown = false,
   late?: string,
+  offline = false,
 ): string {
-  const lateness = late === undefined ? "" : `\n\nThis was due at ${late} and is running late because PiDroid wasn't running then.`;
+  const why = offline ? "the phone was offline" : "PiDroid wasn't running";
+  const lateness = late === undefined ? "" : `\n\nThis was due at ${late} and is running late because ${why} then.`;
   const missed = unshown
     ? "\n\nThe reminder notification for this action couldn't be shown, so the user hasn't seen it. Tell them about it in your reply."
     : "";
@@ -134,6 +145,16 @@ function patched(items: readonly ScheduleItem[], scheduleId: string, patch: Part
     if (entry.id !== scheduleId) return entry;
     const note = [entry.note, patch.note].filter(n => n !== undefined).join("; ");
     return { ...entry, ...patch, ...(note === "" ? {} : { note }) };
+  });
+}
+
+/** `items` with `notes` taken off the schedule's note. */
+function without(items: readonly ScheduleItem[], scheduleId: string, notes: readonly string[]): ScheduleItem[] {
+  return items.map(entry => {
+    if (entry.id !== scheduleId || entry.note === undefined) return entry;
+    const note = entry.note.split("; ").filter(n => !notes.includes(n)).join("; ");
+    const { note: _note, ...rest } = entry;
+    return note === "" ? rest : { ...rest, note };
   });
 }
 
@@ -240,11 +261,47 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
       const { input } = task;
       const wake = task.state.wake;
       const handle = await runtime.conversation(runtime.conversationId, context);
-      const { lateMs } = task.state.checkpoint;
-      const late = lateMs === undefined ? undefined : await localText(input.dueAt);
+      const { held, unshown } = task.state.checkpoint;
       const cancelled = wake?.reason === "signal" && wake.signal === Cancel.name;
+      // The user's tap: they are there, so the prompt goes whatever the network does.
+      const tapped = wake?.reason === "signal" && !cancelled;
+      // An `on_open` wait that ran out. A hold's pause that ran out is just the time to look again.
+      const unopened = wake?.reason === "expired" && held === undefined;
+
+      const looked = runtime.now();
+      const online = cancelled || unopened || tapped || (await reachable(runtime, runtime.conversationId, context));
+      const expired = looked >= input.dueAt + HOLD_WINDOW;
+      if (!online && !expired) {
+        return runtime.commit(async tx => {
+          const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
+          if (item?.status !== "pending") return ended(item);
+          if (held === undefined) {
+            if (handle !== undefined) {
+              await handle.admit(tx, {
+                type: "write",
+                entry: { kind: SCHEDULED_NOTICE_KIND, data: { ...entryData(input, false), message: WAITING_LINE } },
+              });
+            }
+            doc.items = patched(doc.items, input.scheduleId, { note: WAITING_NOTE });
+          }
+          const looks = held ?? 0;
+          return {
+            status: "sleeping",
+            // A key of its own for each pause: a pause that ran out expired the one before it.
+            signals: [Cancel.key(`cancel-hold-${looks}`)],
+            until: Math.min(runtime.now() + holdPause(looks), input.dueAt + HOLD_WINDOW),
+            checkpoint: { ...task.state.checkpoint, held: looks + 1 },
+          };
+        }, context);
+      }
+
+      const skipped = !online;
+      // A run that waited here is late by the time it goes, not by the time it was due.
+      const lateMs = held === undefined && !skipped ? task.state.checkpoint.lateMs : lateBy(input.dueAt, looked);
+      const late = lateMs === undefined ? undefined : await localText(input.dueAt);
+      const due = held === undefined || skipped ? undefined : await dueShort(input.dueAt, looked);
       // Whatever the wait finds, the prompt goes: a run that ends for want of its model is in the conversation to retry.
-      if (!cancelled && wake?.reason !== "expired") {
+      if (!cancelled && !unopened && !skipped) {
         await unlistedModel(runtime, runtime.conversationId, BACKGROUND_WAIT_MS, context);
       }
       await runtime.commit(async tx => {
@@ -254,7 +311,7 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
           return { status: "terminal", outcome: { status: "aborted", reason: "cancelled" } };
         }
         const now = runtime.now();
-        if (wake?.reason === "expired") {
+        if (unopened) {
           doc.items = patched(doc.items, input.scheduleId, { status: "done", finishedAt: now, note: "not opened" });
           return { status: "terminal", outcome: { status: "completed", result: {} } };
         }
@@ -266,17 +323,28 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
         await handle.admit(tx, {
           type: "input",
           requestId: `sched:${task.id}:1`,
-          content: deliveryText(input, task.state.checkpoint.unshown === true, late),
+          content: deliveryText(input, unshown === true, late, held !== undefined),
           whenBusy: "followUp",
           onAbort: "keep",
-          entry: { kind: SCHEDULED_INPUT_KIND, data: entryData(input, false, lateMs) },
+          entry: {
+            kind: SCHEDULED_INPUT_KIND,
+            data: {
+              ...entryData(input, false, lateMs),
+              ...(due === undefined ? {} : { due }),
+              ...(skipped ? { skipped: true } : {}),
+            },
+          },
           ...(input.report ? { notify: { taskId: task.id, key: "settled" } } : {}),
         });
+        // A skipped run did not "run late".
+        doc.items = without(doc.items, input.scheduleId, skipped ? [WAITING_NOTE, "ran late"] : [WAITING_NOTE]);
+        const note = skipped ? "skipped: offline" : held !== undefined && lateMs !== undefined ? "ran late" : undefined;
+        const joined = note !== undefined && item.note?.split("; ").includes(note) !== true ? { note } : {};
         if (!input.report) {
-          doc.items = patched(doc.items, input.scheduleId, { status: "done", finishedAt: now });
+          doc.items = patched(doc.items, input.scheduleId, { status: "done", finishedAt: now, ...joined });
           return { status: "terminal", outcome: { status: "completed", result: {} } };
         }
-        doc.items = patched(doc.items, input.scheduleId, { status: "running" });
+        doc.items = patched(doc.items, input.scheduleId, { status: "running", ...joined });
         // A failed run settles its own inputs `unanswered`, but an input queued behind another run's failure stays queued
         // (`afterFailedRun: "keep"`) until a later run places it, so the wait has a deadline.
         return {
@@ -285,7 +353,7 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
           // waits' deadlines expired "cancel" and "cancel-open".
           signals: [SubmissionSettled.key("settled"), Cancel.key("cancel-report")],
           until: now + REPORT_WINDOW,
-          checkpoint: { phase: "report" },
+          checkpoint: { phase: "report", ...(skipped ? { skipped: true } : {}) },
         };
       }, context);
     },
@@ -313,7 +381,11 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
         status = "failed";
         note = settled.value.status === "unanswered" ? settled.value.reason : undefined;
         // A run refused for want of a model provider has its own notification (`scheduled-failure.ts`).
-        const told = note !== undefined && (await lacksProvider(note, runtime.conversationId, runtime, context));
+        // So does a run skipped for want of a network.
+        const told =
+          note !== undefined &&
+          ((task.state.checkpoint.skipped === true && note !== "aborted") ||
+            (await lacksProvider(note, runtime.conversationId, runtime, context)));
         text = told ? undefined : `"${input.label}" didn't finish.`;
       } else {
         status = "failed";

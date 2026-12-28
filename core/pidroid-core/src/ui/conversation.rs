@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::host_args::{self, lenient};
 use crate::models::{clean_model_name, valid_model_id, THINKING_LEVELS};
-use crate::ui::inbox::NO_PROVIDER_ROW;
+use crate::ui::inbox::{MODEL_UNAVAILABLE_ROW, NO_PROVIDER_ROW, SKIPPED_ROW};
 use crate::vfs::path::check_folder;
 
 /// `Number.MAX_SAFE_INTEGER`: the most a runtime-reported `truncatedBytes` counts for.
@@ -98,6 +98,10 @@ pub enum FeedEntry {
         /// A `scheduled` reminder that fired: it starts no run.
         #[serde(default)]
         reminder: bool,
+        /// A `scheduled` action delivered past its hold with no network: its run is expected
+        /// to fail, and says it was skipped.
+        #[serde(default)]
+        skipped: bool,
         /// The extension whose `sendUserMessage` the turn is (`origin` `extension`). Cleaned
         /// and cut to 64 characters by [`FeedEntry::cap`].
         #[serde(default)]
@@ -390,24 +394,48 @@ struct ConversationsPush {
 /// The `UiLive::failure` of a failed run whose row says why: the UI offers Retry and adds no line.
 const IN_ROW: &str = "no_provider";
 
+/// Durable's `no_model` detail for a conversation with no model at all.
+const NO_MODEL_CONFIGURED: &str = "No model is configured";
+
 /// How pi-ai's error for a request to a provider without auth starts (`dist/models.js`).
 const NOT_CONFIGURED: &str = "Provider is not configured: ";
 
-/// Whether the newest user-side turn of `entries` is a scheduled one. A reminder that fired
-/// starts no run, so it is no turn.
-fn is_scheduled_turn(entries: &[FeedEntry]) -> bool {
-    entries
-        .iter()
-        .rev()
-        .find_map(|e| match e {
+/// The user-side turn an answer belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Other,
+    Scheduled,
+    /// A scheduled one skipped for want of a network, not answered yet.
+    Skipped,
+}
+
+impl Turn {
+    fn of(origin: Option<&str>, skipped: bool) -> Self {
+        match (origin, skipped) {
+            (Some("scheduled"), true) => Turn::Skipped,
+            (Some("scheduled"), false) => Turn::Scheduled,
+            _ => Turn::Other,
+        }
+    }
+}
+
+/// The newest user-side turn of `entries`. A reminder that fired starts no run, so it is no
+/// turn. A skipped turn whose run failed and was tried again is a scheduled one like any other.
+fn last_turn(entries: &[FeedEntry]) -> Turn {
+    let mut failed = 0;
+    for e in entries.iter().rev() {
+        match e {
+            FeedEntry::Assistant { error: Some(_), .. } => failed += 1,
             FeedEntry::User {
                 reminder: false,
                 origin,
+                skipped,
                 ..
-            } => Some(origin.as_deref() == Some("scheduled")),
-            _ => None,
-        })
-        .unwrap_or(false)
+            } => return Turn::of(origin.as_deref(), *skipped && failed <= 1),
+            _ => {}
+        }
+    }
+    Turn::Other
 }
 
 /// `s`'s first 64 characters, for an error text.
@@ -1261,18 +1289,24 @@ impl ConvHolder {
     }
 
     /// The run failure shown under the transcript (`UiLive::failure`). For a scheduled run with
-    /// no usable provider: [`IN_ROW`] when its row says it ([`ConvHolder::snapshot`]), and the row's
-    /// words when the model is gone, which leaves no row.
+    /// no usable provider, or skipped for want of a network: [`IN_ROW`] when its row says it
+    /// ([`ConvHolder::snapshot`]), and the row's words when there is no row, as for a model that
+    /// is not listed.
     pub fn shown_failure(&self, failure: Option<String>) -> Option<String> {
         let failure = failure?;
-        if !is_scheduled_turn(&self.entries) {
-            return Some(failure);
-        }
-        match failure.split_once(": ") {
-            Some(("model_error", detail)) if detail.starts_with(NOT_CONFIGURED) => {
+        match (last_turn(&self.entries), failure.split_once(": ")) {
+            (Turn::Other, _) => Some(failure),
+            (Turn::Skipped, Some(("model_error", _))) => Some(IN_ROW.to_owned()),
+            (Turn::Skipped, Some(("no_model", _))) => Some(SKIPPED_ROW.to_owned()),
+            (Turn::Scheduled, Some(("model_error", detail)))
+                if detail.starts_with(NOT_CONFIGURED) =>
+            {
                 Some(IN_ROW.to_owned())
             }
-            Some(("no_model", _)) => Some(NO_PROVIDER_ROW.to_owned()),
+            (Turn::Scheduled, Some(("no_model", NO_MODEL_CONFIGURED))) => {
+                Some(NO_PROVIDER_ROW.to_owned())
+            }
+            (Turn::Scheduled, Some(("no_model", _))) => Some(MODEL_UNAVAILABLE_ROW.to_owned()),
             _ => Some(failure),
         }
     }
@@ -1324,8 +1358,8 @@ impl ConvHolder {
             }
         }
         let mut items = Vec::with_capacity(shown.len());
-        // Whether the user-side turn being answered is a scheduled one.
-        let mut scheduled = is_scheduled_turn(&self.entries[..start]);
+        // The user-side turn being answered.
+        let mut turn = last_turn(&self.entries[..start]);
         for (i, e) in shown.iter().enumerate() {
             match e {
                 FeedEntry::User {
@@ -1333,6 +1367,7 @@ impl ConvHolder {
                     text,
                     origin,
                     reminder,
+                    skipped,
                     ext,
                     skill,
                     template,
@@ -1340,7 +1375,7 @@ impl ConvHolder {
                     ..
                 } => {
                     if !reminder {
-                        scheduled = origin.as_deref() == Some("scheduled");
+                        turn = Turn::of(origin.as_deref(), *skipped);
                     }
                     items.push(UiItem {
                         key: id.clone(),
@@ -1385,13 +1420,17 @@ impl ConvHolder {
                             truncated_bytes: 0,
                         });
                     }
-                    // pi-ai's words for a provider without auth, in a scheduled run's row.
-                    let error = &error.as_ref().map(|message| {
-                        if scheduled && message.starts_with(NOT_CONFIGURED) {
-                            NO_PROVIDER_ROW.to_owned()
-                        } else {
-                            message.clone()
+                    // In a scheduled run's row, PiDroid's words for a skipped run's error and
+                    // for pi-ai's about a provider without auth.
+                    let error = &error.as_ref().map(|message| match turn {
+                        Turn::Skipped => {
+                            turn = Turn::Scheduled;
+                            SKIPPED_ROW.to_owned()
                         }
+                        Turn::Scheduled if message.starts_with(NOT_CONFIGURED) => {
+                            NO_PROVIDER_ROW.to_owned()
+                        }
+                        _ => message.clone(),
                     });
                     let mut own = e.truncated();
                     if !(text.is_empty() && error.is_none() && !tool_calls.is_empty()) {
@@ -1609,6 +1648,7 @@ mod tests {
             text: text.into(),
             origin: None,
             reminder: false,
+            skipped: false,
             ext: None,
             skill: None,
             template: None,
@@ -2104,7 +2144,9 @@ mod tests {
         let mut h = ConvHolder::default();
         h.merge_window(None, vec![scheduled(1)]);
         let gone = Some("no_model: Model a/b is not available".to_string());
-        assert_eq!(h.shown_failure(gone).as_deref(), Some(row));
+        assert_eq!(h.shown_failure(gone).as_deref(), Some(MODEL_UNAVAILABLE_ROW));
+        let none = Some(format!("no_model: {NO_MODEL_CONFIGURED}"));
+        assert_eq!(h.shown_failure(none).as_deref(), Some(row));
         let other = Some("model_error: 400".to_string());
         assert_eq!(h.shown_failure(other.clone()), other);
         // A reminder that fires is no turn: what failed before it is still what failed.
@@ -2132,6 +2174,45 @@ mod tests {
         h.merge_window(None, vec![scheduled(1), user(2, "hi"), refused(3, pi)]);
         assert_eq!(h.snapshot().items[2].error.as_deref(), Some(pi));
         assert_eq!(h.shown_failure(Some(failure.clone())), Some(failure));
+    }
+
+    #[test]
+    fn a_run_skipped_offline_says_so_and_not_the_requests_error() {
+        let skipped = |id| {
+            let mut e = user(id, "Scheduled: Check");
+            if let FeedEntry::User {
+                origin, skipped, ..
+            } = &mut e
+            {
+                *origin = Some("scheduled".into());
+                *skipped = true;
+            }
+            e
+        };
+        let refused = |id| {
+            let mut e = answer(id, "");
+            if let FeedEntry::Assistant { error, .. } = &mut e {
+                *error = Some("fetch failed".into());
+            }
+            e
+        };
+        let failure = Some("model_error: fetch failed".to_string());
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![skipped(1), refused(2)]);
+        assert_eq!(h.snapshot().items[1].error.as_deref(), Some(SKIPPED_ROW));
+        assert_eq!(h.shown_failure(failure.clone()).as_deref(), Some(IN_ROW));
+        // No row for a model that was never listed: the line says it.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![skipped(1)]);
+        let gone = Some("no_model: Model a/b is not available".to_string());
+        assert_eq!(h.shown_failure(gone).as_deref(), Some(SKIPPED_ROW));
+        // A Retry that fails says why it failed.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![skipped(1), refused(2), refused(3)]);
+        let items = h.snapshot().items;
+        assert_eq!(items[1].error.as_deref(), Some(SKIPPED_ROW));
+        assert_eq!(items[2].error.as_deref(), Some("fetch failed"));
+        assert_eq!(h.shown_failure(failure.clone()), failure);
     }
 
     #[test]

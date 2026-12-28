@@ -1,6 +1,7 @@
 package app.pidroid.core
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Looper
 import app.pidroid.DebugHooks
 import app.pidroid.anytype.AnytypeHost
@@ -46,6 +47,13 @@ class HostBridge(context: Context) {
     fun applyWake(service: Boolean, wakelockMs: Long, alarmAtMs: Long) {
         Waker.apply(context, service, wakelockMs, alarmAtMs)
     }
+
+    /**
+     * Whether the phone has an active network. Not whether it reaches the internet: a model on
+     * the local network needs none.
+     */
+    fun isOnline(): Boolean =
+        context.getSystemService(ConnectivityManager::class.java).activeNetwork != null
 
     /** While a boot is unsettled: keeps an alarm armed by [atMs] ([Waker.backstop]). */
     fun backstopAlarm(atMs: Long) {

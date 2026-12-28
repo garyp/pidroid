@@ -4,6 +4,8 @@
 
     <!-- Egress to the model provider (and, in the debug build, the in-app mock on 127.0.0.1). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Whether there is a network (HostBridge.isOnline): a scheduled run due offline waits. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The lifecycle (spec §7.1): the specialUse foreground service, the wakelock, the exact
          heartbeat alarm, re-arming it after boot, and the service's notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

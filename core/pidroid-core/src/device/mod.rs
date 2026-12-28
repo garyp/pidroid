@@ -56,6 +56,25 @@ pub trait Device: Send + Sync {
     /// raw reply, which [`result::check_reply`] reads: the op's result, or `{"error": …}`.
     /// Blocks; called on a blocking thread.
     fn call(&self, source: &str, op: &str, args: &Value) -> String;
+
+    /// Whether the device has a network. `true` where nothing can tell.
+    fn online(&self) -> bool {
+        true
+    }
+}
+
+/// Host function `device_online` `{}` -> `{online}`: whether a run could reach a model off the
+/// device. The schedule task asks before it delivers a prompt. `true` without a device.
+pub(crate) fn online_host_fn(device: Option<Arc<dyn Device>>) -> HostFn {
+    json_host_fn(move |_json: String| {
+        let device = device.clone();
+        async move {
+            let online = tokio::task::spawn_blocking(move || device.is_none_or(|d| d.online()))
+                .await
+                .unwrap_or(true);
+            Ok(json!({ "online": online }).to_string())
+        }
+    })
 }
 
 /// A fixture's answer to one call: `(op, args)` → the raw reply.
@@ -70,6 +89,8 @@ type Fixture = Box<dyn Fn(&str, &Value) -> String + Send + Sync>;
 pub struct RecordingDevice {
     /// `(source, op, args)` of each call, oldest first.
     pub calls: Mutex<Vec<(String, String, Value)>>,
+    /// What [`Device::online`] answers is the opposite of this.
+    pub offline: std::sync::atomic::AtomicBool,
     fixtures: BTreeMap<String, Fixture>,
 }
 
@@ -89,6 +110,10 @@ impl RecordingDevice {
 
 #[cfg(feature = "test-hooks")]
 impl Device for RecordingDevice {
+    fn online(&self) -> bool {
+        !self.offline.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn call(&self, source: &str, op: &str, args: &Value) -> String {
         self.calls.lock().unwrap_or_else(|e| e.into_inner()).push((
             source.to_owned(),

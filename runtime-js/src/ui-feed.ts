@@ -390,10 +390,11 @@ function uiTurnText(e: EntryRecord): string | undefined {
  * after a blank line, from its entry data; `undefined` for data of another shape.
  */
 function scheduledText(e: EntryRecord): string | undefined {
-  const data = e.data as { label?: unknown; message?: unknown; lateMs?: unknown } | null | undefined;
+  const data = e.data as { label?: unknown; message?: unknown; lateMs?: unknown; due?: unknown; skipped?: unknown } | null | undefined;
   if (typeof data?.label !== "string") return undefined;
   const message = typeof data.message === "string" && data.message !== "" ? `\n\n${data.message}` : "";
-  const late = typeof data.lateMs === "number" ? " (late)" : "";
+  const due = typeof data.due === "string" ? `, due ${data.due}` : "";
+  const late = data.skipped === true ? "" : typeof data.lateMs === "number" ? ` (late${due})` : "";
   return `Scheduled: ${data.label}${late}${message}`;
 }
 
@@ -614,7 +615,8 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     if (text === undefined) return undefined;
     const at = sentAt(e.model?.[0]);
     const reminder = e.kind === SCHEDULED_NOTICE_KIND ? { reminder: true as const } : {};
-    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...reminder, ...at, ...cut.field };
+    const skipped = (e.data as { skipped?: unknown } | null | undefined)?.skipped === true ? { skipped: true as const } : {};
+    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...reminder, ...skipped, ...at, ...cut.field };
   }
   const m = e.model?.[0];
   if (!m) return undefined;
