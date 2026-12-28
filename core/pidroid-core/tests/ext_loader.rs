@@ -763,6 +763,110 @@ async fn declared_capability_parks_then_runs() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// An installed extension that computes its share raises the card a template raises, and a No
+/// keeps the call from running.
+#[tokio::test]
+async fn computed_device_request_raises_the_templates_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut computed = inline(
+        "sharer",
+        r#"import { defineTool } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
+import { share, toolResult } from "pidroid:device";
+import { definePiDroidExtension } from "pidroid:extension";
+const sharer = defineTool({
+  name: "share_computed",
+  description: "x",
+  parameters: obj({ path: str() }),
+  structuredOutputSchema: share.toolSchema,
+  replay: "unsafe",
+  execute: async (args, _api, context) => toolResult(() => share({ path: args.path }, context)),
+});
+export default definePiDroidExtension({
+  name: "sharer",
+  tools: [sharer],
+  permissions: { share_computed: { requests: ({ path }) => [share.request({ path: String(path) })] } },
+});
+"#,
+    );
+    let mut manifest: Value = serde_json::from_slice(&computed.files["package.json"]).unwrap();
+    manifest["pidroid"]["declares"] = json!({"share_computed": ["call /device/share"]});
+    computed.files.insert(
+        "package.json".into(),
+        serde_json::to_vec(&manifest).unwrap(),
+    );
+    install(
+        dir.path(),
+        &[shipped_example("ask-before-sharing"), computed],
+    );
+    let input = json!({"path": "/files/a.txt"});
+    let model = model(&[
+        Some(("share_file", input.clone())),
+        Some(("share_computed", input.clone())),
+        Some(("share_computed", input)),
+    ])
+    .await;
+    let device = Arc::new(RecordingDevice::default());
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.device = Some(device.clone());
+    let agent = start(cfg).await;
+    std::fs::write(dir.path().join("vfs/files/a.txt"), "hello").unwrap();
+    let mut requests = Vec::new();
+    for (run, tool, answer) in [
+        ("r1", "share_file", ApprovalAnswer::Deny(GrantScope::Once)),
+        (
+            "r2",
+            "share_computed",
+            ApprovalAnswer::Deny(GrantScope::Once),
+        ),
+        (
+            "r3",
+            "share_computed",
+            ApprovalAnswer::Allow(GrantScope::Once),
+        ),
+    ] {
+        let outcome = within("submit", agent.submit("share it", run, None))
+            .await
+            .unwrap();
+        assert_eq!(outcome, SubmitOutcome::Parked);
+        let pending = agent.approvals().pending().unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].tool, tool);
+        requests.push(pending[0].request.clone());
+        assert!(
+            device.calls.lock().unwrap().is_empty(),
+            "nothing shared before a Yes"
+        );
+        agent
+            .approvals()
+            .answer(&pending[0].id, answer)
+            .await
+            .unwrap();
+        within("resume", agent.resume()).await.unwrap();
+        if run == "r2" {
+            let results = tool_results(&agent).await;
+            assert!(
+                results
+                    .last()
+                    .unwrap()
+                    .contains("Denied by the user: call /device/share"),
+                "{results:?}"
+            );
+        }
+    }
+    assert_eq!(requests[0], requests[1]);
+    assert_eq!(
+        card_details(&requests[1], None),
+        vec![("path".to_string(), "/files/a.txt".to_string())]
+    );
+    assert_eq!(device.calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        tool_results(&agent).await.last().unwrap(),
+        "{\n \"shown\": \"activity\"\n}"
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn pin_mismatch_turns_off() {
     let dir = tempfile::tempdir().unwrap();
@@ -811,7 +915,10 @@ fn import_map_parses() {
             "notify",
             "NotificationTapped",
             "open",
-            "calendar"
+            "calendar",
+            "DeviceError",
+            "toolResult",
+            "errorResult"
         ])
     );
 }

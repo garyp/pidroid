@@ -105,6 +105,11 @@ test("notification_tap_wakes_the_waiting_task", async () => {
   });
 });
 
+// `pidroid:device` hands this one object to every extension.
+test("notification_tap_signal_cannot_be_changed", () => {
+  assert.ok(Object.isFrozen(m.NotificationTapped));
+});
+
 test("forged_notification_tap_throws_nothing", async () => {
   await withWaiter(async () => {
     assert.equal(await m.deliverNotificationTap("999999", KEY), "not_found");

@@ -148,8 +148,8 @@ export async function checkPublicImports(dir) {
  * does, and nothing is added.
  */
 export const OUTSIDE_IMPORTS = {
-  "calendar/index.ts": ["approvals.ts", "device-tool.ts"],
-  "device/index.ts": ["approvals.ts", "device-tool.ts", "vfs-env.ts"],
+  "calendar/index.ts": ["approvals.ts"],
+  "device/index.ts": ["approvals.ts"],
   "tickets/index.ts": ["approvals.ts"],
 };
 

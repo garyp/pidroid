@@ -23,7 +23,7 @@ use super::secrets::{secret_entries, SecretCardEntry};
 use super::snapshot::{read_draft, Snapshot, EXTENSION_RULES};
 use super::store::{hex, ExtError, ExtensionStore, ExtensionVersion};
 use super::tests::{ExtTests, TestError, TestReport};
-use crate::broker::capability::{card_unsafe, FsOp};
+use crate::broker::capability::{card_unsafe, FsOp, Mode};
 use crate::broker::card::template_line;
 use crate::broker::Broker;
 use crate::ext::manifest::Template;
@@ -488,6 +488,28 @@ fn capability_changes<T: PartialEq>(
     out
 }
 
+/// What the ops with `verb` of the device source at `path` may be asked to do: their cards'
+/// distinct lines, after "Ask to" unless the source's default is to allow. `None` when this build
+/// has no such op.
+fn device_line(verb: &str, path: &str) -> Option<String> {
+    let source = crate::device::decl::sources().get(path)?;
+    let mut lines: Vec<&str> = vec![];
+    for op in source.ops.values() {
+        if op.verb.as_str() == verb && !lines.contains(&op.card.line.as_str()) {
+            lines.push(&op.card.line);
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let what = lines.join(" or ");
+    if source.default_mode != Mode::Allow {
+        return Some(format!("Ask to {what}"));
+    }
+    let mut chars = what.chars();
+    Some(chars.next()?.to_uppercase().chain(chars).collect())
+}
+
 /// A `pidroid.declares` item as the install card describes it.
 fn describe_declared(kind: &str) -> String {
     // PiDroid 2.4.0's form, which a card shows as what an update of it drops.
@@ -497,6 +519,12 @@ fn describe_declared(kind: &str) -> String {
         ));
     }
     if let Some((verb, path)) = kind.split_once(' ') {
+        if path.starts_with("/device/") {
+            // `check_row` refuses a manifest whose source or verb this build lacks, so the
+            // fallback only gives an unparsed item a line.
+            let line = device_line(verb, path).unwrap_or_else(|| format!("Ask to {kind}"));
+            return clean(&format!("{line}, chosen at each call"));
+        }
         let segments = crate::broker::path::parse(path)
             .ok()
             .and_then(|p| p.ext_segments());
@@ -1193,6 +1221,30 @@ mod tests {
         assert_eq!(
             describe_declared("net:https://a.example"),
             "Ask for web requests to https://a.example, chosen at each call"
+        );
+        for (item, words) in [
+            // One line for a source's several ops.
+            ("read /device/calendar", "read your calendar"),
+            (
+                "call /device/share",
+                "share a file or text with another app",
+            ),
+        ] {
+            assert_eq!(
+                describe_declared(item),
+                format!("Ask to {words}, chosen at each call")
+            );
+        }
+        // A source whose default is to allow is not asked about.
+        assert_eq!(
+            describe_declared("call /device/notify"),
+            "Post a notification, chosen at each call"
+        );
+        // No stored manifest lists a source this build lacks (`check_row` refuses it): the item
+        // itself stands for the line.
+        assert_eq!(
+            describe_declared("read /device/gone"),
+            "Ask to read /device/gone, chosen at each call"
         );
         for (item, words) in [
             (

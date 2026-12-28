@@ -1,6 +1,6 @@
 ---
 id: pid-fics
-status: in_progress
+status: closed
 deps: [pid-w3eh]
 links: []
 created: 2026-12-27T19:45:38Z
@@ -17,3 +17,9 @@ Tool path resolution (A1), a file-system object for libraries (A2), device reque
 
 Each API is documented in the extension guide and used by the built-ins that needed internals for it.
 
+
+## Notes
+
+**2026-12-28T22:39:16Z**
+
+Done: pidroid:files (A1, A2), the pidroid:device request and result helpers (A3), pidroid:time (A4) and pidroid:images (A5), each documented in runtime-js/agent-docs/docs/extensions.md and used by the built-ins that needed internals for it. What calendar, device and tickets still import from approvals.ts is pid-omnu; fs-tools and fs-search standing alone is pid-2kg8; a removed device source is pid-6bon. For the 2.5.0 release notes: four new modules (pidroid:files, pidroid:device's helpers, pidroid:time, pidroid:images); extensions can read the phone's time zone without a permission; installed extensions can compute device requests.

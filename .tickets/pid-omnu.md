@@ -1,8 +1,8 @@
 ---
 id: pid-omnu
-status: open
+status: in_progress
 deps: [pid-w3eh, pid-fics]
-links: []
+links: [pid-2kg8]
 created: 2026-12-27T19:45:38Z
 type: task
 priority: 2

@@ -45,7 +45,7 @@ test("surface_apply_names_its_extension", async () => {
 
 test("device_module_exports_calendar", async () => {
   const { PIDROID_MODULES } = await import("../build-plugin.mjs");
-  assert.deepEqual(PIDROID_MODULES.device, ["ext", "share", "notify", "NotificationTapped", "open", "calendar"]);
+  assert.deepEqual(PIDROID_MODULES.device, ["ext", "share", "notify", "NotificationTapped", "open", "calendar", "DeviceError", "toolResult", "errorResult"]);
   // A built-in importing `calendar` from pidroid:device gets its instance's wrappers.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-cal-"));
   fs.mkdirSync(path.join(root, "cal"));
@@ -76,7 +76,7 @@ test("device_mock_keeps_real_builders", async () => {
     "mock.ts",
   );
   const device = pidroidMock("device", "x");
-  assert.deepEqual(Object.keys(device), ["ext", "NotificationTapped", "share", "notify", "open", "calendar"]);
+  assert.deepEqual(Object.keys(device), ["ext", "NotificationTapped", "DeviceError", "toolResult", "errorResult", "share", "notify", "open", "calendar"]);
   const events = device.calendar.events;
   // The op is a spy; its builder and schemas are the real ones.
   assert.equal(typeof events.mock, "object");
@@ -97,6 +97,12 @@ test("device_mock_keeps_real_builders", async () => {
   assert.ok(e instanceof DeviceError);
   assert.deepEqual(e.data, { code: "device_error", detail: "mock" });
   assert.deepEqual(events.mock.calls, [[{ from: "a", to: "b" }]]);
+  // The error class and the result helpers are the real ones.
+  assert.equal(device.DeviceError, DeviceError);
+  assert.equal(device.toolResult.mock, undefined);
+  const refused = await device.toolResult(() => device.calendar.event({ calendarId: "1", eventId: "2", begin: "b" }));
+  assert.deepEqual(refused.structuredOutput, { error: { code: "device_error", detail: "mock" } });
+  assert.deepEqual(device.errorResult(e.data), refused);
 });
 
 test("import_outside_builtins_fails", async () => {
