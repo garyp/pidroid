@@ -78,6 +78,21 @@
 - Owner decision 37 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
   against it.
 
+## Architecture (2.4.0 retrospective, 2026-12-28)
+
+- `docs/architecture.md` lists the owner's architecture commitments on one page. Check every design and review against
+  it.
+- Some work adds or changes core or public surface: a core mechanism, a `pidroid:*` export, a manifest key, a host
+  function, a permission or grant kind, or a stored format. For that work:
+  - Send the software architect the whole design before building, not a summary. The design says which commitments
+    apply, names the nearest existing mechanism and why it is not reused.
+  - List the new surface under a "New surface" heading in the PR description. The architect reads that part of the diff
+    and answers yes or no before the merge; silence is not a yes.
+  - If the architect wrote the design, a fresh reviewer without that context checks it against the page.
+  - When the design is agreed, list the new surface for the owner in the project chat. It is information: don't wait
+    for an answer.
+- Other work needs none of this.
+
 ## Dependencies (owner, 2026-11-26)
 
 - **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled
@@ -113,6 +128,8 @@
   2026-12-26).
 - A thread may merge its own reviewed PR, without waiting for CI, once those local checks, equivalent to CI's, have
   passed on its final commit (owner, 2026-12-27). CI still runs; if a failure reaches `main`, fix it at once.
+- CI also runs on each push to `main` (owner, 2026-12-28). The thread that merged checks the run for its merge and,
+  if it fails, fixes or reverts it at once.
 - `scripts/test.sh` fails when Flutter or the Android SDK is missing (it skips those steps only with `--skip-flutter` /
   `--skip-android`). Flutter and the cargo tools come from mise: `mise install` once, `mise run setup-flutter` once per
   checkout (it writes `ui/android/local.properties`), then run everything through `mise exec --` (a cloud environment
@@ -155,6 +172,12 @@
 
 - `docs/CHANGELOG.md` is written only when a release is cut, never with each PR: see "Changelog" in
   `docs/release/checklist.md`.
+
+## Releases (owner, 2026-12-28)
+
+- The owner reviews the release notes once they are ready and before the release is finished.
+- Ask the owner to test on their phone only when that release has something specific that needs an on-device test.
+  Otherwise publish it without asking for a smoke test first. `docs/release/checklist.md` has the steps.
 
 ## Known limits (owner, 2026-12-26)
 

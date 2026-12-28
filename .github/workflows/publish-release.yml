@@ -1,0 +1,41 @@
+# Publishes a draft release that has passed its tests and whose notes the owner has approved
+# (docs/release/checklist.md). The job's token may write releases, which a cloud session cannot.
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to publish (x.y.z)
+        type: string
+        required: true
+      commit:
+        description: The full SHA of the commit the release was tested on
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# Shared with the "Release" workflow, so a draft is never replaced while it is being published.
+concurrency:
+  group: release
+
+jobs:
+  publish:
+    name: publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Publish
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-publish.sh

@@ -1,4 +1,5 @@
-# Checks on every pull request, each only when its part of the tree changed (.github/ci-filters.yml).
+# Checks on every pull request and every push to main, each only when its part of the tree changed
+# (.github/ci-filters.yml).
 # Every command is a step of scripts/pr-checks.sh, which also runs these checks locally. The Rust tests run
 # their quick tier here (scripts/test.sh --quick), and the Kotlin unit tests run without the Rust
 # build; the rest of scripts/test.sh (pidroid-core's and pidroid-cli's integration tests, the
@@ -7,13 +8,17 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A push to a PR cancels the run it replaces. Each push to main has its own group and runs to the end:
+# its path filter looks only at that push, so a later run does not cover a cancelled one.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -63,7 +68,7 @@ jobs:
         timeout-minutes: 45
         with:
           cache-key: ci-rust
-          # CI never runs on main, so a PR's cache serves that PR's later pushes.
+          # A PR's cache serves that PR's later pushes; a cache saved on main serves every PR.
           save-cache: "true"
       # The runtime-js job's checks, here when core changed too so Rolldown is built once. Before
       # "Build the core", which builds pidroid-bundle without its bundler.
@@ -102,7 +107,7 @@ jobs:
         with:
           workspaces: core
           prefix-key: ci-js
-          # CI never runs on main, so a PR's cache serves that PR's later pushes.
+          # A PR's cache serves that PR's later pushes; a cache saved on main serves every PR.
           save-if: true
       # The steps of scripts/test.sh's runtime-js section that need no pidroid-core build.
       - name: Build and test

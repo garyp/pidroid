@@ -77,7 +77,6 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
     let mut providers = serde_json::Map::new();
     let mut secrets = serde_json::Map::new();
     let mut renamed_tools = std::collections::BTreeMap::new();
-    let mut asker_names = std::collections::BTreeMap::new();
     for (dir, root) in &dirs {
         let path = format!("{root}/{dir}/package.json");
         let pkg: Option<serde_json::Value> = match tree.files.get(&path) {
@@ -115,14 +114,6 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
             pkg.as_ref().and_then(|p| p.pointer("/pidroid/toolViews")),
         ) {
             views.insert(format!("{name}@{version}"), v.clone());
-        }
-        if let (Some(name), Some(v)) = (
-            name,
-            pkg.as_ref()
-                .and_then(|p| p.pointer("/pidroid/askerName"))
-                .and_then(|v| v.as_str()),
-        ) {
-            asker_names.insert(name.to_owned(), v.to_owned());
         }
         if let (Some(name), Some(v)) = (
             name,
@@ -176,7 +167,6 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         providers: serde_json::Value::Object(providers),
         secrets: serde_json::Value::Object(secrets),
         renamed_tools,
-        asker_names,
         versions,
     })
 }

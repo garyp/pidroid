@@ -585,7 +585,9 @@ fn stored_input(
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
     let input = UiCustomInput {
         run_id,
-        asker: v["asker"].as_str().unwrap_or(&ext).to_owned(),
+        asker: v["asker"]
+            .as_str()
+            .map_or_else(|| extension_asker(&ext), str::to_owned),
         ext,
         from_tool: CallKind::of(tool) == CallKind::Tool,
         n,
@@ -943,19 +945,13 @@ pub(crate) fn custom_show_host_fn(
                     .record_call(&task, &run)
                     .map_err(|e| format!("SqlError: {e}"))?;
             }
-            let derived = crate::jsbuild::derived::current();
-            // An installed extension may not read as the assistant or the app.
-            let asker = derived.asker_names.get(&run.ext).cloned().or_else(|| {
-                ["assistant", "pidroid"]
-                    .contains(&run.ext.to_lowercase().as_str())
-                    .then(|| format!("Extension {}", run.ext))
-            });
+            let asker = header_asker(&run);
             broker.runs().show_input(
                 &task,
                 args.n,
                 &surface,
                 args.title.as_deref(),
-                asker.as_deref(),
+                Some(&asker),
                 broker.clock().now_ms(),
             )?;
             // Stop may have ended the call while this waited: its row and dialog go with it.
@@ -967,6 +963,30 @@ pub(crate) fn custom_show_host_fn(
             Ok("{}".to_string())
         }
     })
+}
+
+/// Who the header of a dialog of `run` says asks. A tool call is the assistant asking: an
+/// installed extension is named beside it, and a built-in is part of the assistant. A command's or
+/// tap's dialog is the extension's own ([`extension_asker`]).
+fn header_asker(run: &RunRecord) -> String {
+    let ext = &run.ext;
+    if run.kind() != CallKind::Tool {
+        return extension_asker(ext);
+    }
+    let built_in = crate::jsbuild::derived::current()
+        .builtins
+        .contains_key(ext);
+    if built_in {
+        "Assistant".to_string()
+    } else {
+        format!("Assistant ({ext} extension)")
+    }
+}
+
+/// Extension `ext` as the one asking. The word `extension` keeps a name such as `pidroid` or
+/// `assistant` from reading as the app or the assistant.
+fn extension_asker(ext: &str) -> String {
+    format!("{ext} extension")
 }
 
 /// Why [`crate::app::App::run_command`] refuses a command the list does not hold (its
@@ -1287,6 +1307,33 @@ pub fn read_asking_tasks(policy_db: &Path, conversation: &str) -> Result<Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command's or tap's dialog never shows a bare extension name, which could read as the
+    /// assistant or the app.
+    #[test]
+    fn a_command_or_tap_dialog_is_asked_by_the_named_extension() {
+        for ext in ["quiz", "pidroid", "assistant", "status-line"] {
+            for what in ["action", "go"] {
+                let run = RunRecord {
+                    ext: ext.into(),
+                    version: "1.0.0".into(),
+                    tool: format!("{RUN_TOOL_PREFIX}{ext}/{what}"),
+                    conversation: "1".into(),
+                    thread: "1".into(),
+                };
+                assert_eq!(header_asker(&run), format!("{ext} extension"));
+            }
+        }
+    }
+
+    /// A stored dialog without an `asker` (a released build's) is not headed by a bare name.
+    #[test]
+    fn a_stored_dialog_without_an_asker_names_the_extension_as_one() {
+        let stored = r#"{"asker":null}"#;
+        let (input, _) = stored_input("7".into(), "pidroid".into(), 1, stored, "run:pidroid/go")
+            .expect("a stored dialog");
+        assert_eq!(input.asker, "pidroid extension");
+    }
 
     fn message(n: usize) -> UiRunNotice {
         refused_notice("2".into(), format!("ext{n}"), true, false)

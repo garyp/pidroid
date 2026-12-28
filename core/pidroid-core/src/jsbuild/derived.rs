@@ -100,9 +100,6 @@ pub struct Derived {
     /// The built-ins' `pidroid.renamedTools`: a tool's former name to its current one.
     #[serde(default)]
     pub renamed_tools: BTreeMap<String, String>,
-    /// The built-ins' `pidroid.askerName`, by built-in name: who a dialog's header says asks.
-    #[serde(default)]
-    pub asker_names: BTreeMap<String, String>,
 }
 
 /// Why a build's derived facts were refused. The text is shown to whoever edited the tree.
@@ -411,7 +408,6 @@ impl Derived {
             api_stamp,
             tool_views: stat.tool_views,
             renamed_tools: stat.renamed_tools,
-            asker_names: stat.asker_names,
             providers,
             secrets,
             skills: js.skills,
@@ -515,7 +511,6 @@ pub(crate) mod fixtures {
     pub fn stat() -> StaticDerived {
         StaticDerived {
             renamed_tools: BTreeMap::new(),
-            asker_names: BTreeMap::new(),
             builtin_dirs: vec!["alpha".into(), "beta".into()],
             other_extensions: BTreeMap::from([(
                 "tool-search".to_owned(),
