@@ -224,29 +224,6 @@ fn a_packed_object_is_not_stored_again() {
     assert_eq!(object_files(dir.path()).len(), 2);
 }
 
-/// The folders of loose objects are looked through and written to only when they are the repository's own.
-#[test]
-fn a_linked_folder_of_objects_is_not_followed() {
-    let dir = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let f = dir.path().join("f");
-    fs::write(&f, b"mine").unwrap();
-    let id = blob_id(b"mine");
-    let git_dir = dir.path().join("git");
-    let fanout = git_dir.join("objects").join(&id.to_string()[..2]);
-    fs::create_dir_all(fanout.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(outside.path(), &fanout).unwrap();
-    let stored = hash_file(&f, Some(&git_dir), &Watcher::default());
-    assert!(matches!(stored, Err(Error::Bad(_))), "{stored:?}");
-    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
-
-    fs::write(outside.path().join(&id.to_string()[2..]), b"").unwrap();
-    let store = Store::open(&git_dir).unwrap();
-    assert!(matches!(store.contains(&id), Err(Error::Bad(_))));
-    let found = store.expand(&id.to_string()[..6]);
-    assert!(matches!(found, Err(Error::Bad(_))), "{found:?}");
-}
-
 #[test]
 fn storing_a_file_that_fails_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();

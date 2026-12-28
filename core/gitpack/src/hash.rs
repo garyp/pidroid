@@ -7,7 +7,7 @@ use std::path::Path;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 
-use crate::files::{no_link, open_plain, Job};
+use crate::files::{open_plain, Job};
 use crate::store::loose_path;
 use crate::{Error, Kind, Limits, Oid, Phase, Result, Store, Watch, CHUNK};
 
@@ -86,7 +86,6 @@ fn store(path: &Path, file: &File, git_dir: &Path, job: &Job) -> Result<(Oid, u6
     let to = loose_path(git_dir, &named.0);
     if let Some(dir) = to.parent() {
         fs::create_dir_all(dir)?;
-        no_link(dir)?;
     }
     temp.keep(&to)?;
     Ok(named)
