@@ -295,6 +295,10 @@ pub struct UiPush {
     /// so a live-only push can carry the previous window on without copying it.
     #[serde(default, deserialize_with = "shared_entries")]
     pub entries: Option<Arc<Vec<FeedEntry>>>,
+    /// Ids of entries the feed no longer shows, to drop from what is held: a window that
+    /// leaves an entry out does not remove it.
+    #[serde(default)]
+    pub stale: Vec<String>,
     pub live: FeedLive,
 }
 
@@ -1066,6 +1070,21 @@ impl ConvHolder {
         };
     }
 
+    /// Drops the held entries `ids` name. Returns whether any was held.
+    pub fn remove(&mut self, ids: &[String]) -> bool {
+        let before = self.entries.len();
+        for id in ids {
+            self.ids.remove(id);
+        }
+        self.entries.retain(|e| self.ids.contains(e.id()));
+        if self.entries.len() == before {
+            return false;
+        }
+        self.bytes = self.entries.iter().map(FeedEntry::held_bytes).sum();
+        self.rev += 1;
+        true
+    }
+
     /// Merges a pushed window (`before`: the newest message entry before it). Returns whether
     /// the items changed.
     ///
@@ -1759,6 +1778,18 @@ mod tests {
         assert!(h.merge_window(Some("4".into()), vec![user(5, "e")]));
         assert_eq!(ids(&h), ["1", "2", "3", "4", "5"]);
         assert!(h.snapshot().rev > rev);
+    }
+
+    #[test]
+    fn stale_entries_leave_the_held_ones() {
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![user(1, "a"), user(2, "waiting")]);
+        let rev = h.snapshot().rev;
+        assert!(h.remove(&["2".into()]));
+        assert!(h.merge_window(None, vec![user(1, "a"), user(3, "ran")]));
+        assert_eq!(ids(&h), ["1", "3"]);
+        assert!(h.snapshot().rev > rev);
+        assert!(!h.remove(&["2".into()]));
     }
 
     #[test]

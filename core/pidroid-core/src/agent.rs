@@ -6634,6 +6634,7 @@ fn ui_conversation_fn(
                     }) {
                         push.before = prev.before.clone();
                         push.entries = prev.entries.clone();
+                        push.stale = prev.stale.clone();
                     }
                 }
                 *last = Some(Arc::new(push));

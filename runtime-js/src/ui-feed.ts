@@ -1109,7 +1109,8 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
       if (agent) live.agent = agent;
       const sends = await sendsOf?.(conversation, live.busy, view.docs["pi.inbox"]);
       if (sends?.length) live.waiting = sends.map(shapeSend);
-      await hostCall("ui_conversation", { conversationId, before, ...(changed ? { entries } : {}), live });
+      const entriesPart = changed ? { entries, ...(stale.size ? { stale: [...stale].map(String) } : {}) } : {};
+      await hostCall("ui_conversation", { conversationId, before, ...entriesPart, live });
       if (changed) lastIds = ids;
     } catch {
       // Rust refused, or the runtime is closing: the next commit pushes again.

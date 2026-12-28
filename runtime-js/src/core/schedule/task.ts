@@ -20,7 +20,7 @@
 // Notifications go through `pidroid:device` from outside commits; a crash after one is posted and before the commit
 // that records it reruns the phase, so the user can see that notification twice. A failed post never stops delivery:
 // its error code goes into the item's note.
-import { defineTask, SubmissionSettled, type ConversationId, type Tx } from "@earendil-works/pi-durable";
+import { defineTask, SubmissionSettled, type ConversationHandle, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { NotificationTapped, notify } from "pidroid:device";
 import { BACKGROUND_WAIT_MS, unlistedModel } from "../../model-wait.ts";
@@ -162,6 +162,18 @@ function without(items: readonly ScheduleItem[], scheduleId: string, notes: read
   });
 }
 
+/** Says in the conversation that a held run was cancelled, in place of its waiting line. */
+async function sayCancelled(
+  tx: Tx,
+  handle: ConversationHandle | undefined,
+  input: ScheduleTaskInput,
+): Promise<void> {
+  await handle?.admit(tx, {
+    type: "write",
+    entry: { kind: SCHEDULED_NOTICE_KIND, data: { ...entryData(input, false), message: CANCELLED_LINE } },
+  });
+}
+
 /** The task's outcome once its item left the status it acted on: aborted when the item was cancelled. */
 function ended(item: ScheduleItem | undefined) {
   return {
@@ -279,7 +291,10 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
       if (!online && (!expired || held === undefined)) {
         return runtime.commit(async tx => {
           const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
-          if (item?.status !== "pending") return ended(item);
+          if (item?.status !== "pending") {
+            if (item?.status === "cancelled" && held !== undefined) await sayCancelled(tx, handle, input);
+            return ended(item);
+          }
           if (held === undefined && !expired) {
             if (handle !== undefined) {
               await handle.admit(tx, {
@@ -314,12 +329,7 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
       }
       await runtime.commit(async tx => {
         const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
-        if (item?.status === "cancelled" && held !== undefined && handle !== undefined) {
-          await handle.admit(tx, {
-            type: "write",
-            entry: { kind: SCHEDULED_NOTICE_KIND, data: { ...entryData(input, false), message: CANCELLED_LINE } },
-          });
-        }
+        if (item?.status === "cancelled" && held !== undefined) await sayCancelled(tx, handle, input);
         if (item?.status !== "pending" && item?.status !== "waiting") return ended(item);
         if (cancelled) {
           return { status: "terminal", outcome: { status: "aborted", reason: "cancelled" } };

@@ -607,6 +607,7 @@ impl ConvFeed {
             st.shown = Some(push.conversation_id.clone());
             changed = true;
         }
+        changed |= st.holder.remove(&push.stale);
         if let Some(entries) = &push.entries {
             if !st.merged.as_ref().is_some_and(|m| Arc::ptr_eq(m, entries)) {
                 st.merged = Some(entries.clone());

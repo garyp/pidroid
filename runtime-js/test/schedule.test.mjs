@@ -1275,3 +1275,15 @@ test("cancelling a held schedule ends it at once", () =>
     const notices = await entries("pidroid.scheduled-notice");
     assert.equal(notices.at(-1).data.message, "Cancelled while waiting for a connection.");
   }));
+
+test("a cancel after a pause ran out still replaces the waiting line", () =>
+  withRemote(async ({ create, advance, entries, harness, conversation }) => {
+    const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
+    net.online = false;
+    const held = await advance(DUE, item.taskId, held_(1));
+    clock.t = held.state.until + 1;
+    assert.equal(await harness.commit(tx => m.cancelSchedule(tx, conversation.id, item, clock.t), ctx), true);
+    await advance(clock.t, item.taskId);
+    const notices = await entries("pidroid.scheduled-notice");
+    assert.equal(notices.at(-1).data.message, "Cancelled while waiting for a connection.");
+  }));
