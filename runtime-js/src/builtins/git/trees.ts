@@ -3,8 +3,9 @@ import git from "isomorphic-git";
 import { Hasher } from "pidroid:bytes";
 import { PackError } from "./entries.ts";
 import { eachEntry, type IndexReader } from "./git-index.ts";
+import { TooLarge } from "./files.ts";
 import { storeBytes, type Repo } from "./loose.ts";
-import type { ObjectStore } from "./objects.ts";
+import { MAX_READ, type ObjectStore } from "./objects.ts";
 import type { Pace } from "./pace.ts";
 import { hex } from "./receive.ts";
 
@@ -174,4 +175,233 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
   });
   while (stack.length > 1) await leave();
   return hex(await finish(stack[0]));
+}
+
+/** The most objects one push sends. */
+const MAX_NEW = 500_000;
+export const PUSH_TOO_LARGE = "This push sends more than 32 MB. Push fewer commits at a time.";
+
+/** A tree being compared: where its next entry is, and that entry. */
+interface Cursor {
+  t: Uint8Array;
+  at: number;
+  mode: number;
+  from: number;
+  to: number;
+}
+
+/** Reads the entry at `c.at`; `false` at the end. */
+function read(c: Cursor): boolean {
+  if (c.at >= c.t.length) return false;
+  readEntry(c.t, c.at);
+  c.mode = entry.mode;
+  c.from = entry.from;
+  c.to = entry.to;
+  return true;
+}
+
+function sameId(a: Cursor, b: Cursor): boolean {
+  for (let i = 1; i <= 20; i++) if (a.t[a.to + i] !== b.t[b.to + i]) return false;
+  return true;
+}
+
+/** A tree, and those it is compared with: folders at the same path in other commits. */
+interface Compared {
+  tree: string;
+  bases: string[];
+}
+
+/**
+ * Calls `found` for each file and folder of the trees that is not in one of their bases at the same path. When it gives
+ * `false` for a folder, that is not looked into. `readBase` is told of each base that is read.
+ */
+async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found: (oid: string, folder: boolean) => boolean, readBase?: (oid: string) => void): Promise<void> {
+  const todo = trees.filter(({ tree, bases }) => !bases.includes(tree) && found(tree, true));
+  let n = 0;
+  for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
+    const cursor = async (oid: string): Promise<Cursor> => ({ t: (await store.read(oid)).object, at: 0, mode: 0, from: 0, to: 0 });
+    const tree = await cursor(next.tree);
+    const bases: Cursor[] = [];
+    for (const oid of next.bases) {
+      readBase?.(oid);
+      const base = await cursor(oid);
+      if (read(base)) bases.push(base);
+    }
+    for (; read(tree); tree.at = tree.to + 21) {
+      if ((++n & 1023) === 0 && pace.due()) await pace.pause();
+      const folder = tree.mode === FOLDER;
+      const below: string[] = [];
+      let same = tree.mode === MODULE;
+      for (let i = bases.length - 1; i >= 0; i--) {
+        const base = bases[i];
+        let order = 1;
+        while ((order = compareNames(base.t, base.from, base.to, base.mode === FOLDER, tree.t, tree.from, tree.to, folder)) < 0) {
+          base.at = base.to + 21;
+          if ((++n & 1023) === 0 && pace.due()) await pace.pause();
+          if (!read(base)) {
+            bases.splice(i, 1);
+            break;
+          }
+        }
+        if (order !== 0) continue;
+        if (sameId(base, tree)) same = true;
+        else if (folder && base.mode === FOLDER) below.push(hex(base.t.subarray(base.to + 1, base.to + 21)));
+      }
+      if (same) continue;
+      const oid = hex(tree.t.subarray(tree.to + 1, tree.to + 21));
+      if (found(oid, folder) && folder) todo.push({ tree: oid, bases: below });
+    }
+    if (pace.due()) await pace.pause();
+  }
+}
+
+/** Refuses the files of the tree `to` that a command would write over those of `from` when one is over `MAX_READ`. */
+export async function checkFiles(store: ObjectStore, to: string, from: string | undefined, pace: Pace): Promise<void> {
+  const files = new Set<string>();
+  const folders = new Set<string>();
+  await compare(store, [{ tree: to, bases: from === undefined ? [] : [from] }], pace, (oid, folder) => {
+    const seen = folder ? folders : files;
+    return !seen.has(oid) && seen.add(oid) !== undefined;
+  });
+  for (const oid of files) {
+    if ((await store.size(oid)) > MAX_READ) throw tooLargeToWrite((await pathOf(store, [to], oid, pace)) as string);
+    if (pace.due()) await pace.pause();
+  }
+}
+
+export const tooLargeToWrite = (path: string): TooLarge =>
+  new TooLarge(`${path} is over 32 MB. PiDroid can clone a file that large but not check it out later.`);
+
+/** What a commit or tag names (https://git-scm.com/docs/git-cat-file): a commit its tree and parents, a tag its object. */
+interface Named {
+  type: string;
+  tree: string;
+  parents: string[];
+  object: string;
+}
+
+async function named(store: ObjectStore, oid: string): Promise<Named> {
+  const { type, object } = await store.read(oid);
+  const of: Named = { type, tree: "", parents: [], object: "" };
+  if (type !== "commit" && type !== "tag") return of;
+  for (let at = 0, end = 0; (end = object.indexOf(10, at)) > at; at = end + 1) {
+    const m = /^(tree|parent|object) ([0-9a-f]{40})$/.exec(new TextDecoder().decode(object.subarray(at, Math.min(end, at + 100))));
+    // They come before every other line.
+    if (m === null) break;
+    if (m[1] === "tree") of.tree = m[2];
+    else if (m[1] === "object") of.object = m[2];
+    else of.parents.push(m[2]);
+  }
+  return of;
+}
+
+/** How many of the remote's refs are looked up, and how many commits before them, to find what a push need not send. */
+const MAX_KNOWN = 10_000;
+const MAX_WALKED = 100_000;
+/** How many of the remote's commits a commit with no parent here is compared with. */
+const COMPARED_WITH = 4;
+
+/**
+ * The objects to send so that a remote with everything in the commits `known` gets `commits`, commits and tags. It may
+ * be more than the remote lacks, and is never less. Commits of `known` that are missing here are ignored, and so are
+ * the parents of the commits in `shallow`.
+ */
+export async function newObjects(store: ObjectStore, commits: Iterable<string>, known: string[], shallow: Set<string>, pace: Pace): Promise<Set<string>> {
+  const sent = new Map<string, Named>();
+  const tags: string[] = [];
+  for (const oid of commits) {
+    const n = await named(store, oid);
+    if (n.type === "tag") tags.push(oid);
+    else sent.set(oid, shallow.has(oid) ? { ...n, parents: [] } : n);
+    if (pace.due()) await pace.pause();
+  }
+  /** The trees of commits that the remote has. */
+  const had = new Set<string>();
+  const others: string[] = [];
+  // Such a commit may be one the remote has too, below its branches.
+  if ([...sent.values()].some(c => c.parents.length === 0)) {
+    const seen = new Set<string>();
+    const walk: string[] = [];
+    // The commit both sides share is last, when there is one.
+    for (let oid of [...known.slice(-1), ...known.slice(0, MAX_KNOWN)]) {
+      if (pace.due()) await pace.pause();
+      if (seen.has(oid) || !(await store.has(oid))) continue;
+      let n = await named(store, oid);
+      while (n.type === "tag" && (await store.has(n.object))) n = await named(store, (oid = n.object));
+      if (n.type !== "commit" || seen.has(oid)) continue;
+      seen.add(oid);
+      walk.push(oid);
+      if (others.length < COMPARED_WITH) others.push(n.tree);
+    }
+    for (let i = 0; i < walk.length && i < MAX_WALKED && sent.size > 0; i++) {
+      const oid = walk[i];
+      sent.delete(oid);
+      if (shallow.has(oid)) continue;
+      for (const parent of (await named(store, oid)).parents) {
+        if (seen.has(parent) || !(await store.has(parent))) continue;
+        seen.add(parent);
+        walk.push(parent);
+      }
+      if (pace.due()) await pace.pause();
+    }
+  }
+  const trees: Compared[] = [];
+  for (const { tree, parents } of sent.values()) {
+    const bases = new Set<string>();
+    for (const parent of parents) {
+      const mine = sent.get(parent);
+      if (mine === undefined && !(await store.has(parent))) continue;
+      const base = mine?.tree ?? (await named(store, parent)).tree;
+      if (mine === undefined) had.add(base);
+      bases.add(base);
+    }
+    if (bases.size === 0) {
+      for (const base of others) {
+        had.add(base);
+        bases.add(base);
+      }
+    }
+    trees.push({ tree, bases: [...bases] });
+    if (pace.due()) await pace.pause();
+  }
+  const send = async (except: Set<string>): Promise<{ found: Set<string>; bases: Set<string> }> => {
+    const found = new Set<string>([...sent.keys(), ...tags]);
+    const bases = new Set<string>();
+    await compare(store, trees, pace, oid => {
+      if (found.has(oid) || except.has(oid)) return false;
+      if (found.size === MAX_NEW) throw new TooLarge(PUSH_TOO_LARGE);
+      found.add(oid);
+      return true;
+    }, oid => bases.add(oid));
+    return { found, bases };
+  };
+  const first = await send(new Set());
+  // Of what is new at its path, the remote has what another folder of its commits holds: a file or folder that moved.
+  const moved = await heldIn(store, had, first.bases, first.found, pace);
+  return moved.size === 0 ? first.found : (await send(moved)).found;
+}
+
+/** Those of `oids` that are in the trees `roots`, looked for only in the folders of `among`. */
+async function heldIn(store: ObjectStore, roots: Set<string>, among: Set<string>, oids: Set<string>, pace: Pace): Promise<Set<string>> {
+  const held = new Set<string>();
+  const todo = [...roots].filter(oid => among.has(oid));
+  const seen = new Set(todo);
+  for (const root of roots) if (oids.has(root)) held.add(root);
+  for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
+    const t = (await store.read(next)).object;
+    for (let at = 0, i = 0; at < t.length; ) {
+      readEntry(t, at);
+      const oid = hex(t.subarray(entry.to + 1, entry.to + 21));
+      at = entry.to + 21;
+      const folder = entry.mode === FOLDER;
+      if (oids.has(oid)) held.add(oid);
+      if (folder && among.has(oid) && !seen.has(oid)) {
+        seen.add(oid);
+        todo.push(oid);
+      }
+      if ((++i & 1023) === 0 && pace.due()) await pace.pause();
+    }
+    if (pace.due()) await pace.pause();
+  }
+  return held;
 }

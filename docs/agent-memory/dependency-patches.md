@@ -13,5 +13,9 @@ last-checked: 2026-12-28
   On an update, look for new ways to a pack (`readPackIndex`, `loadPackIndex` callers) and new index loops;
   `no_command_reads_a_pack_whole` and `each_patched_text_occurs_once` in `test/git-objects.test.mjs` cover the known ones.
 - Two more patches pause in the loops of `GitIndex.fromBuffer` and `toObject`, which have no I/O.
+- `_push` and `_pack` ask the same hook for `newObjects` and `pack` (`src/builtins/git/trees.ts`, `pack-write.ts`), which
+  only `push` and `packObjects` get. `test/git-push.test.mjs` counts what a push sends.
+- isomorphic-git holds a lock on a ref while it writes it, so an `fs.writeFile` of ours that resolves that ref waits for
+  itself forever.
 - `bundleNode` applies patches only with `agent: true` (add `nodeExternal: true` for `NodeExecutionEnv`). A plain bundle
   runs unpatched isomorphic-git and passes most tests anyway.

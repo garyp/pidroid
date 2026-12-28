@@ -227,7 +227,7 @@ patches only in a bundle made with `agent: true, nodeExternal: true`.
 | `_readObject`, first line | with the hook, `return objects.read(oid)`, in the format `content` whatever was asked, as for any packed object |
 | `hasObject`, first line | `return objects.has(oid)` |
 | `_expandOid`, first line | `return objects.expand(oid)` |
-| `_push`, its three `listObjects` calls | `objects.newObjects(commits, finish)`; nothing for the two `skipObjects` sets |
+| `_push`, its three `listObjects` calls | `objects.newObjects(commits, finish)`; nothing for the two `skipObjects` sets. Only `push` and `packObjects` get this and `pack` |
 | `_pack`, first line | `return objects.pack(oids)` |
 | `GitIndex.fromBuffer` and `toObject`, their loops | `await` a timer every 1,024 entries |
 
@@ -594,14 +594,21 @@ the stream, the merge and the tree builder.
 **Interfaces:** Produces `newObjects(store, commits: string[], known: string[], pace): Promise<Set<string>>` and
 `pack(store, oids: string[], pace): Promise<Uint8Array[]>` (refuses past 32 MiB less 64 KiB), both on the hook.
 
-- [ ] Failing Node tests against `git http-backend`: `only_new_objects_are_sent` (one file in 5,000: 1 commit, 3 trees, 1
+- [x] Failing Node tests against `git http-backend`: `only_new_objects_are_sent` (one file in 5,000: 1 commit, 3 trees, 1
   blob), `a_file_moved_between_folders`, `a_new_branch_from_an_old_commit`, `a_first_push_to_an_empty_remote`, `an_annotated_tag`,
   `a_push_from_a_shallow_clone`, `a_push_from_shared`, `known_commits_missing_here_are_ignored`, `a_push_over_32_mb_is_refused_before_it_is_sent`.
   The force-push and not-fast-forward tests in `git.test.mjs` stay unchanged and pass.
-- [ ] Failing Rust test `pushes_with_a_quarter_of_the_cpu_slice`: a 20 MB random file, and a small commit among 100,000
+- [x] Failing Rust test `pushes_with_a_quarter_of_the_cpu_slice`: a 20 MB random file, and a small commit among 100,000
   files.
-- [ ] Implement: entries deflated with `CompressionStream`, the checksum with `Hasher`. Run both. Expected: PASS.
-- [ ] Commit `Send only what a push needs, in pieces (pid-5sk5)`.
+- [x] Implement: entries deflated with `CompressionStream`, the checksum with `Hasher`. Run both. Expected: PASS.
+- [x] Commit `Send only what a push needs, in pieces (pid-5sk5)`.
+
+A pack over 8 MiB is made in the turn of a large job, which the push keeps until it ends. `checkout`, `pull` and
+`fastForward` look for a file over 32 MiB before they change anything. `a_few_files_in_a_huge_repository` has the push of
+a small commit among 100,000 files.
+
+A shallow clone that shares no commit with the remote's branches (they moved on, and it did not fetch) sends all its
+files, or is refused at 32 MB: `fetch` first.
 
 ### Task 8: Device runs, docs, tickets
 

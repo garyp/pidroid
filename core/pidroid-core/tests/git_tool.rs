@@ -569,10 +569,12 @@ impl Rig {
     /// [`Rig::next`] of a call that has to succeed.
     async fn ok(&mut self, what: &str) -> Duration {
         let (text, took) = self.next().await;
-        assert!(
-            !text.contains("rror") && !text.contains("PiDroid c"),
-            "{what}: {text}"
-        );
+        let good = if what.starts_with("push") {
+            text.contains(r#""ok":true"#)
+        } else {
+            !text.contains("rror") && !text.contains("PiDroid c")
+        };
+        assert!(good, "{what}: {text}");
         println!("{what}: {took:.1?}, peak {} MiB", self.peak() >> 20);
         took
     }
@@ -682,7 +684,7 @@ fn many_path(i: usize) -> String {
     format!("src/d{}/e{}/file{i}.txt", d / 40, d % 40)
 }
 
-/// Clones, and then changes, adds, commits and removes a few files among `files`, with a slow phone's CPU slice.
+/// Clones, and then changes, adds, commits, removes and pushes a few files among `files`, with a slow phone's CPU slice.
 async fn a_few_files_among(files: usize) {
     let server = GitServer::with_args(&[&format!("files={files}")]);
     let dir = tempfile::tempdir().unwrap();
@@ -696,6 +698,7 @@ async fn a_few_files_among(files: usize) {
         json!({"op": "commit", "args": {"message": "removed"}}),
         json!({"op": "add", "args": {"filepath": "."}}),
         json!({"op": "commit", "args": {"message": "all"}}),
+        push("many"),
     ];
     let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
     let repo = dir.path().join("vfs/files/repos/r");
@@ -722,6 +725,12 @@ async fn a_few_files_among(files: usize) {
     change("again");
     rig.ok("add .").await;
     rig.ok("commit").await;
+    let took = rig.ok("push").await;
+    assert!(
+        files > 100_000 || took < Duration::from_secs(10),
+        "{took:?}"
+    );
+    assert_pushed(&server, &repo, "many");
     assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
     let changed = real_git(&repo, &["diff", "--name-only", "HEAD~3", "HEAD"]);
     assert_eq!(changed.lines().count(), 3, "{changed}");
@@ -740,6 +749,42 @@ async fn a_few_files_in_a_huge_repository() {
 #[ignore]
 async fn a_few_files_among_500_000() {
     a_few_files_among(500_000).await;
+}
+
+fn push(branch: &str) -> Value {
+    json!({"op": "push", "args": {"url": format!("{REMOTE}/demo.git"), "ref": branch}})
+}
+
+/// The server's `branch` is at the commit checked out in `repo`.
+fn assert_pushed(server: &GitServer, repo: &Path, branch: &str) {
+    let url = format!("{}/demo.git", server.url);
+    let theirs = real_git(repo, &["ls-remote", &url, &format!("refs/heads/{branch}")]);
+    let ours = real_git(repo, &["rev-parse", "HEAD"]);
+    assert_eq!(theirs.split_whitespace().next(), Some(ours.trim()));
+}
+
+/// A file that does not compress. `a_few_files_in_a_huge_repository` pushes a small commit among many files.
+#[tokio::test(flavor = "multi_thread")]
+async fn pushes_with_a_quarter_of_the_cpu_slice() {
+    let server = GitServer::with_args(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let calls = [
+        clone_of("main"),
+        json!({"op": "add", "args": {"filepath": "random.bin"}}),
+        json!({"op": "commit", "args": {"message": "random"}}),
+        push("main"),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    rig.ok("clone").await;
+    let mut bytes = vec![0; 20_000_000];
+    getrandom::fill(&mut bytes).unwrap();
+    std::fs::write(repo.join("random.bin"), bytes).unwrap();
+    rig.ok("add of 20 MB").await;
+    rig.ok("commit").await;
+    rig.ok("push of 20 MB").await;
+    assert_pushed(&server, &repo, "main");
+    rig.close().await;
 }
 
 /// A file system of its own, unmounted when dropped.

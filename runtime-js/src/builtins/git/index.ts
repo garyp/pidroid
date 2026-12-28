@@ -1,7 +1,9 @@
 // The `git` built-in: one tool that runs isomorphic-git (https://isomorphic-git.org/docs/en/alphabetic) on a directory
-// of the conversation's file system. `fs.ts` gives isomorphic-git its `fs` over the call's `ExecutionEnv`, `http.ts` its
-// `http` over the global `fetch` (so the normal `net` grants and cards apply, and the GitHub token is only ever the
-// placeholder egress swaps).
+// of the conversation's file system. `pidroid:files` gives isomorphic-git its `fs` over the call's `ExecutionEnv`, `http.ts`
+// its `http` over the global `fetch` (so the normal `net` grants and cards apply, and the GitHub token is only ever the
+// placeholder egress swaps). What isomorphic-git does only for a repository that fits in memory, this folder does itself:
+// it reads packs (`objects.ts`) and stores fetched ones (`receive.ts`), checks a clone out (`checkout.ts`), keeps the
+// index (`git-index.ts`, `add.ts`) and makes what a push sends (`trees.ts`, `pack-write.ts`).
 //
 // The tool is generic: it works on any directory, and the remote's own rules (branch protection, permissions) decide what
 // a push may do. Approvals govern the rest: a call declares `read` and `write` on the files in the directory and the page requests it
@@ -25,9 +27,10 @@ import { fetchHttp } from "./http.ts";
 import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, withIndex, Writes } from "./iso.ts";
 import type { Repo } from "./loose.ts";
 import { ObjectStore, ObjectTooLarge } from "./objects.ts";
+import { pack } from "./pack-write.ts";
 import { largeJob, Pace, repoTurns } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
-import { checkMerged, pathOf, treeOfIndex } from "./trees.ts";
+import { checkFiles, checkMerged, newObjects, pathOf, PUSH_TOO_LARGE, tooLargeToWrite, treeOfIndex } from "./trees.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -342,7 +345,24 @@ async function named(e: ObjectTooLarge, fs: { promises: NodeFsPromises; objects:
     }
   }
   const path = await pathOf(fs.objects, roots, e.oid, pace);
-  return path === undefined ? e : new TooLarge(`${path} is over 32 MB. PiDroid can clone a file that large but not check it out later.`);
+  return path === undefined ? e : tooLargeToWrite(path);
+}
+
+/** The commits in the git folder whose parents were left out of a fetch. */
+async function shallowCommits(env: ExecutionEnv, context: Context, gitdir: string): Promise<Set<string>> {
+  const text = await env.readTextFile(`${gitdir}/shallow`, context);
+  if (!text.ok && text.error.code === "not_found") return new Set();
+  return new Set(must(text).split("\n").filter(line => line !== ""));
+}
+
+/** The tree of the commit that `ref` names; `undefined` when there is none. */
+async function treeOf(fs: IsoBase["fs"], dir: string, ref: string): Promise<string | undefined> {
+  try {
+    return (await git.readCommit({ fs, dir, oid: await git.resolveRef({ fs, dir, ref }) })).commit.tree;
+  } catch (e) {
+    if (e instanceof git.Errors.NotFoundError) return undefined;
+    throw e;
+  }
 }
 
 /** The bytes of the file at `path`, in pieces. */
@@ -400,6 +420,7 @@ const tool = defineTool({
     const signal = context.abortSignal ?? new AbortController().signal;
     let pushesToGitHub = false;
     let store: ObjectStore | undefined;
+    let ended = (): void => {};
     try {
       // The same folder the approval declaration names.
       const abs = await env.absolutePath(input.dir, context);
@@ -467,6 +488,10 @@ const tool = defineTool({
       }
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
       if (needsIndexFirst(op, options)) await checkIndex(env, context, gitdir);
+      if (op === "checkout" && typeof options.ref === "string" && options.filepaths === undefined && !options.noCheckout) {
+        const next = (await treeOf(fs, dir, options.ref)) ?? (await treeOf(fs, dir, `refs/remotes/${options.remote ?? "origin"}/${options.ref}`));
+        if (next !== undefined) await checkFiles(objects, next, await treeOf(fs, dir, "HEAD"), pace);
+      }
       if (op === "indexPack") {
         if (typeof options.filepath !== "string") return failure("indexPack needs args.filepath, the pack's path in the folder.");
         const pack = fileBytes(env, context, resolvePath(options.filepath, dir));
@@ -487,7 +512,41 @@ const tool = defineTool({
         }
         result = commits.slice(0, most);
       } else {
-        const run = () => (git as any)[op]({ ...base, ...options });
+        let given: unknown = fs;
+        if (op === "push" || op === "packObjects") {
+          /** Waits for the turn of a large job, and keeps it until this call ends. */
+          const enlarge = () => new Promise<void>((go, fail) => {
+            const end = new Promise<void>(resolve => (ended = resolve));
+            largeJob(signal, () => (go(), end), waiting).catch(fail);
+          });
+          const tooLarge = op === "push" ? PUSH_TOO_LARGE : "These objects take more than 32 MB. Pack fewer at a time.";
+          given = {
+            ...fs,
+            objects: {
+              read: (oid: string) => objects.read(oid),
+              has: (oid: string) => objects.has(oid),
+              expand: (prefix: string) => objects.expand(prefix),
+              newObjects: async (commits: Set<string>, known: string[]) => newObjects(objects, commits, known, await shallowCommits(env, context, gitdir), pace),
+              pack: (oids: string[]) => pack(objects, oids, pace, enlarge, tooLarge, tell),
+            },
+          };
+        } else if (op === "pull" || op === "fastForward") {
+          // The branch moves before the files are written, so they are checked first. The ref is locked by then, so `HEAD`
+          // is read here.
+          const head = await treeOf(fs, dir, "HEAD");
+          const { writeFile } = fs.promises;
+          const branches = `${gitdir}/refs/heads/`;
+          const promises: NodeFsPromises = {
+            ...fs.promises,
+            async writeFile(path, data, ...rest) {
+              const oid = path.startsWith(branches) ? (typeof data === "string" ? data : new TextDecoder().decode(data)).trim() : "";
+              if (/^[0-9a-f]{40}$/.test(oid)) await checkFiles(objects, (await git.readCommit({ fs, dir, oid })).commit.tree, head, pace);
+              return writeFile(path, data, ...rest);
+            },
+          };
+          given = { ...fs, promises };
+        }
+        const run = () => (git as any)[op]({ ...base, ...options, fs: given });
         result = await (LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : run()).catch(async (e: any) => {
           // Several files at once fail in one error of isomorphic-git's.
           const large = [e, ...(e?.errors ?? [])].find((x: unknown) => x instanceof ObjectTooLarge);
@@ -505,6 +564,7 @@ const tool = defineTool({
       const why = e instanceof Error ? e.message : String(e);
       return failure(pushesToGitHub && /HTTP Error: (401|403)\b/.test(why) ? `${why} ${NEEDS_TOKEN}` : why);
     } finally {
+      ended();
       await store?.close().catch(() => {});
     }
   },
