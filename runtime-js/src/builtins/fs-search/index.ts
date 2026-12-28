@@ -20,7 +20,7 @@ import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { ExecutionEnv, FileError, FileListEntry, FileListing, ListFilesOptions, Result } from "@earendil-works/pi-durable/env";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import type { GrepFileLine, GrepFileOptions, GrepFileResult } from "../../vfs-env.ts";
+import type { GrepFileLine, GrepFileOptions, GrepFileResult } from "pidroid:files";
 import { DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, OutputBuffer, limitLine } from "./search.ts";
 
 /** The most matches one `grep` returns, whatever `limit` asks (Rust's `MAX_GREP_MATCHES`). */

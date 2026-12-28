@@ -11,8 +11,7 @@ import { defineExtension, defineTool, LiveDoc } from "@earendil-works/pi-durable
 import type { ConversationId, Cursor, EntryRecord, ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import { list, said, search } from "pidroid:conversations";
-import type { ListedConversation, Said } from "../../pidroid/conversations.ts";
+import { list, said, search, type ListedConversation, type Said } from "pidroid:conversations";
 import { redactSecrets } from "pidroid:secrets";
 import { extRequest, type Declarations } from "pidroid:permissions";
 import { definePiDroidExtension } from "pidroid:extension";
