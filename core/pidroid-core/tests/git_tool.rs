@@ -674,6 +674,90 @@ async fn clones_with_a_quarter_of_the_cpu_slice() {
     }
 }
 
+/// What a hostile server sends is refused with a plain message, before it fills the heap or the storage: the runtime
+/// goes on, and nothing is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn hostile_repositories_are_refused() {
+    let url = format!("{REMOTE}/attack.git");
+    let clone = json!({"op": "clone", "args": {"url": url}});
+    for (kind, want) in [
+        ("deep", "a path longer than 4,096 bytes"),
+        ("long-index", "a path longer than 4,096 bytes"),
+        ("endless-lines", "more than 8 MB before the files"),
+        ("large-delta", "over 2 GB"),
+    ] {
+        let server = GitServer::with_args(&[&format!("attack={kind}")]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::start(dir.path(), &server, std::slice::from_ref(&clone), SLICE).await;
+        let (text, took) = rig.next().await;
+        println!("{kind}: {took:.1?}, peak {} MiB", rig.peak() >> 20);
+        assert!(text.contains(want), "{kind}: {text}");
+        assert!(!dir.path().join("vfs/files/repos/r").exists(), "{kind}");
+        rig.close().await;
+    }
+}
+
+/// The commands that load every file of a commit refuse one with too many, whatever the index has.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_tree_commands_refuse_a_large_commit() {
+    let many =
+        |op: &str| json!({"op": op, "args": {"url": format!("{REMOTE}/demo.git"), "ref": "many"}});
+    let mut fetch = many("fetch");
+    fetch["args"]["singleBranch"] = true.into();
+    let mut bare = many("clone");
+    bare["args"]["noCheckout"] = true.into();
+    let refused = "This repository has more than 10,000 files.";
+    let server = GitServer::with_args(&["files=20000"]);
+    let from_small = [
+        clone_of("main"),
+        fetch,
+        json!({"op": "checkout", "args": {"ref": "many"}}),
+    ];
+    let from_none = [
+        bare,
+        json!({"op": "statusMatrix"}),
+        json!({"op": "checkout", "args": {"ref": "many"}}),
+        many("pull"),
+        json!({"op": "stash", "args": {"op": "push"}}),
+    ];
+    for (calls, good) in [(&from_small[..], 2), (&from_none[..], 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::start(dir.path(), &server, calls, SHORT_SLICE).await;
+        for (i, call) in calls.iter().enumerate() {
+            if i < good {
+                rig.ok("clone or fetch").await;
+            } else {
+                let (text, _) = rig.next().await;
+                assert!(text.contains(refused), "{call}: {text}");
+            }
+        }
+        rig.close().await;
+    }
+}
+
+/// Paths that storage takes, but which are too long for the commands that hold every file of a commit in memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_tree_commands_refuse_very_long_paths() {
+    let server = GitServer::with_args(&["attack=long-paths"]);
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{REMOTE}/attack.git");
+    let calls = [
+        json!({"op": "clone", "args": {"url": url, "noCheckout": true}}),
+        json!({"op": "statusMatrix"}),
+        json!({"op": "checkout", "args": {"ref": "main", "force": true}}),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SLICE).await;
+    rig.ok("clone").await;
+    for call in &calls[1..] {
+        let (text, _) = rig.next().await;
+        assert!(
+            text.contains("paths of this repository's files are too long"),
+            "{call}: {text}"
+        );
+    }
+    rig.close().await;
+}
+
 /// The path of the file number `i` of the fixture's branch `many`.
 fn many_path(i: usize) -> String {
     let d = i / 20;

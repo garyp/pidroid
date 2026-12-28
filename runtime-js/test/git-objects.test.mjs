@@ -160,15 +160,21 @@ test("large_objects_and_deltas_on_them_are_streamed", async () => {
   const at = pack.whole(3, base);
   const middle = Buffer.concat([base, Buffer.from("tail")]);
   const next = pack.ofs(at, appending(base.length, Buffer.from("tail")));
-  const last = Buffer.concat([middle, Buffer.from("end")]);
-  pack.ofs(next, appending(middle.length, Buffer.from("end")));
+  const third = Buffer.concat([middle, Buffer.from("more")]);
+  const then = pack.ofs(next, appending(middle.length, Buffer.from("more")));
+  const last = Buffer.concat([third, Buffer.from("end")]);
+  pack.ofs(then, appending(third.length, Buffer.from("end")));
   const half = Buffer.alloc(20 << 20, "x");
   pack.whole(3, half);
   const bytes = pack.finish();
   const packs = path.join(dir, ".git/objects/pack");
   fs.writeFileSync(path.join(packs, "pack-a.pack"), bytes);
   fs.writeFileSync(path.join(packs, "pack-a.idx"), gitIndex(fresh(), bytes));
-  const store = await openStore(path.join(dir, ".git"));
+  let most = 0;
+  const on = watched((name, p) => {
+    if (name === "writeFile") most = Math.max(most, fs.readdirSync(packs).filter(f => f.startsWith("tmp_")).length + 1);
+  });
+  const store = await openStore(path.join(dir, ".git"), on);
   for (const want of [base, middle, last, half]) {
     const oid = oidOf("blob", want).toString("hex");
     const got = [];
@@ -181,6 +187,7 @@ test("large_objects_and_deltas_on_them_are_streamed", async () => {
     else await assert.rejects(store.read(oid), { name: "Error", message: "A file in the repository is over 32 MB, too large for PiDroid to read." });
   }
   assert.deepEqual(fs.readdirSync(packs).sort(), ["pack-a.idx", "pack-a.pack"]);
+  assert.equal(most, 2, "a base goes when what is made from it is there");
   // A loose one too.
   const loose = Buffer.concat([randomBytes(3 << 20), Buffer.alloc(9 << 20, "z")]);
   const oid = oidOf("blob", loose).toString("hex");
@@ -418,6 +425,17 @@ test("what_the_server_says_ends_the_fetch", async () => {
   await assert.rejects(answer(pkt("NAK\n")), /cut off/);
   await assert.rejects(answer(pkt("NAK\n"), pkt("\x01PACK").subarray(0, 7)), /cut off/);
   await assert.rejects(answer(Buffer.from("<html>")), /not git's/);
+  await assert.rejects(answer(pkt("ACK 1\n")), /not git's/);
+  await assert.rejects(answer(pkt("shallow 1\n")), /not git's/);
+  // Lines that do not end before the pack.
+  for (const line of [pkt("NAK\n"), pkt(`NAK ${"x".repeat(60_000)}`), pkt(shallow), pkt("")]) {
+    let sent = 0;
+    const lines = Buffer.concat(Array(Math.ceil((1 << 20) / line.length)).fill(line));
+    const http = { request: async () => ({ statusCode: 200, headers: {}, body: (async function* () { for (; sent < 100 << 20; sent += lines.length) yield lines; })() }) };
+    const wrapped = m.uploadPackHttp(http, async () => assert.fail("no pack was sent"), () => {}, new AbortController().signal);
+    await assert.rejects(wrapped.request({ url: "http://h/r/git-upload-pack", method: "POST" }), /not git's|^Error: The server sent more than 8 MB before the files\. Try again, or clone with another depth\.$/);
+    assert.ok(sent < 10 << 20, `${sent} bytes read`);
+  }
 });
 
 test("a_fetch_in_shared", async () => {
@@ -458,6 +476,134 @@ test("whole_tree_commands_refuse_a_large_index", async () => {
   await good("log", dir);
   await good("fetch", dir, { url, ref: "main" });
   await good("branch", dir, { ref: "new" });
+});
+
+const TOO_MANY = "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
+/** Makes commits on `branch` of the repository `dir`, whose trees are `trees` as `git mktree` takes them. */
+function commitTree(dir, lines, ...parents) {
+  const tree = git(dir, ["mktree"], lines).toString().trim();
+  return git(dir, ["commit-tree", tree, "-m", "m", ...parents.flatMap(p => ["-p", p])]).toString().trim();
+}
+
+test("whole_tree_commands_refuse_a_large_commit", async () => {
+  const dir = fresh();
+  await good("clone", dir, { url });
+  const blob = git(dir, ["hash-object", "-w", "--stdin"], "x").toString().trim();
+  const main = git(dir, ["rev-parse", "main"]).toString().trim();
+  const root = git(dir, ["ls-tree", "main"]).toString();
+  const files = count => Array.from({ length: count }, (_, i) => `100644 blob ${blob}\tf${i}\n`).join("");
+  const folder = count => git(dir, ["mktree"], files(count)).toString().trim();
+  // One folder of 1,001 files, ten times over: 1,001 objects at most, and more files than the limit.
+  const same = folder(1001);
+  const many = commitTree(dir, root + Array.from({ length: 10 }, (_, i) => `040000 tree ${same}\tmany${i}\n`).join(""), main);
+  // Folders that double at each level.
+  let twice = folder(1);
+  for (let i = 0; i < 40; i++) twice = git(dir, ["mktree"], `040000 tree ${twice}\ta\n040000 tree ${twice}\tb\n`).toString().trim();
+  const endless = commitTree(dir, `040000 tree ${twice}\ttwice\n`, main);
+  let hollow = git(dir, ["mktree"], "").toString().trim();
+  for (let i = 0; i < 40; i++) hollow = git(dir, ["mktree"], `040000 tree ${hollow}\ta\n040000 tree ${hollow}\tb\n`).toString().trim();
+  const noFiles = commitTree(dir, `040000 tree ${hollow}\thollow\n`, main);
+  const fits = commitTree(dir, root + `040000 tree ${folder(9000)}\tmany\n`, main);
+  const side = commitTree(dir, `${root}100644 blob ${blob}\tside\n`, main);
+  const back = commitTree(dir, root, many);
+  const beside = commitTree(dir, `${root}100644 blob ${blob}\tside\n`, many);
+  for (const [name, oid] of Object.entries({ many, endless, noFiles, fits, side, back, beside })) git(dir, ["update-ref", `refs/heads/${name}`, oid]);
+  git(dir, ["update-ref", "refs/remotes/origin/tracked", many]);
+  // The server's `large` is ahead of the local one, and its `diverged` is beside it.
+  await remoteGit(dir, "push", "-q", url, "many:refs/heads/large", "many:refs/heads/diverged");
+  git(dir, ["update-ref", "refs/heads/large", main]);
+  git(dir, ["update-ref", "refs/heads/diverged", side]);
+  const refused = async (at, op, args) => {
+    const state = () => {
+      const { index, ...rest } = snapshot(at);
+      return Object.fromEntries(Object.entries(rest).filter(([p]) => !/objects|remotes|FETCH_HEAD|\.git\/(config|shallow)$/.test(p)));
+    };
+    const before = state();
+    const r = await run(op, at, args);
+    assert.deepEqual([r.isError, r.text], [true, TOO_MANY], `${op} ${JSON.stringify(args)}`);
+    assert.deepEqual(state(), before, op);
+  };
+  for (const [op, args] of [
+    ["checkout", { ref: "many" }], ["checkout", { ref: many }], ["checkout", { ref: "tracked" }], ["checkout", { ref: "endless" }], ["checkout", { ref: "noFiles" }],
+    ["merge", { theirs: "many" }], ["merge", { ours: "side", theirs: "many" }], ["merge", { ours: "beside", theirs: "back" }], ["merge", { theirs: "many", dryRun: true }],
+    ["cherryPick", { oid: many }], ["cherryPick", { oid: back }], ["statusMatrix", { ref: "many" }], ["listFiles", { ref: "many" }], ["abortMerge", { commit: "many" }],
+  ]) await refused(dir, op, args);
+  for (const branch of ["large", "diverged"]) {
+    git(dir, ["checkout", "-q", branch]);
+    for (const op of ["pull", "fastForward"]) {
+      // A fast-forward of a branch that went another way fails for that.
+      if (branch === "diverged" && op === "fastForward") continue;
+      await refused(dir, op, { url, ref: branch });
+    }
+    await refused(dir, "merge", { theirs: "many" });
+    git(dir, ["checkout", "-q", "main"]);
+  }
+  // What fits still works, and so does one file of a large commit.
+  await good("checkout", dir, { ref: "many", filepaths: ["README.md"], noUpdateHead: true });
+  assert.equal((await good("statusMatrix", dir, { ref: "many", filepaths: ["README.md"] })).length, 1);
+  await refused(dir, "checkout", { ref: "many", filepaths: ["README.md", "many"], noUpdateHead: true });
+  await good("checkout", dir, { ref: "fits" });
+  await good("merge", dir, { theirs: "side" });
+  await good("checkout", dir, { ref: "main" });
+  assert.equal(git(dir, ["status", "--porcelain"]).toString(), "");
+  // A clone without its files has no index to look at.
+  const bare = fresh();
+  await good("clone", bare, { url, ref: "large", noCheckout: true });
+  for (const [op, args] of [["checkout", {}], ["checkout", { ref: "large" }], ["statusMatrix"], ["stash"], ["abortMerge"], ["listFiles", { ref: "HEAD" }], ["pull", { url, ref: "large" }], ["fastForward", { url, ref: "large" }]]) {
+    await refused(bare, op, args);
+  }
+  await good("listFiles", bare);
+});
+
+test("whole_tree_commands_refuse_paths_too_long_to_hold", async () => {
+  const dir = fresh();
+  await good("clone", dir, { url });
+  const blob = git(dir, ["hash-object", "-w", "--stdin"], "x").toString().trim();
+  const below = (tree, depth) => {
+    for (let i = 0; i < depth; i++) tree = git(dir, ["mktree"], `040000 tree ${tree}\t${"d".repeat(250)}\n`).toString().trim();
+    return tree;
+  };
+  const files = git(dir, ["mktree"], Array.from({ length: 5000 }, (_, i) => `100644 blob ${blob}\tf${i}\n`).join("")).toString().trim();
+  for (const [name, tree] of [["long", below(files, 17)], ["wide", below(files, 8)]]) {
+    git(dir, ["update-ref", `refs/heads/${name}`, commitTree(dir, `040000 tree ${tree}\tx\n`)]);
+    const r = await run("checkout", dir, { ref: name });
+    assert.deepEqual([r.isError, r.text], [true, "The paths of this repository's files are too long for PiDroid to run git status, checkout, switch or pull. Clone, add, commit and push still work."]);
+  }
+  // An index of a clone may have such paths.
+  git(dir, ["read-tree", "wide"]);
+  const r = await run("statusMatrix", dir, { ref: "main" });
+  assert.match(r.text, /^The paths of this repository's files are too long/);
+});
+
+test("an_object_made_from_deltas_over_2_gb_is_not_made", async () => {
+  const dir = repository(fresh());
+  // No tool writes the index of such a pack, but a repository may come with one.
+  const w = new PackWriter();
+  const base = Buffer.alloc(1000);
+  const varint = n => {
+    const out = [];
+    for (; n > 127; n = Math.floor(n / 128)) out.push((n % 128) | 128);
+    return Buffer.from([...out, n]);
+  };
+  const large = w.ofs(w.whole(3, base), Buffer.concat([varint(1000), varint(2 ** 31 + 1), Buffer.from([0x90, 10])]));
+  const small = w.ofs(large, Buffer.concat([varint(2 ** 31 + 1), varint(10), Buffer.from([0x90, 10])]));
+  const pack = w.finish();
+  const ids = [[1, large], [2, small]];
+  const index = Buffer.alloc(8 + 1024 + ids.length * 28);
+  index.writeUInt32BE(0xff744f63, 0);
+  index.writeUInt32BE(2, 4);
+  for (let i = 0; i < 256; i++) index.writeUInt32BE(ids.filter(([b]) => b <= i).length, 8 + i * 4);
+  ids.forEach(([b, at], i) => {
+    index.fill(b, 1032 + i * 20, 1052 + i * 20);
+    index.writeUInt32BE(at, 1032 + ids.length * 24 + i * 4);
+  });
+  fs.writeFileSync(path.join(dir, ".git/objects/pack/pack-a.pack"), pack);
+  fs.writeFileSync(path.join(dir, ".git/objects/pack/pack-a.idx"), Buffer.concat([index, pack.subarray(-20), Buffer.alloc(20)]));
+  const store = await openStore(path.join(dir, ".git"));
+  for (const [b] of ids) {
+    await assert.rejects(store.stream(Buffer.alloc(20, b).toString("hex"), () => () => undefined), /^Error: This repository has a file over 2 GB that it stores as changes/);
+  }
+  await store.close();
 });
 
 test("a_long_log_says_that_it_is_cut", async () => {

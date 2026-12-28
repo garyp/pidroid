@@ -4,7 +4,7 @@ import { withoutAbortSignal, type Context } from "@earendil-works/chord/context"
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { Hasher, Inflater } from "pidroid:bytes";
-import { applyDelta, deltaResult, streamDelta } from "./delta.ts";
+import { applyDelta, checkMade, deltaResult, streamDelta } from "./delta.ts";
 import { header, headerAt, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, REF_DELTA, TYPES, type Sink } from "./entries.ts";
 import { BASE_CACHE_MAX, baseCache, isShared, must, openBase, Output, Pages } from "./files.ts";
 import type { Pace } from "./pace.ts";
@@ -460,11 +460,11 @@ export class ObjectStore {
     /** The deltas from the object down to its base. */
     const deltas: { offset: number; at: number; size: number }[] = [];
     let base: { type: string; size: number; bytes?: Uint8Array; path?: string } | undefined;
-    const temporary: string[] = [];
+    const temporary = new Set<string>();
     /** A new file for an object too large for memory. */
     const output = (): Output => {
       const path = `${this.gitdir}/objects/pack/tmp_object_${Math.random().toString(36).slice(2, 12)}`;
-      temporary.push(path);
+      temporary.add(path);
       return new Output(this.env, path, this.context);
     };
     try {
@@ -510,6 +510,7 @@ export class ObjectStore {
         if (base.bytes !== undefined && deltaSize <= IN_MEMORY) {
           const delta = await this.inflate(file, data, end, deltaSize);
           const size = deltaResult(delta, base.size);
+          checkMade(size);
           if (size <= IN_MEMORY) {
             const bytes = await applyDelta(base.bytes, delta, pace);
             if (i > 0 || type !== "blob") this.keep(key(offset), type, bytes);
@@ -530,6 +531,11 @@ export class ObjectStore {
         }
         if (whole === undefined) return undefined;
         await whole.finish();
+        // Its base is of no more use: so with a long chain of deltas no more than two objects are on storage at once.
+        if (base.path !== undefined) {
+          must(await this.env.remove(base.path, { force: true }, this.context));
+          temporary.delete(base.path);
+        }
         base = { type, size, path: whole.path };
       }
       return { type: base.type, bytes: base.bytes as Uint8Array };

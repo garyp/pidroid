@@ -2,7 +2,7 @@
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { Hasher } from "pidroid:bytes";
-import type { Sink } from "./entries.ts";
+import { deflateTo } from "./entries.ts";
 import { isShared, must, Output, Pages } from "./files.ts";
 import type { ObjectStore } from "./objects.ts";
 import type { Pace } from "./pace.ts";
@@ -22,36 +22,6 @@ export interface Repo {
 const PIECE = 256 << 10;
 /** A file up to this size is read whole. */
 const SMALL = 1 << 20;
-
-/** Gives what `source` writes to `sink`, deflated as zlib does it. */
-export async function deflateTo(source: (write: (b: Uint8Array) => Promise<void>) => Promise<void>, sink: Sink, pace: Pace): Promise<void> {
-  const { readable, writable } = new CompressionStream("deflate");
-  const writer = writable.getWriter();
-  const reader = readable.getReader();
-  const feed = async (): Promise<void> => {
-    await source(b => writer.write(b as Uint8Array<ArrayBuffer>));
-    await writer.close();
-  };
-  let failed: { error: unknown } | undefined;
-  const fed = feed().catch(async error => {
-    failed ??= { error };
-    // It ends the reading below too.
-    await writer.abort(error).catch(() => {});
-  });
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      await sink(value);
-      if (pace.due()) await pace.pause();
-    }
-  } catch (error) {
-    failed ??= { error };
-    await reader.cancel(error).catch(() => {});
-  }
-  await fed;
-  if (failed !== undefined) throw failed.error;
-}
 
 /** Stores the object `oid`, whose header and content `source` gives. It is in its place only when it is complete. */
 async function store({ env, context, gitdir, pace }: Repo, oid: string, source: AsyncIterable<Uint8Array>): Promise<void> {

@@ -1,8 +1,7 @@
 // The pack of a push (https://git-scm.com/docs/gitformat-pack): each object deflated by itself, with no deltas.
 import { Hasher } from "pidroid:bytes";
-import { TYPES } from "./entries.ts";
+import { deflateTo, entryHeader } from "./entries.ts";
 import { TooLarge } from "./files.ts";
-import { deflateTo } from "./loose.ts";
 import type { ObjectStore } from "./objects.ts";
 import type { Pace } from "./pace.ts";
 import type { Progress } from "./receive.ts";
@@ -12,20 +11,6 @@ const MAX_PACK = (32 << 20) - (64 << 10);
 /** A pack over this size is made only as the runtime's large job. */
 const SMALL_PACK = 8 << 20;
 const BLOCK = 1 << 20;
-
-/** An object's type and size as a pack has them before its content. */
-function entryHeader(type: string, size: number): Uint8Array {
-  const b: number[] = [];
-  let rest = Math.floor(size / 16);
-  let byte = (TYPES.indexOf(type as (typeof TYPES)[number]) << 4) | (size & 15);
-  while (rest > 0) {
-    b.push(byte | 128);
-    byte = rest & 127;
-    rest = Math.floor(rest / 128);
-  }
-  b.push(byte);
-  return new Uint8Array(b);
-}
 
 /**
  * A pack of the objects `oids`, in blocks. `enlarge` is awaited before it grows over `SMALL_PACK`. One over `MAX_PACK`

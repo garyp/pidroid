@@ -30,7 +30,7 @@ import { ObjectStore, ObjectTooLarge } from "./objects.ts";
 import { pack } from "./pack-write.ts";
 import { largeJob, Pace, repoTurns } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
-import { checkFiles, checkMerged, newObjects, pathOf, PUSH_TOO_LARGE, tooLargeToWrite, treeOfIndex } from "./trees.ts";
+import { checkFiles, checkMerged, checkTree, newObjects, parentOf, pathOf, PUSH_TOO_LARGE, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -347,6 +347,9 @@ async function intoNewFolder<T>(env: ExecutionEnv, context: Context, dir: string
 /** The commands that write the files of a commit into the work tree. */
 const WRITES_FILES = new Set(["checkout", "merge", "pull", "fastForward", "cherryPick", "stash"]);
 
+/** The commands that move the branch to a commit whose files they load. */
+const MOVES_BRANCH = new Set(["merge", "pull", "fastForward", "cherryPick"]);
+
 /** `e` with the path of the file it is about, looked for in the commits that a command with `options` may write. */
 async function named(e: ObjectTooLarge, fs: { promises: NodeFsPromises; objects: ObjectStore }, dir: string, options: Record<string, any>, pace: Pace): Promise<Error> {
   const roots: string[] = [];
@@ -374,10 +377,39 @@ async function shallowCommits(env: ExecutionEnv, context: Context, gitdir: strin
 /** The tree of the commit that `ref` names; `undefined` when there is none. */
 async function treeOf(fs: IsoBase["fs"], dir: string, ref: string): Promise<string | undefined> {
   try {
-    return (await git.readCommit({ fs, dir, oid: await git.resolveRef({ fs, dir, ref }) })).commit.tree;
+    return await treeAt(fs.objects, await git.resolveRef({ fs, dir, ref }));
   } catch (e) {
     if (e instanceof git.Errors.NotFoundError) return undefined;
     throw e;
+  }
+}
+
+/**
+ * What the commands that load every file of a commit take it from, for `checkTree`: refs, or ids. What `checkout` writes
+ * is looked at more closely, and what a merge or pull finds only as it runs is checked then.
+ */
+async function loadedRefs({ objects }: IsoBase["fs"], op: string, options: Record<string, any>): Promise<string[]> {
+  const head = "HEAD";
+  switch (op) {
+    case "statusMatrix":
+      return [options.ref ?? head];
+    case "listFiles":
+      return options.ref ? [options.ref] : [];
+    case "abortMerge":
+      return [options.commit ?? head];
+    case "stash":
+      return [head];
+    case "pull":
+    case "fastForward":
+      return [options.ref || head];
+    case "merge":
+      return [options.ours ?? head, options.theirs];
+    case "cherryPick": {
+      const parent = await parentOf(objects, options.oid).catch(() => undefined);
+      return parent === undefined ? [head, options.oid] : [head, options.oid, parent];
+    }
+    default:
+      return [];
   }
 }
 
@@ -461,10 +493,10 @@ const tool = defineTool({
       const writes = new Writes();
       const objects = (store = await ObjectStore.open(env, context, gitdir, pace, () => writes.room()));
       const fs = { promises: guardedFs(envFs(env, context).promises, env, context, gitdir, writes), objects };
-      const stored: Base = async oid => {
-        if (!(await objects.has(oid))) return undefined;
-        const { type, object } = await objects.read(oid);
-        return { type, bytes: object };
+      const stored: Base = async (oid, start) => {
+        if (!(await objects.has(oid))) return false;
+        await objects.stream(oid, start);
+        return true;
       };
       const receive = (pack: AsyncIterator<Uint8Array>) => receivePack(env, context, gitdir, pack, stored, pace, tell);
       const http = uploadPackHttp(fetchHttp(signal), receive, tell, signal);
@@ -505,10 +537,23 @@ const tool = defineTool({
       }
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
       if (needsIndexFirst(op, options)) await checkIndex(env, context, gitdir);
-      if (op === "checkout" && typeof options.ref === "string" && options.filepaths === undefined && !options.noCheckout) {
-        const next = (await treeOf(fs, dir, options.ref)) ?? (await treeOf(fs, dir, `refs/remotes/${options.remote ?? "origin"}/${options.ref}`));
-        if (next !== undefined) await checkFiles(objects, next, await treeOf(fs, dir, "HEAD"), pace);
+      const filepaths = options.filepaths && list(options.filepaths).map(String);
+      if (op === "checkout" && !options.noCheckout && !options.restoreFromIndex) {
+        const ref = String(options.ref || "HEAD");
+        const next = (await treeOf(fs, dir, ref)) ?? (await treeOf(fs, dir, `refs/remotes/${options.remote ?? "origin"}/${ref}`));
+        if (next !== undefined) {
+          await checkTree(objects, next, pace, filepaths);
+          if (options.ref && options.filepaths === undefined) await checkFiles(objects, next, await treeOf(fs, dir, "HEAD"), pace);
+        }
       }
+      /** The trees that are not too large. */
+      const checked = new Set<string | undefined>([undefined]);
+      const check = async (tree: string | undefined): Promise<void> => {
+        if (checked.has(tree)) return;
+        await checkTree(objects, tree as string, pace, op === "statusMatrix" ? filepaths : undefined);
+        checked.add(tree);
+      };
+      for (const ref of await loadedRefs(fs, op, options)) if (typeof ref === "string") await check(await treeOf(fs, dir, ref));
       if (op === "indexPack") {
         if (typeof options.filepath !== "string") return failure("indexPack needs args.filepath, the pack's path in the folder.");
         const pack = fileBytes(env, context, resolvePath(options.filepath, dir));
@@ -530,6 +575,11 @@ const tool = defineTool({
         result = commits.slice(0, most);
       } else {
         let given: unknown = fs;
+        const reads = {
+          read: (oid: string) => objects.read(oid),
+          has: (oid: string) => objects.has(oid),
+          expand: (prefix: string) => objects.expand(prefix),
+        };
         if (op === "push" || op === "packObjects") {
           /** Waits for the turn of a large job, and keeps it until this call ends. */
           const enlarge = () => new Promise<void>((go, fail) => {
@@ -540,14 +590,12 @@ const tool = defineTool({
           given = {
             ...fs,
             objects: {
-              read: (oid: string) => objects.read(oid),
-              has: (oid: string) => objects.has(oid),
-              expand: (prefix: string) => objects.expand(prefix),
+              ...reads,
               newObjects: async (commits: Set<string>, known: string[]) => newObjects(objects, commits, known, await shallowCommits(env, context, gitdir), pace),
               pack: (oids: string[]) => pack(objects, oids, pace, enlarge, tooLarge, tell),
             },
           };
-        } else if (op === "pull" || op === "fastForward") {
+        } else if (MOVES_BRANCH.has(op)) {
           // The branch moves before the files are written, so they are checked first. The ref is locked by then, so `HEAD`
           // is read here.
           const head = await treeOf(fs, dir, "HEAD");
@@ -557,11 +605,23 @@ const tool = defineTool({
             ...fs.promises,
             async writeFile(path, data, ...rest) {
               const oid = path.startsWith(branches) ? (typeof data === "string" ? data : new TextDecoder().decode(data)).trim() : "";
-              if (/^[0-9a-f]{40}$/.test(oid)) await checkFiles(objects, (await git.readCommit({ fs, dir, oid })).commit.tree, head, pace);
+              const tree = /^[0-9a-f]{40}$/.test(oid) ? await treeAt(objects, oid) : undefined;
+              await check(tree);
+              // A merge leaves the files as they are.
+              if (tree !== undefined && op !== "merge") await checkFiles(objects, tree, head, pace);
               return writeFile(path, data, ...rest);
             },
           };
-          given = { ...fs, promises };
+          given = {
+            promises,
+            objects: {
+              ...reads,
+              /** Is told what is about to be merged. */
+              async merging(...oids: string[]) {
+                for (const oid of oids) await check(await treeAt(objects, oid));
+              },
+            },
+          };
         }
         const run = () => (git as any)[op]({ ...base, ...options, fs: given });
         result = await (LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : run()).catch(async (e: any) => {

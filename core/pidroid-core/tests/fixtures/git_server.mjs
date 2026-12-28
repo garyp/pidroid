@@ -6,12 +6,14 @@
 // and with `delta-bomb` one of 300 MiB sent as a small delta: either is under 1 MiB on the wire. With `largest`, a
 // repository `largest` is served too, whose pack has as many objects as PiDroid takes, and with `hostile` a repository
 // `hostile`, whose small pack makes many large objects. With `files=N`, `demo` has a branch `many` of N small files, 20
-// to a folder; with `film`, a branch `film` with one file of 300 MB that does not compress.
+// to a folder; with `film`, a branch `film` with one file of 300 MB that does not compress. With `attack=KIND`, a
+// repository `attack` is served as the hostile server KIND of `git-attacks.mjs` does it.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
+import { answer as attack } from "../../../../runtime-js/test/fixtures/git-attacks.mjs";
 import { startGitServer } from "../../../../runtime-js/test/fixtures/git-server.mjs";
 
 /**
@@ -201,7 +203,7 @@ function packAnswer(name, objects) {
 
 const server = await startGitServer({
   repos: ["demo"],
-  answer: process.argv.includes("largest") ? packAnswer("largest", 1_500_000) : process.argv.includes("hostile") ? packAnswer("hostile", 200) : undefined,
+  answer: option("attack") ? attack(option("attack")) : process.argv.includes("largest") ? packAnswer("largest", 1_500_000) : process.argv.includes("hostile") ? packAnswer("hostile", 200) : undefined,
   finish,
   seed(work) {
     for (let i = 0; i < 300; i++) {

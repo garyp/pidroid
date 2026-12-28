@@ -67,6 +67,12 @@ const server = await startGitServer({
     ));
     branch("many-unstorable", tree(...Array.from({ length: 150 }, (_, i) => ["100644", `${long}${String(i).padStart(3, "0")}`, x])));
     branch("case", tree(["40000", "Dir", dirOf(["100644", "one", x])], ["100644", "README", x], ["40000", "dir", dirOf(["100644", "two", x])], ["100644", "readme", line("other")]));
+    let deep = dirOf(["100644", "f", x]);
+    for (let i = 0; i < 17; i++) deep = dirOf(["40000", "d".repeat(250), deep]);
+    branch("long-path", tree(["100644", "good", x], ["40000", "x", deep]));
+    let folders = dirOf(["100644", Buffer.from([0x66, 0xff]), x]);
+    for (let i = 0; i < 17; i++) folders = dirOf(["40000", "d".repeat(250), folders]);
+    branch("long-unstorable", folders);
     git(bare, ["symbolic-ref", "refs/heads/other", "refs/heads/main"]);
   },
 });
@@ -158,6 +164,16 @@ test("names_that_cannot_be_stored_are_listed", async () => {
   const many = await good("clone", fresh(), { url, ref: "many-unstorable" });
   assert.equal(many.skipped.length, 100);
   assert.equal(many.count, 150);
+});
+
+test("a_path_longer_than_storage_takes_fails_the_clone", async () => {
+  for (const ref of ["long-path", "long-unstorable"]) {
+    const dir = fresh();
+    const r = await run("clone", dir, { url, ref });
+    assert.deepEqual([r.isError, r.text], [true, "This repository has a file with a path longer than 4,096 bytes, more than storage takes. Clone it with noCheckout."]);
+    assert.equal(fs.existsSync(dir), false);
+    await good("clone", dir, { url, ref, noCheckout: true });
+  }
 });
 
 test("names_that_differ_by_case_in_shared", async () => {

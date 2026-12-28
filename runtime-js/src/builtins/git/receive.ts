@@ -4,9 +4,9 @@
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { crc32, Hasher, Inflater } from "pidroid:bytes";
-import { applyDelta, deltaResult, streamDelta } from "./delta.ts";
-import { header, headerAt, HEADER_MAX, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, readHeader, REF_DELTA, TYPES, type Sink } from "./entries.ts";
-import { baseCache, isShared, isStorageFull, must, openBase, Output, Pages, sizeText, TooLarge } from "./files.ts";
+import { applyDelta, checkMade, deltaResult, streamDelta } from "./delta.ts";
+import { deflateTo, entryHeader, header, headerAt, HEADER_MAX, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, readHeader, REF_DELTA, TYPES, type Sink } from "./entries.ts";
+import { BASE_CACHE_MIN, baseCache, isShared, isStorageFull, must, openBase, Output, Pages, sizeText, TooLarge } from "./files.ts";
 import { CHECK_ITEMS, type Pace } from "./pace.ts";
 import { compareAt, lowerBound, sortByOid } from "./sort.ts";
 
@@ -23,19 +23,28 @@ const PAGES = 32;
 export const MAX_PACK_OBJECTS = 1_500_000;
 /** Git makes no longer chain of deltas. */
 const MAX_DEPTH = 4096;
+/**
+ * What the temporary files of objects made from deltas take at once. A delta of a few bytes can make gigabytes, so
+ * without a limit a small pack could fill the phone. A whole object is as large as the server sent it, and has none.
+ */
+const MAX_TEMPORARY = 4 * 2 ** 30;
 /** How old a temporary file is when no receive can still be writing it. */
 const STALE_MS = 3_600_000;
 
 const TOO_MANY =
   "This repository's history has more than 1.5 million objects, which is more than PiDroid can clone yet. Clone it with less history, for example depth 1.";
+const TOO_MUCH_TEMPORARY = "Unpacking this repository takes more than 4 GB of temporary files, the most PiDroid uses.";
 const SHARED_TOO_LARGE = "A repository in /shared can be up to 32 MB. Clone it into /files.";
 
 const CHECK = CHECK_ITEMS - 1;
 
 /** Tells how far a job is: `loaded` of `total` in `phase`. */
 export type Progress = (phase: string, loaded: number, total?: number) => void;
-/** An object of the repository by its id, for a pack whose deltas are on objects it does not hold. */
-export type Base = (oid: string) => Promise<{ type: string; bytes: Uint8Array } | undefined>;
+/**
+ * Gives an object of the repository to what `start` makes for its type and size; `false` when there is none with this
+ * id. It is for a pack whose deltas are on objects it does not hold.
+ */
+export type Base = (oid: string, start: (type: string, size: number) => Sink) => Promise<boolean>;
 
 /** Memory in use, counted by those who take it. */
 export class Budget {
@@ -112,6 +121,8 @@ interface Content {
   size: number;
   bytes?: Uint8Array;
   path?: string;
+  /** How many deltas it is made from, one on the other. */
+  depth: number;
 }
 
 /** What one receive works with. */
@@ -223,10 +234,12 @@ export async function receivePack(
   pace: Pace,
   report: Progress,
   budget = new Budget(RECEIVE_BUDGET),
+  temporary = MAX_TEMPORARY,
 ): Promise<{ path: string; objects: number } | undefined> {
   const dir = `${gitdir}/objects/pack`;
   const job = new Job(env, context, dir, pace, report, budget);
   const input = new Input(source, job);
+  let unpacking = false;
   try {
     let n = await input.count();
     if (n > MAX_PACK_OBJECTS) throw new TooLarge(TOO_MANY);
@@ -244,8 +257,9 @@ export async function receivePack(
     let file = await input.save(`${path}.pack`);
     let packSum = sum;
     if (deltas > 0) {
+      unpacking = true;
       const end = input.size - 20;
-      const added = await resolveDeltas(table, n, deltas, file.path, end, base, job);
+      const added = await resolveDeltas(table, n, deltas, file.path, end, base, job, temporary);
       if (added !== undefined) {
         n += added.count;
         const whole = await complete(job, file.path, end, added, n);
@@ -260,7 +274,7 @@ export async function receivePack(
     job.keep(`${path}.pack`, `${path}.idx`);
     return { path, objects: n };
   } catch (e) {
-    if (isStorageFull(e)) throw new Error(`Your phone's storage is full. ${sizeText(input.size)} had arrived.`);
+    if (isStorageFull(e)) throw new Error(`Your phone's storage is full. ${sizeText(input.size)} had arrived${unpacking ? ", and unpacking it takes more" : ""}.`);
     throw e;
   } finally {
     await job.close();
@@ -488,8 +502,9 @@ async function linkToWhole(t: Table, n: number, { pace, budget }: Job): Promise<
  * Names the object each delta makes, working down from each whole object. A base's child with the most below it goes
  * last, when the base is let go: so where the tree is known from the start, at most log2(objects) bases are held at
  * once, whatever its shape. A delta whose base is another delta named by id is found only as that one is named, and git
- * makes no chain longer than `MAX_DEPTH`. Bases stay in memory while the budget has room, and else in files. Those the
- * pack does not hold are read from the repository, and given back to be added to the pack.
+ * makes no chain longer than `MAX_DEPTH`. Bases stay in memory while the budget has room, and else in files, which take
+ * up to `temporary` bytes. Those the pack does not hold are read from the repository, and given back to be added to the
+ * pack.
  */
 async function resolveDeltas(
   t: Table,
@@ -499,6 +514,7 @@ async function resolveDeltas(
   end: number,
   outside: Base,
   job: Job,
+  temporary: number,
 ): Promise<Added | undefined> {
   const { env, context, pace, budget, z, report } = job;
   const before = budget.used;
@@ -554,16 +570,58 @@ async function resolveDeltas(
     held += bytes;
     budget.take(bytes);
   };
+  /** What the files of objects made from deltas take. */
+  let inFiles = 0;
+  const removeFile = async (c: Content): Promise<void> => {
+    if (c.path === undefined) return;
+    await job.remove(c.path);
+    if (c.depth > 0) inFiles -= c.size;
+  };
   const letGo = async (c: Content): Promise<void> => {
     hold(c, -1);
-    if (c.path !== undefined) await job.remove(c.path);
+    await removeFile(c);
   };
+  /** Whether a whole object of `size` bytes is held in memory. */
+  const fits = (size: number): boolean => size <= Math.min(IN_MEMORY, heldMax);
   /** Writes what `fill` gives to a file. */
-  const inFile = async (type: string, size: number, fill: (sink: Sink) => Promise<void> | undefined): Promise<Content> => {
+  const inFile = async (type: string, size: number, fill: (sink: Sink) => Promise<void>): Promise<Content> => {
     const file = job.output("object");
     await fill(b => file.add(b));
     await file.finish();
-    return { type, size, path: file.path };
+    return { type, size, path: file.path, depth: 0 };
+  };
+
+  /** The object `oid` of the repository. */
+  const stored = async (oid: string): Promise<Content | undefined> => {
+    let content: Content | undefined;
+    let file: Output | undefined;
+    const found = await outside(oid, (type, size) => {
+      if (fits(size)) {
+        const bytes = new Uint8Array(size);
+        let at = 0;
+        content = { type, size, bytes, depth: 0 };
+        return b => {
+          bytes.set(b, at);
+          at += b.length;
+          return undefined;
+        };
+      }
+      const whole = (file = job.output("object"));
+      content = { type, size, path: whole.path, depth: 0 };
+      return b => whole.add(b);
+    });
+    await (file as Output | undefined)?.finish();
+    return found ? content : undefined;
+  };
+  /** Gives the bytes of `c` to `sink`, in pieces. */
+  const eachPiece = async (c: Content, sink: (b: Uint8Array) => Promise<void>): Promise<void> => {
+    const file = c.bytes === undefined ? await job.file(c, BASE_CACHE_MIN) : undefined;
+    for (let at = 0; at < c.size; at += PAGE) {
+      const to = Math.min(c.size, at + PAGE);
+      await sink(c.bytes?.subarray(at, to) ?? (await (file as Pages).read(at, to)));
+    }
+    // It is read again with the cache a base has.
+    if (file !== undefined) await job.closeFile();
   };
 
   const pack = await Pages.open(env, path, context, PAGE, PAGES);
@@ -582,6 +640,8 @@ async function resolveDeltas(
         stack.pop();
       } else top.next = sibling[k];
       const base = top.content;
+      const depth = base.depth + 1;
+      if (depth > MAX_DEPTH) throw new PackError("its chain of deltas is too long");
       await headerAt(pack, t.off[k]);
       const at = t.off[k] + header.end;
       const { size: deltaSize } = header;
@@ -591,7 +651,7 @@ async function resolveDeltas(
       let size = Infinity;
       if (deltaSize <= IN_MEMORY && base.bytes !== undefined) {
         delta = await inflateWhole(pack, at, dataEnd, deltaSize, z, pace);
-        size = deltaResult(delta, base.size);
+        checkMade((size = deltaResult(delta, base.size)));
       }
       // Whether another delta may need it is known only once it is named, while some wait for a base.
       const needed = child[k] >= 0 || left > 0;
@@ -600,13 +660,14 @@ async function resolveDeltas(
       if (delta !== undefined && base.bytes !== undefined && size <= IN_MEMORY && (!needed || size <= free)) {
         const bytes = await applyDelta(base.bytes, delta, pace);
         sum.update(`${base.type} ${size}\0`).update(bytes);
-        made = { type: base.type, size, bytes };
+        made = { type: base.type, size, bytes, depth };
       } else {
         delta = undefined;
         const file = base.path === undefined ? undefined : await job.file(base, (heldMax - held) / 2);
         const kept = needed ? job.output("object") : undefined;
         await streamDelta({ pack, at, end: dataEnd, size: deltaSize }, { ...base, file }, total => {
           size = total;
+          if (kept !== undefined && (inFiles += total) > temporary) throw new TooLarge(TOO_MUCH_TEMPORARY);
           sum.update(`${base.type} ${total}\0`);
           return b => {
             sum.update(b);
@@ -615,7 +676,7 @@ async function resolveDeltas(
         }, z, pace);
         if (kept !== undefined) {
           await kept.finish();
-          made = { type: base.type, size, path: kept.path };
+          made = { type: base.type, size, path: kept.path, depth };
         }
       }
       t.oid.set(sum.finish(), k * 20);
@@ -623,10 +684,9 @@ async function resolveDeltas(
       if (left > 0) await adoptWaiting(k);
       if (made !== undefined) {
         if (child[k] >= 0) {
-          if (stack.length >= MAX_DEPTH) throw new PackError("its chain of deltas is too long");
           stack.push({ content: made, last: child[k], next: sibling[child[k]] });
           hold(made, 1);
-        } else if (made.path !== undefined) await job.remove(made.path);
+        } else await removeFile(made);
       }
       done++;
       if (pace.due()) {
@@ -646,8 +706,8 @@ async function resolveDeltas(
       const dataEnd = root + 1 < n ? t.off[root + 1] : end;
       const type = TYPES[t.type[root]];
       const content: Content =
-        size <= Math.min(IN_MEMORY, heldMax)
-          ? { type, size, bytes: await inflateWhole(pack, at, dataEnd, size, z, pace) }
+        fits(size)
+          ? { type, size, bytes: await inflateWhole(pack, at, dataEnd, size, z, pace), depth: 0 }
           : await inFile(type, size, sink => inflateTo(pack, at, dataEnd, size, sink, z, pace));
       hold(content, 1);
       await descend(root, content);
@@ -655,22 +715,24 @@ async function resolveDeltas(
     for (let w = 0; left > 0 && w < waiting.entries.length; w++) {
       if (t.base[waiting.entries[w]] !== WAITING) continue;
       const id = waiting.ids.slice(w * 20, w * 20 + 20);
-      const found = await outside(hex(id));
-      if (found === undefined) continue;
+      const content = await stored(hex(id));
+      if (content === undefined) continue;
       extra ??= { file: job.output("bases"), count: 0 };
+      const { file } = extra;
       const at = n + extra.count++;
       t.room(at + 1, room);
-      t.off[at] = end + extra.file.size;
-      t.type[at] = TYPES.indexOf(found.type as (typeof TYPES)[number]);
+      t.off[at] = end + file.size;
+      t.type[at] = TYPES.indexOf(content.type as (typeof TYPES)[number]);
       t.base[at] = WHOLE;
       t.oid.set(id, at * 20);
-      const entry = await entryOf(t.type[at], found.bytes);
-      t.crc[at] = crc32(entry);
-      await extra.file.add(entry);
-      const content: Content =
-        found.bytes.length <= Math.min(IN_MEMORY, heldMax)
-          ? { type: found.type, size: found.bytes.length, bytes: found.bytes }
-          : await inFile(found.type, found.bytes.length, sink => sink(found.bytes));
+      const head = entryHeader(content.type, content.size);
+      let crc = crc32(head);
+      await file.add(head);
+      await deflateTo(write => eachPiece(content, write), b => {
+        crc = crc32(b, 0, b.length, crc);
+        return file.add(b);
+      }, pace);
+      t.crc[at] = crc;
       hold(content, 1);
       await adoptWaiting(at);
       await descend(at, content);
@@ -684,21 +746,6 @@ async function resolveDeltas(
     await pack.close();
     budget.give(budget.used - before);
   }
-}
-
-/** A whole object as a pack's entry. */
-async function entryOf(type: number, bytes: Uint8Array): Promise<Uint8Array> {
-  const head = [(type << 4) | (bytes.length & 15)];
-  for (let rest = Math.floor(bytes.length / 16); rest > 0; rest = Math.floor(rest / 128)) {
-    head[head.length - 1] |= 128;
-    head.push(rest & 127);
-  }
-  const packed = new Response(new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream("deflate")));
-  const data = new Uint8Array(await packed.arrayBuffer());
-  const entry = new Uint8Array(head.length + data.length);
-  entry.set(head);
-  entry.set(data, head.length);
-  return entry;
 }
 
 /** The pack at `path`, whose entries end at `end`, with the entries of `added` too: `n` in all. */

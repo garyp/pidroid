@@ -10,10 +10,19 @@ import type { GitHttpRequest, GitHttpResponse } from "./http.ts";
 import { largeJob } from "./pace.ts";
 import type { Progress } from "./receive.ts";
 
-/** The most files an index lists for a command that loads it whole. */
+/** The most files an index lists, or a commit has, for a command that loads all of them. */
 export const MAX_INDEX_FILES = 10_000;
-const TOO_MANY_FILES =
+/**
+ * The most bytes of such an index: 250 for each file, of which 62 are not its path. isomorphic-git's work on an index
+ * grows with its paths too: 10,000 files with paths of 250 bytes stop the runtime, and of 160 do not.
+ */
+export const MAX_INDEX_BYTES = 2_500_000;
+export const TOO_MANY_FILES =
   "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
+export const PATHS_TOO_LONG =
+  "The paths of this repository's files are too long for PiDroid to run git status, checkout, switch or pull. Clone, add, commit and push still work.";
+/** The most bytes a server sends before a pack. A fetch from a very large repository has about 50 for each shallow commit. */
+const MAX_LINES = 8_000_000;
 
 export interface GitHttp {
   request(req: GitHttpRequest): Promise<GitHttpResponse>;
@@ -80,7 +89,8 @@ const ERROR_BAND = 3;
 /** An answer to `git-upload-pack`: the lines before the pack, then the pack. */
 class UploadPackAnswer {
   /** The lines that say what is shallow and what is common, as they were sent. */
-  readonly lines: Uint8Array[] = [];
+  lines: Uint8Array = new Uint8Array(0);
+  private used = 0;
   private readonly reader: PacketReader;
   /** What is left of the line of the pack being read. */
   private left = 0;
@@ -94,9 +104,11 @@ class UploadPackAnswer {
 
   /** Reads up to the pack. */
   async head(): Promise<void> {
-    while (this.left === 0) {
+    for (let size = 0; this.left === 0; ) {
       const n = await this.reader.length();
       if (n === undefined) throw new PackError("the server's answer is cut off");
+      size += 4 + (n ?? 0);
+      if (size > MAX_LINES) throw new TooLarge("The server sent more than 8 MB before the files. Try again, or clone with another depth.");
       if (n === null || n === 0) continue;
       const first = (await this.reader.take(1))[0];
       if (first <= ERROR_BAND) {
@@ -104,14 +116,28 @@ class UploadPackAnswer {
         continue;
       }
       const rest = await this.reader.take(n - 1);
-      const line = new Uint8Array(n);
+      const line = this.add(n);
       line[0] = first;
       line.set(rest, 1);
       const text = decoder.decode(line);
       if (text.startsWith("ERR ")) throw new Error(`The server refused: ${text.slice(4).trim()}`);
-      if (!/^(shallow|unshallow|ACK|NAK)\b/.test(text)) throw new PackError("the server's answer is not git's");
-      this.lines.push(line);
+      // isomorphic-git makes an object of each of these but the last, so they have to be as long as they say.
+      if (!/^((shallow|unshallow|ACK) [0-9a-f]{40}|NAK)\b/.test(text)) throw new PackError("the server's answer is not git's");
     }
+    this.lines = this.lines.subarray(0, this.used);
+  }
+
+  /** The place for the `n` bytes of a line in `lines`, after its length. */
+  private add(n: number): Uint8Array {
+    const at = this.used + 4;
+    this.used = at + n;
+    if (this.used > this.lines.length) {
+      const longer = new Uint8Array(Math.max(4096, this.used * 2));
+      longer.set(this.lines);
+      this.lines = longer;
+    }
+    this.lines.set(new TextEncoder().encode((n + 4).toString(16).padStart(4, "0")), at - 4);
+    return this.lines.subarray(at, this.used);
   }
 
   private async band(band: number, n: number): Promise<void> {
@@ -149,14 +175,6 @@ class UploadPackAnswer {
   }
 }
 
-/** `line` as a packet. */
-function packet(line: Uint8Array): Uint8Array {
-  const out = new Uint8Array(line.length + 4);
-  out.set(new TextEncoder().encode((line.length + 4).toString(16).padStart(4, "0")));
-  out.set(line, 4);
-  return out;
-}
-
 /**
  * `http`, with the pack of a fetch given to `receive` as it arrives. isomorphic-git gets the answer's other lines and no
  * pack, and only once `receive` has stored it. It moves the refs and the shallow boundary after that, so a fetch that
@@ -174,7 +192,7 @@ export function uploadPackHttp(http: GitHttp, receive: (pack: AsyncIterator<Uint
           const answer = new UploadPackAnswer(res.body, report);
           await answer.head();
           await receive(answer.pack());
-          return { ...res, body: given(answer.lines.map(packet)) };
+          return { ...res, body: given(answer.lines) };
         } finally {
           await res.body.return?.();
         }
@@ -183,8 +201,8 @@ export function uploadPackHttp(http: GitHttp, receive: (pack: AsyncIterator<Uint
   };
 }
 
-async function* given(parts: Uint8Array[]): AsyncGenerator<Uint8Array> {
-  yield* parts;
+async function* given(b: Uint8Array): AsyncGenerator<Uint8Array> {
+  if (b.length > 0) yield b;
 }
 
 /** How many bytes of file writes may wait before nothing more is read. */
@@ -212,7 +230,7 @@ export class Writes {
   }
 }
 
-/** Refuses the index of `gitdir` when it lists more than `MAX_INDEX_FILES`. Only its header is read. */
+/** Refuses the index of `gitdir` when it lists more than `MAX_INDEX_FILES` or is very large. Only its header is read. */
 export async function checkIndex(env: ExecutionEnv, context: Context, gitdir: string): Promise<void> {
   const opened = await env.openBinaryReader(`${gitdir}/index`, undefined, context);
   if (!opened.ok && opened.error.code === "not_found") return;
@@ -220,6 +238,7 @@ export async function checkIndex(env: ExecutionEnv, context: Context, gitdir: st
   try {
     const b = must(await reader.read(0, 12, context));
     if (b.length === 12 && new DataView(b.buffer, b.byteOffset, 12).getUint32(8) > MAX_INDEX_FILES) throw new TooLarge(TOO_MANY_FILES);
+    if (must(await reader.info(context)).size > MAX_INDEX_BYTES) throw new TooLarge(PATHS_TOO_LONG);
   } finally {
     await reader.close(context);
   }

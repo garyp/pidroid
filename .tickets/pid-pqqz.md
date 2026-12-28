@@ -2,7 +2,7 @@
 id: pid-pqqz
 status: open
 deps: []
-links: []
+links: [pid-nz33]
 created: 2026-12-28T13:58:17Z
 type: bug
 priority: 2

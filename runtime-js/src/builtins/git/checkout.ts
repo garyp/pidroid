@@ -15,11 +15,19 @@ import { compareNames, entry, FOLDER, MODULE, readEntry } from "./trees.ts";
 export const MAX_FILES = 1_000_000;
 const TOO_MANY = "This repository has more than 1,000,000 files, the most PiDroid can check out.";
 const TOO_LONG = "The file names of this repository take more memory than PiDroid has. Clone it with noCheckout.";
+/**
+ * The longest path of a file that storage takes, in bytes. Each folder of a pack is stored once however often it is in
+ * the tree, so without a limit a small pack could have a million paths of any length.
+ */
+const MAX_PATH = 4096;
+const PATH_TOO_LONG = "This repository has a file with a path longer than 4,096 bytes, more than storage takes. Clone it with noCheckout.";
+/** The most bytes of all paths together, which the index holds: 268 for each of `MAX_FILES`. */
+const MAX_PATHS = 256 << 20;
+/** The most characters of the folders' paths that are kept for the next file. */
+const MAX_KEPT_PATHS = 4 << 20;
 /** The most bytes the names take, and the folders being read at once: with the tables, less than `RECEIVE_BUDGET`. */
 const MAX_NAMES = 32 << 20;
 const MAX_OPEN_TREES = 32 << 20;
-/** How deep folders nest: a path past this is longer than storage takes. */
-const MAX_DEPTH = 2048;
 /** The longest name of a file that storage takes. */
 const NAME_MAX = 255;
 /** The most names a result lists. */
@@ -30,8 +38,9 @@ const MAX_UNORDERED = 10_000;
 const SMALL = 1 << 20;
 const WRITES = 32;
 const WRITE_BYTES = 8 << 20;
-/** A folder with more files is not listed whole for their times. */
+/** A folder with more files, or longer paths of them together, is not listed whole for their times. */
 const LIST_MAX = 20_000;
+const LIST_BYTES = 4 << 20;
 /** How long to look for the size of all files, for the message that storage is full. */
 const SIZE_MS = 2000;
 
@@ -194,17 +203,20 @@ function storable(t: Uint8Array, from: number, to: number): string | undefined {
 async function listFiles(store: ObjectStore, root: string, shared: boolean, pace: Pace, report: Progress): Promise<Files> {
   const files = new Files();
   let open = 0;
-  /** `seen` has the names of a folder in /shared, where two that differ only by case are one. */
-  const stack: { tree: Uint8Array; at: number; folder: number; skip: boolean; seen?: Set<string> }[] = [];
-  const enter = async (oid: string, folder: number, skip: boolean): Promise<void> => {
+  let paths = 0;
+  /**
+   * `length` is that of the folder's path with the slash after it. `seen` has the names of a folder in /shared, where two
+   * that differ only by case are one.
+   */
+  const stack: { tree: Uint8Array; at: number; folder: number; length: number; skip: boolean; seen?: Set<string> }[] = [];
+  const enter = async (oid: string, folder: number, length: number, skip: boolean): Promise<void> => {
     const { type, object } = await store.read(oid);
     if (type !== "tree") throw new PackError("a folder is not one");
     open += object.length;
-    if (stack.length >= MAX_DEPTH) throw new PackError("its folders are nested too deep");
     if (open > MAX_OPEN_TREES) throw new TooLarge(TOO_LONG);
-    stack.push({ tree: await ordered(object, pace), at: 0, folder, skip, ...(shared ? { seen: new Set<string>() } : {}) });
+    stack.push({ tree: await ordered(object, pace), at: 0, folder, length, skip, ...(shared ? { seen: new Set<string>() } : {}) });
   };
-  await enter(root, TOP, false);
+  await enter(root, TOP, 0, false);
   for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
     if (pace.due()) {
       report("Finding files", files.count);
@@ -220,6 +232,8 @@ async function listFiles(store: ObjectStore, root: string, shared: boolean, pace
     const { from, to } = entry;
     top.at = to + 21;
     checkName(t, from, to);
+    const length = top.length + to - from;
+    if (length > MAX_PATH) throw new TooLarge(PATH_TOO_LONG);
     let mode = entry.mode;
     const name = storable(t, from, to);
     const same = name?.toLowerCase();
@@ -227,12 +241,13 @@ async function listFiles(store: ObjectStore, root: string, shared: boolean, pace
     if (same !== undefined) seen?.add(same);
     if (mode === FOLDER) {
       const folder = files.folders.add(top.folder, t, from, to);
-      await enter(hex(t.subarray(to + 1, to + 21)), folder, skip);
+      await enter(hex(t.subarray(to + 1, to + 21)), folder, length + 1, skip);
       continue;
     }
     // Git keeps whether a file can be run, and nothing else of its mode.
     if (mode >> 12 === 0o10) mode = mode & 0o100 ? 0o100755 : 0o100644;
     else if (mode !== LINK && mode !== MODULE) throw new PackError("a file has no known type");
+    if ((paths += length) > MAX_PATHS) throw new TooLarge(TOO_LONG);
     files.add(top.folder, t, from, to, mode, skip);
   }
   return files;
@@ -283,12 +298,17 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
   const { order, place } = await packOrder(store, files, pace, report);
   /** The paths of folders used lately. */
   const folders = new Map<number, string>();
+  let kept = 0;
   const pathOf = (i: number): string => {
     const folder = files.names.parent[i];
     let path = folders.get(folder);
     if (path === undefined) {
-      if (folders.size >= CHECK_ITEMS) folders.clear();
       path = `${dir}/${decoder.decode(files.folderPath(folder))}`;
+      if (folders.size >= CHECK_ITEMS || kept > MAX_KEPT_PATHS) {
+        folders.clear();
+        kept = 0;
+      }
+      kept += path.length;
       folders.set(folder, path);
     }
     return path + decoder.decode(files.names.of(i));
@@ -418,7 +438,7 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
       continue;
     }
     const path = `${dir}/${decoder.decode(files.folderPath(s === first.length - 1 ? TOP : s))}`;
-    if (counts[s] > LIST_MAX) {
+    if (counts[s] > LIST_MAX || counts[s] * path.length > LIST_BYTES) {
       for (let i = first[s]; i > 0; i = next[i - 1]) await note(i - 1, must(await env.fileInfo(path + decoder.decode(names.of(i - 1)), context)));
       continue;
     }

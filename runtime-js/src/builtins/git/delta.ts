@@ -2,7 +2,7 @@
 // and inserting bytes. `applyDelta` works in memory, `streamDelta` in pieces for a delta, base or result that is large.
 import type { Inflater } from "pidroid:bytes";
 import { PackError, type Sink } from "./entries.ts";
-import type { Pages } from "./files.ts";
+import { TooLarge, type Pages } from "./files.ts";
 import type { Pace } from "./pace.ts";
 
 /** A delta up to this size is applied without a pause. */
@@ -25,6 +25,19 @@ function varint(d: Uint8Array, p: number): number {
   } while (c & 128);
   after = p;
   return n;
+}
+
+/**
+ * The largest object that is made from deltas. Git makes none for a file over 512 MB (`core.bigFileThreshold`), and what
+ * a small delta says it makes has no other bound.
+ */
+const MAX_MADE = 2 ** 31;
+
+/** Refuses to make an object of `size` bytes from a delta when that is too large. */
+export function checkMade(size: number): void {
+  if (size > MAX_MADE) {
+    throw new TooLarge("This repository has a file over 2 GB that it stores as changes to another file. PiDroid unpacks such a file only up to 2 GB.");
+  }
 }
 
 /** The size of what the delta `d` makes. */
@@ -118,6 +131,7 @@ export async function streamDelta(
   // Two sizes of up to 8 bytes each.
   await ready(16);
   const size = deltaResult(have, base.size);
+  checkMade(size);
   p = after;
   const put = sink(size);
   let w = 0;

@@ -229,6 +229,7 @@ patches only in a bundle made with `agent: true, nodeExternal: true`.
 | `_expandOid`, first line | `return objects.expand(oid)` |
 | `_push`, its three `listObjects` calls | `objects.newObjects(commits, finish)`; nothing for the two `skipObjects` sets. Only `push` and `packObjects` get this and `pack` |
 | `_pack`, first line | `return objects.pack(oids)` |
+| `mergeTree`, first line | `await objects.merging(ourOid, baseOid, theirOid)`, which refuses trees that are too large. Only the commands that merge get it |
 | `GitIndex.fromBuffer` and `toObject`, their loops | `await` a timer every 1,024 entries |
 
 Why patches: the alternative is the spike's `fs` that shows packed objects as loose ones. It needs no patch, but copies
@@ -244,7 +245,15 @@ function of the guarded `fs`, which reads its header first. Above `MAX_INDEX_FIL
 > This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large
 > yet. Clone, add, commit and push still work.
 
-`pull` checks before it fetches. A refused command changes nothing. While file writes that hold more than 8 MiB are
+The index may be of another commit, or missing after a clone with `noCheckout`. So the trees that such a command loads
+are counted too (`checkTree` in `trees.ts`), a folder each time it is in the tree, and refused with the same text. What
+a pull or merge finds only as it runs is counted then: the merge's three trees before they are walked, and the new
+commit before the branch moves. An index, or a tree that would make one, over 2.5 MB is refused as well, since
+isomorphic-git's work grows with the paths: "The paths of this repository's files are too long for PiDroid to run git
+status, checkout, switch or pull. Clone, add, commit and push still work."
+
+`pull` checks the present index and commit before it fetches. A refused command changes nothing in the work tree, the
+index or the branches; a refused `pull` keeps what it fetched. While file writes that hold more than 8 MiB are
 waiting, `objects.read` and file reads wait too, so a checkout of many files does not hold them all.
 
 **Commands the extension does itself**, at any file count:
@@ -317,9 +326,14 @@ limits, which it names), `/files/repos/pidroid`'s use offline, approvals, creden
 | Clone: 1,000,000 files | "This repository has more than 1,000,000 files, the most PiDroid can check out." | the same |
 | `checkout`, `merge`, `pull` of a file over 32 MiB | "<path> is over 32 MB. PiDroid can clone a file that large but not check it out later." | own checkout |
 | Push of more than 32 MB | "This push sends more than 32 MB. Push fewer commits at a time." `fetch` takes a whole body of 32 MiB | streamed request bodies |
+| Clone: a path of 4,096 bytes | "This repository has a file with a path longer than 4,096 bytes, more than storage takes. Clone it with noCheckout." | nothing: storage takes no longer one |
+| An object made from deltas: 2 GB. Git makes no deltas for a file over 512 MB, and a file stored whole has no limit | "This repository has a file over 2 GB that it stores as changes to another file. PiDroid unpacks such a file only up to 2 GB." | nothing: a pack of 1 KB can ask for any size |
+| Temporary files of objects made from deltas: 4 GB at once | "Unpacking this repository takes more than 4 GB of temporary files, the most PiDroid uses." | the same |
+| A server's lines before the pack: 8 MB | "The server sent more than 8 MB before the files. Try again, or clone with another depth." | the same |
 | `/shared`: 32 MB for a pack, and for the index | above | a rename and range reads there |
 
-The first two go in `known-limits.md` (Task 8): a user who clones a large repository would not expect them.
+The first two go in `known-limits.md` (Task 8): a user who clones a large repository would not expect them. Those on
+paths, deltas and the server's lines do not: only a repository made to do harm meets them.
 
 LFS files stay pointer files, submodules are not fetched, and SHA-256 repositories are not supported, as today.
 
@@ -348,7 +362,7 @@ lists section 2's "New surface".
 - No declared size or count is trusted for an allocation. No recursion over deltas or trees.
 - `RECEIVE_BUDGET` 128 MiB, `IN_MEMORY` 8 MiB, `HELD` at most 48 MiB and what the budget leaves, page cache 8 MiB while
   receiving and 16 MiB for an open repository, `RUN_MS` 20, `CHECK_ITEMS` 4,096, `MAX_PACK_OBJECTS` 1,500,000,
-  `MAX_FILES` 1,000,000, `MAX_INDEX_FILES` 10,000, `MAX_READ` 32 MiB, `IDLE_MS` 60,000.
+  `MAX_FILES` 1,000,000, `MAX_INDEX_FILES` 10,000, `MAX_INDEX_BYTES` 2,500,000, `MAX_READ` 32 MiB, `IDLE_MS` 60,000.
 - A refusal comes before any change to the repository.
 - Comments describe the code as it is, without ticket numbers. User text is plain and names the limit.
 - Rust and shim tests: `cargo nextest`. JavaScript: `npm test`. After `npm run build`, run `pidroid-prefill` before Rust

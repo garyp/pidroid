@@ -59,6 +59,11 @@
     },
     {
       "file": "node_modules/isomorphic-git/index.js",
+      "find": "const ourTree = TREE({ ref: ourOid });\n  const baseTree = TREE({ ref: baseOid });",
+      "replace": "await fs._original_unwrapped_fs?.objects?.merging?.(ourOid, baseOid, theirOid);\n  const ourTree = TREE({ ref: ourOid });\n  const baseTree = TREE({ ref: baseOid });"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
       "find": "while (!reader.eof() && i < numEntries) {",
       "replace": "while (!reader.eof() && i < numEntries) {\n      if ((i & 1023) === 1023) await new Promise(resolve => setTimeout(resolve, 0));"
     },

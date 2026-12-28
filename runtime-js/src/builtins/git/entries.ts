@@ -1,4 +1,4 @@
-// The entries of a git pack (https://git-scm.com/docs/pack-format): their headers, and inflating their data.
+// The entries of a git pack (https://git-scm.com/docs/pack-format): their headers, and inflating and deflating their data.
 import { Inflater } from "pidroid:bytes";
 import type { Pages } from "./files.ts";
 import type { Pace } from "./pace.ts";
@@ -120,4 +120,48 @@ export async function inflateTo(pack: Pages, at: number, end: number, size: numb
     if (!z.done && at >= end) throw new PackError("an object is cut off");
   }
   if (made !== size) throw new PackError("an object does not inflate to its size");
+}
+
+/** An object's type and size as a pack has them before its content. */
+export function entryHeader(type: string, size: number): Uint8Array {
+  const b: number[] = [];
+  let rest = Math.floor(size / 16);
+  let byte = (TYPES.indexOf(type as (typeof TYPES)[number]) << 4) | (size & 15);
+  while (rest > 0) {
+    b.push(byte | 128);
+    byte = rest & 127;
+    rest = Math.floor(rest / 128);
+  }
+  b.push(byte);
+  return new Uint8Array(b);
+}
+
+/** Gives what `source` writes to `sink`, deflated as zlib does it. */
+export async function deflateTo(source: (write: (b: Uint8Array) => Promise<void>) => Promise<void>, sink: Sink, pace: Pace): Promise<void> {
+  const { readable, writable } = new CompressionStream("deflate");
+  const writer = writable.getWriter();
+  const reader = readable.getReader();
+  const feed = async (): Promise<void> => {
+    await source(b => writer.write(b as Uint8Array<ArrayBuffer>));
+    await writer.close();
+  };
+  let failed: { error: unknown } | undefined;
+  const fed = feed().catch(async error => {
+    failed ??= { error };
+    // It ends the reading below too.
+    await writer.abort(error).catch(() => {});
+  });
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      await sink(value);
+      if (pace.due()) await pace.pause();
+    }
+  } catch (error) {
+    failed ??= { error };
+    await reader.cancel(error).catch(() => {});
+  }
+  await fed;
+  if (failed !== undefined) throw failed.error;
 }

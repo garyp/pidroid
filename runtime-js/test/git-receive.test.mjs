@@ -30,12 +30,19 @@ const m = await import(pathToFileURL(path.join(tmp, "receive.mjs")).href);
 const env = new m.NodeExecutionEnv({ cwd: tmp });
 let n = 0;
 const fresh = () => path.join(tmp, `d${n++}`);
-const none = async () => undefined;
+const none = async () => false;
+/** A repository that has only the object `bytes`. */
+const holding = (type, bytes) => async (oid, start) => {
+  if (oid !== oidOf(type, bytes).toString("hex")) return false;
+  const sink = start(type, bytes.length);
+  for await (const b of inPieces(bytes, 256 << 10)) await sink(b);
+  return true;
+};
 
 /** Receives `bytes` into the git folder `gitdir`. */
-async function receive(bytes, { gitdir = fresh(), base = none, on = env, signal = new AbortController().signal, report = () => {}, budget = new m.Budget(m.RECEIVE_BUDGET), pace = new m.Pace(signal), source } = {}) {
+async function receive(bytes, { gitdir = fresh(), base = none, on = env, signal = new AbortController().signal, report = () => {}, budget = new m.Budget(m.RECEIVE_BUDGET), pace = new m.Pace(signal), source, temporary } = {}) {
   const context = m.withAbortSignal(signal, m.BACKGROUND_CONTEXT);
-  const got = await m.receivePack(on, context, gitdir, source ?? inPieces(bytes), base, pace, report, budget);
+  const got = await m.receivePack(on, context, gitdir, source ?? inPieces(bytes), base, pace, report, budget, temporary);
   assert.equal(budget.used <= budget.limit, true);
   return { got, gitdir, budget };
 }
@@ -134,9 +141,9 @@ test("a_thin_pack_is_completed", async () => {
   // Another repository that has only the first commit.
   const other = repository(fresh());
   git(other, ["fetch", "-q", dir, old]);
-  const base = async oid => {
+  const base = async (oid, start) => {
     const type = git(other, ["cat-file", "-t", oid]).toString().trim();
-    return { type, bytes: new Uint8Array(git(other, ["cat-file", type, oid])) };
+    return holding(type, git(other, ["cat-file", type, oid]))(oid, start);
   };
   await assert.rejects(receive(thin), /a delta has no base/);
   const { got, gitdir } = await receive(thin, { gitdir: path.join(other, ".git"), base });
@@ -146,6 +153,54 @@ test("a_thin_pack_is_completed", async () => {
   git(other, ["fsck", "--full", "--strict"]);
   git(other, ["verify-pack", `${got.path}.pack`]);
   assert.equal(git(other, ["show", "main:f"]).toString(), text.with(7, "changed").join("\n"));
+});
+
+test("a_large_base_of_a_thin_pack_is_added_in_pieces", async () => {
+  // More than the runtime deflates in one write, and more than is read whole.
+  const big = Buffer.concat([randomBytes(20 << 20), Buffer.alloc(20 << 20)]);
+  const w = new PackWriter();
+  w.ref(oidOf("blob", big), appending(big.length, Buffer.from("x")));
+  const { got, gitdir, budget } = await receive(w.finish(), { base: holding("blob", big) });
+  assert.equal(got.objects, 2);
+  assert.ok(budget.most <= m.RECEIVE_BUDGET, `${budget.most} bytes held`);
+  assert.equal(files(gitdir).length, 2);
+  assert.ok(fs.readFileSync(`${got.path}.idx`).equals(gitIndex(fresh(), fs.readFileSync(`${got.path}.pack`))));
+});
+
+test("a_delta_that_makes_over_2_gb_is_refused_before_it_is_written", async () => {
+  const base = Buffer.alloc(1000);
+  const of = size => {
+    const w = new PackWriter();
+    const large = w.ofs(w.whole(3, base), Buffer.concat([varint(base.length), varint(size), Buffer.from([0x90, 10])]));
+    w.ofs(large, Buffer.concat([varint(size), varint(10), Buffer.from([0x90, 10])]));
+    return w.finish();
+  };
+  const written = [];
+  const on = Object.create(env);
+  on.writeFile = (p, ...rest) => (written.push(path.basename(p)), env.writeFile(p, ...rest));
+  const gitdir = fresh();
+  await assert.rejects(receive(of(2 ** 31 + 1), { gitdir, on }), {
+    message: "This repository has a file over 2 GB that it stores as changes to another file. PiDroid unpacks such a file only up to 2 GB.",
+  });
+  assert.ok(written.every(p => p.startsWith("tmp_pack")), written.join());
+  assert.deepEqual(files(gitdir), []);
+  // One of 2 GB is tried: this one is cut off.
+  await assert.rejects(receive(of(2 ** 31)), /a delta makes the wrong size/);
+});
+
+test("temporary_objects_made_from_deltas_have_a_limit_together", async () => {
+  // Each object is kept while the chain below it is made.
+  const size = 9 << 20;
+  const gitdir = fresh();
+  await assert.rejects(receive(wideTreeById(8, size, false), { gitdir, temporary: 30 << 20 }), {
+    message: "Unpacking this repository takes more than 4 GB of temporary files, the most PiDroid uses.",
+  });
+  assert.deepEqual(files(gitdir), []);
+  // One after the other they are within it. So is a whole object of any size.
+  await receive(wideTree(8, size), { temporary: 30 << 20 });
+  const w = new PackWriter();
+  w.ofs(w.whole(3, Buffer.alloc(40 << 20)), copying(40 << 20, 3, 200, 5));
+  await receive(w.finish(), { temporary: 1 << 20 });
 });
 
 test("an_object_over_8_mib_goes_through_files", async () => {
@@ -232,11 +287,20 @@ test("deltas_named_by_id_in_a_wide_tree_stay_within_the_budget", async () => {
   for (const leafFirst of [false, true]) await sameAsGit(wideTreeById(100, 1 << 20, leafFirst));
 });
 
-test("a_chain_longer_than_git_makes_is_refused_when_it_would_hold_its_bases", async () => {
+test("a_chain_longer_than_git_makes_is_refused", async () => {
   const gitdir = fresh();
   await assert.rejects(receive(wideTreeById(4200, 100, false), { gitdir }), /its chain of deltas is too long/);
   assert.deepEqual(files(gitdir), []);
   await receive(wideTreeById(4000, 100, false));
+  // Where each object is the base of one, none is held, but what is stored has to be readable.
+  const single = levels => {
+    const w = new PackWriter();
+    let at = w.whole(3, Buffer.alloc(100));
+    for (let i = 0; i < levels; i++) at = w.ofs(at, appending(100 + i, Buffer.from("d")));
+    return w.finish();
+  };
+  await assert.rejects(receive(single(4097)), /its chain of deltas is too long/);
+  await receive(single(4096));
 });
 
 test("the_tables_of_the_largest_pack_leave_room_in_the_budget", { timeout: 300_000 }, async () => {
@@ -391,6 +455,8 @@ test("a_failed_write_leaves_nothing", async () => {
   assert.ok(failed > 10, `${failed} writes`);
   assert.match(await attempt(3, "a provider error"), /a provider error$/);
   assert.match(await attempt(3, "your phone's storage is full"), /^Your phone's storage is full\. \d.* had arrived\.$/);
+  // The pack takes three writes; the rest is for what it unpacks to.
+  assert.match(await attempt(5, "your phone's storage is full"), /^Your phone's storage is full\. \d.* had arrived, and unpacking it takes more\.$/);
 });
 
 test("stop_leaves_nothing", async () => {

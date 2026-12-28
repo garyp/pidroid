@@ -2,7 +2,8 @@
 import git from "isomorphic-git";
 import { Hasher } from "pidroid:bytes";
 import { PackError } from "./entries.ts";
-import { eachEntry, type IndexReader } from "./git-index.ts";
+import { eachEntry, ENTRY_HEAD, type IndexReader } from "./git-index.ts";
+import { MAX_INDEX_BYTES, MAX_INDEX_FILES, PATHS_TOO_LONG, TOO_MANY_FILES } from "./iso.ts";
 import { TooLarge } from "./files.ts";
 import { storeBytes, type Repo } from "./loose.ts";
 import { MAX_READ, type ObjectStore } from "./objects.ts";
@@ -253,6 +254,62 @@ async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found:
     }
     if (pace.due()) await pace.pause();
   }
+}
+
+/**
+ * Whether isomorphic-git looks at `path` for the file or folder `wanted`: when one of the two starts as the other
+ * (its `worthWalking`).
+ */
+const leadsTo = (path: string, wanted: string): boolean => wanted === "." || path.startsWith(wanted) || wanted.startsWith(path);
+
+/**
+ * Refuses the tree `root` when it has more files, or longer paths, than a command that loads all of them takes. A
+ * folder that is in the tree many times counts each time. With `filepaths` only the folders on the way to them, and
+ * those in them, are looked into.
+ */
+export async function checkTree(store: ObjectStore, root: string, pace: Pace, filepaths?: string[]): Promise<void> {
+  /** `path` is of a folder that is on the way to one of `filepaths`; all below any other counts. */
+  const todo: { tree: string; length: number; path?: string | undefined }[] = [{ tree: root, length: 0, path: filepaths && "" }];
+  let files = 0;
+  // A folder counts as well, by itself: a small repository can have endless ones with no file in them.
+  let folders = 0;
+  let bytes = 0;
+  for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
+    const t = (await store.read(next.tree)).object;
+    for (let at = 0; at < t.length; at = entry.to + 21) {
+      readEntry(t, at);
+      const folder = entry.mode === FOLDER;
+      if ((folder ? ++folders : ++files) > MAX_INDEX_FILES) throw new TooLarge(TOO_MANY_FILES);
+      const length = next.length + entry.to - entry.from + 1;
+      bytes += ENTRY_HEAD + length;
+      if (bytes > MAX_INDEX_BYTES) throw new TooLarge(PATHS_TOO_LONG);
+      if (!folder) continue;
+      let path: string | undefined;
+      if (next.path !== undefined) {
+        const here = next.path + new TextDecoder().decode(t.subarray(entry.from, entry.to));
+        const on = (filepaths as string[]).filter(wanted => leadsTo(here, wanted));
+        if (on.length === 0) continue;
+        if (on.every(wanted => wanted.length > here.length)) path = `${here}/`;
+      }
+      todo.push({ tree: hex(t.subarray(entry.to + 1, entry.to + 21)), length, path });
+    }
+    if (pace.due()) await pace.pause();
+  }
+}
+
+/** The tree that the object `oid` is or names; `undefined` when it is a file. */
+export async function treeAt(store: ObjectStore, oid: string): Promise<string | undefined> {
+  for (;;) {
+    const { type, tree, object } = await named(store, oid);
+    if (type === "tree") return oid;
+    if (type !== "tag") return type === "commit" ? tree : undefined;
+    oid = object;
+  }
+}
+
+/** The first parent of the commit `oid`. */
+export async function parentOf(store: ObjectStore, oid: string): Promise<string | undefined> {
+  return (await named(store, oid)).parents[0];
 }
 
 /** Refuses the files of the tree `to` that a command would write over those of `from` when one is over `MAX_READ`. */
