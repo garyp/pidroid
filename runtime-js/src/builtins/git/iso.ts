@@ -1,0 +1,254 @@
+// What isomorphic-git is given in place of its own reading and writing of packs, so that it runs on a repository of any
+// size: an `http` client that stores a fetched pack itself, a file system that holds back what would not fit in memory,
+// and the objects its patches read (build-config.json `patches`), which they find as `objects` beside `promises`.
+import type { Context } from "@earendil-works/chord/context";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import type { NodeFsPromises } from "pidroid:files";
+import { PackError } from "./entries.ts";
+import { must, TooLarge } from "./files.ts";
+import type { GitHttpRequest, GitHttpResponse } from "./http.ts";
+import { largeJob } from "./pace.ts";
+import type { Progress } from "./receive.ts";
+
+/** The most files an index lists for a command that loads it whole. */
+export const MAX_INDEX_FILES = 10_000;
+const TOO_MANY_FILES =
+  "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
+
+export interface GitHttp {
+  request(req: GitHttpRequest): Promise<GitHttpResponse>;
+}
+
+const decoder = new TextDecoder();
+
+/** Splits a server's answer into git's packet lines (https://git-scm.com/docs/gitprotocol-common), a long one in pieces. */
+class PacketReader {
+  private buf: Uint8Array = new Uint8Array(0);
+  private at = 0;
+  constructor(private readonly body: AsyncIterator<Uint8Array>) {}
+
+  private async more(): Promise<boolean> {
+    const { done, value } = await this.body.next();
+    if (done) return false;
+    const left = this.buf.subarray(this.at);
+    this.at = 0;
+    if (left.length === 0) this.buf = value;
+    else {
+      this.buf = new Uint8Array(left.length + value.length);
+      this.buf.set(left);
+      this.buf.set(value, left.length);
+    }
+    return true;
+  }
+
+  /** The length of the next line's data; `null` for a flush, `undefined` at the end. */
+  async length(): Promise<number | null | undefined> {
+    while (this.buf.length - this.at < 4) {
+      if (await this.more()) continue;
+      if (this.buf.length > this.at) throw new PackError("the server's answer is cut off");
+      return undefined;
+    }
+    const digits = decoder.decode(this.buf.subarray(this.at, this.at + 4));
+    this.at += 4;
+    const n = /^[0-9a-f]{4}$/i.test(digits) ? Number.parseInt(digits, 16) : -1;
+    if (n === 0) return null;
+    if (n < 4 || n > 65520) throw new PackError("the server's answer is not git's");
+    return n - 4;
+  }
+
+  /** The next `n` bytes. */
+  async take(n: number): Promise<Uint8Array> {
+    while (this.buf.length - this.at < n) if (!(await this.more())) throw new PackError("the server's answer is cut off");
+    this.at += n;
+    return this.buf.subarray(this.at - n, this.at);
+  }
+
+  /** Some of the next `n` bytes, at least one. */
+  async some(n: number): Promise<Uint8Array> {
+    while (this.buf.length === this.at) if (!(await this.more())) throw new PackError("the server's answer is cut off");
+    const b = this.buf.subarray(this.at, this.at + n);
+    this.at += b.length;
+    return b;
+  }
+}
+
+/** The side bands an answer is sent in (https://git-scm.com/docs/gitprotocol-pack). */
+const PACK_BAND = 1;
+const PROGRESS_BAND = 2;
+const ERROR_BAND = 3;
+
+/** An answer to `git-upload-pack`: the lines before the pack, then the pack. */
+class UploadPackAnswer {
+  /** The lines that say what is shallow and what is common, as they were sent. */
+  readonly lines: Uint8Array[] = [];
+  private readonly reader: PacketReader;
+  /** What is left of the line of the pack being read. */
+  private left = 0;
+  private text = "";
+  constructor(
+    body: AsyncIterator<Uint8Array>,
+    private readonly report: Progress,
+  ) {
+    this.reader = new PacketReader(body);
+  }
+
+  /** Reads up to the pack. */
+  async head(): Promise<void> {
+    while (this.left === 0) {
+      const n = await this.reader.length();
+      if (n === undefined) throw new PackError("the server's answer is cut off");
+      if (n === null || n === 0) continue;
+      const first = (await this.reader.take(1))[0];
+      if (first <= ERROR_BAND) {
+        await this.band(first, n - 1);
+        continue;
+      }
+      const rest = await this.reader.take(n - 1);
+      const line = new Uint8Array(n);
+      line[0] = first;
+      line.set(rest, 1);
+      const text = decoder.decode(line);
+      if (text.startsWith("ERR ")) throw new Error(`The server refused: ${text.slice(4).trim()}`);
+      if (!/^(shallow|unshallow|ACK|NAK)\b/.test(text)) throw new PackError("the server's answer is not git's");
+      this.lines.push(line);
+    }
+  }
+
+  private async band(band: number, n: number): Promise<void> {
+    if (band === PACK_BAND) {
+      this.left = n;
+      return;
+    }
+    const text = decoder.decode(await this.reader.take(n));
+    if (band === ERROR_BAND) throw new Error(`The server stopped: ${text.trim()}`);
+    if (band === PROGRESS_BAND) this.progress(text);
+  }
+
+  /** Reports the counts the server tells of: "Counting objects:  50% (1/2)". */
+  private progress(text: string): void {
+    const lines = (this.text + text).split(/[\r\n]/);
+    this.text = (lines.pop() as string).slice(-1000);
+    for (const line of lines) {
+      const m = /^([^:]+):.*\((\d+)\/(\d+)\)/.exec(line);
+      if (m !== null) this.report(m[1].trim(), Number(m[2]), Number(m[3]));
+    }
+  }
+
+  /** The bytes of the pack, up to the flush that ends it. */
+  async *pack(): AsyncGenerator<Uint8Array> {
+    for (;;) {
+      while (this.left > 0) {
+        const b = await this.reader.some(this.left);
+        this.left -= b.length;
+        yield b;
+      }
+      const n = await this.reader.length();
+      if (n === null || n === undefined) return;
+      if (n > 0) await this.band((await this.reader.take(1))[0], n - 1);
+    }
+  }
+}
+
+/** `line` as a packet. */
+function packet(line: Uint8Array): Uint8Array {
+  const out = new Uint8Array(line.length + 4);
+  out.set(new TextEncoder().encode((line.length + 4).toString(16).padStart(4, "0")));
+  out.set(line, 4);
+  return out;
+}
+
+/**
+ * `http`, with the pack of a fetch given to `receive` as it arrives. isomorphic-git gets the answer's other lines and no
+ * pack, and only once `receive` has stored it. It moves the refs and the shallow boundary after that, so a fetch that
+ * stops at any point leaves none that name a missing object. A fetch waits, before it asks the server, for any other
+ * large job.
+ */
+export function uploadPackHttp(http: GitHttp, receive: (pack: AsyncIterator<Uint8Array>) => Promise<unknown>, report: Progress, signal: AbortSignal): GitHttp {
+  return {
+    request(req) {
+      if (req.method !== "POST" || !new URL(req.url).pathname.endsWith("/git-upload-pack")) return http.request(req);
+      return largeJob(signal, async () => {
+        const res = await http.request(req);
+        if (res.statusCode !== 200) return res;
+        try {
+          const answer = new UploadPackAnswer(res.body, report);
+          await answer.head();
+          await receive(answer.pack());
+          return { ...res, body: given(answer.lines.map(packet)) };
+        } finally {
+          await res.body.return?.();
+        }
+      }, () => report("Waiting for another git download", 0));
+    },
+  };
+}
+
+async function* given(parts: Uint8Array[]): AsyncGenerator<Uint8Array> {
+  yield* parts;
+}
+
+/** How many bytes of file writes may wait before nothing more is read. */
+const MAX_WAITING_WRITES = 8 << 20;
+
+/** The file writes under way, so that a checkout of many files does not read them all before it has written any. */
+export class Writes {
+  private bytes = 0;
+  private readonly waiting: (() => void)[] = [];
+
+  async during<T>(bytes: number, write: () => Promise<T>): Promise<T> {
+    this.bytes += bytes;
+    try {
+      return await write();
+    } finally {
+      this.bytes -= bytes;
+      if (this.bytes <= MAX_WAITING_WRITES) for (const go of this.waiting.splice(0)) go();
+    }
+  }
+
+  /** Settles when there is room for what is read next; `undefined` when there is now. */
+  room(): Promise<void> | undefined {
+    if (this.bytes <= MAX_WAITING_WRITES) return undefined;
+    return new Promise<void>(resolve => this.waiting.push(resolve)).then(() => this.room());
+  }
+}
+
+/** The commands that run on an index of any size. */
+const TAKES_ANY_INDEX = new Set(["add", "remove", "status", "commit"]);
+
+/** Refuses the index of `gitdir` when it lists more than `MAX_INDEX_FILES`. Only its header is read. */
+export async function checkIndex(env: ExecutionEnv, context: Context, gitdir: string): Promise<void> {
+  const opened = await env.openBinaryReader(`${gitdir}/index`, undefined, context);
+  if (!opened.ok && opened.error.code === "not_found") return;
+  const reader = must(opened);
+  try {
+    const b = must(await reader.read(0, 12, context));
+    if (b.length === 12 && new DataView(b.buffer, b.byteOffset, 12).getUint32(8) > MAX_INDEX_FILES) throw new TooLarge(TOO_MANY_FILES);
+  } finally {
+    await reader.close(context);
+  }
+}
+
+/** Whether `op` with `options` changes the repository before it reads the index, which is then checked first. */
+export function needsIndexFirst(op: string, options: Record<string, unknown>): boolean {
+  if (op === "checkout") return !options.noCheckout;
+  return op === "pull" || op === "fastForward" || op === "cherryPick" || op === "stash";
+}
+
+/**
+ * `fs` for the command `op` on `gitdir`. One that loads the index gets none that `checkIndex` refuses, and files are read
+ * only while `writes` has room.
+ */
+export function guardedFs(fs: NodeFsPromises, env: ExecutionEnv, context: Context, gitdir: string, op: string, writes: Writes): NodeFsPromises {
+  const index = TAKES_ANY_INDEX.has(op) ? undefined : `${gitdir}/index`;
+  return {
+    ...fs,
+    async readFile(path, options) {
+      if (path === index) await checkIndex(env, context, gitdir);
+      await writes.room();
+      return fs.readFile(path, options);
+    },
+    writeFile(path, data, options) {
+      return writes.during(data.length, () => fs.writeFile(path, data, options));
+    },
+  };
+}

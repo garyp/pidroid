@@ -23,6 +23,11 @@ impl GitServer {
         GitServer::with_args(&["large"])
     }
 
+    /// A server that also has a repository `largest`, whose pack has the most objects PiDroid takes.
+    pub fn start_largest() -> GitServer {
+        GitServer::with_args(&["largest"])
+    }
+
     /// A server whose repository also holds a small-on-the-wire object too large for the
     /// runtime: `"bomb"` a plain one, `"delta-bomb"` one sent as a delta.
     pub fn start_with(bomb: &str) -> GitServer {

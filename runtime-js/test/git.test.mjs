@@ -7,13 +7,18 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
+import { installNativeBytes } from "./native-bytes.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 import { startGitServer } from "./fixtures/git-server.mjs";
 
 installFakeHost();
+installNativeBytes();
 useHost({});
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-tool-"));
+// Built as the agent is, so isomorphic-git has its patches.
 await bundleNode({
+  agent: true,
+  nodeExternal: true,
   contents: [
     'export { Git, permissions } from "./src/builtins/git/index.ts";',
     'export { computedDeclaration } from "./src/computed-permissions.ts";',
@@ -490,8 +495,8 @@ test("a_cancelled_fetch_leaves_the_repository_as_it_was", async () => {
   await assert.rejects(
     withCutFetch(
       async c => {
-        // Once the fetch has moved the remote branch, so there is something to put back.
-        while (fetchState(dir).originMain === before.originMain) await new Promise(r => setTimeout(r, 5));
+        // The fetch has taken the first part of the pack.
+        assert.deepEqual(fetchState(dir), before);
         abort.abort(new Error("cancelled"));
         c.error(abort.signal.reason);
       },
@@ -524,24 +529,25 @@ test("a_fetch_cancelled_while_indexing_leaves_no_pack_and_the_old_boundary", asy
   const before = fetchState(dir);
   const abort = new AbortController();
   const context = m.withAbortSignal(abort.signal, m.BACKGROUND_CONTEXT);
-  // Cancels as soon as the fetch has written its pack, which leaves indexing it.
+  // Cancels as soon as the fetch has written its pack, which leaves its index.
   let during;
   const watched = Object.create(env);
   watched.writeFile = async (file, data, ctx) => {
     const written = await env.writeFile(file, data, ctx);
-    if (file.endsWith(".pack")) {
+    if (path.basename(file).startsWith("tmp_pack_")) {
       during = fetchState(dir);
       abort.abort(new Error("cancelled"));
     }
     return written;
   };
   await assert.rejects(run("fetch", dir, { url, ref: "main", depth: 1 }, context, watched));
-  assert.notEqual(during.shallow, before.shallow);
+  assert.equal(during.shallow, before.shallow);
+  assert.equal(during.originMain, before.originMain);
   assert.ok(during.packs.length > before.packs.length);
   assert.deepEqual(fetchState(dir), before);
 });
 
-test("an_interrupted_pruning_fetch_restores_a_ref_that_a_folder_of_refs_replaced", async () => {
+test("an_interrupted_pruning_fetch_keeps_a_ref_that_a_folder_of_refs_would_replace", async () => {
   const dir = fresh();
   await run("clone", dir, { url });
   const upstream = fresh();
@@ -565,6 +571,5 @@ test("an_interrupted_pruning_fetch_restores_a_ref_that_a_folder_of_refs_replaced
   const r = await withCutFetch(c => c.error(new Error("connection lost")), () =>
     run("fetch", dir, { url, singleBranch: false, prune: true }));
   assert.equal(r.isError, true, r.text);
-  assert.doesNotMatch(r.text, /could not be undone/);
   assert.equal(read(), before);
 });

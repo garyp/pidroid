@@ -129,7 +129,7 @@ export function withShared(env, root) {
   const refuse = (p, what) => ({ ok: false, error: Object.assign(new Error(`${p}: ${what} is not supported on /shared`), { code: "not_supported" }) });
   const shared = p => real(p) !== p;
   const on = Object.create(env);
-  for (const name of ["readTextFile", "openBinaryReader", "fileInfo", "exists", "createDir", "remove", "listDir", "writeFile", "appendFile"]) {
+  for (const name of ["readTextFile", "readBinaryFile", "openBinaryReader", "fileInfo", "exists", "createDir", "remove", "listDir", "writeFile", "appendFile"]) {
     on[name] = async (p, ...rest) => {
       if (shared(p) && name === "appendFile") return refuse(p, "appending");
       if (shared(p) && name === "writeFile") assert.ok(rest[0].length <= 32 << 20, "a write over 32 MiB");

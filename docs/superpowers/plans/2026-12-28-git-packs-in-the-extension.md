@@ -217,15 +217,18 @@ conversation and any folder (`largeJobs` in `pace.ts`). The wait comes before th
 phase `Waiting for another git download`, and ends with Stop.
 
 **isomorphic-git's hooks.** `build-config.json` patches it at these places, each text matched exactly once. The hook is
-`cache.objects`, which only this extension sets, so other users of isomorphic-git are unaffected.
+`objects` on the `fs` the tool gives it (`fs._original_unwrapped_fs.objects` inside), which only this extension sets, so
+other users of isomorphic-git are unaffected. It is not on `cache`: `branch`, `stash` and others start an empty `cache` of
+their own (1.46.0 lines 8859, 10625, 10677, 10762, 18421, 18628), and would then read whole packs. Node tests see the
+patches only in a bundle made with `agent: true, nodeExternal: true`.
 
 | Place | Change |
 |---|---|
-| `_readObject`, first line | with the hook and format `content`, `return cache.objects.read(oid)` |
-| `hasObject`, first line | `return cache.objects.has(oid)` |
-| `_expandOid`, first line | `return cache.objects.expand(oid)` |
-| `_push`, its three `listObjects` calls | `cache.objects.newObjects(commits, finish)`; nothing for the two `skipObjects` sets |
-| `_pack`, first line | `return cache.objects.pack(oids)` |
+| `_readObject`, first line | with the hook, `return objects.read(oid)`, in the format `content` whatever was asked, as for any packed object |
+| `hasObject`, first line | `return objects.has(oid)` |
+| `_expandOid`, first line | `return objects.expand(oid)` |
+| `_push`, its three `listObjects` calls | `objects.newObjects(commits, finish)`; nothing for the two `skipObjects` sets |
+| `_pack`, first line | `return objects.pack(oids)` |
 | `GitIndex.fromBuffer` and `toObject`, their loops | `await` a timer every 1,024 entries |
 
 Why patches: the alternative is the spike's `fs` that shows packed objects as loose ones. It needs no patch, but copies
@@ -300,7 +303,7 @@ one that takes the request and never answers, and one that stops within its answ
 **Other commands that could exhaust memory.** `log` without `depth` returns at most 1,000 commits, and `depth` at most
 10,000. A result cut there says so, in the text the assistant reads: "Only the newest 1,000 commits are shown. Pass
 `depth` for more." Otherwise it would report a wrong count. `readBlob` of a file up to 16 MiB converts only the 256 KiB it can show. `indexPack` runs `receivePack` over the
-file.
+file and answers `{ packfile, objects }`, not every id.
 
 **Not changed:** Add from git for skills (`skill-source.ts` is core and keeps its 32 MiB download and 16 MiB object
 limits, which it names), `/files/repos/pidroid`'s use offline, approvals, credentials and force-push cards.
@@ -481,33 +484,40 @@ Push `pace.ts` and `files.ts` first; Task 6 uses them.
 
 ```ts
 class ObjectStore {
-  static open(env, context, gitdir: string, pace: Pace): Promise<ObjectStore>
+  static open(env, context, gitdir: string, pace: Pace, room?: () => Promise<void> | undefined): Promise<ObjectStore>
   has(oid: string): Promise<boolean>
   read(oid: string): Promise<{ format: "content"; type: string; object: Buffer }>  // up to MAX_READ; isomorphic-git's NotFoundError
-  stream(oid: string, sink: (size: number) => (b: Uint8Array) => Promise<void> | undefined): Promise<void>
+  stream(oid: string, start: (type: string, size: number) => Sink): Promise<void>  // any size
   locate(oid: Uint8Array): Promise<number>        // a sort key in pack order, -1 when loose or missing
   expand(prefix: string): Promise<string>         // isomorphic-git's AmbiguousError and NotFoundError
   close(): Promise<void>
 }
-function uploadPackHttp(http, receive: (pack: AsyncIterator<Uint8Array>) => Promise<unknown>, report: Progress): typeof http
-function guardedFs(fs, gitdir: string, op: string): typeof fs                      // refuses an index over MAX_INDEX_FILES
+function uploadPackHttp(http, receive: (pack: AsyncIterator<Uint8Array>) => Promise<unknown>, report: Progress, signal): GitHttp
+class Writes { during(bytes, write); room() }                    // file writes under way; reads wait past 8 MiB
+function checkIndex(env, context, gitdir): Promise<void>          // refuses an index over MAX_INDEX_FILES
+function guardedFs(fs, env, context, gitdir, op, writes): NodeFsPromises  // the same, for a command that loads the index
 ```
 
 `newObjects` and `pack` join the hook in Task 7; until then those two patches are not added.
 
-- [ ] Failing tests: `fetch_stores_the_pack_before_it_moves_a_ref` (the fs records the order), `a_stopped_fetch_leaves_the_refs_and_shallow_file_as_they_were`,
+- [x] Failing tests: `fetch_stores_the_pack_before_it_moves_a_ref` (the fs records the order), `a_stopped_fetch_leaves_the_refs_and_shallow_file_as_they_were`,
   `fetch_with_nothing_new_writes_no_pack`, `a_pull_fast_forwards`, `depth_can_be_deepened`, `a_repository_from_2_4_0_opens`
   (fixture cloned with main's bundle; log, readBlob, status; `.git` unchanged), `a_short_oid_expands`,
   `objects_from_a_second_pack_are_found_after_a_fetch`, `a_silent_server_ends_the_fetch` (`IDLE_MS` set to 50; one that
   never answers, and one that stops midway), `a_fetch_in_shared`,
   `whole_tree_commands_refuse_a_large_index` (an index of 10,001 entries: each command named in section 3 gives the
   message; no file changes), `each_patched_text_occurs_once`.
-- [ ] Failing Rust test `the_largest_pack_leaves_the_heap_room`, in the real runtime child with the default heap: a pack of
+- [x] Failing Rust test `the_largest_pack_leaves_the_heap_room`, in the real runtime child with the default heap: a pack of
   1,500,000 objects that also has a wide tree of large deltas, with a second clone started meanwhile. Both end, the
   second after the first, and the runtime does not restart.
-- [ ] Implement. The existing `undoableFetch` tests keep their assertions and pass without it; then remove it.
-- [ ] Run `npm test` and `cargo nextest run -p pidroid-core --features test-hooks git_tool skills_git source_edit`. PASS.
-- [ ] Commit `Fetch through the git extension's own pack reader (pid-5sk5)`.
+- [x] Implement. The existing `undoableFetch` tests keep their assertions and pass without it; then remove it.
+- [x] Run `npm test` and `cargo nextest run -p pidroid-core --features test-hooks git_tool skills_git source_edit`. PASS.
+- [x] Commit `Fetch through the git extension's own pack reader (pid-5sk5)`.
+
+Until Task 6, `add`, `remove`, `status` and `commit` load an index of any size as before (`TAKES_ANY_INDEX` in `iso.ts`).
+Until Task 5, a clone's checkout runs outside the large-job turn, and a file over 32 MiB fails with "A file in the repository
+is over 32 MB, too large for PiDroid to read." (`ObjectTooLarge`, which carries the object's id); Task 5 gives `checkout`,
+`merge` and `pull` the message of section 4, with the path.
 
 ### Task 5: Clone
 

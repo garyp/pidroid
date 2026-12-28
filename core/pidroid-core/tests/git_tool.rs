@@ -431,6 +431,57 @@ async fn a_clone_whose_indexing_outlasts_the_cpu_slice_completes() {
     assert!(cloned.contains("Script completed"), "clone: {cloned}");
 }
 
+/// The largest pack PiDroid takes leaves room in the runtime's default heap for everything else it holds, and a second
+/// clone waits for the first. A runtime that ran out of memory would be restarted, and the script with it lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_pack_leaves_the_heap_room() {
+    let server = GitServer::start_largest();
+    let dir = tempfile::tempdir().unwrap();
+    let clone = |name: &str| {
+        json!({"op": "clone", "dir": format!("/files/repos/{name}"),
+            "args": {"url": format!("{REMOTE}/{name}.git"), "noCheckout": true}})
+    };
+    let code = format!(
+        "const done = [];
+        const clone = async (name, call) => done.push([name, await tools.git(call)]);
+        await Promise.all([clone('largest', {}), clone('demo', {})]);
+        text(JSON.stringify(done));",
+        clone("largest"),
+        clone("demo")
+    );
+    let model = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![
+            script(&tool_calls_sse(&[("codemode", json!({"code": code}))])),
+            script(HELLO),
+        ],
+    )])
+    .await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.origin_rewrites
+        .push((REMOTE.into(), server.url.clone()));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    common::set_origin(&agent.grants(), REMOTE, Mode::Allow, GrantScope::Always).unwrap();
+    grant(&agent, Verb::Write, "/files");
+    grant(&agent, Verb::Read, "/files");
+
+    let cloned = step(&agent, 0).await;
+    assert!(cloned.contains("Script completed"), "{cloned}");
+    let (first, second) = (cloned.find("[\"largest"), cloned.find("[\"demo"));
+    assert!(first.is_some() && first < second, "{cloned}");
+    let packs = dir.path().join("vfs/files/repos/largest/.git/objects/pack");
+    let mut names: Vec<_> = std::fs::read_dir(&packs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    // A version 2 index: 28 bytes an object, a table of 1,024, and 48 more.
+    let index = std::fs::metadata(&names[0]).unwrap().len();
+    assert_eq!(index, 1_500_000 * 28 + 1024 + 48);
+    within("close", agent.close()).await.unwrap();
+}
+
 /// The binding of the `github-token` secret, as the `git` built-in declares it.
 fn github_token_binding() -> pidroid_core::egress::SecretBinding {
     let pkg: serde_json::Value = serde_json::from_str(include_str!(

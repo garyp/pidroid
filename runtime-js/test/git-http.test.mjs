@@ -11,7 +11,10 @@ import { startGitServer } from "./fixtures/git-server.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-http-"));
 const bundled = path.join(tmp, "git-http.mjs");
+// Built as the agent is, so isomorphic-git has its patches.
 await bundleNode({
+  agent: true,
+  nodeExternal: true,
   contents: [
     'export { fetchHttp } from "./src/builtins/git/http.ts";',
     'export { default as git } from "isomorphic-git";',

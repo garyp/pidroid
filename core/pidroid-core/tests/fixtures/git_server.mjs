@@ -3,7 +3,8 @@
 // stdout when it is listening and exits when stdin closes. A line `requests` on stdin is answered with one JSON line:
 // the headers of every request so far. With the argument `large`, `demo` also holds 1500 files of text that does not
 // compress well, so its pack takes seconds of CPU to index. With `bomb`, `demo` also holds a file of 300 MiB of zeros,
-// and with `delta-bomb` one of 300 MiB sent as a small delta: either is under 1 MiB on the wire.
+// and with `delta-bomb` one of 300 MiB sent as a small delta: either is under 1 MiB on the wire. With `largest`, a
+// repository `largest` is served too, whose pack has as many objects as PiDroid takes.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -71,8 +72,102 @@ function addDeltaBomb(bare) {
   git(["update-ref", "refs/heads/main", commit]);
 }
 
+/**
+ * A pack of 1,500,000 objects and the commit in it: a commit of an empty tree, a wide tree of deltas that each make
+ * 4 MiB, and small blobs that all differ. Nothing refers to the blobs, which a client that only stores a pack does not see.
+ */
+function largestPack() {
+  const objects = 1_500_000;
+  const id = (type, bytes) => crypto.createHash("sha1").update(`${type} ${bytes.length}\0`).update(bytes).digest("hex");
+  const header = (type, size) => {
+    const out = [(type << 4) | (size & 15)];
+    for (size >>>= 4; size > 0; size >>>= 7) {
+      out[out.length - 1] |= 0x80;
+      out.push(size & 0x7f);
+    }
+    return Buffer.from(out);
+  };
+  const varint = size => {
+    const out = [size & 0x7f];
+    for (size >>>= 7; size > 0; size >>>= 7) {
+      out[out.length - 1] |= 0x80;
+      out.push(size & 0x7f);
+    }
+    return Buffer.from(out);
+  };
+  const tree = Buffer.alloc(0);
+  const commit = Buffer.from(`tree ${id("tree", tree)}\nauthor F <f@example.com> 1 +0000\ncommitter F <f@example.com> 1 +0000\n\nlargest\n`);
+  const size = 4 << 20;
+  const parts = [Buffer.concat([header(1, commit.length), zlib.deflateSync(commit)]), Buffer.concat([header(2, 0), zlib.deflateSync(tree)])];
+  let at = 12 + parts[0].length + parts[1].length;
+  const add = part => {
+    parts.push(part);
+    at += part.length;
+    return at - part.length;
+  };
+  // A delta that copies its base whole, 64 KiB at a time, and adds one byte.
+  const delta = (base, length, last) => {
+    const copies = [];
+    for (let from = 0; from < size; from += 65536) copies.push(0x84, (from >> 16) & 0xff);
+    for (let from = size; from < length; from++) copies.push(0x97, from & 0xff, (from >> 8) & 0xff, (from >> 16) & 0xff, 1);
+    const bytes = Buffer.concat([varint(length), varint(length + 1), Buffer.from([...copies, 1, last])]);
+    let back = at - base;
+    const distance = [back & 0x7f];
+    while ((back = Math.floor(back / 128)) > 0) distance.unshift(0x80 | (--back & 0x7f));
+    return add(Buffer.concat([header(6, bytes.length), Buffer.from(distance), zlib.deflateSync(bytes)]));
+  };
+  let base = add(Buffer.concat([header(3, size), zlib.deflateSync(Buffer.alloc(size, "abc"))]));
+  for (let i = 0; i < 40; i++) {
+    const next = delta(base, size + i, 100);
+    delta(base, size + i, 101);
+    base = next;
+  }
+  // Each blob is the 4 bytes of its number, in a deflate stream that stores them.
+  const count = objects - parts.length;
+  const each = 16;
+  const blobs = Buffer.alloc(count * each);
+  for (let i = 0, p = 0; i < count; i++, p += each) {
+    blobs.set([0x34, 0x78, 0x01, 1, 4, 0, 0xfb, 0xff], p);
+    blobs.writeUInt32BE(i, p + 8);
+    let a = 1;
+    let b = 0;
+    for (let k = 8; k < 12; k++) b += a += blobs[p + k];
+    blobs.writeUInt16BE(b, p + 12);
+    blobs.writeUInt16BE(a, p + 14);
+  }
+  const head = Buffer.alloc(12);
+  head.write("PACK");
+  head.writeUInt32BE(2, 4);
+  head.writeUInt32BE(objects, 8);
+  const body = Buffer.concat([head, ...parts, blobs]);
+  return { commit: id("commit", commit), pack: Buffer.concat([body, crypto.createHash("sha1").update(body).digest()]) };
+}
+
+/** Answers for the repository `largest`, as `git http-backend` would for a clone of its one commit. */
+function largestAnswer() {
+  const { commit, pack } = largestPack();
+  const packet = b => Buffer.concat([Buffer.from((b.length + 4).toString(16).padStart(4, "0")), b]);
+  const line = text => packet(Buffer.from(text));
+  const flush = Buffer.from("0000");
+  return (req, res) => {
+    if (!req.url.startsWith("/largest.git/")) return false;
+    if (req.method === "GET") {
+      const caps = "shallow side-band-64k ofs-delta symref=HEAD:refs/heads/main";
+      res.end(Buffer.concat([line("# service=git-upload-pack\n"), flush, line(`${commit} HEAD\0${caps}\n`), line(`${commit} refs/heads/main\n`), flush]));
+      return true;
+    }
+    req.resume().on("end", () => {
+      const parts = [line("NAK\n")];
+      for (let i = 0; i < pack.length; i += 65515) parts.push(packet(Buffer.concat([Buffer.from([1]), pack.subarray(i, i + 65515)])));
+      res.end(Buffer.concat([...parts, flush]));
+    });
+    return true;
+  };
+}
+
 const server = await startGitServer({
   repos: ["demo"],
+  answer: process.argv.includes("largest") ? largestAnswer() : undefined,
   finish: process.argv.includes("delta-bomb") ? addDeltaBomb : undefined,
   seed(work) {
     for (let i = 0; i < 300; i++) {
