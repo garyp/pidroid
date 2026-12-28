@@ -22,7 +22,9 @@ use crate::vfs::path::check_folder;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
-    UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch, UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting, UiWaitingState,
+    UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch,
+    UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting,
+    UiWaitingState,
 };
 use crate::ui::attachments::MAX_ATTACHMENTS;
 
