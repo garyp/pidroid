@@ -1,6 +1,6 @@
 ---
 id: pid-i1eq
-status: open
+status: in_progress
 deps: []
 links: [pid-dkf3, pid-ditc]
 created: 2026-12-28T12:03:15Z
