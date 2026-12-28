@@ -1,0 +1,18 @@
+---
+id: pid-h045
+status: open
+deps: []
+links: []
+created: 2026-12-28T10:34:21Z
+type: feature
+priority: 2
+tags: [core, ui, design, owner-observations, release-2-6]
+---
+# Settings pages defined by extensions
+
+Owner's idea, 2026-12-28: "it might be nice to allow settings screens defined by extensions in the future". An extension declares a page that appears under Settings, drawn by the app from the extension's data (A2UI surfaces, as elsewhere), so features like skills need no settings screen of their own in the core. Product works out requirements first: what a page may show and do, how it is marked as the extension's, and what stays on trusted screens only (owner decisions 13 and 37). Check pid-la9h and pid-hjg7, which want provider settings. Source: the owner's questions on the 2.4.0 changelog (2026-12-28) and the software architect's answers, project files architecture/2.4.0-owner-questions-answers.md, section 6.
+
+## Acceptance Criteria
+
+Requirements and a design accepted by the owner; then build tickets.
+

@@ -1,0 +1,19 @@
+---
+id: pid-oto7
+status: open
+deps: []
+links: []
+created: 2026-12-28T10:34:21Z
+type: task
+priority: 2
+parent: pid-brni
+tags: [core, ui, release-2-5]
+---
+# Remove askerName: name a tool's question from the call, not from a manifest key
+
+Owner, 2026-12-28: "what is askerName for?" It is a package.json key only the built-in ask-user may use, so the question header reads as the assistant; that is special knowledge of one extension in the core (owner decision 35). Rust already knows whether a dialog came from a tool call (from_tool, core/pidroid-core/src/ui_runs.rs). Derive the header from that for every extension, for example 'Assistant asks' with the extension named for an installed one, and delete the key. No stored data or public API depends on it. Source: the owner's questions on the 2.4.0 changelog (2026-12-28) and the software architect's answers, project files architecture/2.4.0-owner-questions-answers.md, section 1. Product: the built-in's question must still read 'Assistant asks' as today; an installed extension's must name the extension, so it cannot pass as the app.
+
+## Acceptance Criteria
+
+The key is gone; a built-in question and an installed extension's question both show the right header on an emulator; product review of the header wording.
+

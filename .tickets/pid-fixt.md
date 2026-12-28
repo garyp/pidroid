@@ -1,0 +1,18 @@
+---
+id: pid-fixt
+status: open
+deps: []
+links: []
+created: 2026-12-28T10:34:21Z
+type: task
+priority: 2
+tags: [core, android, ui, release-2-6]
+---
+# One 'waiting on you' mechanism for approvals and extension dialogs
+
+Owner, 2026-12-28, on pid-qyw0: "Do we have multiple mechanisms in the core for prompting the user that could be combined into a single shared mechanism?" Yes: approval cards and dialogs (questions) are built twice end to end: the row in the conversation, the Inbox entry, the notification (ApprovalNotifier.kt, QuestionNotifier.kt), the badge, parking the call, waking the app, cancelling on Stop. They stay two kinds (an approval is drawn by the app from trusted data and changes grants; a dialog is drawn by an extension and answers its code), on one mechanism: one waiting item, one notifier, one Inbox section, one waker call; rename questions to dialogs in the core. A refactor the user should not notice. Source: the owner's questions on the 2.4.0 changelog (2026-12-28) and the software architect's answers, project files architecture/2.4.0-owner-questions-answers.md, section 2. Design with the architect first.
+
+## Acceptance Criteria
+
+One mechanism carries both kinds; the approval and question journeys pass unchanged.
+
