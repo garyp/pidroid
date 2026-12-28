@@ -41,6 +41,7 @@ UiSlots slotsOf({
   List<UiSlotSurface> below = const [],
   UiCustomInput? customInput,
   List<String> liveRuns = const [],
+  List<String> askingTasks = const [],
 }) => UiSlots(
   conversationId: '1',
   status: status,
@@ -49,7 +50,7 @@ UiSlots slotsOf({
   belowComposer: below,
   customInput: customInput,
   liveRuns: liveRuns,
-  askingTasks: const [],
+  askingTasks: askingTasks,
 );
 
 /// Run 7's first dialog: a title and one `Green` button whose action is `select`.
@@ -744,12 +745,13 @@ void main() {
     );
     gateway.liveController.add(
       live(
-        slots: [slot('c2', name: 'ask_user', status: 'sleeping')],
+        slots: [slot('c2', taskId: '7', name: 'ask_user', status: 'sleeping')],
       ),
     );
     final dialog = greenDialog();
     gateway.emitSlots(
       slotsOf(
+        askingTasks: [dialog.runId],
         customInput: UiCustomInput(
           runId: dialog.runId,
           ext: dialog.ext,

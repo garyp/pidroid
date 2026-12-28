@@ -14,6 +14,7 @@ import 'conversation/conversation_list_page.dart'
         renameConversation,
         requestConversation;
 import 'conversation/conversation_page.dart';
+import 'conversation/feed_scroll.dart';
 import 'conversation/ui_slots.dart';
 import 'conversation/model_picker.dart'
     show newConversationWithPick, withModelPick;
@@ -162,6 +163,12 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
   /// A conversation switch asked for and not yet shown by Rust: `id` is the one asked for,
   /// `null` for a new one.
   ({String? id})? _pending;
+
+  /// How many conversations have been asked for, so that a slow search jump knows it is stale.
+  int _requests = 0;
+
+  /// The message Chat is to open at.
+  final _target = ValueNotifier<FeedTarget?>(null);
   late UiStatus _status;
 
   /// Whether a core is attached; while not, each resume subscribes again.
@@ -268,6 +275,7 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
     _liveSub?.cancel();
     _drafts.dispose();
     _conversationList.dispose();
+    _target.dispose();
     super.dispose();
   }
 
@@ -453,6 +461,8 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
   /// Another conversation ([id]; `null`: a new one) is asked for: Send and Stop are off until
   /// Rust shows it, so neither can act on the one being left.
   void _requesting(String? id) {
+    _requests++;
+    _target.value = null;
     if (id != null && id == _current && _pending == null) return;
     setState(() => _pending = (id: id));
   }
@@ -490,10 +500,30 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
             },
       onRequest: _requesting,
       onRequestFailed: _requestFailed,
-      onOpen: (_) {
-        if (mounted) setState(() => _tab = ShellTab.chat);
+      onOpen: (shown) {
+        if (!mounted) return;
+        setState(() => _tab = ShellTab.chat);
+        if (choice.entryId case final entry?) {
+          unawaited(_openAt(shown, entry));
+        }
       },
     );
+  }
+
+  /// Has Chat show conversation [id] at message [entryId], unless another has been asked for
+  /// by the time Rust holds the message.
+  Future<void> _openAt(String id, String entryId) async {
+    final request = _requests;
+    var held = false;
+    try {
+      held = await _gateway.showEntry(id, entryId);
+    } catch (_) {}
+    if (!mounted || request != _requests) return;
+    if (held) {
+      _target.value = (conversationId: id, entryId: entryId);
+    } else {
+      _tell(jumpFailed);
+    }
   }
 
   void _resubscribeIfDetached() {
@@ -874,6 +904,7 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
               gateway: _gateway,
               host: widget.host,
               liveRuns: _slots?.liveRuns ?? const [],
+              target: _target,
             ),
     ShellTab.settings => SettingsPage(
       gateway: _gateway,

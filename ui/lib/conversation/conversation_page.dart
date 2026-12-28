@@ -15,6 +15,7 @@ import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
 import '../trusted/extension_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
+import 'feed_scroll.dart';
 import 'inline_surface.dart';
 import 'model_picker.dart';
 import 'overlay.dart';
@@ -27,6 +28,9 @@ import 'ui_slots.dart';
 
 /// More than the height of a step's row, mostly ([_ConversationPageState._toggleSteps]).
 const _extentPerStep = 200.0;
+
+/// A search's match the conversation could not be opened at.
+const jumpFailed = "Couldn't jump to the match. Use Load earlier to find it.";
 
 /// Under an install card while a reply is still coming.
 const heldCardLine =
@@ -63,6 +67,7 @@ class ConversationPage extends StatefulWidget {
     required this.gateway,
     required this.host,
     this.liveRuns = const [],
+    this.target,
   });
 
   final Gateway gateway;
@@ -73,6 +78,10 @@ class ConversationPage extends StatefulWidget {
   /// The task ids of the conversation's extension runs that have not ended
   /// (`UiSlots.liveRuns`), for the run rows' status.
   final List<String> liveRuns;
+
+  /// The message to open at. Once the conversation holds it the page goes there, tints it
+  /// until a touch or a moment has passed, and sets this back to null.
+  final ValueNotifier<FeedTarget?>? target;
 
   @override
   State<ConversationPage> createState() => _ConversationPageState();
@@ -121,6 +130,18 @@ class _ConversationPageState extends State<ConversationPage> {
   bool _landing = false;
   String? _streamedAfter;
 
+  final _scroll = FeedScrollController();
+
+  /// The feed's entries as last built.
+  List<Widget> _entries = const [];
+
+  /// A jump to the target is under way.
+  bool _jumping = false;
+
+  /// The key of the tinted message, and when the tint goes.
+  String? _tinted;
+  Timer? _fade;
+
   /// Room to build beyond the screen for the one frame that keeps a run's line in place.
   double? _cacheExtent;
 
@@ -129,6 +150,7 @@ class _ConversationPageState extends State<ConversationPage> {
   @override
   void initState() {
     super.initState();
+    widget.target?.addListener(_targeted);
     void failed(Object e) =>
         setState(() => _error = e is UiError ? e.message : '$e');
     _subs
@@ -140,6 +162,13 @@ class _ConversationPageState extends State<ConversationPage> {
               _openSteps.clear();
               _thinking = null;
               _landing = false;
+              _scroll.release();
+              _untint();
+              if (widget.target?.value case final target?
+                  when _conv != null &&
+                      target.conversationId != c.conversationId) {
+                widget.target!.value = null;
+              }
             }
             _conv = c;
             _error = null;
@@ -209,7 +238,57 @@ class _ConversationPageState extends State<ConversationPage> {
     for (final s in _subs) {
       s.cancel();
     }
+    widget.target?.removeListener(_targeted);
+    _fade?.cancel();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _targeted() {
+    if (widget.target!.value != null) setState(() {});
+  }
+
+  /// The list's child index of the entry keyed [key] (the separators are children too).
+  int? _childIndex(String key) {
+    final at = _entries.indexWhere((e) => e.key == ValueKey<String>(key));
+    return at < 0 ? null : 2 * (_entries.length - 1 - at);
+  }
+
+  /// Goes to the target once the frame that holds its entry is laid out.
+  void _jumpWhenHeld(String conversationId) {
+    final target = widget.target?.value;
+    if (_jumping ||
+        target == null ||
+        target.conversationId != conversationId ||
+        _childIndex(target.entryId) == null) {
+      return;
+    }
+    _jumping = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final found = await _scroll.reveal(
+        () =>
+            widget.target!.value == target ? _childIndex(target.entryId) : null,
+      );
+      if (!mounted) return;
+      _jumping = false;
+      // Another target, or another conversation, took over meanwhile.
+      if (widget.target!.value != target) return setState(() {});
+      widget.target!.value = null;
+      if (!found) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(const SnackBar(content: Text(jumpFailed)));
+        return;
+      }
+      _fade?.cancel();
+      _fade = Timer(const Duration(seconds: 2), _untint);
+      setState(() => _tinted = target.entryId);
+    });
+  }
+
+  void _untint() {
+    _fade?.cancel();
+    if (_tinted != null && mounted) setState(() => _tinted = null);
   }
 
   Future<void> _loadEarlier() async {
@@ -595,6 +674,8 @@ class _ConversationPageState extends State<ConversationPage> {
           for (final row in overlaid) asked(row, asking),
         ], busy: _live.busy);
         _keepOpen(conv, parts);
+        final feed = _feed(entries(parts));
+        _jumpWhenHeld(conv.conversationId);
         return Column(
           children: [
             UiSlotRow(
@@ -602,7 +683,7 @@ class _ConversationPageState extends State<ConversationPage> {
               conversationId: conv.conversationId,
               live: live,
             ),
-            Expanded(child: _feed(entries(parts))),
+            Expanded(child: feed),
           ],
         );
       },
@@ -660,7 +741,7 @@ class _ConversationPageState extends State<ConversationPage> {
       key: entry.key,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        entry,
+        MatchTint(on: item.key == _tinted, child: entry),
         if (item.atMs case final atMs? when timed)
           ArrivalTime(atMs, alignment: alignment),
       ],
@@ -668,7 +749,9 @@ class _ConversationPageState extends State<ConversationPage> {
   }
 
   Widget _feed(List<Widget> entries) {
-    return ListView.separated(
+    _entries = entries;
+    final list = ListView.separated(
+      controller: _scroll,
       reverse: true,
       scrollCacheExtent: _cacheExtent == null
           ? null
@@ -687,6 +770,21 @@ class _ConversationPageState extends State<ConversationPage> {
         final i = entries.indexWhere((e) => e.key == key);
         return i < 0 ? null : entries.length - 1 - i;
       },
+    );
+    return Listener(
+      // A tap, a drag or a wheel ends the tint.
+      onPointerDown: (_) => _untint(),
+      onPointerSignal: (_) => _untint(),
+      child: NotificationListener<ScrollEndNotification>(
+        // Back at the newest end, the feed follows again.
+        onNotification: (n) {
+          if (n.depth == 0 && n.metrics.pixels <= n.metrics.minScrollExtent) {
+            _scroll.release();
+          }
+          return false;
+        },
+        child: list,
+      ),
     );
   }
 }
