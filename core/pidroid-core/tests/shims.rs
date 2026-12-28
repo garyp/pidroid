@@ -28,6 +28,41 @@ async fn run_in(rt: &RuntimeHandle, body: &str) -> Value {
     serde_json::from_str(&out.json).unwrap()
 }
 
+// ---- EventTarget ----
+
+#[tokio::test]
+async fn many_listeners_on_one_signal_add_and_remove_within_a_slice() {
+    let v = run(r#"const c = new AbortController();
+                   const fs = Array.from({ length: 20000 }, () => () => {});
+                   for (const f of fs) c.signal.addEventListener("abort", f);
+                   for (let i = fs.length - 1; i >= 0; i--) c.signal.removeEventListener("abort", fs[i]);
+                   return true;"#)
+    .await;
+    assert_eq!(v, json!(true));
+}
+
+#[tokio::test]
+async fn listeners_keep_order_once_capture_and_removal_during_dispatch() {
+    let v = run(r#"const t = new EventTarget(), seen = [];
+                   const b = () => seen.push("b");
+                   const c = () => seen.push("c");
+                   const a = () => { seen.push("a"); t.removeEventListener("x", c); t.addEventListener("x", d); };
+                   const d = () => seen.push("d");
+                   t.addEventListener("x", a, { once: true });
+                   t.addEventListener("x", b);
+                   t.addEventListener("x", b);
+                   t.addEventListener("x", b, true);
+                   t.addEventListener("x", c);
+                   t.dispatchEvent(new Event("x"));
+                   seen.push("|");
+                   t.removeEventListener("x", b, true);
+                   t.addEventListener("x", a);
+                   t.dispatchEvent(new Event("x"));
+                   return seen.join("");"#)
+    .await;
+    assert_eq!(v, json!("abb|bda"));
+}
+
 // ---- timers ----
 
 #[tokio::test]
