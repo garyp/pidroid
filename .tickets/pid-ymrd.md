@@ -1,6 +1,6 @@
 ---
 id: pid-ymrd
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-27T11:46:18Z
@@ -23,3 +23,7 @@ A long script's running, waiting and failed calls stay listed, live and after it
 **2026-12-27T16:18:57Z**
 
 Product (2026-12-27, accepting pid-dtdj): while a script is still running, the ten rows shown should favour the newest calls, so the user sees what is happening now and not only the first ten.
+
+**2026-12-27T22:38:05Z**
+
+A list over its bound keeps unfinished calls first, then failed, pending, cancelled and the newest others (ui-feed.ts fitCalls), and the row counts the rest. Running script: 64 rows and 64 KiB of details. Finished result: 64 KiB. Past the bound, the oldest rows of the lowest rank are not listed (beyond 64 unfinished calls, a running script leaves out the oldest of those too).
