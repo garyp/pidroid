@@ -432,6 +432,14 @@ test("an_import_from_outside_a_built_ins_folder_fails_in_any_form", async () => 
     'import { a } from "../other/index.ts";',
     'import { a } from "/abs/a.ts";',
     'import { a } from "file:///abs/a.ts";',
+    'export * as ns from "../../a.ts";',
+    // A replacement character or a backtick in a regex earlier in the file hides nothing.
+    'export const s = "\uFFFD";\nimport "../../a.ts";',
+    'export const r = /[`]/g;\nexport const a = () => import("../../a.ts");',
+    'declare module "../../a.ts" {}',
+    '/// <reference path="sub/../../../a.ts" />',
+    '/// <reference types="../../a.ts" />',
+    'import { a } from "..";',
   ]) {
     for (const file of ["x/index.ts", "x/types.d.ts", "x/index.js"]) {
       await assert.rejects(checkBuiltinImports(builtinSources({ [file]: `${line}\n` }), {}), e => e.message.includes(`${file} imports `), `${file}: ${line}`);
@@ -441,7 +449,7 @@ test("an_import_from_outside_a_built_ins_folder_fails_in_any_form", async () => 
 
 test("a_built_in_may_import_its_folder_packages_and_pidroid_modules", async () => {
   const root = builtinSources({
-    "x/lib/deep.ts": 'import { a } from "../index.ts";\nimport "yaml";\nimport type { B } from "@scope/b/c";\n',
+    "x/lib/deep.ts": 'import { a } from "../index.ts";\nimport { c } from "..";\nimport "../";\nimport "yaml";\nimport type { B } from "@scope/b/c";\n',
     "x/index.ts": 'import { list } from "pidroid:conversations";\nimport "./lib/deep.ts";\n// import "../../a.ts";\nexport const s = \'from "../../a.ts"\';\n',
   });
   await checkBuiltinImports(root, {});

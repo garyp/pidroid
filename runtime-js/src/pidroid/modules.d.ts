@@ -69,6 +69,7 @@ declare module "pidroid:files" {
   export type GrepFileOptions = import("../vfs-env.ts").GrepFileOptions;
   export type GrepFileLine = import("../vfs-env.ts").GrepFileLine;
   export type GrepFileResult = import("../vfs-env.ts").GrepFileResult;
+  export type SearchEnv = import("../vfs-env.ts").SearchEnv;
 }
 declare module "pidroid:time" {
   type Time = ReturnType<typeof import("./time.ts").bind>;
