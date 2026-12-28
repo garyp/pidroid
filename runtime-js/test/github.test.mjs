@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
+import { checkStructured } from "./structured.mjs";
 
 installFakeHost();
 useHost({});
@@ -32,18 +33,22 @@ async function run(args) {
   try {
     value = JSON.parse(text);
   } catch {}
-  return { text, value, isError: res.isError === true };
+  const isError = res.isError === true;
+  // An error carries no object: a script's call rejects with the text.
+  if (isError) assert.equal(res.structuredOutput, undefined);
+  const structured = isError ? undefined : checkStructured(tool, res.structuredOutput);
+  return { text, value, structured, isError };
 }
 
-/** Stubs `fetch` with `answer()` (`[status, json]`), recording each request. */
+/** Stubs `fetch` with `answer()` (`[status, json, headers?]`), recording each request. */
 async function withGitHub(answer, body) {
   const real = globalThis.fetch;
   const seen = [];
   globalThis.fetch = async (u, init = {}) => {
     const sent = init.body === undefined ? undefined : JSON.parse(init.body);
     seen.push({ method: init.method, url: String(u), body: sent, headers: init.headers });
-    const [status, json] = answer();
-    return new Response(JSON.stringify(json), { status });
+    const [status, json, headers] = answer();
+    return new Response(JSON.stringify(json), { status, headers });
   };
   try {
     await body(seen);
@@ -196,4 +201,44 @@ test("a_fork_branch_and_base_are_passed_through_and_declared", async () => {
       assert.equal(seen[0].url, url);
     },
   );
+});
+
+// --- structured results ---------------------------------------------------------------------------------------------------
+
+const answered = { html_url: "https://github.com/o/demo/pull/9", number: 9, title: "T", body: "not shown" };
+const pr = { url: "https://github.com/o/demo/pull/9", number: 9, title: "T" };
+const find = { op: "findPullRequest", repository: "o/demo", head: "topic" };
+
+test("a_script_gets_the_pull_request_opened_or_updated_and_the_text_is_unchanged", async () => {
+  for (const [args, status] of [[open, 201], [update, 200]]) {
+    await withGitHub(
+      () => [status, answered],
+      async () => {
+        const r = await run(args);
+        assert.deepEqual(r.structured, { mode: "pullRequest", pullRequest: pr });
+        assert.equal(r.text, '{"pullRequest":{"url":"https://github.com/o/demo/pull/9","number":9,"title":"T"}}');
+      },
+    );
+  }
+});
+
+test("a_script_gets_the_list_and_whether_github_had_more_pages", async () => {
+  const next = { link: '<https://api.github.com/repositories/1/pulls?page=2>; rel="next", <https://api.github.com/x?page=2>; rel="last"' };
+  const prev = { link: '<https://api.github.com/repositories/1/pulls?page=1>; rel="prev"' };
+  for (const [list, headers, truncated] of [
+    [[answered], undefined, false],
+    [[answered], next, true],
+    [[answered], prev, false],
+    [[], undefined, false],
+  ]) {
+    await withGitHub(
+      () => [200, list, headers],
+      async () => {
+        const r = await run(find);
+        const shown = list.map(() => pr);
+        assert.deepEqual(r.structured, { mode: "openPullRequests", openPullRequests: shown, truncated });
+        assert.equal(r.text, JSON.stringify({ openPullRequests: shown }));
+      },
+    );
+  }
 });

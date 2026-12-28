@@ -23,3 +23,7 @@ conversation_search, conversation_read and every other impacted built-in tool de
 **2026-12-28T17:54:25Z**
 
 PR 357 did the first group: search_conversations, read_conversation, grep, find, ls, schedule_list, web_search, tinfoil_web_fetch and web_fetch. The git, github and ticket tools remain.
+
+**2026-12-28T19:24:15Z**
+
+The github tool is done: structuredOutput tagged by mode ('pullRequest' | 'openPullRequests', the list with truncated when GitHub has a further page). The git and ticket tools remain.

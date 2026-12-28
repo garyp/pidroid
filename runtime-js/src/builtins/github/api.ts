@@ -72,8 +72,16 @@ function said(json: any): string {
   return text === "" ? "" : `: ${cut(text, MAX_ERROR_CHARS)}`;
 }
 
-/** Sends a request (with `body`, if any) to `url` on the API; returns the parsed 2xx answer, and refuses anything else with what GitHub said. */
-export async function send(context: Context, method: "GET" | "POST" | "PATCH", url: string, body?: unknown): Promise<any> {
+/**
+ * Sends a request (with `body`, if any) to `url` on the API; returns the parsed 2xx answer, with whether GitHub named a
+ * further page of it, and refuses anything else with what GitHub said.
+ */
+export async function send(
+  context: Context,
+  method: "GET" | "POST" | "PATCH",
+  url: string,
+  body?: unknown,
+): Promise<{ json: any; nextPage: boolean }> {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -97,7 +105,7 @@ export async function send(context: Context, method: "GET" | "POST" | "PATCH", u
     throw new Refused(cut(text, MAX_ERROR_CHARS));
   }
   const json = await readJson(res);
-  if (res.status >= 200 && res.status < 300) return json;
+  if (res.status >= 200 && res.status < 300) return { json, nextPage: /\brel="next"/.test(res.headers.get("link") ?? "") };
   const hint =
     res.status === 401 || res.status === 403
       ? " Check the GitHub token in Settings → Secrets: it needs Contents and Pull requests, read and write, on the repository."
