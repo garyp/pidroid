@@ -447,7 +447,9 @@ impl ExtensionStore {
         }
     }
 
-    /// Makes `version` the name's one active version, or, with `None`, disables the name.
+    /// Makes `version` the name's one active version, or, with `None`, disables the name. Either
+    /// clears the load error of every version of it that says it was written for an older
+    /// PiDroid, so that error marks a version turned off since the name's last such change.
     pub fn set_active(&self, name: &str, version: Option<&str>) -> Result<(), ExtError> {
         let _w = self.lock();
         let found = self.policy.with_tx(|tx| {
@@ -462,6 +464,10 @@ impl ExtensionStore {
                 return Ok(false);
             }
             tx.execute("UPDATE extensions SET active = 0 WHERE name = ?1", [name])?;
+            tx.execute(
+                "UPDATE extensions SET load_error = NULL WHERE name = ?1 AND load_error = ?2",
+                params![name, crate::agent::old_style_reason(name)],
+            )?;
             if let Some(v) = version {
                 tx.execute(
                     "UPDATE extensions SET active = 1 WHERE name = ?1 AND version = ?2",

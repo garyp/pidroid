@@ -212,6 +212,16 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
         .unwrap();
     let err = edit(&app, "plan-notes").await.unwrap_err();
     assert!(err.starts_with("plan-notes is turned off"), "{err}");
+    // Nor after a PiDroid update, when the newer version's tests are from an earlier build.
+    app.with_agent(async |a| {
+        a.extensions()
+            .set_tests_stamp("plan-notes", "1.1.0", "old")
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let err = edit(&app, "plan-notes").await.unwrap_err();
+    assert!(err.starts_with("plan-notes is turned off"), "{err}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

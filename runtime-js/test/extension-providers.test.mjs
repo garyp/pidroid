@@ -66,10 +66,10 @@ test("provider_exports_must_match_manifest", async () => {
   assert.deepEqual(await m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]), { tools: [], providers: ["ext-a"] });
   assert.deepEqual(modelIds(set), ["ext-a/m1"]);
   const refused = [
-    [[entry("demo")], ["ext-a"], /declares provider "ext-a" but does not export it/],
-    [[entry("demo", "ext-a", "ext-b")], ["ext-a"], /exports provider "ext-b", which its manifest does not declare/],
+    [[entry("demo")], ["ext-a"], /declares provider "ext-a" but does not give it in `providers`/],
+    [[entry("demo", "ext-a", "ext-b")], ["ext-a"], /gives provider "ext-b" in `providers`, which its manifest does not declare/],
     [[entry("demo", "ext-a", "ext-a")], ["ext-a"], /more than once/],
-    [[entry("demo", "ext-a")], [], /exports provider "ext-a", which its manifest does not declare/],
+    [[entry("demo", "ext-a")], [], /gives provider "ext-a" in `providers`, which its manifest does not declare/],
   ];
   for (const [entries, ids, message] of refused) {
     await assert.rejects(() => m.installExtension("demo", "2.0.0", entries, {}, ids), { message: message });
@@ -142,7 +142,7 @@ test("builtin_providers_are_offered_and_checked", async () => {
   m.installBuiltin(registry, "fixture", pkg(["ext-fixture"]), { extension: ns.Fixture, providers: [ns.p] });
   set.apply([listed("ext-fixture", "fixture")]);
   assert.deepEqual(modelIds(set), ["ext-fixture/m1"]);
-  assert.throws(() => m.installBuiltin(registry, "fixture2", pkg(["ext-fixture2"]), extension("fixture2")), /does not export it/);
+  assert.throws(() => m.installBuiltin(registry, "fixture2", pkg(["ext-fixture2"]), extension("fixture2")), /does not give it in `providers`/);
   assert.throws(() => m.installBuiltin(registry, "fixture3", pkg([]), { extension: extension("fixture3"), providers: [provider("ext-x")] }), /does not declare/);
 });
 

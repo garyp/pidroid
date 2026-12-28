@@ -33,8 +33,8 @@
 //! is turned off or replaced, and a conversation's runs on Stop
 //! ([`crate::agent::Agent::stop_turn`]).
 //!
-//! Extensions register commands in the runtime (`pidroid:ui` `registerCommand`), which reports
-//! the whole list whenever it changes (`ui_commands`, [`ExtCommands`]). The composer's `/` sheet
+//! The runtime holds the commands each extension declares (`commands` of its extension object)
+//! and reports the whole list whenever it changes (`ui_commands`, [`ExtCommands`]). The composer's `/` sheet
 //! lists them in extension load order; a name that two or more extensions share is suffixed on
 //! each of them in that order (`review:1`, `review:2`), and each listed command's id names its extension, so running
 //! it (`App::run_command`) starts a command run of the extension that registered it.

@@ -750,6 +750,32 @@ test("a_refused_version_keeps_the_old_one", async () => {
   useHost({});
 });
 
+test("a_version_upstream_refuses_declares_no_slots", async () => {
+  const registry = bootRegistry();
+  const calls = [];
+  useHost({ ui_slots_declare: async json => (calls.push(JSON.parse(json)), ["null", []]) });
+  const slot = key => ({ slot: "status", key, surface: { components: [] } });
+  const task = { definition: { name: "shared.task" } };
+  registry.install(m.defineExtension({ name: "other", tasks: [task] }));
+  const object = (slots, spec) => m.definePiDroidExtension({ name: "checked", slots, ...spec });
+  await m.installExtension("checked", "1.0.0", [{ default: object([slot("a")]) }], {});
+  const section = (key, tag) => ({ key, tag, render: () => "x" });
+  for (const [spec, message] of [
+    [{ sections: [section("dup"), section("dup")] }, /two sections/],
+    [{ sections: [section("Bad Tag")] }, /must match/],
+    [{ sections: [section("instructions", false)] }, /reserved/],
+    [{ tasks: [task] }, /already installed/],
+  ]) {
+    await assert.rejects(() => m.installExtension("checked", "2.0.0", [{ default: object([slot("b")], spec) }], {}), { message });
+  }
+  assert.equal(calls.length, 1);
+  // The slots remembered are still the installed version's.
+  await m.installExtension("checked", "3.0.0", [{ default: object([]) }], {});
+  assert.deepEqual(calls[1], { ext: "checked", slots: [], remove: [{ slot: "status", key: "a" }] });
+  m.uninstallExtension("checked");
+  useHost({});
+});
+
 test("a_slot_dropped_by_the_new_version_is_removed", async () => {
   bootRegistry();
   const calls = [];

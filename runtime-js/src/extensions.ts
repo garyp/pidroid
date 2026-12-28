@@ -7,7 +7,7 @@
 // installed extension, in install order" (README "Extensions"). Tools are stamped like the built-ins' (install.ts),
 // and the gate (`approvals`) and `stamp` are re-installed last after each install, so the gate's `beforeTool` and
 // `stamp`'s `afterTool` still run after every other hook.
-import { wrapTool } from "@earendil-works/pi-durable";
+import { createRegistry, wrapTool } from "@earendil-works/pi-durable";
 import type { Extension, Registry, ToolRegistration } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
@@ -59,12 +59,12 @@ export function collectProviders(name: string, providers: Provider[], ids: strin
   const seen = new Set<string>();
   for (const p of found) {
     if (!isProvider(p)) throw new Error(`${name}'s providers must be pi-ai providers`);
-    if (!ids.includes(p.id)) throw new Error(`${name} exports provider "${p.id}", which its manifest does not declare`);
-    if (seen.has(p.id)) throw new Error(`${name} exports provider "${p.id}" more than once`);
+    if (!ids.includes(p.id)) throw new Error(`${name} gives provider "${p.id}" in \`providers\`, which its manifest does not declare`);
+    if (seen.has(p.id)) throw new Error(`${name} gives provider "${p.id}" in \`providers\` more than once`);
     seen.add(p.id);
   }
   for (const id of ids) {
-    if (!seen.has(id)) throw new Error(`${name} declares provider "${id}" but does not export it`);
+    if (!seen.has(id)) throw new Error(`${name} declares provider "${id}" but does not give it in \`providers\``);
   }
   return found;
 }
@@ -147,6 +147,19 @@ function keepLast(r: Registry): void {
     r.uninstall(extension);
     r.install(extension);
   }
+}
+
+/**
+ * Throws what installing `next` in `r` would (`Registry.install` validates it, pi-durable 1.6.1 `dist/harness/types.d.ts`),
+ * by installing it into a throwaway registry beside the others: nothing of `next` is recorded before it is known to
+ * install.
+ */
+function checkInstalls(r: Registry, next: Extension): void {
+  const trial = createRegistry();
+  for (const extension of r.snapshot().installed()) {
+    if (extension.name !== next.name) trial.install(extension);
+  }
+  trial.install(next);
 }
 
 /** The extension other than `self` whose tool is named `tool`, if any (built-ins included). */
@@ -349,11 +362,13 @@ export async function installExtension(
   const warnings = stopped.size === 0 ? [] : [stoppedText(name, [...stopped])];
   for (const warning of warnings) console.warn(`pidroid: ${warning}`);
   const stamped = ext.tools?.map(t => stampTool(wrapOwn(t, ownWraps), name, version));
+  const next: Extension = { ...ext, wraps, tools: stamped };
+  checkInstalls(r, next);
   const keys = ui.slots.map(({ slot, key }) => ({ slot, key }));
   const remove = (declaredSlots.get(name) ?? []).filter(old => !keys.some(k => k.slot === old.slot && k.key === old.key));
   if (ui.slots.length > 0 || remove.length > 0) await hostCall("ui_slots_declare", { ext: name, slots: ui.slots, remove });
   declaredSlots.set(name, keys);
-  r.install({ ...ext, wraps, tools: stamped });
+  r.install(next);
   offerProviders(name, providers);
   forgetTools(name);
   for (const tool of tools) {
