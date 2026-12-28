@@ -1,6 +1,6 @@
 ---
 id: pid-fics
-status: open
+status: in_progress
 deps: [pid-w3eh]
 links: []
 created: 2026-12-27T19:45:38Z

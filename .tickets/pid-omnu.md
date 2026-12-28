@@ -1,7 +1,7 @@
 ---
 id: pid-omnu
 status: open
-deps: [pid-w3eh]
+deps: [pid-w3eh, pid-fics]
 links: []
 created: 2026-12-27T19:45:38Z
 type: task
