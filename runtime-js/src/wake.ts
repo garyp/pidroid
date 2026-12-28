@@ -105,8 +105,9 @@ const SELF_WAITING_TASKS: ReadonlySet<string> = new Set(["pidroid.schedule", EXT
 
 /**
  * Whether `record` is a tool call parked at its gate until an answer. Every `Harness.open` wakes such a call to ask its
- * gate again (`dist/harness/tool.js` `gatedCall`), so `inspect()` shows it `pending` before scheduling starts, but it
- * goes straight back to its card.
+ * gate again (`dist/harness/tool.js` `gatedCall`), so `inspect()` shows it `pending` before scheduling starts. It
+ * normally goes straight back to its card; but if a standing grant made after the card covers the request, the gate lets
+ * it run (`plan_request`, `broker/approvals.rs`), and its model has not been waited for.
  */
 function parkedAtGate(record: TaskInspection["record"]): boolean {
   const state = record.state as { status: string; until?: number; checkpoint?: { phase?: unknown } };
