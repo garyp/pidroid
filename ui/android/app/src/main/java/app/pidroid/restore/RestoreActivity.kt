@@ -257,6 +257,19 @@ internal fun partLines(c: BackupContents): List<PartLine> {
 }
 
 /**
+ * [line]'s detail with [ticked] as the ticked parts. A restore of only one of Conversations and
+ * Permissions removes permissions on an extension's own paths, which may name a conversation of
+ * the other side, so the Permissions line says so then.
+ */
+internal fun shownDetail(line: PartLine, ticked: Set<String>): String =
+    if (line.id == "permissions" && ("conversations" in ticked) != (line.id in ticked)) {
+        "${line.detail}\nWith only one of Conversations and Permissions ticked, " +
+            "some permissions of extensions are removed, and PiDroid asks again."
+    } else {
+        line.detail
+    }
+
+/**
  * Hosts the restore screen (`RestoreScreen` in `ui/lib/restore/restore_screen.dart`, entry point
  * `restoreMain`), which asks for the archive's passphrase, shows what a restore would bring back
  * (`Native.inspectArchive`, part by part) and confirms the parts the user ticks. [replace] runs
@@ -340,7 +353,7 @@ class RestoreActivity : FlutterFragmentActivity(), RestoreHostApi {
         busy = s is RestoreState.Checking || s is RestoreState.Restoring || s is RestoreState.Done,
         canReplace = s is RestoreState.Checked && s.ticked.isNotEmpty(),
         parts = (s as? RestoreState.Checked)?.let { c ->
-            c.parts.map { RestorePart(it.id, it.title, it.detail, it.id in c.ticked) }
+            c.parts.map { RestorePart(it.id, it.title, shownDetail(it, c.ticked), it.id in c.ticked) }
         }.orEmpty(),
     )
 

@@ -590,10 +590,7 @@ pub struct UiApproval {
     /// (design "Card copy", B4), and a lasting folder grant covers any tool and operation.
     /// `None` on every other card.
     pub lasting_note: Option<String>,
-    /// Rust's line under `lasting_note` (and [`UiToolSays::covers`]) on the card of a named
-    /// permission: what a lasting Deny blocks. `None` on every other card.
-    pub deny_note: Option<String>,
-    /// What an extension says about the permission it names on this card; `None` on every
+    /// What an extension says about its own permission on this card; `None` on every
     /// other card. None of it is Rust's: the card shows it apart, under "The tool says".
     pub tool_says: Option<UiToolSays>,
     /// A picker card's heading (design "The generic picker"); `None` on every other card.
@@ -611,7 +608,7 @@ pub struct UiApproval {
     pub max_pick: i64,
 }
 
-/// An extension's words on the card of a permission it names: one line each, card-safe and
+/// An extension's words on the card of its own permission: one line each, card-safe and
 /// capped by Rust, but saying whatever the extension likes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiToolSays {
@@ -620,6 +617,18 @@ pub struct UiToolSays {
     pub rows: Vec<UiField>,
     /// What a lasting Allow covers, in quotes; shown while a lasting scope is picked.
     pub covers: Option<String>,
+    /// A second, wider scope a lasting answer may take ([`UiReach::Wider`]); `None` when the
+    /// card offers this one only.
+    pub wider: Option<UiWider>,
+}
+
+/// The wider scope of an extension's own permission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiWider {
+    /// Completes "Allow …" and "Deny …": "all past conversations".
+    pub name: String,
+    /// What it covers, in quotes; shown while a lasting scope is picked.
+    pub covers: String,
 }
 
 /// One item on a picker card: Rust's own list of the source's items (one line, cut and
@@ -946,7 +955,7 @@ pub enum UiScope {
     Always,
 }
 
-/// What an "Allow" on an approval card covers.
+/// What an answer on an approval card covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiReach {
     /// The request itself ("Allow", "Allow once", "Allow page").
@@ -955,6 +964,9 @@ pub enum UiReach {
     Site,
     /// The origin's registrable domain and every subdomain of it ("Allow site and subdomains").
     SiteAndSubdomains,
+    /// The wider scope of an extension's own permission ([`UiToolSays::wider`]), for a
+    /// lasting Allow or Deny.
+    Wider,
 }
 
 impl From<UiScope> for GrantScope {

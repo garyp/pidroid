@@ -66,4 +66,19 @@ class RestoreSummaryTest {
         assertEquals("daily limit 300 requests, daily limit 100 MB", settings(300, 100L shl 20))
         assertEquals("no daily limits", settings(null, null))
     }
+
+    @Test
+    fun oneOfConversationsAndPermissionsSaysSomePermissionsAreDropped() {
+        val line = partLines(BackupContents(permissions = listOf("Allow a"))).single { it.id == "permissions" }
+        val note = "\nWith only one of Conversations and Permissions ticked, " +
+            "some permissions of extensions are removed, and PiDroid asks again."
+        for (ticked in listOf(setOf("conversations"), setOf("permissions"), setOf("permissions", "files"))) {
+            assertEquals("Allow a$note", shownDetail(line, ticked))
+        }
+        for (ticked in listOf(setOf("conversations", "permissions"), setOf("files"), emptySet())) {
+            assertEquals("Allow a", shownDetail(line, ticked))
+        }
+        val files = PartLine("files", "Files", "1 file")
+        assertEquals("1 file", shownDetail(files, setOf("conversations")))
+    }
 }

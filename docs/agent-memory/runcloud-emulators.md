@@ -33,3 +33,7 @@ bug without other evidence. Details and traces: ticket pid-2vpx (2026-12-26).
 `launch-app` answered "could not launch the app" for the dev variant (`app.pidroid.dev`): press home, swipe up and tap
 "PiDroid dev" in the app drawer. To take the network away, swipe down twice from the top and tap Airplane mode in Quick
 Settings; the session keeps working, since run.cloud's control does not use the emulator's network (2026-12-28).
+
+To update an app in place (an upgrade check), keep the session and call the run.cloud MCP `install_app` with the new
+APK's asset id, both APKs signed with one throwaway key, then terminate and launch (2026-12-28). It is quicker than
+saving and restoring a state, and `android delete --save-state --wait` can end without giving a state id.

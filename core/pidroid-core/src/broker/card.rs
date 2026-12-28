@@ -505,6 +505,9 @@ pub fn grant_status(g: &Grant, now_ms: u64, offset_secs: i32) -> String {
     };
     let scope = match g.scope {
         GrantScope::Always => "Always".to_owned(),
+        // On an extension's own permission "This conversation" would read as the conversation
+        // asked for.
+        GrantScope::Conversation if g.path.root() == Root::Ext => "In this chat".to_owned(),
         GrantScope::Conversation => "This conversation".to_owned(),
         GrantScope::Once => "Once".to_owned(),
         GrantScope::OneHour => match g.expires_ms {

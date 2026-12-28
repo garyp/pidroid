@@ -180,6 +180,8 @@ After the table: no row starting `named:` may remain (delete any that does). Eve
 - **Permissions without Conversations** replaces the device's "always" grants. The device's Allows that overlap one of its "always" Denies go first: that Deny is removed, and the next rule may keep the backup's from replacing it.
 - **Only one of Permissions and Conversations.** An `/ext` path may hold a conversation's id, which means another conversation in another `harness.db`. The "always" grants on exact `/ext` paths taken from one side are dropped, allow and deny, with the Allows of every scope that overlap a Deny among them.
 
+The restore screen's Permissions line says that some are removed while exactly one of the two parts is ticked.
+
 The restore summary and the audit entry count the grants that are left. A 2.4.0 backup holding a past-conversations read denied in one chat therefore restores without "Read all past conversations".
 
 **Also:** `statements` and `check_schema` gain 17, so a 2.4.0 export restores. No downgrade path, as for every schema step.
@@ -322,9 +324,9 @@ Request `args` on `/ext`: `{card}` or `{card, method, url}`; `wider.path` is sto
 
 **Produces:** `UiReach::Wider` (used by Allow and Deny; other reaches still mean Page on a Deny); `UiToolSays.wider: Option<{name, covers}>`.
 
-- [ ] Buttons, note, chip and help words as section 5. `contentKey` includes `wider`, so a changed scope re-arms the card.
-- [ ] Settings' sentence and status as section 5.
-- [ ] Widget tests: Once shows Deny and "Allow this one" only; Always shows all four and each sends its reach and duration; a preselected duration never makes Deny lasting; four buttons wrap at 320 dp with large text; a card without `wider` is unchanged; no card text contains `/ext`; another card still says "This conversation".
+- [x] Buttons, note, chip and help words as section 5. `contentKey` includes `wider`, so a changed scope re-arms the card.
+- [x] Settings' sentence and status as section 5.
+- [x] Widget tests: Once shows Deny and "Allow this one" only; Always shows all four and each sends its reach and duration; a preselected duration never makes Deny lasting; four buttons wrap at 320 dp with large text; a card without `wider` is unchanged; no card text contains `/ext`; another card still says "This conversation".
 
 ### Task 7: Emulator check and product review (Sonnet)
 

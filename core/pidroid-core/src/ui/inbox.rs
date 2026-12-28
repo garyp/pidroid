@@ -11,7 +11,7 @@ use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request}
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{
-    UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays,
+    UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays, UiWider,
 };
 
 /// A scheduled run's card and notification when no model provider could take it.
@@ -490,6 +490,10 @@ fn tool_says(req: &Request) -> Option<UiToolSays> {
             .map(|(name, value)| UiField { name, value })
             .collect(),
         covers: card.covers.map(|c| quoted(&c)),
+        wider: card.wider.map(|w| UiWider {
+            name: w.name,
+            covers: quoted(&w.covers),
+        }),
     })
 }
 
@@ -565,7 +569,6 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
         lasting_note: lasting_note(p),
-        deny_note: None,
         tool_says: tool_says(&p.request),
         choices_title: p.picker.as_ref().map(|k| k.title.clone()),
         choices: p.picker.as_ref().map_or_else(Vec::new, |k| {

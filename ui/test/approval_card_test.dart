@@ -664,7 +664,6 @@ void main() {
         'web wants to use a permission defined by web for a request to websearch.example '
         'that may not be reversible';
     const note = 'A lasting Allow covers everything web asks under this name.';
-    const deny = 'A lasting Deny blocks every request to websearch.example.';
     const covers = '“any page it opens”';
     await pumpCard(
       tester,
@@ -697,7 +696,6 @@ void main() {
         localNetwork: false,
         usesKeys: const [],
         lastingNote: note,
-        denyNote: deny,
         choices: const [],
         covered: const [],
         maxPick: 0,
@@ -722,7 +720,7 @@ void main() {
       isTrue,
     );
     expect(selectedScopes(tester), {UiScope.once});
-    for (final text in [note, covers, deny]) {
+    for (final text in [note, covers]) {
       expect(find.text(text), findsNothing, reason: text);
     }
 
@@ -734,7 +732,7 @@ void main() {
       findsOneWidget,
     );
     // Rust's own notes are outside the tool's boxes, in Rust's order.
-    for (final text in [note, deny]) {
+    for (final text in [note]) {
       expect(
         find.descendant(of: covered, matching: find.text(text)),
         findsNothing,
@@ -744,11 +742,7 @@ void main() {
         findsNothing,
       );
     }
-    final y = [
-      note,
-      covers,
-      deny,
-    ].map((t) => tester.getTopLeft(find.text(t)).dy);
+    final y = [note, covers].map((t) => tester.getTopLeft(find.text(t)).dy);
     expect(y.toList(), y.toList()..sort());
     await tester.tap(find.widgetWithText(FilledButton, 'Allow'));
     await tester.pumpAndSettle();
@@ -756,14 +750,14 @@ void main() {
   });
 
   // What the card shows of the tool's words is part of what arming waits for.
-  test('named_content_key_covers_the_tools_words_and_the_deny_note', () {
+  test('tool_content_key_covers_the_tools_words_and_the_wider_scope', () {
     UiApproval at({
       String title = 'T',
       String value = 'v',
       String? covers,
-      String? deny,
+      UiWider? wider,
     }) => UiApproval(
-      id: 'apr_named',
+      id: 'apr_own',
       taskId: 't',
       tool: 'web',
       what: 'web wants to use a permission defined by web',
@@ -775,8 +769,8 @@ void main() {
         title: title,
         rows: [UiField(name: 'n', value: value)],
         covers: covers,
+        wider: wider,
       ),
-      denyNote: deny,
       createdMs: 0,
       onceAllowed: true,
       conversationAllowed: true,
@@ -794,12 +788,182 @@ void main() {
         at(title: 'U'),
         at(value: 'w'),
         at(covers: 'c'),
-        at(deny: 'd'),
+        at(
+          wider: const UiWider(name: 'all', covers: 'c'),
+        ),
+        at(
+          wider: const UiWider(name: 'every', covers: 'c'),
+        ),
+        at(
+          wider: const UiWider(name: 'all', covers: 'd'),
+        ),
       ])
         ApprovalCard.contentKey(a),
     };
-    expect(keys, hasLength(5));
+    expect(keys, hasLength(7));
     expect(ApprovalCard.contentKey(at()), ApprovalCard.contentKey(at()));
+  });
+
+  group('a card with a wider scope', () {
+    const covers = '“Only this conversation.”';
+    const widerCovers = '“Every past conversation, not just this one.”';
+    const note = 'A lasting answer applies whenever past-conversations asks.';
+
+    UiApproval wider({bool onceAllowed = true, String? title}) => UiApproval(
+      id: 'apr_wider',
+      taskId: 't',
+      tool: 'read_conversation',
+      what:
+          'read_conversation wants to use a permission defined by '
+          'past-conversations',
+      whatTool: 'read_conversation',
+      whatToolAt: 0,
+      whatHostAt: 0,
+      fields: const [],
+      toolSays: UiToolSays(
+        title: 'Read a past conversation',
+        rows: [UiField(name: 'conversation', value: title ?? 'Holiday plans')],
+        covers: covers,
+        wider: const UiWider(
+          name: 'all past conversations',
+          covers: widerCovers,
+        ),
+      ),
+      lastingNote: note,
+      createdMs: 0,
+      onceAllowed: onceAllowed,
+      conversationAllowed: true,
+      alwaysAllowed: true,
+      siteAllowed: false,
+      localNetwork: false,
+      usesKeys: const [],
+      choices: const [],
+      covered: const [],
+      maxPick: 0,
+    );
+
+    const denyThis = 'Deny this one';
+    const denyAll = 'Deny all past conversations';
+    const allowThis = 'Allow this one';
+    const allowAll = 'Allow all past conversations';
+
+    List<String> buttons(WidgetTester tester) => [
+      for (final b in tester.widgetList<ButtonStyleButton>(
+        inCard(find.byWidgetPredicate((w) => w is ButtonStyleButton)),
+      ))
+        (b.child! as Text).data!,
+    ];
+
+    testWidgets('once offers this one only', (tester) async {
+      final answers = <(bool, UiScope, UiReach)>[];
+      await pumpCard(
+        tester,
+        wider(),
+        onAnswer: (a, s, r) async => answers.add((a, s, r)),
+      );
+      expect(selectedScopes(tester), {UiScope.once});
+      expect(buttons(tester), ['Deny', allowThis]);
+      expect(find.text(widerCovers), findsNothing);
+      await tester.tap(find.text(allowThis));
+      await tester.pumpAndSettle();
+      expect(answers, [(true, UiScope.once, UiReach.page)]);
+    });
+
+    for (final (label, allow, reach) in [
+      (denyThis, false, UiReach.page),
+      (denyAll, false, UiReach.wider),
+      (allowThis, true, UiReach.page),
+      (allowAll, true, UiReach.wider),
+    ]) {
+      testWidgets('always: $label', (tester) async {
+        final answers = <(bool, UiScope, UiReach)>[];
+        await pumpCard(
+          tester,
+          wider(),
+          size: const Size(400, 900),
+          onAnswer: (a, s, r) async => answers.add((a, s, r)),
+        );
+        await tester.tap(find.byKey(const ValueKey('scope-always')));
+        await tester.pumpAndSettle();
+        expect(buttons(tester), [denyThis, denyAll, allowThis, allowAll]);
+        expect(find.widgetWithText(FilledButton, allowThis), findsOneWidget);
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        expect(answers, [(allow, UiScope.always, reach)]);
+      });
+    }
+
+    testWidgets('says what each scope covers, in order', (tester) async {
+      await pumpCard(tester, wider(), size: const Size(400, 900));
+      await tester.tap(find.byKey(const ValueKey('scope-1h')));
+      await tester.pumpAndSettle();
+      final box = find.byKey(const ValueKey('tool-covers'));
+      for (final text in [covers, widerCovers]) {
+        expect(
+          find.descendant(of: box, matching: find.text(text)),
+          findsOneWidget,
+        );
+      }
+      final y = [
+        note,
+        covers,
+        widerCovers,
+      ].map((t) => tester.getTopLeft(find.text(t)).dy).toList();
+      expect(y, [...y]..sort());
+      expect(find.textContaining('/ext'), findsNothing);
+    });
+
+    testWidgets('a preselected duration never makes Deny lasting', (
+      tester,
+    ) async {
+      final answers = <(bool, UiScope, UiReach)>[];
+      await pumpCard(
+        tester,
+        wider(onceAllowed: false),
+        size: const Size(400, 900),
+        onAnswer: (a, s, r) async => answers.add((a, s, r)),
+      );
+      expect(selectedScopes(tester), {UiScope.thisConversation});
+      expect(buttons(tester), ['Deny', allowThis, allowAll]);
+      await tester.tap(find.text('Deny'));
+      await tester.pumpAndSettle();
+      expect(answers, [(false, UiScope.once, UiReach.page)]);
+    });
+
+    testWidgets('four buttons wrap at 320 dp with large text', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpCard(
+        tester,
+        wider(title: 'A long title ' * 8),
+        size: const Size(320, 2400),
+      );
+      await tester.tap(find.byKey(const ValueKey('scope-always')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      for (final text in [denyThis, denyAll, allowThis, allowAll]) {
+        final rect = tester.getRect(find.text(text));
+        expect(rect.left, greaterThanOrEqualTo(0), reason: text);
+        expect(rect.right, lessThanOrEqualTo(320), reason: text);
+      }
+    });
+
+    testWidgets('its durations say chat, not conversation', (tester) async {
+      await pumpCard(tester, wider(), size: const Size(400, 900));
+      expect(inCard(find.text('This conversation')), findsNothing);
+      await tester.tap(inCard(find.text('In this chat')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('When asked in this chat, until you revoke it.'),
+        findsOneWidget,
+      );
+      await tester.tap(inCard(find.text('1 hour')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('When asked in this chat, for one hour.'),
+        findsOneWidget,
+      );
+    });
   });
 
   testWidgets('folder_card_shows_its_operation_unlabelled', (tester) async {
