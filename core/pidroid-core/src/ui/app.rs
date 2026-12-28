@@ -624,6 +624,15 @@ impl ConvFeed {
         self.live.send_replace(Arc::new(live));
     }
 
+    /// Applies the newest push of `rx`, if any, for a caller beside the forwarding task. The
+    /// borrow is held meanwhile, so no newer push is published: one the forwarding task had
+    /// applied already would be replaced by this older one.
+    fn apply_latest(&self, rx: &watch::Receiver<Option<Arc<UiPush>>>) {
+        if let Some(push) = rx.borrow().as_deref() {
+            self.apply(push);
+        }
+    }
+
     /// Starts showing conversation `id`: drops the held entries and the live state, and from
     /// now on every push of another conversation. Returns what it replaced, for
     /// [`ConvFeed::cancel_request`].
@@ -1059,8 +1068,8 @@ impl App {
     }
 
     /// Makes conversation `conversation_id`'s entry `entry_id` part of what is shown: reveals it
-    /// if held, else pages earlier entries from the runtime until it is (needs a running
-    /// agent), and publishes the conversation once. `false` when the conversation shown is or
+    /// if held, else pages earlier entries from the runtime until it is, and publishes the
+    /// conversation once. Needs a running agent, for a held entry too. `false` when the conversation shown is or
     /// becomes another, the history passes the id without holding it, or the held entries are
     /// full ([`crate::ui::conversation::MAX_HELD`], [`crate::ui::conversation::MAX_HELD_BYTES`]).
     pub async fn show_entry(
@@ -1077,10 +1086,7 @@ impl App {
             // The window of a conversation just opened is sent before the open returns, but
             // the feed may not have taken it yet.
             let slot = self.slot().await;
-            let latest = self.running(&slot)?.ui_window().borrow().clone();
-            if let Some(push) = latest {
-                self.feed.apply(&push);
-            }
+            self.feed.apply_latest(&self.running(&slot)?.ui_window());
         }
         let mut changed = false;
         let found = self
@@ -3538,6 +3544,28 @@ mod tests {
         assert_eq!(texts, ["t10", "t11"]);
         assert_eq!(c.conversation_id, "1");
         assert!(!feed.live.borrow().busy, "shown busy forever");
+    }
+
+    /// No newer push is published between reading the latest and applying it: the forwarding
+    /// task could have applied the newer one first, and an older one would then replace it.
+    #[test]
+    fn latest_push_is_applied_before_a_newer_one_is_published() {
+        let feed = Arc::new(ConvFeed::default());
+        let (tx, rx) = watch::channel(Some(live_push(true)));
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(100));
+        // Holds the apply up after it read the push.
+        let held = feed.lock();
+        let applying = {
+            let feed = feed.clone();
+            std::thread::spawn(move || feed.apply_latest(&rx))
+        };
+        pause();
+        let publishing = std::thread::spawn(move || tx.send_replace(Some(live_push(false))));
+        pause();
+        assert!(!publishing.is_finished());
+        drop(held);
+        applying.join().unwrap();
+        publishing.join().unwrap();
     }
 
     /// Only an `Unanswered: …` runtime error is a failed run; a refusal, or `Unanswered` inside
