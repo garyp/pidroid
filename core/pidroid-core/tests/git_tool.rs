@@ -747,6 +747,45 @@ async fn a_few_files_among_500_000() {
     a_few_files_among(500_000).await;
 }
 
+/// The commands that load the whole index, on as many files as they take and with a slow phone's CPU slice.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_tree_commands_on_the_most_files_they_take() {
+    let server = GitServer::with_args(&["files=9999"]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = many_path(5000);
+    let mut to_many = push("other");
+    to_many["args"]["remoteRef"] = "refs/heads/many".into();
+    let calls = [
+        clone_of("many"),
+        json!({"op": "statusMatrix"}),
+        json!({"op": "branch", "args": {"ref": "other", "checkout": true}}),
+        json!({"op": "add", "args": {"filepath": file}}),
+        json!({"op": "commit", "args": {"message": "other"}}),
+        to_many,
+        json!({"op": "checkout", "args": {"ref": "many"}}),
+        json!({"op": "pull", "args": {"url": format!("{REMOTE}/demo.git"), "ref": "many"}}),
+        json!({"op": "resetIndex", "args": {"filepath": file}}),
+        json!({"op": "statusMatrix"}),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    rig.ok("clone of 9,999 files").await;
+    rig.ok("statusMatrix").await;
+    rig.ok("branch").await;
+    std::fs::write(repo.join(&file), "changed").unwrap();
+    rig.ok("add").await;
+    rig.ok("commit").await;
+    rig.ok("push").await;
+    rig.ok("checkout").await;
+    assert_ne!(std::fs::read(repo.join(&file)).unwrap(), b"changed");
+    rig.ok("pull").await;
+    assert_eq!(std::fs::read(repo.join(&file)).unwrap(), b"changed");
+    rig.ok("resetIndex").await;
+    rig.ok("statusMatrix").await;
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    rig.close().await;
+}
+
 fn push(branch: &str) -> Value {
     json!({"op": "push", "args": {"url": format!("{REMOTE}/demo.git"), "ref": branch}})
 }
