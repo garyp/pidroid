@@ -2,7 +2,7 @@
 id: pid-6o70
 status: in_progress
 deps: []
-links: []
+links: [pid-5sk5]
 created: 2026-12-27T19:08:07Z
 type: bug
 priority: 2
