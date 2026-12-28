@@ -128,6 +128,8 @@
   2026-12-26).
 - A thread may merge its own reviewed PR, without waiting for CI, once those local checks, equivalent to CI's, have
   passed on its final commit (owner, 2026-12-27). CI still runs; if a failure reaches `main`, fix it at once.
+- CI also runs on each push to `main` (owner, 2026-12-28). The thread that merged checks the run for its merge and,
+  if it fails, fixes or reverts it at once.
 - `scripts/test.sh` fails when Flutter or the Android SDK is missing (it skips those steps only with `--skip-flutter` /
   `--skip-android`). Flutter and the cargo tools come from mise: `mise install` once, `mise run setup-flutter` once per
   checkout (it writes `ui/android/local.properties`), then run everything through `mise exec --` (a cloud environment
