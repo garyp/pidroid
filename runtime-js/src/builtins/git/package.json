@@ -18,7 +18,7 @@
       "git": [
         "fs",
         "net",
-        "named:force-push"
+        "call /ext/git/force-push"
       ]
     },
     "toolViews": {

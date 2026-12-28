@@ -15,7 +15,7 @@ const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-perm-")), "
 await bundleNode({
   contents:
     'export * from "./src/computed-permissions.ts";\n' +
-    'export { netRequest, fsRequest, namedRequest, toolTraits } from "./src/approvals.ts";\n' +
+    'export { netRequest, fsRequest, extRequest, toolTraits } from "./src/approvals.ts";\n' +
     'export { installBuiltin } from "./src/core/install.ts";\n' +
     'export { createRegistry, defineExtension } from "@earendil-works/pi-durable";\n',
   out,
@@ -25,7 +25,7 @@ const m = await import(pathToFileURL(out).href);
 const ctx = ["/workspace", "c1"];
 const fetching = { requests: ({ url }) => [m.netRequest("GET", url)] };
 const one = (declares, value = fetching, args = { url: "https://api.example.com/x" }) =>
-  m.computedDeclaration("t", value, declares).declare(args, ...ctx);
+  m.computedDeclaration("demo", "t", value, declares).declare(args, ...ctx);
 
 test("a_computed_request_is_declared_with_the_calls_arguments_and_context", async () => {
   const seen = [];
@@ -52,6 +52,7 @@ test("a_computed_request_is_only_a_file_or_a_plain_page_request", async () => {
     [{ verb: "call", path: "/model/anthropic" }],
     [{ verb: "write", path: "/schedules/c1" }],
     [{ ...net, args: { ...net.args, always_ask: true } }],
+    [{ ...net, args: { ...net.args, card: {} } }],
     [{ ...net, args: { ...net.args, pages: ["https://b.example.com/"] } }],
     // The path and the origin checked are the URL's own, so another host cannot hide behind them.
     [{ ...net, path: "/fs/files/a" }],
@@ -60,49 +61,74 @@ test("a_computed_request_is_only_a_file_or_a_plain_page_request", async () => {
   }
 });
 
-const named = { key: "do-it", title: "Do it", rows: [["what", "all of it"]], covers: "Doing it." };
+const card = { title: "Do it", rows: [["what", "all of it"]], covers: "Doing it." };
 const POST = { method: "POST", url: "https://api.example.com/x" };
+const OWN = "/ext/demo/publish";
+const ADDRESSED = `${OWN}/@net/https/com.example.api/x`;
+const own = (segments = ["publish"], verb = "call", net, ext = "demo") => m.extRequest(ext, verb, segments, card, net);
 
-test("a_named_request_asks_every_time_for_an_address_or_for_nothing", () => {
-  assert.deepEqual(m.namedRequest(named, POST), {
-    verb: "call",
-    path: "/net/https/com.example.api/x",
-    args: { method: "POST", url: POST.url, always_ask: true, named },
-  });
-  assert.deepEqual(m.namedRequest(named), { verb: "call", path: "/ext", args: { always_ask: true, named } });
-  // A page that is only read is not asked about under a name.
-  assert.throws(() => m.namedRequest(named, { method: "GET", url: POST.url }), /change/);
+test("an_extensions_request_is_a_path_of_its_own_with_its_card", () => {
+  assert.deepEqual(own(), { verb: "call", path: OWN, args: { card } });
+  assert.deepEqual(own(["a/b", ".."  + "x"], "read"), { verb: "read", path: "/ext/demo/a%2Fb/..x", args: { card } });
+  assert.deepEqual(own(["publish"], "call", POST), { verb: "call", path: ADDRESSED, args: { card, method: "POST", url: POST.url } });
+  // An address is for a request that can change things.
+  assert.throws(() => own(["publish"], "call", { method: "GET", url: POST.url }), /change/);
+  assert.throws(() => own(["publish"], "write", POST), /change/);
+  for (const segments of [[], [""], ["."], ["k", ".."]]) assert.throws(() => own(segments), /invalid path/, JSON.stringify(segments));
 });
 
-test("a_named_request_is_declared_only_when_the_manifest_lists_its_key", async () => {
-  const net = m.namedRequest(named, POST);
-  const bare = m.namedRequest(named);
+test("the_wider_scope_is_a_parent_of_the_requests_path", () => {
+  const wider = { path: ["conversations"], name: "all", covers: "All of them.", listed: "All" };
+  const made = m.extRequest("demo", "read", ["conversations", "4"], { ...card, wider });
+  assert.deepEqual(made.args.card.wider, { ...wider, path: "/ext/demo/conversations" });
+  for (const path of [[], ["conversations", "4"], ["search"], ["conversations", "4", "x"]]) {
+    assert.throws(() => m.extRequest("demo", "read", ["conversations", "4"], { ...card, wider: { ...wider, path } }), /wider|invalid path/, JSON.stringify(path));
+  }
+  assert.throws(() => m.extRequest("demo", "call", ["conversations", "4"], { ...card, wider }, POST), /wider/);
+});
+
+test("an_own_request_is_declared_only_when_the_manifest_lists_its_verb_and_a_path_over_it", async () => {
+  const net = own(["publish"], "call", POST);
+  const bare = own();
   const give = (r, declares) => one(declares, { requests: () => [r] });
-  assert.deepEqual(await give(net, ["net", "named:do-it"]), [net]);
-  assert.deepEqual(await give(net, ["net:https://api.example.com", "named:do-it"]), [net]);
-  assert.deepEqual(await give(bare, ["named:do-it"]), [bare]);
-  // The key, and for an address its origin too.
-  await assert.rejects(give(net, ["net"]), /t declares no permission to ask for named:do-it/);
-  await assert.rejects(give(net, ["named:do-it"]), /declares no permission/);
-  await assert.rejects(give(net, ["net:https://other.example.com", "named:do-it"]), /declares no permission/);
-  await assert.rejects(give(bare, ["net", "fs", "named:other"]), /declares no permission to ask for named:do-it/);
+  const item = "call /ext/demo/publish";
+  assert.deepEqual(await give(bare, [item]), [bare]);
+  assert.deepEqual(await give(net, ["net", item]), [net]);
+  assert.deepEqual(await give(net, ["net:https://api.example.com", item]), [net]);
+  // The path and everything below it, at a segment boundary.
+  const below = own(["publish", "site"]);
+  assert.deepEqual(await give(below, [item]), [below]);
+  await assert.rejects(give(own(["publish2"]), [item]), /t declares no permission to ask for call \/ext\/demo\/publish2/);
+  await assert.rejects(give(bare, ["call /ext/demo/publish/site"]), /declares no permission/);
+  // The verb too, and for an address its origin.
+  await assert.rejects(give(own(["publish"], "read"), [item]), /declares no permission to ask for read \/ext\/demo\/publish/);
+  await assert.rejects(give(net, ["net"]), /declares no permission/);
+  await assert.rejects(give(net, [item]), /declares no permission/);
+  await assert.rejects(give(net, ["net:https://other.example.com", item]), /declares no permission/);
+  // A wider scope survives the rebuild.
+  const wider = m.extRequest("demo", "call", ["publish", "a"], { ...card, wider: { path: ["publish"], name: "n", covers: "c", listed: "l" } });
+  assert.deepEqual(await give(wider, [item]), [wider]);
 });
 
-test("a_named_request_has_the_shape_the_helper_gives", async () => {
-  const net = m.namedRequest(named, POST);
-  const bare = m.namedRequest(named);
-  const give = r => one(["net", "fs", "named:do-it"], { requests: () => [r] });
+test("an_own_request_has_the_shape_the_helper_gives", async () => {
+  const net = own(["publish"], "call", POST);
+  const bare = own();
+  const give = r => one(["net", "fs", "call /ext/demo/publish", "call /ext/other/publish"], { requests: () => [r] });
   for (const bad of [
-    { ...bare, path: "/ext/other/do-it" },
-    { ...bare, verb: "write" },
-    { ...bare, args: { named } },
-    { ...bare, args: { always_ask: true } },
-    { ...bare, args: { ...bare.args, extra: 1 } },
-    { ...bare, args: { always_ask: true, named: "do-it" } },
-    { ...net, args: { ...net.args, always_ask: "yes" } },
-    { ...net, args: { method: "POST", url: POST.url, named } },
-    { ...net, verb: "read", args: { ...net.args, method: "GET" } },
-    { ...net, path: "/net/https/com.example.other/x" },
+    own(["publish"], "call", undefined, "other"),
+    { ...bare, path: "/ext/demo" },
+    { ...bare, path: "/ext/demo/%70ublish" },
+    { ...bare, verb: "delete" },
+    { ...bare, args: {} },
+    { ...bare, args: { card: "publish" } },
+    { ...bare, args: { card, extra: 1 } },
+    { ...bare, args: { card, always_ask: true } },
+    { ...bare, args: { card, method: "POST", url: POST.url } },
+    { ...net, args: { card } },
+    { ...net, verb: "read" },
+    { ...net, args: { ...net.args, method: "GET" } },
+    { ...net, path: "/ext/demo/publish/@net/https/com.example.other/x" },
+    { ...bare, args: { card: { ...card, wider: { path: "/ext/other/a", name: "n", covers: "c", listed: "l" } } } },
   ]) {
     await assert.rejects(give(bad), /t's permissions/, JSON.stringify(bad));
   }
@@ -148,11 +174,11 @@ test("built_ins_import_nothing_from_outside_their_folder_but_the_listed", () => 
 test("a_requests_function_that_throws_or_never_returns_refuses_the_call", async () => {
   await assert.rejects(one(["net"], { requests: () => { throw new Error("boom"); } }), /boom/);
   const never = { requests: () => new Promise(() => {}) };
-  await assert.rejects(m.computedDeclaration("t", never, ["net"], 20).declare({}, ...ctx), /took too long/);
+  await assert.rejects(m.computedDeclaration("demo", "t", never, ["net"], 20).declare({}, ...ctx), /took too long/);
 });
 
 test("says_is_the_calls_account_and_a_failing_one_gives_none", () => {
-  const says = v => m.computedDeclaration("t", v, ["net"]).agentSays?.({ n: 1 });
+  const says = v => m.computedDeclaration("demo", "t", v, ["net"]).agentSays?.({ n: 1 });
   assert.equal(says({ requests: () => [], says: ({ n }) => `number ${n}` }), "number 1");
   assert.equal(says({ requests: () => [], says: () => 3 }), undefined);
   assert.equal(says({ requests: () => [], says: () => { throw new Error("x"); } }), undefined);
@@ -204,7 +230,7 @@ test("the_functions_are_read_once_and_called_on_their_object", async () => {
     },
   };
   const found = m.collectComputed("x", [{ a: value }], ["a"], {}, { a: ["net"] });
-  const declaration = m.computedDeclaration("a", found.get("a"), ["net"]);
+  const declaration = m.computedDeclaration("demo", "a", found.get("a"), ["net"]);
   assert.equal((await declaration.declare({}, ...ctx)).length, 1);
   assert.equal(declaration.agentSays({}), value.url);
 });

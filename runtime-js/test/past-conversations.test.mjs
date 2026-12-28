@@ -41,9 +41,9 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
     broker_task_ended: async () => ["{}", []],
     // Whole values only, and in a cut title the start of one, as Rust does.
     redact_text: async json => {
-      const { text, title } = JSON.parse(json);
+      const { text, cut } = JSON.parse(json);
       let clean = text.replaceAll("sk-SECRET-VALUE", "[redacted]");
-      if (title) clean = clean.replace(/sk-SEC[A-Za-z-]*…$/, "[redacted]…");
+      if (cut) clean = clean.replace(/sk-SEC[A-Za-z-]*…$/, "[redacted]…");
       return [JSON.stringify({ text: clean }), []];
     },
   });
@@ -252,18 +252,38 @@ test("each_call_asks_by_name_saying_what_is_searched_or_read", async () => {
   await s.call(now, "read_conversation", { id: String(old.id) });
   const [search, read] = s.asked.map(a => a.requests).filter(r => r.length > 0);
   assert.equal(search.length, 1);
-  assert.equal(search[0].args.named.key, "search");
-  assert.deepEqual(search[0].args.named.rows[0], ["phrase", "rhubarb"]);
-  assert.match(search[0].args.named.covers, /every past conversation/);
-  assert.equal(read[0].args.named.key, "read");
-  assert.deepEqual(read[0].args.named.rows[0], ["conversation", "Plan the garden"]);
-  assert.match(read[0].args.named.covers, /any past conversation/);
-  for (const r of [search[0], read[0]]) assert.match(JSON.stringify(r.args.named.rows), /model/);
+  assert.equal(`${search[0].verb} ${search[0].path}`, "read /ext/past-conversations/search");
+  assert.deepEqual(search[0].args.card.rows[0], ["phrase", "rhubarb"]);
+  assert.match(search[0].args.card.covers, /every past conversation/);
+  assert.equal(search[0].args.card.wider, undefined);
+  assert.equal(`${read[0].verb} ${read[0].path}`, `read /ext/past-conversations/conversations/${old.id}`);
+  assert.deepEqual(read[0].args.card.rows[0], ["conversation", "Plan the garden"]);
+  assert.equal(read[0].args.card.listed, "Read the conversation \u201cPlan the garden\u201d");
+  assert.deepEqual(read[0].args.card.wider, {
+    path: "/ext/past-conversations/conversations",
+    name: "all past conversations",
+    covers: "Reading every past conversation, not just this one. What is read is sent to the model.",
+    listed: "Read all past conversations",
+  });
+  for (const r of [search[0], read[0]]) assert.match(JSON.stringify(r.args.card.rows), /model/);
+  await s.harness.close(ctx);
+});
+
+test("a_long_title_is_clipped_to_fit_the_line_settings_lists", async () => {
+  const s = await setup();
+  const old = await s.open();
+  await s.say(old, "\u{1F331}".repeat(300), "noted");
+  await s.call(await s.open(), "read_conversation", { id: String(old.id) });
+  const [read] = s.asked.map(a => a.requests).filter(r => r.length > 0);
+  const { listed, rows } = read[0].args.card;
+  assert.ok([...listed].length <= 200, listed);
+  assert.match(listed, /^Read the conversation \u201c.*\u2026\u201d$/u);
+  assert.ok([...rows[0][1]].length > 0);
   await s.harness.close(ctx);
 });
 
 test("a_denied_call_returns_nothing_from_the_history", async () => {
-  const s = await setup({ verdict: { verdict: "deny", reason: "answer", capability: "call /ext/past-conversations/search /harness" } });
+  const s = await setup({ verdict: { verdict: "deny", reason: "answer", capability: "read /ext/past-conversations/search" } });
   await s.say(await s.open(), "Plan the garden", "rhubarb");
   const r = await s.call(await s.open(), "search_conversations", { query: "rhubarb" });
   assert.equal(r.isError, true);

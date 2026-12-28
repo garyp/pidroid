@@ -55,7 +55,7 @@ async function withGitHub(answer, body) {
 const open = { op: "openPullRequest", repository: "o/demo", head: "topic", base: "main", title: "T" };
 const update = { op: "updatePullRequest", repository: "o/demo", number: 9, title: "T" };
 // The declaration as `installBuiltin` makes it from the built-in's export and manifest.
-const declaration = m.computedDeclaration("github", m.permissions.github, m.pkg.pidroid.declares.github);
+const declaration = m.computedDeclaration("github", "github", m.permissions.github, m.pkg.pidroid.declares.github);
 const declared = args => declaration.declare(args, "/files", "c");
 
 test("registered_deferred_built_in", () => {
