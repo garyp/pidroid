@@ -175,3 +175,14 @@ pub(crate) fn open_plain(path: &Path) -> io::Result<File> {
     }
     Ok(file)
 }
+
+/// Refuses a folder that is a link: the names in it would be somewhere else.
+pub(crate) fn no_link(dir: &Path) -> Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.is_symlink() => Err(Error::Bad(
+            "a folder of the repository's objects is a symbolic link",
+        )),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}

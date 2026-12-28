@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use crate::delta::Maker;
 use crate::entry::{Entry, Form};
-use crate::files::{open_plain, Job};
+use crate::files::{no_link, open_plain, Job};
 use crate::hash::Hash;
 use crate::index::Index;
 use crate::spill::{Heap, Sink, Target};
@@ -123,7 +123,9 @@ impl Store {
             }
         }
         let (dir, rest) = prefix.split_at(2);
-        for entry in listing(&self.git_dir.join("objects").join(dir))? {
+        let folder = self.git_dir.join("objects").join(dir);
+        no_link(&folder)?;
+        for entry in listing(&folder)? {
             let entry = entry?.file_name();
             let Some(file) = entry.to_str().filter(|f| f.starts_with(rest)) else {
                 continue;
@@ -162,7 +164,9 @@ impl Store {
                 return Ok(Some(Found::Packed(&self.packs[i], off)));
             }
         }
-        match open_plain(&loose_path(&self.git_dir, oid)) {
+        let path = loose_path(&self.git_dir, oid);
+        path.parent().map_or(Ok(()), no_link)?;
+        match open_plain(&path) {
             Ok(file) => Ok(Some(Found::Loose(file))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
