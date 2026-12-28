@@ -35,7 +35,7 @@ async fn resolve_uses_the_phone_zone() {
 }
 
 #[tokio::test]
-async fn resolve_gap_runs_at_next_valid_instant() {
+async fn resolve_gap_shifts_forward_by_the_gap() {
     let host = table("America/New_York", 0);
     let r = call(&host, "time_resolve", json!({"local": "2027-03-14T02:30"}))
         .await

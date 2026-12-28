@@ -19,6 +19,8 @@ import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
 import { bind as bindExtension } from "./pidroid/extension.ts";
 import { bind as bindFiles } from "./pidroid/files.ts";
+import { bind as bindTime } from "./pidroid/time.ts";
+import { bind as bindImages } from "./pidroid/images.ts";
 import { refuseOldStyleExtension } from "./extensions.ts";
 import { expect, vi } from "./expect.ts";
 
@@ -97,6 +99,9 @@ const DEVICE_MOCK_RESULTS: Record<string, () => Promise<unknown>> = {
   },
 };
 
+/** The time every mocked `pidroid:time` function settles with: Monday 2027-01-04, 09:00 UTC. */
+const MOCK_TIME = { ms: Date.UTC(2027, 0, 4, 9), local: "2027-01-04T09:00", zone: "UTC", offset: "+00:00" };
+
 /** `real`'s op `name` as a `vi.fn` settling as `DEVICE_MOCK_RESULTS` says, keeping its real `request`, `schema` and
  * `toolSchema`. */
 function mockDeviceOp(
@@ -112,10 +117,11 @@ function mockDeviceOp(
 /**
  * Extension `ext`'s mock of `pidroid:<module>`, one instance per (module, ext), so the extension's code and its test
  * share it. Its keys are the real binding's (`bind` makes no host call): `ext`, and a `vi.fn` per function resolving
- * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html); `pidroid:model`'s `providerFetch` is a spy over the real tagging fetch and its `providerKey` returns `undefined` (no key stored). A device op settles as `DEVICE_MOCK_RESULTS` says
+ * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html); `pidroid:model`'s `providerFetch` is a spy over the real tagging fetch and its `providerKey` returns `undefined` (no key stored). `pidroid:time`'s functions resolve `MOCK_TIME` (`now` with its
+ * date and weekday), and `pidroid:images`' `prepare` gives the image back as it is. A device op settles as `DEVICE_MOCK_RESULTS` says
  * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
  */
-export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files", ext: string): object {
+export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files" | "time" | "images", ext: string): object {
   const key = `${module}@${ext}`;
   const found = mocks.get(key);
   if (found !== undefined) return found;
@@ -171,6 +177,22 @@ export function pidroidMock(module: "extension" | "surface" | "device" | "html" 
     case "permissions":
       // Pure functions, which make no host call: the test gets the real ones.
       mock = { ...bindPermissions(ext) };
+      break;
+    case "time":
+      mock = {
+        ...bindTime(ext),
+        now: vi.fn(async () => ({ ...MOCK_TIME, date: "2027-01-04", weekday: "Monday" })),
+        local: vi.fn(async () => ({ ...MOCK_TIME })),
+        resolve: vi.fn(async () => ({ ...MOCK_TIME })),
+      };
+      break;
+    case "images":
+      mock = {
+        ...bindImages(ext),
+        imageProcessor: Object.freeze({
+          prepare: vi.fn(async (...a: unknown[]) => ({ data: Buffer.from(a[0] as Uint8Array).toString("base64"), mimeType: a[1] as string })),
+        }),
+      };
       break;
     case "files":
       // Over the environment the test passes, so the test gets the real ones.

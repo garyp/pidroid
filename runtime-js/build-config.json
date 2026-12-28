@@ -117,6 +117,17 @@
       "ext",
       "resolvePath",
       "envFs"
+    ],
+    "time": [
+      "ext",
+      "now",
+      "local",
+      "resolve"
+    ],
+    "images": [
+      "ext",
+      "MAX_IMAGE_BYTES",
+      "imageProcessor"
     ]
   },
   "publicBuiltins": [

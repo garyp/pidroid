@@ -281,6 +281,114 @@ test("files_mock_is_the_real_module", async () => {
   assert.equal(await files.envFs(env, {}).promises.readFile("/f", "utf8"), "hi");
 });
 
+test("time_module_calls_the_hosts_time_functions", async () => {
+  installFakeHost();
+  const calls = [];
+  const at = { ms: 5, local: "2027-03-14T03:30", zone: "America/New_York", offset: "-04:00" };
+  const answer = fn => async json => (calls.push([fn, JSON.parse(json)]), [JSON.stringify(at), []]);
+  useHost({ time_now: answer("time_now"), time_local: answer("time_local"), time_resolve: answer("time_resolve") });
+  const { bindTime } = await bundleAndImport('export { bind as bindTime } from "./src/pidroid/time.ts";\n', "time.ts");
+  const time = bindTime("x");
+  assert.deepEqual(Object.keys(time), ["ext", "now", "local", "resolve"]);
+  await time.now();
+  await time.local(5);
+  // A wall time the clocks skip comes back as the host moved it.
+  assert.deepEqual(await time.resolve("2027-03-14T02:30"), at);
+  await time.resolve("2027-03-14T02:30", "Europe/Paris");
+  assert.deepEqual(calls, [
+    ["time_now", {}],
+    ["time_local", { ms: 5 }],
+    ["time_resolve", { local: "2027-03-14T02:30" }],
+    ["time_resolve", { local: "2027-03-14T02:30", zone: "Europe/Paris" }],
+  ]);
+  // The host's error text is the rejection's.
+  useHost({
+    time_resolve: async () => {
+      throw new Error('BadHandle: unknown time zone "No/Where"');
+    },
+  });
+  await assert.rejects(time.resolve("2027-01-04T09:00", "No/Where"), { message: 'BadHandle: unknown time zone "No/Where"' });
+  useHost({});
+});
+
+test("images_module_prepares_through_the_host", async () => {
+  installFakeHost();
+  const { bindImages } = await bundleAndImport('export { bind as bindImages } from "./src/pidroid/images.ts";\n', "images.ts");
+  const images = bindImages("x");
+  assert.deepEqual(Object.keys(images), ["ext", "MAX_IMAGE_BYTES", "imageProcessor"]);
+  assert.equal(images.MAX_IMAGE_BYTES, 32 * 1024 * 1024);
+  // Each binding has its own frozen processor, so no extension can change what another, or the core, calls.
+  assert.ok(Object.isFrozen(images.imageProcessor));
+  assert.notEqual(images.imageProcessor, bindImages("y").imageProcessor);
+  assert.notEqual(images.imageProcessor.prepare, bindImages("y").imageProcessor.prepare);
+  const limits = { maxWidth: 10, maxHeight: 10, maxBytes: 100 };
+  const prepare = reply => {
+    useHost({ image_prepare: async () => [JSON.stringify(reply), []] });
+    return images.imageProcessor.prepare(new Uint8Array([1]), "image/png", limits);
+  };
+  assert.deepEqual(await prepare({ data: "AQ==", mimeType: "image/png" }), { data: "AQ==", mimeType: "image/png" });
+  // Undefined: the image cannot be decoded. A throw: why it cannot be prepared.
+  assert.equal(await prepare({}), undefined);
+  await assert.rejects(prepare({ error: "too complex" }), { message: "too complex" });
+  useHost({});
+});
+
+// The converter takes one image at a time for everyone, so an extension has one of its calls there at once.
+test("images_module_prepares_one_at_a_time_per_extension", async () => {
+  installFakeHost();
+  const { bindImages } = await bundleAndImport('export { bind as bindImages } from "./src/pidroid/images.ts";\n', "images-turns.ts");
+  const started = [];
+  const pending = [];
+  useHost({
+    image_prepare: (json, bufs) => {
+      started.push(JSON.parse(json).limits.maxWidth);
+      return new Promise((resolve, reject) => pending.push({ resolve: () => resolve([JSON.stringify({}), []]), reject }));
+    },
+  });
+  const settle = () => new Promise(r => setTimeout(r, 0));
+  const prepare = (images, id) =>
+    images.imageProcessor.prepare(new Uint8Array([1]), "image/png", { maxWidth: id, maxHeight: 1, maxBytes: 1 });
+  const first = prepare(bindImages("x"), 1);
+  // A later binding of the same extension (a reload) waits its turn too; another extension does not.
+  const second = prepare(bindImages("x"), 2);
+  const third = prepare(bindImages("x"), 3);
+  const other = prepare(bindImages("y"), 4);
+  await settle();
+  assert.deepEqual(started, [1, 4]);
+  // A failed call gives up its turn.
+  const failed = assert.rejects(first, /boom/);
+  pending[0].reject(new Error("boom"));
+  await failed;
+  await settle();
+  assert.deepEqual(started, [1, 4, 2]);
+  pending[2].resolve();
+  await second;
+  await settle();
+  assert.deepEqual(started, [1, 4, 2, 3]);
+  pending[3].resolve();
+  pending[1].resolve();
+  await Promise.all([third, other]);
+  useHost({});
+});
+
+test("time_and_images_mocks_are_spies", async () => {
+  installFakeHost();
+  const { pidroidMock } = await bundleAndImport('export { pidroidMock } from "./src/ext-test.ts";\n', "time-mock.ts");
+  const time = pidroidMock("time", "x");
+  assert.deepEqual(Object.keys(time), ["ext", "now", "local", "resolve"]);
+  const at = { ms: Date.parse("2027-01-04T09:00Z"), local: "2027-01-04T09:00", zone: "UTC", offset: "+00:00" };
+  assert.deepEqual(await time.now(), { ...at, date: "2027-01-04", weekday: "Monday" });
+  assert.deepEqual(await time.local(0), at);
+  assert.deepEqual(await time.resolve("2027-06-01T12:00"), at);
+  assert.deepEqual(time.resolve.mock.calls, [["2027-06-01T12:00"]]);
+  const images = pidroidMock("images", "x");
+  assert.deepEqual(Object.keys(images), ["ext", "MAX_IMAGE_BYTES", "imageProcessor"]);
+  assert.equal(images.MAX_IMAGE_BYTES, 32 * 1024 * 1024);
+  const limits = { maxWidth: 10, maxHeight: 10, maxBytes: 100 };
+  assert.deepEqual(await images.imageProcessor.prepare(new Uint8Array([1]), "image/jpeg", limits), { data: "AQ==", mimeType: "image/jpeg" });
+  assert.equal(images.imageProcessor.prepare.mock.calls.length, 1);
+});
+
 test("stamp_unbound_run_ends_when_its_gate_fails", async () => {
   const tool = await stampedTool(async () => ({ output: [] }));
   useHost({
