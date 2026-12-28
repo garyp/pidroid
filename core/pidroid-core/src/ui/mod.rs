@@ -3,6 +3,7 @@
 //! feed the runtime pushes.
 
 pub mod api;
+pub(crate) mod review;
 frb_hidden! {
     mod app;
     pub(crate) mod attachments;

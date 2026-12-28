@@ -136,7 +136,7 @@ use crate::secrets::{Credential, CredentialKind, CredentialState, SecretStore};
 use crate::surfaces::SurfaceError;
 use crate::ui::api::types::{UiAnytypeFind, UiAnytypeServerInput, UiMcpServerInput, UiMcpTool};
 use crate::ui::api::types::{
-    UiExtension, UiExtensionProposal, UiInbox, UiMcpServer, UiSurface, UiToolView,
+    UiExtension, UiReview, UiInbox, UiMcpServer, UiSurface, UiToolView,
 };
 use crate::ui::ConvFeed;
 use crate::waker::{
@@ -586,7 +586,7 @@ pub struct App {
             usize,
             u64,
             Vec<crate::egress::SecretBinding>,
-            Vec<UiExtensionProposal>,
+            Vec<UiReview>,
         )>,
     >,
     /// The tool views ([`App::tool_views`]) and the store change they were read at, as
@@ -1273,6 +1273,11 @@ impl App {
         Ok(f(self.running(&slot)?).await)
     }
 
+    /// The app's own handle, for work it spawns.
+    pub(crate) fn arc(&self) -> Option<Arc<App>> {
+        self.me.upgrade()
+    }
+
     pub(crate) fn running<'a>(&self, slot: &'a Option<Agent>) -> Result<&'a Agent, AppError> {
         slot.as_ref()
             .ok_or_else(|| AppError::NotRunning(self.status()))
@@ -1377,6 +1382,14 @@ impl App {
                         }
                     }
                     Err(e) => log::error!(target: LOG, "reading notices: {e}"),
+                }
+                // Read before anything can be answered.
+                let left = agent.extensions().reviews().unwrap_or_else(|e| {
+                    log::error!(target: LOG, "reading the reviews: {e}");
+                    Vec::new()
+                });
+                if let Some(app) = self.arc() {
+                    app.resume_reviews(&agent, left);
                 }
                 *self.agent.write().await = Some(agent);
                 // The started agent may have created the store, or a restore replaced it.

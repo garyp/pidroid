@@ -941,7 +941,7 @@ async fn blocking<T: Send + 'static>(
 /// The agent's error for a run whose cases failed: the counts, then the first
 /// [`MAX_LISTED_FAILURES`] failures, one per line. Names and errors come already cut and
 /// cleaned by [`ExtTests::run`].
-fn failures(report: &TestReport) -> String {
+pub(crate) fn failures(report: &TestReport) -> String {
     let n = report.passed_count + report.failed_count;
     let mut out = format!(
         "The tests failed ({} of {n}), so nothing was proposed:",

@@ -83,6 +83,13 @@ export type FeedEntry =
       atMs?: number;
       truncatedBytes?: number;
     }
+  /** A line of the app's own about something that happened in the conversation. */
+  | {
+      id: string;
+      role: "note";
+      text: string;
+      truncatedBytes?: number;
+    }
   | {
       id: string;
       role: "runEnd";
@@ -186,6 +193,8 @@ function templateOf(e: EntryRecord): string | undefined {
 
 /** A surface's action turn (plan 1d Task 16, core/a2ui): a user item showing `userMessage`, else `Action: <name>`. */
 export const UI_ACTION_KIND = "pidroid.ui-action";
+/** The core's word on a review this conversation proposed (`noteReview`). */
+export const REVIEW_NOTE_KIND = "pidroid.review-note";
 /** A surface's renderer error turn (Task 16): a user item `Surface error: <code>`. */
 export const UI_ERROR_KIND = "pidroid.ui-error";
 /**
@@ -663,6 +672,10 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
   const cut = new Cut(caps);
   if (e.kind === EXT_RUN_ENTRY_KIND) return runEntry(e, cut);
   if (e.kind === EXT_RUN_END_KIND) return runEndEntry(e, cut);
+  if (e.kind === REVIEW_NOTE_KIND) {
+    const line = (e.data as { line?: unknown } | undefined)?.line;
+    return typeof line === "string" ? { id: String(e.id), role: "note", text: cut.text(line), ...cut.field } : undefined;
+  }
   if (e.kind === SCHEDULED_INPUT_KIND || e.kind === SCHEDULED_NOTICE_KIND) {
     const text = scheduledText(e);
     if (text === undefined) return undefined;

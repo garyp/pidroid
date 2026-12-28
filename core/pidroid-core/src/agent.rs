@@ -1101,8 +1101,7 @@ pub struct Agent {
     /// The turns running now (`submit`, `submitUiMessage`, `retryConversation` calls in flight),
     /// by conversation id (`""`: the one shown), for [`Agent::stop_turn`].
     turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
-    /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
-    #[cfg(feature = "test-hooks")]
+    /// Closed once the re-test pass ended.
     retests_done: watch::Receiver<()>,
     /// Test-only: [`Agent::debug_hold_resume`]'s gate.
     #[cfg(feature = "test-hooks")]
@@ -2227,7 +2226,6 @@ impl Agent {
             deaths,
             turns,
             installer,
-            #[cfg(feature = "test-hooks")]
             retests_done: _done,
             #[cfg(feature = "test-hooks")]
             hold_resume: std::sync::Mutex::new(None),
@@ -2644,6 +2642,30 @@ impl Agent {
     }
 
     /// Adds a host-side Inbox notice (the awake cap's `AwakePaused`); its id.
+    /// Tells conversations what became of the reviews they proposed. A note for a conversation that is gone is
+    /// dropped; one that cannot be delivered now stays for the next time.
+    pub(crate) async fn deliver_review_notes(&self) {
+        let store = self.settings.extensions.clone();
+        let notes = match store.notes() {
+            Ok(n) => n,
+            Err(e) => return log::error!(target: "pidroid::review", "reading the notes: {e}"),
+        };
+        for note in notes {
+            let args = json!([note.conversation, note.id, note.text, note.line]);
+            match self.call("noteReview", args).await {
+                Ok(_) => {}
+                Err(AgentError::Runtime(RuntimeError::Js(m))) if m.contains("NotFound:") => {}
+                Err(e) => {
+                    log::warn!(target: "pidroid::review", "telling conversation {}: {e}", note.conversation);
+                    continue;
+                }
+            }
+            if let Err(e) = store.drop_note(&note.id) {
+                log::error!(target: "pidroid::review", "dropping note {}: {e}", note.id);
+            }
+        }
+    }
+
     pub(crate) fn add_notice(&self, kind: NoticeKind, detail: Value) -> Result<i64, PolicyError> {
         self.settings.policy.add_notice(kind, detail)
     }
@@ -2958,6 +2980,17 @@ impl Agent {
     }
 
     /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
+    pub(crate) fn dismiss_failed_notices(&self, name: &str, version: &str) {
+        if let Err(e) = self.settings.policy.dismiss_failed_notices(name, version) {
+            log::error!(target: "pidroid::agent", "dismissing the notices of {name}: {e}");
+        }
+    }
+
+    /// Closed once the re-test pass of this start ended.
+    pub(crate) fn retests_done(&self) -> watch::Receiver<()> {
+        self.retests_done.clone()
+    }
+
     pub fn extension_tests(&self) -> &Arc<ExtTests> {
         &self.settings.tests
     }

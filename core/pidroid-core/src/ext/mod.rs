@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub mod loader;
 pub mod manifest;
 pub mod proposal;
+pub(crate) mod review;
 pub mod providers;
 pub mod secrets;
 pub mod skills;

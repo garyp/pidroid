@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `from_entries`, `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -194,7 +194,11 @@ class UiApproval {
   /// `None` on every other card.
   final String? lastingNote;
 
-  /// What an extension says about its own permission on this card; `None` on every
+  /// Rust's line under `lasting_note` (and [`UiToolSays::covers`]) on the card of a named
+  /// permission: what a lasting Deny blocks. `None` on every other card.
+  final String? denyNote;
+
+  /// What an extension says about the permission it names on this card; `None` on every
   /// other card. None of it is Rust's: the card shows it apart, under "The tool says".
   final UiToolSays? toolSays;
 
@@ -237,6 +241,7 @@ class UiApproval {
     required this.usesKeys,
     this.keysNote,
     this.lastingNote,
+    this.denyNote,
     this.toolSays,
     this.choicesTitle,
     required this.choices,
@@ -267,6 +272,7 @@ class UiApproval {
       usesKeys.hashCode ^
       keysNote.hashCode ^
       lastingNote.hashCode ^
+      denyNote.hashCode ^
       toolSays.hashCode ^
       choicesTitle.hashCode ^
       choices.hashCode ^
@@ -299,6 +305,7 @@ class UiApproval {
           usesKeys == other.usesKeys &&
           keysNote == other.keysNote &&
           lastingNote == other.lastingNote &&
+          denyNote == other.denyNote &&
           toolSays == other.toolSays &&
           choicesTitle == other.choicesTitle &&
           choices == other.choices &&
@@ -448,36 +455,6 @@ class UiBugReportFile {
           name == other.name &&
           bytes == other.bytes &&
           subject == other.subject;
-}
-
-/// One capability declaration on an install card.
-class UiCapabilityChange {
-  final String tool;
-
-  /// The approval card's description of the request, placeholders as written
-  /// (`Write files at {args.path}`).
-  final String request;
-
-  /// `added`, `removed` or `same`.
-  final String change;
-
-  const UiCapabilityChange({
-    required this.tool,
-    required this.request,
-    required this.change,
-  });
-
-  @override
-  int get hashCode => tool.hashCode ^ request.hashCode ^ change.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiCapabilityChange &&
-          runtimeType == other.runtimeType &&
-          tool == other.tool &&
-          request == other.request &&
-          change == other.change;
 }
 
 /// The shown conversation's model, thinking level and context use. Runtime-reported, so the UI
@@ -1315,178 +1292,6 @@ class UiExtension {
           needsUpdate == other.needsUpdate;
 }
 
-/// One file of a proposed extension.
-class UiExtensionFile {
-  final String path;
-  final PlatformInt64 bytes;
-
-  const UiExtensionFile({required this.path, required this.bytes});
-
-  @override
-  int get hashCode => path.hashCode ^ bytes.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiExtensionFile &&
-          runtimeType == other.runtimeType &&
-          path == other.path &&
-          bytes == other.bytes;
-}
-
-/// An extension's install card, built in Rust from the staged snapshot. Every
-/// string the extension supplied (description, file paths, the diff, capability values) has
-/// card-unsafe characters replaced; show it as untrusted plain text.
-class UiExtensionProposal {
-  /// The proposal's id, for `answer_extension_proposal`.
-  final String id;
-
-  /// The conversation it was proposed in, when a tool call of one did: its card also shows there, under the call.
-  final String? conversationId;
-
-  /// That call's id, as the runtime reported it.
-  final String? callId;
-  final String name;
-  final String version;
-
-  /// The active version this one would replace, if any.
-  final String? previous;
-
-  /// From `package.json`, at most 300 characters.
-  final String? description;
-
-  /// The first 12 hex digits of the snapshot's digest.
-  final String digest12;
-
-  /// Per tool: each capability declaration and how it changed from `previous`.
-  final List<UiCapabilityChange> capabilities;
-
-  /// The model providers it declares (and those it drops), in id order.
-  final List<UiProviderCard> providers;
-
-  /// The declared secrets' card entries, lines as [`UiProviderCard::lines`] (untrusted plain text).
-  final List<UiProviderCard> secrets;
-
-  /// The snapshot's files, in path order.
-  final List<UiExtensionFile> files;
-
-  /// A unified diff against `previous`'s files (or of the new files, whole), capped.
-  final String diff;
-
-  /// How many diff lines were left out.
-  final PlatformInt64 diffTruncated;
-
-  /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
-  final String tests;
-
-  /// The skills the extension ships, by path: Install adds them, reviewed
-  /// when shown in full.
-  final List<UiExtensionSkill> skills;
-
-  /// Skills the extension holds but that are left out (a name clash inside it, no
-  /// description), each `<path>: <why>`: untrusted plain text.
-  final List<String> skillNotes;
-
-  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
-  final PlatformInt64? createdMs;
-
-  const UiExtensionProposal({
-    required this.id,
-    this.conversationId,
-    this.callId,
-    required this.name,
-    required this.version,
-    this.previous,
-    this.description,
-    required this.digest12,
-    required this.capabilities,
-    required this.providers,
-    required this.secrets,
-    required this.files,
-    required this.diff,
-    required this.diffTruncated,
-    required this.tests,
-    required this.skills,
-    required this.skillNotes,
-    this.createdMs,
-  });
-
-  @override
-  int get hashCode =>
-      id.hashCode ^
-      conversationId.hashCode ^
-      callId.hashCode ^
-      name.hashCode ^
-      version.hashCode ^
-      previous.hashCode ^
-      description.hashCode ^
-      digest12.hashCode ^
-      capabilities.hashCode ^
-      providers.hashCode ^
-      secrets.hashCode ^
-      files.hashCode ^
-      diff.hashCode ^
-      diffTruncated.hashCode ^
-      tests.hashCode ^
-      skills.hashCode ^
-      skillNotes.hashCode ^
-      createdMs.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiExtensionProposal &&
-          runtimeType == other.runtimeType &&
-          id == other.id &&
-          conversationId == other.conversationId &&
-          callId == other.callId &&
-          name == other.name &&
-          version == other.version &&
-          previous == other.previous &&
-          description == other.description &&
-          digest12 == other.digest12 &&
-          capabilities == other.capabilities &&
-          providers == other.providers &&
-          secrets == other.secrets &&
-          files == other.files &&
-          diff == other.diff &&
-          diffTruncated == other.diffTruncated &&
-          tests == other.tests &&
-          skills == other.skills &&
-          skillNotes == other.skillNotes &&
-          createdMs == other.createdMs;
-}
-
-/// One skill on an install card. `name` and `description` are Rust's parse of its `SKILL.md`
-/// frontmatter, cleaned: untrusted plain text.
-class UiExtensionSkill {
-  final String name;
-  final String description;
-
-  /// Every file of the skill is in the card's diff, none cut: Install records it as reviewed.
-  /// Otherwise it needs a review in Settings → Skills after installing.
-  final bool shownInFull;
-
-  const UiExtensionSkill({
-    required this.name,
-    required this.description,
-    required this.shownInFull,
-  });
-
-  @override
-  int get hashCode =>
-      name.hashCode ^ description.hashCode ^ shownInFull.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiExtensionSkill &&
-          runtimeType == other.runtimeType &&
-          name == other.name &&
-          description == other.description &&
-          shownInFull == other.shownInFull;
-}
-
 /// One installed version of an extension.
 class UiExtensionVersion {
   final String version;
@@ -1710,7 +1515,7 @@ class UiImportResult {
 }
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but
-/// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
+/// `CapabilityRequired` first, then newest first), reviews (oldest first) and
 /// skill proposals (oldest first).
 class UiInbox {
   final List<UiApproval> approvals;
@@ -1718,7 +1523,9 @@ class UiInbox {
 
   /// At most one per conversation, newest first.
   final List<UiQuestion> questions;
-  final List<UiExtensionProposal> extensions;
+
+  /// The proposals waiting for the user (or being applied), oldest first.
+  final List<UiReview> reviews;
   final List<UiSkillProposal> skills;
 
   /// The source change the user is asked to approve: at most one, a newer proposal
@@ -1729,7 +1536,7 @@ class UiInbox {
     required this.approvals,
     required this.notices,
     required this.questions,
-    required this.extensions,
+    required this.reviews,
     required this.skills,
     this.source,
   });
@@ -1742,7 +1549,7 @@ class UiInbox {
       approvals.hashCode ^
       notices.hashCode ^
       questions.hashCode ^
-      extensions.hashCode ^
+      reviews.hashCode ^
       skills.hashCode ^
       source.hashCode;
 
@@ -1754,7 +1561,7 @@ class UiInbox {
           approvals == other.approvals &&
           notices == other.notices &&
           questions == other.questions &&
-          extensions == other.extensions &&
+          reviews == other.reviews &&
           skills == other.skills &&
           source == other.source;
 }
@@ -1885,6 +1692,9 @@ enum UiItemKind {
 
   /// An extension run's row ([`UiItem::run`]).
   run,
+
+  /// A line of the app's own about something that happened here ([`UiItem::text`]).
+  note,
 }
 
 /// Where the load of PiDroid's JavaScript is ([`crate::jsbuild`]).
@@ -2861,7 +2671,7 @@ class UiQuestion {
           input == other.input;
 }
 
-/// What an answer on an approval card covers.
+/// What an "Allow" on an approval card covers.
 enum UiReach {
   /// The request itself ("Allow", "Allow once", "Allow page").
   page,
@@ -2871,10 +2681,6 @@ enum UiReach {
 
   /// The origin's registrable domain and every subdomain of it ("Allow site and subdomains").
   siteAndSubdomains,
-
-  /// The wider scope of an extension's own permission ([`UiToolSays::wider`]), for a
-  /// lasting Allow or Deny.
-  wider,
 }
 
 /// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
@@ -2956,6 +2762,198 @@ class UiReturnedSend {
           attachments == other.attachments &&
           skill == other.skill &&
           template == other.template;
+}
+
+/// A card asking the user to review a proposed change (reviewed-change design, section 4.2), drawn by the app. Rust
+/// wrote every label and built every field from its own snapshot; strings that the proposer supplied have card-unsafe
+/// characters replaced: show them as untrusted plain text.
+class UiReview {
+  /// For `answer_review`.
+  final String id;
+
+  /// What is reviewed: `extension`.
+  final String kind;
+
+  /// The conversation it was proposed in, when a tool call of one did: its card also shows there, under the call.
+  final String? conversationId;
+
+  /// That call's id, as the runtime reported it.
+  final String? callId;
+
+  /// Who asks: `PiDroid asks`.
+  final String asks;
+
+  /// The headline: `Install plan-notes 1.1.0?`.
+  final String title;
+
+  /// What the item says about itself, under `says_label`.
+  final String saysLabel;
+  final String? says;
+
+  /// What it will be able to do, above the content.
+  final List<UiReviewSection> sections;
+
+  /// A unified diff against what is installed (or of the new files, whole), capped.
+  final String diff;
+
+  /// How many diff lines were left out.
+  final PlatformInt64 diffTruncated;
+
+  /// What follows the content: what it brings along, the checks' result.
+  final List<UiReviewSection> notes;
+
+  /// The warning above the answers.
+  final String? warning;
+
+  /// The yes button: `Install`.
+  final String acceptLabel;
+
+  /// Why the last attempt failed.
+  final String? reason;
+
+  /// The yes button reads `Try again`.
+  final bool canRetry;
+
+  /// It cannot be applied: only Dismiss is offered.
+  final bool blocked;
+
+  /// The user said yes and it is being applied.
+  final bool applying;
+
+  /// It took the place of an earlier proposal for the same thing.
+  final bool replaced;
+
+  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+  final PlatformInt64? createdMs;
+
+  const UiReview({
+    required this.id,
+    required this.kind,
+    this.conversationId,
+    this.callId,
+    required this.asks,
+    required this.title,
+    required this.saysLabel,
+    this.says,
+    required this.sections,
+    required this.diff,
+    required this.diffTruncated,
+    required this.notes,
+    this.warning,
+    required this.acceptLabel,
+    this.reason,
+    required this.canRetry,
+    required this.blocked,
+    required this.applying,
+    required this.replaced,
+    this.createdMs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      kind.hashCode ^
+      conversationId.hashCode ^
+      callId.hashCode ^
+      asks.hashCode ^
+      title.hashCode ^
+      saysLabel.hashCode ^
+      says.hashCode ^
+      sections.hashCode ^
+      diff.hashCode ^
+      diffTruncated.hashCode ^
+      notes.hashCode ^
+      warning.hashCode ^
+      acceptLabel.hashCode ^
+      reason.hashCode ^
+      canRetry.hashCode ^
+      blocked.hashCode ^
+      applying.hashCode ^
+      replaced.hashCode ^
+      createdMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiReview &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          kind == other.kind &&
+          conversationId == other.conversationId &&
+          callId == other.callId &&
+          asks == other.asks &&
+          title == other.title &&
+          saysLabel == other.saysLabel &&
+          says == other.says &&
+          sections == other.sections &&
+          diff == other.diff &&
+          diffTruncated == other.diffTruncated &&
+          notes == other.notes &&
+          warning == other.warning &&
+          acceptLabel == other.acceptLabel &&
+          reason == other.reason &&
+          canRetry == other.canRetry &&
+          blocked == other.blocked &&
+          applying == other.applying &&
+          replaced == other.replaced &&
+          createdMs == other.createdMs;
+}
+
+/// One line of a review card; an empty one is a gap.
+class UiReviewLine {
+  final String text;
+
+  /// A heading within its section.
+  final bool strong;
+
+  /// Text the proposer wrote: shown in an agent frame with the framed lines around it.
+  final bool framed;
+
+  /// A digest or the like, in a fixed-width face.
+  final bool mono;
+
+  const UiReviewLine({
+    required this.text,
+    required this.strong,
+    required this.framed,
+    required this.mono,
+  });
+
+  @override
+  int get hashCode =>
+      text.hashCode ^ strong.hashCode ^ framed.hashCode ^ mono.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiReviewLine &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          strong == other.strong &&
+          framed == other.framed &&
+          mono == other.mono;
+}
+
+/// A titled group of lines on a review card.
+class UiReviewSection {
+  /// Names the section for tests: `capabilities`, `providers`, `secrets`, `files`, `skills`, `checks`.
+  final String key;
+  final String? title;
+  final List<UiReviewLine> lines;
+
+  const UiReviewSection({required this.key, this.title, required this.lines});
+
+  @override
+  int get hashCode => key.hashCode ^ title.hashCode ^ lines.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiReviewSection &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          title == other.title &&
+          lines == other.lines;
 }
 
 /// A transient message from an extension run (a tap on its surface, or its command): its
@@ -4105,7 +4103,7 @@ class UiToolCall {
           ver == other.ver;
 }
 
-/// An extension's words on the card of its own permission: one line each, card-safe and
+/// An extension's words on the card of a permission it names: one line each, card-safe and
 /// capped by Rust, but saying whatever the extension likes.
 class UiToolSays {
   final String title;
@@ -4116,20 +4114,10 @@ class UiToolSays {
   /// What a lasting Allow covers, in quotes; shown while a lasting scope is picked.
   final String? covers;
 
-  /// A second, wider scope a lasting answer may take ([`UiReach::Wider`]); `None` when the
-  /// card offers this one only.
-  final UiWider? wider;
-
-  const UiToolSays({
-    required this.title,
-    required this.rows,
-    this.covers,
-    this.wider,
-  });
+  const UiToolSays({required this.title, required this.rows, this.covers});
 
   @override
-  int get hashCode =>
-      title.hashCode ^ rows.hashCode ^ covers.hashCode ^ wider.hashCode;
+  int get hashCode => title.hashCode ^ rows.hashCode ^ covers.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4138,8 +4126,7 @@ class UiToolSays {
           runtimeType == other.runtimeType &&
           title == other.title &&
           rows == other.rows &&
-          covers == other.covers &&
-          wider == other.wider;
+          covers == other.covers;
 }
 
 /// A built-in tool's view (spec §7.6), from the `pidroid.toolViews` of the built-ins'
@@ -4257,26 +4244,4 @@ enum UiWaitingState {
 
   /// Withdrawn: the composer takes it back ([`returned_sends`](super::returned_sends)).
   returned,
-}
-
-/// The wider scope of an extension's own permission.
-class UiWider {
-  /// Completes "Allow …" and "Deny …": "all past conversations".
-  final String name;
-
-  /// What it covers, in quotes; shown while a lasting scope is picked.
-  final String covers;
-
-  const UiWider({required this.name, required this.covers});
-
-  @override
-  int get hashCode => name.hashCode ^ covers.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiWider &&
-          runtimeType == other.runtimeType &&
-          name == other.name &&
-          covers == other.covers;
 }

@@ -26,6 +26,7 @@ pub mod anytype;
 #[cfg(feature = "test-hooks")]
 pub mod exfil;
 pub mod gate;
+pub mod review;
 pub mod git_server;
 pub mod heap;
 

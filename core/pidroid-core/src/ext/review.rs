@@ -1,0 +1,299 @@
+//! The extension kind of review (`crate::review`): a proposal of `propose_extension`, staged by the store. Preparing
+//! runs the tests and builds the card ([`super::proposal`]); applying installs the staged snapshot and loads it, and
+//! removes it again if it does not load.
+
+use crate::agent::{Agent, AgentError};
+use crate::ext::proposal::{self, ProposalAnchor, ProposalCard};
+use crate::ext::{api_stamp, ExtError, ExtensionStore, TestError};
+use crate::policy::NoticeKind;
+use crate::review::{Failure, Kind, Prepared, Review, State};
+
+/// What the card and the notices call an item of this kind.
+const NOUN: &str = "extension";
+
+/// The extension reviews of `agent`.
+pub(crate) struct Extensions<'a> {
+    pub agent: &'a Agent,
+}
+
+/// Where `review` was proposed, for its card.
+pub(crate) fn anchor(review: &Review) -> Option<ProposalAnchor> {
+    review
+        .origin
+        .conversation
+        .clone()
+        .zip(review.origin.call_id.clone())
+        .map(|(conversation_id, call_id)| ProposalAnchor {
+            conversation_id,
+            call_id,
+        })
+}
+
+/// What [`check`] says of a waiting review against what is installed now.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Current,
+    /// The card compares with the same version, turned on or off since: build it again.
+    Rebuild,
+    /// What it compares with is gone or another version runs: its diff would be stale.
+    Withdraw(String),
+}
+
+/// How waiting proposal `review` stands against the versions installed now.
+pub(crate) fn check(store: &ExtensionStore, review: &Review) -> Result<Standing, ExtError> {
+    let now = store.base_of(&review.item)?;
+    if now == review.base {
+        return Ok(Standing::Current);
+    }
+    let name = &review.item;
+    // `<version>:<digest>|on` or `|off`, empty with none installed.
+    let compared = |base: &str| base.rsplit_once('|').map(|(v, _)| v.to_owned());
+    let Some(was) = compared(&review.base) else {
+        return Ok(Standing::Withdraw(format!(
+            "{name} has been installed since."
+        )));
+    };
+    let still_there = store
+        .all_versions()?
+        .iter()
+        .any(|v| v.name == *name && format!("{}:{}", v.version, v.digest) == was);
+    if !still_there {
+        return Ok(Standing::Withdraw(format!(
+            "The version of {name} it would update is no longer installed."
+        )));
+    }
+    if now.ends_with("|on") && compared(&now).is_some_and(|v| v != was) {
+        return Ok(Standing::Withdraw(format!(
+            "Another version of {name} is turned on now."
+        )));
+    }
+    Ok(Standing::Rebuild)
+}
+
+impl Extensions<'_> {
+    fn store(&self) -> &ExtensionStore {
+        self.agent.extensions()
+    }
+
+    /// Builds the card of `review`'s staged files again, keeping the test line `tests`.
+    fn card(&self, review: &Review, tests: String) -> Result<String, String> {
+        let store = self.store();
+        let snap = store.staged(&review.id).map_err(|e| e.to_string())?;
+        let mut card: ProposalCard = proposal::card(store, &snap)?;
+        card.tests = tests;
+        card.anchor = anchor(review);
+        serde_json::to_string(&card).map_err(|e| e.to_string())
+    }
+
+    /// Brings every waiting card up to date with what is installed: rebuilt, or withdrawn with a notice.
+    pub(crate) fn settle(&self) {
+        let reviews = match self.store().reviews() {
+            Ok(r) => r,
+            Err(e) => return log::error!(target: "pidroid::review", "reading the reviews: {e}"),
+        };
+        for review in reviews {
+            if review.state != State::Waiting || review.card_json.is_none() {
+                continue;
+            }
+            if let Err(e) = self.stand(&review) {
+                log::error!(target: "pidroid::review", "review {}: {e}", review.id);
+            }
+        }
+    }
+
+    /// Acts on [`check`]; `false`: the card the user saw is not the one that stands now.
+    pub(crate) fn stand(&self, review: &Review) -> Result<bool, String> {
+        let store = self.store();
+        match check(store, review).map_err(|e| e.to_string())? {
+            Standing::Current => return Ok(true),
+            Standing::Rebuild => {
+                let tests = review
+                    .card_json
+                    .as_deref()
+                    .and_then(|j| serde_json::from_str::<ProposalCard>(j).ok())
+                    .map(|c| c.tests)
+                    .unwrap_or_default();
+                let card = self.card(review, tests)?;
+                let base = store.base_of(&review.item).map_err(|e| e.to_string())?;
+                store
+                    .recard(&review.id, &card, &base)
+                    .map_err(|e| e.to_string())?;
+            }
+            Standing::Withdraw(why) => self.withdraw(review, &why)?,
+        }
+        Ok(false)
+    }
+
+    fn version_text(review: &Review) -> String {
+        format!("{NOUN} {} {}", review.item, review.version)
+    }
+}
+
+impl Kind for Extensions<'_> {
+    fn reviews(&self) -> Result<Vec<Review>, String> {
+        self.store().reviews().map_err(|e| e.to_string())
+    }
+
+    fn outdated(&self, review: &Review) -> bool {
+        review.card_json.is_none() || review.stamp != api_stamp()
+    }
+
+    async fn prepare(&self, review: &Review) -> Prepared {
+        let store = self.store();
+        let snap = match store.staged(&review.id) {
+            Ok(s) => s,
+            Err(ExtError::Io(e)) => return Prepared::Later(e),
+            Err(e) => return Prepared::Gone(e.to_string()),
+        };
+        if let Err(e) = store.check_stage(&review.item, &review.version) {
+            return Prepared::Gone(e.to_string());
+        }
+        let (tests, failed) = match self.agent.extension_tests().run(&snap).await {
+            Ok(report) if report.ok() => (report.card_text(), None),
+            Ok(report) => {
+                let why = proposal::failures(&report);
+                ("failed".into(), Some(why))
+            }
+            Err(TestError::Failed(r)) => (
+                "failed".into(),
+                Some(format!("The tests could not run: {r}")),
+            ),
+            Err(TestError::Unavailable(r) | TestError::ConverterFailed(r)) => {
+                return Prepared::Later(r)
+            }
+        };
+        match self.card(review, tests) {
+            Ok(card_json) => match failed {
+                None => Prepared::Ready {
+                    card_json,
+                    stamp: api_stamp(),
+                },
+                Some(reason) => Prepared::Blocked { card_json, reason },
+            },
+            Err(e) => Prepared::Gone(e),
+        }
+    }
+
+    async fn apply(&self, review: &Review) -> Result<(), Failure> {
+        let store = self.agent.extensions().clone();
+        let id = review.id.clone();
+        let placed = tokio::task::spawn_blocking(move || store.place(&id))
+            .await
+            .map_err(|e| Failure {
+                reason: format!("Installing stopped: {e}"),
+                retry: true,
+            })?
+            .map_err(|e| Failure {
+                retry: matches!(e, ExtError::Io(_) | ExtError::Policy(_)),
+                reason: e.to_string(),
+            })?;
+        let store = self.store();
+        let finish = || {
+            store.finish(&review.id).map_err(|e| Failure {
+                reason: e.to_string(),
+                retry: true,
+            })
+        };
+        let Err(e) = self.agent.activate(&placed.name, &placed.version).await else {
+            return finish();
+        };
+        let now = store
+            .all_versions()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|v| v.name == placed.name && v.version == placed.version);
+        // The load can fail on something after the version became the active one.
+        if now.as_ref().is_some_and(|v| v.active) {
+            log::warn!(target: "pidroid::review", "{} {}: {e}", placed.name, placed.version);
+            return finish();
+        }
+        // The version's own fault is recorded on it; anything else can pass.
+        let retry = now.is_some_and(|v| v.load_error.is_none());
+        if let Err(e) = store.delete(&placed.name, Some(&placed.version)) {
+            log::error!(target: "pidroid::review", "removing {} {}: {e}", placed.name, placed.version);
+        }
+        self.agent
+            .dismiss_failed_notices(&placed.name, &placed.version);
+        Err(Failure {
+            reason: match e {
+                AgentError::Extension(ExtError::Invalid(why)) => why,
+                e => e.to_string(),
+            },
+            retry,
+        })
+    }
+
+    fn recover(&self, review: &Review) -> Result<bool, String> {
+        let store = self.store();
+        let placed = store
+            .all_versions()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|v| v.name == review.item && v.version == review.version);
+        match placed {
+            Some(v) if v.active => {
+                store.finish(&review.id).map_err(|e| e.to_string())?;
+                return Ok(false);
+            }
+            Some(v) => store
+                .delete(&v.name, Some(&v.version))
+                .map_err(|e| e.to_string())?,
+            None => {}
+        }
+        Ok(true)
+    }
+
+    fn put_up(&self, review: &Review, card_json: &str, stamp: &str) -> Result<(), String> {
+        self.store()
+            .ready(&review.id, card_json, stamp)
+            .map_err(|e| e.to_string())
+    }
+
+    fn failed(&self, review: &Review, failure: &Failure, blocked: bool) -> Result<(), String> {
+        let note = format!(
+            "Installing {} failed, and nothing was changed: {}",
+            Self::version_text(review),
+            failure.reason
+        );
+        self.store()
+            .fail(
+                &review.id,
+                &failure.reason,
+                failure.retry,
+                blocked,
+                Some(&note),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    fn withdraw(&self, review: &Review, reason: &str) -> Result<(), String> {
+        let note = format!(
+            "Your proposal to install {} was withdrawn: {reason}",
+            Self::version_text(review)
+        );
+        self.store()
+            .withdraw(&review.id, Some(&note))
+            .map_err(|e| e.to_string())?;
+        let detail = serde_json::json!({"noun": NOUN, "name": review.item, "version": review.version, "reason": reason});
+        self.agent
+            .add_notice(NoticeKind::ReviewWithdrawn, detail)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    fn discard(&self, review: &Review) {
+        self.store().refuse(&review.id);
+    }
+}
+
+impl Extensions<'_> {
+    /// The user's no: the review ends and the conversation that proposed it is told.
+    pub(crate) fn dismiss(&self, review: &Review) -> Result<(), ExtError> {
+        let note = format!(
+            "The user dismissed your proposal to install {}. It was not installed.",
+            Self::version_text(review)
+        );
+        let line = format!("You dismissed {} {}.", review.item, review.version);
+        self.store().dismiss(&review.id, Some((&note, &line)))
+    }
+}

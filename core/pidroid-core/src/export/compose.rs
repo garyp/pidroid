@@ -441,10 +441,12 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
             "true",
         )?;
         take(
-            "ext_proposals",
-            "id, name, version, digest, card_json, tests_stamp, created_ms",
-            "true",
+            "reviews",
+            "id, kind, item, state, version, digest, card_json, base, stamp, reason, retry, \
+             blocked, replaced, conversation, call_id, created_ms",
+            "kind = 'extension'",
         )?;
+        take("review_notes", "id, conversation, text, line", "true")?;
         take(
             "source_proposals",
             "slot, state, description, commit_id, digest, based_on, base_commit, messages_json, \
@@ -518,9 +520,8 @@ mod tests {
                        VALUES ('{who}-task', 'e', '1', 't', '1', '1', 'h', 1);
                      INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq)
                        VALUES ('{who}', '1', 'd', '{{}}', 1, 1);
-                     INSERT INTO ext_proposals(id, name, version, digest, card_json, tests_stamp,
-                         created_ms)
-                       VALUES ('{who}', '{who}', '1', 'd', '{{}}', 's', 1);
+                     INSERT INTO reviews(id, kind, item, state, version, digest, created_ms)
+                       VALUES ('{who}', 'extension', '{who}', 'waiting', '1', 'd', 1);
                      INSERT INTO source_proposals(slot, state, description, commit_id, digest,
                          base_commit, messages_json, outside_src)
                        VALUES (1, 'waiting', '{who}', 'c', 'd', 'b', '[]', 0);
@@ -553,7 +554,7 @@ mod tests {
                     "DELETE FROM grants WHERE scope <> 'always';
                      DELETE FROM approvals WHERE answer IS NULL;
                      DELETE FROM settings WHERE key = 'install_id';
-                     DELETE FROM budget_usage; DELETE FROM ext_proposals; DELETE FROM ext_runs;
+                     DELETE FROM budget_usage; DELETE FROM reviews; DELETE FROM review_notes; DELETE FROM ext_runs;
                      DELETE FROM source_proposals; DELETE FROM skill_proposals;
                      DELETE FROM skill_proposal_files; DELETE FROM composer_drafts;",
                 )?;
@@ -586,7 +587,7 @@ mod tests {
             ("approvals", "SELECT id FROM approvals ORDER BY 1"),
             ("runs", "SELECT task_id FROM ext_runs"),
             ("extensions", "SELECT name FROM extensions"),
-            ("proposals", "SELECT id FROM ext_proposals"),
+            ("proposals", "SELECT id FROM reviews"),
             ("source", "SELECT description FROM source_proposals"),
             ("skills", "SELECT name FROM skill_proposals"),
             ("skill files", "SELECT proposal FROM skill_proposal_files"),

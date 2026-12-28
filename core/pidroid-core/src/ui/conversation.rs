@@ -176,6 +176,13 @@ pub enum FeedEntry {
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
+    /// A line of the app's own about something that happened here (a dismissed review).
+    Note {
+        id: String,
+        text: String,
+        #[serde(default, deserialize_with = "truncated")]
+        truncated_bytes: u64,
+    },
     /// How the run of task `task_id` ended, when it did not succeed. It makes no item: the
     /// run's row shows it.
     RunEnd {
@@ -789,6 +796,7 @@ impl FeedEntry {
                         .sum::<usize>()
             }
             Self::RunEnd { id, task_id, .. } => id.len() + task_id.len(),
+            Self::Note { id, text, .. } => id.len() + text.len(),
         }
     }
 
@@ -798,7 +806,8 @@ impl FeedEntry {
             | Self::Assistant { id, .. }
             | Self::ToolResult { id, .. }
             | Self::Run { id, .. }
-            | Self::RunEnd { id, .. } => id,
+            | Self::RunEnd { id, .. }
+            | Self::Note { id, .. } => id,
         }
     }
 
@@ -817,6 +826,9 @@ impl FeedEntry {
                 truncated_bytes, ..
             }
             | Self::RunEnd {
+                truncated_bytes, ..
+            }
+            | Self::Note {
                 truncated_bytes, ..
             } => *truncated_bytes,
         }
@@ -906,6 +918,11 @@ impl FeedEntry {
                 truncated_bytes: cut,
                 ..
             } => cap_id(task_id, cut),
+            Self::Note {
+                text,
+                truncated_bytes: cut,
+                ..
+            } => cap_text(text, cut),
         }
     }
 }
@@ -1197,7 +1214,7 @@ impl ConvHolder {
         let mut start = self.entries.len();
         for (i, e) in self.entries.iter().enumerate().rev() {
             let n = match e {
-                FeedEntry::User { .. } | FeedEntry::Run { .. } => 1,
+                FeedEntry::User { .. } | FeedEntry::Run { .. } | FeedEntry::Note { .. } => 1,
                 FeedEntry::RunEnd { .. } => 0,
                 FeedEntry::ToolResult { call_id, .. } => {
                     results.insert(call_id);
@@ -1398,7 +1415,10 @@ impl ConvHolder {
                         open.insert(&c.id, i);
                     }
                 }
-                FeedEntry::User { .. } | FeedEntry::Run { .. } | FeedEntry::RunEnd { .. } => {}
+                FeedEntry::User { .. }
+                | FeedEntry::Run { .. }
+                | FeedEntry::RunEnd { .. }
+                | FeedEntry::Note { .. } => {}
             }
         }
         // How each run ended, from every held entry: a row can be placed after its run's end.
@@ -1569,6 +1589,21 @@ impl ConvHolder {
                         truncated_bytes: to_i64(e.truncated()),
                     });
                 }
+                FeedEntry::Note { id, text, .. } => items.push(UiItem {
+                    key: id.clone(),
+                    kind: UiItemKind::Note,
+                    text: text.clone(),
+                    error: None,
+                    tool: None,
+                    run: None,
+                    origin: None,
+                    ext: None,
+                    skill: None,
+                    template: None,
+                    redacted: false,
+                    at_ms: None,
+                    truncated_bytes: to_i64(e.truncated()),
+                }),
                 FeedEntry::RunEnd { .. } => {}
             }
         }

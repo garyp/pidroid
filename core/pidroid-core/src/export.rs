@@ -1351,7 +1351,8 @@ fn stage(
             // Pending proposals are not restored (their files are in `ext-staging`, which is
             // not exported). Installed versions keep their pins, checked against the restored
             // files when each is loaded (`ExtensionStore::verify`).
-            tx.execute("DELETE FROM ext_proposals", [])?;
+            tx.execute("DELETE FROM reviews", [])?;
+            tx.execute("DELETE FROM review_notes", [])?;
             // Nor are a source change or a skill proposal, and no approval waiting to be
             // installed: only this device's user answers for what runs on it.
             tx.execute("DELETE FROM source_proposals", [])?;

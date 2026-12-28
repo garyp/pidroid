@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use tokio::sync::watch;
 
 use super::manifest::{is_name, is_version, parse_manifest_any_name, Manifest};
@@ -24,7 +24,10 @@ use super::snapshot::{read_installed, ReadError, Snapshot, EXTENSION_RULES, PACK
 use crate::broker::{Clock, SystemClock};
 use crate::datadir::{sync_dir, DataDir};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
+use crate::review::{self, Origin, Review, State};
 
+/// The `kind` of an extension proposal's review.
+pub(crate) const REVIEW_KIND: &str = "extension";
 /// Most pending proposals (plan 2a "Extension rules").
 pub const MAX_PENDING: usize = 8;
 /// Most bytes of a proposal's card JSON: room for the card's source diff (at most 256 KiB,
@@ -63,6 +66,32 @@ fn no_empty_stamp(stamp: &str) -> Result<(), ExtError> {
         ));
     }
     Ok(())
+}
+
+/// Refuses a card that is not JSON or is over [`MAX_CARD_BYTES`].
+fn check_card(card_json: &str) -> Result<(), ExtError> {
+    if card_json.len() > MAX_CARD_BYTES {
+        return Err(ExtError::Invalid(format!(
+            "the install card is {} bytes; at most {MAX_CARD_BYTES}",
+            card_json.len()
+        )));
+    }
+    serde_json::from_str::<serde_json::Value>(card_json)
+        .map_err(|e| ExtError::Invalid(format!("card: {e}")))?;
+    Ok(())
+}
+
+/// `text` as a note for the conversation `review` was proposed in, if it was proposed in one.
+fn note_for(review: &Review, text: Option<(&str, &str)>) -> Result<Option<review::Note>, ExtError> {
+    let Some((conversation, (text, line))) = review.origin.conversation.as_ref().zip(text) else {
+        return Ok(None);
+    };
+    Ok(Some(review::Note {
+        id: format!("review-{}", random_id()?),
+        conversation: conversation.clone(),
+        text: text.to_owned(),
+        line: line.to_owned(),
+    }))
 }
 
 fn io(what: &Path) -> impl Fn(std::io::Error) -> ExtError + '_ {
@@ -174,18 +203,33 @@ impl ExtensionStore {
         let _ = self.skills.set(skills);
     }
 
-    /// The pending proposals, oldest first: each id with its card JSON and when it was staged (Unix milliseconds).
+    /// The proposals shown to the user, oldest first: each id with its card JSON and when it was staged (Unix
+    /// milliseconds).
     pub fn proposals(&self) -> Result<Vec<(String, String, i64)>, ExtError> {
+        Ok(self
+            .reviews()?
+            .into_iter()
+            .filter(|r| matches!(r.state, State::Waiting | State::Applying))
+            .filter_map(|r| Some((r.id, r.card_json?, r.created_ms)))
+            .collect())
+    }
+
+    /// Every review of an extension proposal, in any state, oldest first.
+    pub(crate) fn reviews(&self) -> Result<Vec<Review>, ExtError> {
         #[cfg(feature = "test-hooks")]
         self.proposal_reads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(self.policy.with_tx(|tx| {
-            let mut stmt = tx.prepare(
-                "SELECT id, card_json, created_ms FROM ext_proposals ORDER BY created_ms, id",
-            )?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })?)
+        let mut all = self.policy.with_tx(review::all)?;
+        all.retain(|r| r.kind == REVIEW_KIND);
+        Ok(all)
+    }
+
+    /// Extension proposal `id`'s review.
+    pub(crate) fn review(&self, id: &str) -> Result<Review, ExtError> {
+        self.policy
+            .with_tx(|tx| review::get(tx, id))?
+            .filter(|r| r.kind == REVIEW_KIND)
+            .ok_or_else(|| ExtError::NotFound(format!("proposal {id}")))
     }
 
     /// Every installed version, by name, then install order.
@@ -217,11 +261,9 @@ impl ExtensionStore {
         ))
     }
 
-    /// Stages `snap` as a proposal with the card `card_json` (opaque JSON, Task 8's
-    /// `ProposalCard`; P9) and returns its id. `tests_stamp` is the API stamp its tests passed
-    /// under; the installed version keeps it. It replaces the name's pending proposal. Refused
-    /// when the manifest is invalid, the version is installed, or [`MAX_PENDING`] other names
-    /// are pending.
+    /// Stages `snap` as a proposal waiting for the user with the card `card_json` (opaque JSON, `ProposalCard`; P9)
+    /// and returns its id: [`ExtensionStore::begin`], then [`ExtensionStore::ready`]. `tests_stamp` is the API stamp
+    /// its tests passed under; the installed version keeps it.
     pub fn stage(
         &self,
         snap: &Snapshot,
@@ -229,68 +271,122 @@ impl ExtensionStore {
         tests_stamp: &str,
     ) -> Result<String, ExtError> {
         no_empty_stamp(tests_stamp)?;
-        let m = snap.manifest().map_err(ExtError::Invalid)?;
-        if card_json.len() > MAX_CARD_BYTES {
-            return Err(ExtError::Invalid(format!(
-                "the install card is {} bytes; at most {MAX_CARD_BYTES}",
-                card_json.len()
-            )));
+        check_card(card_json)?;
+        let id = self.begin(snap, tests_stamp, &Origin::default())?;
+        if let Err(e) = self.ready(&id, card_json, tests_stamp) {
+            self.refuse(&id);
+            return Err(e);
         }
-        serde_json::from_str::<serde_json::Value>(card_json)
-            .map_err(|e| ExtError::Invalid(format!("card: {e}")))?;
+        Ok(id)
+    }
+
+    /// Keeps `snap` as a review being prepared and returns its id. The name's waiting proposal stays until this one is
+    /// [`ExtensionStore::ready`]. Refused when the manifest is invalid, the version is installed, or
+    /// [`MAX_PENDING`] other names are pending.
+    pub(crate) fn begin(
+        &self,
+        snap: &Snapshot,
+        tests_stamp: &str,
+        origin: &Origin,
+    ) -> Result<String, ExtError> {
+        let m = snap.manifest().map_err(ExtError::Invalid)?;
         let _w = self.lock();
         self.check_stage(&m.name, &m.version)?;
         crate::providers::extension::check_provider_clash(self, &m.name, &m.providers)
             .map_err(ExtError::Invalid)?;
         super::secrets::check_secret_clash(self, &m.name, &m.secrets).map_err(ExtError::Invalid)?;
-        let old: Option<String> = self.policy.with_tx(|tx| {
-            Ok(tx
-                .query_row(
-                    "SELECT id FROM ext_proposals WHERE name = ?1",
-                    [&m.name],
-                    |r| r.get(0),
-                )
-                .optional()?)
-        })?;
         let id = random_id()?;
         let staged = self.staging(&id);
         snap.write_to(&staged, &EXTENSION_RULES)
             .map_err(io(&staged))?;
         let digest = hex(&snap.digest());
         let stored = self.policy.with_tx(|tx| {
-            tx.execute("DELETE FROM ext_proposals WHERE name = ?1", [&m.name])?;
-            tx.execute(
-                "INSERT INTO ext_proposals(id, name, version, digest, card_json, created_ms, \
-                 tests_stamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    id,
-                    m.name,
-                    m.version,
-                    digest,
-                    card_json,
-                    now_ms(),
-                    tests_stamp
-                ],
-            )?;
-            Ok(())
+            review::begin(
+                tx,
+                &review::New {
+                    id: &id,
+                    kind: REVIEW_KIND,
+                    item: &m.name,
+                    version: &m.version,
+                    digest: &digest,
+                    stamp: tests_stamp,
+                    origin,
+                    created_ms: now_ms(),
+                },
+            )
         });
         if let Err(e) = stored {
             remove_dir(&staged);
             return Err(e.into());
         }
-        if let Some(old) = old {
+        Ok(id)
+    }
+
+    /// Puts the prepared proposal `id` up for the user with `card_json`, whose tests passed under `tests_stamp`. It
+    /// replaces the name's waiting proposal.
+    pub(crate) fn ready(
+        &self,
+        id: &str,
+        card_json: &str,
+        tests_stamp: &str,
+    ) -> Result<(), ExtError> {
+        check_card(card_json)?;
+        let _w = self.lock();
+        let review = self.review(id)?;
+        let base = self.base_of(&review.item)?;
+        let replaced = self
+            .policy
+            .with_tx(|tx| review::ready(tx, id, card_json, &base, tests_stamp))?;
+        for old in replaced {
             remove_dir(&self.staging(&old));
         }
         self.changed();
         self.audit(
-            &m.name,
+            &review.item,
             AuditKind::ExtensionProposed {
-                name: m.name.clone(),
-                version: m.version.clone(),
-                digest,
+                name: review.item.clone(),
+                version: review.version,
+                digest: review.digest,
             },
         );
-        Ok(id)
+        Ok(())
+    }
+
+    /// Drops a proposal that made no card, with its files.
+    pub(crate) fn refuse(&self, id: &str) {
+        let _w = self.lock();
+        if let Err(e) = self.policy.with_tx(|tx| review::delete(tx, id)) {
+            log::warn!(target: "pidroid::ext", "dropping proposal {id}: {e}");
+        }
+        remove_dir(&self.staging(id));
+        self.changed();
+    }
+
+    /// The staged files of proposal `id`, checked against its digest.
+    pub(crate) fn staged(&self, id: &str) -> Result<Snapshot, ExtError> {
+        let review = self.review(id)?;
+        let mismatch = || ExtError::PinMismatch {
+            name: review.item.clone(),
+            version: review.version.clone(),
+        };
+        let snap = read_installed(&self.staging(id)).map_err(|e| ExtError::Io(e.to_string()))?;
+        if hex(&snap.digest()) != review.digest {
+            return Err(mismatch());
+        }
+        Ok(snap)
+    }
+
+    /// What a card of `name` is built against: the version it is compared with (the active one, or with none active the
+    /// newest installed), as `<version>:<digest>|on` or `|off`; empty with none installed.
+    pub(crate) fn base_of(&self, name: &str) -> Result<String, ExtError> {
+        let versions = self.all_versions()?;
+        let mine = versions.iter().filter(|v| v.name == name);
+        let active = mine.clone().find(|v| v.active);
+        let on = if active.is_some() { "on" } else { "off" };
+        Ok(active
+            .or_else(|| mine.last())
+            .map(|v| format!("{}:{}|{on}", v.version, v.digest))
+            .unwrap_or_default())
     }
 
     /// Whether version `version` of `name` could be staged now: refused when it is installed or
@@ -303,11 +399,12 @@ impl ExtensionStore {
                 params![name, version],
                 |r| r.get(0),
             )?;
-            let pending: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM ext_proposals WHERE name <> ?1",
-                [name],
-                |r| r.get(0),
-            )?;
+            let pending = review::all(tx)?
+                .into_iter()
+                .filter(|r| r.kind == REVIEW_KIND && r.item != name)
+                .map(|r| r.item)
+                .collect::<HashSet<_>>()
+                .len();
             Ok((installed, pending))
         })?;
         if installed {
@@ -315,7 +412,7 @@ impl ExtensionStore {
                 "version {version} of {name} is already installed; give the new one another version"
             )));
         }
-        if usize::try_from(pending).unwrap_or(usize::MAX) >= MAX_PENDING {
+        if pending >= MAX_PENDING {
             return Err(ExtError::Invalid(format!(
                 "at most {MAX_PENDING} extensions may wait for an answer; ask the user to answer \
                  one first"
@@ -324,31 +421,30 @@ impl ExtensionStore {
         Ok(())
     }
 
-    /// The card JSON proposal `id` was staged with.
+    /// The card JSON proposal `id` waits with.
     pub fn proposal_card(&self, id: &str) -> Result<String, ExtError> {
-        self.policy
-            .with_tx(|tx| {
-                Ok(tx
-                    .query_row(
-                        "SELECT card_json FROM ext_proposals WHERE id = ?1",
-                        [id],
-                        |r| r.get(0),
-                    )
-                    .optional()?)
-            })?
+        self.review(id)?
+            .card_json
             .ok_or_else(|| ExtError::NotFound(format!("proposal {id}")))
     }
 
-    /// Installs proposal `proposal`, inactive: its staged files, whose digest must still be
-    /// the proposal's, are copied to `vfs/extensions/<name>/<version>`, then the version's row
-    /// is added and the proposal removed in one transaction. Then, with skills attached
-    /// ([`ExtensionStore::attach_skills`]), the skills its card showed in full are recorded
-    /// as reviewed ([`crate::skills::Skills::record_extension_install`]); a failure to record
-    /// is logged, and those skills stay to review in Settings.
+    /// Installs proposal `proposal`, inactive, and ends its review: [`ExtensionStore::place`], then
+    /// [`ExtensionStore::finish`].
     pub fn install(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
+        let version = self.place(proposal)?;
+        self.finish(proposal)?;
+        Ok(version)
+    }
+
+    /// Installs the files of proposal `proposal`, inactive: its staged files, whose digest must still be the
+    /// proposal's, are copied to `vfs/extensions/<name>/<version>`, then the version's row is added. The review stays,
+    /// so a failure to load the version can put it back to waiting.
+    pub(crate) fn place(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
         let _w = self.lock();
-        let (name, version, digest, tests_stamp) = self.proposal(proposal)?;
-        let card_json = self.proposal_card(proposal)?;
+        let review = self.review(proposal)?;
+        let (name, version, digest) = (review.item, review.version, review.digest);
+        let tests_stamp = review.stamp;
+        no_empty_stamp(&tests_stamp)?;
         let staged = self.staging(proposal);
         let snap = read_installed(&staged).map_err(|e| ExtError::Io(e.to_string()))?;
         if hex(&snap.digest()) != digest {
@@ -397,15 +493,12 @@ impl ExtensionStore {
                          (SELECT COALESCE(MAX(seq), 0) + 1 FROM extensions), ?6)",
                 params![name, version, digest, manifest_json, now_ms(), tests_stamp],
             )?;
-            tx.execute("DELETE FROM ext_proposals WHERE id = ?1", [proposal])?;
             Ok(())
         });
         if let Err(e) = stored {
             remove_dir(&dest);
             return Err(e.into());
         }
-        remove_dir(&staged);
-        self.record_skills(&snap, &m, &card_json);
         // Cached JS is content-addressed, but a new version is a cheap point to drop entries
         // no version uses any more (progress carry-over from Task 5).
         remove_dir(&self.dir.ext_js_cache_dir());
@@ -419,6 +512,20 @@ impl ExtensionStore {
             },
         );
         self.version(&name, &version)
+    }
+
+    /// Ends the review of proposal `proposal`, whose version is installed: the skills its card showed in full are
+    /// recorded as reviewed, and its staged files removed.
+    pub(crate) fn finish(&self, proposal: &str) -> Result<(), ExtError> {
+        let _w = self.lock();
+        let review = self.review(proposal)?;
+        let snap = self.staged(proposal)?;
+        let m = snap.manifest().map_err(ExtError::Invalid)?;
+        self.policy.with_tx(|tx| review::delete(tx, proposal))?;
+        self.record_skills(&snap, &m, review.card_json.as_deref().unwrap_or("{}"));
+        remove_dir(&self.staging(proposal));
+        self.changed();
+        Ok(())
     }
 
     /// Records the installed `snap`'s skills shown in full on its card (`card_json`, the
@@ -606,38 +713,100 @@ impl ExtensionStore {
 
     /// Drops proposal `proposal` and its staged files.
     pub fn reject(&self, proposal: &str) -> Result<(), ExtError> {
+        self.dismiss(proposal, None)
+    }
+
+    /// [`ExtensionStore::reject`], leaving `note` for the conversation that proposed it.
+    pub(crate) fn dismiss(&self, proposal: &str, note: Option<(&str, &str)>) -> Result<(), ExtError> {
         let _w = self.lock();
-        let (name, version, _, _) = self.proposal(proposal)?;
+        let review = self.review(proposal)?;
+        let note = note_for(&review, note)?;
         self.policy.with_tx(|tx| {
-            tx.execute("DELETE FROM ext_proposals WHERE id = ?1", [proposal])?;
-            Ok(())
+            if let Some(note) = &note {
+                review::add_note(tx, note)?;
+            }
+            review::delete(tx, proposal)
         })?;
         remove_dir(&self.staging(proposal));
         self.changed();
         self.audit(
-            &name,
+            &review.item,
             AuditKind::ExtensionRejected {
-                name: name.clone(),
-                version,
+                name: review.item.clone(),
+                version: review.version,
             },
         );
         Ok(())
     }
 
-    /// Proposal `id`'s name, version, digest and tests stamp.
-    fn proposal(&self, id: &str) -> Result<(String, String, String, String), ExtError> {
+    /// Ends the review of proposal `proposal` for a reason that is not the user's answer, removes its files and
+    /// leaves `note` for its conversation.
+    pub(crate) fn withdraw(&self, proposal: &str, note: Option<&str>) -> Result<(), ExtError> {
+        let _w = self.lock();
+        let note = note_for(&self.review(proposal)?, note.map(|t| (t, "")))?;
+        self.policy.with_tx(|tx| {
+            if let Some(note) = &note {
+                review::add_note(tx, note)?;
+            }
+            review::delete(tx, proposal)
+        })?;
+        remove_dir(&self.staging(proposal));
+        self.changed();
+        Ok(())
+    }
+
+    /// Replaces the card of waiting proposal `proposal`, built against `base`.
+    pub(crate) fn recard(&self, proposal: &str, card_json: &str, base: &str) -> Result<(), ExtError> {
+        check_card(card_json)?;
+        let _w = self.lock();
         self.policy
-            .with_tx(|tx| {
-                Ok(tx
-                    .query_row(
-                        "SELECT name, version, digest, tests_stamp FROM ext_proposals \
-                         WHERE id = ?1",
-                        [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()?)
-            })?
-            .ok_or_else(|| ExtError::NotFound(format!("proposal {id}")))
+            .with_tx(|tx| review::recard(tx, proposal, card_json, base))?;
+        self.changed();
+        Ok(())
+    }
+
+    /// [`review::start_apply`]: only one answer of a waiting proposal gets through.
+    pub(crate) fn start_apply(&self, proposal: &str) -> Result<bool, ExtError> {
+        let started = self.policy.with_tx(|tx| review::start_apply(tx, proposal))?;
+        if started {
+            self.changed();
+        }
+        Ok(started)
+    }
+
+    /// [`review::fail`], with `note` for the conversation that proposed it.
+    pub(crate) fn fail(
+        &self,
+        proposal: &str,
+        reason: &str,
+        retry: bool,
+        blocked: bool,
+        note: Option<&str>,
+    ) -> Result<(), ExtError> {
+        let _w = self.lock();
+        let note = note_for(&self.review(proposal)?, note.map(|t| (t, "")))?;
+        let kept = self.policy.with_tx(|tx| {
+            if let Some(note) = &note {
+                review::add_note(tx, note)?;
+            }
+            review::fail(tx, proposal, reason, retry, blocked)
+        })?;
+        if !kept {
+            remove_dir(&self.staging(proposal));
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// What conversations have still to be told.
+    pub(crate) fn notes(&self) -> Result<Vec<review::Note>, ExtError> {
+        Ok(self.policy.with_tx(review::notes)?)
+    }
+
+    /// The note was delivered, or its conversation is gone.
+    pub(crate) fn drop_note(&self, id: &str) -> Result<(), ExtError> {
+        self.policy.with_tx(|tx| review::drop_note(tx, id))?;
+        Ok(())
     }
 
     fn version(&self, name: &str, version: &str) -> Result<ExtensionVersion, ExtError> {
@@ -664,10 +833,11 @@ impl ExtensionStore {
     fn sweep(&self) -> Result<(), ExtError> {
         let _w = self.lock();
         let (proposals, versions) = self.policy.with_tx(|tx| {
-            let ids = tx
-                .prepare("SELECT id FROM ext_proposals")?
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<HashSet<_>>>()?;
+            let ids = review::all(tx)?
+                .into_iter()
+                .filter(|r| r.kind == REVIEW_KIND)
+                .map(|r| r.id)
+                .collect::<HashSet<_>>();
             let versions = tx
                 .prepare("SELECT name, version FROM extensions")?
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?

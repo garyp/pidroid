@@ -13,7 +13,7 @@ import '../arrival_time.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
-import '../trusted/extension_card.dart';
+import '../trusted/review_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
 import 'feed_scroll.dart';
 import 'inline_surface.dart';
@@ -96,7 +96,7 @@ class _ConversationPageState extends State<ConversationPage> {
     loaded: false,
   );
   List<UiApproval> _approvals = const [];
-  List<UiExtensionProposal> _proposals = const [];
+  List<UiReview> _reviews = const [];
   String? _error;
   bool _loading = false;
 
@@ -190,7 +190,7 @@ class _ConversationPageState extends State<ConversationPage> {
         _gateway.inbox().listen(
           (i) => setState(() {
             _approvals = i.approvals;
-            _proposals = i.extensions;
+            _reviews = i.reviews;
           }),
           onError: (Object _) {},
         ),
@@ -357,6 +357,12 @@ class _ConversationPageState extends State<ConversationPage> {
         ext: item.ext,
         skill: item.skill,
         template: item.template,
+      );
+    }
+    if (item != null && item.kind == UiItemKind.note) {
+      return Center(
+        key: ValueKey(item.key),
+        child: Text(item.text, style: Theme.of(context).textTheme.bodySmall),
       );
     }
     if (item != null && item.kind == UiItemKind.thinking) {
@@ -561,19 +567,19 @@ class _ConversationPageState extends State<ConversationPage> {
         ),
       ),
     // The same card as in the Inbox; an answer in either place removes both.
-    for (final proposal in row.extensions)
+    for (final review in row.reviews)
       Padding(
-        key: ValueKey('extension:${proposal.id}'),
+        key: ValueKey('review:${review.id}'),
         padding: const EdgeInsets.only(top: 8),
-        child: ExtensionCard(
-          key: ValueKey(proposal.id),
-          proposal: proposal,
+        child: ReviewCard(
+          key: ValueKey(review.id),
+          review: review,
           gateway: _gateway,
           host: widget.host,
           held: _live.busy,
         ),
       ),
-    if (row.extensions.isNotEmpty && _live.busy)
+    if (row.reviews.isNotEmpty && _live.busy)
       const Padding(
         padding: EdgeInsets.only(top: 4),
         child: Text(heldCardLine),
@@ -607,7 +613,7 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (conv == null) return const SizedBox.shrink();
-    final overlaid = overlay(conv, _live, _approvals, _proposals);
+    final overlaid = overlay(conv, _live, _approvals, _reviews);
     final tracks = surfaceTracks(conv);
     final timedReplies = _timedReplies(overlaid);
     final status = theme.textTheme.bodySmall;

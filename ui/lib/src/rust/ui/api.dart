@@ -513,17 +513,10 @@ Future<void> grantFromNotice({
   required UiScope scope,
 }) => RustLib.instance.api.crateUiApiGrantFromNotice(id: id, scope: scope);
 
-/// Answers an extension proposal from its install card: `install` installs exactly the
-/// snapshot on the card and turns it on; otherwise it is rejected. Throws `failed` with the
-/// reason when the new version does not load (it stays installed but off; the previous version
-/// stays on), `invalid` for an unknown or answered proposal.
-Future<void> answerExtensionProposal({
-  required String id,
-  required bool install,
-}) => RustLib.instance.api.crateUiApiAnswerExtensionProposal(
-  id: id,
-  install: install,
-);
+/// Answers review `id`: `accept` applies exactly what its card showed and returns once it is being applied (the
+/// outcome shows on the card); otherwise the proposal is dismissed and the assistant that made it is told.
+Future<void> answerReview({required String id, required bool accept}) =>
+    RustLib.instance.api.crateUiApiAnswerReview(id: id, accept: accept);
 
 /// Answers the source-change card `id` (Inbox): `install` records the approval and the install path installs it;
 /// otherwise the change is dropped. Throws `invalid` with plain text for a card that was answered or replaced, or

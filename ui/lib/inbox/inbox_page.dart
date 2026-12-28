@@ -10,7 +10,7 @@ import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
-import '../trusted/extension_card.dart';
+import '../trusted/review_card.dart';
 import '../trusted/notice_card.dart';
 import '../trusted/skill_card.dart';
 import '../trusted/source_card.dart';
@@ -84,7 +84,7 @@ class _InboxPageState extends State<InboxPage> {
     if (inbox == null) return const SizedBox.shrink();
     if (inbox.approvals.isEmpty &&
         inbox.questions.isEmpty &&
-        inbox.extensions.isEmpty &&
+        inbox.reviews.isEmpty &&
         inbox.skills.isEmpty &&
         inbox.source == null &&
         inbox.notices.isEmpty) {
@@ -143,15 +143,15 @@ class _InboxPageState extends State<InboxPage> {
               ),
             ),
           ),
-        for (final p in inbox.extensions)
+        for (final p in inbox.reviews)
           Padding(
-            key: ValueKey('extension:${p.id}'),
+            key: ValueKey('review:${p.id}'),
             padding: const EdgeInsets.only(bottom: 12),
             child: _Entry(
               atMs: p.createdMs,
-              card: ExtensionCard(
+              card: ReviewCard(
                 key: ValueKey(p.id),
-                proposal: p,
+                review: p,
                 gateway: gateway,
                 host: widget.host,
               ),
