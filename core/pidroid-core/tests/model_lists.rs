@@ -1,7 +1,8 @@
 //! Background work of a conversation whose provider fetches its model list (the Tinfoil built-in, and at the end the
 //! provider of an installed extension): a scheduled run and a run resumed by a fresh start wait for the list, a failed
-//! fetch is tried again, and the list stored by an earlier start serves while the phone is offline. No Tinfoil enclave is attested here: a run that got past the model lookup ends with
-//! the enclave's error, one that did not with "is not available".
+//! fetch is tried again, and the list stored by an earlier start serves while the phone is offline. No Tinfoil enclave is
+//! attested here: a run that got past the model lookup ends with the enclave's error, one that did not with "is not
+//! available".
 
 use crate::common;
 
@@ -10,11 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{config_without_key, inline, install, script, test_config, within, TEST_KEY};
-use pidroid_core::agent::AgentConfig;
+use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{schedule_runs, schedules, Verb};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
+use pidroid_core::broker::{ApprovalAnswer, ApprovalId, GrantScope, GrantSpec};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::json;
 use test_support::{ScriptedServer, Step};
@@ -316,11 +317,19 @@ fn refusal() -> Vec<Step> {
     ]
 }
 
-/// A data directory with extension `acme` installed, whose conversation has a run on `ext-acme`'s model that a stop
-/// interrupted once `chat` was asked and `reached` held.
+/// How a run on `ext-acme`'s model stands when the app stops: its request to the model unanswered, or parked on the
+/// user.
+#[derive(PartialEq)]
+enum StoppedWhile {
+    Asking,
+    Parked,
+}
+
+/// A data directory with extension `acme` installed, whose conversation has a run on `ext-acme`'s model, answered with
+/// `chat`, that the app's stop interrupted.
 async fn interrupted_acme_run(
     chat: Vec<Step>,
-    reached: impl Fn(&App) -> bool,
+    stopped: StoppedWhile,
 ) -> (tempfile::TempDir, ScriptedServer) {
     let dir = tempfile::tempdir().unwrap();
     install(dir.path(), &[acme()]);
@@ -343,15 +352,21 @@ async fn interrupted_acme_run(
     .unwrap();
     let sender = app.clone();
     let send = tokio::spawn(async move { sender.submit_text("go on", vec![]).await });
-    within("request", async {
-        while asked(&first, CHAT) == 0 || !reached(&app) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    // The stop waits for calls in flight; this one could last as long as the run.
-    send.abort();
-    let _ = send.await;
+    if stopped == StoppedWhile::Parked {
+        // Answered once the calls are stored asleep, so the next start finds them so.
+        let sent = within("park", send).await.unwrap();
+        assert_eq!(sent.unwrap(), SubmitOutcome::Parked);
+    } else {
+        within("request", async {
+            while asked(&first, CHAT) == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        // The stop waits for calls in flight; this one would last as long as the run.
+        send.abort();
+        let _ = send.await;
+    }
     within("shutdown", app.shutdown()).await.unwrap();
     (dir, model)
 }
@@ -369,7 +384,7 @@ async fn a_resumed_run_waits_for_an_installed_extensions_model_list() {
         (true, vec![unavailable()]),
     ] {
         let hung = vec![Step::Sleep(Duration::from_secs(600)), Step::End];
-        let (dir, model) = interrupted_acme_run(hung, |_| true).await;
+        let (dir, model) = interrupted_acme_run(hung, StoppedWhile::Asking).await;
         if !stored {
             forget_lists(dir.path());
         }
@@ -381,43 +396,46 @@ async fn a_resumed_run_waits_for_an_installed_extensions_model_list() {
     }
 }
 
-/// The id of the approval card shown, if any.
-fn card(app: &App) -> Option<String> {
-    let inbox = app.watch_inbox().borrow().clone();
-    inbox.approvals.first().map(|a| a.id.clone())
-}
-
-/// A call parked on its card in a start whose list never came: the user's answer, given once the network is back, fetches
-/// the list before the run goes on.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_answer_waits_for_the_model_list() {
-    let arguments = json!({"path": "/files/notes.md", "content": "hi"}).to_string();
-    let call = json!({"index": 0, "id": "c1", "type": "function", "function": {"name": "write", "arguments": arguments}});
+/// A model's reply that calls `tools` (each a name and its arguments).
+fn calling(tools: &[(&str, serde_json::Value)]) -> Vec<Step> {
+    let calls: Vec<_> = tools
+        .iter()
+        .enumerate()
+        .map(|(i, (name, arguments))| {
+            json!({"index": i, "id": format!("c{i}"), "type": "function",
+                "function": {"name": name, "arguments": arguments.to_string()}})
+        })
+        .collect();
     let chunk = |delta: serde_json::Value, end: Option<&str>| {
         let choice = json!({"index": 0, "delta": delta, "finish_reason": end});
         let event = json!({"id": "1", "object": "chat.completion.chunk", "model": "m1", "choices": [choice]});
         Step::Chunk(format!("data: {event}\n\n").into())
     };
-    let chat = vec![
+    vec![
         Step::Status(200),
         Step::Header("content-type", "text/event-stream".into()),
-        chunk(json!({"role": "assistant", "tool_calls": [call]}), None),
+        chunk(json!({"role": "assistant", "tool_calls": calls}), None),
         chunk(json!({}), Some("tool_calls")),
         Step::Chunk("data: [DONE]\n\n".into()),
         Step::End,
-    ];
-    let (dir, model) = interrupted_acme_run(chat, |app| card(app).is_some()).await;
-    forget_lists(dir.path());
+    ]
+}
 
-    // A start's fetch and its four further tries.
+/// A start of `dir`, whose turn waits on the user, with a list that fails until a start's five tries are over. The start
+/// does not wait for that list: nothing can run before the user answers.
+async fn start_with_no_list(dir: &Path, model: &ScriptedServer) -> (Arc<App>, ScriptedServer) {
+    forget_lists(dir);
     let mut lists: Vec<_> = (0..5).map(|_| unavailable()).collect();
     lists.push(list(Duration::ZERO));
     let next = ScriptedServer::start(vec![(LIST_PATH, lists), (CHAT, vec![refusal()])]).await;
-    let app = start_acme(config_without_key(dir.path(), &model.origin()), &next).await;
+    let began = Instant::now();
+    let app = start_acme(config_without_key(dir, &model.origin()), &next).await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(8), "the start took {took:?}");
     // With the UI open the agent stays up while it waits on the user, so the answer reaches this same runtime.
     app.set_ui_visible(true);
     within("tries", async {
-        while asked(&next, LIST_PATH) < 5 || card(&app).is_none() {
+        while asked(&next, LIST_PATH) < 5 {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         // The fifth answer ends the tries.
@@ -425,14 +443,122 @@ async fn an_answer_waits_for_the_model_list() {
     })
     .await;
     assert_eq!(asked(&next, CHAT), 0);
-    let id = card(&app).unwrap();
+    (app, next)
+}
+
+fn write_call(path: &str) -> (&'static str, serde_json::Value) {
+    ("write", json!({"path": path, "content": "hi"}))
+}
+
+/// A call parked on its card in a start whose list never came: the user's answer, given once the network is back, fetches
+/// the list before the run goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_waits_for_the_model_list() {
+    let chat = calling(&[write_call("/files/notes.md")]);
+    let (dir, model) = interrupted_acme_run(chat, StoppedWhile::Parked).await;
+    let (app, _next) = start_with_no_list(dir.path(), &model).await;
+    let mut inbox = app.watch_inbox();
+    let shown = within("card", inbox.wait_for(|i| !i.approvals.is_empty()))
+        .await
+        .unwrap()
+        .clone();
+    let id = &shown.approvals[0].id;
     within(
         "answer",
-        app.answer_approval(&id, ApprovalAnswer::Allow(GrantScope::Once)),
+        app.answer_approval(id, ApprovalAnswer::Allow(GrantScope::Once)),
     )
     .await
     .unwrap();
     let error = first_error(&app).await;
     assert!(error.contains(ACME_REFUSAL), "{error}");
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The same for the answer to a question of `ask_user`, which wakes its call by another way.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_question_waits_for_the_model_list() {
+    let ask = json!({"question": "Which colour?", "options": ["red", "green"]});
+    let chat = calling(&[("ask_user", ask)]);
+    let (dir, model) = interrupted_acme_run(chat, StoppedWhile::Parked).await;
+    let (app, _next) = start_with_no_list(dir.path(), &model).await;
+    let mut inbox = app.watch_inbox();
+    let shown = within("question", inbox.wait_for(|i| !i.questions.is_empty()))
+        .await
+        .unwrap()
+        .clone();
+    let id = &shown.questions[0].input.run_id;
+    let choice = json!({"name": "choose", "context": {"index": 1}});
+    within("answer", app.answer_custom_input(id, 1, Some(choice)))
+        .await
+        .unwrap();
+    let error = first_error(&app).await;
+    assert!(error.contains(ACME_REFUSAL), "{error}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Answers recorded while no runtime ran share one wait in the next start, however many there are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_waits_once_for_all_its_answers() {
+    let paths = ["/files/a.md", "/files/b.md", "/files/c.md"];
+    let chat = calling(&paths.map(write_call));
+    let (dir, model) = interrupted_acme_run(chat, StoppedWhile::Parked).await;
+    let hung = || vec![Step::Sleep(Duration::from_secs(600)), Step::End];
+    let next = ScriptedServer::start(vec![(LIST_PATH, vec![hung()])]).await;
+    let app = start_acme(config_without_key(dir.path(), &model.origin()), &next).await;
+    let mut inbox = app.watch_inbox();
+    let shown = within(
+        "cards",
+        inbox.wait_for(|i| i.approvals.len() == paths.len()),
+    )
+    .await
+    .unwrap()
+    .clone();
+    let channel = app.with_agent(async |a| a.approvals()).await.unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    for card in &shown.approvals {
+        let id = ApprovalId(card.id.clone());
+        let answer = ApprovalAnswer::Allow(GrantScope::Once);
+        channel.answer(&id, answer).await.unwrap();
+    }
+    drop(channel);
+
+    forget_lists(dir.path());
+    let began = Instant::now();
+    let app = start_acme(config_without_key(dir.path(), &model.origin()), &next).await;
+    let took = began.elapsed();
+    assert!(took >= Duration::from_secs(9), "no wait: {took:?}");
+    assert!(
+        took < Duration::from_secs(19),
+        "more than one wait: {took:?}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Work the awake cap held waits for its model when the cap lifts: hours may have passed since the start's wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_held_by_the_awake_cap_waits_for_the_model_list() {
+    let hung = vec![Step::Sleep(Duration::from_secs(600)), Step::End];
+    let (dir, model) = interrupted_acme_run(hung, StoppedWhile::Asking).await;
+    forget_lists(dir.path());
+    let mut lists: Vec<_> = (0..5).map(|_| unavailable()).collect();
+    lists.push(list(Duration::ZERO));
+    let next = ScriptedServer::start(vec![(LIST_PATH, lists), (CHAT, vec![refusal()])]).await;
+    let mut cfg = config_without_key(dir.path(), &model.origin());
+    cfg.origin_rewrites.push((ACME.into(), next.origin()));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    agent.set_scheduling_paused(true).await.unwrap();
+    within("tries", async {
+        while asked(&next, LIST_PATH) < 5 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // The fifth answer ends the tries.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    })
+    .await;
+    assert_eq!(asked(&next, CHAT), 0);
+    agent.set_scheduling_paused(false).await.unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert!(asked(&next, CHAT) > 0);
+    within("shutdown", agent.close()).await.unwrap();
 }

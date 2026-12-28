@@ -580,6 +580,55 @@ test("a_store_that_fails_never_blocks_a_refresh", async () => {
   });
 });
 
+test("a_stored_entry_a_picker_could_not_show_counts_as_absent", async () => {
+  const db = memoryDb();
+  const { store } = m.createModelsStore(async () => db);
+  const chat = {
+    id: "a", name: "A", api: "openai-completions", provider: "ext-dyn", baseUrl: "https://a.test", reasoning: false, input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 4096, maxTokens: 1024,
+  };
+  const { reasoning: _r, maxTokens: _m, ...rest } = chat;
+  const classifier = { ...rest, id: "c", type: "classifier" };
+  const good = { models: [{ ...chat, searchPrice: 1, headers: { a: "b" } }, { ...chat, id: "b", type: "chat" }, classifier] };
+  await store.write("ext-dyn", good);
+  assert.deepEqual(await store.read("ext-dyn"), good);
+  const without = key => Object.fromEntries(Object.entries(chat).filter(([k]) => k !== key));
+  const bad = [
+    ...Object.keys(chat).map(without),
+    { ...chat, input: "text" },
+    { ...chat, input: [1] },
+    { ...chat, contextWindow: "4096" },
+    { ...chat, cost: { input: 0 } },
+    { ...chat, thinkingLevelMap: 7 },
+  ];
+  for (const model of bad) {
+    await store.write("ext-dyn", { models: [chat, model] });
+    assert.equal(await store.read("ext-dyn"), undefined, JSON.stringify(model));
+  }
+});
+
+test("a_store_that_did_not_open_is_opened_again", async () => {
+  const db = memoryDb();
+  let opens = 0;
+  let closed = 0;
+  const { store, close } = m.createModelsStore(async () => {
+    opens++;
+    if (opens === 1) throw new Error("busy");
+    if (opens === 2) return { ...db, exec: async () => Promise.reject(new Error("locked")), close: async () => void closed++ };
+    return { ...db, close: async () => void closed++ };
+  });
+  await logging(async () => {
+    assert.equal(await store.read("ext-dyn"), undefined);
+    assert.equal(await store.read("ext-dyn"), undefined);
+    assert.equal(closed, 1, "a database that could not be prepared is closed");
+  });
+  await store.write("ext-dyn", { models: [] });
+  assert.deepEqual(await store.read("ext-dyn"), { models: [] });
+  assert.equal(opens, 3);
+  await close();
+  assert.equal(closed, 2);
+});
+
 test("keyless_extension_provider_resolves_its_auth", async () => {
   const { set } = boot();
   const id = "ext-free";

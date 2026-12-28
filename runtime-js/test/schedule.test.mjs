@@ -764,6 +764,29 @@ test("a prompt waits for its conversation's model to be listed", () =>
     }
   }));
 
+test("a schedule cancelled or not opened ends without waiting for a model", () =>
+  withSession(async ({ create, say, advance, entries, harness, conversation, state }) => {
+    const waits = [];
+    m.bindModelWait({ waitForModel: async (...args) => (waits.push(args), false) });
+    m.bindHarness(harness);
+    try {
+      const onOpen = label => create({ label, after: "2h", message: "Ready?", prompt: "Plan my day", start: "on_open" });
+      const cancelled = await onOpen("Cancelled");
+      const unopened = await onOpen("Not opened");
+      await advance(AFTER_DUE, cancelled.taskId, inPhase("deliver"));
+      await settle(harness, unopened.taskId, inPhase("deliver"));
+      assert.equal(await harness.commit(tx => m.cancelSchedule(tx, conversation.id, cancelled, clock.t), ctx), true);
+      await settle(harness, cancelled.taskId, terminal);
+      await advance(DUE + 7 * 24 * HOUR + 60_000, unopened.taskId);
+      assert.deepEqual((await state()).items.map(i => i.note), ["cancelled by request", "not opened"]);
+      assert.deepEqual(waits, []);
+      assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    } finally {
+      m.bindHarness(undefined);
+      m.bindModelWait(undefined);
+    }
+  }));
+
 test("an on-time prompt does not mention lateness", () =>
   withSession(async ({ create, advance, entries, faux }) => {
     const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });

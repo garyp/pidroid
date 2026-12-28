@@ -271,26 +271,38 @@ export function waitingChanged(taskIds: unknown): void {
  * already updated in Rust (so a call it released is not counted as waiting on the user once the delivery returned:
  * Task 6 M1), then the approval signal to a call parked at its gate (`approvals.ts`). The wake is re-checked only once
  * the signal is in: read before it, the woken call would still be `sleeping` and the report would wait on the user.
- * The woken call's run goes on to a model request, so its model is waited for before the signal.
+ * The woken call's run goes on to a model request, so its model is waited for before the signal, unless
+ * `awaitPendingModels` waited for this answer already (`modelAwaited`).
  */
-export async function deliverApproval(taskId: string, approvalId: string, decision: "allow" | "deny", waiting?: unknown) {
+export async function deliverApproval(
+  taskId: string,
+  approvalId: string,
+  decision: "allow" | "deny",
+  waiting?: unknown,
+  modelAwaited?: boolean,
+) {
   if (waiting !== undefined) setWaitingTasks(waiting);
   try {
-    await awaitTaskModel(taskId);
+    if (modelAwaited !== true) await awaitTaskModel(taskId);
     return await deliverSignal(taskId, approvalId, decision);
   } finally {
     void recheckWake();
   }
 }
 
-/** Waits, up to `BACKGROUND_WAIT_MS`, for the model of the conversation task `taskId` belongs to. It never rejects. */
+/**
+ * Waits, up to `BACKGROUND_WAIT_MS`, for the model of the conversation of task `taskId`, which an answer is about to
+ * wake (`dueConversations`). It never rejects.
+ */
 async function awaitTaskModel(taskId: string): Promise<void> {
   const h = harness;
   if (h === undefined) return;
   try {
-    const { tasks } = await h.inspect(BACKGROUND_CONTEXT);
-    const id = tasks.find(({ record }) => String(record.id) === taskId)?.record.conversationId;
-    if (id !== undefined) await unlistedModel(h, id, BACKGROUND_WAIT_MS, BACKGROUND_CONTEXT);
+    const { tasks, ...rest } = await h.inspect(BACKGROUND_CONTEXT);
+    const task = tasks.filter(({ record }) => String(record.id) === taskId);
+    for (const id of dueConversations({ ...rest, tasks: task }, Date.now(), new Set([taskId]))) {
+      await unlistedModel(h, id, BACKGROUND_WAIT_MS, BACKGROUND_CONTEXT);
+    }
   } catch (e) {
     console.error(`pidroid: waiting for the model of task ${taskId}: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -467,6 +479,7 @@ const ROOT_ID = String(ROOT_CONVERSATION_ID);
 export async function boot(cfg: BootConfig): Promise<string | null> {
   if (harness) throw new Error("already booted");
   schedulingPaused = cfg.paused === true;
+  pendingModelsAwaited = false;
   wakeRecheckMs = cfg.wakeRecheckMs ?? WAKE_RECHECK_MS;
   // Every shipped built-in and every saved custom provider, usable or not (spec "Registration"); Rust's admission
   // checks and egress decide what is used.
@@ -795,16 +808,22 @@ async function checkModel(conversation: Conversation): Promise<void> {
   if (missing !== undefined) throw new Error(`ModelUnavailable: ${missing}`);
 }
 
+/** Whether `awaitPendingModels` has run since the runtime booted or the awake cap last paused it. */
+let pendingModelsAwaited = false;
+
 /**
- * Waits, up to `BACKGROUND_WAIT_MS`, for the models of the conversations with work left by an earlier runtime or due
- * now. Rust calls it once per runtime, after the extensions load and before anything can enable Durable's scheduling
- * (`finish_parts`): Durable has no hook before it looks up a run's model. Work whose model is still missing then runs
- * and ends `no_model`, which the user can retry.
+ * Waits, up to `BACKGROUND_WAIT_MS` for all of them together, for the models of the conversations with work that is
+ * ready to run (`dueConversations`), and of the tasks `answered`, whose answers Rust delivers next. Durable has no hook
+ * before it looks up a run's model, so this runs before scheduling is enabled: Rust calls it once per start, after the
+ * extensions load (`finish_parts`), and `resume` when the awake cap lifts. After a Stop that had to restart the runtime,
+ * the stopped conversation's abort has enabled scheduling already (`abortAfterDiscard`), so the other conversations' work
+ * does not wait there. Work whose model is still missing runs and ends `no_model`, which the user can retry.
  */
-export async function awaitPendingModels(): Promise<void> {
+export async function awaitPendingModels(answered: readonly string[] = []): Promise<void> {
   const { harness } = booted();
-  const due = dueConversations(await harness.inspect(BACKGROUND_CONTEXT), Date.now());
+  const due = dueConversations(await harness.inspect(BACKGROUND_CONTEXT), Date.now(), new Set(answered));
   await Promise.all([...due].map(id => unlistedModel(harness, id, BACKGROUND_WAIT_MS, BACKGROUND_CONTEXT)));
+  pendingModelsAwaited = true;
 }
 
 /**
@@ -1321,10 +1340,11 @@ export async function runExtension(
  * Delivers the answer to run `taskId`'s dialog `n` (src/runs' `answerRun`): `action` is the tapped component's action
  * (`{name, context}`), or `null` for a cancel. Rust checked that the dialog is the one its conversation shows. Returns
  * Durable's result (`delivered`, `duplicate`, `closed`, `not_found`). A delivery wakes the run, so it starts the
- * scheduler, as a submit does.
+ * scheduler, as a submit does. The task may be a tool call (`ask_user`), whose turn goes on to a model request: its model
+ * is waited for first, as for an approval (`deliverApproval`).
  */
-export async function answerRun(taskId: string, n: number, action: unknown): Promise<string> {
-  const { harness } = booted();
+export async function answerRun(taskId: string, n: number, action: unknown, modelAwaited?: boolean): Promise<string> {
+  booted();
   const id = Number(taskId);
   if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid: a run's task id is a positive integer");
   let answer: { value?: { name: string; context: Record<string, unknown> }; cancelled: boolean } = { cancelled: true };
@@ -1334,6 +1354,8 @@ export async function answerRun(taskId: string, n: number, action: unknown): Pro
     const context = a.context !== null && typeof a.context === "object" && !Array.isArray(a.context) ? a.context : {};
     answer = { value: { name: a.name, context: context as Record<string, unknown> }, cancelled: false };
   }
+  if (modelAwaited !== true) await awaitTaskModel(String(id));
+  const { harness } = booted();
   const result = await answerRunTask(harness, id as TaskId, n, answer);
   harness.resume();
   return result;
@@ -1526,6 +1548,11 @@ export async function resume(): Promise<ReportedWake> {
   const { harness } = booted();
   // Paused by the awake cap: refused; what the Harness needs is answered as it stands.
   if (schedulingPaused) return (await recheckWake()) ?? plainReport(harness.wake());
+  // The cap has just lifted: work it held for hours may meet a model list that never came.
+  if (!pendingModelsAwaited) {
+    await awaitPendingModels();
+    if (schedulingPaused) return (await recheckWake()) ?? plainReport(harness.wake());
+  }
   harness.resume();
   const park = nextPark();
   let stopWaiting = () => {};
@@ -1555,6 +1582,7 @@ export async function resume(): Promise<ReportedWake> {
  */
 export function setPaused(paused: boolean): void {
   schedulingPaused = paused;
+  if (paused) pendingModelsAwaited = false;
   armWakeTimer(harness?.wake().at);
 }
 

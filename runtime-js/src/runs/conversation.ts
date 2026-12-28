@@ -54,12 +54,13 @@ export type Conversation = { submit(draft: SubmissionDraft, context: Context): P
  * a rerun's), and `send` is `ctx.sendUserMessage`. Each opens the conversation's handle on first use. `send` runs on
  * the handler's `context`; the row is written on the pass's `rowContext`, which the handler's end does not cancel, so
  * a row whose write started (the run asked) lands even when the handler returns at once after the answer. `written()`
- * is the row's write once started.
+ * is the row's write once started. A message that starts a turn first waits for `modelListed`, once per pass.
  */
 export function conversationCalls(
   taskId: string,
   request: RunRequest,
   open: () => Promise<Conversation | undefined>,
+  modelListed: () => Promise<unknown>,
   context: Context,
   rowContext: Context,
 ) {
@@ -83,6 +84,7 @@ export function conversationCalls(
         e => console.warn(`pidroid: run ${taskId}'s row was not written: ${e instanceof Error ? e.message : String(e)}`),
       ));
   let sent = 0;
+  let listed: Promise<unknown> | undefined;
   const send = async (text: string, opts?: SendUserMessageOptions): Promise<void> => {
     if (typeof text !== "string") throw new Error("invalid: sendUserMessage takes a string");
     const deliverAs = opts?.deliverAs ?? "followUp";
@@ -101,6 +103,8 @@ export function conversationCalls(
       );
       return;
     }
+    // Whatever the wait finds, the message goes: a run that ends for want of its model can be retried.
+    await (listed ??= modelListed());
     const entry = { kind: UserEntry.kind, data: from };
     await c.submit({ type: "input", content: text, requestId, whenBusy: deliverAs, entry }, context);
   };

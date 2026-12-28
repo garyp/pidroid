@@ -242,12 +242,15 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
       const handle = await runtime.conversation(runtime.conversationId, context);
       const { lateMs } = task.state.checkpoint;
       const late = lateMs === undefined ? undefined : await localText(input.dueAt);
+      const cancelled = wake?.reason === "signal" && wake.signal === Cancel.name;
       // Whatever the wait finds, the prompt goes: a run that ends for want of its model is in the conversation to retry.
-      await unlistedModel(runtime, runtime.conversationId, BACKGROUND_WAIT_MS, context);
+      if (!cancelled && wake?.reason !== "expired") {
+        await unlistedModel(runtime, runtime.conversationId, BACKGROUND_WAIT_MS, context);
+      }
       await runtime.commit(async tx => {
         const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
         if (item?.status !== "pending" && item?.status !== "waiting") return ended(item);
-        if (wake?.reason === "signal" && wake.signal === Cancel.name) {
+        if (cancelled) {
           return { status: "terminal", outcome: { status: "aborted", reason: "cancelled" } };
         }
         const now = runtime.now();

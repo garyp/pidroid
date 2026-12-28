@@ -2,7 +2,7 @@
 id: pid-i1eq
 status: open
 deps: []
-links: [pid-dkf3]
+links: [pid-dkf3, pid-ditc]
 created: 2026-12-28T12:03:15Z
 type: feature
 priority: 2

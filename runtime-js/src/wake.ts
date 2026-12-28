@@ -100,16 +100,40 @@ export function alarmAt(inspection: HarnessInspection): number | null {
   return earliest;
 }
 
+/** Task kinds that wait for their conversation's model themselves, just before they send it a message. */
+const SELF_WAITING_TASKS: ReadonlySet<string> = new Set(["pidroid.schedule", EXT_RUN_TASK]);
+
 /**
- * The conversations with work that runs, or may start a model request, soon after scheduling starts: those of every live
- * task except one asleep until a signal or past the grace window. A turn parked on a card counts through its generation,
- * which waits on the parked call.
+ * Whether `record` is a tool call parked at its gate until an answer. Every `Harness.open` wakes such a call to ask its
+ * gate again (`dist/harness/tool.js` `gatedCall`), so `inspect()` shows it `pending` before scheduling starts, but it
+ * goes straight back to its card.
  */
-export function dueConversations(inspection: HarnessInspection, now: number): Set<ConversationId> {
-  const due = inspection.tasks.filter(
-    ({ state }) => state.kind !== "sleeping" || (state.until !== undefined && state.until - now <= GRACE_MS),
-  );
-  return new Set(due.flatMap(({ record }) => (record.conversationId === undefined ? [] : [record.conversationId])));
+function parkedAtGate(record: TaskInspection["record"]): boolean {
+  const state = record.state as { status: string; until?: number; checkpoint?: { phase?: unknown } };
+  return record.kind === TOOL_TASK && state.status === "sleeping" && state.until === undefined && state.checkpoint?.phase === "call";
+}
+
+/**
+ * The conversations with work that may start a model request as soon as scheduling starts: those of every task that is
+ * ready, running, or asleep until within the grace window, and of the tasks `answered`, whose answer is about to be
+ * delivered. A task that waits on others counts through those, so a turn parked on a card or a question does not: its
+ * answer waits for the model. Nor do `SELF_WAITING_TASKS`.
+ */
+export function dueConversations(
+  inspection: HarnessInspection,
+  now: number,
+  answered: ReadonlySet<string> = new Set(),
+): Set<ConversationId> {
+  const due = new Set<ConversationId>();
+  for (const { record, state } of inspection.tasks) {
+    if (record.conversationId === undefined || SELF_WAITING_TASKS.has(record.kind)) continue;
+    const ready =
+      (state.kind === "pending" && !parkedAtGate(record)) ||
+      state.kind === "running" ||
+      (state.kind === "sleeping" && state.until !== undefined && state.until - now <= GRACE_MS);
+    if (ready || answered.has(String(record.id))) due.add(record.conversationId);
+  }
+  return due;
 }
 
 /** A task as `waitsOnUser` reads it: `String(id)` (as the broker names it) and its inspection state. */
