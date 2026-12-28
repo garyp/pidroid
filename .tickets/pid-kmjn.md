@@ -24,3 +24,7 @@ The three numbers recorded from an emulator against their limits, with a yes or 
 **2026-12-28T19:10:00Z**
 
 2026-12-28: changed from a trial on the owner's phone with a special build to this measurement. The owner asked why a phone trial was needed when code mode already runs a second JavaScript process (relayed by the architect, who agreed with the coordinator to replace it). The owner tag is removed.
+
+**2026-12-28T19:11:23Z**
+
+2026-12-28, from the design's reviewer (spec section 6 step 0b, already in the committed spec): use a release build; load a bundle of about the size the policy code will be (generated code is enough), because the script process starts nearly empty and would look too good; measure the start both cold and right after a kill; report the slowest 5% as well as the median. A phone check follows if a time is over a quarter of its limit, or memory over half its limit (this replaces 'over half' for the two times).
