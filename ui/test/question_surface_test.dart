@@ -2,6 +2,7 @@
 // strictly than the runtime does.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pidroid/catalog.dart';
 import 'package:pidroid/conversation/ui_slots.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
@@ -46,6 +47,13 @@ void main() {
       ),
     );
     expect(send().onPressed, isNull);
+    // A disabled button's label is greyed with its border.
+    Opacity label() => tester.widget<Opacity>(
+      find
+          .ancestor(of: find.text('Send'), matching: find.byType(Opacity))
+          .first,
+    );
+    expect(label().opacity, disabledLabelOpacity);
     await tester.enterText(find.byType(TextField), '  ');
     await tester.pump();
     expect(send().onPressed, isNull);
@@ -53,5 +61,6 @@ void main() {
     await tester.enterText(find.byType(TextField), 'blue');
     await tester.pump();
     expect(send().onPressed, isNotNull);
+    expect(label().opacity, 1);
   });
 }

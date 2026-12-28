@@ -15,6 +15,7 @@ class AgentContentFrame extends StatefulWidget {
     required this.child,
     this.capped = true,
     this.padding = defaultPadding,
+    this.alwaysShowScrollbar = false,
   });
 
   static const defaultPadding = EdgeInsets.all(8);
@@ -23,6 +24,9 @@ class AgentContentFrame extends StatefulWidget {
   final EdgeInsets padding;
 
   final Widget child;
+
+  /// Whether the scrollbar of a [capped] box whose content overflows shows before any scroll.
+  final bool alwaysShowScrollbar;
 
   /// Whether the height is capped and the content scrolls inside the box.
   final bool capped;
@@ -63,6 +67,7 @@ class _AgentContentFrameState extends State<AgentContentFrame> {
                 borderRadius: radius,
                 child: Scrollbar(
                   controller: _scroll,
+                  thumbVisibility: widget.alwaysShowScrollbar,
                   child: SingleChildScrollView(
                     controller: _scroll,
                     padding: widget.padding,

@@ -13,11 +13,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{inline, install, script, test_config, within};
-use pidroid_core::agent::SubmitOutcome;
+use pidroid_core::agent::{BootGate, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Defaults;
 use pidroid_core::broker::{ApprovalAnswer, Broker, GrantScope, ManualClock};
-use pidroid_core::ext::ExtTools;
+use pidroid_core::datadir::DataDir;
+use pidroid_core::ext::{ExtTools, ExtensionStore};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
@@ -600,6 +601,14 @@ fn waiting(dir: &Path) -> i64 {
         |r| r.get(0),
     )
     .unwrap()
+}
+
+/// Sets the tests stamp of the installed `name` 1.0.0 (no agent running).
+fn set_tests_stamp(dir: &Path, name: &str, stamp: &str) {
+    let data = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+    let store = ExtensionStore::new(data, policy).unwrap();
+    store.set_tests_stamp(name, "1.0.0", stamp).unwrap();
 }
 
 /// The stored runs.
@@ -1689,6 +1698,235 @@ async fn a_question_with_no_stored_dialog_is_dismissed_at_start() {
     let app = running(dir.path(), &server).await;
     let got = told(&server).await;
     assert!(got.contains("The user dismissed the question."), "{got}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Extension `quiz`, whose `quiz` tool asks one question as an installed extension's tool does,
+/// and reports which button was tapped.
+fn quiz() -> pidroid_core::ext::Snapshot {
+    let mut snap = inline(
+        "quiz",
+        r#"import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+import { ask } from "pidroid:ui";
+const surface = {
+  components: [
+    { id: "root", component: "Button", child: "label", action: { event: { name: "choose", context: { index: 1 } } } },
+    { id: "label", component: "Text", text: "Go" },
+  ],
+};
+export const E = defineExtension({ name: "quiz", tools: [defineTool({
+  name: "quiz",
+  description: "Asks",
+  parameters: obj({}),
+  replay: "safe",
+  execute: async (_args, api, context) => {
+    const asked = await ask(surface, {}, api, context);
+    if (asked.park) return asked.park;
+    const text = asked.answer ? `picked ${asked.answer.context.index}` : "no answer";
+    return { output: [{ type: "text", text }] };
+  },
+})] });
+"#,
+    );
+    // An installed version is re-tested after an app update, which needs a test case.
+    snap.files.insert(
+        "test.ts".into(),
+        br#"import { describe, expect, it } from "vitest";
+import { E } from "./index.ts";
+describe("quiz", () => {
+  it("has its tool", () => expect(E.name).toBe("quiz"));
+});
+"#
+        .to_vec(),
+    );
+    snap
+}
+
+/// A model that makes `calls` in one response and then answers.
+async fn calling(calls: &[(&str, Value)]) -> ScriptedServer {
+    let calls = common::tool_calls_sse(calls);
+    ScriptedServer::start(vec![("/v1/messages", vec![script(&calls), script(HELLO)])]).await
+}
+
+/// An installed extension's tool asks under its own name: a manifest cannot give it another
+/// (`pidroid.askerName` is the built-ins' alone).
+#[tokio::test]
+async fn an_installed_extension_asks_under_its_own_name() {
+    let mut named = quiz();
+    let mut pkg: Value = serde_json::from_slice(&named.files["package.json"]).unwrap();
+    pkg["pidroid"]["askerName"] = "Assistant".into();
+    named
+        .files
+        .insert("package.json".into(), serde_json::to_vec(&pkg).unwrap());
+    let refused = tempfile::tempdir().unwrap();
+    let data = Arc::new(DataDir::open(refused.path().to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+    let store = ExtensionStore::new(data, policy).unwrap();
+    let err = store
+        .stage(&named, "{}", &pidroid_core::ext::api_stamp())
+        .unwrap_err();
+    assert!(err.to_string().contains("pidroid.askerName"), "{err}");
+
+    let server = calling(&[("quiz", json!({}))]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[quiz()]);
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    assert_eq!(question.ext, "quiz");
+    assert_eq!(question.asker, "quiz");
+    within(
+        "answer",
+        app.answer_custom_input(&question.run_id, 1, choose(1)),
+    )
+    .await
+    .unwrap();
+    assert!(told(&server).await.contains("picked 1"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Turning an extension off, or making another version active, while its question waits
+/// cancels the question, and the model is told there was no answer.
+#[tokio::test]
+async fn turning_off_or_updating_an_extension_cancels_its_question() {
+    for update in [false, true] {
+        let server = calling(&[("quiz", json!({}))]).await;
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), &[at_version(quiz(), "1.0.1"), quiz()]);
+        let app = running(dir.path(), &server).await;
+        asked(dir.path(), &app).await;
+        within(
+            "change",
+            app.with_agent_reopened(async |a| {
+                if update {
+                    a.activate("quiz", "1.0.1").await
+                } else {
+                    a.deactivate("quiz").await
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(shown(dir.path()), None, "update: {update}");
+        let got = told(&server).await;
+        assert!(!got.contains("picked"), "update: {update}: {got}");
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+}
+
+/// After an app update an installed extension loads only once its tests pass again. An answer
+/// given before that is refused and the question stays, so it is not lost.
+#[tokio::test]
+async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
+    let server = calling(&[("quiz", json!({}))]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[quiz()]);
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+
+    // The update: the version's tests passed against other packages.
+    set_tests_stamp(dir.path(), "quiz", "old");
+    let gate = BootGate::default();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_ext_tests_hold = Some(gate.clone());
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    // The user is looking at the question, so the agent stays open.
+    app.set_ui_visible(true);
+    within("the held re-test", gate.reached.notified()).await;
+
+    let early = app
+        .answer_custom_input(&question.run_id, 1, choose(1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        early.to_string(),
+        "quiz isn't loaded yet. Try again in a moment."
+    );
+    assert_eq!(shown(dir.path()), Some(question.clone()));
+
+    gate.release.notify_one();
+    within("the re-test", async {
+        while let Err(e) = app
+            .answer_custom_input(&question.run_id, 1, choose(1))
+            .await
+        {
+            assert!(e.to_string().contains("loaded yet"), "{e}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(told(&server).await.contains("picked 1"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A script's call of `ask_user` asks and gets the answer.
+#[tokio::test]
+async fn ask_user_from_codemode() {
+    let server = calling(&[(
+        "codemode",
+        json!({"code": "const r = await tools.ask_user({question: \"Which colour?\", options: [\"red\", \"green\"]}); text(r);"}),
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    assert_eq!(question.asker, "Assistant");
+    within(
+        "answer",
+        app.answer_custom_input(&question.run_id, 1, choose(1)),
+    )
+    .await
+    .unwrap();
+    let got = told(&server).await;
+    assert!(got.contains("The user answered: green"), "{got}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Two questions asked in one response show one at a time, and each call gets its own answer.
+#[tokio::test]
+async fn parallel_questions_are_answered_one_at_a_time() {
+    let server = calling(&[
+        (
+            "ask_user",
+            json!({"question": "Which colour?", "options": ["red", "green"]}),
+        ),
+        (
+            "ask_user",
+            json!({"question": "Which size?", "options": ["small", "large"]}),
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let first = asked(dir.path(), &app).await;
+    within("both waiting", async {
+        while waiting(dir.path()) < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let index = |q: &UiCustomInput| u32::from(q.components_json.contains("Which size?"));
+    within(
+        "first answer",
+        app.answer_custom_input(&first.run_id, 1, choose(index(&first))),
+    )
+    .await
+    .unwrap();
+    let second = shows(dir.path(), 1).await;
+    assert_ne!(second.run_id, first.run_id);
+    within(
+        "second answer",
+        app.answer_custom_input(&second.run_id, 1, choose(index(&second))),
+    )
+    .await
+    .unwrap();
+    let got = told(&server).await;
+    assert!(got.contains("The user answered: red"), "{got}");
+    assert!(got.contains("The user answered: large"), "{got}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

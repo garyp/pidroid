@@ -326,6 +326,11 @@ impl RunRoutes {
         })
     }
 
+    /// The extension of the run or tool call stored under task `task_id`.
+    pub(crate) fn ext_of(&self, task_id: &str) -> Result<Option<String>, PolicyError> {
+        Ok(self.stored(task_id)?.map(|(r, _)| r.ext))
+    }
+
     /// The extension run task `task_id` is bound to, if it is live; `None` for a tool call.
     pub fn run(&self, task_id: &str) -> Result<Option<RunRecord>, PolicyError> {
         Ok(self

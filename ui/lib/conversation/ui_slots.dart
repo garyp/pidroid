@@ -17,6 +17,11 @@ const slotSurfaceMaxHeight = 160.0;
 /// body's height ([UiCustomInputView.room]) a run's dialog may take.
 const slotStackMaxFraction = 0.4;
 
+/// The share of the room a [UiCustomInputView] takes at most. It stands in for the composer and
+/// waits on the user, so it gets more than the slots: a question with a few choices and a text
+/// field fits without scrolling.
+const customInputMaxFraction = 0.5;
+
 /// Below this height a [UiCustomInputView] scrolls whole, header included, rather than keep
 /// its header over a scrolling frame.
 const customInputSplitMinHeight = 120.0;
@@ -287,7 +292,7 @@ class UiCustomInputView extends StatelessWidget {
 
   /// The height the screen has for the chat, the composer and their slots (the Scaffold's
   /// body, which shrinks while the keyboard is up). The dialog takes at most
-  /// [slotStackMaxFraction] of it.
+  /// [customInputMaxFraction] of it.
   final double room;
 
   void _openModelPicker(BuildContext context) {
@@ -305,7 +310,7 @@ class UiCustomInputView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final title = input.title;
-    final cap = room * slotStackMaxFraction;
+    final cap = room * customInputMaxFraction;
     final header = Row(
       children: [
         Expanded(
@@ -330,6 +335,8 @@ class UiCustomInputView extends StatelessWidget {
     );
     Widget frame({required bool capped}) => AgentContentFrame(
       capped: capped,
+      // A choice or Send below the fold must not look like the end of the question.
+      alwaysShowScrollbar: true,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
