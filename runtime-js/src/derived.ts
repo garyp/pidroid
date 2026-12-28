@@ -9,6 +9,14 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import config from "../build-config.json";
 import { extensionObjectOf } from "./extension-shape.js";
+import type { BuiltinManifest } from "./core/install.ts";
+import calendarPkg from "./builtins/calendar/package.json";
+import devicePkg from "./builtins/device/package.json";
+import gitPkg from "./builtins/git/package.json";
+import githubPkg from "./builtins/github/package.json";
+import pastConversationsPkg from "./builtins/past-conversations/package.json";
+import ticketsPkg from "./builtins/tickets/package.json";
+import tinfoilPkg from "./builtins/tinfoil/package.json";
 import { testModules } from "./ext-test.ts";
 import { virtualModules } from "./virtual-modules.ts";
 import { A2ui } from "./core/a2ui/index.ts";
@@ -77,6 +85,20 @@ export const BUILTINS: Record<string, unknown> = {
   "web-fetch": WebFetch,
   "past-conversations": pastConversations,
   "working-folder": WorkingFolder,
+};
+
+/**
+ * The `package.json` of each built-in that cannot be installed without it (`installBuiltin`): one with computed
+ * permissions (`pidroid.declares`) or providers (`pidroid.providers`).
+ */
+export const BUILTIN_PACKAGES: Record<string, BuiltinManifest> = {
+  calendar: calendarPkg,
+  device: devicePkg,
+  git: gitPkg,
+  github: githubPkg,
+  "past-conversations": pastConversationsPkg,
+  tickets: ticketsPkg,
+  tinfoil: tinfoilPkg,
 };
 
 export type DerivedDescription = {
