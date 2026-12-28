@@ -2089,7 +2089,7 @@ mod tests {
             }
             e
         };
-        let pi = "Provider is not configured: anthropic";
+        let pi = "Provider is not configured: a";
         let failure = format!("model_error: {pi}");
         let row = "No model provider is set up, so this didn't run. Add one in Settings.";
 
