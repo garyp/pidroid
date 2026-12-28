@@ -228,9 +228,10 @@ part can only be run when pid-a55s exists; until then the test extension stands 
 
 ## 10. For the owner
 
-1. Do you accept this design? pid-h045 asks for it. The new surface in section 7 is information.
-2. Should extensions' settings be one list under Settings → Extensions (recommended, and what P1 says), or each a
-   row at the top level of Settings?
+Nothing is waiting on him: the build is 2.6.0 work, and the new surface in section 7 reaches him as information.
+
+**Where pages are listed:** one list under Settings → Extensions, as P1 says, not a row each at the top level of
+Settings. The project coordinator chose it (2026-12-28), not the owner; it is easy to change before the build.
 
 ## 11. Not verified
 

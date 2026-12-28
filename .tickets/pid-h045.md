@@ -29,4 +29,4 @@ Requirements and a design accepted by the owner; then build tickets.
 
 **2026-12-28T19:47:39Z**
 
-2026-12-28: design written and reviewed by the software architect: docs/superpowers/specs/2026-12-28-extension-settings-pages-design.md. Waiting for the owner's acceptance (section 10); build tickets for steps 1 and 2 follow it.
+2026-12-28: design written and reviewed by the software architect: docs/superpowers/specs/2026-12-28-extension-settings-pages-design.md. The coordinator chose one list under Settings > Extensions (section 10). Build tickets for steps 1 and 2 are for 2.6.0 planning.
