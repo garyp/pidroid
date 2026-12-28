@@ -17,3 +17,9 @@ Owner, 2026-12-28: "what is askerName for?" It is a package.json key only the bu
 
 The key is gone; a built-in question and an installed extension's question both show the right header on an emulator; product review of the header wording.
 
+
+## Notes
+
+**2026-12-28T12:25:15Z**
+
+Implemented on claude/project-thread-rxu9pv. A built-in tool's question: 'Assistant asks' / 'Assistant has a question'. An installed one: 'Assistant (<name> extension) asks' / '... has a question'. A command or tap dialog: '<name> asks'. Waiting on code review and product review of the wording.
