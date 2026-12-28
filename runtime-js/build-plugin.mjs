@@ -142,6 +142,74 @@ export async function checkPublicImports(dir) {
   }
 }
 
+/**
+ * What a built-in still imports from outside its folder, types included, as paths from `src/`, by file under
+ * `src/builtins`. A built-in stands alone (owner decision 35), so the list only shrinks: an entry goes when its import
+ * does, and nothing is added.
+ */
+export const OUTSIDE_IMPORTS = {
+  "calendar/index.ts": ["approvals.ts", "device-tool.ts"],
+  "device/index.ts": ["approvals.ts", "device-tool.ts", "vfs-env.ts"],
+  "tickets/index.ts": ["approvals.ts"],
+};
+
+/** Every module specifier and reference directive in `source`, the text of `file`, type positions included. */
+function specifiers(ts, file, source) {
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  // A reference path is relative to the file even when it does not start with ".".
+  const found = [
+    ...parsed.referencedFiles.map(f => (/^(\.|\/|file:)/.test(f.fileName) ? f.fileName : `./${f.fileName}`)),
+    ...parsed.typeReferenceDirectives.map(f => f.fileName),
+  ];
+  const add = node => {
+    if (node && ts.isStringLiteralLike(node)) found.push(node.text);
+  };
+  const visit = node => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) add(node.moduleSpecifier);
+    else if (ts.isExternalModuleReference(node)) add(node.expression);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal);
+    else if (ts.isModuleDeclaration(node)) add(node.name);
+    else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require")) add(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parsed);
+  return found;
+}
+
+/**
+ * Fails, naming each, unless the sources under `dir` (`src/builtins`) import only packages, `pidroid:*` modules and
+ * files of their own built-in's folder, apart from `allowed`, and unless everything in `allowed` is still imported.
+ * Type imports count, which is why this reads the sources: the bundler erases them before `checkPublicImports` sees
+ * the module graph.
+ */
+export async function checkBuiltinImports(dir = path.join(HERE, "src/builtins"), allowed = OUTSIDE_IMPORTS) {
+  const { default: ts } = await import("typescript");
+  const found = new Set();
+  for (const file of fs.readdirSync(dir, { recursive: true }).filter(f => /\.[cm]?[jt]sx?$/.test(f))) {
+    const at = file.split(path.sep).join("/");
+    const own = `src/builtins/${at.split("/")[0]}/`;
+    for (const spec of specifiers(ts, at, fs.readFileSync(path.join(dir, file), "utf8"))) {
+      if (!/^(\.|\/|file:)/.test(spec)) continue;
+      const relative = spec.startsWith(".");
+      const target = relative ? path.posix.join("src/builtins", path.posix.dirname(at), spec) : spec;
+      // `..` from a subfolder names the folder itself: its index.
+      if (relative && `${target}/`.startsWith(own)) continue;
+      found.add(`${at} ${relative ? path.posix.relative("src", target) : target}`);
+    }
+  }
+  const listed = new Set(Object.entries(allowed).flatMap(([file, targets]) => targets.map(t => `${file} ${t}`)));
+  const errors = [
+    ...[...found].filter(f => !listed.has(f)).map(f => f.replace(" ", " imports ")),
+    ...[...listed].filter(f => !found.has(f)).map(f => `${f.replace(" ", " no longer imports ")}: remove it from OUTSIDE_IMPORTS`),
+  ];
+  if (errors.length > 0) {
+    throw new Error(`a built-in imports only its own folder, packages and pidroid:* modules:\n${errors.sort().join("\n")}`);
+  }
+}
+
 /** The built-in directories under `roots` (a directory, or several), sorted by name. */
 function builtinDirs(roots) {
   return [roots]

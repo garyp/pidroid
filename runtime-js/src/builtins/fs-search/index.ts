@@ -17,10 +17,10 @@
 // `listDir` instead: the same 50,000-entry bound, no gitignore.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
-import type { ExecutionEnv, FileError, FileListEntry, FileListing, ListFilesOptions, Result } from "@earendil-works/pi-durable/env";
+import type { ExecutionEnv, FileError, FileListEntry, FileListing, Result } from "@earendil-works/pi-durable/env";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import type { GrepFileLine, GrepFileOptions, GrepFileResult } from "../../vfs-env.ts";
+import type { GrepFileLine, SearchEnv } from "pidroid:files";
 import { DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, OutputBuffer, limitLine } from "./search.ts";
 
 /** The most matches one `grep` returns, whatever `limit` asks (Rust's `MAX_GREP_MATCHES`). */
@@ -34,13 +34,6 @@ const LS_DEFAULT_LIMIT = 500;
 const MAX_CONTEXT = 100;
 
 const outputLimits = { maxBytes: DEFAULT_MAX_BYTES };
-
-/** An environment that searches files and matches globs in Rust (`VfsExecutionEnv`). */
-type SearchEnv = ExecutionEnv & {
-  grepFile(path: string, options: GrepFileOptions, context: Context): Promise<Result<GrepFileResult, FileError>>;
-  globMatch(glob: string, paths: string[], context: Context): Promise<Result<boolean[], FileError>>;
-  listFiles(path: string, options: (ListFilesOptions & { glob?: string }) | undefined, context: Context): Promise<Result<FileListing, FileError>>;
-};
 
 /** The call's environment (as pi-durable's `requireEnv`, `dist/tools/env.js`). */
 function requireEnv(api: ToolExecutionApi): ExecutionEnv {
