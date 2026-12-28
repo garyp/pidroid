@@ -143,13 +143,12 @@ async fn check_interface_version(rt: &dyn AgentRuntime, module: &str) -> Result<
 
 /// Loaded after the bundle: whether the bundle took the raw host functions off `globalThis`
 /// (`runtime-js/src/host.ts` captures and deletes `__host` as it loads) and registered the fetch
-/// shim's call lookup (`runtime-js/src/approvals.ts`; the setter deletes itself). `host.ts` takes
-/// the shim's `__pidroidTakeBody` too. Nothing loaded
+/// shim's call lookup (`runtime-js/src/approvals.ts`; the setter deletes itself). Nothing loaded
 /// later, extensions included, can then reach the host except through the bundle's own modules,
 /// or set the lookup.
 const HOST_CHECK: (&str, &str) = (
     "pidroid-host-check",
-    "export function gone() { return !(\"__host\" in globalThis) && !(\"__pidroidSetCallLookup\" in globalThis) && !(\"__pidroidTakeBody\" in globalThis); }",
+    "export function gone() { return !(\"__host\" in globalThis) && !(\"__pidroidSetCallLookup\" in globalThis); }",
 );
 /// Test-hooks builds only: loaded before the bundle, it keeps the raw host table in a module
 /// binding that [`Agent::debug_eval`] probes import as `__host`. Never a global after boot.
@@ -4988,11 +4987,6 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
     host.extend(vfs.clone().host_fns());
-    host.extend(crate::git_store::host_fns(
-        vfs.clone(),
-        settings.broker.clone(),
-        egress.clone(),
-    ));
     settings.broker.set_ext_tools(settings.ext_tools.clone());
     host.extend(settings.broker.host_fns());
     // A tool's declared `net` request to Anytype's socket gets no card (Decision 11).

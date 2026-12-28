@@ -2163,15 +2163,6 @@
   // A body nobody reads to the end or cancels is released when it is collected.
   const unreadBodies = new FinalizationRegistry(fetchAbort);
 
-  // Open response bodies, by their stream: each value lets go of the body, without closing it, and returns its id. The
-  // bundle's host.ts takes this function off the global as it loads, for the host functions that read a body in Rust.
-  const openBodies = new WeakMap();
-  define("__pidroidTakeBody", (response) => {
-    const stream = response instanceof Response ? response.body : null;
-    if (stream === null || stream.locked || stream[kDisturbed]) return undefined;
-    return openBodies.get(stream)?.();
-  });
-
   // The tool call a fetch belongs to is named by the request's `signal` (plan 2c, owner answer 8): `init.signal`, or a
   // `Request`'s own. The bundle's approvals module registers, once, a lookup from a signal to the lease token of the
   // tool call it is bound to (`__pidroidSetCallLookup`, deleted on its first call), and the token goes to Rust as
@@ -2304,14 +2295,6 @@
             { highWaterMark: 0 },
           );
           unreadBodies.register(stream, id, token);
-          openBodies.set(stream, () => {
-            if (state !== "open") return undefined;
-            finish();
-            // From here on the body counts as read.
-            stream.getReader();
-            stream[kDisturbed] = true;
-            return id;
-          });
           resolve(Response[kMake](r.status, r.statusText, new Headers(r.headers), r.url, r.url !== req.url, stream));
         },
         (e) => {

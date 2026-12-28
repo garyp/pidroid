@@ -12,19 +12,6 @@ export type HostTable = Record<string, (json: string, bufs: Uint8Array[]) => Pro
 let HOST = (globalThis as { __host?: HostTable }).__host;
 delete (globalThis as { __host?: HostTable }).__host;
 
-type TakeBody = (response: Response) => number | undefined;
-const takeOpenBody = (globalThis as { __pidroidTakeBody?: TakeBody }).__pidroidTakeBody;
-delete (globalThis as { __pidroidTakeBody?: TakeBody }).__pidroidTakeBody;
-
-/**
- * The id of `response`'s body for a host function that reads it in Rust, and `response` then counts as read. The
- * signal of its `fetch` no longer closes it: the host call must take it, or `fetch_abort` close it. `undefined` when
- * `response` has no body of `fetch`'s that nobody has begun to read.
- */
-export function takeBody(response: Response): number | undefined {
-  return takeOpenBody?.(response);
-}
-
 /**
  * The smoke suite's seam (`src/smoke.ts`, in a sandbox runtime that has no host functions): replaces the table this
  * module calls and returns the one it had, so the suite can run the bundle's own `hostCall` against a recording host

@@ -80,21 +80,6 @@ declare module "pidroid:images" {
   export const MAX_IMAGE_BYTES: Images["MAX_IMAGE_BYTES"];
   export const imageProcessor: Images["imageProcessor"];
 }
-declare module "pidroid:git" {
-  type Git = ReturnType<typeof import("./git.ts").bind>;
-  export const ext: Git["ext"];
-  export const receive: Git["receive"];
-  export const readObject: Git["readObject"];
-  export const hasObject: Git["hasObject"];
-  export const expandOid: Git["expandOid"];
-  export const objectSizes: Git["objectSizes"];
-  export const hashFile: Git["hashFile"];
-  export const checkout: Git["checkout"];
-  export type CheckoutOptions = import("./git.ts").CheckoutOptions;
-  export type GitError = import("./git.ts").GitError;
-  export type GitObjectType = import("./git.ts").GitObjectType;
-  export type GitProgress = import("./git.ts").GitProgress;
-}
 declare module "pidroid:device" {
   type Device = ReturnType<typeof import("./device.ts").bind>;
   export const ext: Device["ext"];

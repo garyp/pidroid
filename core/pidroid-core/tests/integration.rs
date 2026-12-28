@@ -118,8 +118,6 @@ mod ext_web_fetch_copy;
 mod fs_search;
 #[cfg(feature = "test-hooks")]
 mod gateway;
-#[cfg(feature = "test-hooks")]
-mod git_store;
 mod git_tool;
 mod html_text;
 mod images;

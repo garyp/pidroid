@@ -389,63 +389,6 @@ test("time_and_images_mocks_are_spies", async () => {
   assert.equal(images.imageProcessor.prepare.mock.calls.length, 1);
 });
 
-
-/** `pidroid:git` of extension `e` over a host of `fns`, whose `__pidroidTakeBody` gives 7 for `response`. */
-async function gitModule(fns, response) {
-  installFakeHost();
-  globalThis.__pidroidTakeBody = r => (r === response ? 7 : undefined);
-  useHost(fns);
-  const { bind } = await bundleAndImport('export { bind } from "./src/pidroid/git.ts";\n', "git.ts");
-  assert.equal("__pidroidTakeBody" in globalThis, false);
-  return bind("e");
-}
-
-test("git_module_gives_rust_the_body_and_reports_its_errors", async () => {
-  const calls = [];
-  const response = {};
-  const git = await gitModule(
-    {
-      git_receive: async json => {
-        calls.push(JSON.parse(json));
-        return ['{"ok":true,"value":{"preamble":{"$buf":0},"pack":"abc"}}', [new Uint8Array([1, 2])]];
-      },
-      git_read: async () => ['{"ok":false,"error":{"code":"too_large","message":"This object is 50 MB.","size":50}}', []],
-    },
-    response,
-  );
-  const got = await git.receive(response, "/files/r/.git");
-  assert.deepEqual([[...got.preamble], got.pack], [[1, 2], "abc"]);
-  assert.deepEqual(calls.map(({ body, gitdir, abortId }) => [body, gitdir, typeof abortId]), [[7, "/files/r/.git", "string"]]);
-  await assert.rejects(git.receive({}, "/files/r/.git"), { code: "invalid" });
-  await assert.rejects(git.readObject("/files/r/.git", "a"), { message: "This object is 50 MB.", code: "too_large", size: 50 });
-  assert.equal(calls.length, 1);
-  useHost({});
-});
-
-test("git_module_waits_for_a_cancelled_call_to_end", async () => {
-  const stop = new AbortController();
-  let end;
-  const aborted = [];
-  const git = await gitModule({
-    git_checkout: () => new Promise(resolve => (end = () => resolve(['{"ok":false,"error":{"code":"aborted","message":"aborted"}}', []]))),
-    git_progress: async () => ['{"ok":true,"value":{"phase":"Updating workdir","unit":"files","loaded":3,"total":9}}', []],
-    broker_abort: async json => (aborted.push(JSON.parse(json).id), ["null", []]),
-  });
-  const context = { abortSignal: stop.signal, value: () => undefined };
-  let settled = false;
-  const seen = await new Promise(resolve => {
-    const running = git.checkout("/files/r", "/files/r/.git", "a", {}, context, p => resolve({ p, running }));
-    running.catch(() => undefined).finally(() => (settled = true));
-  });
-  assert.deepEqual(seen.p, { phase: "Updating workdir", unit: "files", loaded: 3, total: 9 });
-  stop.abort(new Error("stopped by the user"));
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.deepEqual([aborted.length, settled], [1, false]);
-  end();
-  await assert.rejects(seen.running, /stopped by the user/);
-  useHost({});
-});
-
 test("stamp_unbound_run_ends_when_its_gate_fails", async () => {
   const tool = await stampedTool(async () => ({ output: [] }));
   useHost({
