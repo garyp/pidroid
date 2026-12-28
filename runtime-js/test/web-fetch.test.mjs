@@ -77,6 +77,17 @@ test("text_budget_stops_storing", () => {
   assert.ok(lines.text([]).split("\n").length <= 2000);
 });
 
+test("text_budget_never_splits_a_surrogate_pair", () => {
+  // Fill to one byte-pair short of the budget, so only the first half of the next character would fit.
+  const full = new m.TextBudget();
+  full.push("x".repeat(100_000));
+  const room = full.stored().length;
+  const out = new m.TextBudget();
+  out.push("x".repeat(room - 2));
+  assert.equal(out.push("\u{1f600}"), false);
+  assert.equal(out.stored(), "x".repeat(room - 2));
+});
+
 test("text_budget_leaves_room_for_the_untrusted_frame", () => {
   // The `approvals` hook puts the untrusted frame (one paragraph and a blank line, under 256 bytes) before the output,
   // and Durable bounds the two joined: every closing note must survive that (Task 8, B45).

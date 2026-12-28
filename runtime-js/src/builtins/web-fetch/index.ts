@@ -100,6 +100,9 @@ export class TextBudget {
       if (c === 10) this.lines++;
       end = i + 1;
     }
+    // The budget may end between the halves of a surrogate pair: neither is stored.
+    const last = text.charCodeAt(end - 1);
+    if (this.cut && last >= 0xd800 && last <= 0xdbff) end--;
     this.parts.push(end === text.length ? text : text.slice(0, end));
     return !this.cut;
   }

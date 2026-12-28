@@ -5,7 +5,8 @@
 // no entry reader for another conversation, and `api.conversation(id)` returns a handle that cannot read.
 //
 // Each call asks the user first (`permissions`). What it returns is what the user and the assistant wrote, with saved
-// secret values scrubbed, as plain text. Each scan page is its own commit, so a long history never holds the Session line.
+// secret values scrubbed: text for the model, and the same as an object for scripts. Each scan page is its own commit,
+// so a long history never holds the Session line.
 import { defineExtension, defineTool, LiveDoc } from "@earendil-works/pi-durable";
 import type { ConversationId, Cursor, EntryRecord, ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
@@ -271,7 +272,6 @@ export const permissions: Declarations = {
     },
   },
 };
-
 
 const searchTool = defineTool({
   name: "search_conversations",

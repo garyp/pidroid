@@ -15,7 +15,10 @@ one test helper, `runtime-js/test/structured.mjs`.
   shortened.
 - Times are ISO 8601; `id`, `title`, `path`, `url` mean the same everywhere; closed sets are enums.
 - Flags are booleans: required on the result, absent or `true` on an item.
-- A list shares its cap with the text output, so no result nears the 4 MiB script reply limit.
+- Every list and string is capped, so no result nears the 4 MiB script reply limit. `grep`, `find`, `ls` and
+  `web_fetch` count bytes and lines as Durable does, so the object holds what the text holds. `web_search`,
+  `tinfoil_web_fetch` and `read_conversation` cap by characters, and Durable bounds the text by bytes and lines, so it
+  may cut the text earlier than the object.
 - What the text scrubs or redacts is scrubbed in the object.
 
 ## Tasks

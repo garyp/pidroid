@@ -109,7 +109,14 @@ const text = (value: string, isError = false) => ({
   ...(isError ? { isError: true } : {}),
 });
 
-const cut = (value: string, max: number): string => (value.length > max ? `${value.slice(0, max)}…[cut]` : value);
+/** At most the first `max` UTF-16 units of `value`, never ending on the first half of a surrogate pair. */
+const head = (value: string, max: number): string => {
+  if (value.length <= max) return value;
+  const last = value.charCodeAt(max - 1);
+  return value.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+};
+
+const cut = (value: string, max: number): string => (value.length > max ? `${head(value, max)}…[cut]` : value);
 
 const NO_KEY = "Web search needs a Tinfoil key: the user adds one in Settings, in the Tinfoil provider.";
 
@@ -244,11 +251,14 @@ type FetchOutput = Static<typeof fetchOutput>;
 
 /** A reply in plain text, as a script gets it, cut where the model's text is. */
 const plain = (value: string, max: number) => ({
-  text: value.slice(0, max),
+  text: head(value, max),
   ...(value.length > max ? { cut: true } : {}),
 });
 
-/** `search` hits as numbered lines, and the same as data: the hits whose lines the text output holds whole. */
+/**
+ * `search` hits as numbered lines, and the same as data: the hits whose lines end within `MAX_OUTPUT_CHARS`. That cap is
+ * in characters, and Durable also bounds the text by bytes and lines, so the model's text may end before the object does.
+ */
 function renderSearch(data: Record<string, unknown>): { text: string; value: SearchOutput } {
   const results = Array.isArray(data.results) ? data.results.filter(isRecord) : [];
   const lines: string[] = [];
@@ -276,7 +286,7 @@ function renderSearch(data: Record<string, unknown>): { text: string; value: Sea
       ...(typeof r.url === "string" ? { url: r.url } : {}),
       ...(typeof r.published_date === "string" && r.published_date !== "" ? { publishedDate: r.published_date } : {}),
       ...(typeof r.author === "string" && r.author !== "" ? { author: r.author } : {}),
-      ...(content === undefined ? {} : { content: content.slice(0, MAX_RESULT_CHARS) }),
+      ...(content === undefined ? {} : { content: head(content, MAX_RESULT_CHARS) }),
       ...(content !== undefined && content.length > MAX_RESULT_CHARS ? { cut: true } : {}),
     });
   });
@@ -287,13 +297,16 @@ function renderSearch(data: Record<string, unknown>): { text: string; value: Sea
       mode: "results",
       results: hits,
       ...(blocked > 0 ? { blocked } : {}),
-      ...(redacted ? { redactedQuery: String(data.redacted_query).slice(0, MAX_OUTPUT_CHARS) } : {}),
+      ...(redacted ? { redactedQuery: head(String(data.redacted_query), MAX_OUTPUT_CHARS) } : {}),
       truncated: hits.length < results.length,
     },
   };
 }
 
-/** `fetch` pages (and failures) as text, and the same as data, its content within the text output's cap. */
+/**
+ * `fetch` pages (and failures) as text, and the same as data, its addresses and content within `MAX_FETCH_OUTPUT_CHARS`.
+ * As for a search, Durable may cut the text earlier than that.
+ */
 function renderFetch(data: Record<string, unknown>): { text: string; value: FetchOutput } {
   const results = Array.isArray(data.results) ? data.results.filter(isRecord) : [];
   const out: string[] = [];
@@ -312,7 +325,7 @@ function renderFetch(data: Record<string, unknown>): { text: string; value: Fetc
     out.push(completed ? `=== ${url}${r.truncated === true ? " (cut)" : ""} ===\n${body}` : `=== ${url} ===\n(${body})`);
     const size = url.length + body.length;
     if (url.length >= room) continue;
-    const kept = body.slice(0, room - url.length);
+    const kept = head(body, room - url.length);
     const short = kept.length < body.length || (completed && r.truncated === true);
     pages.push({ url, ...(completed ? { content: kept } : { error: kept }), ...(short ? { cut: true } : {}) });
     room -= size;
@@ -405,7 +418,7 @@ function openedList({ pages, others }: Opened) {
     if (length > MAX_OPENED_LIST_CHARS) break;
     lines.push(line);
     const short = url.length > MAX_OPENED_URL_CHARS;
-    listed.push({ url: url.slice(0, MAX_OPENED_URL_CHARS), failed: failed === true, ...(short ? { cut: true as const } : {}) });
+    listed.push({ url: head(url, MAX_OPENED_URL_CHARS), failed: failed === true, ...(short ? { cut: true as const } : {}) });
   }
   const left = pages.size - lines.length + others.size;
   if (left > 0) lines.push(`${left} more not listed.`);
@@ -439,8 +452,8 @@ function renderAnswer(body: unknown, opened: boolean): { text: string; value: Se
     sources.length > 0
       ? `\n\nSources:\n${sources.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\nTell the user which sources you used, with their links.`
       : "";
-  // As data, the answer and the sources the text output holds whole.
-  const answer = content.slice(0, Math.max(0, MAX_OUTPUT_CHARS - lead.length));
+  // As data, the answer and the sources within `MAX_OUTPUT_CHARS` of the text; Durable may cut the text earlier.
+  const answer = head(content, Math.max(0, MAX_OUTPUT_CHARS - lead.length));
   let length = lead.length + content.length + "\n\nSources:".length;
   const kept = content === "" ? [] : cited.filter((_, i) => (length += `\n${i + 1}. ${sources[i]}`.length) <= MAX_OUTPUT_CHARS);
   return {

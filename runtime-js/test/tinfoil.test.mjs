@@ -1751,3 +1751,24 @@ test("a_script_gets_fetched_pages", async () => {
     assert.deepEqual(await value("tinfoil_web_fetch", { urls: ["https://a.example/"] }), { pages: [], text: "not JSON", truncated: false });
   });
 });
+
+test("a_cut_never_leaves_half_a_surrogate_pair", async () => {
+  await withValues(async ({ mock, web, call, value }) => {
+    // An "a" ahead of two-unit characters puts an even cap inside one.
+    const emoji = n => `a${"\u{1f600}".repeat(n)}`;
+    const whole = v => assert.ok(JSON.stringify(v).isWellFormed() && !/\\ud[89a-f]/i.test(JSON.stringify(v)), "half a surrogate pair");
+    web.mcp = () => asResult({ results: [{ url: "https://a.example/", content: emoji(1000) }] });
+    whole(await value("web_search", { query: "q" }));
+    whole((await call("web_search", { query: "q" })).output);
+    web.mcp = () => asResult({ results: [], pii_masked: true, redacted_query: emoji(30_000) });
+    whole(await value("web_search", { query: "q" }));
+    web.mcp = () => ({ content: [{ type: "text", text: emoji(30_000) }], isError: false });
+    whole(await value("web_search", { query: "q" }));
+    web.mcp = () => asResult({ results: [{ url: "https://a.example/", status: "completed", content: emoji(130_000) }] });
+    whole(await value("tinfoil_web_fetch", { urls: ["https://a.example/"] }));
+    whole((await call("tinfoil_web_fetch", { urls: ["https://a.example/"] })).output);
+    mock.chatJson = { choices: [{ index: 0, message: { role: "assistant", content: emoji(30_000) }, finish_reason: "stop" }] };
+    whole(await value("web_search", { query: "q", mode: "answer" }));
+    whole((await call("web_search", { query: "q", mode: "answer" })).output);
+  });
+});
