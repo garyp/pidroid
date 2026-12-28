@@ -1,6 +1,6 @@
 ---
 id: pid-qabj
-status: open
+status: in_progress
 deps: [pid-brni]
 links: [pid-fixt]
 created: 2026-12-28T13:05:09Z
@@ -16,3 +16,9 @@ Build step 1 of docs/superpowers/specs/2026-12-28-reviewed-change-design.md (sec
 
 On an emulator: installing and updating an extension through the new card looks and behaves as before except where the spec changes it; Dismiss reaches the assistant; an update from the last release keeps a waiting extension proposal or withdraws it with a notice. Architect review of the new surface (spec section 8); product review of the card.
 
+
+## Notes
+
+**2026-12-28T19:43:00Z**
+
+2026-12-28: starts now, during 2.5.0, since its design is approved and the package store (pid-u2z3) waits on it. It stays in 2.6.0: on the architect's advice it merges only after 2.5.0 is cut, because a release would freeze its new storage format before packages have tested it.

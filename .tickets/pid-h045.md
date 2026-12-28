@@ -1,6 +1,6 @@
 ---
 id: pid-h045
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-28T10:34:21Z
@@ -22,3 +22,11 @@ Requirements and a design accepted by the owner; then build tickets.
 **2026-12-28T13:05:10Z**
 
 2026-12-28, from docs/superpowers/specs/2026-12-28-reviewed-change-design.md section 4.4: settings page handlers need a file environment, so an extension's page can read its reviewed folder.
+
+**2026-12-28T19:43:00Z**
+
+2026-12-28: the design is written now, during 2.5.0; the build stays in 2.6.0.
+
+**2026-12-28T19:47:39Z**
+
+2026-12-28: design written and reviewed by the software architect: docs/superpowers/specs/2026-12-28-extension-settings-pages-design.md. The coordinator chose one list under Settings > Extensions (section 10). The product manager agreed the design. Cut build tickets for steps 1 and 2 after the owner has seen the summary and new surface.
