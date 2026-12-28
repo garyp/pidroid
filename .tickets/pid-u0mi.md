@@ -17,3 +17,9 @@ Follow-up of pid-lk8i (product review of PR 197, 2026-12-24). Not for 2.2.0. Two
 ## Acceptance Criteria
 
 After a kill in either window, the text is in the composer when the app reopens, and already accepted text does not come back.
+
+## Notes
+
+**2026-12-28T00:41:53Z**
+
+2026-12-28: pid-97de keeps a sent message until it is stored (composer.pending.<conv>), which covers the send half of this. The window while the model picker is open still loses text.

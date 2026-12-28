@@ -36,8 +36,9 @@ use types::{
     UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension,
     UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration,
     UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
-    UiRendererMessage, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill,
-    UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState,
+    UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
+    UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -71,6 +72,8 @@ pub enum UiSubmitStatus {
     /// The user stopped the turn ([`stop_turn`]): the runtime's `Unanswered: aborted`. Not a
     /// failure; the transcript shows it as `Stopped.`.
     Stopped,
+    /// The message was taken out of the queue (Stop, Take back) before it was sent; the composer takes it back.
+    Withdrawn,
 }
 
 /// What [`submit`] and [`submit_ui_message`] return. An error thrown instead means nothing was
@@ -90,6 +93,13 @@ fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, A
         Ok(SubmitOutcome::Answered) => UiSubmitStatus::Answered,
         Ok(SubmitOutcome::Parked) => UiSubmitStatus::Parked,
         Ok(SubmitOutcome::Dropped) => UiSubmitStatus::Dropped,
+        Ok(SubmitOutcome::Withdrawn) => UiSubmitStatus::Withdrawn,
+        Ok(SubmitOutcome::Interrupted) => {
+            return Ok(UiSubmitResult {
+                status: UiSubmitStatus::Failed,
+                error: Some("PiDroid restarted during the reply.".into()),
+            })
+        }
         Err(e) => match super::app::run_failure(&e) {
             Some(reason) if reason == "aborted" || reason.starts_with("aborted: ") => {
                 UiSubmitStatus::Stopped
@@ -167,7 +177,8 @@ impl From<AppError> for UiError {
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
             | AppError::LimitExceeded(_)
             | AppError::Agent(AgentError::Skills(SkillsError::InvokeTooLarge { .. }))
-            | AppError::Agent(AgentError::Templates(TemplatesError::TooLarge(_))) => "limit",
+            | AppError::Agent(AgentError::Templates(TemplatesError::TooLarge(_)))
+            | AppError::Agent(AgentError::CannotWait(_)) => "limit",
             AppError::ProviderKey(_) => "provider_key",
             AppError::Refused(_) => "refused",
             AppError::ModelUnavailable { .. } => "model_unavailable",
@@ -612,6 +623,26 @@ pub async fn composer_draft(conversation_id: String) -> Result<Option<UiDraft>, 
 /// `invalid`: not a conversation.
 pub async fn set_composer_draft(conversation_id: String, draft: UiDraft) -> Result<(), UiError> {
     run(|app| async move { app.set_composer_draft(&conversation_id, draft).await }).await
+}
+
+/// Take back: withdraws waiting message `send_id` ([`UiWaiting::id`](types::UiWaiting)) of conversation
+/// `conversation_id`; `false` when it has already been sent. It then shows as `Returned`.
+pub async fn take_back(conversation_id: String, send_id: String) -> Result<bool, UiError> {
+    run(|app| async move { app.take_back(&conversation_id, &send_id).await }).await
+}
+
+/// The withdrawn messages of conversation `conversation_id` its draft does not hold yet, in send order.
+pub async fn returned_sends(conversation_id: String) -> Result<Vec<UiReturnedSend>, UiError> {
+    run(|app| async move { app.returned_sends(&conversation_id).await }).await
+}
+
+/// Stores `draft`, which now holds the returned messages `ids`, and forgets them.
+pub async fn take_returned(
+    conversation_id: String,
+    draft: UiDraft,
+    ids: Vec<String>,
+) -> Result<(), UiError> {
+    run(|app| async move { app.take_returned(&conversation_id, draft, ids).await }).await
 }
 
 /// The prompt templates in `/files/prompts` for the composer's Prompts section, by name
@@ -1457,6 +1488,10 @@ mod tests {
         assert_eq!(
             code(AppError::Surface(SurfaceError::NotFound("srf_1".into()))).0,
             "invalid"
+        );
+        assert_eq!(
+            code(AppError::Agent(AgentError::CannotWait("Too many."))),
+            ("limit".to_owned(), "Too many.".to_owned())
         );
         assert_eq!(code(AppError::Surface(SurfaceError::Full)).0, "limit");
         assert_eq!(

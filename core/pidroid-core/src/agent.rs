@@ -657,7 +657,15 @@ pub enum SubmitOutcome {
     Parked,
     /// A surface's message became no turn ([`Agent::submit_ui_message`]).
     Dropped,
+    /// Taken out of the queue (Stop, Take back) before it reached the transcript
+    /// ([`Agent::submit_input`] only).
+    Withdrawn,
+    /// Stored, then the runtime ended before the outcome was known (a composer send only).
+    Interrupted,
 }
+
+/// Told once a submission is admitted: stored, whatever becomes of its run.
+pub type Admitted<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
 
 /// What the harness needs next ([`Agent::resume`]): `active` while work can run, `at_ms` the
 /// earliest sleep (epoch ms), if any.
@@ -716,8 +724,41 @@ impl WakeState {
     }
 }
 
+/// The user's text for a send the runtime refused because it would wait behind a reply past the
+/// limits (`runtime-js/src/composer-sends.ts`); `None` for any other error.
+fn waiting_refusal(message: &str) -> Option<&'static str> {
+    let m = message.strip_prefix("Error: ").unwrap_or(message);
+    let m = m.strip_prefix("LimitExceeded: ")?;
+    if m.starts_with("20 messages are already waiting") {
+        Some("20 messages are already waiting. Take one back, or send this after the reply.")
+    } else if m.starts_with("that message is too long to wait") {
+        Some("That message is too long to wait behind a reply. Send it after the reply.")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod waiting_refusal_tests {
+    use super::waiting_refusal;
+
+    #[test]
+    fn the_runtimes_waiting_limits_have_the_users_words() {
+        let count = waiting_refusal("Error: LimitExceeded: 20 messages are already waiting");
+        assert!(count.is_some_and(|t| t.starts_with("20 messages")));
+        let long =
+            waiting_refusal("LimitExceeded: that message is too long to wait behind a reply");
+        assert!(long.is_some_and(|t| t.starts_with("That message is too long")));
+        assert_eq!(waiting_refusal("LimitExceeded: something else"), None);
+        assert_eq!(waiting_refusal("boom"), None);
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
+    /// A send that would wait behind a reply is past the waiting limits; the text is the user's.
+    #[error("{0}")]
+    CannotWait(&'static str),
     /// Not a built-in provider's id.
     #[error("unknown provider {0}")]
     UnknownProvider(String),
@@ -3330,6 +3371,30 @@ impl Agent {
         skill: Option<&str>,
         template: Option<&str>,
     ) -> Result<SubmitOutcome, AgentError> {
+        self.submit_reporting(
+            text,
+            request_id,
+            conversation,
+            attachments,
+            skill,
+            template,
+            None,
+        )
+        .await
+    }
+
+    /// [`Agent::submit_input`], polling `admitted` once the input is stored, before waiting for its outcome.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_reporting(
+        &self,
+        text: &str,
+        request_id: &str,
+        conversation: Option<&str>,
+        attachments: &[String],
+        skill: Option<&str>,
+        template: Option<&str>,
+        admitted: Option<Admitted<'_>>,
+    ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
         if let Some(name) = template {
             if !crate::templates::is_template_name(name) {
@@ -3345,14 +3410,17 @@ impl Agent {
         }
         self.admit_model(conversation).await?;
         let _turn = self.turn(conversation);
-        let v = self
+        let stored = self
             .call(
-                "submit",
+                "admitSend",
                 json!([text, request_id, conversation, attachments, skill, template]),
             )
             .await
             .map_err(|e| match e {
                 AgentError::Runtime(RuntimeError::Js(m)) => {
+                    if let Some(text) = waiting_refusal(&m) {
+                        return AgentError::CannotWait(text);
+                    }
                     match crate::templates::runtime_refusal(&m, template) {
                         Some(refusal) => refusal.into(),
                         None => AgentError::Runtime(RuntimeError::Js(m)),
@@ -3360,11 +3428,43 @@ impl Agent {
                 }
                 e => e,
             })?;
+        if let Some(admitted) = admitted {
+            admitted.await;
+        }
+        let v = self.call("awaitSend", json!([stored])).await?;
         match v["status"].as_str() {
             Some("answered") => Ok(SubmitOutcome::Answered),
             Some("parked") => Ok(SubmitOutcome::Parked),
-            _ => Err(AgentError::BadResult(format!("submit: {v}"))),
+            Some("withdrawn") => Ok(SubmitOutcome::Withdrawn),
+            _ => Err(AgentError::BadResult(format!("awaitSend: {v}"))),
         }
+    }
+
+    /// Take back: withdraws waiting send `send` of conversation `conversation`; `false` when it has already reached the
+    /// transcript.
+    pub async fn take_back(&self, conversation: &str, send: &str) -> Result<bool, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let v = self.call("takeBack", json!([conversation, send])).await?;
+        v.as_bool()
+            .ok_or_else(|| AgentError::BadResult(format!("takeBack: {v}")))
+    }
+
+    /// The withdrawn sends of conversation `conversation` in send order, as the runtime reports them.
+    pub(crate) async fn withdrawn_sends(&self, conversation: &str) -> Result<Value, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        self.call("withdrawnSends", json!([conversation])).await
+    }
+
+    /// Has the runtime forget sends the composer's draft now holds.
+    pub(crate) async fn forget_withdrawn(
+        &self,
+        conversation: &str,
+        sends: &[String],
+    ) -> Result<(), AgentError> {
+        check_conversation_id(Some(conversation))?;
+        self.call("forgetWithdrawn", json!([conversation, sends]))
+            .await
+            .map(drop)
     }
 
     /// Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`,

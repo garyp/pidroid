@@ -23,8 +23,10 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
     UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch,
-    UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall,
+    UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting,
+    UiWaitingState,
 };
+use crate::ui::attachments::MAX_ATTACHMENTS;
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
 pub const MAX_UI_TEXT: usize = 256 * 1024;
@@ -211,6 +213,30 @@ pub struct FeedLive {
     pub slots: Vec<FeedSlot>,
     #[serde(default)]
     pub agent: Option<FeedAgent>,
+    #[serde(default)]
+    pub waiting: Vec<FeedSend>,
+}
+
+/// A composer send not yet in the transcript, as the runtime shapes it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedSend {
+    pub id: String,
+    pub state: FeedSendState,
+    pub text: String,
+    pub attachments: Vec<String>,
+    #[serde(default)]
+    pub skill: Option<String>,
+    #[serde(default)]
+    pub template: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FeedSendState {
+    Waiting,
+    NotSent,
+    Returned,
 }
 
 /// The shown conversation's model and context use as the runtime shapes it.
@@ -804,8 +830,23 @@ impl FeedLive {
         for s in &mut self.slots {
             s.cap();
         }
+        // Returned ones pile up only while the composer is not taking them back.
+        self.waiting.truncate(MAX_SENDS);
+        for send in &mut self.waiting {
+            cap_id(&mut send.id, &mut cut);
+            cap_text(&mut send.text, &mut cut);
+            send.attachments.truncate(MAX_ATTACHMENTS);
+            for name in &mut send.attachments {
+                cap_id(name, &mut cut);
+            }
+            cap_opt_text(&mut send.skill, &mut cut);
+            cap_opt_text(&mut send.template, &mut cut);
+        }
     }
 }
+
+/// Waiting messages one push may show.
+const MAX_SENDS: usize = 100;
 
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -868,6 +909,22 @@ pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
             })
             .collect(),
         agent: feed.agent.and_then(agent_from),
+        waiting: feed
+            .waiting
+            .into_iter()
+            .map(|s| UiWaiting {
+                id: s.id,
+                state: match s.state {
+                    FeedSendState::Waiting => UiWaitingState::Waiting,
+                    FeedSendState::NotSent => UiWaitingState::NotSent,
+                    FeedSendState::Returned => UiWaitingState::Returned,
+                },
+                text: s.text,
+                attachments: s.attachments,
+                skill: s.skill,
+                template: s.template,
+            })
+            .collect(),
         loaded: true,
     }
 }

@@ -74,7 +74,6 @@ class PidroidApp extends StatelessWidget {
 }
 
 /// Most files staged for one message (Rust refuses more).
-const maxAttachments = 8;
 
 /// A refused submission's snackbar: Rust's message for the refusals it words for the user
 /// (`invalid`, `not_running`, `limit`, `model_unavailable`), fixed text for anything else.
@@ -148,6 +147,13 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
   final _conversationList = ValueNotifier<List<UiConversationMeta>>(const []);
   List<UiConversationMeta> get _conversations => _conversationList.value;
   String? _current;
+
+  /// Withdrawn messages are going back into the composer.
+  bool _takingBack = false;
+  bool _takeBackAgain = false;
+
+  /// The conversation a send is creating, so a second send before it is shown joins it.
+  Future<String>? _creating;
 
   /// Each conversation's composer draft: here, so they survive Settings and tab switches. The
   /// composer shows [_current]'s.
@@ -325,10 +331,12 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
       (rows) => setState(() => _conversationList.value = rows),
       onError: (Object _) {},
     );
-    _liveSub = _gateway.live().listen(
-      (l) => setState(() => _live = l),
-      onError: (Object _) {},
-    );
+    _liveSub = _gateway.live().listen((l) {
+      setState(() => _live = l);
+      if (l.waiting.any((w) => w.state == UiWaitingState.returned)) {
+        unawaited(_takeBackReturned());
+      }
+    }, onError: (Object _) {});
     _watchSlots();
     _readEditsWaiting();
   }
@@ -432,7 +440,14 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
         _current = id;
       }
     });
-    if (changed) _watchSlots();
+    if (changed) {
+      _watchSlots();
+      // Its feed may have arrived first, with messages to take back.
+      if (_live?.waiting.any((w) => w.state == UiWaitingState.returned) ??
+          false) {
+        unawaited(_takeBackReturned());
+      }
+    }
   }
 
   /// Another conversation ([id]; `null`: a new one) is asked for: Send and Stop are off until
@@ -567,7 +582,7 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
     // Read before anything is awaited: the draft and conversation on screen at the tap.
     var conversation = _current;
     final draft = _drafts.of(conversation);
-    draft.stopAsked = false;
+    final stops = draft.stops;
     setState(() => _tab = ShellTab.chat);
     Future<UiSubmitResult> submit() => _gateway.submit(
       text,
@@ -580,11 +595,11 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
     final UiSubmitResult result;
     try {
       if (conversation == null && _noneShown) {
-        final created = await newConversationWithPick(
+        final created = await (_creating ??= newConversationWithPick(
           context,
           _gateway,
           host: widget.host,
-        );
+        ).whenComplete(() => _creating = null));
         conversation = created;
         _drafts.adopt(draft, created);
         if (!mounted) return;
@@ -603,19 +618,12 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
     } catch (e) {
       // A stopped turn whose runtime was discarded throws; its input was admitted, and the
       // user ended it: it reads `Stopped.`, and nothing is put back.
-      final stopped = draft.stopAsked;
-      draft.stopAsked = false;
-      if (stopped) {
-        _tell('Stopped.');
-        return;
-      }
-      _tell(sendFailure(e));
+      // A throw means nothing was stored, so the composer puts it back, stopped or not.
+      _tell(draft.stops != stops ? 'Stopped.' : sendFailure(e));
       rethrow;
     }
     // `stopped` (Stop) is no failure: the conversation shows `Stopped.`.
-    final stopped = draft.stopAsked;
-    draft.stopAsked = false;
-    if (result.status == UiSubmitStatus.failed && !stopped) {
+    if (result.status == UiSubmitStatus.failed && draft.stops == stops) {
       _tell('The turn failed; see the conversation.');
     }
   }
@@ -650,15 +658,43 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
     final conversation = _current;
     if (conversation == null || _pending != null) return;
     final draft = _drafts.of(conversation);
-    draft.stopAsked = true;
+    draft.stops++;
     try {
       await _gateway.stopTurn(conversationId: conversation);
     } catch (e) {
-      draft.stopAsked = false;
+      draft.stops--;
       _tell(switch (e) {
         UiError(code: 'not_running') => e.message,
         _ => "Couldn't stop the reply; try again.",
       });
+    }
+  }
+
+  /// Messages withdrawn from the conversation shown (Stop, Take back, a killed app) go back into its composer.
+  /// The feed says there are some; Rust says which ones the draft does not hold yet.
+  Future<void> _takeBackReturned() async {
+    final conversation = _current;
+    if (conversation == null) return;
+    // Asked for while one is under way (another withdrawal, another conversation): look again after it.
+    if (_takingBack) {
+      _takeBackAgain = true;
+      return;
+    }
+    _takingBack = true;
+    try {
+      final sends = await _gateway.returnedSends(conversation);
+      if (mounted && sends.isNotEmpty) {
+        await _drafts.putBack(conversation, sends);
+      }
+    } catch (e) {
+      // The feed still carries them: its next push tries again.
+      if (kDebugMode) debugPrint('PidroidUi take back: $e');
+    } finally {
+      _takingBack = false;
+    }
+    if (_takeBackAgain && mounted) {
+      _takeBackAgain = false;
+      await _takeBackReturned();
     }
   }
 

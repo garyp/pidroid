@@ -3,6 +3,7 @@
 //! (`crate::export`).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension as _};
 
@@ -11,6 +12,88 @@ use crate::policy::{PolicyError, PolicyStore};
 use crate::ui::api::types::{UiDraft, UiDraftAttachment};
 use crate::ui::attachments::{check_attachments, MAX_ATTACHMENTS};
 use crate::ui::conversation::visible_conversation_id;
+
+/// Attachments a stored draft may hold: more than one send takes, since messages handed back to the composer (Stop,
+/// Take back) are all kept and Send waits until enough are removed.
+const MAX_DRAFT_ATTACHMENTS: usize = MAX_ATTACHMENTS * 21;
+
+/// The `settings` keys, followed by a conversation id, of its [`Pending`] sends and of the ids of withdrawn sends its
+/// draft already holds. A backup keeps neither.
+const PENDING_KEY: &str = "composer.pending.";
+const HELD_KEY: &str = "composer.held.";
+
+/// A send whose admission is not confirmed: what the composer held, under its request id.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pending {
+    id: String,
+    text: String,
+    attachments: Vec<UiDraftAttachment>,
+    skill: Option<String>,
+    template: Option<String>,
+}
+
+fn read_list<T: serde::de::DeserializeOwned>(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+) -> Result<Vec<T>, PolicyError> {
+    let stored: Option<String> = tx
+        .query_row(
+            "SELECT value_json FROM settings WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(stored
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
+}
+
+fn write_list<T: serde::Serialize>(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+    list: &[T],
+) -> Result<(), PolicyError> {
+    if list.is_empty() {
+        tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    } else {
+        let value = serde_json::to_string(list).map_err(|e| PolicyError::Corrupt(e.to_string()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(key, value_json) VALUES (?1, ?2)",
+            params![key, value],
+        )?;
+    }
+    Ok(())
+}
+
+/// `sends`, oldest first, put before what `draft` holds: their texts, then its own; all attachments; the earliest
+/// skill and prompt template.
+fn put_back(sends: Vec<Pending>, draft: &mut UiDraft) {
+    let mut texts = Vec::new();
+    let mut attachments = Vec::new();
+    let mut skill = None;
+    let mut template = None;
+    for send in sends {
+        texts.push(send.text);
+        attachments.extend(send.attachments);
+        skill = skill.or(send.skill);
+        template = template.or(send.template);
+    }
+    texts.push(std::mem::take(&mut draft.text));
+    texts.retain(|t| !t.is_empty());
+    draft.text = texts.join("\n\n");
+    attachments.append(&mut draft.attachments);
+    let mut seen = std::collections::HashSet::new();
+    attachments.retain(|a| seen.insert(a.vfs_path.clone()));
+    draft.attachments = attachments;
+    if skill.is_some() {
+        draft.skill = skill;
+    }
+    if template.is_some() && draft.template != template {
+        draft.template = template;
+        draft.template_hint = None;
+    }
+}
 
 /// Removes every draft; a restore takes none from an archive.
 pub(crate) const DELETE_ALL: &str = "DELETE FROM composer_drafts";
@@ -32,30 +115,36 @@ fn check(conversation: &str) -> Result<(), AppError> {
 
 /// Stores `draft` as `conversation`'s; an empty one removes the row.
 fn save(policy: &PolicyStore, conversation: &str, draft: &UiDraft) -> Result<(), PolicyError> {
+    policy.with_tx(|tx| save_in(tx, conversation, draft))
+}
+
+fn save_in(
+    tx: &rusqlite::Transaction<'_>,
+    conversation: &str,
+    draft: &UiDraft,
+) -> Result<(), PolicyError> {
     let attachments = serde_json::to_string(&draft.attachments)
         .map_err(|e| PolicyError::Corrupt(e.to_string()))?;
-    policy.with_tx(|tx| {
-        if *draft == UiDraft::default() {
-            tx.execute(
-                "DELETE FROM composer_drafts WHERE conversation = ?1",
-                [conversation],
-            )?;
-        } else {
-            tx.execute(
-                "INSERT OR REPLACE INTO composer_drafts(conversation, text, attachments_json, skill, template, \
-                 template_hint) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    conversation,
-                    draft.text,
-                    attachments,
-                    draft.skill,
-                    draft.template,
-                    draft.template_hint
-                ],
-            )?;
-        }
-        Ok(())
-    })
+    if *draft == UiDraft::default() {
+        tx.execute(
+            "DELETE FROM composer_drafts WHERE conversation = ?1",
+            [conversation],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT OR REPLACE INTO composer_drafts(conversation, text, attachments_json, skill, template, \
+             template_hint) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                conversation,
+                draft.text,
+                attachments,
+                draft.skill,
+                draft.template,
+                draft.template_hint
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// `conversation`'s stored draft. An attachment list that cannot be read is empty.
@@ -87,7 +176,7 @@ fn drop_unusable(vfs_root: &Path, conversation: &str, draft: &mut UiDraft) {
     draft.attachments.retain(|a| {
         check_attachments(vfs_root, conversation, std::slice::from_ref(&a.vfs_path)).is_ok()
     });
-    draft.attachments.truncate(MAX_ATTACHMENTS);
+    draft.attachments.truncate(MAX_DRAFT_ATTACHMENTS);
 }
 
 impl App {
@@ -99,6 +188,27 @@ impl App {
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
         let mut draft = load(keys.policy(), conversation)?;
+        // Sends this process is not waiting on never had their admission confirmed: the app was killed. They go back
+        // into the draft. One that was admitted after all is in the conversation too, which beats losing it.
+        let in_flight = self
+            .sending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let key = format!("{PENDING_KEY}{conversation}");
+        keys.policy().with_tx(|tx| {
+            let (lost, kept): (Vec<Pending>, Vec<Pending>) = read_list::<Pending>(tx, &key)?
+                .into_iter()
+                .partition(|p| !in_flight.contains(&p.id));
+            if !lost.is_empty() {
+                let mut back = draft.take().unwrap_or_default();
+                put_back(lost, &mut back);
+                save_in(tx, conversation, &back)?;
+                write_list(tx, &key, &kept)?;
+                draft = Some(back);
+            }
+            Ok(())
+        })?;
         if let Some(draft) = draft.as_mut() {
             drop_unusable(&self.vfs_root(), conversation, draft);
         }
@@ -119,12 +229,130 @@ impl App {
     }
 }
 
+impl App {
+    /// Keeps `draft`, being sent under request id `id`, until [`App::end_send`]: a killed app finds it in the
+    /// composer.
+    pub(crate) async fn begin_send(
+        &self,
+        conversation: &str,
+        id: &str,
+        draft: UiDraft,
+    ) -> Result<Arc<PolicyStore>, AppError> {
+        check(conversation)?;
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        self.sending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned());
+        let key = format!("{PENDING_KEY}{conversation}");
+        let policy = keys.policy().clone();
+        policy.with_tx(|tx| {
+            let mut list: Vec<Pending> = read_list(tx, &key)?;
+            list.push(Pending {
+                id: id.to_owned(),
+                text: draft.text,
+                attachments: draft.attachments,
+                skill: draft.skill,
+                template: draft.template,
+            });
+            write_list(tx, &key, &list)
+        })?;
+        Ok(policy)
+    }
+
+    /// Send `id` was admitted, or refused with an error the composer handles by putting it back itself.
+    ///
+    /// Takes neither the boot lock nor the agent's: it runs while its send holds the agent ([`App::slot`]'s rule).
+    /// `policy` is the store [`App::begin_send`] wrote to.
+    pub(crate) fn end_send(&self, policy: &PolicyStore, conversation: &str, id: &str) {
+        let key = format!("{PENDING_KEY}{conversation}");
+        let ended = policy.with_tx(|tx| {
+            let mut list: Vec<Pending> = read_list(tx, &key)?;
+            list.retain(|p| p.id != id);
+            write_list(tx, &key, &list)
+        });
+        if let Err(e) = ended {
+            log::warn!(target: "pidroid::ui", "forgetting a sent message: {e}");
+        }
+        self.sending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+    }
+
+    /// The ids of withdrawn sends `conversation`'s stored draft already holds.
+    pub(crate) async fn held_sends(&self, conversation: &str) -> Result<Vec<String>, AppError> {
+        check(conversation)?;
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let key = format!("{HELD_KEY}{conversation}");
+        Ok(keys.policy().with_tx(|tx| read_list(tx, &key))?)
+    }
+
+    /// Stores `draft` with `held`, the ids of the withdrawn sends it now holds, in one step; `held` empty once the
+    /// runtime has forgotten them.
+    pub(crate) async fn set_draft_holding(
+        &self,
+        conversation: &str,
+        draft: Option<&UiDraft>,
+        held: &[String],
+    ) -> Result<(), AppError> {
+        check(conversation)?;
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let key = format!("{HELD_KEY}{conversation}");
+        Ok(keys.policy().with_tx(|tx| {
+            if let Some(draft) = draft {
+                save_in(tx, conversation, draft)?;
+            }
+            write_list(tx, &key, held)
+        })?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// `attachments_json` is a stored format: a row written by an earlier build must keep loading, so a change to
     /// [`UiDraftAttachment`] that fails here needs a serde default or a migration.
+    #[test]
+    fn put_back_keeps_order_text_files_and_the_earliest_choices() {
+        let file = |n: &str| UiDraftAttachment {
+            name: n.into(),
+            vfs_path: format!("/inbox/attachments/2/s/{n}"),
+            mime: String::new(),
+        };
+        let send = |id: &str, text: &str, a: &str, skill: Option<&str>| Pending {
+            id: id.into(),
+            text: text.into(),
+            attachments: vec![file(a)],
+            skill: skill.map(Into::into),
+            template: None,
+        };
+        let mut draft = UiDraft {
+            text: "typed since".into(),
+            attachments: vec![file("c"), file("a")],
+            skill: Some("later".into()),
+            template: None,
+            template_hint: None,
+        };
+        put_back(
+            vec![
+                send("1", "one", "a", Some("first")),
+                send("2", "two", "b", Some("second")),
+            ],
+            &mut draft,
+        );
+        assert_eq!(draft.text, "one\n\ntwo\n\ntyped since");
+        assert_eq!(draft.attachments, [file("a"), file("b"), file("c")]);
+        assert_eq!(draft.skill.as_deref(), Some("first"));
+    }
+
     #[test]
     fn a_row_as_stored_still_loads() {
         let dir = tempfile::tempdir().unwrap();

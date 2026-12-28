@@ -22,3 +22,7 @@ Delete a conversation. Waits for upstream Pi Durable deletion (owner, 2026-11-28
 **2026-12-27T11:51:18Z**
 
 A conversation's own folder is /workspace/conversations/<date>-<conversation id> (runtime-js/src/conversation-folder.ts, pid-xr3w). Deleting the conversation removes it; when it holds files, the delete dialog says so. The id in the name tells the own folder from one shared with it: a fork works in its parent's folder, and deleting the fork must leave that alone.
+
+**2026-12-28T01:12:55Z**
+
+2026-12-28 (architect, PR 328): deleting a conversation must also remove the settings keys composer.pending.<id> and composer.held.<id> and the Durable document pidroid.composer-sends.

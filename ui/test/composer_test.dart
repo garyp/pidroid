@@ -240,6 +240,7 @@ void main() {
     expect(find.widgetWithText(InputChip, 'a.txt'), findsOneWidget);
   });
 
+  // A refused message goes back before what was typed since: neither is lost.
   testWidgets('refusal_keeps_newer_text', (tester) async {
     final gateway = FakeGateway()
       ..hold = Completer<void>()
@@ -251,7 +252,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'second');
     gateway.hold!.complete();
     await tester.pump();
-    expect(composerText(tester).text, 'second');
+    expect(composerText(tester).text, 'first\n\nsecond');
   });
 
   testWidgets('text_survives_settings', (tester) async {
@@ -911,7 +912,8 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pump();
     expect(gateway.calls, contains('submit(hello)'));
-    expect(find.byTooltip('Send'), findsNothing);
+    // Send stays: what is sent now waits for the reply.
+    expect(find.byTooltip('Send'), findsOneWidget);
     expect(find.byTooltip('Stop'), findsOneWidget);
     expect(find.byIcon(Icons.stop), findsOneWidget);
     await tester.tap(find.byTooltip('Stop'));
@@ -925,8 +927,8 @@ void main() {
     expect(composerText(tester).text, isEmpty);
   });
 
-  // A stop that discards the runtime ends the submit with an error: the user ended it, so it
-  // reads `Stopped.`, not a failure, and nothing is put back.
+  // A send that throws after Stop was never stored: it reads `Stopped.`, not a failure, and the
+  // message goes back into the composer.
   testWidgets('stop_discard_reads_stopped', (tester) async {
     final turn = Completer<UiSubmitResult>();
     final gateway = _TurnGateway(turn);
@@ -944,7 +946,7 @@ void main() {
     expect(find.byTooltip('Send'), findsOneWidget);
     expect(find.text("Couldn't send that; try again."), findsNothing);
     expect(find.text('Stopped.'), findsOneWidget);
-    expect(composerText(tester).text, isEmpty);
+    expect(composerText(tester).text, 'hello');
   });
 
   // Final review (T4 B-M3): a Stop request that fails does not mark the send as stopped, so a

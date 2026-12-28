@@ -35,7 +35,7 @@
 // already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
 // (a user action).
 import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, ToolTask, UserEntry, configure, createRegistry, defineExtension, defineTool, hook } from "@earendil-works/pi-durable";
-import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, SubmissionId, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -148,8 +148,10 @@ import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap a
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { setKeyLookup } from "./pidroid/model.ts";
-import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND, UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
+import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND, UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed, refreshUiFeed, setPendingSends } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
+import { forgetSends, pendingSends, prepareSend, takeBackSend } from "./composer-sends.ts";
+import type { PendingSend } from "./composer-sends.ts";
 import { exportPages } from "./export-md.ts";
 import { installOAuthStubs } from "./oauth-stubs.ts";
 import { PROVIDER_TAG, ProviderSet, chatModels, resolveChoice } from "./providers.ts";
@@ -196,7 +198,8 @@ export type BootConfig = {
    */
   builtinSkills?: BuiltinSkillInfo[];
 };
-export type SubmitOutcome = { status: "answered" } | { status: "parked" };
+/** `withdrawn`: taken out of the queue (Stop, Take back) before it reached the transcript. */
+export type SubmitOutcome = { status: "answered" } | { status: "parked" } | { status: "withdrawn" };
 /** A renderer message that is no turn ([`submitUiMessage`]). */
 export type Dropped = { status: "dropped" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
@@ -556,6 +559,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   settings = s;
   providerSet = set;
   bootModels = models;
+  setPendingSends((conversation, busy) => pendingSends(h, conversation, busy));
   setModelDescriber((provider, modelId) => {
     const m = models.getModel(provider, modelId);
     return m ? { name: m.name, contextWindow: m.contextWindow, images: m.input.includes("image") } : undefined;
@@ -1039,6 +1043,58 @@ export async function submit(
   skill?: string | null,
   template?: string | null,
 ): Promise<SubmitOutcome> {
+  return awaitSend(await admitSend(text, requestId, conversationId, attachments, skill, template));
+}
+
+/** The newest admission of each conversation, settled or not: sends are admitted one at a time, in call order. */
+const admissions = new Map<string, Promise<unknown>>();
+/** How often each conversation has been stopped. */
+const stopCounts = new Map<string, number>();
+
+/** An admitted composer send: what `awaitSend` waits for. */
+export type Admitted = { conversationId: string; submissionId: string };
+
+/** Waits for an admitted send as `submit` does. */
+export async function awaitSend(admitted: Admitted): Promise<SubmitOutcome> {
+  const conversation = await conversationFor(admitted.conversationId);
+  const submission = await booted().harness.submission(Number(admitted.submissionId) as unknown as SubmissionId, BACKGROUND_CONTEXT);
+  if (!submission) throw new Error(`Unanswered: submission ${admitted.submissionId} is gone`);
+  return outcomeOf(conversation, submission, true);
+}
+
+/**
+ * `submit`'s first half: everything up to and including the admission commit, which also records the send as composed
+ * ([`prepareSend`]). Rust calls it and `awaitSend` apart, so that it knows when the message is stored.
+ */
+export function admitSend(
+  text: string,
+  requestId: string,
+  conversationId?: string,
+  attachments?: string[],
+  skill?: string | null,
+  template?: string | null,
+): Promise<Admitted> {
+  const key = conversationId ?? "";
+  const stops = stopCounts.get(key) ?? 0;
+  // A send still being prepared when Stop is tapped is refused, so it stays in the composer instead of starting a run.
+  const checkStopped = () => {
+    if ((stopCounts.get(key) ?? 0) !== stops) throw new Error("Stopped: the message was not sent");
+  };
+  const run = () => admitNow(checkStopped, text, requestId, conversationId, attachments, skill, template);
+  const admitted = (admissions.get(key) ?? Promise.resolve()).then(run, run);
+  admissions.set(key, admitted.catch(() => {}));
+  return admitted;
+}
+
+async function admitNow(
+  checkStopped: () => void,
+  text: string,
+  requestId: string,
+  conversationId?: string,
+  attachments?: string[],
+  skill?: string | null,
+  template?: string | null,
+): Promise<Admitted> {
   const { harness } = booted();
   if (typeof text !== "string") throw new Error("invalid: text must be a string");
   const paths = attachments ?? [];
@@ -1077,14 +1133,41 @@ export async function submit(
   }
   const title =
     text.trim() !== "" ? text : template != null ? `Prompt: ${template}` : skill != null ? `Skill: ${skill}` : text;
+  const send = await prepareSend(harness, conversation, {
+    text,
+    attachments: [...paths],
+    ...(skill == null ? {} : { skill }),
+    ...(template == null ? {} : { template }),
+  });
   const id = await harness.commit(async tx => {
+    checkStopped();
     // Documents may be written before and after the admission; table writes may not come before it.
     await touch(tx, String(conversation.id), title);
-    return conversation.admit(tx, { type: "input", content, requestId, ...(entry ? { entry } : {}) });
+    const id = await conversation.admit(tx, { type: "input", content, requestId, ...(entry ? { entry } : {}) });
+    await send.record(tx, id);
+    return id;
   }, BACKGROUND_CONTEXT);
-  const submission = await harness.submission(id, BACKGROUND_CONTEXT);
-  if (!submission) throw new Error(`Unanswered: submission ${String(id)} is gone`);
-  return outcomeOf(conversation, submission);
+  return { conversationId: String(conversation.id), submissionId: String(id) };
+}
+
+/** Take back: withdraws waiting send `sendId` of listed conversation `id`; false when it has already been placed. */
+export async function takeBack(id: string, sendId: string): Promise<boolean> {
+  const conversation = await conversationFor(id);
+  const taken = await takeBackSend(booted().harness, conversation, sendId);
+  await refreshUiFeed(id);
+  return taken;
+}
+
+/** The withdrawn sends of listed conversation `id`, in full and in send order: what goes back into its composer. */
+export async function withdrawnSends(id: string): Promise<PendingSend[]> {
+  const conversation = await conversationFor(id);
+  return (await pendingSends(booted().harness, conversation, false)).filter(s => s.state === "returned");
+}
+
+/** Forgets the sends the composer has taken back into the draft of listed conversation `id`. */
+export async function forgetWithdrawn(id: string, sendIds: string[]): Promise<void> {
+  await forgetSends(booted().harness, await conversationFor(id), sendIds);
+  await refreshUiFeed(id);
 }
 
 /**
@@ -1285,7 +1368,7 @@ export async function liveRuns(): Promise<{ taskId: string; ext: string; version
  * unanswered one throws `Unanswered: …`. A host call that starts waiting on a card changes no `pi.live` (its slot stays
  * `running`), so the latest value is checked again on each `waitingChanged` too.
  */
-async function outcomeOf(conversation: Conversation, submission: Submission): Promise<SubmitOutcome> {
+async function outcomeOf(conversation: Conversation, submission: Submission, composed = false): Promise<SubmitOutcome> {
   const { harness } = booted();
   const live = await harness.watchDoc(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
   // Cancelled once parked, so the wait does not linger.
@@ -1304,8 +1387,18 @@ async function outcomeOf(conversation: Conversation, submission: Submission): Pr
       let latest = live.value as Readonly<LiveState>;
       const check = () => {
         if (isParked(latest, waitingTasks, rerunningCalls())) parked();
+        // A message queued behind a run that failed waits for Retry or Take back, not for this call.
+        else if (composed && latest.run === undefined && latest.runFailure !== undefined) {
+          void submission.status(BACKGROUND_CONTEXT).then(
+            record => {
+              if (record.status === "queued") parked();
+            },
+            () => {},
+          );
+        }
       };
       waitingListeners.add(check);
+      if (composed) check();
       stopChecks = () => waitingListeners.delete(check);
       live.start(async call => {
         if (call.kind !== "value") return;
@@ -1316,6 +1409,10 @@ async function outcomeOf(conversation: Conversation, submission: Submission): Pr
     const outcome = await Promise.race([submission.wait(wait.context).then(settled => ({ settled })), park]);
     if ("parked" in outcome) return { status: "parked" };
     if (outcome.settled.status === "unanswered") {
+      // Never in the transcript: it goes back to the composer, so this is no failure.
+      if (composed && outcome.settled.entry === undefined && outcome.settled.reason === "aborted") {
+        return { status: "withdrawn" };
+      }
       const cause = outcome.settled.reason === "model_error" ? await lastModelError(conversation) : undefined;
       throw new Error(`Unanswered: ${outcome.settled.reason}${cause ? `: ${cause}` : ""}`);
     }
@@ -1616,6 +1713,7 @@ export async function debugCreateTaskOwned(): Promise<string> {
  * rest on this runtime's cooperation. `NotFound: …` for a conversation that is not listed.
  */
 export async function stopConversation(id: string): Promise<void> {
+  stopCounts.set(id, (stopCounts.get(id) ?? 0) + 1);
   await (await conversationFor(id)).abort(BACKGROUND_CONTEXT);
 }
 

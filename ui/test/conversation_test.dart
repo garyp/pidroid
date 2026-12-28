@@ -563,7 +563,13 @@ void main() {
 
     // While a run works, no Retry.
     gateway.liveController.add(
-      const UiLive(busy: true, failure: 'interrupted', slots: [], loaded: true),
+      const UiLive(
+        busy: true,
+        failure: 'interrupted',
+        waiting: [],
+        slots: [],
+        loaded: true,
+      ),
     );
     await tester.pumpAndSettle();
     expect(find.text('Retry'), findsNothing);
@@ -758,7 +764,7 @@ void main() {
         userItem('u1', 'hi', atMs: at),
         assistantItem('a1', 'Looking.', atMs: at),
       ]),
-      state: const UiLive(busy: true, slots: [], loaded: true),
+      state: const UiLive(busy: true, waiting: [], slots: [], loaded: true),
       settle: false,
     );
     expect(find.byType(ArrivalTime), findsOneWidget);

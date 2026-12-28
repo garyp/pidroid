@@ -3,6 +3,7 @@
 // conversation (plan 1d Task 10). Rust caps, merges and assembles
 // it; it is the authority for every cap. The caps are applied here too (ruling R1), before anything is serialized, so a
 // megabyte tool output is not stringified again on every push.
+import type { PendingSend, SendState } from "./composer-sends.ts";
 import { refKey } from "./image-budget.ts";
 import type {
   Conversation,
@@ -136,7 +137,17 @@ export type FeedAgent = {
 };
 export type ModelDescriber = (provider: string, modelId: string) => { name: string; contextWindow: number; images: boolean } | undefined;
 /** `thinking`: the streaming partial's reasoning so far ({@link joinThinking}). */
-export type FeedLive = { busy: boolean; streaming?: string; thinking?: string; retryAt?: number; failure?: string; slots: FeedSlot[]; agent?: FeedAgent };
+/** A composer send not yet in the transcript (src/composer-sends.ts). */
+export type FeedSend = {
+  id: string;
+  state: SendState;
+  text: string;
+  /** File names. */
+  attachments: string[];
+  skill?: string;
+  template?: string;
+};
+export type FeedLive = { waiting?: FeedSend[]; busy: boolean; streaming?: string; thinking?: string; retryAt?: number; failure?: string; slots: FeedSlot[]; agent?: FeedAgent };
 
 let describer: ModelDescriber | undefined;
 /** Sets how a model is named and sized (`boot` passes pi-ai's catalog); undefined: stats carry the id as the name. */
@@ -952,8 +963,8 @@ export async function entriesBeforeIn(
   return { entries: found.slice(0, limit).reverse(), more };
 }
 
-/** The running feed: its conversation and watch, stopped by `stopUiFeed`. */
-let feed: { conversation: Conversation; watch: ConversationWatch } | undefined;
+/** The running feed: its conversation, watch and push; stopped by `stopUiFeed`. */
+let feed: { conversation: Conversation; watch: ConversationWatch; push(view: ConversationView): Promise<void> } | undefined;
 
 /** The conversation the feed shows, if any. */
 export function feedConversation(): Conversation | undefined {
@@ -996,14 +1007,13 @@ function serial<T>(f: () => Promise<T>): Promise<T> {
 
 async function runFeed(conversation: Conversation, window?: ConversationWindow): Promise<void> {
   const watch = await conversation.watch(BACKGROUND_CONTEXT, window);
-  feed = { conversation, watch };
   const conversationId = String(conversation.id);
   // Shaped entries by id: entries never change once committed, so each is shaped (and capped) once.
   let cache = new Map<EntryId, FeedEntry | null>();
   let lastIds: string | undefined;
   let before: string | null = null;
   /** Pushes `view`: its entries only when their ids changed since the last push. Never throws. */
-  const push = async (view: ConversationView): Promise<void> => {
+  const pushView = async (view: ConversationView): Promise<void> => {
     try {
       const next = new Map<EntryId, FeedEntry | null>();
       const entries: FeedEntry[] = [];
@@ -1020,12 +1030,18 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
       const live = shapeLive(view.docs["pi.live"] as LiveState | undefined);
       const agent = shapeAgent(view, describer);
       if (agent) live.agent = agent;
+      const sends = await sendsOf?.(conversation, live.busy);
+      if (sends?.length) live.waiting = sends.map(shapeSend);
       await hostCall("ui_conversation", { conversationId, before, ...(changed ? { entries } : {}), live });
       if (changed) lastIds = ids;
     } catch {
       // Rust refused, or the runtime is closing: the next commit pushes again.
     }
   };
+  // One at a time (the watch's and a refresh), so an older view never lands last.
+  let pushing: Promise<void> = Promise.resolve();
+  const push = (view: ConversationView): Promise<void> => (pushing = pushing.then(() => pushView(view)));
+  feed = { conversation, watch, push };
   // The watch calls its listener for later commits only: the current view goes first.
   await push(watch.value);
   watch.start(async call => {
@@ -1037,6 +1053,34 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
       // Keep the watch alive.
     }
   });
+}
+
+/** Pushes conversation `id`'s view again if it is the one shown: for a change its watch does not report. */
+export async function refreshUiFeed(id: string): Promise<void> {
+  const current = feed;
+  if (current && String(current.conversation.id) === id) await current.push(current.watch.value);
+}
+
+/** The composer's sends not yet in a conversation's transcript (src/composer-sends.ts), set at boot. */
+let sendsOf: ((conversation: Conversation, busy: boolean) => Promise<PendingSend[]>) | undefined;
+
+export function setPendingSends(f: typeof sendsOf): void {
+  sendsOf = f;
+}
+
+/** Characters of a waiting message's text the feed carries: the full text goes back to the composer on withdrawal. */
+const MAX_WAITING_PREVIEW = 4000;
+
+function shapeSend(s: PendingSend): FeedSend {
+  const cut = s.text.length > MAX_WAITING_PREVIEW;
+  return {
+    id: s.id,
+    state: s.state,
+    text: cut ? `${s.text.slice(0, MAX_WAITING_PREVIEW)}…` : s.text,
+    attachments: s.attachments.map(path => path.slice(path.lastIndexOf("/") + 1)),
+    ...(s.skill === undefined ? {} : { skill: s.skill }),
+    ...(s.template === undefined ? {} : { template: s.template }),
+  };
 }
 
 /** Stops the feed's watch, if any: no push follows. */

@@ -982,6 +982,8 @@ fn turn(core: &Core, text: &str) -> Result<Value, String> {
             Ok(SubmitOutcome::Answered) => "answered",
             Ok(SubmitOutcome::Parked) => "parked",
             Ok(SubmitOutcome::Dropped) => "dropped",
+            Ok(SubmitOutcome::Withdrawn) => "withdrawn",
+            Ok(SubmitOutcome::Interrupted) => "interrupted",
             Err(e) => return Err(e.to_string()),
         };
         let transcript = core

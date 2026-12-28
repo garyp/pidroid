@@ -29,7 +29,7 @@ class ComposerDrafts {
   void adopt(ComposerState draft, String id) {
     if (_drafts.containsKey(id)) return;
     if (identical(draft, _unassigned.state)) {
-      if (!_unassigned.written && !draft.running.value) return;
+      if (!_unassigned.written && draft.sending.value == 0) return;
       final moved = _unassigned..assign(id);
       _unassigned = _Draft(_gateway);
       _drafts[id] = moved;
@@ -41,6 +41,12 @@ class ComposerDrafts {
     if (old == null) return;
     _drafts.remove(old.key);
     _drafts[id] = old.value..assign(id);
+  }
+
+  /// Puts withdrawn messages back into conversation [id]'s draft, and stores it as holding them.
+  Future<void> putBack(String id, List<UiReturnedSend> sends) async {
+    of(id);
+    await _drafts[id]!.putBack(sends);
   }
 
   void dispose() {
@@ -70,11 +76,16 @@ class _Draft {
   /// Something was composed here at some time.
   bool written = false;
 
-  bool _reading = false;
+  Future<void>? _reading;
   bool _read = false;
   bool _applying = false;
-  bool _writing = false;
   bool _disposed = false;
+
+  /// The returned sends already merged into the draft, whether or not storing it has worked yet.
+  final _merged = <String>{};
+
+  /// The writes so far, one after another.
+  Future<void> _writes = Future.value();
 
   /// The stored value as last read or written, and the value still to write.
   String _stored = _key(_empty);
@@ -109,10 +120,13 @@ class _Draft {
   }
 
   /// Reads the stored draft, once; a failed read is tried again at the next call.
-  Future<void> read() async {
+  Future<void> read() {
     final id = _id;
-    if (id == null || _read || _reading) return;
-    _reading = true;
+    if (id == null || _read) return Future.value();
+    return _reading ??= _load(id).whenComplete(() => _reading = null);
+  }
+
+  Future<void> _load(String id) async {
     try {
       final stored = await _gateway.composerDraft(id);
       if (_disposed) return;
@@ -124,9 +138,46 @@ class _Draft {
       _changed();
     } catch (e) {
       if (kDebugMode) debugPrint('PidroidUi draft read: $e');
-    } finally {
-      _reading = false;
     }
+  }
+
+  /// Puts [sends] back and stores the draft as holding them, after the writes already under way, so none of those
+  /// replaces it. Nothing is done while the stored draft cannot be read.
+  Future<void> putBack(List<UiReturnedSend> sends) async {
+    await read();
+    if (!_read || _disposed) return;
+    _applying = true;
+    state.putBack([
+      for (final s in sends)
+        if (_merged.add(s.id))
+          (
+            text: s.text,
+            attachments: [
+              for (final a in s.attachments)
+                StagedAttachment(
+                  name: a.name,
+                  vfsPath: a.vfsPath,
+                  mime: a.mime,
+                ),
+            ],
+            skill: s.skill,
+            template: s.template,
+            templateHint: null,
+          ),
+    ]);
+    _applying = false;
+    written = true;
+    final value = _value();
+    _stored = _key(value);
+    _next = null;
+    final held = _writes.then(
+      (_) => _gateway.takeReturned(_id!, value, [for (final s in sends) s.id]),
+    );
+    _writes = held.catchError((Object e) {
+      // Not stored: the next change writes, whatever it is.
+      _stored = '';
+    });
+    await held;
   }
 
   /// Puts [stored] under what was composed before it arrived.
@@ -173,25 +224,23 @@ class _Draft {
     }
     if (key == _stored) return;
     _stored = key;
+    final queued = _next != null;
     _next = value;
-    _write();
+    if (!queued) _writes = _writes.then((_) => _write());
   }
 
+  /// Writes the latest value still to write, if any.
   Future<void> _write() async {
-    if (_writing) return;
-    _writing = true;
-    while (_next != null) {
-      final value = _next!;
-      _next = null;
-      try {
-        await _gateway.saveComposerDraft(_id!, value);
-      } catch (e) {
-        // Not stored: the next change writes, whatever it is.
-        _stored = '';
-        if (kDebugMode) debugPrint('PidroidUi draft write: $e');
-      }
+    final value = _next;
+    if (value == null) return;
+    _next = null;
+    try {
+      await _gateway.saveComposerDraft(_id!, value);
+    } catch (e) {
+      // Not stored: the next change writes, whatever it is.
+      _stored = '';
+      if (kDebugMode) debugPrint('PidroidUi draft write: $e');
     }
-    _writing = false;
   }
 
   void dispose() {

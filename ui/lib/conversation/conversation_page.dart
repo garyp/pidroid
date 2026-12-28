@@ -80,7 +80,12 @@ class ConversationPage extends StatefulWidget {
 
 class _ConversationPageState extends State<ConversationPage> {
   UiConversation? _conv;
-  UiLive _live = const UiLive(busy: false, slots: [], loaded: false);
+  UiLive _live = const UiLive(
+    busy: false,
+    waiting: [],
+    slots: [],
+    loaded: false,
+  );
   List<UiApproval> _approvals = const [];
   List<UiExtensionProposal> _proposals = const [];
   String? _error;
@@ -561,6 +566,15 @@ class _ConversationPageState extends State<ConversationPage> {
             style: status?.copyWith(color: theme.colorScheme.error),
           ),
         ),
+      // What was sent and is not in the transcript yet, in send order. A withdrawn one goes back to the composer
+      // instead.
+      for (final send in _live.waiting)
+        if (send.state != UiWaitingState.returned)
+          _WaitingBubble(
+            key: ValueKey('waiting-${send.id}'),
+            send: send,
+            onTakeBack: () => _takeBack(conv.conversationId, send.id),
+          ),
       // PiDroid's own button; the runtime's `pi.live` check decides whether there is anything
       // to retry.
       if (_live.failure != null && !_live.busy)
@@ -596,6 +610,22 @@ class _ConversationPageState extends State<ConversationPage> {
         ],
       ),
     );
+  }
+
+  /// **Take back** on a waiting message: it returns to the composer, unless it has just been sent.
+  Future<void> _takeBack(String conversationId, String sendId) async {
+    String? problem;
+    try {
+      if (!await _gateway.takeBack(conversationId, sendId)) {
+        problem = 'That message has already been sent.';
+      }
+    } catch (e) {
+      problem = e is UiError ? e.message : "Couldn't take it back; try again.";
+    }
+    if (problem != null && mounted) {
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(problem)));
+    }
   }
 
   /// The keys of the assistant items that show their time: the last one with text in each
@@ -850,6 +880,56 @@ class _UserBubble extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// A message the composer sent that is not in the transcript yet: the user's bubble, quietly marked, with **Take
+/// back**. Its text is runtime-reported like every row; the mark and the button are PiDroid's own.
+class _WaitingBubble extends StatelessWidget {
+  const _WaitingBubble({
+    super.key,
+    required this.send,
+    required this.onTakeBack,
+  });
+
+  final UiWaiting send;
+  final VoidCallback onTakeBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final failed = send.state == UiWaitingState.notSent;
+    final color = failed ? scheme.error : scheme.onSurfaceVariant;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _UserBubble(
+          text: [
+            send.text,
+            for (final name in send.attachments) '📎 $name',
+          ].where((line) => line.isNotEmpty).join('\n\n'),
+          skill: send.skill,
+          template: send.template,
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            Icon(
+              failed ? Icons.error_outline : Icons.schedule,
+              size: 14,
+              color: color,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              failed ? 'Not sent' : 'Waiting',
+              style: theme.textTheme.labelSmall?.copyWith(color: color),
+            ),
+            TextButton(onPressed: onTakeBack, child: const Text('Take back')),
+          ],
+        ),
+      ],
     );
   }
 }

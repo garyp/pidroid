@@ -148,7 +148,7 @@ void main() {
     await _show(tester, g, '7');
     await _type(tester, 'in a');
     await _tap(tester, 'Send');
-    expect(find.byTooltip('Send'), findsNothing);
+    expect(find.byTooltip('Send'), findsOneWidget);
     expect(find.byTooltip('Stop'), findsOneWidget);
 
     await _show(tester, g, '8');
@@ -162,7 +162,7 @@ void main() {
 
     await _show(tester, g, '7');
     expect(find.byTooltip('Stop'), findsOneWidget);
-    expect(find.byTooltip('Send'), findsNothing);
+    expect(find.byTooltip('Send'), findsOneWidget);
     for (final t in g.turns) {
       t.complete(_ok);
     }
@@ -175,13 +175,17 @@ void main() {
     final g = FakeGateway();
     await _start(tester, g, FakeHost());
     await _show(tester, g, '7');
-    g.liveController.add(const UiLive(busy: true, slots: [], loaded: true));
+    g.liveController.add(
+      const UiLive(busy: true, waiting: [], slots: [], loaded: true),
+    );
     await tester.pump();
     // A turn not started by this draft (or parked on an approval) takes a follow-up.
     expect(find.byTooltip('Send'), findsOneWidget);
     await _tap(tester, 'Stop');
     expect(g.calls, contains('stopTurn(7)'));
-    g.liveController.add(const UiLive(busy: false, slots: [], loaded: true));
+    g.liveController.add(
+      const UiLive(busy: false, waiting: [], slots: [], loaded: true),
+    );
     await tester.pump();
     expect(find.byTooltip('Stop'), findsNothing);
   });
@@ -266,7 +270,9 @@ void main() {
     final g = FakeGateway();
     await _start(tester, g, FakeHost());
     await _show(tester, g, '7');
-    g.liveController.add(const UiLive(busy: true, slots: [], loaded: true));
+    g.liveController.add(
+      const UiLive(busy: true, waiting: [], slots: [], loaded: true),
+    );
     await tester.pump();
     g.hold = Completer<void>();
     await _tap(tester, 'Stop');
