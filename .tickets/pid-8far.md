@@ -54,3 +54,7 @@ Which built-ins gain most (from the survey, docs/superpowers/specs/2026-12-27-bu
 Open questions for the design: how a standalone extension is delivered (a Pi package file, git, npm itself); whether G1 and G2 share one card through the reviewed-change primitive (pid-btix); the storage copy on fallback (settled 2026-12-27 for G1) applied to extensions.
 
 Order within 2.6.0: pid-btix (reviewed-change primitive, design) first, since a package change is one more reviewed change; then this epic, G2 no later than G1; then pid-h045 (settings pages by extensions) and pid-a55s (skills as an extension). pid-fixt is independent.
+
+**2026-12-28T12:54:29Z**
+
+Product decisions, 2026-12-28 (points left by the design's independent reviewer; both apply only if the owner agrees that a shipped extension can be replaced): (1) The user's own version of a shipped extension stays active when an app update brings a newer shipped one. Replacing it was the user's choice (owner decision 36), and an update must not undo it. The app says once, quietly, that a newer shipped version exists, and Settings offers to go back to the shipped one. (2) If the user's version fails its tests after the update, PiDroid falls back to the shipped version and says so in a notice that names the extension and the reason; the user's version is kept, turned off, so the assistant can update it. The app is never left without that extension.
