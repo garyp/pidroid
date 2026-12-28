@@ -8,7 +8,6 @@ use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::card::{card_description, card_details, card_what};
 use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
 use pidroid_core::broker::site::{domain_of, subdomain_origin};
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
     CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, HopPin, ManualClock,
@@ -76,7 +75,6 @@ fn spec(verb: Verb, path: &str, matching: Match, mode: Mode, scope: GrantScope) 
         verb,
         path: p(path),
         matching,
-        kind: GrantKind::Plain,
         mode,
         scope,
         conversation: None,
@@ -2755,26 +2753,25 @@ fn schedule_at_must_be_a_local_time() {
     }
 }
 
+const FETCH_PATH: &str = "/ext/web/fetch-pages/@net/https/test.s/mcp";
+
 /// The request of a call that reads `pages` through `https://s.test/mcp`, under extension
-/// `web`'s permission to.
+/// `web`'s own permission to.
 fn fetch_req(pages: &[&str]) -> Request {
     let rows: Vec<[&str; 2]> = pages.iter().map(|p| ["page", p]).collect();
     Request::new(
         Verb::Call,
-        p("/net/https/test.s/mcp"),
-        Some(
-            json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp",
-                    "named": {"ext": "web", "key": "fetch-pages", "title": "Read web pages",
-                              "rows": rows}}),
-        ),
+        p(FETCH_PATH),
+        Some(json!({"method": "POST", "url": "https://s.test/mcp",
+                    "card": {"title": "Read web pages", "rows": rows}})),
     )
     .unwrap()
 }
 
-/// A named request on an address and one with no resource say whose permission they use, and
-/// give no detail beyond what Rust knows: the extension's rows are not among the card's fields.
+/// A request for an extension's own permission, with an address and without, says whose it is, and
+/// gives no detail beyond what Rust knows: the extension's rows are not among the card's fields.
 #[test]
-fn a_named_card_names_the_extension_and_the_host() {
+fn an_own_permissions_card_names_the_extension_and_the_host() {
     let net = fetch_req(&["https://a.example/p?q=1"]);
     let w = card_what("fetch_tool", &net, None);
     assert_eq!(
@@ -2795,8 +2792,7 @@ fn a_named_card_names_the_extension_and_the_host() {
     let bare = Request::new(
         Verb::Call,
         p("/ext/web/wipe"),
-        Some(json!({"always_ask": true,
-                    "named": {"ext": "web", "key": "wipe", "title": "Wipe", "rows": []}})),
+        Some(json!({"card": {"title": "Wipe", "rows": []}})),
     )
     .unwrap();
     let w = card_what("wipe_tool", &bare, None);
@@ -2806,7 +2802,7 @@ fn a_named_card_names_the_extension_and_the_host() {
 }
 
 #[test]
-fn a_transport_grant_does_not_cover_a_named_request() {
+fn a_transport_grant_does_not_cover_an_own_permission() {
     for scope in [
         GrantScope::Always,
         GrantScope::Conversation,
@@ -2847,7 +2843,7 @@ fn a_transport_grant_does_not_cover_a_named_request() {
 }
 
 #[test]
-fn a_named_card_lease_covers_the_transport_of_its_call_only() {
+fn an_own_permissions_lease_covers_the_transport_of_its_call_only() {
     let f = fixture();
     let b = &f.broker;
     let k = lease(b, "t1", &fetch_req(&["https://a.example/p"]));
@@ -2879,10 +2875,10 @@ fn a_named_card_lease_covers_the_transport_of_its_call_only() {
     ));
 }
 
-/// A lasting deny on a named permission's card covers what its lasting allow would: that
+/// A lasting deny on the card of an extension's own permission covers what its lasting allow would: that
 /// extension's permission at that address. Ordinary requests to the site still ask.
 #[test]
-fn a_lasting_deny_of_a_named_permission_blocks_only_that_permission() {
+fn a_lasting_deny_of_an_own_permission_blocks_only_that_permission() {
     let f = fixture();
     let b = &f.broker;
     let gate = |task: &str, req: Request| b.gate(task, None, None, "write", &[req], None).unwrap();
@@ -2902,13 +2898,13 @@ fn a_lasting_deny_of_a_named_permission_blocks_only_that_permission() {
     let grant = b.admin().list().unwrap().pop().unwrap();
     assert_eq!(
         (grant.mode, grant.matching, grant.path.as_str()),
-        (Mode::Deny, Match::Exact, "/net/https/test.s/mcp")
+        (Mode::Deny, Match::Exact, FETCH_PATH)
     );
 }
 
-/// A deny of a named permission wins over an allow of the same one, whatever their scopes.
+/// A deny of an own permission wins over an allow of the same one, whatever their scopes.
 #[test]
-fn a_named_deny_wins_over_a_named_allow_of_any_scope() {
+fn a_deny_wins_over_an_allow_of_any_scope() {
     for (allow, deny) in [
         (GrantScope::Always, GrantScope::Conversation),
         (GrantScope::Always, GrantScope::OneHour),
@@ -2941,14 +2937,12 @@ fn a_named_deny_wins_over_a_named_allow_of_any_scope() {
 
 /// A method other than POST is on the card's line, since its detail shows none.
 #[test]
-fn a_named_card_says_a_method_other_than_post() {
+fn an_own_permissions_card_says_a_method_other_than_post() {
     let req = Request::new(
         Verb::Call,
-        p("/net/https/test.s/mcp"),
-        Some(
-            json!({"always_ask": true, "method": "DELETE", "url": "https://s.test/mcp",
-                    "named": {"ext": "web", "key": "wipe", "title": "Tidy up", "rows": []}}),
-        ),
+        p("/ext/web/wipe/@net/https/test.s/mcp"),
+        Some(json!({"method": "DELETE", "url": "https://s.test/mcp",
+                    "card": {"title": "Tidy up", "rows": []}})),
     )
     .unwrap();
     let w = card_what("tool", &req, None);
@@ -2958,31 +2952,6 @@ fn a_named_card_says_a_method_other_than_post() {
          not be reversible"
     );
     assert_eq!(&w.text[w.host.unwrap()], "s.test");
-}
-
-/// A marked request's lease covers its call's plain request of the same method and URL,
-/// whether or not it names pages.
-#[test]
-fn an_always_ask_lease_covers_the_plain_request_of_its_call() {
-    let f = fixture();
-    let b = &f.broker;
-    let marked = Request::new(
-        Verb::Call,
-        p("/net/https/test.s/mcp"),
-        Some(json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp"})),
-    )
-    .unwrap();
-    let k = lease(b, "t1", &marked);
-    let plain = Request::net("POST", "https://s.test/mcp").unwrap();
-    assert!(b.authorize(&plain, None, Some(&k)).is_ok());
-    assert!(b
-        .authorize(
-            &Request::net("POST", "https://s.test/mcp2").unwrap(),
-            None,
-            Some(&k)
-        )
-        .is_err());
-    assert!(b.authorize(&plain, None, None).is_err());
 }
 
 #[test]

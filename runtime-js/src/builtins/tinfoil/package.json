@@ -7,11 +7,11 @@
       "web_search": [
         "net:https://websearch.tinfoil.sh",
         "net:https://inference.tinfoil.sh",
-        "named:open-pages"
+        "call /ext/tinfoil/open-pages"
       ],
       "tinfoil_web_fetch": [
         "net:https://websearch.tinfoil.sh",
-        "named:fetch-pages"
+        "call /ext/tinfoil/fetch-pages"
       ]
     },
     "providers": {

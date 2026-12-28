@@ -73,6 +73,54 @@ function httpParts(url: string): { scheme: string; host: string; pathname: strin
   return { scheme: u.port === "" ? scheme : `${scheme}:${u.port}`, host, pathname: u.pathname };
 }
 
+/** The most segments of an extension's path, and bytes of one decoded and of the whole before its address (Rust `path::ext`). */
+const MAX_EXT_SEGMENTS = 16;
+const MAX_EXT_SEGMENT_BYTES = 1_000;
+const MAX_EXT_BYTES = 4_000;
+/** What stands between an extension's segments and the address of an addressed path. */
+const EXT_NET = "/@net";
+
+/** A segment with every byte outside RFC 3986 unreserved percent-encoded. */
+const encodeSegment = (seg: string): string =>
+  encodeURIComponent(seg).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/**
+ * `/ext/<ext>/<segment>…`, the path extension `ext` owns, from decoded `segments`, each one segment whatever it holds;
+ * with `url`, followed by `/@net` and its address, for a permission that also lets a request there run.
+ */
+export function extPath(ext: string, segments: string[], url?: string): string {
+  identifier("extension", ext);
+  if (!Array.isArray(segments) || segments.length < 1 || segments.length > MAX_EXT_SEGMENTS) {
+    refuse(`a path of ${ext} has 1 to ${MAX_EXT_SEGMENTS} segments`);
+  }
+  const own = `/ext/${ext}/${segments
+    .map(seg => {
+      if (typeof seg !== "string" || seg === "" || seg === "." || seg === ".." || new TextEncoder().encode(seg).length > MAX_EXT_SEGMENT_BYTES) {
+        refuse(`a segment of a path of ${ext} is 1 to ${MAX_EXT_SEGMENT_BYTES} bytes and not "." or ".."`);
+      }
+      // A lone surrogate has no UTF-8 form: `encodeURIComponent` throws.
+      return encodeSegment(seg);
+    })
+    .join("/")}`;
+  if (own.length > MAX_EXT_BYTES) refuse(`a path of ${ext} is at most ${MAX_EXT_BYTES} bytes`);
+  return url === undefined ? own : `${own}${EXT_NET}${netPath(url).slice("/net".length)}`;
+}
+
+/** An extension path's extension, decoded segments and whether it has an address; `undefined` when not canonical. */
+export function extSegments(path: string): { ext: string; segments: string[]; addressed: boolean } | undefined {
+  const at = path.indexOf(`${EXT_NET}/`);
+  const own = at < 0 ? path : path.slice(0, at);
+  const match = /^\/ext\/([^/]+)\/(.+)$/.exec(own);
+  if (match === null) return undefined;
+  const ext = match[1]!;
+  try {
+    const segments = match[2]!.split("/").map(decodeURIComponent);
+    return extPath(ext, segments) === own ? { ext, segments, addressed: at >= 0 } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `/net/<scheme>[:<port>]/<reversed host>/<url path>`: the query and fragment are not part of it (B3, B39). */
 export function netPath(url: string): string {
   const { scheme, host, pathname } = httpParts(url);

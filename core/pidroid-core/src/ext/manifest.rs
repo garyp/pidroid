@@ -34,6 +34,10 @@ use super::snapshot::{check_path, snapshot_key};
 use crate::broker::path::{Root, Verb};
 use crate::broker::request::Request;
 
+/// What an error says first when an extension is written for an older PiDroid (`OLD_STYLE_MARK` in
+/// `runtime-js/src/pidroid/ui.ts` too).
+pub(crate) const OLD_STYLE_MARK: &str = "old-style extension: ";
+
 /// Most entries in `pidroid.extensions`.
 pub const MAX_ENTRIES: usize = 8;
 
@@ -51,7 +55,8 @@ pub struct Manifest {
     pub capabilities: BTreeMap<String, Vec<Value>>,
     /// `pidroid.declares`: for each tool whose permissions the extension computes (its entry's
     /// `permissions` export), what those requests may ask for: `fs`, `net` (any site),
-    /// `net:<origin>` or `named:<key>` (a permission the extension names).
+    /// `net:<origin>` or `<verb> /ext/<name>/<path>` (a permission of the extension's own). An
+    /// installed version of an older PiDroid may list `named:<key>`.
     pub declares: BTreeMap<String, Vec<String>>,
     /// `pidroid.toolViews` (`{}` when absent): each view checked by
     /// [`crate::a2ui::check_tool_view`].
@@ -84,6 +89,15 @@ const PIDROID_KEYS: [&str; 7] = [
 /// Parses and checks `package.json`. The error starts with the field it is about
 /// (`version: …`, `pidroid.capabilities.fetch[0].mount: …`).
 pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
+    let m = parse_installed_manifest(package_json)?;
+    refuse_old_style(&m)?;
+    Ok(m)
+}
+
+/// [`parse_manifest`] of an installed version, which an older PiDroid may have taken: it reads in
+/// that PiDroid's form too, so that the version can be told apart from a damaged one and copied to be
+/// rewritten. It is not loaded: its re-test refuses it ([`refuse_old_style`]).
+pub(crate) fn parse_installed_manifest(package_json: &[u8]) -> Result<Manifest, String> {
     let m = parse_manifest_any_name(package_json)?;
     if super::is_reserved_name(&m.name) {
         return Err(format!(
@@ -94,7 +108,36 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
     Ok(m)
 }
 
-/// [`parse_manifest`] without the reserved-name check, for code that runs before a boot has set the build's
+/// Refuses what only an older PiDroid takes, with [`OLD_STYLE_MARK`]: a request template with the
+/// argument `always_ask` (one on a literal path takes no such argument, or passes it to an MCP
+/// tool), or a `named:` item of `pidroid.declares`.
+fn refuse_old_style(m: &Manifest) -> Result<(), String> {
+    for (tool, templates) in &m.capabilities {
+        for (i, t) in templates.iter().enumerate() {
+            let filled = t["path"].as_str().is_some_and(is_placeholder);
+            if filled && t["args"].get("always_ask").is_some() {
+                return Err(format!(
+                    "{OLD_STYLE_MARK}pidroid.capabilities.{tool}[{i}].args.always_ask: PiDroid does not take it: to \
+                     ask on a card of its own, list a permission of the extension's own in \
+                     pidroid.declares and ask for it in the extension's `permissions`"
+                ));
+            }
+        }
+    }
+    for (tool, items) in &m.declares {
+        if let Some(item) = items.iter().find(|i| i.starts_with(NAMED)) {
+            let key = &item[NAMED.len()..];
+            return Err(format!(
+                "{OLD_STYLE_MARK}pidroid.declares.{tool}: {item:?} is gone: list \"call /ext/{}/{key}\" \
+                 and use extRequest",
+                m.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// [`parse_installed_manifest`] without the reserved-name check, for code that runs before a boot has set the build's
 /// built-in names (a restore): loading the extension checks the name.
 pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, String> {
     let v: Value =
@@ -144,7 +187,7 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
     };
     let declares = match pidroid.get("declares") {
         None => BTreeMap::new(),
-        Some(d) => declares(d, &capabilities)?,
+        Some(d) => declares(d, name, &capabilities)?,
     };
     let tool_views = match pidroid.get("toolViews") {
         None => Value::Object(Map::new()),
@@ -176,6 +219,7 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
 /// Checks `pidroid.declares`: each tool once, with no templates in `capabilities`.
 fn declares(
     v: &Value,
+    name: &str,
     capabilities: &BTreeMap<String, Vec<Value>>,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let Value::Object(tools) = v else {
@@ -205,10 +249,11 @@ fn declares(
         for item in items {
             let kind = item
                 .as_str()
-                .filter(|s| is_declared_kind(s))
+                .filter(|s| is_declared_kind(s, name))
                 .ok_or_else(|| {
                     format!(
-                        "{field}: {item} is not \"fs\", \"net\", \"net:<origin>\" or \"named:<key>\""
+                        "{field}: {item} is not \"fs\", \"net\", \"net:<origin>\" or \"<verb> \
+                         /ext/{name}/<path>\""
                     )
                 })?;
             if kinds.iter().any(|k| k == kind) {
@@ -221,11 +266,21 @@ fn declares(
     Ok(out)
 }
 
-/// `fs`, `net`, `net:` and an `http(s)` origin written as a URL serializes it, or `named:`
-/// and a permission key.
-fn is_declared_kind(s: &str) -> bool {
-    if let Some(key) = s.strip_prefix("named:") {
-        return crate::broker::named::is_key(key);
+/// The prefix of a `pidroid.declares` item of PiDroid 2.4.0 that names a permission of the
+/// extension's own.
+const NAMED: &str = "named:";
+
+/// `fs`, `net`, `net:` and an `http(s)` origin written as a URL serializes it, or a verb and a
+/// canonical path below `/ext/<name>` with no address; also `named:` and a permission key, which
+/// only an installed version keeps ([`refuse_old_style`]).
+fn is_declared_kind(s: &str, name: &str) -> bool {
+    if let Some(key) = s.strip_prefix(NAMED) {
+        return crate::broker::ext_card::is_key(key);
+    }
+    if let Some((verb, path)) = s.split_once(' ') {
+        return Verb::parse(verb).is_some()
+            && crate::broker::path::parse(path)
+                .is_ok_and(|p| p.ext_owner() == Some(name) && p.ext_address().is_none());
     }
     match s.strip_prefix("net:") {
         None => matches!(s, "fs" | "net"),
@@ -597,17 +652,27 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
         }
         TemplateTarget::Path(p) => {
             if is_placeholder(p) {
-                // The path may fill to a network one, whose `named` argument is a permission the
-                // extension's code asks for (`pidroid.declares`), not a template.
-                if t.args.as_ref().is_some_and(|a| a.contains_key("named")) {
+                // The path may fill to one of the extension's own, which only its code asks for
+                // (`pidroid.declares`), not a template. Such a request always has a card.
+                if t.args.as_ref().is_some_and(|a| a.contains_key("card")) {
                     return Err(bad(
                         "args",
-                        "a request with a placeholder path cannot name a permission".into(),
+                        "a request with a placeholder path cannot ask for the extension's own \
+                         permission"
+                            .into(),
                     ));
                 }
                 return Ok(());
             }
             let path = crate::broker::path::parse(p).map_err(|e| bad("path", e.0))?;
+            if path.root() == Root::Ext {
+                return Err(bad(
+                    "path",
+                    "an extension's own permission is asked for in its code (pidroid.declares), \
+                     not by a template"
+                        .into(),
+                ));
+            }
             let mut placeholders = false;
             for (k, v) in t.args.iter().flatten() {
                 let f = format!("{at}.args.{k}");

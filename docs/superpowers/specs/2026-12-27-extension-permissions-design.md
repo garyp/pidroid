@@ -19,6 +19,10 @@ core (owner decision 35).
 
 ## pid-nwc3: a permission an extension names
 
+Superseded by `2026-12-28-extension-permission-paths-design.md`: an extension's own permission is a verb on a path
+below `/ext/<extension>/`, asked for with `extRequest`, and `pidroid.declares` lists `<verb> <path>`. `namedRequest`
+and `named:<key>` are gone.
+
 A request may carry `named: {key, title, rows: [[label, value]], covers}`, with `always_ask: true`:
 
 - On a `net` request: the permission is (address, extension, key). git: address `<repo>/force-push` (unchanged), key

@@ -72,9 +72,9 @@ test("describe_derived_import_map_matches_node_exports", async () => {
     time: ["ext", "now", "local", "resolve"],
     images: ["ext", "MAX_IMAGE_BYTES", "imageProcessor"],
     conversations: ["ext", "list", "isSpoken", "said", "search"],
-    secrets: ["ext", "redactSecrets", "redactTitle"],
+    secrets: ["ext", "redactSecrets"],
     model: ["ext", "providerFetch", "providerKey"],
-    permissions: ["ext", "netRequest", "fsRequest", "fsFolderRequest", "namedRequest"],
+    permissions: ["ext", "netRequest", "fsRequest", "fsFolderRequest", "extRequest"],
   });
   // The bundle's `virtualModules` serves exactly these specs.
   assert.deepEqual(Object.keys(m.virtualModules).sort(), Object.keys(importMap.virtual).sort());

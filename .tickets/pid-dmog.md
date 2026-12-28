@@ -23,3 +23,7 @@ docs/CHANGELOG.md's 2.5.0 entry names the break
 **2026-12-28T10:34:21Z**
 
 2026-12-28: the same entry also names the permissions change of pid-50fs: an extension that used 2.4.0's named permissions (namedRequest) is turned off with the others, and the user's stored permissions carry over.
+
+**2026-12-28T15:40:26Z**
+
+pid-hep8: name in the notes, in plain words, that scripts which read these tools' results as text need updating (scripts now get objects).

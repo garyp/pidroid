@@ -17,7 +17,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use common::{config_without_key, gate, keyed_row, test_cipher, within, TEST_KEY};
 use pidroid_core::app::{App, AppConfig, AppStatus, DebugSignIn};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{Clock, GrantScope, GrantSpec, ManualClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::mcp::{McpAuthState, McpNeed, McpState};
@@ -123,7 +122,6 @@ async fn run(e: &Env) {
                 verb: pidroid_core::broker::path::Verb::Call,
                 path: pidroid_core::broker::path::mcp(server, "echo").unwrap(),
                 matching: pidroid_core::broker::path::Match::Prefix,
-                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,

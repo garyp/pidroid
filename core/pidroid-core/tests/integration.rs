@@ -146,6 +146,7 @@ mod mcp_oauth_rules;
 #[cfg(feature = "test-hooks")]
 mod media;
 #[cfg(feature = "test-hooks")]
+mod model_lists;
 mod models;
 mod no_rolldown_in_core;
 #[cfg(feature = "test-hooks")]

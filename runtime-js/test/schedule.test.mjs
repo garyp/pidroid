@@ -10,6 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
+import { checkStructured } from "./structured.mjs";
 
 installFakeHost();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-schedule-"));
@@ -23,6 +24,7 @@ await bundleNode({
     'export { default as schedulePkg } from "./src/core/schedule/package.json";',
     'export { Schedules, Cancel, prune } from "./src/core/schedule/doc.ts";',
     'export { ScheduleTask } from "./src/core/schedule/task.ts";',
+    'export { bindModelWait } from "./src/model-wait.ts";',
     'export { cancelSchedule } from "./src/core/schedule/tools.ts";',
     'export { bindHarness, declarationOf, deliverNotificationTap } from "./src/approvals.ts";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
@@ -140,6 +142,7 @@ function probe(grabbed) {
               {
                 conversationId: api.conversationId,
                 conversation: (id, cc) => api.conversation(id, cc),
+                snapshot: (...args) => api.snapshot(...args),
                 now: () => api.now(),
                 commit: async (change, cc) => {
                   await api.commit(async tx => void (await change(tx)), cc);
@@ -154,6 +157,7 @@ function probe(grabbed) {
           const runtime = {
             conversationId: api.conversationId,
             conversation: (id, cc) => api.conversation(id, cc),
+            snapshot: (...args) => api.snapshot(...args),
             now: () => api.now(),
             commit: async (change, cc) => {
               await api.commit(async tx => void (await change(tx, task)), cc);
@@ -168,6 +172,17 @@ function probe(grabbed) {
           }, c);
           await deliver(task, runtime, c);
           return json({});
+        },
+      }),
+      m.defineTool({
+        name: "probe_list",
+        description: "call schedule_list as a script does",
+        parameters: m.obj({ include_finished: m.opt(m.str()) }),
+        replay: "safe",
+        execute: async (a, api, c) => {
+          const r = await api.executeTool("schedule_list", a.include_finished ? { include_finished: true } : {}, c);
+          assert.notEqual(r.isError, true, JSON.stringify(r.diagnostics));
+          return json(r.structuredOutput);
         },
       }),
       m.defineTool({
@@ -586,6 +601,28 @@ test("list_reconcile_persists", () =>
     assert.equal(plain.text, "There are no scheduled actions.");
   }));
 
+test("a_script_gets_the_schedules_as_objects", () =>
+  withSession(async ({ say }) => {
+    const list = m.Schedule.tools.find(t => t.name === "schedule_list");
+    const get = async args => checkStructured(list, JSON.parse((await say([["probe_list", args]]))[0].text));
+    assert.deepEqual(await get({}), { schedules: [] });
+    const [a, b] = await say([
+      ["schedule_create", { label: "later", after: "3h", prompt: "p", report: true }],
+      ["schedule_create", { label: "soon", after: "2h", message: "m" }],
+    ]);
+    const id = r => /s-\d+/.exec(r.text)[0];
+    const due = hours => new Date(T0 + hours * HOUR).toISOString();
+    assert.deepEqual(await get({}), {
+      schedules: [
+        { id: id(b), label: "soon", status: "pending", due: due(2), start: "due", report: false, message: "m" },
+        { id: id(a), label: "later", status: "pending", due: due(3), start: "due", report: true, prompt: "p" },
+      ],
+    });
+    await say([["schedule_cancel", { id: id(b) }]]);
+    const all = await get({ include_finished: "yes" });
+    assert.deepEqual(all.schedules.map(s => s.status), ["cancelled", "pending"]);
+  }));
+
 test("cancel_unknown_and_finished", () =>
   withSession(async ({ say, state }) => {
     const [made] = await say([["schedule_create", { label: "x", after: "2h", message: "m" }]]);
@@ -738,6 +775,50 @@ test("a prompt delivered late tells the agent when it was due", () =>
       /This was due at 2027-01-04 14:00 America\/Los_Angeles and is running late because PiDroid wasn't running then\./,
     );
     assert.equal((await state()).items[0].note, "ran late");
+  }));
+
+test("a prompt waits for its conversation's model to be listed", () =>
+  withSession(async ({ create, wake, entries, faux, harness }) => {
+    const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });
+    faux.setResponses([m.fauxAssistantMessage("All green.")]);
+    let answer;
+    const asked = new Promise(resolve => {
+      m.bindModelWait({ waitForModel: (provider, id) => (resolve([provider, id]), new Promise(done => (answer = done))) });
+    });
+    try {
+      wake(DUE);
+      assert.deepEqual(await asked, ["faux", "m"]);
+      assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+      // Still not listed once the wait ends: the prompt goes, and its run says what is wrong.
+      answer(false);
+      await settle(harness, item.taskId, s => s.status === "terminal");
+      assert.equal((await entries("pidroid.scheduled-input")).length, 1);
+    } finally {
+      m.bindModelWait(undefined);
+    }
+  }));
+
+test("a schedule cancelled or not opened ends without waiting for a model", () =>
+  withSession(async ({ create, say, advance, entries, harness, conversation, state }) => {
+    const waits = [];
+    m.bindModelWait({ waitForModel: async (...args) => (waits.push(args), false) });
+    m.bindHarness(harness);
+    try {
+      const onOpen = label => create({ label, after: "2h", message: "Ready?", prompt: "Plan my day", start: "on_open" });
+      const cancelled = await onOpen("Cancelled");
+      const unopened = await onOpen("Not opened");
+      await advance(AFTER_DUE, cancelled.taskId, inPhase("deliver"));
+      await settle(harness, unopened.taskId, inPhase("deliver"));
+      assert.equal(await harness.commit(tx => m.cancelSchedule(tx, conversation.id, cancelled, clock.t), ctx), true);
+      await settle(harness, cancelled.taskId, terminal);
+      await advance(DUE + 7 * 24 * HOUR + 60_000, unopened.taskId);
+      assert.deepEqual((await state()).items.map(i => i.note), ["cancelled by request", "not opened"]);
+      assert.deepEqual(waits, []);
+      assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    } finally {
+      m.bindHarness(undefined);
+      m.bindModelWait(undefined);
+    }
   }));
 
 test("an on-time prompt does not mention lateness", () =>

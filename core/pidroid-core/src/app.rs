@@ -123,7 +123,7 @@ use crate::broker::capability::Defaults;
 use crate::broker::capability::Mode;
 use crate::broker::path::{self, Match, ResourcePath, Verb};
 use crate::broker::{Broker, GrantAdmin, SystemClock};
-use crate::broker::{BrokerError, GrantKind, GrantScope, GrantSpec, PendingApproval};
+use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval};
 use crate::datadir::DataDir;
 use crate::egress::SecretBinding;
 use crate::export::{ExportError, ExportSummary};
@@ -1099,7 +1099,6 @@ impl App {
             verb: Verb::Read,
             path: prefix,
             matching: Match::Prefix,
-            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,

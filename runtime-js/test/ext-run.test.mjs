@@ -20,6 +20,7 @@ await bundleNode({
   unchecked: true,
   contents: [
     'export { RunExtension, answerRun, failEndedRun, runsWaitingOnCards, startRun } from "./src/runs/index.ts";',
+    'export { bindModelWait } from "./src/model-wait.ts";',
     'export { clearExtensionUi, setExtensionUi } from "./src/pidroid/ui.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
     'export { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";',
@@ -686,6 +687,34 @@ test("send_user_message_is_deduped_on_rerun", async () => {
   } finally {
     forget("acme");
     await settle();
+  }
+});
+
+test("send_user_message_waits_once_for_the_model", async () => {
+  host();
+  const waits = [];
+  let answerWait;
+  m.bindModelWait({ waitForModel: (provider, id) => (waits.push([provider, id]), new Promise(done => (answerWait = done))) });
+  const sent = [];
+  onAction("acme", async (_action, c) => {
+    await c.sendUserMessage("quiet", { triggerTurn: false });
+    sent.push("quiet");
+    const both = [c.sendUserMessage("one"), c.sendUserMessage("two")].map(p => p.then(() => sent.push("turn")));
+    for (let i = 0; waits.length === 0 && i < 2000; i++) await new Promise(r => setTimeout(r, 1));
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(sent, ["quiet"]);
+    // Not listed when the wait ends: the message goes anyway, and its run says what is wrong.
+    answerWait(false);
+    await Promise.all(both);
+  });
+  try {
+    const { settled, entries } = await run(tap("acme", "go"));
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.deepEqual(waits, [["faux", "m"]]);
+    assert.ok(entries.some(e => e.model?.[0]?.content === "one"));
+  } finally {
+    m.bindModelWait(undefined);
+    forget("acme");
   }
 });
 

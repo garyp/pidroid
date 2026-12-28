@@ -113,6 +113,26 @@ fn run_lease_attributes_to_ext() {
     assert_eq!(ended["verdict"], "invalid", "{ended}");
 }
 
+/// A run asks for its own extension's paths only: Rust's route names the extension, whatever
+/// tool the gate claims.
+#[test]
+fn a_run_asks_for_its_own_extensions_paths_only() {
+    let (_dir, clock, b) = broker();
+    let ask = |task: &str, path: &str| {
+        let token = b.runs().route(acme_tap(), clock.now()).unwrap();
+        check(
+            &b,
+            json!({"taskId": task, "tool": "run:other/action", "routeToken": token, "requests": [
+                {"verb": "read", "path": path, "args": {"card": {"title": "T", "rows": []}}}]}),
+        )
+    };
+    let other = ask("7", "/ext/other/notes");
+    assert_eq!(other["verdict"], "invalid", "{other}");
+    assert!(b.pending().unwrap().is_empty());
+    let own = ask("8", "/ext/acme/notes");
+    assert_eq!(own["verdict"], "ask", "{own}");
+}
+
 /// A bound run is stored: after the agent closes (or the runtime or the process restarts), a
 /// new broker over the same `policy.db` binds the rerun's gate to the same record, and only
 /// with the run's token.

@@ -221,8 +221,19 @@ function decisionModelOf(origin: string, m: TinfoilDecision): ClassifierModel<"o
   };
 }
 
+/**
+ * A chat model as the provider lists it, with what `/v1/models` says that pi-ai's `Model` has no field for. It is on the
+ * model, not beside the list, because pi-ai stores the models and gives them back in a later run before any fetch.
+ */
+type ListedModel = Model<"openai-completions"> & {
+  /** Tinfoil says the model cannot call tools. */
+  toolless?: true;
+  /** The USD Tinfoil charges for a chat request that searches the web, when it names a price. */
+  searchPrice?: number;
+};
+
 /** `m` as a pi-ai model. `/v1/models` names no output limit: the context window is the ceiling. */
-function modelOf(origin: string, m: TinfoilModel): Model<"openai-completions"> {
+function modelOf(origin: string, m: TinfoilModel, searchPrice: number): ListedModel {
   const { compat, ...thinking }: Partial<ReturnType<typeof thinkingSettings>> = m.thinking !== undefined ? thinkingSettings(m.thinking) : {};
   return {
     id: m.id,
@@ -240,6 +251,8 @@ function modelOf(origin: string, m: TinfoilModel): Model<"openai-completions"> {
     // pi-ai sends the conversation's session id as `prompt_cache_key`, which Tinfoil's router uses to send a conversation's
     // requests to the enclave that holds its cached prefix (docs.tinfoil.sh/sdk/prompt-caching.md, "Routing").
     compat: { ...compat, promptCacheKeyMode: "enabled" },
+    ...(m.tools ? {} : { toolless: true }),
+    ...(searchPrice > 0 ? { searchPrice } : {}),
   };
 }
 
@@ -287,13 +300,12 @@ function cacheSecretSource(): () => string {
 
 /**
  * `streams` with `fetch` set on every call, the cache secret in every request body, and the tools left out of a request to
- * a model in `toolless`: Tinfoil says those models cannot call tools, and pi-ai's `Model` has no field for it, so the
- * conversation continues without them.
+ * a `toolless` model ({@link ListedModel}), so the conversation continues without them.
  */
-function through(streams: ProviderStreams, fetchImpl: typeof fetch, cacheSecret: () => string, toolless: ReadonlySet<string>): ProviderStreams {
+function through(streams: ProviderStreams, fetchImpl: typeof fetch, cacheSecret: () => string): ProviderStreams {
   // The transcript declares tools on its system messages.
-  const without = (model: { id: string }, context: TranscriptContext): TranscriptContext => {
-    if (!toolless.has(model.id)) return context;
+  const without = (model: object, context: TranscriptContext): TranscriptContext => {
+    if ((model as Partial<ListedModel>).toolless !== true) return context;
     const messages = context.messages.map(m => {
       if (m.role !== "system" || (m.toolsAdded === undefined && m.toolsRemoved === undefined)) return m;
       const { toolsAdded: _added, toolsRemoved: _removed, ...rest } = m;
@@ -332,8 +344,8 @@ export function tinfoilFetch(tagged: typeof fetch = providerFetch(TINFOIL_ID), k
 
 /**
  * The Tinfoil provider and its enclave client. Tests point `env` at a loopback enclave. `fetch` is the tagged fetch every
- * Tinfoil request goes through, and `chatModels()` the chat models the last model list named (empty before the first
- * refresh). `searchPrice()` is that list's [`parseSearchPrice`].
+ * Tinfoil request goes through, and `chatModels()` the chat models of the list restored or fetched last (empty before the
+ * first). `searchPrice()` is that list's [`parseSearchPrice`].
  */
 export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = {}): {
   provider: Provider;
@@ -352,20 +364,12 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
   // it, but egress needs the key's placeholder on it once a key is stored (`tinfoilFetch`). `refreshModelsAuth:
   // "configured"` runs the refresh once the provider has a key, so the list appears with the key, as every provider's
   // models do; pi-ai keeps the previous list when a refresh throws.
-  // The chat models the last list says cannot call tools.
-  const toolless = new Set<string>();
-  let chatList: Model<"openai-completions">[] = [];
-  let searchPrice = 0;
   const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<(Model<"openai-completions"> | ClassifierModel<"openai-decisions">)[]> => {
     const response = await plainFetch(`${origin}${MODELS_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
     if (!response.ok) throw new Error(`Tinfoil model list: HTTP ${response.status}`);
     const body: unknown = await response.json();
-    const chat = parseModels(body);
-    toolless.clear();
-    chatList = chat.map(m => modelOf(origin, m));
-    searchPrice = parseSearchPrice(body);
-    for (const m of chat) if (!m.tools) toolless.add(m.id);
-    return [...chatList, ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
+    const searchPrice = parseSearchPrice(body);
+    return [...parseModels(body).map(m => modelOf(origin, m, searchPrice)), ...parseDecisionModels(body).map(m => decisionModelOf(origin, m))];
   };
   // A decision request carries the conversation's state, so it is sealed to the attested enclave like a chat request.
   const decisions = openAIDecisionsApi();
@@ -376,10 +380,11 @@ export function createTinfoilProvider(env: Partial<Omit<EnclaveEnv, "trust">> = 
     auth: { apiKey: envApiKeyAuth("Tinfoil", ["TINFOIL_API_KEY"]) },
     models: [],
     fetchModels,
-    api: through(openAICompletionsApi(), enclave.fetch, cacheSecret, toolless),
+    api: through(openAICompletionsApi(), enclave.fetch, cacheSecret),
     classifiers: { "openai-decisions": { classify: async (model, context, options) => withoutNoise(await decisions.classify(model, context, { ...options, fetch: enclave.fetch })) } },
   });
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
   const provider: Provider = { ...created, refreshModelsAuth: "configured" };
-  return { provider, enclave, fetch: plainFetch, chatModels: () => [...chatList], searchPrice: () => searchPrice, cacheSecret };
+  const chatModels = (): ListedModel[] => [...(created.getModels() as readonly ListedModel[])];
+  return { provider, enclave, fetch: plainFetch, chatModels, searchPrice: () => chatModels()[0]?.searchPrice ?? 0, cacheSecret };
 }

@@ -4,8 +4,8 @@
   "private": true,
   "pidroid": {
     "declares": {
-      "search_conversations": ["named:search"],
-      "read_conversation": ["named:read"]
+      "search_conversations": ["read /ext/past-conversations/search"],
+      "read_conversation": ["read /ext/past-conversations/conversations"]
     },
     "toolViews": {
       "search_conversations": { "displayName": "Search past conversations", "icon": "search", "summary": "{args.query}" },

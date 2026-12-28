@@ -14,7 +14,6 @@ use common::test_config;
 use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{UiConversation, UiItemKind, UiLive};
@@ -101,7 +100,6 @@ async fn tool_row_joined() {
         verb: pidroid_core::broker::path::Verb::Write,
         path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
         matching: pidroid_core::broker::path::Match::Prefix,
-        kind: GrantKind::Plain,
         mode: Mode::Allow,
         scope: GrantScope::Always,
         conversation: None,

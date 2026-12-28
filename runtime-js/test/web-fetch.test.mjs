@@ -8,6 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode, checkPublicImports } from "../build-plugin.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
+import { checkStructured } from "./structured.mjs";
+
+installFakeHost();
 
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "web-fetch-")), "web-fetch.mjs");
 await bundleNode({
@@ -71,6 +75,17 @@ test("text_budget_stops_storing", () => {
   const lines = new m.TextBudget();
   lines.push("x\n".repeat(5000));
   assert.ok(lines.text([]).split("\n").length <= 2000);
+});
+
+test("text_budget_never_splits_a_surrogate_pair", () => {
+  // Fill to one byte-pair short of the budget, so only the first half of the next character would fit.
+  const full = new m.TextBudget();
+  full.push("x".repeat(100_000));
+  const room = full.stored().length;
+  const out = new m.TextBudget();
+  out.push("x".repeat(room - 2));
+  assert.equal(out.push("\u{1f600}"), false);
+  assert.equal(out.stored(), "x".repeat(room - 2));
 });
 
 test("text_budget_leaves_room_for_the_untrusted_frame", () => {
@@ -155,4 +170,47 @@ test("request_grant_description_ahead_only", () => {
   assert.match(description, /their nested calls, and the requests they make with the call's signal/);
   assert.match(description, /Do not call request_grant for a tool call or to retry one/);
   assert.doesNotMatch(description, /nested call\), you may ask/);
+});
+
+/** `web_fetch` of a response of `type` holding `body`: its text, and its value checked as a script's. */
+async function fetched(type, body, args = {}, status = 200, url = "https://a.example/p") {
+  const tool = m.WebFetch.tools[0];
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => {
+    const res = new Response(body, { status, headers: { "content-type": type } });
+    Object.defineProperty(res, "url", { value: url });
+    return res;
+  };
+  try {
+    const r = await tool.execute({ url, ...args }, {}, {});
+    return { text: r.output[0].text, value: r.isError ? undefined : checkStructured(tool, r.structuredOutput) };
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+test("a_script_gets_the_response_and_its_body", async () => {
+  const base = { status: 200, url: "https://a.example/p", contentType: "text/plain" };
+  const ok = await fetched("text/plain; charset=latin1", "hello");
+  assert.equal(ok.text, "HTTP 200 https://a.example/p (text/plain)\nhello\n\n[decoded as UTF-8; page declares latin1]");
+  assert.deepEqual(ok.value, { ...base, bytes: 5, body: "hello", cut: false });
+  assert.deepEqual((await fetched("text/plain", "no", {}, 404)).value, { ...base, status: 404, bytes: 2, body: "no", cut: false });
+  // Cut at `maxBytes`, and at the output budget.
+  assert.deepEqual((await fetched("text/plain", "hello", { maxBytes: 3 })).value, { ...base, bytes: 3, body: "hel", cut: true });
+  const long = await fetched("text/plain", "x".repeat(100_000));
+  assert.equal(long.value.cut, true);
+  assert.ok(long.text.startsWith(`HTTP 200 https://a.example/p (text/plain)\n${long.value.body}\n\n[output cut`));
+  assert.deepEqual((await fetched("image/png", "png!")).value, { ...base, contentType: "image/png", bytes: 4, cut: false });
+  useHost({ html_text: async () => [JSON.stringify({ text: "Title", cut: true }), []] });
+  const html = await fetched("text/html", "<h1>Title</h1>");
+  assert.deepEqual(html.value, { ...base, contentType: "text/html", bytes: 14, body: "Title", cut: true });
+});
+
+test("a_final_url_past_the_output_budget_leaves_an_empty_body_marked_cut", async () => {
+  const url = `https://a.example/${"p".repeat(100_000)}`;
+  const { text, value } = await fetched("text/plain", "hello", {}, 200, url);
+  assert.ok(!text.includes("hello"));
+  assert.ok(text.endsWith(`\n\n[output cut at ${m.MAX_OUTPUT_BYTES / 1024} KB]`));
+  assert.ok(Buffer.byteLength(text) <= m.MAX_OUTPUT_BYTES);
+  assert.deepEqual(value, { status: 200, url, contentType: "text/plain", bytes: 5, body: "", cut: true });
 });

@@ -143,8 +143,7 @@
     ],
     "secrets": [
       "ext",
-      "redactSecrets",
-      "redactTitle"
+      "redactSecrets"
     ],
     "model": [
       "ext",
@@ -156,7 +155,7 @@
       "netRequest",
       "fsRequest",
       "fsFolderRequest",
-      "namedRequest"
+      "extRequest"
     ],
     "files": [
       "ext",

@@ -1,0 +1,19 @@
+{
+  "name": "always-ask",
+  "version": "1.0.0",
+  "description": "A request template asked about every time, as PiDroid 2.4.0 took it.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts",
+    "capabilities": {
+      "relay": [
+        {
+          "verb": "call",
+          "path": "{args.path}",
+          "args": { "always_ask": true, "method": "POST", "url": "{args.url}" }
+        }
+      ]
+    }
+  }
+}

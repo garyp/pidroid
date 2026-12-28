@@ -12,12 +12,12 @@
           "$ref": "#/definitions/Verb"
         },
         "path": {
-          "description": "A canonical resource path: /fs/<VFS path>, /net/<scheme>[:<port>]/<reversed host>/<url path>, /mcp/<server>/<tool>, /model/<provider>, /ui/surfaces, /schedules/<conversationId> or /device/<source>; /ext for a permission an extension names with no resource.",
+          "description": "A canonical resource path: /fs/<VFS path>, /net/<scheme>[:<port>]/<reversed host>/<url path>, /mcp/<server>/<tool>, /model/<provider>, /ui/surfaces, /schedules/<conversationId>, /device/<source> or /ext/<extension>/<path>, a permission of the asking tool's own extension, which ends in /@net/<scheme>[:<port>]/<reversed host>/<url path> when it allows one web request.",
           "type": "string",
           "minLength": 1
         },
         "args": {
-          "description": "The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path), with always_ask: true and, on a call, named: {key, title, rows, covers?} for a permission an extension names (always_ask and named alone on /ext); the tool call's arguments for mcp; the source's declared arguments, op included, for device; label, when, and optionally at (the raw local time, YYYY-MM-DDTHH:MM), zone, message, prompt, start and report for schedules.",
+          "description": "The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path); card: {title, rows: [[label, value]], covers?, listed?, wider?: {path, name, covers, listed}} for ext, plus the request's {method, url} on a path that ends in an address; the tool call's arguments for mcp; the source's declared arguments, op included, for device; label, when, and optionally at (the raw local time, YYYY-MM-DDTHH:MM), zone, message, prompt, start and report for schedules.",
           "type": "object"
         }
       },

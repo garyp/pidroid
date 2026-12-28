@@ -5,7 +5,7 @@
 import { defineTool, type ConversationId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
-import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { Cancel, isFinished, prune, Schedules, type ScheduleItem } from "./doc.ts";
 import { AT_NOTICE, LOCAL, localText, MAX_ZONE, relative, resolveWhen, ZONE } from "./time.ts";
 import { SCHEDULE_TASK, ScheduleTask } from "./task.ts";
@@ -210,6 +210,39 @@ function statusOfOutcome(outcome: { status: string } | undefined): ScheduleItem[
   return outcome?.status === "completed" ? "done" : outcome?.status === "aborted" ? "cancelled" : "failed";
 }
 
+/** What a script gets from `schedule_list`. */
+const listOutput = obj({
+  schedules: arr(
+    obj({
+      id: str(),
+      label: str(),
+      status: oneOf(["pending", "waiting", "running", "done", "cancelled", "failed"]),
+      due: str({ description: "ISO 8601." }),
+      start: oneOf(["due", "on_open"]),
+      report: bool(),
+      message: opt(str()),
+      prompt: opt(str({ description: "Absent for a plain reminder." })),
+      note: opt(str({ description: "Why it ended as it did." })),
+    }),
+  ),
+});
+
+/** `item` as a script gets it, with what the text shows of it. */
+function listed(item: ScheduleItem): Static<typeof listOutput>["schedules"][number] {
+  const { id, label, status, dueAt, start, report, message, prompt, note } = item;
+  return {
+    id,
+    label,
+    status,
+    due: new Date(dueAt).toISOString(),
+    start,
+    report,
+    ...(message === undefined ? {} : { message }),
+    ...(prompt === undefined ? {} : { prompt }),
+    ...(isFinished(item) && note ? { note } : {}),
+  };
+}
+
 export const scheduleList = defineTool({
   name: "schedule_list",
   description:
@@ -218,6 +251,7 @@ export const scheduleList = defineTool({
   parameters: obj({
     include_finished: opt(bool({ description: "Also list done, cancelled and failed schedules." })),
   }),
+  structuredOutputSchema: listOutput,
   replay: "safe",
   execute: async (args, api, context) => {
     let items = (await api.snapshot(Schedules, api.conversationId, context))?.items ?? [];
@@ -247,8 +281,13 @@ export const scheduleList = defineTool({
       items = (await api.snapshot(Schedules, api.conversationId, context))?.items ?? [];
     }
 
+    // The list is not capped here: with `include_finished`, its finished items are bounded only by `prune` (doc.ts),
+    // which runs when a schedule is created.
     const shown = items.filter(item => args.include_finished === true || !isFinished(item)).sort((a, b) => a.dueAt - b.dueAt);
-    if (shown.length === 0) return { output: [{ type: "text", text: "There are no scheduled actions." }], details: { count: 0 } };
+    const structuredOutput: Static<typeof listOutput> = { schedules: shown.map(listed) };
+    if (shown.length === 0) {
+      return { output: [{ type: "text", text: "There are no scheduled actions." }], structuredOutput, details: { count: 0 } };
+    }
     const now = api.now();
     const lines: string[] = [];
     for (const item of shown) {
@@ -259,7 +298,7 @@ export const scheduleList = defineTool({
       if (item.message !== undefined) lines.push(`  message: ${item.message}`);
       if (item.prompt !== undefined) lines.push(`  prompt: ${item.prompt}`);
     }
-    return { output: [{ type: "text", text: lines.join("\n") }], details: { count: shown.length } };
+    return { output: [{ type: "text", text: lines.join("\n") }], structuredOutput, details: { count: shown.length } };
   },
 });
 

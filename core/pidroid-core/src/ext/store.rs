@@ -597,7 +597,7 @@ impl ExtensionStore {
         if hex(&snap.digest()) != v.digest {
             return Err(mismatch());
         }
-        if snap.manifest().ok().as_ref() != Some(&v.manifest) {
+        if snap.installed_manifest().ok().as_ref() != Some(&v.manifest) {
             log::warn!(target: "pidroid::ext", "{} {}: package.json is not the row's manifest", v.name, v.version);
             return Err(mismatch());
         }

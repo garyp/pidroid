@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
+import { checkStructured } from "./structured.mjs";
 
 installFakeHost();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "past-conversations-"));
@@ -22,7 +23,8 @@ await bundleNode({
     'export { installBuiltin } from "./src/core/install.ts";',
     'export * as module from "./src/builtins/past-conversations/index.ts";',
     'export { createImageBudget } from "./src/image-budget.ts";',
-    'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
+    'export { Harness, MemoryStorage, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";',
+    'export { obj, str, unknown } from "@earendil-works/pi-schema";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
     'export { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
@@ -41,9 +43,9 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
     broker_task_ended: async () => ["{}", []],
     // Whole values only, and in a cut title the start of one, as Rust does.
     redact_text: async json => {
-      const { text, title } = JSON.parse(json);
+      const { text, cut } = JSON.parse(json);
       let clean = text.replaceAll("sk-SECRET-VALUE", "[redacted]");
-      if (title) clean = clean.replace(/sk-SEC[A-Za-z-]*…$/, "[redacted]…");
+      if (cut) clean = clean.replace(/sk-SEC[A-Za-z-]*…$/, "[redacted]…");
       return [JSON.stringify({ text: clean }), []];
     },
   });
@@ -52,6 +54,25 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
   models.setProvider(faux.provider);
   const registry = m.createRegistry();
   registry.install(m.ApprovalResults);
+  // Calls a tool as a script does (`executeTool`), and keeps what it gets.
+  let nestedResult;
+  registry.install(
+    m.defineExtension({
+      name: "probe",
+      tools: [
+        m.defineTool({
+          name: "probe",
+          description: "call a tool from a tool",
+          parameters: m.obj({ tool: m.str(), args: m.unknown() }),
+          replay: "safe",
+          execute: async (a, api, c) => {
+            nestedResult = await api.executeTool(a.tool, a.args, c);
+            return { output: [{ type: "text", text: "done" }] };
+          },
+        }),
+      ],
+    }),
+  );
   m.installBuiltin(registry, "approvals", { version: "1.0.0" }, m.Approvals);
   m.installBuiltin(registry, "past-conversations", m.pkg, m.module.default);
   const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry, conversationCreated: m.conversationCreated }, ctx);
@@ -95,8 +116,15 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
     assert.equal(done.status, "done", JSON.stringify(done));
     return { text: result.content.map(c => c.text).join("") };
   }
+  /** What a script's `tools.<tool>(args)` from `conversation` gets: the checked value, or the error. */
+  async function nested(conversation, tool, args) {
+    await call(conversation, "probe", { tool, args });
+    if (nestedResult.isError) return { isError: true, diagnostics: nestedResult.diagnostics };
+    const defined = m.module.PastConversations.tools.find(t => t.name === tool);
+    return { value: checkStructured(defined, nestedResult.structuredOutput) };
+  }
   const fail = () => faux.setResponses([m.fauxAssistantMessage("", { stopReason: "error", errorMessage: "no" })]);
-  return { harness, open, say, call, steerAndSearch, fail, asked };
+  return { harness, open, say, call, nested, steerAndSearch, fail, asked };
 }
 
 test("search_finds_a_phrase_from_a_reply_with_an_excerpt", async () => {
@@ -252,18 +280,38 @@ test("each_call_asks_by_name_saying_what_is_searched_or_read", async () => {
   await s.call(now, "read_conversation", { id: String(old.id) });
   const [search, read] = s.asked.map(a => a.requests).filter(r => r.length > 0);
   assert.equal(search.length, 1);
-  assert.equal(search[0].args.named.key, "search");
-  assert.deepEqual(search[0].args.named.rows[0], ["phrase", "rhubarb"]);
-  assert.match(search[0].args.named.covers, /every past conversation/);
-  assert.equal(read[0].args.named.key, "read");
-  assert.deepEqual(read[0].args.named.rows[0], ["conversation", "Plan the garden"]);
-  assert.match(read[0].args.named.covers, /any past conversation/);
-  for (const r of [search[0], read[0]]) assert.match(JSON.stringify(r.args.named.rows), /model/);
+  assert.equal(`${search[0].verb} ${search[0].path}`, "read /ext/past-conversations/search");
+  assert.deepEqual(search[0].args.card.rows[0], ["phrase", "rhubarb"]);
+  assert.match(search[0].args.card.covers, /every past conversation/);
+  assert.equal(search[0].args.card.wider, undefined);
+  assert.equal(`${read[0].verb} ${read[0].path}`, `read /ext/past-conversations/conversations/${old.id}`);
+  assert.deepEqual(read[0].args.card.rows[0], ["conversation", "Plan the garden"]);
+  assert.equal(read[0].args.card.listed, "Read the conversation \u201cPlan the garden\u201d");
+  assert.deepEqual(read[0].args.card.wider, {
+    path: "/ext/past-conversations/conversations",
+    name: "all past conversations",
+    covers: "Reading every past conversation, not just this one. What is read is sent to the model.",
+    listed: "Read all past conversations",
+  });
+  for (const r of [search[0], read[0]]) assert.match(JSON.stringify(r.args.card.rows), /model/);
+  await s.harness.close(ctx);
+});
+
+test("a_long_title_is_clipped_to_fit_the_line_settings_lists", async () => {
+  const s = await setup();
+  const old = await s.open();
+  await s.say(old, "\u{1F331}".repeat(300), "noted");
+  await s.call(await s.open(), "read_conversation", { id: String(old.id) });
+  const [read] = s.asked.map(a => a.requests).filter(r => r.length > 0);
+  const { listed, rows } = read[0].args.card;
+  assert.ok([...listed].length <= 200, listed);
+  assert.match(listed, /^Read the conversation \u201c.*\u2026\u201d$/u);
+  assert.ok([...rows[0][1]].length > 0);
   await s.harness.close(ctx);
 });
 
 test("a_denied_call_returns_nothing_from_the_history", async () => {
-  const s = await setup({ verdict: { verdict: "deny", reason: "answer", capability: "call /ext/past-conversations/search /harness" } });
+  const s = await setup({ verdict: { verdict: "deny", reason: "answer", capability: "read /ext/past-conversations/search" } });
   await s.say(await s.open(), "Plan the garden", "rhubarb");
   const r = await s.call(await s.open(), "search_conversations", { query: "rhubarb" });
   assert.equal(r.isError, true);
@@ -359,5 +407,91 @@ test("read_keeps_order_and_scrubs_across_more_than_one_batch", async () => {
   const order = [...text.matchAll(/(User|Assistant): (first|second|third|fourth)/g)].map(x => `${x[1]} ${x[2]}`);
   assert.deepEqual(order, ["User first", "Assistant second", "User third", "Assistant fourth"]);
   assert.ok(text.includes("third \ufffd [redacted]") && !text.includes("SECRET"));
+  await s.harness.close(ctx);
+});
+
+const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
+test("a_script_gets_search_matches_as_objects_scrubbed_as_the_text_is", async () => {
+  const s = await setup();
+  const old = await s.open();
+  await s.say(old, `${"a".repeat(47)} sk-SECRET-VALUE`, "the key sk-SECRET-VALUE is for the mango service");
+  const titled = await s.open();
+  await s.say(titled, "mango notes", "nothing");
+  const { value } = await s.nested(await s.open(), "search_conversations", { query: "mango" });
+  assert.equal(value.truncated, false);
+  assert.equal(value.unsearched, false);
+  assert.deepEqual(value.conversations.map(c => c.id), [String(titled.id), String(old.id)]);
+  for (const c of value.conversations) assert.match(c.updated, iso);
+  assert.deepEqual(value.conversations[0].title, "mango notes");
+  assert.equal(value.conversations[0].match, undefined, "only the title matched");
+  assert.equal(value.conversations[1].match.who, "assistant");
+  assert.match(value.conversations[1].match.excerpt, /\[redacted\] is for the mango/);
+  assert.doesNotMatch(JSON.stringify(value), /sk-SEC/);
+  const none = await s.nested(await s.open(), "search_conversations", { query: "durian" });
+  assert.deepEqual(none.value, { conversations: [], truncated: false, unsearched: false });
+  await s.harness.close(ctx);
+});
+
+test("a_script_is_told_that_matches_past_the_cap_were_left_out", async () => {
+  const s = await setup();
+  for (let i = 0; i < m.module.MAX_MATCHES + 1; i++) await s.say(await s.open(), `trip number ${i}`, "kumquat");
+  const { value } = await s.nested(await s.open(), "search_conversations", { query: "kumquat" });
+  assert.equal(value.conversations.length, m.module.MAX_MATCHES);
+  assert.equal(value.truncated, true);
+  await s.harness.close(ctx);
+});
+
+test("a_script_gets_a_page_as_messages_with_the_flags_of_a_split_one", async () => {
+  const s = await setup();
+  const size = m.module.PAGE_CHARS;
+  const old = await s.open();
+  // An emoji straddles the first page's end, so the split moves back one character.
+  const long = `${"x".repeat(size - "User: Q\n\nAssistant: ".length - 1)}\u{1F600}${"y".repeat(100)}`;
+  await s.say(old, "Q", long);
+  await s.say(old, "sk-SECRET-VALUE next", "the end");
+  const now = await s.open();
+  const one = (await s.nested(now, "read_conversation", { id: String(old.id) })).value;
+  assert.deepEqual([one.id, one.title, one.page, one.more], [String(old.id), "Q", 1, true]);
+  assert.match(one.updated, iso);
+  assert.deepEqual(one.messages, [
+    { who: "user", text: "Q" },
+    { who: "assistant", text: "x".repeat(size - "User: Q\n\nAssistant: ".length - 1), continues: true },
+  ]);
+  const two = (await s.nested(now, "read_conversation", { id: String(old.id), page: 2 })).value;
+  assert.equal(two.more, false);
+  assert.deepEqual(two.messages, [
+    { who: "assistant", text: `\u{1F600}${"y".repeat(100)}`, startsBefore: true },
+    { who: "user", text: "[redacted] next" },
+    { who: "assistant", text: "the end" },
+  ]);
+  const past = (await s.nested(now, "read_conversation", { id: String(old.id), page: 3 })).value;
+  assert.deepEqual([past.messages, past.more], [[], false]);
+  await s.harness.close(ctx);
+});
+
+test("a_script_is_told_that_a_long_message_was_cut", async () => {
+  const s = await setup();
+  const old = await s.open();
+  await s.say(old, "z".repeat(240 * 1024 + 5), "ok");
+  const now = await s.open();
+  const all = [];
+  let page = 1;
+  for (let more = true; more; page++) {
+    const { value } = await s.nested(now, "read_conversation", { id: String(old.id), page });
+    all.push(...value.messages);
+    more = value.more;
+  }
+  const mine = all.filter(message => message.who === "user");
+  assert.ok(mine.length > 1 && mine.every(message => message.cut === true));
+  assert.equal(mine.map(message => message.text).join(""), "z".repeat(240 * 1024));
+  assert.equal(all.at(-1).cut, undefined);
+  await s.harness.close(ctx);
+});
+
+test("a_scripts_refused_read_is_an_error_with_no_value", async () => {
+  const s = await setup();
+  const r = await s.nested(await s.open(), "read_conversation", { id: "999" });
+  assert.equal(r.isError, true);
   await s.harness.close(ctx);
 });

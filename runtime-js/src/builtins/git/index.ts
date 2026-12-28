@@ -9,15 +9,15 @@
 // a push may do. Approvals govern the rest: a call declares `read` and `write` on the files in the directory and the page requests it
 // makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
 // repository does not cover pushing to it. A force push or remote delete declares one more request, for this
-// extension's permission `force-push` at the remote's address: no other grant covers it, so the user is asked, unless
-// they chose on that card to allow such pushes to the remote. Only this tool's declaration asks: code that makes its
-// own requests needs no more than a permission to push.
+// extension's own permission `/ext/git/force-push/<the repository's address>`: no other grant covers it, so the user
+// is asked, unless they chose on that card to allow such pushes to the repository. Only this tool's declaration asks:
+// code that makes its own requests needs no more than a permission to push.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
-import { fsFolderRequest, namedRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
+import { extRequest, fsFolderRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
 import { envFs, resolvePath, type NodeFsPromises } from "pidroid:files";
 import { addKeepingSymlinks, addPaths, onlyPath, pathInTree } from "./add.ts";
 import { checkoutNew } from "./checkout.ts";
@@ -69,30 +69,36 @@ function isObject(v: unknown): v is Record<string, unknown> {
 const LOG_COMMITS = 1000;
 const LOG_MAX = 10_000;
 
-/** What a force-push permission's address adds to the repository's: nothing is sent there. */
-const FORCE_PUSH = "/force-push";
 /** The longest ref a force push or remote delete names. */
 const MAX_REF_CHARS = 300;
+/** The most characters of the line Settings lists a force-push permission under. */
+const MAX_LISTED_CHARS = 200;
 
-/** The request a push that `force` or `delete` is set for declares besides its ordinary ones. */
+/** `text`, cut to what Settings lists with an ellipsis. */
+function clipped(text: string): string {
+  const chars = [...text];
+  return chars.length <= MAX_LISTED_CHARS ? text : `${chars.slice(0, MAX_LISTED_CHARS - 1).join("")}\u2026`;
+}
+
+/**
+ * The request a push that `force` or `delete` is set for declares besides its ordinary ones: this extension's permission
+ * for the repository, on a path of its scheme, host and each segment of its address. Throws on an address no card can
+ * name (an empty segment, or one too deep or long).
+ */
 function destructivePushRequest(args: Record<string, unknown>): Request {
   const at = new URL(args.url as string);
-  at.search = "";
-  at.hash = "";
-  at.pathname = `${at.pathname.replace(/\/+$/, "")}${FORCE_PUSH}`;
+  const repository = at.pathname.replace(/\/+$/, "");
+  const address = `${at.protocol}//${at.host}${repository}`;
   const { kind, name } = refName(args.remoteRef as string);
-  return namedRequest(
-    {
-      key: "force-push",
-      title: "Delete or overwrite branches and tags",
-      rows: [
-        ["repository", at.href.slice(0, -FORCE_PUSH.length)],
-        [`${kind} to ${args.delete ? "delete" : "overwrite"}`, name],
-      ],
-      covers: "Every force push to, and delete of, any branch or tag in this repository. Such changes may not be reversible.",
-    },
-    { method: "POST", url: at.href },
-  );
+  return extRequest("call", ["force-push", at.protocol.slice(0, -1), at.host, ...repository.split("/").slice(1)], {
+    title: "Delete or overwrite branches and tags",
+    rows: [
+      ["repository", address],
+      [`${kind} to ${args.delete ? "delete" : "overwrite"}`, name],
+    ],
+    covers: "Every force push to, and delete of, any branch or tag in this repository. Such changes may not be reversible.",
+    listed: clipped(`Delete or overwrite branches and tags in ${address}`),
+  });
 }
 
 /** The kind and short name of `ref`, a full branch or tag name (`refs/heads/x` is the branch `x`). */
@@ -152,6 +158,11 @@ function destructiveRefusal(options: Record<string, unknown>): string | undefine
   }
   if (!shown) return "A force push or a remote delete needs args.url, an http(s) address with no user name or password, so the user is asked about it first.";
   if (!isFullRef(remoteRef)) return "A force push or a remote delete needs args.remoteRef, the full name of the remote branch or tag (refs/heads/<name>), so the card names it.";
+  try {
+    destructivePushRequest(options);
+  } catch {
+    return "A force push or a remote delete needs args.url, a repository address PiDroid can name on its card: no empty part in its path (//), and not too deep or long.";
+  }
   return undefined;
 }
 

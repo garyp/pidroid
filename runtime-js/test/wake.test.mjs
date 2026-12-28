@@ -11,7 +11,7 @@ import path from "node:path";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wake-"));
 const out = path.join(dir, "wake.mjs");
 await bundleNode({ entry: "src/wake.ts", out });
-const { alarmAt, isWaitingOnUser, holdsUnsafeCall, reportedWake, parkSettled, GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS } =
+const { alarmAt, dueConversations, isWaitingOnUser, holdsUnsafeCall, reportedWake, parkSettled, GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS } =
   await import(pathToFileURL(out).href);
 
 const NOW = 1_000_000;
@@ -138,4 +138,39 @@ test("alarm_at_is_the_earliest_schedule_sleep", () => {
   assert.equal(alarmAt(inspection(task(3, "pi.tool", sleeping(1_000)))), null);
   assert.equal(alarmAt(inspection(task(4, "pidroid.schedule", running), schedule(5, undefined))), null);
   assert.equal(alarmAt(inspection()), null);
+});
+
+test("due_conversations_are_those_with_work_that_runs_soon", () => {
+  const of = (conversationId, t) => ({ ...t, record: { ...t.record, conversationId } });
+  const atGate = id => {
+    const t = task(id, "pi.tool", { kind: "pending", migrates: false });
+    return { ...t, record: { ...t.record, state: { status: "sleeping", checkpoint: { phase: "call" }, signals: [] } } };
+  };
+  const found = dueConversations(
+    inspection(
+      of(2, task(1, "pi.generation", { kind: "pending", migrates: false })),
+      of(3, task(2, "pidroid.schedule", sleeping(NOW - 5))),
+      of(4, task(3, "pidroid.schedule", sleeping(NOW + GRACE_MS))),
+      of(5, task(4, "pidroid.schedule", sleeping(NOW + GRACE_MS + 1))),
+      // A turn parked on a card or a question goes on once it is answered, and the answer waits for the model.
+      of(6, task(5, "pi.generation", waitingOn(6))),
+      of(6, task(6, "pi.tool", sleeping(), { owner: 5 })),
+      of(7, task(7, "pi.generation", waitingOn(8, 9))),
+      of(7, task(8, "pi.tool", sleeping(), { owner: 7 })),
+      of(7, task(9, "pi.tool", { kind: "pending", migrates: false }, { owner: 7 })),
+      of(8, task(10, "pi.generation", sleeping(NOW + GRACE_MS))),
+      of(9, task(11, "pi.generation", sleeping(NOW + GRACE_MS + 1))),
+      // Schedules and extension runs wait for the model themselves, where they send their message.
+      of(10, task(12, "pidroid.schedule", { kind: "pending", migrates: false })),
+      of(11, task(13, "pidroid.ext-run", { kind: "pending", migrates: false })),
+      of(2, task(14, "pi.tool", running)),
+      // As `inspect()` shows a call parked at its gate when the Harness has just opened.
+      of(12, atGate(15)),
+    ),
+    NOW,
+  );
+  assert.deepEqual([...found], [2, 7, 8]);
+  // Its answer, about to be delivered, makes it go on; an extension run's answer does not reach a model by itself.
+  const parked = inspection(of(1, atGate(1)), of(2, task(2, "pi.tool", sleeping())), of(3, atGate(3)), of(4, task(4, "pidroid.ext-run", sleeping())));
+  assert.deepEqual([...dueConversations(parked, NOW, new Set(["1", "2", "4", "9"]))], [1, 2]);
 });

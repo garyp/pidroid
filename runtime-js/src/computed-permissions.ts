@@ -5,7 +5,8 @@
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { DocumentReader } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { copyArgs, EXT_PATH, namedRequest, netRequest, type Declaration, type CardReader, type NamedPermission, type Request } from "./approvals.ts";
+import { copyArgs, extRequest, netRequest, type Declaration, type CardReader, type PermissionCard, type Request } from "./approvals.ts";
+import { extSegments } from "./paths.ts";
 
 /** What a computed declaration is told about the call besides its arguments. */
 export type PermissionContext = {
@@ -42,20 +43,32 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-/** The prefix of a `declares` item that names a permission of the extension's own. */
-const NAMED = "named:";
-
-/** The named permission `r` asks for, if any (of a [`checked`] request). */
-const permissionOf = (r: Request): NamedPermission | undefined => r.args?.named as NamedPermission | undefined;
-
-/** The arguments of a named request besides a page's, when they are what `namedRequest` gives. */
-function namedArgs(args: Record<string, unknown>): NamedPermission | undefined {
-  const { always_ask, named } = args;
-  return always_ask === true && isObject(named) && typeof named.key === "string" ? (named as NamedPermission) : undefined;
+/** A request on `path`, a path extension `ext` owns, rebuilt from its parts; `undefined` for anything else. */
+function checkedExt(ext: string, verb: unknown, path: string, args: Record<string, unknown>): Request | undefined {
+  const own = extSegments(path);
+  if (own === undefined || own.ext !== ext || (verb !== "read" && verb !== "write" && verb !== "call")) return undefined;
+  if (Object.keys(args).some(k => k !== "card" && k !== "method" && k !== "url") || !isObject(args.card)) return undefined;
+  const { method, url } = args;
+  if (own.addressed ? typeof method !== "string" || typeof url !== "string" : method !== undefined || url !== undefined) return undefined;
+  const card = { ...args.card };
+  if (card.wider !== undefined) {
+    const wider = card.wider;
+    if (!isObject(wider) || typeof wider.path !== "string") return undefined;
+    const parent = extSegments(wider.path);
+    if (parent === undefined || parent.ext !== ext || parent.addressed) return undefined;
+    card.wider = { ...wider, path: parent.segments };
+  }
+  try {
+    const net = own.addressed ? { method: method as string, url: url as string } : undefined;
+    const made = extRequest(ext, verb, own.segments, card as PermissionCard, net);
+    return made.path === path ? made : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-/** `r` as a file, plain page or named request, rebuilt from the parts that are checked; `undefined` for anything else. */
-function checked(r: unknown): Request | undefined {
+/** `r` as a file, plain page or own request of extension `ext`, rebuilt from the parts that are checked; `undefined` for anything else. */
+function checked(ext: string, r: unknown): Request | undefined {
   if (!isObject(r) || typeof r.path !== "string") return undefined;
   const { verb, path, args } = r;
   if (path.startsWith("/fs/")) {
@@ -65,17 +78,13 @@ function checked(r: unknown): Request | undefined {
     return { verb, path, args: { ...args } as JsonObject };
   }
   if (!isObject(args)) return undefined;
-  const asks = args.always_ask !== undefined || args.named !== undefined;
-  const named = asks ? namedArgs(args) : undefined;
-  if (asks && (named === undefined || verb !== "call")) return undefined;
-  const page = Object.keys(args).filter(k => k !== "always_ask" && k !== "named");
-  if (path === EXT_PATH) return named === undefined || page.length > 0 ? undefined : namedRequest(named);
-  if (page.some(k => k !== "method" && k !== "url")) return undefined;
+  if (path.startsWith("/ext/")) return checkedExt(ext, verb, path, args);
+  if (Object.keys(args).some(k => k !== "method" && k !== "url")) return undefined;
   const { method, url } = args;
   if (typeof method !== "string" || typeof url !== "string") return undefined;
   let made: Request;
   try {
-    made = named === undefined ? netRequest(method, url) : namedRequest(named, { method, url });
+    made = netRequest(method, url);
   } catch {
     return undefined;
   }
@@ -85,20 +94,23 @@ function checked(r: unknown): Request | undefined {
 /** Whether `declares` lists what `r` (a [`checked`] request) asks for. */
 function listed(r: Request, declares: string[]): boolean {
   if (r.path.startsWith("/fs/")) return declares.includes("fs");
-  const named = permissionOf(r);
-  if (named !== undefined && !declares.includes(`${NAMED}${named.key}`)) return false;
-  if (r.path === EXT_PATH) return true;
+  if (r.path.startsWith("/ext/")) {
+    // A `<verb> <path>` item covers that path and what is below it; an address is checked as a page's is.
+    const [own, address] = r.path.split("/@net/");
+    const item = declares.some(d => {
+      const [verb, path] = d.split(" ");
+      return verb === r.verb && path !== undefined && (own === path || own!.startsWith(`${path}/`));
+    });
+    if (!item || address === undefined) return item;
+  }
   const origin = new URL(String(r.args?.url)).origin;
   return declares.includes("net") || declares.includes(`${NET_ORIGIN}${origin}`);
 }
 
 /** `r` as a refusal names it. */
 function described(r: Request): string {
-  if (r.path.startsWith("/fs/")) return `${r.verb} ${r.path}`;
-  const page = `${String(r.args?.method)} ${String(r.args?.url)}`;
-  const named = permissionOf(r);
-  if (named === undefined) return page;
-  return r.path === EXT_PATH ? `${NAMED}${named.key}` : `${NAMED}${named.key} at ${page}`;
+  if (r.path.startsWith("/net/")) return `${String(r.args?.method)} ${String(r.args?.url)}`;
+  return `${r.verb} ${r.path}`;
 }
 
 function within<T>(tool: string, ms: number, work: T | Promise<T>): Promise<T> {
@@ -110,11 +122,11 @@ function within<T>(tool: string, ms: number, work: T | Promise<T>): Promise<T> {
 }
 
 /**
- * The declaration of `tool` from its computed permissions `value` and its manifest's `declares` list. A `requests` that
- * throws, takes too long or returns anything but listed file, page and named requests fails the declaration, which refuses
+ * The declaration of `tool` of extension `ext` from its computed permissions `value` and its manifest's `declares` list. A `requests` that
+ * throws, takes too long or returns anything but listed file, page and own requests fails the declaration, which refuses
  * the call: a request is never dropped, since the call would then run without its card.
  */
-export function computedDeclaration(tool: string, value: ToolPermissions, declares: string[], limit = TIME_LIMIT_MS): Declaration {
+export function computedDeclaration(ext: string, tool: string, value: ToolPermissions, declares: string[], limit = TIME_LIMIT_MS): Declaration {
   const { requests, says } = value;
   return {
     declare: async (args, cwd, conversationId, reader) => {
@@ -124,8 +136,8 @@ export function computedDeclaration(tool: string, value: ToolPermissions, declar
       const made: unknown = given === undefined ? undefined : copyArgs(given as JsonObject);
       if (!Array.isArray(made)) throw new Error(`${tool}'s permissions did not give a list of requests`);
       return made.map(item => {
-        const r = checked(item);
-        if (r === undefined) throw new Error(`${tool}'s permissions gave something that is not a file, page or named request`);
+        const r = checked(ext, item);
+        if (r === undefined) throw new Error(`${tool}'s permissions gave something that is not a file, page or extension request`);
         if (!listed(r, declares)) throw new Error(`${tool} declares no permission to ask for ${described(r)}`);
         return r;
       });

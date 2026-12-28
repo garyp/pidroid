@@ -40,7 +40,6 @@ declare module "pidroid:secrets" {
   type Secrets = ReturnType<typeof import("./secrets.ts").bind>;
   export const ext: Secrets["ext"];
   export const redactSecrets: Secrets["redactSecrets"];
-  export const redactTitle: Secrets["redactTitle"];
 }
 declare module "pidroid:model" {
   type Model = ReturnType<typeof import("./model.ts").bind>;
@@ -54,8 +53,8 @@ declare module "pidroid:permissions" {
   export const netRequest: Permissions["netRequest"];
   export const fsRequest: Permissions["fsRequest"];
   export const fsFolderRequest: Permissions["fsFolderRequest"];
-  export const namedRequest: Permissions["namedRequest"];
-  export type NamedPermission = import("../approvals.ts").NamedPermission;
+  export const extRequest: Permissions["extRequest"];
+  export type PermissionCard = import("../approvals.ts").PermissionCard;
   export type Request = import("../approvals.ts").Request;
   export type Declarations = import("../computed-permissions.ts").Permissions;
 }

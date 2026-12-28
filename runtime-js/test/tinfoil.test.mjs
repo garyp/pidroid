@@ -8,6 +8,7 @@
 // `https://127.0.0.1:<port>`; the tests' fetch carries that to the mock over plain HTTP. Keys are `test-key`: nothing
 // here reaches the network.
 import test from "node:test";
+import { checkStructured } from "./structured.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -44,7 +45,7 @@ await bundleNode({
     'export { setKeyLookup } from "./src/pidroid/model.ts";\n' +
     'export { computedDeclaration } from "./src/computed-permissions.ts";\n' +
     'export { ownerOf } from "./src/core/install.ts";\n' +
-    'export { tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
+    'export { createTinfoilProvider, tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
     'export { createRegistry } from "@earendil-works/pi-durable";\n' +
     'export { createModels } from "@earendil-works/pi-ai/models";\n',
   out,
@@ -104,7 +105,7 @@ function seamReport(report, facts) {
 
 /** `built`'s declaration of `tool`, as `installBuiltin` makes it from the export and the manifest. */
 const declarationOf = (built, tool) =>
-  m.computedDeclaration(tool, built.permissions[tool], JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8")).pidroid.declares[tool]);
+  m.computedDeclaration("tinfoil", tool, built.permissions[tool], JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8")).pidroid.declares[tool]);
 
 const realCreate = m.Verifier.create.bind(m.Verifier);
 m.Verifier.create = async (...args) => {
@@ -314,15 +315,15 @@ async function webEnclave() {
   return web;
 }
 
-/** A model registry holding `provider`, with `key` stored as its credential. */
-function modelsWith(provider, key = "test-key") {
+/** A model registry holding `provider`, with `key` stored as its credential, and `modelsStore` for its lists. */
+function modelsWith(provider, key = "test-key", modelsStore = undefined) {
   const credentials = {
     read: async () => ({ type: "api_key", key }),
     list: async () => [{ providerId: "ext-tinfoil", type: "api_key" }],
     modify: async () => { throw new Error("read-only"); },
     delete: async () => { throw new Error("read-only"); },
   };
-  const models = m.createModels({ credentials, authContext: { env: async () => undefined, fileExists: async () => false } });
+  const models = m.createModels({ credentials, modelsStore, authContext: { env: async () => undefined, fileExists: async () => false } });
   models.setProvider(provider);
   return models;
 }
@@ -1070,6 +1071,45 @@ test("refresh_failure_keeps_previous_list", async () => {
   }
 });
 
+test("a_stored_list_brings_back_everything_the_list_said", async () => {
+  const mock = await enclave();
+  try {
+    const entries = new Map();
+    // As the runtime stores it: JSON.
+    const modelsStore = {
+      read: async id => (entries.has(id) ? JSON.parse(entries.get(id)) : undefined),
+      write: async (id, entry) => void entries.set(id, JSON.stringify(entry)),
+      delete: async id => void entries.delete(id),
+    };
+    tinfoilFor(mock); // attests the mock's key
+    const start = () => {
+      const built = m.createTinfoilProvider({ origin: mock.origin });
+      return { built, models: modelsWith(built.provider, "test-key", modelsStore) };
+    };
+    mock.modelsReply = { status: 200, body: { data: [...recordedModels.data, chatEntry("no-tools", { tool_calling: false })] } };
+    const first = start();
+    await first.models.refresh({ providers: ["ext-tinfoil"] });
+    const price = first.built.searchPrice();
+    assert.ok(price > 0, "the recorded list names a web search price");
+
+    mock.modelsReply = { status: 503, body: "down" };
+    const second = start();
+    await second.models.refresh({ providers: ["ext-tinfoil"] });
+    assert.deepEqual(idsOf(second.models), idsOf(first.models));
+    assert.deepEqual(second.built.chatModels().map(c => c.id), idsOf(first.models));
+    assert.equal(second.built.searchPrice(), price);
+    // The model that cannot call tools still gets none.
+    const context = { messages: [{ role: "user", content: "hi", timestamp: 1 }], tools: [{ name: "t", description: "d", parameters: { type: "object", properties: {} } }] };
+    for (const [id, tools] of [["no-tools", undefined], [idsOf(first.models)[0], 1]]) {
+      const reply = await second.models.complete(second.models.getModel("ext-tinfoil", id), context);
+      assert.equal(reply.stopReason, "stop", reply.errorMessage);
+      assert.equal(JSON.parse(mock.opened.at(-1)).tools?.length, tools, id);
+    }
+  } finally {
+    mock.close();
+  }
+});
+
 test("models_request_is_tagged_and_carries_the_placeholder", async () => {
   const mock = await enclave();
   try {
@@ -1520,12 +1560,10 @@ test("web_tools_declare_a_net_request_and_untrusted_content", async () => {
   assert.deepEqual(opening, [
     {
       verb: "call",
-      path: "/net/https/sh.tinfoil.inference/v1/chat/completions",
+      path: "/ext/tinfoil/open-pages/@net/https/sh.tinfoil.inference/v1/chat/completions",
       args: {
         ...chat,
-        always_ask: true,
-        named: {
-          key: "open-pages",
+        card: {
           title: "Open web pages",
           rows: [["pages", "The service there may open web pages. You will not be asked about them, and PiDroid cannot check them first."]],
           covers: "Any search that may open web pages. PiDroid does not check what is sent or which pages are opened. Searches that open no pages are allowed separately.",
@@ -1541,12 +1579,10 @@ test("web_tools_declare_a_net_request_and_untrusted_content", async () => {
   assert.deepEqual(await fetched(["HTTPS://A.example/p q", "https://b.example/"]), [
     {
       verb: "call",
-      path,
+      path: "/ext/tinfoil/fetch-pages/@net/https/sh.tinfoil.websearch/mcp",
       args: {
         ...transport,
-        always_ask: true,
-        named: {
-          key: "fetch-pages",
+        card: {
           title: "Read web pages",
           rows: [["page", "https://a.example/p%20q"], ["page", "https://b.example/"]],
           covers: "Reading any web pages through Tinfoil's service. PiDroid does not check which pages or what is sent, and the service may follow redirects.",
@@ -1557,7 +1593,7 @@ test("web_tools_declare_a_net_request_and_untrusted_content", async () => {
   // Every address as long as the tool takes is declared whole, however long it is once normalized.
   const long = "https://a.example/" + "é".repeat(2000 - 18);
   assert.equal(long.length, 2000);
-  const rows = (await fetched(Array(5).fill(long)))[0].args.named.rows;
+  const rows = (await fetched(Array(5).fill(long)))[0].args.card.rows;
   assert.deepEqual(rows, Array(5).fill(["page", new URL(long).href]));
   // Addresses the call refuses declare nothing: it sends nothing.
   for (const url of ["file:///etc/passwd", "https://user:pw@a.example/", "https://a.example./", "nonsense"]) {
@@ -1616,5 +1652,123 @@ test("web_search_answer_mode_keeps_the_model_from_opening_pages", async () => {
     assert.deepEqual(JSON.parse(mock.opened.at(-1)).web_search_options, { external_web_access: false, filters: { allowed_domains: ["a.example"] } });
     await call("web_search", { query: "q", mode: "answer" });
     assert.deepEqual(JSON.parse(mock.opened.at(-1)).web_search_options, { external_web_access: false });
+  });
+});
+
+// --- structured results ---------------------------------------------------------------------------------------------------
+
+/** As `withSearch`, with each result's `value` checked against its tool's schema. */
+const withValues = run =>
+  withSearch(async ctx => {
+    const value = async (name, args) => {
+      const r = await ctx.call(name, args);
+      assert.notEqual(r.isError, true, r.output[0].text);
+      return checkStructured(ctx.built.webTools.find(t => t.name === name), r.structuredOutput);
+    };
+    await run({ ...ctx, value });
+  });
+
+test("a_script_gets_web_search_hits", async () => {
+  await withValues(async ({ web, value }) => {
+    web.mcp = () => asResult(searchPayload);
+    assert.deepEqual(await value("web_search", { query: "john@example.com hiking trails" }), {
+      mode: "results",
+      results: [
+        { title: "Alpha", url: "https://alpha.example/a", publishedDate: "2026-01-02", content: "Alpha excerpt" },
+        { title: "Beta", url: "https://beta.example/b", content: "Beta excerpt" },
+      ],
+      blocked: 1,
+      redactedQuery: "hiking trails",
+      truncated: false,
+    });
+    web.mcp = () => asResult({ results: [{ url: "https://a.example/", content: "w  ".repeat(2000) }] });
+    const [long] = (await value("web_search", { query: "q" })).results;
+    assert.deepEqual([long.content, long.cut], ["w ".repeat(750), true]);
+    // Hits past the text's cap are left out of the object too.
+    web.mcp = () => asResult({ results: Array.from({ length: 30 }, (_, i) => ({ title: "t".repeat(1000), url: `https://a.example/${i}`, content: "c".repeat(1500) })) });
+    const many = await value("web_search", { query: "q", max_results: 30 });
+    assert.equal(many.truncated, true);
+    assert.ok(many.results.length > 10 && many.results.length < 30, `${many.results.length}`);
+    web.mcp = () => ({ content: [{ type: "text", text: "not JSON" }], isError: false });
+    assert.deepEqual(await value("web_search", { query: "q" }), { mode: "text", text: "not JSON" });
+  });
+});
+
+test("a_script_gets_a_web_answer_with_its_sources_and_opened_pages", async () => {
+  await withValues(async ({ mock, value }) => {
+    const cite = (url, title) => ({ type: "url_citation", url_citation: { url, title } });
+    const message = (content, annotations = []) => ({ choices: [{ index: 0, message: { role: "assistant", content, annotations }, finish_reason: "stop" }] });
+    mock.chatJson = message("Paris.", [cite("https://a.example", "A"), cite("https://a.example", "A"), cite("https://b.example", "")]);
+    assert.deepEqual(await value("web_search", { query: "q", mode: "answer" }), {
+      mode: "answer",
+      answer: "Paris.",
+      sources: [{ title: "A", url: "https://a.example" }, { url: "https://b.example" }],
+      truncated: false,
+    });
+    mock.chatJson = message("");
+    assert.deepEqual(await value("web_search", { query: "q", mode: "answer" }), { mode: "answer", answer: "", sources: [], truncated: false });
+    mock.chatJson = message("w".repeat(50_000), [cite("https://a.example", "A")]);
+    const long = await value("web_search", { query: "q", mode: "answer" });
+    assert.deepEqual([long.answer.length, long.cut, long.sources, long.truncated], [40_000, true, [], true]);
+    mock.chatJson = undefined;
+    mock.pagesOpened = [{ url: "https://a.example/one" }, { url: "https://b.example/two", status: "failed" }];
+    mock.chatJson = message("An answer.");
+    const opened = await value("web_search", { query: "q", mode: "answer", open_pages: true });
+    assert.equal(opened.truncated, false);
+    mock.pagesOpened = Array.from({ length: 60 }, (_, i) => ({ url: `https://a.example/${i}/${"p".repeat(2100)}` }));
+    const many = await value("web_search", { query: "q", mode: "answer", open_pages: true });
+    assert.equal(many.truncated, true);
+    assert.equal(many.openedPages[0].cut, true);
+    assert.equal(many.openedPages[0].url.length, 2000);
+  });
+});
+
+test("a_script_gets_fetched_pages", async () => {
+  await withValues(async ({ web, value }) => {
+    web.mcp = () => asResult({
+      results: [
+        { url: "https://a.example/", status: "completed", content: "Page A", truncated: true },
+        { url: "https://b.example/", status: "failed", error: "timeout" },
+        { url: "https://c.example/", status: "completed", content: "x" },
+        { url: "https://d.example/", injection_check: "blocked" },
+      ],
+    });
+    assert.deepEqual(await value("tinfoil_web_fetch", { urls: ["https://a.example/"] }), {
+      pages: [
+        { url: "https://a.example/", content: "Page A", cut: true },
+        { url: "https://b.example/", error: "timeout" },
+        { url: "https://c.example/", content: "x" },
+        { url: "https://d.example/", error: "dropped: it carried instructions aimed at a model" },
+      ],
+      truncated: false,
+    });
+    web.mcp = () => asResult({ results: Array.from({ length: 4 }, (_, i) => ({ url: `https://a.example/${i}`, status: "completed", content: "c".repeat(100_000) })) });
+    const big = await value("tinfoil_web_fetch", { urls: ["https://a.example/"] });
+    assert.equal(big.truncated, true);
+    assert.equal(big.pages.at(-1).cut, true);
+    assert.ok(big.pages.reduce((n, p) => n + p.content.length, 0) <= 252_000);
+    web.mcp = () => ({ content: [{ type: "text", text: "not JSON" }], isError: false });
+    assert.deepEqual(await value("tinfoil_web_fetch", { urls: ["https://a.example/"] }), { pages: [], text: "not JSON", truncated: false });
+  });
+});
+
+test("a_cut_never_leaves_half_a_surrogate_pair", async () => {
+  await withValues(async ({ mock, web, call, value }) => {
+    // An "a" ahead of two-unit characters puts an even cap inside one.
+    const emoji = n => `a${"\u{1f600}".repeat(n)}`;
+    const whole = v => assert.ok(JSON.stringify(v).isWellFormed() && !/\\ud[89a-f]/i.test(JSON.stringify(v)), "half a surrogate pair");
+    web.mcp = () => asResult({ results: [{ url: "https://a.example/", content: emoji(1000) }] });
+    whole(await value("web_search", { query: "q" }));
+    whole((await call("web_search", { query: "q" })).output);
+    web.mcp = () => asResult({ results: [], pii_masked: true, redacted_query: emoji(30_000) });
+    whole(await value("web_search", { query: "q" }));
+    web.mcp = () => ({ content: [{ type: "text", text: emoji(30_000) }], isError: false });
+    whole(await value("web_search", { query: "q" }));
+    web.mcp = () => asResult({ results: [{ url: "https://a.example/", status: "completed", content: emoji(130_000) }] });
+    whole(await value("tinfoil_web_fetch", { urls: ["https://a.example/"] }));
+    whole((await call("tinfoil_web_fetch", { urls: ["https://a.example/"] })).output);
+    mock.chatJson = { choices: [{ index: 0, message: { role: "assistant", content: emoji(30_000) }, finish_reason: "stop" }] };
+    whole(await value("web_search", { query: "q", mode: "answer" }));
+    whole((await call("web_search", { query: "q", mode: "answer" })).output);
   });
 });

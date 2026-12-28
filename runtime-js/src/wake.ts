@@ -7,7 +7,7 @@
 // `Wake`), and a script awaiting a parked nested call keeps running (README "Parallel children"). So the rule is
 // PiDroid's, over upstream's `Harness.inspect()` (`TaskInspection`, `dist/harness/types.d.ts`), with the one waiting
 // predicate shared with `isParked` (`waitsOnUser`, preflight F6).
-import type { HarnessInspection, TaskInspection, Wake } from "@earendil-works/pi-durable";
+import type { ConversationId, HarnessInspection, TaskInspection, Wake } from "@earendil-works/pi-durable";
 import { EXT_RUN_TASK } from "./runs/index.ts";
 import { waitsOnUser } from "./ui-feed.ts";
 import type { LiveTask } from "./ui-feed.ts";
@@ -98,6 +98,43 @@ export function alarmAt(inspection: HarnessInspection): number | null {
     if (earliest === null || t.state.until < earliest) earliest = t.state.until;
   }
   return earliest;
+}
+
+/** Task kinds that wait for their conversation's model themselves, just before they send it a message. */
+const SELF_WAITING_TASKS: ReadonlySet<string> = new Set(["pidroid.schedule", EXT_RUN_TASK]);
+
+/**
+ * Whether `record` is a tool call parked at its gate until an answer. Every `Harness.open` wakes such a call to ask its
+ * gate again (`dist/harness/tool.js` `gatedCall`), so `inspect()` shows it `pending` before scheduling starts. It
+ * normally goes straight back to its card; but if a standing grant made after the card covers the request, the gate lets
+ * it run (`plan_request`, `broker/approvals.rs`), and its model has not been waited for.
+ */
+function parkedAtGate(record: TaskInspection["record"]): boolean {
+  const state = record.state as { status: string; until?: number; checkpoint?: { phase?: unknown } };
+  return record.kind === TOOL_TASK && state.status === "sleeping" && state.until === undefined && state.checkpoint?.phase === "call";
+}
+
+/**
+ * The conversations with work that may start a model request as soon as scheduling starts: those of every task that is
+ * ready, running, or asleep until within the grace window, and of the tasks `answered`, whose answer is about to be
+ * delivered. A task that waits on others counts through those, so a turn parked on a card or a question does not: its
+ * answer waits for the model. Nor do `SELF_WAITING_TASKS`.
+ */
+export function dueConversations(
+  inspection: HarnessInspection,
+  now: number,
+  answered: ReadonlySet<string> = new Set(),
+): Set<ConversationId> {
+  const due = new Set<ConversationId>();
+  for (const { record, state } of inspection.tasks) {
+    if (record.conversationId === undefined || SELF_WAITING_TASKS.has(record.kind)) continue;
+    const ready =
+      (state.kind === "pending" && !parkedAtGate(record)) ||
+      state.kind === "running" ||
+      (state.kind === "sleeping" && state.until !== undefined && state.until - now <= GRACE_MS);
+    if (ready || answered.has(String(record.id))) due.add(record.conversationId);
+  }
+  return due;
 }
 
 /** A task as `waitsOnUser` reads it: `String(id)` (as the broker names it) and its inspection state. */

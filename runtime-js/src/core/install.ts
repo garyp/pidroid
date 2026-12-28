@@ -160,7 +160,7 @@ export function installBuiltin(
     declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
   }
   for (const [tool, value] of computed) {
-    const { declare, agentSays } = computedDeclaration(tool, value, declares[tool]);
+    const { declare, agentSays } = computedDeclaration(ext, tool, value, declares[tool]);
     declareCapabilities(tool, declare, agentSays);
     if (value.untrustedContent === true) declareToolTraits(tool, { untrustedContent: true });
   }

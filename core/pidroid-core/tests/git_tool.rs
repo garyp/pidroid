@@ -145,18 +145,14 @@ async fn git_clone_commit_push_in_the_runtime() {
         card.agent_says.as_deref(),
         Some("Force push to branch feature")
     );
-    assert_eq!(
-        card.what,
-        "git wants to use a permission defined by git for a request to git.test that may not be reversible"
-    );
+    assert_eq!(card.what, "git wants to use a permission defined by git");
     // What is overwritten is said by the built-in, in its rows.
-    let named = card.request.named().expect("a named permission");
     assert_eq!(
-        (named.ext.as_str(), named.key.as_str()),
-        ("git", "force-push")
+        card.request.to_string(),
+        "call /ext/git/force-push/http/git.test/demo.git"
     );
     assert_eq!(
-        named.rows,
+        card.request.card().expect("its own permission").rows,
         [
             ("repository".to_owned(), url.to_owned()),
             ("branch to overwrite".to_owned(), "feature".to_owned()),

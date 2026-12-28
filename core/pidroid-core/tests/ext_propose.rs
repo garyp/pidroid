@@ -17,7 +17,6 @@ use common::{gate, test_config};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::card::card_details;
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::ext::proposal::{MAX_DIFF_BYTES, PREVIOUS_CHANGED};
@@ -927,7 +926,6 @@ async fn revoked_read_blocks_proposals() {
                 verb: pidroid_core::broker::path::Verb::Read,
                 path: pidroid_core::broker::path::parse("/fs/workspace").unwrap(),
                 matching: pidroid_core::broker::path::Match::Prefix,
-                kind: GrantKind::Plain,
                 mode: Mode::Deny,
                 scope: GrantScope::Always,
                 conversation: None,

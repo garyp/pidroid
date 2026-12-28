@@ -997,22 +997,17 @@ async fn release_2_2_0_fixture_opens_with_its_pending_update() {
     opens_with_pending_update(FIXTURE_2_2_0, true).await;
 }
 
-/// The 2.3.0 fixture opens: its saved permissions are named ones, its unused Once answers and
+/// The 2.3.0 fixture opens: its saved permissions are the built-ins' own, its unused Once answers and
 /// waiting cards of those kinds are gone, and the token they used is kept.
 #[tokio::test]
-async fn release_2_3_0_fixture_opens_with_named_permissions() {
+async fn release_2_3_0_fixture_opens_with_own_permissions() {
     let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
     let tmp = fixture_copy(FIXTURE_2_3_0);
     let app = open_release(FIXTURE_2_3_0, tmp.path(), &server.origin()).await;
     let grants = app.grants().await.unwrap();
     let mut asked_every_time: Vec<(&str, &str, &str, &str)> = grants
         .iter()
-        .filter(|g| {
-            g.path.contains("/force-push") || g.path.contains("org/example/") || {
-                g.path.starts_with("/net/https/org.example.search")
-                    || g.path.starts_with("/net/https/org.example.model")
-            }
-        })
+        .filter(|g| g.path.starts_with("/ext/"))
         .map(|g| {
             (
                 g.path.as_str(),
@@ -1027,25 +1022,24 @@ async fn release_2_3_0_fixture_opens_with_named_permissions() {
         asked_every_time,
         [
             (
-                "/net/https/com.github/fixture/saved.git/force-push",
-                "named:git:force-push",
+                "/ext/git/force-push/https/github.com/fixture/saved.git",
+                "exact",
                 "always",
-                "git: \u{201c}Delete or overwrite branches and tags\u{201d} (its words) at \
-                 https://github.com/fixture/saved.git/force-push",
+                "git: \u{201c}Delete or overwrite branches and tags in \
+                 https://github.com/fixture/saved.git\u{201d}",
             ),
             (
-                "/net/https/org.example.model-saved/v1/chat/completions",
-                "named:tinfoil:open-pages",
+                "/ext/tinfoil/fetch-pages/@net/https/org.example.search-saved/mcp",
+                "exact",
                 "always",
-                "tinfoil: \u{201c}Open web pages\u{201d} (its words) at \
+                "tinfoil: \u{201c}Read web pages\u{201d} at https://search-saved.example.org/mcp",
+            ),
+            (
+                "/ext/tinfoil/open-pages/@net/https/org.example.model-saved/v1/chat/completions",
+                "exact",
+                "always",
+                "tinfoil: \u{201c}Open web pages\u{201d} at \
                  https://model-saved.example.org/v1/chat/completions",
-            ),
-            (
-                "/net/https/org.example.search-saved/mcp",
-                "named:tinfoil:fetch-pages",
-                "always",
-                "tinfoil: \u{201c}Read web pages\u{201d} (its words) at \
-                 https://search-saved.example.org/mcp",
             ),
         ]
     );
@@ -1261,49 +1255,291 @@ fn release_2_4_0_fixture_holds_named_permissions() {
     assert_eq!(waiting, WAITING_2_4_0);
 }
 
-/// This build opens the 2.4.0 fixture with its saved named permissions, unused `Once` answers,
-/// waiting cards and the GitHub token.
+/// A `policy.db`'s grants, each as (id, `<verb> <path> <match>`, label, everything the migration
+/// must keep).
+fn grant_rows(root: &Path) -> Vec<(i64, String, Option<String>, Vec<rusqlite::types::Value>)> {
+    let c = rusqlite::Connection::open(root.join("policy/policy.db")).unwrap();
+    let mut stmt = c
+        .prepare(
+            "SELECT id, verb || ' ' || path || ' ' || match_kind, label, mode, scope, \
+             conversation, created_ms, expires_ms, consumed, approval, args_pin FROM grants \
+             ORDER BY id",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            let kept = (3..11).map(|i| r.get(i)).collect::<rusqlite::Result<_>>()?;
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, kept))
+        })
+        .unwrap();
+    rows.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// 2.4.0's named permissions, row by row: each moves to the path that covers exactly what its
+/// card said, and keeps its mode, scope, conversation, times and approval. An unused Once answer
+/// and a waiting card of one are dropped. A second open changes nothing.
+#[test]
+fn release_2_4_0_named_grants_move_to_own_paths() {
+    let tmp = fixture_copy(FIXTURE_2_4_0);
+    let before = grant_rows(tmp.path());
+    drop(PolicyStore::open(&tmp.path().join("policy/policy.db")).unwrap());
+    let after = grant_rows(tmp.path());
+    let read_all = (
+        "read /ext/past-conversations/conversations prefix",
+        "Read all past conversations",
+    );
+    let moves = [
+        (
+            "call /ext/past-conversations/read named:past-conversations:read",
+            read_all,
+        ),
+        (
+            "call /ext/past-conversations/read named:past-conversations:read",
+            read_all,
+        ),
+        (
+            "call /ext/past-conversations/read named:past-conversations:read",
+            read_all,
+        ),
+        (
+            "call /ext/past-conversations/read named:past-conversations:read",
+            read_all,
+        ),
+        (
+            "call /ext/past-conversations/search named:past-conversations:search",
+            (
+                "read /ext/past-conversations/search exact",
+                "Search past conversations",
+            ),
+        ),
+        (
+            "call /net/https/com.github/fixture/saved.git/force-push named:git:force-push",
+            (
+                "call /ext/git/force-push/https/github.com/fixture/saved.git exact",
+                "Delete or overwrite branches and tags in https://github.com/fixture/saved.git",
+            ),
+        ),
+        (
+            "call /net/http:8080/org.example.git/a%20b/c/force-push named:git:force-push",
+            (
+                "call /ext/git/force-push/http/git.example.org%3A8080/a%2520b/c exact",
+                "Delete or overwrite branches and tags in http://git.example.org:8080/a%20b/c",
+            ),
+        ),
+        (
+            "call /net/https/sh.tinfoil.websearch/mcp named:tinfoil:fetch-pages",
+            (
+                "call /ext/tinfoil/fetch-pages/@net/https/sh.tinfoil.websearch/mcp exact",
+                "Read web pages",
+            ),
+        ),
+        (
+            "call /net/https/sh.tinfoil.inference/v1/chat/completions named:tinfoil:open-pages",
+            (
+                "call /ext/tinfoil/open-pages/@net/https/sh.tinfoil.inference/v1/chat/completions \
+                 exact",
+                "Open web pages",
+            ),
+        ),
+        (
+            "call /net/https/org.example.model-denied/v1/chat/completions named:tinfoil:open-pages",
+            (
+                "call /ext/tinfoil/open-pages/@net/https/org.example.model-denied/v1/chat/completions \
+                 exact",
+                "Open web pages",
+            ),
+        ),
+        (
+            "call /net/https/org.example.search-denied/mcp named:tinfoil:fetch-pages",
+            (
+                "call /ext/tinfoil/fetch-pages/@net/https/org.example.search-denied/mcp \
+                 exact",
+                "Read web pages",
+            ),
+        ),
+        (
+            "call /ext/greeter/publish named:greeter:publish",
+            ("call /ext/greeter/publish exact", "Publish the site"),
+        ),
+        (
+            "call /net/https/org.example.site/deploy named:greeter:replace-site",
+            (
+                "call /ext/greeter/replace-site/@net/https/org.example.site/deploy exact",
+                "Replace the site",
+            ),
+        ),
+    ];
+    let mut moves = moves.into_iter();
+    let mut want = vec![];
+    let mut dropped = 0;
+    for (id, what, label, kept) in before {
+        if what.contains(" named:") {
+            let (from, (to, listed)) = moves.next().expect("one move for each named grant");
+            assert_eq!(what, from);
+            want.push((id, to.to_owned(), Some(listed.to_owned()), kept));
+        } else if format!("{kept:?}").contains("named") {
+            dropped += 1;
+        } else {
+            want.push((id, what, label, kept));
+        }
+    }
+    assert_eq!((moves.next(), dropped), (None, ONCE_2_4_0.len()));
+    assert_eq!(after, want);
+
+    let c = rusqlite::Connection::open(tmp.path().join("policy/policy.db")).unwrap();
+    let mut stmt = c
+        .prepare("SELECT tool || ' ' || delivered FROM approvals WHERE answer = 'cancelled' ORDER BY rowid")
+        .unwrap();
+    let woken: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        woken,
+        ["git 0", "web_search 0", "tinfoil_web_fetch 0", "greet 0"]
+    );
+    assert_eq!(woken.len(), WAITING_2_4_0.len());
+    drop(PolicyStore::open(&tmp.path().join("policy/policy.db")).unwrap());
+    assert_eq!(grant_rows(tmp.path()), want);
+}
+
+/// Of a 2.3.0 grant the migration keeps, only the verb, path, match and label ever change, and a
+/// second open changes nothing.
+#[test]
+fn release_2_3_0_grants_keep_their_answers() {
+    let tmp = fixture_copy(FIXTURE_2_3_0);
+    let before = grant_rows(tmp.path());
+    drop(PolicyStore::open(&tmp.path().join("policy/policy.db")).unwrap());
+    let after = grant_rows(tmp.path());
+    let mut own = 0;
+    for (id, what, _, kept) in &after {
+        let was = before.iter().find(|b| b.0 == *id).expect("no grant is new");
+        assert_eq!(&was.3, kept, "{what}");
+        if what.contains(" /ext/") {
+            own += 1;
+        } else {
+            assert_eq!(&was.1, what);
+        }
+    }
+    assert_eq!(own, 3);
+    // What went is an unused Once answer: every other grant is still there.
+    for gone in before.iter().filter(|b| after.iter().all(|a| a.0 != b.0)) {
+        assert_eq!(gone.3[1], "once".to_owned().into(), "{gone:?}");
+    }
+    drop(PolicyStore::open(&tmp.path().join("policy/policy.db")).unwrap());
+    assert_eq!(grant_rows(tmp.path()), after);
+}
+
+/// The 2.4.0 fixture opens with its saved permissions in Settings' words, and they still answer:
+/// a force push to the allowed repository asks nothing, and one to the same repository at another
+/// scheme or port does.
 #[tokio::test]
-async fn release_2_4_0_fixture_opens_with_named_permissions() {
+async fn release_2_4_0_fixture_opens_with_its_permissions() {
     let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
     let tmp = fixture_copy(FIXTURE_2_4_0);
     let app = open_release(FIXTURE_2_4_0, tmp.path(), &server.origin()).await;
-    let grants = app.grants().await.unwrap();
-    // The `1h` one has run out by the time most builds open it.
-    let mut got: Vec<(&str, &str, &str, &str, Option<&str>)> = grants
-        .iter()
-        .filter(|g| g.verb != "read" && g.scope != "1h")
-        .map(|g| {
-            (
-                g.path.as_str(),
-                g.matching.as_str(),
-                g.mode.as_str(),
-                g.scope.as_str(),
-                g.conversation.as_deref(),
-            )
-        })
+    let mut always: Vec<String> = app
+        .grants()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|g| g.path.starts_with("/ext/") && g.scope == "always")
+        .map(|g| format!("{} {}", g.mode, g.sentence))
         .collect();
-    got.sort_unstable();
-    let mut want: Vec<_> = NAMED_2_4_0.into_iter().filter(|g| g.3 != "1h").collect();
-    want.extend(ONCE_2_4_0.map(|p| (p, "exact", "allow", "once", None)));
-    want.sort_unstable();
-    assert_eq!(got, want);
-    let inbox = app.watch_inbox().borrow().clone();
+    always.sort();
     assert_eq!(
-        inbox.approvals.len(),
-        WAITING_2_4_0.len(),
-        "{:?}",
-        inbox.approvals
+        always,
+        [
+            "allow git: “Delete or overwrite branches and tags in \
+             https://github.com/fixture/saved.git”",
+            "allow greeter: “Publish the site”",
+            "allow greeter: “Replace the site” at https://site.example.org/deploy",
+            "allow past-conversations: “Read all past conversations”",
+            "allow past-conversations: “Search past conversations”",
+            "allow tinfoil: “Open web pages” at https://inference.tinfoil.sh/v1/chat/completions",
+            "allow tinfoil: “Read web pages” at https://websearch.tinfoil.sh/mcp",
+            "deny git: “Delete or overwrite branches and tags in \
+             http://git.example.org:8080/a%20b/c”",
+            "deny tinfoil: “Open web pages” at \
+             https://model-denied.example.org/v1/chat/completions",
+            "deny tinfoil: “Read web pages” at https://search-denied.example.org/mcp",
+        ]
     );
+    let inbox = app.watch_inbox().borrow().clone();
+    assert!(inbox.approvals.is_empty(), "{:?}", inbox.approvals);
     let secrets = app.secrets().await.unwrap();
     assert!(
         secrets.iter().any(|s| s.name == "github-token"),
         "{secrets:?}"
     );
+    app.with_agent(async |a| {
+        let greeter = async {
+            while a.debug_ext_tools().owner("greet").is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        within("the greeter's tools", greeter).await;
+        for (n, (tool, verb, path, want)) in [
+            (
+                "git",
+                "call",
+                "git/force-push/https/github.com/fixture/saved.git",
+                "allow",
+            ),
+            (
+                "git",
+                "call",
+                "git/force-push/http/github.com/fixture/saved.git",
+                "ask",
+            ),
+            (
+                "git",
+                "call",
+                "git/force-push/https/github.com%3A8443/fixture/saved.git",
+                "ask",
+            ),
+            (
+                "git",
+                "call",
+                "git/force-push/https/github.com/fixture/other.git",
+                "ask",
+            ),
+            (
+                "git",
+                "call",
+                "git/force-push/http/git.example.org%3A8080/a%2520b/c",
+                "deny",
+            ),
+            (
+                "read_conversation",
+                "read",
+                "past-conversations/conversations/2",
+                "allow",
+            ),
+            (
+                "search_conversations",
+                "read",
+                "past-conversations/search",
+                "allow",
+            ),
+            ("greet", "call", "greeter/publish", "allow"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request = json!({"verb": verb, "path": format!("/ext/{path}"),
+                                 "args": {"card": {"title": "T", "rows": []}}});
+            let v = common::gate_as(a, &format!("after-{n}"), tool, json!([request])).await;
+            assert_eq!(v["verdict"], want, "{path}: {v}");
+        }
+    })
+    .await
+    .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// The same for the 2.4.0 fixture's unanswered update.
+/// The 2.4.0 fixture's unanswered update, too, installs from the Inbox.
 #[tokio::test]
 async fn release_2_4_0_fixture_opens_with_its_pending_update() {
     opens_with_pending_update(FIXTURE_2_4_0, true).await;
@@ -1379,49 +1615,88 @@ async fn export_archive_2_2_0_restores() {
     export_restores(FIXTURE_2_2_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
 }
 
-/// The same for 2.3.0's archive, whose saved permissions come back as named ones.
-#[tokio::test]
-async fn export_archive_2_3_0_restores() {
-    let archive = Path::new(FIXTURE_2_3_0).join("export.age");
+/// The grants on extensions' own paths that `fixture`'s export restores.
+fn own_restored(fixture: &str) -> Vec<String> {
+    let archive = Path::new(fixture).join("export.age");
     let summary = export::inspect_archive(&archive, FIXTURE_PASSPHRASE).unwrap();
-    let mut kinds: Vec<String> = summary
+    let mut own: Vec<String> = summary
         .grants_restored
         .iter()
-        .map(|g| g.match_text())
-        .filter(|m| m != "prefix")
+        .filter(|g| g.path.ext_owner().is_some())
+        .map(|g| format!("{} {}", g.path, g.matching.as_str()))
         .collect();
-    kinds.sort();
+    own.sort();
+    own.dedup();
+    own
+}
+
+/// The same for 2.3.0's archive, whose saved permissions come back as the built-ins' own.
+#[tokio::test]
+async fn export_archive_2_3_0_restores() {
     assert_eq!(
-        kinds,
+        own_restored(FIXTURE_2_3_0),
         [
-            "named:git:force-push",
-            "named:tinfoil:fetch-pages",
-            "named:tinfoil:open-pages"
+            "/ext/git/force-push/https/github.com/fixture/saved.git exact",
+            "/ext/tinfoil/fetch-pages/@net/https/org.example.search-saved/mcp exact",
+            "/ext/tinfoil/open-pages/@net/https/org.example.model-saved/v1/chat/completions exact",
         ]
     );
     export_restores(FIXTURE_2_3_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
 }
 
-/// The same for 2.4.0's archive, whose saved named permissions come back.
+/// The same for 2.4.0's archive. It holds a read of past conversations denied in one chat, which
+/// is not restored, so "Read all past conversations" is left out too and is asked again.
 #[tokio::test]
 async fn export_archive_2_4_0_restores() {
-    let archive = Path::new(FIXTURE_2_4_0).join("export.age");
-    let summary = export::inspect_archive(&archive, FIXTURE_PASSPHRASE).unwrap();
-    let mut kinds: Vec<(String, String)> = summary
-        .grants_restored
-        .iter()
-        .map(|g| (g.path.as_str().to_owned(), g.match_text()))
-        .filter(|(_, m)| m != "prefix")
-        .collect();
-    kinds.sort();
-    let mut want: Vec<(String, String)> = NAMED_2_4_0
-        .into_iter()
-        .filter(|g| g.1 != "prefix" && g.3 == "always")
-        .map(|g| (g.0.to_owned(), g.1.to_owned()))
-        .collect();
-    want.sort();
-    assert_eq!(kinds, want);
+    assert_eq!(
+        own_restored(FIXTURE_2_4_0),
+        [
+            "/ext/git/force-push/http/git.example.org%3A8080/a%2520b/c exact",
+            "/ext/git/force-push/https/github.com/fixture/saved.git exact",
+            "/ext/greeter/publish exact",
+            "/ext/greeter/replace-site/@net/https/org.example.site/deploy exact",
+            "/ext/past-conversations/search exact",
+            "/ext/tinfoil/fetch-pages/@net/https/org.example.search-denied/mcp exact",
+            "/ext/tinfoil/fetch-pages/@net/https/sh.tinfoil.websearch/mcp exact",
+            "/ext/tinfoil/open-pages/@net/https/org.example.model-denied/v1/chat/completions exact",
+            "/ext/tinfoil/open-pages/@net/https/sh.tinfoil.inference/v1/chat/completions exact",
+        ]
+    );
     export_restores(FIXTURE_2_4_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
+}
+
+/// Permissions restored without their conversations lose the exact ones on extensions' own paths,
+/// which may name a conversation; the summary and the audit log count what is left.
+#[test]
+fn permissions_alone_restore_without_exact_own_grants() {
+    let archive = Path::new(FIXTURE_2_4_0).join("export.age");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let digest = export::inspect_archive(&archive, FIXTURE_PASSPHRASE)
+        .unwrap()
+        .digest;
+    let summary = export::restore_with_keys(
+        &root,
+        &archive,
+        FIXTURE_PASSPHRASE,
+        RestoreConfirm::Digest(digest),
+        &[export::Part::Permissions].into(),
+        &|| panic!("no keys are restored"),
+    )
+    .unwrap();
+    let c = rusqlite::Connection::open(root.join("policy/policy.db")).unwrap();
+    let text = |sql: &str| -> String { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    // Every other one is exact, and the prefix one goes with a chat's Deny, as in a full restore.
+    assert_eq!(
+        text("SELECT CAST(count(*) AS TEXT) FROM grants WHERE path LIKE '/ext/%'"),
+        "0"
+    );
+    let stored = text("SELECT CAST(count(*) AS TEXT) FROM grants");
+    assert_eq!(summary.grants_restored.len().to_string(), stored);
+    assert_eq!(
+        text("SELECT json_extract(detail_json, '$.grants_restored') || '' FROM audit WHERE kind = 'Restore'"),
+        stored
+    );
 }
 
 /// Restores `fixture`'s export into a fresh directory and finds a conversation starting with
@@ -1506,7 +1781,7 @@ fn format_versions_pinned() {
     );
     pinned(
         FIXTURE_2_4_0,
-        pidroid_core::policy::SCHEMA_VERSION,
+        pidroid_core::policy::RELEASE_2_4_0,
         pidroid_core::surfaces::SURFACES_VERSION,
         pidroid_core::export::FORMAT,
     );

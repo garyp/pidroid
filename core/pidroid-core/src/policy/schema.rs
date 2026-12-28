@@ -1,7 +1,7 @@
 //! The one current `policy.db` schema, tagged by `PRAGMA user_version`.
 //!
 //! A database at [`VERSION`] is opened as it is; one at a version a release shipped
-//! ([`RELEASE_2_0_0`], [`RELEASE_2_1_0`], [`RELEASE_2_3_0`]) is migrated to [`VERSION`] when the
+//! ([`RELEASE_2_0_0`], [`RELEASE_2_1_0`], [`RELEASE_2_3_0`], [`RELEASE_2_4_0`]) is migrated to [`VERSION`] when the
 //! store opens it; any other version is refused with an error that says to clear PiDroid's
 //! storage (`AGENTS.md`, "Data compatibility"). A later change to the schema adds a batch after
 //! [`SINCE_2_1_0`], which is frozen as 2.3.0 wrote it.
@@ -9,6 +9,8 @@
 use rusqlite::Connection;
 
 use super::PolicyError;
+use crate::broker::ext_card::{is_ext, is_key};
+use crate::broker::path;
 
 /// The schema version this build writes and reads. 2: `budget_usage` and `reports` (Tasks 15
 /// and 16). 3: no `db:<namespace>` capability (plan 1d Task R), so a stored `db:` grant,
@@ -30,9 +32,14 @@ use super::PolicyError;
 /// update notice is stored under its own name, `SourceUpdate`. 15: the pending source and skill
 /// proposals (`source_proposals`, `skill_proposals`) and the composer drafts (`composer_drafts`, `crate::ui::drafts`), so
 /// they outlive the process. 16: `approvals.input_digest`, the input a call's card was asked for
-/// (`crate::broker`). 17: the permissions an extension names (`crate::broker::named`); the
-/// schema is 16's, its stored permissions rewritten ([`name_permissions`]).
-pub(crate) const VERSION: i64 = 17;
+/// (`crate::broker`). 17: the permissions an extension names; the schema is 16's, its stored
+/// permissions rewritten ([`name_permissions`]). 18: an extension's permissions on paths of its
+/// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]).
+pub(crate) const VERSION: i64 = 18;
+
+/// The version PiDroid 2.4.0 writes: [`RELEASE_2_3_0`]'s schema, with an extension's permission
+/// stored as `named:<extension>:<key>` in `grants.match_kind`.
+pub const RELEASE_2_4_0: i64 = 17;
 
 /// The version PiDroid 2.2.0 and 2.3.0 write: [`SCHEMA`], [`SINCE_2_0_0`] and [`SINCE_2_1_0`].
 pub const RELEASE_2_3_0: i64 = 16;
@@ -256,7 +263,7 @@ fn statements(version: i64) -> Option<&'static [&'static str]> {
     match version {
         RELEASE_2_0_0 => Some(&[SCHEMA]),
         RELEASE_2_1_0 => Some(&[SCHEMA, SINCE_2_0_0]),
-        RELEASE_2_3_0 | VERSION => Some(&[SCHEMA, SINCE_2_0_0, SINCE_2_1_0]),
+        RELEASE_2_3_0 | RELEASE_2_4_0 | VERSION => Some(&[SCHEMA, SINCE_2_0_0, SINCE_2_1_0]),
         _ => None,
     }
 }
@@ -290,8 +297,11 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
             [],
         )?;
     }
-    if current != 0 {
+    if (1..=RELEASE_2_3_0).contains(&current) {
         name_permissions(&tx)?;
+    }
+    if current != 0 {
+        own_paths(&tx)?;
     }
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -303,7 +313,7 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
 const RETIRED_ARGS: [&str; 4] = ["pages", "opens_pages", "covers", "push"];
 
 /// Whether the arguments `args` (a request's stored text) of a request on `path` are of a
-/// permission that is a named one here: a marked git push that deletes or overwrites, page
+/// permission that 2.4.0 names: a marked git push that deletes or overwrites, page
 /// read or page opening. `false` for text that does not read.
 fn is_renamed(path: &str, args: &str) -> bool {
     let Ok(serde_json::Value::Object(args)) = serde_json::from_str(args) else {
@@ -313,11 +323,10 @@ fn is_renamed(path: &str, args: &str) -> bool {
         && (path.ends_with("/force-push") || RETIRED_ARGS.iter().any(|k| args.contains_key(*k)))
 }
 
-/// The releases' stored permissions for a git push, page reads and page opening as named ones
-/// of the built-ins that ask for them, with a title for Settings; path, mode, scope,
-/// conversation and expiry stay. What was not used or answered yet is dropped, so the call
-/// asks again: an unused Once grant is deleted, and a waiting approval is cancelled but left
-/// undelivered, which wakes its parked call (it sleeps until signalled).
+/// The stored permissions of releases up to 2.3.0 for a git push, page reads and page opening as 2.4.0's named
+/// ones of the built-ins that ask for them, with a title for Settings; path, mode, scope,
+/// conversation and expiry stay. What was not used or answered yet is dropped
+/// ([`drop_unsettled`]).
 fn name_permissions(c: &Connection) -> Result<(), PolicyError> {
     for (matched, kind, title) in [
         (
@@ -342,6 +351,13 @@ fn name_permissions(c: &Connection) -> Result<(), PolicyError> {
         )?;
     }
 
+    drop_unsettled(c, is_renamed)
+}
+
+/// Drops the answers that no call has used yet and the questions that wait, among the requests
+/// `stale` picks by their stored path and arguments: an unused Once grant is deleted, and a
+/// waiting approval is cancelled but left undelivered, which wakes its parked call to ask again.
+fn drop_unsettled(c: &Connection, stale: fn(&str, &str) -> bool) -> Result<(), PolicyError> {
     let mut stmt = c.prepare(
         "SELECT id, path, args_pin FROM grants \
          WHERE scope = 'once' AND consumed = 0 AND args_pin IS NOT NULL",
@@ -356,7 +372,7 @@ fn name_permissions(c: &Connection) -> Result<(), PolicyError> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, path, pin) in leases {
-        if is_renamed(&path, &pin) {
+        if stale(&path, &pin) {
             c.execute("DELETE FROM grants WHERE id = ?1", [id])?;
         }
     }
@@ -370,7 +386,7 @@ fn name_permissions(c: &Connection) -> Result<(), PolicyError> {
         let field = |k: &str| request.get(k).and_then(serde_json::Value::as_str);
         if field("path")
             .zip(field("args"))
-            .is_some_and(|(path, args)| is_renamed(path, args))
+            .is_some_and(|(path, args)| stale(path, args))
         {
             c.execute(
                 "UPDATE approvals SET answer = 'cancelled', answered_ms = created_ms, \
@@ -380,6 +396,146 @@ fn name_permissions(c: &Connection) -> Result<(), PolicyError> {
         }
     }
     Ok(())
+}
+
+/// Whether a stored request on `path` with arguments `args` is one that asks on its own card in
+/// 2.4.0's form: marked `always_ask`, or naming a permission (`named`).
+fn asks_apart(path: &str, args: &str) -> bool {
+    (path.starts_with("/net/") || path.starts_with("/ext/"))
+        && matches!(serde_json::from_str(args),
+            Ok(serde_json::Value::Object(args)) if args.contains_key("named") || args.contains_key("always_ask"))
+}
+
+/// Where a named grant of 2.4.0 goes: its verb, path and match here, and a new label (`None`
+/// keeps the stored one).
+struct OwnPath {
+    verb: &'static str,
+    path: path::ResourcePath,
+    matching: path::Match,
+    label: Option<String>,
+}
+
+/// 2.4.0's named permission `key` of extension `ext`, stored on `at`, as one on a path of the
+/// extension's own (design `docs/superpowers/specs/2026-12-28-extension-permission-paths-design.md`,
+/// section 7). It covers what its 2.4.0 card said, and nothing more; `None` for one with no
+/// such path.
+fn own_path(ext: &str, key: &str, at: &str) -> Option<OwnPath> {
+    if !is_ext(ext) || !is_key(key) {
+        return None;
+    }
+    let bare = at == format!("/ext/{ext}/{key}");
+    let own = |verb, path, matching, label: Option<&str>| {
+        Some(OwnPath {
+            verb,
+            path,
+            matching,
+            label: label.map(str::to_owned),
+        })
+    };
+    match (ext, key) {
+        // Its card said that a lasting answer is for any past conversation.
+        ("past-conversations", "read") if bare => own(
+            "read",
+            path::ext(ext, &["conversations"]).ok()?,
+            path::Match::Prefix,
+            Some("Read all past conversations"),
+        ),
+        ("past-conversations", "search") if bare => own(
+            "read",
+            path::ext(ext, &["search"]).ok()?,
+            path::Match::Exact,
+            Some("Search past conversations"),
+        ),
+        ("git", "force-push") => {
+            let (path, repository) = force_push(at)?;
+            let label = clipped(&format!(
+                "Delete or overwrite branches and tags in {repository}"
+            ));
+            own("call", path, path::Match::Exact, Some(&label))
+        }
+        ("past-conversations", "read" | "search") => None,
+        _ if bare => own(
+            "call",
+            path::ext(ext, &[key]).ok()?,
+            path::Match::Exact,
+            None,
+        ),
+        _ => {
+            let address = at.strip_prefix("/net/")?;
+            let path = path::parse(&format!("/ext/{ext}/{key}/@net/{address}")).ok()?;
+            own("call", path, path::Match::Exact, None)
+        }
+    }
+}
+
+/// The path of a git force push, and its repository's address, from where 2.4.0 stored it: the
+/// `net` path of `<repository>/force-push`. The git extension builds the same path from the
+/// repository's address; both pass the `forcePush` rows of `core/schema/tests/path-vectors.json`.
+fn force_push(at: &str) -> Option<(path::ResourcePath, String)> {
+    let stored = path::parse(at).ok()?;
+    let origin = stored.display_origin()?;
+    let (scheme, host) = origin.split_once("://")?;
+    // `/net/<scheme>/<host>` and then the URL's own path.
+    let (at, _) = at.match_indices('/').nth(3)?;
+    let repository = stored.as_str()[at..].strip_suffix("/force-push")?;
+    let mut segments = vec!["force-push", scheme, host];
+    segments.extend(repository.split('/').skip(1));
+    let path = path::ext("git", &segments).ok()?;
+    Some((path, format!("{origin}{repository}")))
+}
+
+/// `label` as a grant can hold it: cut to its limit, with an ellipsis.
+fn clipped(label: &str) -> String {
+    let max = crate::broker::MAX_LABEL_CHARS;
+    if label.chars().count() <= max {
+        return label.to_owned();
+    }
+    label.chars().take(max - 1).chain(['…']).collect()
+}
+
+/// 2.4.0's named permissions (`match_kind` `named:<extension>:<key>`) as grants on the
+/// extension's own paths ([`own_path`]), each with its mode, scope, conversation, times and
+/// approval as they were. One that no path stands for is deleted, so the user is asked again; so are
+/// the grants of requests marked `always_ask`, and what was not used or answered yet
+/// ([`drop_unsettled`]).
+fn own_paths(c: &Connection) -> Result<(), PolicyError> {
+    let mut stmt = c.prepare(
+        "SELECT id, verb, path, match_kind FROM grants WHERE substr(match_kind, 1, 6) = 'named:'",
+    )?;
+    let named = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, verb, at, kind) in named {
+        let own = kind
+            .strip_prefix("named:")
+            .and_then(|k| k.split_once(':'))
+            .filter(|_| verb == "call")
+            .and_then(|(ext, key)| own_path(ext, key, &at));
+        match own {
+            Some(own) => c.execute(
+                "UPDATE grants SET verb = ?2, path = ?3, match_kind = ?4, \
+                 label = ifnull(?5, label) WHERE id = ?1",
+                rusqlite::params![
+                    id,
+                    own.verb,
+                    own.path.as_str(),
+                    own.matching.as_str(),
+                    own.label
+                ],
+            )?,
+            None => c.execute("DELETE FROM grants WHERE id = ?1", [id])?,
+        };
+    }
+    // A lasting allow of the requests an extension marked `always_ask`: none is marked here.
+    c.execute("DELETE FROM grants WHERE match_kind = 'marked'", [])?;
+    drop_unsettled(c, asks_apart)
 }
 
 /// Checks an untrusted `policy.db` (an archive's): its version must be [`VERSION`] or a release's
@@ -392,7 +548,7 @@ pub(crate) fn check_schema(c: &Connection) -> Result<(), PolicyError> {
     let Some(batches) = statements(version) else {
         return Err(PolicyError::Corrupt(format!(
             "policy.db has schema version {version}, but this build restores only versions \
-             {RELEASE_2_0_0}, {RELEASE_2_1_0}, {RELEASE_2_3_0} and {VERSION}"
+             {RELEASE_2_0_0}, {RELEASE_2_1_0}, {RELEASE_2_3_0}, {RELEASE_2_4_0} and {VERSION}"
         )));
     };
     let fresh = Connection::open_in_memory()?;
@@ -495,10 +651,10 @@ mod tests {
     }
 
     /// Permissions 2.3.0 stored for a git push that deletes or overwrites, for page reads and
-    /// for page opening become named ones; what was not yet used or answered is dropped, its
-    /// call woken to ask again.
+    /// for page opening become the built-ins' own; what was not yet used or answered is dropped,
+    /// its call woken to ask again.
     #[test]
-    fn release_2_3_0_permissions_become_named() {
+    fn release_2_3_0_permissions_become_own_paths() {
         let mut c = Connection::open_in_memory().unwrap();
         for batch in [SCHEMA, SINCE_2_0_0, SINCE_2_1_0] {
             c.execute_batch(batch).unwrap();
@@ -573,12 +729,14 @@ mod tests {
                  ifnull(label, '-') FROM grants ORDER BY id"
             ),
             [
-                format!("{repo} named:git:force-push always 0 - - Delete or overwrite branches and tags"),
-                "/net/https/test.s/mcp named:tinfoil:fetch-pages 1h 0 7 9 Read web pages".into(),
-                "/net/https/test.m/c named:tinfoil:open-pages always 0 - - Open web pages".into(),
-                "/net/https/test.s/other marked always 0 - - -".into(),
+                "/ext/git/force-push/https/github.com/o/r.git exact always 0 - - Delete or \
+                 overwrite branches and tags in https://github.com/o/r.git"
+                    .to_owned(),
+                "/ext/tinfoil/fetch-pages/@net/https/test.s/mcp exact 1h 0 7 9 Read web pages"
+                    .into(),
+                "/ext/tinfoil/open-pages/@net/https/test.m/c exact always 0 - - Open web pages"
+                    .into(),
                 format!("{repo} exact once 1 - - -"),
-                "/net/https/test.s/other exact once 0 - - -".into(),
             ]
         );
         assert_eq!(
@@ -590,7 +748,7 @@ mod tests {
                 "push cancelled 0",
                 "pages cancelled 0",
                 "opens cancelled 0",
-                "marked - 0",
+                "marked cancelled 0",
                 "answered allow 1",
                 "unreadable - 0",
             ]
@@ -600,6 +758,252 @@ mod tests {
             .unwrap();
         assert_eq!(version, VERSION);
         check_schema(&c).unwrap();
+    }
+
+    /// A database as 2.4.0 left it, empty.
+    fn release_2_4_0() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        for batch in [SCHEMA, SINCE_2_0_0, SINCE_2_1_0] {
+            c.execute_batch(batch).unwrap();
+        }
+        c.pragma_update(None, "user_version", RELEASE_2_4_0)
+            .unwrap();
+        check_schema(&c).unwrap();
+        c
+    }
+
+    fn all(c: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = c.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    /// Each named grant moves to a path of its extension's own that covers exactly what it did;
+    /// everything else about it stays.
+    #[test]
+    fn release_2_4_0_names_become_own_paths() {
+        let mut c = release_2_4_0();
+        let grant = |path: &str, kind: &str, mode: &str, scope: &str| {
+            c.execute(
+                "INSERT INTO grants(verb, path, match_kind, mode, scope, conversation, label, \
+                 created_ms, expires_ms, approval) VALUES ('call', ?1, ?2, ?3, ?4, \
+                 CASE ?4 WHEN 'always' THEN NULL ELSE '7' END, 'L', 5, \
+                 CASE ?4 WHEN '1h' THEN 9 END, 'apr')",
+                [path, kind, mode, scope],
+            )
+            .unwrap();
+        };
+        let read = "/ext/past-conversations/read";
+        let push = "/net/http:8080/org.example.git/a%20b/c/force-push";
+        for (path, kind, mode, scope) in [
+            (read, "named:past-conversations:read", "allow", "always"),
+            (read, "named:past-conversations:read", "allow", "1h"),
+            (
+                read,
+                "named:past-conversations:read",
+                "deny",
+                "conversation",
+            ),
+            (
+                "/ext/past-conversations/search",
+                "named:past-conversations:search",
+                "allow",
+                "always",
+            ),
+            (push, "named:git:force-push", "deny", "always"),
+            ("/ext/site/publish", "named:site:publish", "allow", "always"),
+            (
+                "/net/https:8443/org.example.site/deploy/",
+                "named:site:replace-site",
+                "allow",
+                "always",
+            ),
+            // For requests asked about every time, which none is: deleted.
+            ("/net/https/org.example.site/x", "marked", "allow", "always"),
+            // Not named: as it is.
+            ("/net/https/org.example.site/", "prefix", "allow", "always"),
+        ] {
+            grant(path, kind, mode, scope);
+        }
+        open_schema(&mut c).unwrap();
+        let moved = all(
+            &c,
+            "SELECT verb || ' ' || path || ' ' || match_kind || ' ' || mode || ' ' || scope || ' ' || \
+             ifnull(conversation, '-') || ' ' || created_ms || ' ' || ifnull(expires_ms, '-') || \
+             ' ' || approval || ' ' || consumed || ' ' || label FROM grants ORDER BY id",
+        );
+        let all_read = "read /ext/past-conversations/conversations prefix";
+        assert_eq!(
+            moved,
+            [
+                format!("{all_read} allow always - 5 - apr 0 Read all past conversations"),
+                format!("{all_read} allow 1h 7 5 9 apr 0 Read all past conversations"),
+                format!("{all_read} deny conversation 7 5 - apr 0 Read all past conversations"),
+                "read /ext/past-conversations/search exact allow always - 5 - apr 0 Search past \
+                 conversations"
+                    .into(),
+                "call /ext/git/force-push/http/git.example.org%3A8080/a%2520b/c exact deny \
+                 always - 5 - apr 0 Delete or overwrite branches and tags in \
+                 http://git.example.org:8080/a%20b/c"
+                    .into(),
+                "call /ext/site/publish exact allow always - 5 - apr 0 L".into(),
+                "call /ext/site/replace-site/@net/https:8443/org.example.site/deploy/ exact allow \
+                 always - 5 - apr 0 L"
+                    .into(),
+                "call /net/https/org.example.site/ prefix allow always - 5 - apr 0 L".into(),
+            ]
+        );
+        // A second open changes nothing.
+        open_schema(&mut c).unwrap();
+        assert_eq!(
+            all(&c, "SELECT path FROM grants ORDER BY id").len(),
+            moved.len()
+        );
+        check_schema(&c).unwrap();
+    }
+
+    /// A named grant that no path stands for exactly is deleted, never widened or guessed at.
+    #[test]
+    fn a_named_grant_with_no_own_path_is_deleted() {
+        let mut c = release_2_4_0();
+        for (verb, path, kind) in [
+            // The built-ins' names anywhere else than where 2.4.0 kept them.
+            (
+                "call",
+                "/net/https/test.a/",
+                "named:past-conversations:read",
+            ),
+            (
+                "call",
+                "/net/https/test.a/",
+                "named:past-conversations:search",
+            ),
+            ("call", "/ext/git/force-push", "named:git:force-push"),
+            (
+                "call",
+                "/net/https/com.github/o/r.git",
+                "named:git:force-push",
+            ),
+            (
+                "call",
+                "/net/https/com.github/o//r/force-push",
+                "named:git:force-push",
+            ),
+            (
+                "call",
+                "/net/https/com.github/o/r//force-push",
+                "named:git:force-push",
+            ),
+            ("call", "/net/https/com.github", "named:git:force-push"),
+            // Another extension's path, another key's, another root, and what is no path.
+            ("call", "/ext/other/publish", "named:site:publish"),
+            ("call", "/ext/site/other", "named:site:publish"),
+            ("call", "/ext/site/publish/below", "named:site:publish"),
+            ("call", "/fs/files/a", "named:site:publish"),
+            ("call", "/net/https/org.example", "named:site:publish"),
+            ("call", "/net/https/ORG.example/", "named:site:publish"),
+            ("read", "/ext/site/publish", "named:site:publish"),
+            ("call", "/ext/site/publish", "named:site"),
+            ("call", "/ext/site/publish", "named:"),
+            ("call", "/ext/site/Publish", "named:site:Publish"),
+            ("call", "/ext/../publish", "named:..:publish"),
+        ] {
+            c.execute(
+                "INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) \
+                 VALUES (?1, ?2, ?3, 'allow', 'always', 1)",
+                [verb, path, kind],
+            )
+            .unwrap();
+        }
+        open_schema(&mut c).unwrap();
+        assert_eq!(all(&c, "SELECT match_kind || path FROM grants"), [""; 0]);
+    }
+
+    /// An answer nothing has used and a card nobody has answered are for requests this build
+    /// does not make: the answer goes, and the card's call is woken to ask again.
+    #[test]
+    fn release_2_4_0_unsettled_names_are_dropped() {
+        let mut c = release_2_4_0();
+        let named = r#"{"always_ask":true,"named":{"ext":"demo","key":"k","rows":[],"title":"T"}}"#;
+        let plain = r#"{"always_ask":true,"method":"POST","url":"https://s.test/"}"#;
+        let tool = r#"{"always_ask":true,"named":"x"}"#;
+        for (path, pin, consumed) in [
+            ("/ext/demo/k", named, false),
+            ("/net/https/test.s/", named, false),
+            ("/ext/demo/k", named, true),
+            ("/net/https/test.s/", plain, false),
+            // An MCP tool with arguments of those names.
+            ("/mcp/s/t", tool, false),
+        ] {
+            c.execute(
+                "INSERT INTO grants(verb, path, match_kind, args_pin, mode, scope, created_ms, \
+                 consumed) VALUES ('call', ?1, 'exact', ?2, 'allow', 'once', 1, ?3)",
+                rusqlite::params![path, pin, consumed],
+            )
+            .unwrap();
+        }
+        for (id, path, args, answer) in [
+            ("bare", "/ext/demo/k", named, None),
+            ("net", "/net/https/test.s/", named, None),
+            ("answered", "/ext/demo/k", named, Some("allow")),
+            ("marked", "/net/https/test.s/", plain, None),
+            ("mcp", "/mcp/s/t", tool, None),
+        ] {
+            let request =
+                serde_json::json!({"verb": "call", "path": path, "args": args}).to_string();
+            c.execute(
+                "INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms, \
+                 answer, delivered) VALUES (?1, ?1, 't', ?2, 0, 5, ?3, ?4)",
+                rusqlite::params![id, request, answer, answer.is_some()],
+            )
+            .unwrap();
+        }
+        open_schema(&mut c).unwrap();
+        assert_eq!(
+            all(&c, "SELECT path || ' ' || consumed FROM grants ORDER BY id"),
+            ["/ext/demo/k 1", "/mcp/s/t 0"]
+        );
+        assert_eq!(
+            all(
+                &c,
+                "SELECT id || ' ' || ifnull(answer, '-') || ' ' || delivered FROM approvals \
+                 ORDER BY rowid"
+            ),
+            [
+                "bare cancelled 0",
+                "net cancelled 0",
+                "answered allow 1",
+                "marked cancelled 0",
+                "mcp - 0"
+            ]
+        );
+    }
+
+    /// The git extension's path for a repository is the one its 2.4.0 grant moves to.
+    #[test]
+    fn force_push_vectors() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../schema/tests/path-vectors.json")).unwrap();
+        for row in vectors["forcePush"].as_array().unwrap() {
+            let moved = force_push(row["from"].as_str().unwrap());
+            let want = row["path"]
+                .as_str()
+                .map(|p| (p.to_owned(), row["repository"].as_str().unwrap().to_owned()));
+            assert_eq!(
+                moved.map(|(p, repository)| (p.to_string(), repository)),
+                want,
+                "{row}"
+            );
+        }
+    }
+
+    /// Settings' line for a repository with a long address is cut, not refused.
+    #[test]
+    fn a_long_repository_label_is_clipped() {
+        let long = format!("/net/https/test.git/{}/force-push", "r".repeat(300));
+        let label = own_path("git", "force-push", &long).unwrap().label.unwrap();
+        assert_eq!(label.chars().count(), crate::broker::MAX_LABEL_CHARS);
+        assert!(label.ends_with('…'), "{label}");
     }
 
     #[test]

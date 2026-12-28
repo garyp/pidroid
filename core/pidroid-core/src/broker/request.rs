@@ -8,8 +8,8 @@
 //! | Root | Verbs | `args` |
 //! |---|---|---|
 //! | `fs` | read, write | none |
-//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]), with which a `call` may also name a permission (`named`, [`super::named`]); `path` = the path of `url`; none on an origin path |
-//! | `ext` | call | `{always_ask: true, named}` ([`super::named`]); `path` is `/ext/<named.ext>/<named.key>`, and `/ext` on the wire |
+//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}`; `path` = the path of `url`; none on an origin path |
+//! | `ext` | read, write, call | `{card}` ([`super::ext_card`]), and on a path with an address, which takes only `call`, also `{method, url}` of the request it lets run ([`Request::lets_run`]) |
 //! | `mcp` | call | the tool call's arguments (any object) |
 //! | `model` | call | none |
 //! | `ui` | write | none |
@@ -30,7 +30,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::capability::{compact_json, is_identifier, parse_http_url};
-use super::named::{self, Named};
+use super::ext_card::{self, ExtCard};
 use super::path::{self, ResourcePath, Root, Verb};
 use super::wire;
 use crate::device::decl;
@@ -57,12 +57,6 @@ pub struct RequestError(pub String);
 fn bad(msg: impl Into<String>) -> RequestError {
     RequestError(msg.into())
 }
-
-/// The argument of a `net` request that marks it [`Request::always_ask`].
-const ALWAYS_ASK: &str = "always_ask";
-
-/// The path a request with no resource names a permission on, as the runtime writes it.
-const EXT_WIRE_PATH: &str = "/ext";
 
 /// The text of an object no request writes arguments into.
 const NO_ARGS: &str = "{}";
@@ -135,6 +129,25 @@ fn sort_keys(m: Map<String, Value>) -> Map<String, Value> {
     let mut entries: Vec<(String, Value)> = m.into_iter().collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries.into_iter().map(|(k, v)| (k, sort(v))).collect()
+}
+
+/// The `method` (uppercased) and `url` (normalized) among a request's `args`.
+fn method_and_url(args: &Map<String, Value>) -> Result<(String, url::Url), RequestError> {
+    let text = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad(format!("a net request's {k} must be a string")))
+    };
+    let method = text("method")?;
+    if !is_method_token(method) {
+        return Err(bad(format!(
+            "bad HTTP method {:?}",
+            method.chars().take(32).collect::<String>()
+        )));
+    }
+    // Methods are classified case-insensitively: `get` reads.
+    let url = parse_http_url("url", text("url")?).map_err(|e| bad(e.0))?;
+    Ok((method.to_ascii_uppercase(), url))
 }
 
 impl Request {
@@ -238,28 +251,14 @@ impl Request {
         }
         if let Some(k) = args
             .keys()
-            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK | named::ARG))
+            .find(|k| !matches!(k.as_str(), "method" | "url"))
         {
             return Err(bad(format!(
-                "a net request's args are method, url, always_ask and named, not {:?}",
+                "a net request's args are method and url, not {:?}",
                 k.chars().take(64).collect::<String>()
             )));
         }
-        let text = |k: &str| {
-            args.get(k)
-                .and_then(Value::as_str)
-                .ok_or_else(|| bad(format!("a net request's {k} must be a string")))
-        };
-        let method = text("method")?;
-        if !is_method_token(method) {
-            return Err(bad(format!(
-                "bad HTTP method {:?}",
-                method.chars().take(32).collect::<String>()
-            )));
-        }
-        // Methods are classified case-insensitively: `get` reads.
-        let method = method.to_ascii_uppercase();
-        let url = parse_http_url("url", text("url")?).map_err(|e| bad(e.0))?;
+        let (method, url) = method_and_url(&args)?;
         let page = path::net(&url).map_err(|e| bad(e.0))?;
         if page != path {
             return Err(bad(format!("{path} is not the path of {url}")));
@@ -268,26 +267,8 @@ impl Request {
         if want != verb {
             return Err(bad(format!("{method} is {want}, not {verb}")));
         }
-        let always_ask = match args.get(ALWAYS_ASK) {
-            None => false,
-            Some(Value::Bool(true)) => true,
-            Some(_) => return Err(bad("a net request's always_ask can only be true")),
-        };
-        let named = match args.get(named::ARG) {
-            None => None,
-            Some(_) if !always_ask || verb != Verb::Call => {
-                return Err(bad("only an always_ask call request names a permission"))
-            }
-            Some(v) => Some(Named::from_stored(v)?),
-        };
         let mut args = Map::new();
-        if always_ask {
-            args.insert(ALWAYS_ASK.into(), Value::Bool(true));
-        }
         args.insert("method".into(), Value::String(method));
-        if let Some(named) = named {
-            args.insert(named::ARG.into(), named.to_value());
-        }
         args.insert("url".into(), Value::String(url.to_string()));
         let args = sort_keys(args);
         let args_text = serde_json::to_string(&args).expect("a map serializes");
@@ -301,28 +282,47 @@ impl Request {
         })
     }
 
-    /// A request with no resource, for a permission an extension names.
+    /// A request for a permission of the extension that owns `path`, with the card's text, and
+    /// on a path with an address the request it lets run.
     fn ext_checked(
         verb: Verb,
         path: ResourcePath,
         args: Map<String, Value>,
     ) -> Result<Self, RequestError> {
-        if verb != Verb::Call {
-            return Err(bad(format!("{verb} does not apply to {path}")));
+        let address = path.ext_address();
+        let known =
+            |k: &str| k == ext_card::ARG || (address.is_some() && matches!(k, "method" | "url"));
+        if let Some(k) = args.keys().find(|k| !known(k)) {
+            return Err(bad(format!(
+                "{path} takes {}, not {:?}",
+                match address {
+                    Some(_) => "card, method and url",
+                    None => "card",
+                },
+                k.chars().take(64).collect::<String>()
+            )));
         }
-        if args.len() != 2 || args.get(ALWAYS_ASK) != Some(&Value::Bool(true)) {
-            return Err(bad(format!("{path} takes always_ask: true and named")));
-        }
-        let named = Named::from_stored(
-            args.get(named::ARG)
-                .ok_or_else(|| bad(format!("{path} takes always_ask: true and named")))?,
-        )?;
-        if path::ext(&named.ext, &named.key).map_err(|e| bad(e.0))? != path {
-            return Err(bad(format!("{path} is not the path of its permission")));
-        }
+        let card = args
+            .get(ext_card::ARG)
+            .ok_or_else(|| bad(format!("{path} takes a card")))?;
         let mut stored = Map::new();
-        stored.insert(ALWAYS_ASK.into(), Value::Bool(true));
-        stored.insert(named::ARG.into(), named.to_value());
+        stored.insert(
+            ext_card::ARG.into(),
+            ExtCard::parse(card, &path)?.to_value(),
+        );
+        if let Some(address) = address {
+            let (method, url) = method_and_url(&args)?;
+            if verb != Verb::Call || Verb::for_method(&method) != Verb::Call {
+                return Err(bad(format!(
+                    "{path} is called, for a request that can change things, not {verb} for {method}"
+                )));
+            }
+            if path::net(&url).map_err(|e| bad(e.0))? != address {
+                return Err(bad(format!("{path} is not for the address {url}")));
+            }
+            stored.insert("method".into(), Value::String(method));
+            stored.insert("url".into(), Value::String(url.to_string()));
+        }
         let args = sort_keys(stored);
         let args_text = serde_json::to_string(&args).expect("a map serializes");
         Ok(Self {
@@ -634,41 +634,20 @@ impl Request {
         &self.args_text
     }
 
-    /// Whether the request asks on its own card: no grant made for other requests allows it,
-    /// only the lease its card's answer minted or a lasting grant of its kind
-    /// ([`GrantKind`](super::GrantKind)) that such an answer made. For an action a broader
-    /// grant was never meant to reach. Untrusted code may set it, so a card never says which
-    /// tool or what content a lasting grant of its kind is limited to: a call that such a grant
-    /// lets run may also make the plain request of the same method and URL.
-    pub fn always_ask(&self) -> bool {
-        matches!(self.path.root(), Root::Net | Root::Ext) && self.args.contains_key(ALWAYS_ASK)
-    }
-
-    /// The permission an extension names with this request.
-    pub fn named(&self) -> Option<Named> {
-        matches!(self.path.root(), Root::Net | Root::Ext)
-            .then(|| self.args.get(named::ARG))
+    /// What the extension says about the permission of its own it asks for with this request.
+    pub fn card(&self) -> Option<ExtCard> {
+        (self.path.root() == Root::Ext)
+            .then(|| self.args.get(ext_card::ARG))
             .flatten()
-            .and_then(|v| Named::from_stored(v).ok())
+            .and_then(|v| ExtCard::parse(v, &self.path).ok())
     }
 
-    /// Whether a lease pinned to the arguments `pin` ([`Request::args_text`]) covers this
-    /// request: its own text, or, when `pin` is marked [`Request::always_ask`] and this
-    /// request is not, the same method and URL. The latter is the plain request the marked
-    /// call then makes under its lease.
-    pub(crate) fn covered_by_pin(&self, pin: &str) -> bool {
-        if pin == self.args_text {
-            return true;
-        }
-        if self.path.root() != Root::Net || self.always_ask() || self.url().is_none() {
-            return false;
-        }
-        serde_json::from_str::<Map<String, Value>>(pin).is_ok_and(|pin| {
-            pin.contains_key(ALWAYS_ASK)
-                && ["method", "url"]
-                    .iter()
-                    .all(|k| pin.get(*k) == self.args.get(*k))
-        })
+    /// The plain `net` request that this one, on an `ext` path with an address, lets its call
+    /// make: of its method and URL.
+    pub(crate) fn lets_run(&self) -> Option<Self> {
+        self.path.ext_address()?;
+        let text = |k: &str| self.args.get(k).and_then(Value::as_str);
+        Self::net(text("method")?, text("url")?).ok()
     }
 
     /// A `net` page request's method (uppercase).
@@ -741,52 +720,27 @@ impl Request {
             args: Option<Box<RawValue>>,
         }
         let w: wire::Request = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        if w.path.as_str() != EXT_WIRE_PATH {
-            let path = path::parse(&w.path).map_err(|e| e.to_string())?;
-            if path.root() == Root::Mcp {
-                let raw: RawArgs = serde_json::from_str(text).map_err(|e| e.to_string())?;
-                let raw = raw.args.as_ref().map_or(NO_ARGS, |t| t.get());
-                return Self::from_parts(verb_of(w.verb), path, raw).map_err(|e| e.to_string());
-            }
+        let path = path::parse(&w.path).map_err(|e| e.to_string())?;
+        if path.root() == Root::Mcp {
+            let raw: RawArgs = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            let raw = raw.args.as_ref().map_or(NO_ARGS, |t| t.get());
+            return Self::from_parts(verb_of(w.verb), path, raw).map_err(|e| e.to_string());
         }
         Self::from_wire(w, ext).map_err(|e| e.to_string())
     }
 
     /// The wire shape (the schema's `Request`): the path parsed canonical, then
-    /// [`Request::new`]. A named permission takes its extension from `ext`, and `/ext`, the
-    /// wire path of one with no resource, becomes `/ext/<extension>/<key>`; no path below
-    /// `/ext` is taken from the wire.
+    /// [`Request::new`]. A path below `/ext` is taken only from the extension that owns it.
     fn from_wire(w: wire::Request, ext: Option<&str>) -> Result<Self, RequestError> {
-        let verb = verb_of(w.verb);
-        let mut args = Some(Value::Object(w.args));
-        let permission = |args: &Option<Value>| -> Result<Option<Named>, RequestError> {
-            args.as_ref()
-                .and_then(|a| a.get(named::ARG))
-                .map(|v| Named::from_wire(v, ext))
-                .transpose()
-        };
-        let (path, named) = if w.path.as_str() == EXT_WIRE_PATH {
-            let named = permission(&args)?
-                .ok_or_else(|| bad(format!("{EXT_WIRE_PATH} takes a named permission")))?;
-            let path = path::ext(&named.ext, &named.key).map_err(|e| bad(e.0))?;
-            (path, Some(named))
-        } else {
-            let path = path::parse(&w.path).map_err(|e| bad(e.0))?;
-            match path.root() {
-                Root::Ext => {
-                    return Err(bad(format!("a permission is asked for on {EXT_WIRE_PATH}")))
-                }
-                Root::Net => {
-                    let named = permission(&args)?;
-                    (path, named)
-                }
-                _ => (path, None),
+        let path = path::parse(&w.path).map_err(|e| bad(e.0))?;
+        if let Some(owner) = path.ext_owner() {
+            if ext != Some(owner) {
+                return Err(bad(format!(
+                    "{path} is {owner}'s: only its own tools ask for it"
+                )));
             }
-        };
-        if let (Some(named), Some(Value::Object(m))) = (named, args.as_mut()) {
-            m.insert(named::ARG.into(), named.to_value());
         }
-        Self::new(verb, path, args)
+        Self::new(verb_of(w.verb), path, Some(Value::Object(w.args)))
     }
 }
 
@@ -801,7 +755,7 @@ fn verb_of(v: wire::Verb) -> Verb {
 impl TryFrom<wire::Request> for Request {
     type Error = RequestError;
 
-    /// [`Request::from_wire`] for no extension's tool, so it names no permission.
+    /// [`Request::from_wire`] for no extension's tool, so on no path of an extension's own.
     fn try_from(w: wire::Request) -> Result<Self, Self::Error> {
         Self::from_wire(w, None)
     }
