@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension as _};
 
+use crate::agent::AgentError;
 use crate::app::{App, AppError, McpKeys};
 use crate::policy::{PolicyError, PolicyStore};
 use crate::ui::api::types::{UiDraft, UiDraftAttachment};
@@ -16,6 +17,19 @@ use crate::ui::conversation::visible_conversation_id;
 /// Attachments a stored draft may hold: more than one send takes, since messages handed back to the composer (Stop,
 /// Take back) are all kept and Send waits until enough are removed.
 const MAX_DRAFT_ATTACHMENTS: usize = MAX_ATTACHMENTS * 21;
+
+/// UTF-8 bytes of the typed text one send may hold.
+const MAX_SEND_TEXT: usize = 1 << 20;
+/// Sends of one conversation whose admission is not confirmed, and the bytes of typed text they may hold together.
+const MAX_PENDING: usize = 21;
+const MAX_PENDING_TEXT: usize = 4 << 20;
+
+const TOO_LONG: &str = "This message is too long to send. Shorten it or attach it as a file.";
+const TOO_MANY: &str = "Too many messages are waiting. Wait for the reply or press Stop.";
+
+fn refused(text: &'static str) -> AppError {
+    AppError::Agent(AgentError::CannotWait(text))
+}
 
 /// The `settings` keys, followed by a conversation id, of its [`Pending`] sends and of the ids of withdrawn sends its
 /// draft already holds. A backup keeps neither.
@@ -231,7 +245,7 @@ impl App {
 
 impl App {
     /// Keeps `draft`, being sent under request id `id`, until [`App::end_send`]: a killed app finds it in the
-    /// composer.
+    /// composer. A send past the limits is refused with nothing stored, so the composer keeps it.
     pub(crate) async fn begin_send(
         &self,
         conversation: &str,
@@ -239,17 +253,20 @@ impl App {
         draft: UiDraft,
     ) -> Result<Arc<PolicyStore>, AppError> {
         check(conversation)?;
+        if draft.text.len() > MAX_SEND_TEXT {
+            return Err(refused(TOO_LONG));
+        }
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
-        self.sending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.to_owned());
         let key = format!("{PENDING_KEY}{conversation}");
         let policy = keys.policy().clone();
-        policy.with_tx(|tx| {
+        let full = policy.with_tx(|tx| {
             let mut list: Vec<Pending> = read_list(tx, &key)?;
+            let held: usize = list.iter().map(|p| p.text.len()).sum();
+            if list.len() >= MAX_PENDING || held + draft.text.len() > MAX_PENDING_TEXT {
+                return Ok(true);
+            }
             list.push(Pending {
                 id: id.to_owned(),
                 text: draft.text,
@@ -257,9 +274,29 @@ impl App {
                 skill: draft.skill,
                 template: draft.template,
             });
-            write_list(tx, &key, &list)
+            write_list(tx, &key, &list)?;
+            Ok(false)
         })?;
+        if full {
+            return Err(refused(TOO_MANY));
+        }
+        // Still under the boot lock, so `composer_draft` cannot see the stored send without this.
+        self.sending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned());
         Ok(policy)
+    }
+
+    /// Test-only: [`App::begin_send`] alone, as a process that ends before the admission leaves it.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_begin_send(
+        &self,
+        conversation: &str,
+        id: &str,
+        draft: UiDraft,
+    ) -> Result<(), AppError> {
+        self.begin_send(conversation, id, draft).await.map(|_| ())
     }
 
     /// Send `id` was admitted, or refused with an error the composer handles by putting it back itself.

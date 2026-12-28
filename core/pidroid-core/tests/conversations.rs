@@ -1164,3 +1164,83 @@ async fn a_fork_works_in_its_parents_folder() {
     assert_eq!(folder(&app, &fork).await, own);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// A turn whose runtime is discarded after its message was stored reads interrupted: the message is in the
+/// conversation once and is not handed back to the composer.
+#[tokio::test]
+async fn a_stored_message_survives_a_discarded_runtime() {
+    let mut first = script(HELLO);
+    first.truncate(3);
+    first.push(Step::Sleep(Duration::from_secs(600)));
+    let server = server(first).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut live = app.watch_live();
+    let app2 = app.clone();
+    let turn_a =
+        tokio::spawn(async move { app2.submit_composer(FIRST, "hi", vec![], None, None).await });
+    until("busy", &mut live, |l| l.busy).await;
+    app.with_agent(async |a| a.debug_poison_runtime().await)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        within("the send", turn_a).await.unwrap().unwrap(),
+        SubmitOutcome::Interrupted
+    );
+    let mut conv = app.watch_conversation();
+    let v = until("the feed", &mut conv, |v| !v.items.is_empty()).await;
+    assert_eq!(
+        v.items
+            .iter()
+            .filter(|i| i.kind == UiItemKind::User && i.text == "hi")
+            .count(),
+        1,
+        "{:?}",
+        kinds_texts(&v)
+    );
+    assert_eq!(app.composer_draft(FIRST).await.unwrap(), None);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Messages waiting behind a reply stay waiting after the app restarts, and are not handed back.
+#[tokio::test]
+async fn waiting_messages_survive_a_restart() {
+    let stalled = || {
+        let mut steps = script(HELLO);
+        steps.truncate(2);
+        steps.push(Step::Sleep(Duration::from_secs(600)));
+        steps
+    };
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![stalled(), stalled()])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut live = app.watch_live();
+    let send = |text: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { app.submit_composer(FIRST, text, vec![], None, None).await })
+    };
+    let first_turn = send("first");
+    until("busy", &mut live, |l| l.busy).await;
+    let second = send("second");
+    until("second waits", &mut live, |l| l.waiting.len() == 1).await;
+    // The process ends with both sends still waiting on their turns: nothing hears how they end, and the close
+    // cuts off the stalled request.
+    for turn in [first_turn, second] {
+        turn.abort();
+        let _ = turn.await;
+    }
+    let _ = within("shutdown", app.shutdown()).await;
+    drop((live, app));
+    let app = running(dir.path(), &server, None).await;
+    let mut live = app.watch_live();
+    let l = until("still waiting", &mut live, |l| l.waiting.len() == 1).await;
+    assert_eq!(l.waiting[0].text, "second");
+    assert!(within("none back", app.returned_sends(FIRST))
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(app.composer_draft(FIRST).await.unwrap(), None);
+    // The resumed turn is stalled again, so this close cuts it off too.
+    let _ = within("shutdown", app.shutdown()).await;
+}

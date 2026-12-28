@@ -756,7 +756,7 @@ mod waiting_refusal_tests {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
-    /// A send that would wait behind a reply is past the waiting limits; the text is the user's.
+    /// A send is past the limits on waiting or unadmitted messages; the text is the user's.
     #[error("{0}")]
     CannotWait(&'static str),
     /// Not a built-in provider's id.
