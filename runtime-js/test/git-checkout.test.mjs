@@ -287,8 +287,8 @@ test("progress_never_pauses_for_a_second", async () => {
   const seen = [];
   const start = Date.now();
   await good("clone", dir, { url, ref: "wide" }, { details: async v => {
-    seen.push([v.phase, Date.now(), v.loaded, v.total]);
-    assert.match(v.progress, v.total ? /^[A-Z][A-Za-z ]+ (\d\d?|100)%$/ : /^[A-Z][A-Za-z ]+$/);
+    seen.push([v.phase, Date.now(), v.loaded, v.total, v.progress.replace(/^· | \d+%$/g, "")]);
+    assert.match(v.progress, v.total ? /^· [A-Z][A-Za-z ]+ (\d\d?|100)%$/ : /^· [A-Z][A-Za-z ]+$/);
   } });
   let last = start;
   for (const [phase, at] of [...seen, ["the end", Date.now()]]) {
@@ -298,6 +298,9 @@ test("progress_never_pauses_for_a_second", async () => {
   const phases = seen.map(s => s[0]).filter((p, i, all) => p !== all[i - 1]);
   const order = ["Connecting", "Counting objects", "Receiving objects", "Writing the index", "Finding files", "Updating workdir", "Finishing"];
   assert.deepEqual(phases.filter(p => order.includes(p)), order, phases.join());
+  // The row says each phase in plain words.
+  const words = Object.fromEntries(seen.map(s => [s[0], s[4]]));
+  assert.deepEqual(order.map(p => words[p]), ["Connecting", "Preparing", "Receiving", "Saving", "Finding files", "Writing files", "Finishing"]);
   assert.ok(seen.filter(s => s[0] === "Updating workdir").every(s => s[3] === 6000));
   assert.equal(status(dir), "");
 });

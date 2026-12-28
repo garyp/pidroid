@@ -180,7 +180,7 @@ test("a_delta_that_makes_over_2_gb_is_refused_before_it_is_written", async () =>
   on.writeFile = (p, ...rest) => (written.push(path.basename(p)), env.writeFile(p, ...rest));
   const gitdir = fresh();
   await assert.rejects(receive(of(2 ** 31 + 1), { gitdir, on }), {
-    message: "This repository has a file over 2 GB that it stores as changes to another file. PiDroid unpacks such a file only up to 2 GB.",
+    message: "This repository has a file over 2 GB that it stores as changes to another file. PiDroid's safety limit for unpacking such a file is 2 GB.",
   });
   assert.ok(written.every(p => p.startsWith("tmp_pack")), written.join());
   assert.deepEqual(files(gitdir), []);
@@ -193,7 +193,7 @@ test("temporary_objects_made_from_deltas_have_a_limit_together", async () => {
   const size = 9 << 20;
   const gitdir = fresh();
   await assert.rejects(receive(wideTreeById(8, size, false), { gitdir, temporary: 30 << 20 }), {
-    message: "Unpacking this repository takes more than 4 GB of temporary files, the most PiDroid uses.",
+    message: "Unpacking this repository takes more than 4 GB of temporary files, which is PiDroid's safety limit.",
   });
   assert.deepEqual(files(gitdir), []);
   // One after the other they are within it. So is a whole object of any size.

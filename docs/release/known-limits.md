@@ -69,6 +69,6 @@ surprise you.
 - **Changes to PiDroid's own code can be lost.** A new change can drop earlier ones that it was not built on (the
   approval card warns you), and an approved change is dropped if it cannot be saved.
 - **Very large git repositories work only in part.** With more than 10,000 files, the AI can clone, commit and push, but
-  not switch branches or pull. A history of more than 1.5 million objects cannot be cloned whole, only its newest part.
+  not check what changed, switch branches or pull. A history of more than 1.5 million objects cannot be cloned whole, only its newest part.
 - **A crash or power cut can repeat an action.** If it comes just after the AI did something, such as calling a
   server, the AI may do it again.

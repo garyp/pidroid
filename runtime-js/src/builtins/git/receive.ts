@@ -33,7 +33,7 @@ const STALE_MS = 3_600_000;
 
 const TOO_MANY =
   "This repository's history has more than 1.5 million objects, which is more than PiDroid can clone yet. Clone it with less history, for example depth 1.";
-const TOO_MUCH_TEMPORARY = "Unpacking this repository takes more than 4 GB of temporary files, the most PiDroid uses.";
+const TOO_MUCH_TEMPORARY = "Unpacking this repository takes more than 4 GB of temporary files, which is PiDroid's safety limit.";
 const SHARED_TOO_LARGE = "A repository in /shared can be up to 32 MB. Clone it into /files.";
 
 const CHECK = CHECK_ITEMS - 1;

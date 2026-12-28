@@ -260,9 +260,22 @@ const PAUSE_EVERY_MS = 100;
 /** How often progress is told, but for a new phase. */
 const REPORT_EVERY_MS = 200;
 
-/** Progress as the call's row says it: "Receiving objects 45%". */
+/** The phases of git and its server that the call's row words differently. */
+const PLAIN_PHASES = new Map([
+  ["Enumerating objects", "Preparing"],
+  ["Counting objects", "Preparing"],
+  ["Compressing objects", "Preparing"],
+  ["Receiving objects", "Receiving"],
+  ["Resolving deltas", "Unpacking"],
+  ["Writing the index", "Saving"],
+  ["Analyzing workdir", "Finding files"],
+  ["Updating workdir", "Writing files"],
+]);
+
+/** Progress as it follows the folder on the call's row: "· Receiving 45%". */
 function said(phase: string, loaded: number, total: number | undefined): string {
-  return total ? `${phase} ${Math.min(100, Math.floor((100 * loaded) / total))}%` : phase;
+  const words = `· ${PLAIN_PHASES.get(phase) ?? phase}`;
+  return total ? `${words} ${Math.min(100, Math.floor((100 * loaded) / total))}%` : words;
 }
 
 /**

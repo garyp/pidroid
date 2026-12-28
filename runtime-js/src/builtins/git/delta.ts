@@ -36,7 +36,7 @@ const MAX_MADE = 2 ** 31;
 /** Refuses to make an object of `size` bytes from a delta when that is too large. */
 export function checkMade(size: number): void {
   if (size > MAX_MADE) {
-    throw new TooLarge("This repository has a file over 2 GB that it stores as changes to another file. PiDroid unpacks such a file only up to 2 GB.");
+    throw new TooLarge("This repository has a file over 2 GB that it stores as changes to another file. PiDroid's safety limit for unpacking such a file is 2 GB.");
   }
 }
 

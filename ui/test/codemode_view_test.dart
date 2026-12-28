@@ -136,11 +136,11 @@ void main() {
         'args': '{"op":"clone","dir":"/files/repos/linux"}',
         'status': 'running',
         'taskId': '11',
-        'details': {'progress': 'Receiving objects 45%'},
+        'details': {'progress': '· Receiving 45%'},
       },
     ]);
     expect(
-      inNested(find.text('clone Receiving objects 45% /files/repos/linux')),
+      inNested(find.text('clone /files/repos/linux · Receiving 45%')),
       findsOneWidget,
     );
   });
