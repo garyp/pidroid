@@ -54,8 +54,13 @@ class FeedScrollController extends ScrollController {
   /// Lets the feed follow its newest row again.
   void release() => _feed?.release();
 
+  /// The user has taken the feed: from here a viewport resize keeps its bottom edge, as in
+  /// any reversed list, not the row [reveal] put at its top.
+  void touched() => _feed?._pinnedTop = false;
+
   /// Scrolls until the list's child [index] (0 is the newest) starts near the top of the
-  /// feed, then holds it there as rows below it arrive or grow, until [release].
+  /// feed, then holds it there as rows below it arrive or grow, until [release], and as the
+  /// viewport resizes (the keyboard), until [touched].
   ///
   /// A lazy list knows where only its built rows are, so this jumps by their average extent,
   /// within the bounds the earlier jumps found, until the row is built. [index] is asked
@@ -111,6 +116,7 @@ class FeedScrollController extends ScrollController {
     final viewport = RenderAbstractViewport.of(row) as RenderBox;
     final top = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
     feed.jumpWithin(feed.pixels + _peek - top);
+    feed._pinnedTop = true;
     await WidgetsBinding.instance.endOfFrame;
     feed.keep();
   }
@@ -128,6 +134,9 @@ class _FeedPosition extends ScrollPositionWithSingleContext {
   /// The rows on screen while holding, the highest first, with their offsets in the list.
   /// More than one, as rows may be replaced, or pushed too far off to stay built.
   List<(RenderBox, double)>? _held;
+
+  /// A viewport resize keeps what is at the top of the feed, not what is at its bottom.
+  bool _pinnedTop = false;
 
   /// The list's sliver.
   RenderSliverMultiBoxAdaptor? get list {
@@ -152,7 +161,10 @@ class _FeedPosition extends ScrollPositionWithSingleContext {
   /// At the newest end there is nothing to hold: the feed follows.
   void keep() => _held = pixels > minScrollExtent ? _onScreen() : null;
 
-  void release() => _held = null;
+  void release() {
+    _held = null;
+    _pinnedTop = false;
+  }
 
   List<(RenderBox, double)> _onScreen() {
     final rows = <(RenderBox, double)>[];
@@ -193,6 +205,16 @@ class _FeedPosition extends ScrollPositionWithSingleContext {
       if (now != null) return now - offset;
     }
     return 0;
+  }
+
+  @override
+  bool applyViewportDimension(double viewportDimension) {
+    // At the newest end the feed follows that end.
+    if (_pinnedTop && hasViewportDimension && pixels > minScrollExtent) {
+      // The viewport is in layout, and reads the corrected offset next.
+      correctBy(this.viewportDimension - viewportDimension);
+    }
+    return super.applyViewportDimension(viewportDimension);
   }
 
   @override

@@ -488,6 +488,9 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
       ),
     );
     if (choice == null || !mounted) return;
+    // Opening at a match is for reading. Closing the list gives the composer its focus back,
+    // and with it the keyboard: the shell takes the focus instead.
+    if (choice.entryId != null) FocusScope.of(context).requestScopeFocus();
     final id = choice.id;
     await requestConversation(
       ScaffoldMessenger.maybeOf(context),

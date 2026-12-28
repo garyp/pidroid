@@ -1,10 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
+import 'package:pidroid/conversation/conversation_list_page.dart';
 import 'package:pidroid/conversation/feed_scroll.dart';
+import 'package:pidroid/shell.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'chat_fixtures.dart';
+import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
 
 /// Replies of very uneven height: most are a line, some fill more than the screen.
@@ -16,7 +20,19 @@ List<UiItem> uneven(int count) => [
     ),
 ];
 
-Finder reply(int i) => find.textContaining('Reply $i.', findRichText: true);
+Finder reply(int i, {bool skipOffstage = true}) => find.textContaining(
+  'Reply $i.',
+  findRichText: true,
+  skipOffstage: skipOffstage,
+);
+
+/// Shows or hides a keyboard 300 high.
+void keyboard(WidgetTester tester, {required bool open}) {
+  addTearDown(tester.view.resetViewInsets);
+  tester.view.viewInsets = FakeViewPadding(
+    bottom: open ? 300 * tester.view.devicePixelRatio : 0,
+  );
+}
 
 Iterable<MatchTint> tinted(WidgetTester tester) => tester
     .widgetList<MatchTint>(find.byType(MatchTint, skipOffstage: false))
@@ -143,5 +159,84 @@ void main() {
     await tester.pumpAndSettle();
     expect(feed(tester).pixels, 0);
     expect(find.textContaining('Newest.', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('the match stays near the top as the keyboard opens and closes, '
+      'until the user touches the feed', (tester) async {
+    final (_, target) = await pumpFeed(tester, uneven(60));
+    target.value = (conversationId: '1', entryId: '30');
+    await tester.pumpAndSettle();
+    final y = fromTop(tester, reply(30));
+    keyboard(tester, open: true);
+    await tester.pumpAndSettle();
+    expect(fromTop(tester, reply(30)), moreOrLessEquals(y, epsilon: 1));
+    keyboard(tester, open: false);
+    await tester.pumpAndSettle();
+    expect(fromTop(tester, reply(30)), moreOrLessEquals(y, epsilon: 1));
+    // Scrolled by hand, the feed keeps its bottom edge again, as any reversed list.
+    await tester.drag(find.byType(ListView), const Offset(0, 100));
+    await tester.pumpAndSettle();
+    final dragged = fromTop(tester, reply(30));
+    keyboard(tester, open: true);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(reply(30, skipOffstage: false)).dy -
+          tester.getTopLeft(find.byType(ListView)).dy,
+      moreOrLessEquals(dragged - 300, epsilon: 1),
+    );
+  });
+
+  testWidgets('a search hit does not give the composer its focus back', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextShowEntry = true
+      ..onSearch = (_) async => const UiConversationSearch(
+        hits: [
+          UiConversationHit(
+            id: '1',
+            who: 'assistant',
+            excerpt: 'Reply 30.',
+            entryId: '30',
+          ),
+        ],
+        partial: false,
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.pushStatus(const UiStatus(status: 'running', service: true));
+    await tester.pumpAndSettle();
+    gateway.conversationsController.add(const [
+      UiConversationMeta(
+        id: '1',
+        title: 'Garden',
+        createdMs: 0,
+        updatedMs: 0,
+        pinned: false,
+        waiting: false,
+      ),
+    ]);
+    await goTo(tester, 'Chat');
+    gateway.conversationController.add(conversation(uneven(60)));
+    gateway.liveController.add(live());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    await openDrawer(tester);
+    await tester.tap(inDrawer('Chats'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(SearchBar), 'reply');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ConversationListPage),
+        matching: find.textContaining('Assistant: Reply 30.'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(fromTop(tester, reply(30)), inInclusiveRange(20, 80));
   });
 }

@@ -771,10 +771,15 @@ class _ConversationPageState extends State<ConversationPage> {
         return i < 0 ? null : entries.length - 1 - i;
       },
     );
+    void touched() {
+      _untint();
+      _scroll.touched();
+    }
+
     return Listener(
-      // A tap, a drag or a wheel ends the tint.
-      onPointerDown: (_) => _untint(),
-      onPointerSignal: (_) => _untint(),
+      // A tap, a drag or a wheel ends the tint, and the hold on the feed's top edge.
+      onPointerDown: (_) => touched(),
+      onPointerSignal: (_) => touched(),
       child: NotificationListener<ScrollEndNotification>(
         // Back at the newest end, the feed follows again.
         onNotification: (n) {
