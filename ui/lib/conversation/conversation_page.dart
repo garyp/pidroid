@@ -634,7 +634,7 @@ class _ConversationPageState extends State<ConversationPage> {
           'Stopped.',
           style: status?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         )
-      else if (_live.failure case final failure?)
+      else if (_live.failure case final failure? when failure != saidByRow)
         AgentContentFrame(
           key: const ValueKey('failure'),
           capped: false,
@@ -1036,6 +1036,9 @@ class _WaitingBubble extends StatelessWidget {
     );
   }
 }
+
+/// The `UiLive.failure` of a run whose row in the transcript says why it failed (Rust's ui feed).
+const saidByRow = 'no_provider';
 
 /// Whether a run failure (`UiLive.failure`: `<reason>[: <detail>]`) is a run the user stopped:
 /// Durable's reason `aborted`.

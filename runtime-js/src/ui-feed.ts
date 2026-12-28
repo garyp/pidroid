@@ -59,6 +59,8 @@ export type FeedEntry =
       role: "user";
       text: string;
       origin?: "action" | "error" | "scheduled" | "extension";
+      /** A `scheduled` entry that is a reminder that fired: it starts no run. */
+      reminder?: true;
       /** The extension whose `sendUserMessage` this is (`origin` is then `extension`). */
       ext?: string;
       skill?: string;
@@ -611,7 +613,8 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const text = scheduledText(e);
     if (text === undefined) return undefined;
     const at = sentAt(e.model?.[0]);
-    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...at, ...cut.field };
+    const reminder = e.kind === SCHEDULED_NOTICE_KIND ? { reminder: true as const } : {};
+    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...reminder, ...at, ...cut.field };
   }
   const m = e.model?.[0];
   if (!m) return undefined;

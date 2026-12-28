@@ -95,6 +95,9 @@ pub enum FeedEntry {
         /// [`FeedEntry::cap`].
         #[serde(default)]
         origin: Option<String>,
+        /// A `scheduled` reminder that fired: it starts no run.
+        #[serde(default)]
+        reminder: bool,
         /// The extension whose `sendUserMessage` the turn is (`origin` `extension`). Cleaned
         /// and cut to 64 characters by [`FeedEntry::cap`].
         #[serde(default)]
@@ -384,16 +387,24 @@ struct ConversationsPush {
     items: Vec<ConversationRow>,
 }
 
+/// The `UiLive::failure` of a failed run whose row says why: the UI offers Retry and adds no line.
+const IN_ROW: &str = "no_provider";
+
 /// How pi-ai's error for a request to a provider without auth starts (`dist/models.js`).
 const NOT_CONFIGURED: &str = "Provider is not configured: ";
 
-/// Whether the newest user-side turn of `entries` is a scheduled one.
+/// Whether the newest user-side turn of `entries` is a scheduled one. A reminder that fired
+/// starts no run, so it is no turn.
 fn is_scheduled_turn(entries: &[FeedEntry]) -> bool {
     entries
         .iter()
         .rev()
         .find_map(|e| match e {
-            FeedEntry::User { origin, .. } => Some(origin.as_deref() == Some("scheduled")),
+            FeedEntry::User {
+                reminder: false,
+                origin,
+                ..
+            } => Some(origin.as_deref() == Some("scheduled")),
             _ => None,
         })
         .unwrap_or(false)
@@ -1250,7 +1261,7 @@ impl ConvHolder {
     }
 
     /// The run failure shown under the transcript (`UiLive::failure`). For a scheduled run with
-    /// no usable provider: nothing when its row says it ([`ConvHolder::snapshot`]), and the row's
+    /// no usable provider: [`IN_ROW`] when its row says it ([`ConvHolder::snapshot`]), and the row's
     /// words when the model is gone, which leaves no row.
     pub fn shown_failure(&self, failure: Option<String>) -> Option<String> {
         let failure = failure?;
@@ -1258,7 +1269,9 @@ impl ConvHolder {
             return Some(failure);
         }
         match failure.split_once(": ") {
-            Some(("model_error", detail)) if detail.starts_with(NOT_CONFIGURED) => None,
+            Some(("model_error", detail)) if detail.starts_with(NOT_CONFIGURED) => {
+                Some(IN_ROW.to_owned())
+            }
             Some(("no_model", _)) => Some(NO_PROVIDER_ROW.to_owned()),
             _ => Some(failure),
         }
@@ -1319,13 +1332,16 @@ impl ConvHolder {
                     id,
                     text,
                     origin,
+                    reminder,
                     ext,
                     skill,
                     template,
                     at_ms,
                     ..
                 } => {
-                    scheduled = origin.as_deref() == Some("scheduled");
+                    if !reminder {
+                        scheduled = origin.as_deref() == Some("scheduled");
+                    }
                     items.push(UiItem {
                         key: id.clone(),
                         kind: UiItemKind::User,
@@ -1592,6 +1608,7 @@ mod tests {
             id: id.to_string(),
             text: text.into(),
             origin: None,
+            reminder: false,
             ext: None,
             skill: None,
             template: None,
@@ -2080,7 +2097,9 @@ mod tests {
         let mut h = ConvHolder::default();
         h.merge_window(None, vec![scheduled(1), refused(2, pi)]);
         assert_eq!(h.snapshot().items[1].error.as_deref(), Some(row));
-        assert_eq!(h.shown_failure(Some(failure.clone())), None);
+        // The failure stays, for Retry.
+        let in_row = Some(IN_ROW.to_owned());
+        assert_eq!(h.shown_failure(Some(failure.clone())), in_row);
         // A model that is gone leaves no row: the line says it.
         let mut h = ConvHolder::default();
         h.merge_window(None, vec![scheduled(1)]);
@@ -2088,6 +2107,23 @@ mod tests {
         assert_eq!(h.shown_failure(gone).as_deref(), Some(row));
         let other = Some("model_error: 400".to_string());
         assert_eq!(h.shown_failure(other.clone()), other);
+        // A reminder that fires is no turn: what failed before it is still what failed.
+        let reminder = |id| {
+            let mut e = scheduled(id);
+            if let FeedEntry::User { reminder, .. } = &mut e {
+                *reminder = true;
+            }
+            e
+        };
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![user(1, "hi"), refused(2, pi), reminder(3)]);
+        assert_eq!(h.snapshot().items[1].error.as_deref(), Some(pi));
+        assert_eq!(h.shown_failure(Some(failure.clone())), Some(failure.clone()));
+        let gone = Some("no_model: Model a/b is not available".to_string());
+        assert_eq!(h.shown_failure(gone.clone()), gone);
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![scheduled(1), reminder(2), refused(3, pi)]);
+        assert_eq!(h.snapshot().items[2].error.as_deref(), Some(row));
         // The user's own turn after it keeps the runtime's words.
         let mut h = ConvHolder::default();
         h.merge_window(None, vec![scheduled(1), user(2, "hi"), refused(3, pi)]);

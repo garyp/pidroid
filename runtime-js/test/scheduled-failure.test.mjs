@@ -20,7 +20,7 @@ await bundleNode({
     'export { ScheduledFailure, lacksProvider } from "./src/scheduled-failure.ts";',
     'export { SCHEDULED_INPUT_KIND } from "./src/ui-feed.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
-    'export { createModels } from "@earendil-works/pi-ai/models";',
+    'export { createModels, ModelsError } from "@earendil-works/pi-ai/models";',
     'export { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
   ].join("\n"),
@@ -35,9 +35,9 @@ const NOTICE = { title: "Check", text: "Rust's text" };
 /**
  * Runs one input (`scheduled`: a delivered prompt) in a new conversation and resolves with what the host was told:
  * the `run_failed` arguments and the notifications. `keyed`: the model's provider has auth; `gone`: the model is not
- * listed.
+ * listed; `broken`: reading the provider's auth fails, as a failed OAuth refresh does.
  */
-async function run({ scheduled = true, keyed = false, gone = false, seen = false, errorMessage } = {}) {
+async function run({ scheduled = true, keyed = false, gone = false, seen = false, broken = false, errorMessage } = {}) {
   const failed = [];
   const notified = [];
   useHost({
@@ -56,7 +56,12 @@ async function run({ scheduled = true, keyed = false, gone = false, seen = false
       ? m.fauxAssistantMessage("hi")
       : m.fauxAssistantMessage("", { stopReason: "error", errorMessage }),
   ]);
-  const provider = keyed ? faux.provider : { ...faux.provider, auth: { apiKey: { name: "none", resolve: async () => undefined } } };
+  const resolve = broken
+    ? async () => {
+        throw new Error("the refresh failed");
+      }
+    : async () => undefined;
+  const provider = keyed ? faux.provider : { ...faux.provider, auth: { apiKey: { name: "none", resolve } } };
   const models = m.createModels();
   models.setProvider(provider);
   const registry = m.createRegistry();
@@ -109,4 +114,20 @@ test("a run of the user's own input, an answered run and another model error add
     const { failed, notified } = await run(options);
     assert.deepEqual([failed, notified], [[], []], JSON.stringify(options));
   }
+});
+
+test("auth that cannot be read is not a missing provider", async () => {
+  const { failed, notified } = await run({ broken: true });
+  assert.deepEqual([failed, notified], [[], []]);
+  const model = { provider: "p", id: "m" };
+  const api = {
+    snapshot: async () => ({ model: { provider: "p", modelId: "m" } }),
+    models: {
+      getModel: () => model,
+      getAuth: async () => {
+        throw new m.ModelsError("oauth", "OAuth refresh failed for p");
+      },
+    },
+  };
+  assert.equal(await m.lacksProvider("model_error", 1, api, ctx), false);
 });

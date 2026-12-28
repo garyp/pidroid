@@ -20,7 +20,10 @@ import { SCHEDULED_INPUT_KIND } from "./ui-feed.ts";
 /** The most of a run's first entries searched for its delivered prompt. */
 const RUN_HEAD = 20;
 
-/** Whether an input left unanswered for `reason` was refused because its conversation's model has no usable provider. */
+/**
+ * Whether an input left unanswered for `reason` was refused because its conversation's model has no usable provider.
+ * `false` when the provider's auth can't be read (a failed OAuth refresh, a credential store error): it is set up.
+ */
 export async function lacksProvider(
   reason: string,
   conversationId: ConversationId,
@@ -30,7 +33,12 @@ export async function lacksProvider(
   if (reason !== "model_error" && reason !== "no_model") return false;
   const ref = (await api.snapshot(AgentDoc, conversationId, context))?.model;
   const model = ref && api.models.getModel(ref.provider, ref.modelId);
-  return model === undefined || (await api.models.getAuth(model)) === undefined;
+  if (model === undefined) return true;
+  try {
+    return (await api.models.getAuth(model)) === undefined;
+  } catch {
+    return false;
+  }
 }
 
 async function onRunEnd(end: RunEnd, api: RunEndApi, context: Context): Promise<void> {
