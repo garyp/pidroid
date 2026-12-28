@@ -1,7 +1,7 @@
 // `pako` as isomorphic-git gets it (build-config.json `shims`), with a cap on what one object inflates to. A pack says
 // how large each object is and isomorphic-git holds it to that, but nothing bounds what it says: a few hundred KB from
 // a hostile server can name an object larger than the runtime's heap, or one that takes it past its CPU budget to
-// inflate, and either ends the runtime. isomorphic-git 1.45.16 inflates everything it reads through pako: its
+// inflate, and either ends the runtime. isomorphic-git 1.46.0 inflates everything it reads through pako: its
 // `DecompressionStream` path is never taken.
 //
 // `applyDelta` builds an object from a delta without pako, so a patch of it asks `checkObjectSize` first.

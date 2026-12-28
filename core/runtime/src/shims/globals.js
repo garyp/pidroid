@@ -225,6 +225,8 @@
   define("Event", Event);
 
   class EventTarget {
+    // By event type: the entries in the order they were added, and each entry by its listener, apart for capture and
+    // not. Adding and removing take constant time, since one signal can carry thousands of listeners.
     #listeners = new Map();
     addEventListener(type, listener, options) {
       if (listener == null) return;
@@ -233,22 +235,23 @@
       const signal = opts.signal;
       if (signal?.aborted) return;
       type = String(type);
-      let list = this.#listeners.get(type);
-      if (list === undefined) this.#listeners.set(type, (list = []));
-      if (list.some((l) => l.listener === listener && l.capture === capture)) return;
+      let of = this.#listeners.get(type);
+      if (of === undefined) this.#listeners.set(type, (of = { order: new Set(), by: [new Map(), new Map()] }));
+      const by = of.by[+capture];
+      if (by.has(listener)) return;
       const entry = { listener, capture, once: !!opts.once, removed: false };
-      list.push(entry);
+      of.order.add(entry);
+      by.set(listener, entry);
       signal?.addEventListener("abort", () => this.removeEventListener(type, listener, { capture }), { once: true });
     }
     removeEventListener(type, listener, options) {
       const capture = typeof options === "object" && options !== null ? !!options.capture : !!options;
-      const list = this.#listeners.get(String(type));
-      if (list === undefined) return;
-      const i = list.findIndex((l) => l.listener === listener && l.capture === capture);
-      if (i >= 0) {
-        list[i].removed = true;
-        list.splice(i, 1);
-      }
+      const of = this.#listeners.get(String(type));
+      const entry = of?.by[+capture].get(listener);
+      if (entry === undefined) return;
+      entry.removed = true;
+      of.order.delete(entry);
+      of.by[+capture].delete(listener);
     }
     dispatchEvent(event) {
       if (!(event instanceof Event)) throw new TypeError("dispatchEvent: argument is not an Event");
@@ -262,8 +265,8 @@
           report(e);
         }
       }
-      const list = this.#listeners.get(event.type);
-      for (const l of list ? [...list] : []) {
+      // A copy: a listener added during the dispatch waits for the next one.
+      for (const l of [...(this.#listeners.get(event.type)?.order ?? [])]) {
         if (event[kStop]) break;
         if (l.removed) continue;
         if (l.once) this.removeEventListener(event.type, l.listener, { capture: l.capture });
