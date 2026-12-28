@@ -1,6 +1,6 @@
 ---
 id: pid-omnu
-status: in_progress
+status: closed
 deps: [pid-w3eh, pid-fics]
 links: [pid-2kg8]
 created: 2026-12-27T19:45:38Z
@@ -17,3 +17,9 @@ These three built-ins compute their permission requests through runtime internal
 
 The three built-ins import no runtime internals for permissions; cards and saved permissions are unchanged.
 
+
+## Notes
+
+**2026-12-28T23:24:06Z**
+
+Done: the three export permissions, ask for them in pidroid.declares and default-export definePiDroidExtension objects; runtime-js/test/builtin-permissions.test.mjs pins requests and traits. tickets stays out of publicBuiltins (yaml import, see pid-0q79).

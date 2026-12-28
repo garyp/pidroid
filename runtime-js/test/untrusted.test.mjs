@@ -27,7 +27,8 @@ await bundleNode({
     'export { UNTRUSTED_FRAME, declareToolTraits, toolTraits } from "./src/approvals.ts";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
     'export { ApprovalResults } from "./src/core/approvals/results.ts";',
-    'export { Calendar } from "./src/builtins/calendar/index.ts";',
+    'export { Calendar, default as calendar } from "./src/builtins/calendar/index.ts";',
+    'export { default as calendarPkg } from "./src/builtins/calendar/package.json";',
     'export { Stamp } from "./src/core/stamp/index.ts";',
     'export { installBuiltin } from "./src/core/install.ts";',
     'export { createImageBudget } from "./src/image-budget.ts";',
@@ -49,6 +50,9 @@ const m = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 
 const ctx = m.BACKGROUND_CONTEXT;
+
+// The calendar tools' trait comes with installing the built-in.
+m.installBuiltin({ install() {} }, "calendar", m.calendarPkg, m.calendar);
 
 /** A host whose gate lets every call run and which takes every call's end. */
 useHost({

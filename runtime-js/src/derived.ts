@@ -17,10 +17,10 @@ import { chartsDocument } from "./core/a2ui/charts.ts";
 import { SKILL_DESCRIPTION, SKILL_NAME, skillFiles } from "./core/a2ui/skill.ts";
 import { Approvals } from "./core/approvals/index.ts";
 import { Attachments } from "./core/attachments/index.ts";
-import { Calendar } from "./builtins/calendar/index.ts";
+import calendar from "./builtins/calendar/index.ts";
 import { Codemode } from "./core/codemode/index.ts";
 import { ConversationMetaExtension } from "./core/conversation-meta/index.ts";
-import { Device } from "./builtins/device/index.ts";
+import device from "./builtins/device/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
 import { ExtensionInstall } from "./core/extension-install/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
@@ -36,7 +36,7 @@ import { Skills } from "./core/skills/index.ts";
 import { SourceEdit } from "./core/source-edit/index.ts";
 import { Stamp } from "./core/stamp/index.ts";
 import statusLine from "./builtins/status-line/index.ts";
-import { Tickets } from "./builtins/tickets/index.ts";
+import tickets from "./builtins/tickets/index.ts";
 import tinfoil from "./builtins/tinfoil/index.ts";
 import { WorkingFolder } from "./core/working-folder/index.ts";
 import { UserInstructions } from "./core/user-instructions/index.ts";
@@ -53,10 +53,10 @@ export const BUILTINS: Record<string, unknown> = {
   approvals: Approvals,
   "ask-user": AskUser,
   attachments: Attachments,
-  calendar: Calendar,
+  calendar: calendar,
   codemode: Codemode,
   "conversation-meta": ConversationMetaExtension,
-  device: Device,
+  device: device,
   docs: Docs,
   "extension-install": ExtensionInstall,
   "fs-search": FsSearch,
@@ -71,7 +71,7 @@ export const BUILTINS: Record<string, unknown> = {
   "source-edit": SourceEdit,
   stamp: Stamp,
   "status-line": statusLine,
-  tickets: Tickets,
+  tickets: tickets,
   tinfoil: tinfoil,
   "user-instructions": UserInstructions,
   "web-fetch": WebFetch,

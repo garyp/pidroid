@@ -3,6 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "pidroid": {
+    "declares": {
+      "share": ["call /device/share"],
+      "notify": ["call /device/notify"],
+      "open_url": ["call /device/open"]
+    },
     "toolViews": {
       "share": { "displayName": "Share", "icon": "share", "summary": "{args.path}" },
       "notify": { "displayName": "Notify", "icon": "bell", "summary": "{args.title}" },

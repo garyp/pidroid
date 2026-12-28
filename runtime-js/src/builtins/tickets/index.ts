@@ -2,7 +2,7 @@
 // of wedow/ticket (https://github.com/wedow/ticket, `tk`). The library (`lib/`) does the work over a small file
 // interface; `envFiles` gives it that over the call's `ExecutionEnv`.
 //
-// A call declares `read` on `<dir>/.tickets` (`ticket_write` also `write`), with `dir` resolved the way the call
+// A call asks `read` on `<dir>/.tickets` (`ticket_write` also `write`; `permissions`), with `dir` resolved the way the call
 // resolves it, so a grant for the folder covers exactly what the call touches. The tools are deferred; their
 // descriptions are what `tool_search` matches, so they name the format and the listings.
 //
@@ -13,8 +13,9 @@ import { defineExtension, defineTool, section } from "@earendil-works/pi-durable
 import { type Context } from "@earendil-works/chord/context";
 import { arr, nullable, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { declareCapabilities, declareToolTraits, fsRequest } from "../../approvals.ts";
+import { definePiDroidExtension } from "pidroid:extension";
 import { resolvePath } from "pidroid:files";
+import { fsRequest, type Declarations } from "pidroid:permissions";
 import * as cmd from "./lib/commands.ts";
 import { CLOSED_WINDOW, depTree, type Listing } from "./lib/commands.ts";
 import { TicketError, resolve } from "./lib/ids.ts";
@@ -64,20 +65,21 @@ function done<V>(result: string | { text: string; value: V }) {
   return { output: [{ type: "text" as const, text }], ...(value === undefined ? {} : { structuredOutput: value }) };
 }
 
-/** The `.tickets` request(s) a call declares: the folder `dir` names, resolved as the call resolves it. */
+/** The `.tickets` request(s) of a call: the folder `dir` names, resolved as the call resolves it. */
 function ticketsRequests(verbs: readonly ("read" | "write")[]) {
-  return (args: Record<string, unknown>, cwd: string) => {
+  return (args: Record<string, unknown>, { cwd }: { cwd: string }) => {
     if (typeof args.dir !== "string") return [];
     const dir = resolvePath(args.dir, cwd).replace(/\/+$/, "");
     return verbs.flatMap(verb => fsRequest(verb, `${dir}/.tickets`));
   };
 }
 
-declareCapabilities("ticket_list", ticketsRequests(["read"]));
-declareCapabilities("ticket_show", ticketsRequests(["read"]));
-declareCapabilities("ticket_write", ticketsRequests(["read", "write"]));
 // A ticket's text comes from the repository, which may be anyone's.
-for (const name of ["ticket_list", "ticket_show", "ticket_write"]) declareToolTraits(name, { untrustedContent: true });
+export const permissions: Declarations = {
+  ticket_list: { requests: ticketsRequests(["read"]), untrustedContent: true },
+  ticket_show: { requests: ticketsRequests(["read"]), untrustedContent: true },
+  ticket_write: { requests: ticketsRequests(["read", "write"]), untrustedContent: true },
+};
 
 type Input = { dir: string };
 type Opened = { store: TicketStore; dir: string; exists: boolean };
@@ -378,3 +380,5 @@ export const Tickets = defineExtension({
   tools: [listTool, showTool, writeTool],
   sections: [section("tickets", render)],
 });
+
+export default definePiDroidExtension({ ...Tickets, permissions });

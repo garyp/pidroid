@@ -18,7 +18,17 @@ async function bundle(name, entry) {
 }
 
 const API = 'export { declarationOf, declareCapabilities, mcpRequest, resolveTemplate } from "./src/approvals.ts";';
-const m = await bundle("device", ['import "./src/builtins/device/index.ts";', API, 'export { fillRequests } from "./src/extensions.ts";'].join("\n"));
+const m = await bundle(
+  "device",
+  [
+    'export { default as device } from "./src/builtins/device/index.ts";',
+    'export { default as devicePkg } from "./src/builtins/device/package.json";',
+    'export { installBuiltin } from "./src/core/install.ts";',
+    API,
+    'export { fillRequests } from "./src/extensions.ts";',
+  ].join("\n"),
+);
+m.installBuiltin({ install() {} }, "device", m.devicePkg, m.device);
 const skills = await bundle("skills", ['import "./src/core/skills/index.ts";', API].join("\n"));
 const extInstall = await bundle("ext-install", ['import "./src/core/extension-install/index.ts";', API].join("\n"));
 

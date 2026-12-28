@@ -134,7 +134,9 @@
   },
   "publicBuiltins": [
     "web-fetch",
-    "ask-user"
+    "ask-user",
+    "calendar",
+    "device"
   ],
   "virtualSpecs": [
     "@earendil-works/pi-durable",

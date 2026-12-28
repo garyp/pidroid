@@ -17,9 +17,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tickets-tool-"));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 await bundleNode({
   contents: [
-    'export { Tickets } from "./src/builtins/tickets/index.ts";',
+    'export { Tickets, default as tickets } from "./src/builtins/tickets/index.ts";',
     'export { describeDerived } from "./src/derived.ts";',
-    'export { declarationOf } from "./src/approvals.ts";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
     'export { default as pkg } from "./src/builtins/tickets/package.json";',
@@ -192,14 +191,6 @@ test("a_folder_without_tickets_is_said_plainly_and_create_makes_it", async () =>
   fs.mkdirSync(real("/files/empty/.tickets"), { recursive: true });
   const empty = await list("/files/empty");
   assert.deepEqual([empty.isError, empty.text], [false, ""]);
-});
-
-test("capabilities_name_the_tickets_folder_the_way_the_call_resolves_it", () => {
-  const reqs = (tool, input) => m.declarationOf(tool).declare(input, "/files", "c").map(r => `${r.verb} ${r.path}`);
-  assert.deepEqual(reqs("ticket_list", { dir: "repo" }), ["read /fs/files/repo/.tickets"]);
-  assert.deepEqual(reqs("ticket_show", { dir: "@repo", id: "x" }), ["read /fs/files/@repo/.tickets"]);
-  assert.deepEqual(reqs("ticket_write", { dir: "/files/repo" }), ["read /fs/files/repo/.tickets", "write /fs/files/repo/.tickets"]);
-  assert.deepEqual(reqs("ticket_list", { dir: 5 }), []);
 });
 
 test("the_prompt_section_shows_for_a_conversation_whose_folder_has_tickets", async () => {
@@ -513,7 +504,7 @@ async function script(code) {
   ]);
   const registry = m.createRegistry();
   registry.install(m.createCodemodeExtension({ sandbox: new m.InlineCodemodeSandbox({ wasm }), models: false }));
-  m.installBuiltin(registry, "tickets", m.pkg, m.Tickets);
+  m.installBuiltin(registry, "tickets", m.pkg, m.tickets);
   const ctx = m.BACKGROUND_CONTEXT;
   const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry, env: () => new m.VfsExecutionEnv("/files") }, ctx);
   try {

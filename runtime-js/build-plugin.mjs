@@ -147,11 +147,7 @@ export async function checkPublicImports(dir) {
  * `src/builtins`. A built-in stands alone (owner decision 35), so the list only shrinks: an entry goes when its import
  * does, and nothing is added.
  */
-export const OUTSIDE_IMPORTS = {
-  "calendar/index.ts": ["approvals.ts"],
-  "device/index.ts": ["approvals.ts"],
-  "tickets/index.ts": ["approvals.ts"],
-};
+export const OUTSIDE_IMPORTS = {};
 
 /** Every module specifier and reference directive in `source`, the text of `file`, type positions included. */
 function specifiers(ts, file, source) {
