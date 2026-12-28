@@ -298,6 +298,10 @@ const view = (id, title, extra = {}) => ({
   id, name: id, status: "open", title, priority: "2", type: "", assignee: "", tags: [], deps: [], links: [], parent: "", created: "", ...extra,
 });
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
+/** The size of `value` in the reply to a script, which holds its JSON as a string. */
+const replyBytes = value => Buffer.byteLength(JSON.stringify(JSON.stringify(value)));
+/** \u0001 takes the most bytes of JSON; a quote grows the most when that JSON is encoded again. */
+const HOSTILE = ["\u0001", '"'];
 
 test("list_gives_a_script_the_rows_of_every_view_whether_or_not_json_is_asked", async () => {
   const dir = "/files/s-list";
@@ -376,13 +380,15 @@ test("list_caps_rows_strings_and_size", async () => {
   assert.deepEqual([row.cut, row.truncated, row.deps.length], [true, true, 100]);
   assert.ok(r.skipped[0].reason.length <= 1000);
 
-  const wide = "/files/s-wide";
-  const heavy = {};
-  for (let i = 0; i < 400; i++) heavy[`w-${1000 + i}`] = file(`w-${1000 + i}`, "\u0001".repeat(1000), ["status: open"]);
-  seed(wide, heavy);
-  const w = (await list(wide)).structured;
-  assert.ok(w.truncated && w.tickets.length > 0 && w.tickets.length < 400, String(w.tickets.length));
-  assert.ok(bytes(w) < 1024 * 1024, String(bytes(w)));
+  for (const [n, char] of HOSTILE.entries()) {
+    const wide = `/files/s-wide-${n}`;
+    const heavy = {};
+    for (let i = 0; i < 400; i++) heavy[`w-${1000 + i}`] = file(`w-${1000 + i}`, char.repeat(1000));
+    seed(wide, heavy);
+    const w = (await list(wide)).structured;
+    assert.ok(w.truncated && w.tickets.length > 0 && w.tickets.length < 400, String(w.tickets.length));
+    assert.ok(replyBytes(w) < 1.5 * 1024 * 1024, String(replyBytes(w)));
+  }
 });
 
 test("show_gives_a_script_the_ticket_the_tree_or_the_body_by_mode", async () => {
@@ -443,10 +449,10 @@ test("show_caps_long_text_and_long_lists", async () => {
   for (let i = 0; i < 600; i++) files[`k-${1000 + i}`] = file(`k-${1000 + i}`, "Kid", ["status: open", "parent: h-1"]);
   seed(dir, files);
   const body = (await show(dir, "h-1", { body: true })).structured;
-  assert.ok(body.cut && body.body.length > 0 && bytes(body) <= 600 * 1024, String(bytes(body)));
+  assert.ok(body.cut && body.body.length > 0 && replyBytes(body) <= 700 * 1024, String(replyBytes(body)));
   const shown = (await show(dir, "h-1")).structured;
   assert.deepEqual([shown.cut, shown.truncated, shown.children.length], [true, true, 500]);
-  assert.ok(bytes(shown) < 1024 * 1024, String(bytes(shown)));
+  assert.ok(replyBytes(shown) < 1.5 * 1024 * 1024, String(bytes(shown)));
 });
 
 // --- from a code mode script ----------------------------------------------------------------------------------------------
@@ -510,4 +516,31 @@ test("a_code_mode_script_reads_fields_from_ticket_list_and_ticket_show", async (
   assert.match(out, /ticket Beta Alpha/);
   assert.match(out, /body More\./);
   assert.match(out, /caught Error: ticket 'nope' not found/);
+});
+
+test("show_counts_the_ticket_row_against_the_size_of_its_lists", async () => {
+  // A YAML double-quoted string of `n` characters; `\x01` and `\"` are its escapes.
+  const quoted = (char, n) => `"${(char === '"' ? '\\"' : "\\x01").repeat(n)}"`;
+  const front = (char, items) => {
+    const list = `[${Array(items).fill(quoted(char, 1000)).join(", ")}]`;
+    return ["status: open", `tags: ${list}`, `deps: ${list}`, `links: ${list}`];
+  };
+  for (const [n, char] of HOSTILE.entries()) {
+    for (const items of [20, 100]) {
+      const dir = `/files/s-row-${n}-${items}`;
+      const files = { "r-1": file("r-1", char.repeat(1000), front(char, items), `\n${char.repeat(1024 * 1024)}\n`) };
+      for (let i = 0; i < 400; i++) files[`k-${1000 + i}`] = file(`k-${1000 + i}`, char.repeat(1000), ["status: open", "parent: r-1"]);
+      seed(dir, files);
+      const shown = (await show(dir, "r-1")).structured;
+      assert.ok(shown.truncated && shown.cut);
+      // The row and the four lists share one budget; a row larger than it leaves the lists empty.
+      const lists = [...shown.blockers, ...shown.blocking, ...shown.children, ...shown.linked];
+      const listBytes = lists.reduce((sum, row) => sum + bytes(row), 0);
+      assert.ok(listBytes <= Math.max(0, 512 * 1024 - bytes(shown.ticket)), `${bytes(shown.ticket)} + ${listBytes}`);
+      for (const extra of [{}, { body: true }, { tree: "full" }]) {
+        const value = (await show(dir, "r-1", extra)).structured;
+        assert.ok(replyBytes(value) < 3.5 * 1024 * 1024, `${JSON.stringify(extra)} ${replyBytes(value)}`);
+      }
+    }
+  }
 });

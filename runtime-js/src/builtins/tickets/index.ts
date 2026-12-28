@@ -234,11 +234,12 @@ const showTool = defineTool({
       }
       if (input.tree === undefined) {
         const shown = await cmd.show(store, input.id);
-        const budget = rowBudget();
+        const ticket = boundedRow<Extract<ShowOutput, { mode: "ticket" }>["ticket"]>(shown.ticket);
+        const budget = rowBudget(ticket);
         const bounded = boundedText(shown.text);
         const value: ShowOutput = {
           mode: "ticket",
-          ticket: boundedRow(shown.ticket),
+          ticket,
           blockers: budget.take(shown.blockers),
           blocking: budget.take(shown.blocking),
           children: budget.take(shown.children),

@@ -110,9 +110,10 @@ export function boundedRow<T>(row: object): T {
   return { ...out, ...(cut ? { cut } : {}), ...(truncated ? { truncated } : {}) } as T;
 }
 
-/** Caps the lists of one value, which share its byte budget. */
-export function rowBudget() {
-  let room = MAX_BYTES;
+/** Caps the lists of one value, which share its byte budget with `held`, a row the value holds outside them. */
+export function rowBudget(held?: object) {
+  // Negative when `held` alone is larger than the budget: the lists are then empty.
+  let room = MAX_BYTES - (held === undefined ? 0 : jsonBytes(held));
   const budget = {
     /** Some list lost entries. */
     truncated: false,
