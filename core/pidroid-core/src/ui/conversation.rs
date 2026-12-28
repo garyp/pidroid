@@ -1451,6 +1451,8 @@ impl ConvHolder {
                     }
                     // In a scheduled run's row, PiDroid's words for a skipped run's error and
                     // for pi-ai's about a provider without auth.
+                    // The automatic retries of a skipped run add nothing to its first row.
+                    let said = matches!(turn, Turn::Skipped(Some(_)));
                     let skipped = turn.answered(error.is_some(), task.as_deref());
                     let error = &error.as_ref().map(|message| match turn {
                         _ if skipped => SKIPPED_ROW.to_owned(),
@@ -1460,7 +1462,8 @@ impl ConvHolder {
                         _ => message.clone(),
                     });
                     let mut own = e.truncated();
-                    if !(text.is_empty() && error.is_none() && !tool_calls.is_empty()) {
+                    let repeat = said && skipped && text.is_empty();
+                    if !(repeat || text.is_empty() && error.is_none() && !tool_calls.is_empty()) {
                         items.push(UiItem {
                             key: id.clone(),
                             kind: UiItemKind::Assistant,
@@ -2251,16 +2254,17 @@ mod tests {
             None,
             vec![skipped(1), by(2, "7"), by(3, "7"), by(4, "7"), by(5, "7")],
         );
+        // One row says it, however many times the request was tried.
         let items = h.snapshot().items;
-        for item in &items[1..] {
-            assert_eq!(item.error.as_deref(), Some(SKIPPED_ROW));
-        }
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].error.as_deref(), Some(SKIPPED_ROW));
         assert_eq!(h.shown_failure(failure.clone()).as_deref(), Some(IN_ROW));
         let mut h = ConvHolder::default();
         h.merge_window(None, vec![skipped(1), by(2, "7"), by(3, "7"), by(4, "9")]);
         let items = h.snapshot().items;
-        assert_eq!(items[2].error.as_deref(), Some(SKIPPED_ROW));
-        assert_eq!(items[3].error.as_deref(), Some("fetch failed"));
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[1].error.as_deref(), Some(SKIPPED_ROW));
+        assert_eq!(items[2].error.as_deref(), Some("fetch failed"));
         assert_eq!(h.shown_failure(failure.clone()), failure);
         // A run that got through is not skipped, whatever fails later.
         let mut h = ConvHolder::default();
