@@ -1,6 +1,6 @@
 ---
 id: pid-gmjl
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T00:38:31Z

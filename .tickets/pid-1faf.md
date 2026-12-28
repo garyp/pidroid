@@ -1,6 +1,6 @@
 ---
 id: pid-1faf
-status: in_progress
+status: closed
 deps: []
 links: [pid-wqqs]
 created: 2026-12-27T22:20:18Z
