@@ -48,3 +48,22 @@ test("buffer tag edge cases decode as plain objects", () => {
   assert.deepEqual(decode('[{"$buf":0},{"$buf":0}]', bufs), [new Uint8Array([7]), { $buf: 0 }]);
   assert.deepEqual(decode('{"$buf":0}'), { $buf: 0 });
 });
+
+test("a Buffer crosses as its bytes, without toJSON", () => {
+  const b = Buffer.from([1, 2, 3]).subarray(1);
+  b.toJSON = () => assert.fail("toJSON expands every byte");
+  const u8 = new Uint8Array([9]);
+  const [json, bufs] = encode({ a: { d: b }, l: [b], z: u8 });
+  assert.equal(json, '{"a":{"d":{"$buf":0}},"l":[{"$buf":1}],"z":{"$buf":2}}');
+  assert.deepEqual([...bufs[0]], [2, 3]);
+  assert.equal(bufs[2], u8);
+});
+
+test("a Buffer on its own, and a __proto__ key beside one, cross intact", () => {
+  const b = Buffer.from([7]);
+  b.toJSON = () => assert.fail("toJSON expands every byte");
+  assert.equal(encode(b)[0], '{"$buf":0}');
+  assert.equal(encode(JSON.parse('{"__proto__":1}'))[0], '{"__proto__":1}');
+  const o = Object.defineProperty({ d: b }, "__proto__", { value: 1, enumerable: true });
+  assert.equal(encode(o)[0], '{"d":{"$buf":0},"__proto__":1}');
+});
