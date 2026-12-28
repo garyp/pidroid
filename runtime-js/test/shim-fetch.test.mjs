@@ -16,6 +16,7 @@ function natives() {
   const timers = new Map();
   return {
     log: () => {},
+    utf8Encode: s => new TextEncoder().encode(s),
     randomFill: n => new Uint8Array(crypto.randomBytes(n)),
     urlParse: (url, base) => {
       const u = new URL(url, base);
@@ -131,4 +132,46 @@ test("pidroidContext_ignored", async () => {
     `[{ pidroidContext: context }, { pidroidContext: one.signal }]`,
   );
   assert.deepEqual(calls, [null, null]);
+});
+
+/** A realm whose `fetch_open` answers with body 7, and the host calls it made. */
+function answeringRealm() {
+  const calls = [];
+  const host = {
+    fetch_open: async () => [JSON.stringify({ id: 7, status: 200, statusText: "OK", headers: [], url: "http://a.test/" }), []],
+    fetch_read: async () => (calls.push("read"), ['{"chunk":{"$buf":0}}', [new Uint8Array([1])]]),
+    fetch_abort: async json => (calls.push(`abort ${JSON.parse(json).id}`), ["{}", []]),
+  };
+  const ctx = vm.createContext({ __native: natives(), __host: host, performance });
+  vm.runInContext(SHIM, ctx);
+  return { calls, run: body => vm.runInContext(`(async () => { ${body} })()`, ctx) };
+}
+
+test("a_body_is_taken_once_and_then_counts_as_read", async () => {
+  const { calls, run } = answeringRealm();
+  const got = await run(`
+    const stop = new AbortController();
+    const r = await fetch("http://a.test/", { signal: stop.signal });
+    const ids = [__pidroidTakeBody(r), __pidroidTakeBody(r)];
+    stop.abort();
+    const text = await r.text().catch(e => e.name);
+    return JSON.stringify([ids, r.bodyUsed, text]);`);
+  assert.equal(got, '[[7,null],true,"TypeError"]');
+  // Neither the signal nor reading touches a body that JS let go of.
+  assert.deepEqual(calls, []);
+});
+
+test("only_an_unread_body_of_fetchs_is_taken", async () => {
+  const { run } = answeringRealm();
+  const got = await run(`
+    const read = await fetch("http://a.test/");
+    await read.body.getReader().read();
+    const cancelled = await fetch("http://a.test/");
+    await cancelled.body.cancel();
+    const stop = new AbortController();
+    const aborted = await fetch("http://a.test/", { signal: stop.signal });
+    stop.abort();
+    const others = [read, cancelled, aborted, new Response("made here"), { body: 7 }, undefined];
+    return others.map(r => __pidroidTakeBody(r) === undefined).join();`);
+  assert.equal(got, "true,true,true,true,true,true");
 });

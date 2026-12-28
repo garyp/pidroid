@@ -124,6 +124,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take |
 | `pidroid:time` | `now()`, `local(ms)`, `resolve(local, zone?)`: the phone's date, time and time zone |
 | `pidroid:images` | `imageProcessor`: decodes, shrinks and converts images for the model, up to `MAX_IMAGE_BYTES` |
+| `pidroid:git` | Git's work on disk, for repositories of any size: `receive` a fetched pack, `readObject`, `hasObject`, `expandOid`, `objectSizes`, `hashFile`, `checkout` |
 | `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`; a match by a message has `said: {who, excerpt, entryId}`, the transcript entry that holds it. A tool that searches declares a [named permission](#named-permissions) for it, since what it finds reaches the model |
 | `pidroid:secrets` | `redactSecrets(text)`: the text with every saved secret value replaced by `[redacted]`; `redactTitle(title)` also catches a key cut off at the end of a title. It catches mistakes and is no security boundary |
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
@@ -221,6 +222,26 @@ return { output: [{ type: "image", data: image.data, mimeType: image.mimeType }]
 ```
 
 `imageProcessor` is Pi Durable's `ImageProcessor`, so it also serves `createReadTool({ images: imageProcessor })` from `@earendil-works/pi-durable/tools`. `prepare(bytes: Uint8Array, mimeType: string, limits)` decodes, orients, shrinks and converts the image to fit the limits (`maxBytes` is of its base64) and resolves with `{ data, mimeType, resized?, convertedFrom? }`, `data` in base64. It resolves `undefined` when the image cannot be decoded, and rejects with a short reason when it cannot be prepared (too large, too complex, a type this device cannot convert). It also rejects limits that are not integers from 1 (up to 16384 for `maxWidth` and `maxHeight`, 64 MiB for `maxBytes`). Each extension's `prepare` calls run one at a time, and the rest wait their turn.
+
+`pidroid:git`:
+
+```typescript
+import { checkout, receive } from "pidroid:git";
+
+// `response` answers a git-upload-pack request that the extension made itself.
+const response = await fetch(url, { method: "POST", headers, body, signal: context.abortSignal });
+const { preamble, pack } = await receive(response, "/files/repos/demo/.git", context, p => show(p));
+const { skipped } = await checkout("/files/repos/demo", "/files/repos/demo/.git", commit, { force: true }, context);
+```
+
+It does the parts of git that are too large for JavaScript's memory; the protocol, refs, commits and merges are the extension's own. Paths are absolute, and a repository must be in PiDroid's own storage: one in `/shared` is refused (`not_supported`).
+
+- `receive(response, gitdir, context, progress?)` streams the pack in `response` into `gitdir` and indexes it. Nobody may have read the body before, and it counts as read afterwards. `preamble` holds the bytes before the pack (the `shallow` and `ACK` lines), and `pack` is absent when the server sent no objects. A server silent for 60 seconds ends it.
+- `readObject(gitdir, oid, context)` returns `{ type, object }` for an object of at most 16 MiB; `hasObject`, `expandOid(gitdir, prefix, context)` and `objectSizes(gitdir, oids, context)` work for any.
+- `hashFile(path, { storeIn }, context)` returns a file's blob id, and stores the blob in the repository `storeIn` when given.
+- `checkout(dir, gitdir, commit, { force, filepaths, dryRun }, context, progress?)` updates the files of `dir` and the index, and moves no ref. Without `force` it rejects with `conflict` (`paths`) before it would overwrite the user's changes. `skipped` lists symbolic links and submodules.
+
+The calls that read need `read` on the repository. `receive` needs `write` on it, `checkout` both, and `write` on `dir`. `hashFile` needs `read` on the file and `write` on `storeIn`. Declare them with `fsFolderRequest` (see [Computed requests](#computed-requests)). A checkout that has to delete files asks for that as well. Errors carry a `code`: `missing`, `too_large`, `conflict`, `storage_full`, `bad_data`, `remote`, `network`, `permission_denied`, `not_found`, `not_supported`, `invalid`, `io_error` or `unknown`. `too_large` has the object's `size`, `missing` its `oid`, and `storage_full` the bytes `free` and, when known, `needed`.
 
 Inside a tool, pass the call's `context` to every `pidroid:*` call that takes one, and the call's signal to every `fetch` (`fetch(url, { signal: context.abortSignal })`, or a signal made from it with `AbortSignal.any`, such as one adding `AbortSignal.timeout(ms)`): that is how the core knows which call a request belongs to, so it counts the approvals the user gave that call and asks on that call's card when a request needs the user. A request without them belongs to no call: it gets no card and fails with `CapabilityRequired`, and the user finds a notice in the Inbox. Passing the signal also lets Stop cancel the request.
 
@@ -840,7 +861,7 @@ What a test can import:
 
 The sandbox has no files, network or device:
 
-- `pidroid:extension`, `pidroid:permissions` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). `now`, `local` and `resolve` of `pidroid:time` are spies resolving Monday 2027-01-04, 09:00 UTC (`now` with `date` and `weekday`), and `imageProcessor.prepare` gives the image back as it is, in base64. A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
+- `pidroid:extension`, `pidroid:permissions` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`), an empty repository (`pidroid:git`; `readObject` rejects with `missing`) or `{ updated: 0 }` (`update`). `now`, `local` and `resolve` of `pidroid:time` are spies resolving Monday 2027-01-04, 09:00 UTC (`now` with `date` and `weekday`), and `imageProcessor.prepare` gives the image back as it is, in base64. A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
 - There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
 - `fetch` rejects, and there is no Node API.
 

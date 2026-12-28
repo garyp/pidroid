@@ -15,6 +15,14 @@ ext_runtime_tools
 fetch_abort
 fetch_open
 fetch_read
+git_checkout
+git_expand
+git_has
+git_hash
+git_progress
+git_read
+git_receive
+git_sizes
 html_text
 image_prepare
 mcp_config

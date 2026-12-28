@@ -506,6 +506,35 @@ impl Vfs {
         self.authorize_request(req, call)
     }
 
+    /// `op` on the files in the folder `r` and below ([`Request::fs_folder`]), for a host call
+    /// that touches many of them at once; it does not cover removing any
+    /// ([`Vfs::authorize_removals`]). No deny can lie below the folder unseen: they are only at a
+    /// family root (`/files`).
+    pub(crate) fn authorize_folder(
+        &self,
+        r: &Resolved,
+        op: FsOp,
+        call: Option<&str>,
+    ) -> Result<(), FsError> {
+        let req = Request::fs_folder(op.verb(), &r.vfs, None)
+            .map_err(|e| FsError::invalid(e.to_string()))?;
+        self.authorize_request(req, call)
+    }
+
+    /// Permission to remove files in the folder `r`: that to take away all it holds. A mount,
+    /// which is never taken away, needs that to remove at its own path.
+    pub(crate) fn authorize_removals(
+        &self,
+        r: &Resolved,
+        call: Option<&str>,
+    ) -> Result<(), FsError> {
+        if r.is_mount_root() {
+            self.authorize_removal(r, call)
+        } else {
+            self.authorize_contents(r, call)
+        }
+    }
+
     fn authorize_request(&self, req: Request, call: Option<&str>) -> Result<(), FsError> {
         let key = format!("CapabilityRequired: {req}");
         // Asking, and whether this host call already waited on `req` (it files no second card).

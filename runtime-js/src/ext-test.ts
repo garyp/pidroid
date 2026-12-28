@@ -21,6 +21,7 @@ import { bind as bindExtension } from "./pidroid/extension.ts";
 import { bind as bindFiles } from "./pidroid/files.ts";
 import { bind as bindTime } from "./pidroid/time.ts";
 import { bind as bindImages } from "./pidroid/images.ts";
+import { bind as bindGit } from "./pidroid/git.ts";
 import { refuseOldStyleExtension } from "./extensions.ts";
 import { expect, vi } from "./expect.ts";
 
@@ -121,7 +122,7 @@ function mockDeviceOp(
  * date and weekday), and `pidroid:images`' `prepare` gives the image back as it is. A device op settles as `DEVICE_MOCK_RESULTS` says
  * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
  */
-export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files" | "time" | "images", ext: string): object {
+export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files" | "time" | "images" | "git", ext: string): object {
   const key = `${module}@${ext}`;
   const found = mocks.get(key);
   if (found !== undefined) return found;
@@ -197,6 +198,21 @@ export function pidroidMock(module: "extension" | "surface" | "device" | "html" 
     case "files":
       // Over the environment the test passes, so the test gets the real ones.
       mock = { ...bindFiles(ext) };
+      break;
+    case "git":
+      // A repository with nothing in it: `readObject` rejects as for an object it does not have.
+      mock = {
+        ...mockAll(bindGit(ext), ext, () => ({})),
+        receive: vi.fn(async () => ({ preamble: new Uint8Array(0) })),
+        readObject: vi.fn(async (_gitdir: unknown, oid: unknown) => {
+          throw Object.assign(new Error(`object ${oid} is missing`), { code: "missing", oid });
+        }),
+        hasObject: vi.fn(async () => false),
+        expandOid: vi.fn(async () => []),
+        objectSizes: vi.fn(async (_gitdir: unknown, oids: unknown) => (oids as string[]).map(() => 0)),
+        hashFile: vi.fn(async () => "0".repeat(40)),
+        checkout: vi.fn(async () => ({ skipped: [] })),
+      };
       break;
     default:
       throw new Error(`unknown module pidroid:${String(module)}`);

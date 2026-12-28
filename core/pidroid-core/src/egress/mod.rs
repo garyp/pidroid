@@ -166,6 +166,7 @@
 //! pool do not depend on (or stall) the JS actor's runtime.
 
 pub mod auth_http;
+mod body;
 pub mod mcp;
 pub mod routes;
 mod secrets;
@@ -193,6 +194,7 @@ pub use secrets::{
     check_and_substitute, key_note_names, keys_note, AuthSlot, PreparedHeader, PreparedRequest,
     SecretBinding, BASIC_PREFIX, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
 };
+pub(crate) use body::TakenBody;
 pub(crate) use secrets::{token_kind, TokenKind};
 pub use ssrf::{is_blocked, SsrfBlockedError};
 
@@ -763,6 +765,25 @@ impl Bodies {
         }
     }
 
+    /// Takes the response of body `id` out, for core code that reads it in place of JS. Refused
+    /// (and the body closed) for one that is counted or observed as JS reads it.
+    fn take(&self, id: u64) -> Result<reqwest::Response, EgressError> {
+        let body = self
+            .map
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .ok_or_else(|| EgressError::BadHandle(format!("no open fetch body {id}")))?;
+        let refused = |why| Err(EgressError::BadHandle(format!("fetch body {id} {why}")));
+        if body.budget.is_some() || body.observer.lock().unwrap().is_some() {
+            return refused("is a model's or an MCP server's answer, which only fetch reads");
+        }
+        let taken = body.resp.try_lock().ok().and_then(|mut resp| resp.take());
+        // A read in progress has it, and ends.
+        body.cancel.send_replace(true);
+        taken.map_or_else(|| refused("is being read"), Ok)
+    }
+
     /// Closes every open body, cancelling reads in progress.
     fn abort_all(&self) {
         let ids: Vec<u64> = self.map.lock().unwrap().keys().copied().collect();
@@ -882,6 +903,12 @@ impl Egress {
         drop(stop);
         // A panicked I/O thread has exited too.
         let _ = thread.join();
+    }
+
+    /// Hands the rest of the runtime's open body `id` to core code. It can be taken once, and
+    /// `fetch_read` no longer finds it.
+    pub(crate) fn take_body(&self, id: u64) -> Result<TakenBody, EgressError> {
+        Ok(TakenBody::new(self.inner.bodies.take(id)?, self.io.clone()))
     }
 
     /// Test-only: `host` now resolves to `ips` (a DNS answer that changed).

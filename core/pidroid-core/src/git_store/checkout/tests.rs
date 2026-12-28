@@ -859,29 +859,18 @@ fn a_missing_object_is_found_before_anything_changes() {
     run(d, from, &options()).unwrap();
     fs::remove_file(d.join(".git/objects").join(&gone[..2]).join(&gone[2..])).unwrap();
     let r = run(d, to, &options());
-    assert!(matches!(r, Err(Failure::Git(Error::Missing(id))) if id.to_string() == gone));
+    assert!(matches!(r, Err(Failure::Git(Error::Missing(id))) if id == gone));
     assert_eq!(files(d)["a"], "1");
 }
 
 #[test]
-fn denied_paths_and_removals_are_refused_before_anything_changes() {
+fn removals_are_refused_before_anything_changes() {
     let dir = init();
     let d = dir.path();
     let from = commit(d, &[("a", "1"), ("d/b", "1")]);
     let to = commit(d, &[("a", "2"), ("d/b", "1"), ("d/c", "1")]);
     run(d, from, &options()).unwrap();
-    let denied = |path: &str| Options {
-        denied: vec![path.into()],
-        ..options()
-    };
-    for path in ["a", "d", "d/c"] {
-        assert!(
-            matches!(run(d, to, &denied(path)), Err(Failure::Denied(_))),
-            "{path}"
-        );
-        assert_eq!(files(d)["a"], "1");
-    }
-    run(d, to, &denied("d/b")).unwrap();
+    run(d, to, &options()).unwrap();
     let keep = Options::default();
     assert!(matches!(run(d, from, &keep), Err(Failure::Removes)));
     assert_eq!(files(d)["a"], "2");

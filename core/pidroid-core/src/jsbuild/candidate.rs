@@ -40,13 +40,13 @@ use crate::runtime::{
 /// (`core/pidroid-core/tests/interface.pin` pins that list). Each is one step, `host_<group>`, answered by the suite's
 /// recording host; a group with no probe in `runtime-js/src/smoke.ts` fails its step, and `host_groups_cover_the_host_table`
 /// fails when the host table gains a group this list lacks.
-pub const HOST_GROUPS: [&str; 20] = [
-    "broker", "codemode", "device", "diag", "ext", "fetch", "html", "image", "mcp", "redact",
-    "run", "skills", "source", "sql", "surface", "time", "ui", "user", "vfs", "wake",
+pub const HOST_GROUPS: [&str; 21] = [
+    "broker", "codemode", "device", "diag", "ext", "fetch", "git", "html", "image", "mcp",
+    "redact", "run", "skills", "source", "sql", "surface", "time", "ui", "user", "vfs", "wake",
 ];
 
 /// The steps' names, in the order the report lists them: the fixed ones, then one per host group.
-const STEP_NAMES: [&str; 26] = [
+const STEP_NAMES: [&str; 27] = [
     "boot",
     "turn",
     "tool_call",
@@ -59,6 +59,7 @@ const STEP_NAMES: [&str; 26] = [
     "host_diag",
     "host_ext",
     "host_fetch",
+    "host_git",
     "host_html",
     "host_image",
     "host_mcp",

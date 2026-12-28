@@ -70,6 +70,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
     files: ["ext", "resolvePath", "envFs"],
     time: ["ext", "now", "local", "resolve"],
     images: ["ext", "MAX_IMAGE_BYTES", "imageProcessor"],
+    git: ["ext", "receive", "readObject", "hasObject", "expandOid", "objectSizes", "hashFile", "checkout"],
     conversations: ["ext", "list", "isSpoken", "said", "search"],
     secrets: ["ext", "redactSecrets", "redactTitle"],
     model: ["ext", "providerFetch", "providerKey"],

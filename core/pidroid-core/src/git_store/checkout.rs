@@ -65,8 +65,6 @@ pub struct Options {
     pub dry_run: bool,
     /// Whether files and folders may be removed, not only created and changed.
     pub may_remove: bool,
-    /// Paths that must not change, with what is below them.
-    pub denied: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,9 +92,6 @@ pub enum Failure {
     /// Something has to be removed, and [`Options::may_remove`] is off. Nothing has changed.
     #[error("the checkout has to remove files")]
     Removes,
-    /// A path in [`Options::denied`] would change. Nothing has changed.
-    #[error("{0} may not be changed")]
-    Denied(String),
     #[error("{0}")]
     Bad(String),
     #[error(transparent)]
@@ -701,19 +696,7 @@ impl Plan<'_> {
     }
 
     fn check_allowed(&self) -> Result<()> {
-        let removed = self.removals.iter().chain(&self.folders);
-        if !self.options.denied.is_empty() {
-            let written = self.writes.iter().map(|w| &w.path);
-            let made = self.submodules.iter().map(|(path, _)| path);
-            for path in written.chain(made).chain(removed.clone()) {
-                let denied =
-                    |d: &String| is_within(path, d.as_bytes()) || is_within(d.as_bytes(), path);
-                if self.options.denied.iter().any(denied) {
-                    return Err(Failure::Denied(path.to_string()));
-                }
-            }
-        }
-        if !self.options.may_remove && removed.count() > 0 {
+        if !self.options.may_remove && !(self.removals.is_empty() && self.folders.is_empty()) {
             return Err(Failure::Removes);
         }
         Ok(())

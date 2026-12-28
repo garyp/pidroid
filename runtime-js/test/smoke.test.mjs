@@ -29,7 +29,7 @@ await bundleNode({
 const m = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 
-const HOST_GROUPS = ["broker", "codemode", "device", "diag", "ext", "fetch", "html", "image", "mcp", "run", "skills", "source", "sql", "surface", "ui", "user", "vfs", "wake"];
+const HOST_GROUPS = ["broker", "codemode", "device", "diag", "ext", "fetch", "git", "html", "image", "mcp", "run", "skills", "source", "sql", "surface", "ui", "user", "vfs", "wake"];
 const toolViews = () => collectToolViews(BUILTIN_ROOTS, m.pidroidCatalog().transformedCatalog, m.validatePayload);
 const byName = steps => Object.fromEntries(steps.map(s => [s.name, s]));
 

@@ -287,8 +287,14 @@ impl AbortWatch {
         self.rx.as_ref().is_some_and(|rx| *rx.borrow())
     }
 
+    /// The switch for work on another thread: `true` once the host call is aborted, and closed
+    /// once this watch is gone (the call is over, or its runtime ended).
+    pub(crate) fn signal(&self) -> Option<watch::Receiver<bool>> {
+        self.rx.clone()
+    }
+
     /// Resolves when the host call is aborted; never without an abort id.
-    async fn aborted(&mut self) {
+    pub(crate) async fn aborted(&mut self) {
         match self.rx.as_mut() {
             Some(rx) => {
                 if rx.wait_for(|a| *a).await.is_err() {

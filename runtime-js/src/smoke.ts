@@ -59,6 +59,7 @@ const PROBES: Record<string, { fn: string; args: unknown; reply: unknown; buf?: 
   diag: { fn: "diag_report", args: { kind: "smoke" }, reply: {} },
   ext: { fn: "ext_faulted", args: { name: "smoke" }, reply: {} },
   fetch: { fn: "fetch_abort", args: { id: "smoke" }, reply: {} },
+  git: { fn: "git_progress", args: { id: "smoke" }, reply: { ok: true, value: null } },
   html: { fn: "html_text", args: { html: "<p>hi</p>" }, reply: { text: "hi", cut: false } },
   image: { fn: "image_prepare", args: { mimeType: "image/png" }, reply: { mimeType: "image/png" } },
   mcp: { fn: "mcp_status", args: {}, reply: { servers: [] } },
