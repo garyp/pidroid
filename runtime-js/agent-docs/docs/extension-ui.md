@@ -148,7 +148,7 @@ The built-in status segment, `runtime-js/src/builtins/status-line/index.ts`, is 
 
 ## Custom input and dialogs
 
-A command or tap handler can ask the user a question. The dialog shows in place of the composer, takes at most 40% of the room the chat has (its content scrolls), and is headed by the extension's name ("&lt;extension&gt; asks"; "Extension &lt;extension&gt; asks" for one named `assistant` or `pidroid`), with a Cancel button that the app draws. Its title is cut to 80 characters. Only one dialog shows per conversation: a second request waits behind the first. A dialog shows only while its conversation is the open tab: for another conversation it waits, and that conversation's row in the drawer shows a "Waiting for you" badge until it is answered. Cancelling (the Cancel button or Android's Back) answers with nothing.
+A command or tap handler can ask the user a question. The dialog shows in place of the composer, takes at most 50% of the room the chat has (its content scrolls), and is headed "&lt;extension&gt; extension asks", with a Cancel button that the app draws. Its title is cut to 80 characters. Only one dialog shows per conversation: a second request waits behind the first. A dialog shows only while its conversation is the open tab: for another conversation it waits, and that conversation's row in the drawer shows a "Waiting for you" badge until it is answered. Cancelling (the Cancel button or Android's Back) answers with nothing.
 
 ```typescript
 const name = await ctx.ui.input("New note", "Title");            // string | undefined

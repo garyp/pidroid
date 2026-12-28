@@ -909,6 +909,44 @@ void main() {
     expect(header.overflow, isNot(TextOverflow.ellipsis));
   });
 
+  testWidgets('a_header_taller_than_the_cap_scrolls_with_the_dialog', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(320, 640)
+      ..devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final gateway = await onChat(tester);
+    final dialog = greenDialog();
+    final asker = 'Assistant (${'w' * 64} extension)';
+    gateway.emitSlots(
+      slotsOf(
+        customInput: UiCustomInput(
+          asker: asker,
+          fromTool: true,
+          runId: dialog.runId,
+          ext: dialog.ext,
+          n: dialog.n,
+          catalogId: dialog.catalogId,
+          componentsJson: dialog.componentsJson,
+          dataJson: dialog.dataJson,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // The question can be scrolled into view and answered.
+    await tester.ensureVisible(find.text('Green'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Green'));
+    await tester.pumpAndSettle();
+    expect(gateway.uiMessages.single.surfaceKey, 'custom:7:1');
+  });
+
   testWidgets('dialog_scrolls_whole_in_a_tiny_room', (tester) async {
     tester.view
       ..physicalSize = const Size(800, 400)

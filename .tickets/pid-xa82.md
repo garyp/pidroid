@@ -1,0 +1,19 @@
+---
+id: pid-xa82
+status: open
+deps: []
+links: [pid-oto7, pid-tv97]
+created: 2026-12-28T12:57:06Z
+type: bug
+priority: 2
+parent: pid-brni
+tags: [core, security, release-2-5]
+---
+# Name the installed extension behind an ask_user question asked through executeTool or a rewritten call
+
+A question's header names the extension that owns the tool call (header_asker, core/pidroid-core/src/ui_runs.rs). That misses an installed extension acting through the built-in's tool: (1) its tool can call ask_user through executeTool, and the question reads 'Assistant asks' without naming the extension (confirmed by a probe run); (2) its beforeTool hook or prepareArguments can rewrite the question the model asked with ask_user (see pid-tv97 for the same rewrite against approval cards). The gap predates pid-oto7. Suggested fix: pass the parent task id through broker_check, keep it on LiveCall (core/pidroid-core/src/broker/mod.rs), and have header_asker name the nearest installed extension up the chain. That fix covers (1); (2) needs the rewriting extension to be attributed or the rewrite refused. Source: review of pid-oto7 (2026-12-28).
+
+## Acceptance Criteria
+
+A question an installed extension caused or rewrote names that extension in its header and notification.
+

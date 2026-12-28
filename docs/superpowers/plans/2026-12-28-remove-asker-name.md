@@ -9,10 +9,11 @@ when the build's derived facts are sure to be set:
 |---|---|---|---|
 | A built-in's tool | `Assistant` | Assistant asks | Assistant has a question |
 | An installed extension's tool | `Assistant (<name> extension)` | Assistant (quiz extension) asks | Assistant (quiz extension) has a question |
-| A command or tap of extension `<name>` | `<name>` (`Extension <name>` for `assistant`, `pidroid`) | quiz asks | quiz has a question |
+| A command or tap of extension `<name>`, built-in or installed | `<name> extension` | quiz extension asks | quiz extension has a question |
 
 "Built-in" is the build's `builtins` list, not a name in the code; installed extensions cannot take those names.
-The header wraps rather than being cut, so a long name is never hidden.
+The header wraps rather than being cut, so a long name is never hidden. A header too tall for the
+dialog's cap scrolls with the dialog (`ui/lib/conversation/ui_slots.dart`).
 
 ## Steps
 

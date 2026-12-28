@@ -680,7 +680,7 @@ async fn answer_after_agent_close_resumes_run() {
     let first = shows(dir.path(), 1).await;
     assert_eq!(first.ext, "asker");
     // Not a tool call: the extension itself asks.
-    assert_eq!(first.asker, "asker");
+    assert_eq!(first.asker, "asker extension");
     assert_eq!(first.title.as_deref(), Some("Colour"));
     assert_eq!(first.catalog_id, BASIC_CATALOG_V1);
     assert!(first.components_json.contains("green"), "{first:?}");

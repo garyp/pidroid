@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -311,14 +312,13 @@ class UiCustomInputView extends StatelessWidget {
     final theme = Theme.of(context);
     final title = input.title;
     final cap = room * customInputMaxFraction;
+    final heading = '${input.asker} asks';
+    final headingStyle = theme.textTheme.labelMedium;
     final header = Row(
       children: [
         Expanded(
           // Wraps: an extension's name is never cut off.
-          child: Text(
-            '${input.asker} asks',
-            style: theme.textTheme.labelMedium,
-          ),
+          child: Text(heading, style: headingStyle),
         ),
         if (onStop case final stop?)
           IconButton(
@@ -368,35 +368,59 @@ class UiCustomInputView extends StatelessWidget {
       ),
     );
     const padding = EdgeInsets.fromLTRB(12, 4, 12, 8);
-    // Too little room for the header over a scrolling frame (landscape with the keyboard up):
-    // the whole dialog scrolls inside the cap.
-    if (cap < customInputSplitMinHeight) {
-      return ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: cap),
-        child: SingleChildScrollView(
-          padding: padding,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [header, frame(capped: false)],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // How much taller than its buttons the wrapped heading makes the header.
+        final buttons = onStop == null ? 1 : 2;
+        final painter =
+            TextPainter(
+              text: TextSpan(
+                text: heading,
+                style: DefaultTextStyle.of(context).style.merge(headingStyle),
+              ),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+            )..layout(
+              maxWidth: math.max(
+                0,
+                constraints.maxWidth -
+                    padding.horizontal -
+                    buttons * kMinInteractiveDimension,
+              ),
+            );
+        final extra = math.max(0, painter.height - kMinInteractiveDimension);
+        painter.dispose();
+        // Too little room for the header over a scrolling frame (landscape with the keyboard
+        // up, or a long name at large text): the whole dialog scrolls inside the cap.
+        if (cap - extra < customInputSplitMinHeight) {
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: cap),
+            child: SingleChildScrollView(
+              padding: padding,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [header, frame(capped: false)],
+              ),
+            ),
+          );
+        }
+        // The header stays; the surface scrolls inside its frame.
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: cap),
+          child: Padding(
+            padding: padding,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                Flexible(child: frame(capped: true)),
+              ],
+            ),
           ),
-        ),
-      );
-    }
-    // The header stays; the surface scrolls inside its frame.
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: cap),
-      child: Padding(
-        padding: padding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            header,
-            Flexible(child: frame(capped: true)),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 }
