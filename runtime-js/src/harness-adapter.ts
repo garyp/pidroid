@@ -144,6 +144,7 @@ import {
   startRun,
 } from "./runs/index.ts";
 import { UiAnswerSignal } from "./runs/dialogs.ts";
+import { ScheduledFailure } from "./scheduled-failure.ts";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
@@ -521,6 +522,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // handlers in it (`runExtension`). It is the runtime's, not an extension's, so it is installed with the registry
   // directly.
   registry.install(RunExtension);
+  registry.install(ScheduledFailure);
   // Deferred tools cost no context until `tool_search` loads them: it is there whenever a built-in is deferred, whether
   // or not an MCP server is listed (Durable's `tool-search`, `dist/tool-search/tool-search.js`).
   if (registry.snapshot().tools().some(({ tool }) => tool.deferred === true)) registry.install(createToolSearchExtension());

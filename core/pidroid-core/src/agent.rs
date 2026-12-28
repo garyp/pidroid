@@ -6632,12 +6632,17 @@ fn ui_conversations_fn(list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta
 /// Why a run ended that gets a `RunFailed` notice (`pi.live.runFailure.reason`).
 const RETRYABLE_REASONS: [&str; 3] = ["interrupted", "restart_limit", "faulted"];
 
-/// Host function `run_failed` `{conversationId, taskId, reason}` -> `{}`: the runtime saw
-/// conversation `conversationId`'s run end with `pi.live.runFailure` (task `taskId`, `reason` one
-/// of [`RETRYABLE_REASONS`]). Adds a `RunFailed` notice once per failed run (`taskId`); it
-/// replaces the conversation's open one ([`PolicyStore::add_run_failed_notice`]). `conversationId` must be in the conversation
-/// list last pushed (`ui_conversations`). Only these checked values are stored, and the card's
-/// text is Rust's (F5: no free runtime text reaches it).
+/// Why a scheduled run that found no usable model provider gets one too.
+const NO_PROVIDER: &str = "no_provider";
+
+/// Host function `run_failed` `{conversationId, taskId, reason, label?}` -> `{title?, text?}`: the
+/// runtime saw conversation `conversationId`'s run end without an answer (task `taskId`, `reason`
+/// one of [`RETRYABLE_REASONS`], or [`NO_PROVIDER`] for the scheduled action `label`). Adds a
+/// `RunFailed` notice once per failed run (`taskId`); it replaces the conversation's open one
+/// ([`PolicyStore::add_run_failed_notice`]). For a [`NO_PROVIDER`] notice this call added, answers
+/// with its title and text, which the runtime posts as a notification. `conversationId` must be in
+/// the conversation list last pushed (`ui_conversations`). Only these checked values are stored,
+/// and the card's text is Rust's (F5: no free runtime text reaches it, the label cleaned).
 fn run_failed_fn(
     policy: Arc<PolicyStore>,
     list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
@@ -6670,13 +6675,32 @@ fn run_failed_fn(
                 .ok_or("BadHandle: run_failed needs a taskId of 1 to 64 [A-Za-z0-9_-]")?;
             let reason = v["reason"]
                 .as_str()
-                .filter(|r| RETRYABLE_REASONS.contains(r))
-                .ok_or("BadHandle: run_failed reason is interrupted, restart_limit or faulted")?;
-            let detail = json!({"conversationId": conversation, "taskId": task, "reason": reason});
-            policy
-                .add_run_failed_notice(conversation, task, detail)
+                .filter(|r| RETRYABLE_REASONS.contains(r) || *r == NO_PROVIDER)
+                .ok_or(
+                    "BadHandle: run_failed reason is interrupted, restart_limit, faulted or \
+                     no_provider",
+                )?;
+            let mut detail =
+                json!({"conversationId": conversation, "taskId": task, "reason": reason});
+            if reason == NO_PROVIDER {
+                let label = v["label"]
+                    .as_str()
+                    .ok_or("BadHandle: run_failed no_provider needs a label")?;
+                detail["label"] = crate::device::kinds::card_text(label).into();
+            }
+            let added = policy
+                .add_run_failed_notice(conversation, task, detail.clone())
                 .map_err(|e| format!("SqlError: {e}"))?;
-            Ok("{}".to_string())
+            if added.is_none() || reason != NO_PROVIDER {
+                return Ok("{}".to_string());
+            }
+            let (title, text) = crate::ui::inbox::notice_text(&Notice {
+                id: 0,
+                at_ms: 0,
+                kind: NoticeKind::RunFailed,
+                detail,
+            });
+            Ok(json!({"title": title, "text": text}).to_string())
         }
     })
 }

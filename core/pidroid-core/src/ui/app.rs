@@ -619,8 +619,9 @@ impl ConvFeed {
             self.conversation.send_replace(Arc::new(st.snapshot()));
         }
         // Under the lock, so a stale push's live state never lands after a switch.
-        self.live
-            .send_replace(Arc::new(live_from(push.live.clone())));
+        let mut live = live_from(push.live.clone());
+        live.failure = st.holder.shown_failure(live.failure);
+        self.live.send_replace(Arc::new(live));
     }
 
     /// Starts showing conversation `id`: drops the held entries and the live state, and from

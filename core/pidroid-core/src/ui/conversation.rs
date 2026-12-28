@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::host_args::{self, lenient};
 use crate::models::{clean_model_name, valid_model_id, THINKING_LEVELS};
+use crate::ui::inbox::NO_PROVIDER_ROW;
 use crate::vfs::path::check_folder;
 
 /// `Number.MAX_SAFE_INTEGER`: the most a runtime-reported `truncatedBytes` counts for.
@@ -381,6 +382,21 @@ struct ConversationRow {
 #[serde(deny_unknown_fields)]
 struct ConversationsPush {
     items: Vec<ConversationRow>,
+}
+
+/// How pi-ai's error for a request to a provider without auth starts (`dist/models.js`).
+const NOT_CONFIGURED: &str = "Provider is not configured: ";
+
+/// Whether the newest user-side turn of `entries` is a scheduled one.
+fn is_scheduled_turn(entries: &[FeedEntry]) -> bool {
+    entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            FeedEntry::User { origin, .. } => Some(origin.as_deref() == Some("scheduled")),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 /// `s`'s first 64 characters, for an error text.
@@ -1233,6 +1249,21 @@ impl ConvHolder {
         self.has_earlier = true;
     }
 
+    /// The run failure shown under the transcript (`UiLive::failure`). For a scheduled run with
+    /// no usable provider: nothing when its row says it ([`ConvHolder::snapshot`]), and the row's
+    /// words when the model is gone, which leaves no row.
+    pub fn shown_failure(&self, failure: Option<String>) -> Option<String> {
+        let failure = failure?;
+        if !is_scheduled_turn(&self.entries) {
+            return Some(failure);
+        }
+        match failure.split_once(": ") {
+            Some(("model_error", detail)) if detail.starts_with(NOT_CONFIGURED) => None,
+            Some(("no_model", _)) => Some(NO_PROVIDER_ROW.to_owned()),
+            _ => Some(failure),
+        }
+    }
+
     /// The items of the shown entries ([`ConvHolder::shown_from`]): one per user and
     /// assistant entry, each tool call a [`UiItemKind::Tool`] item right after its assistant
     /// entry, completed by the first later result with the same call id that no nearer call
@@ -1280,6 +1311,8 @@ impl ConvHolder {
             }
         }
         let mut items = Vec::with_capacity(shown.len());
+        // Whether the user-side turn being answered is a scheduled one.
+        let mut scheduled = is_scheduled_turn(&self.entries[..start]);
         for (i, e) in shown.iter().enumerate() {
             match e {
                 FeedEntry::User {
@@ -1291,21 +1324,24 @@ impl ConvHolder {
                     template,
                     at_ms,
                     ..
-                } => items.push(UiItem {
-                    key: id.clone(),
-                    kind: UiItemKind::User,
-                    text: text.clone(),
-                    error: None,
-                    tool: None,
-                    run: None,
-                    origin: origin.clone(),
-                    ext: ext.clone(),
-                    skill: skill.clone(),
-                    template: template.clone(),
-                    redacted: false,
-                    at_ms: shown_time(*at_ms),
-                    truncated_bytes: to_i64(e.truncated()),
-                }),
+                } => {
+                    scheduled = origin.as_deref() == Some("scheduled");
+                    items.push(UiItem {
+                        key: id.clone(),
+                        kind: UiItemKind::User,
+                        text: text.clone(),
+                        error: None,
+                        tool: None,
+                        run: None,
+                        origin: origin.clone(),
+                        ext: ext.clone(),
+                        skill: skill.clone(),
+                        template: template.clone(),
+                        redacted: false,
+                        at_ms: shown_time(*at_ms),
+                        truncated_bytes: to_i64(e.truncated()),
+                    });
+                }
                 FeedEntry::Assistant {
                     id,
                     text,
@@ -1333,6 +1369,14 @@ impl ConvHolder {
                             truncated_bytes: 0,
                         });
                     }
+                    // pi-ai's words for a provider without auth, in a scheduled run's row.
+                    let error = &error.as_ref().map(|message| {
+                        if scheduled && message.starts_with(NOT_CONFIGURED) {
+                            NO_PROVIDER_ROW.to_owned()
+                        } else {
+                            message.clone()
+                        }
+                    });
                     let mut own = e.truncated();
                     if !(text.is_empty() && error.is_none() && !tool_calls.is_empty()) {
                         items.push(UiItem {
@@ -2010,6 +2054,45 @@ mod tests {
         cap_text(&mut s, &mut cut);
         assert_eq!(s.len(), MAX_UI_TEXT - 3);
         assert_eq!(cut, (1 + 400 * KIB - (MAX_UI_TEXT - 3)) as u64);
+    }
+
+    #[test]
+    fn a_scheduled_run_without_a_provider_says_so() {
+        let scheduled = |id| {
+            let mut e = user(id, "Scheduled: Check");
+            if let FeedEntry::User { origin, .. } = &mut e {
+                *origin = Some("scheduled".into());
+            }
+            e
+        };
+        let refused = |id, message: &str| {
+            let mut e = answer(id, "");
+            if let FeedEntry::Assistant { error, .. } = &mut e {
+                *error = Some(message.into());
+            }
+            e
+        };
+        let pi = "Provider is not configured: anthropic";
+        let failure = format!("model_error: {pi}");
+        let row = "No model provider is set up, so this didn't run. Add one in Settings.";
+
+        // The row says it, so the line under the transcript does not repeat it.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![scheduled(1), refused(2, pi)]);
+        assert_eq!(h.snapshot().items[1].error.as_deref(), Some(row));
+        assert_eq!(h.shown_failure(Some(failure.clone())), None);
+        // A model that is gone leaves no row: the line says it.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![scheduled(1)]);
+        let gone = Some("no_model: Model a/b is not available".to_string());
+        assert_eq!(h.shown_failure(gone).as_deref(), Some(row));
+        let other = Some("model_error: 400".to_string());
+        assert_eq!(h.shown_failure(other.clone()), other);
+        // The user's own turn after it keeps the runtime's words.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![scheduled(1), user(2, "hi"), refused(3, pi)]);
+        assert_eq!(h.snapshot().items[2].error.as_deref(), Some(pi));
+        assert_eq!(h.shown_failure(Some(failure.clone())), Some(failure));
     }
 
     #[test]
