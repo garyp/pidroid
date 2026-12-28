@@ -22,7 +22,7 @@ typedef StepRowBuilder = Widget Function(
 /// indented beside a rule; open, every step does, in order. A run of one step is its row
 /// alone. [onToggle] is called as the user opens or closes the run on its line, with the
 /// line's context; expanding a lone step's row calls [onOpen], which opens it, so the row
-/// stays on screen when a second step folds the run. [asking] says a tool's question is up.
+/// stays on screen when a second step folds the run.
 List<Widget> stepEntries({
   required StepGroup group,
   required bool open,
@@ -30,7 +30,6 @@ List<Widget> stepEntries({
   required void Function(bool open, BuildContext line) onToggle,
   required StepRowBuilder row,
   List<UiToolView> views = const [],
-  bool asking = false,
 }) {
   final alone = group.steps.length == 1;
   final shown = alone || open ? group.steps : group.visibleFolded;
@@ -41,7 +40,6 @@ List<Widget> stepEntries({
         group: group,
         views: views,
         open: open,
-        asking: asking,
         onTap: (line) => onToggle(!open, line),
       ),
     for (final step in shown)
@@ -106,14 +104,12 @@ class _StepLine extends StatelessWidget {
     required this.group,
     required this.views,
     required this.open,
-    required this.asking,
     required this.onTap,
   });
 
   final StepGroup group;
   final List<UiToolView> views;
   final bool open;
-  final bool asking;
   final ValueChanged<BuildContext> onTap;
 
   @override
@@ -123,7 +119,7 @@ class _StepLine extends StatelessWidget {
     final muted = theme.textTheme.bodyMedium?.copyWith(
       color: scheme.onSurfaceVariant,
     );
-    final waiting = group.waiting != null || (asking && group.inProgress);
+    final waiting = group.waiting;
     final List<Widget> content;
     if (!waiting && group.inProgress) {
       final current = group.current;

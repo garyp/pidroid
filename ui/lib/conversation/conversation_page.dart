@@ -113,8 +113,8 @@ class _ConversationPageState extends State<ConversationPage> {
   /// The row keys of the steps in the runs the user opened ([StepGroup.isOpen]).
   final _openSteps = <String>{};
 
-  /// Whether thinking was streaming at the last build.
-  bool _thinking = false;
+  /// The thinking streaming at the last build (null if none).
+  String? _thinking;
 
   /// Whether the newest streamed thinking is yet to land as an item, and the key of the last
   /// item when it began to stream (null if there was none).
@@ -138,7 +138,8 @@ class _ConversationPageState extends State<ConversationPage> {
             // Another conversation's rows may reuse keys.
             if (_conv?.conversationId != c.conversationId) {
               _openSteps.clear();
-              _thinking = _landing = false;
+              _thinking = null;
+              _landing = false;
             }
             _conv = c;
             _error = null;
@@ -344,12 +345,13 @@ class _ConversationPageState extends State<ConversationPage> {
   /// Streamed thinking lands as an item with another key, while the answer still streams or
   /// after it has ended; an open run is carried over to that item.
   void _keepOpen(UiConversation conv, List<FeedPart> parts) {
-    final thinking = _live.streaming != null && _live.streamingThinking != null;
-    if (thinking && !_thinking) {
-      _landing = true;
-      _streamedAfter = conv.items.lastOrNull?.key;
-    }
-    _thinking = thinking;
+    final text = _live.streaming == null ? null : _live.streamingThinking;
+    final thinking = text != null;
+    // Live pushes coalesce, so one answer's thinking can follow another's with no build
+    // between: text that does not continue the last is another's.
+    final next =
+        thinking && (_thinking == null || !text.startsWith(_thinking!));
+    _thinking = text;
     if (_landing) {
       final at = conv.items.indexWhere((i) => i.key == _streamedAfter);
       final since = _streamedAfter != null && at < 0
@@ -366,6 +368,10 @@ class _ConversationPageState extends State<ConversationPage> {
         // It will not land: a later run does not open for it.
         _landing = false;
       }
+    }
+    if (next) {
+      _landing = true;
+      _streamedAfter = conv.items.lastOrNull?.key;
     }
     final open = [
       for (final part in parts.whereType<StepGroup>())
@@ -417,16 +423,11 @@ class _ConversationPageState extends State<ConversationPage> {
     FeedPart part,
     UiConversation conv,
     Map<String, SurfaceTrack> tracks,
-    Set<String> timedReplies, {
-    required String? question,
-  }) {
+    Set<String> timedReplies,
+  ) {
     switch (part) {
       case RowEntry(:final row):
-        final entry = _timed(
-          row,
-          _row(asked(row, question), conv, tracks),
-          timedReplies,
-        );
+        final entry = _timed(row, _row(row, conv, tracks), timedReplies);
         // A call's row may join a run later, or have left one.
         final call = row.slot != null || row.item?.kind == UiItemKind.tool;
         return [
@@ -455,9 +456,8 @@ class _ConversationPageState extends State<ConversationPage> {
           onOpen: (open) => setState(() => _setOpen(part, open)),
           onToggle: (open, line) => _toggleSteps(part, open, line),
           views: _views,
-          asking: question != null,
           row: (row, {onExpanded}) =>
-              _row(asked(row, question), conv, tracks, onExpanded: onExpanded),
+              _row(row, conv, tracks, onExpanded: onExpanded),
         );
     }
   }
@@ -528,13 +528,11 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (conv == null) return const SizedBox.shrink();
-    final rows = overlay(conv, _live, _approvals, _proposals);
+    final overlaid = overlay(conv, _live, _approvals, _proposals);
     final tracks = surfaceTracks(conv);
-    final timedReplies = _timedReplies(rows);
+    final timedReplies = _timedReplies(overlaid);
     final status = theme.textTheme.bodySmall;
-    final parts = groupSteps(rows, busy: _live.busy);
-    _keepOpen(conv, parts);
-    List<Widget> entries({required String? question}) => [
+    List<Widget> entries(List<FeedPart> parts) => [
       if (conv.canLoadEarlier)
         Center(
           key: const ValueKey('earlier'),
@@ -543,8 +541,7 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final part in parts)
-        ..._part(part, conv, tracks, timedReplies, question: question),
+      for (final part in parts) ..._part(part, conv, tracks, timedReplies),
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -591,25 +588,24 @@ class _ConversationPageState extends State<ConversationPage> {
     return UiSlotsBuilder(
       gateway: _gateway,
       conversationId: conv.conversationId,
-      builder: (context, slots, live) => Column(
-        children: [
-          UiSlotRow(
-            slots: slots,
-            conversationId: conv.conversationId,
-            live: live,
-          ),
-          Expanded(
-            child: _feed(
-              entries(
-                question: switch (slots?.customInput) {
-                  final input? when input.fromTool => input.runId,
-                  _ => null,
-                },
-              ),
+      builder: (context, slots, live) {
+        // Questions are marked before grouping, so a run's line counts them.
+        final asking = slots?.askingTasks ?? const <String>[];
+        final parts = groupSteps([
+          for (final row in overlaid) asked(row, asking),
+        ], busy: _live.busy);
+        _keepOpen(conv, parts);
+        return Column(
+          children: [
+            UiSlotRow(
+              slots: slots,
+              conversationId: conv.conversationId,
+              live: live,
             ),
-          ),
-        ],
-      ),
+            Expanded(child: _feed(entries(parts))),
+          ],
+        );
+      },
     );
   }
 

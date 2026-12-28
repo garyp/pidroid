@@ -15,7 +15,7 @@ class ChatRow {
     this.extensions = const [],
     this.streaming,
     this.streamingThinking,
-    this.askingTask,
+    this.askingTasks = const [],
   });
 
   final UiItem? item;
@@ -35,34 +35,35 @@ class ChatRow {
   final String? streaming;
   final String? streamingThinking;
 
-  /// The task, this row's or a nested call's, whose question dialog is up ([asked]).
-  final String? askingTask;
+  /// The tasks, this row's or nested calls', with a question waiting ([asked]).
+  final List<String> askingTasks;
 }
 
-/// [row], marked as waiting for the user if the question of tool call [task] is its own or
-/// one of its nested calls'.
-ChatRow asked(ChatRow row, String? task) {
+/// [row], marked as waiting for the user if a tool call in [tasks] (`UiSlots.askingTasks`)
+/// is its own or one of its nested calls'.
+ChatRow asked(ChatRow row, List<String> tasks) {
   final slot = row.slot;
-  if (task == null ||
-      slot == null ||
-      slot.taskId != task && !slot.nestedTaskIds.contains(task)) {
-    return row;
-  }
+  if (slot == null || tasks.isEmpty) return row;
+  final mine = [
+    for (final task in [?slot.taskId, ...slot.nestedTaskIds])
+      if (tasks.contains(task)) task,
+  ];
+  if (mine.isEmpty) return row;
   return ChatRow(
     item: row.item,
     slot: slot,
     approvals: row.approvals,
     extensions: row.extensions,
-    askingTask: task,
+    askingTasks: mine,
   );
 }
 
 /// A tool call's status: `pending`, `running`, `sleeping`, `waiting`, `approval`, `done` or
 /// `error`.
 String callStatus(ChatRow row) {
-  // A call with a card under it, or with its question up, waits for the user, though its
+  // A call with a card under it, or with a question waiting, waits for the user, though its
   // task reports `sleeping`.
-  if (row.approvals.isNotEmpty || row.askingTask != null) return 'approval';
+  if (row.approvals.isNotEmpty || row.askingTasks.isNotEmpty) return 'approval';
   final slot = row.slot;
   if (slot != null) return slot.status;
   final tool = row.item?.tool;

@@ -171,7 +171,10 @@ class _ToolRowState extends State<ToolRow> with AutomaticKeepAliveClientMixin {
         ? const <NestedCall>[]
         : parseNestedCalls(details);
     final places = callPlaces(calls);
-    final waiting = {for (final a in row.approvals) a.taskId, ?row.askingTask};
+    final waiting = {
+      for (final a in row.approvals) a.taskId,
+      ...row.askingTasks,
+    };
     final statuses = [
       for (final c in calls) waiting.contains(c.taskId) ? 'approval' : c.status,
     ];

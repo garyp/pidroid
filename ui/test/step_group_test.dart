@@ -182,7 +182,7 @@ void main() {
         approvals: [fsApproval()],
       ),
     );
-    expect(rowKey(group.waiting!), 'tool:c2');
+    expect(group.waiting, isTrue);
     expect([for (final s in group.visibleFolded) rowKey(s)], ['tool:c2']);
   });
 
