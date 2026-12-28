@@ -78,6 +78,21 @@
 - Owner decision 37 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
   against it.
 
+## Architecture (2.4.0 retrospective, 2026-12-28)
+
+- `docs/architecture.md` lists the owner's architecture commitments on one page. Check every design and review against
+  it.
+- Some work adds or changes core or public surface: a core mechanism, a `pidroid:*` export, a manifest key, a host
+  function, a permission or grant kind, or a stored format. For that work:
+  - Send the software architect the whole design before building, not a summary. The design says which commitments
+    apply, names the nearest existing mechanism and why it is not reused.
+  - List the new surface under a "New surface" heading in the PR description. The architect reads that part of the diff
+    and answers yes or no before the merge; silence is not a yes.
+  - If the architect wrote the design, a fresh reviewer without that context checks it against the page.
+  - When the design is agreed, list the new surface for the owner in the project chat. It is information: don't wait
+    for an answer.
+- Other work needs none of this.
+
 ## Dependencies (owner, 2026-11-26)
 
 - **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled
