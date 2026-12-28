@@ -27,3 +27,7 @@ PR 357 did the first group: search_conversations, read_conversation, grep, find,
 **2026-12-28T19:24:15Z**
 
 The github tool is done: structuredOutput tagged by mode ('pullRequest' | 'openPullRequests', the list with truncated when GitHub has a further page). The git and ticket tools remain.
+
+**2026-12-28T19:54:44Z**
+
+The ticket tools are done: ticket_list is tagged by mode ('tickets' | 'cycles'), each with skipped and truncated; ticket_show is tagged by mode ('ticket' | 'tree' | 'body'). Only git remains.
