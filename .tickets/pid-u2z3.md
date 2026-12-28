@@ -1,0 +1,19 @@
+---
+id: pid-u2z3
+status: open
+deps: [pid-98fe, pid-btix, pid-brni]
+links: []
+created: 2026-12-28T12:56:21Z
+type: task
+priority: 2
+parent: pid-8far
+tags: [release-2-6, core, security]
+---
+# Package store: shipped layer, checked download and capped unpack
+
+The core store of whole packages by integrity hash, in a read-only shipped layer and a downloaded layer; fetch from registry.npmjs.org as a user job over the lock's exact addresses; sha512 over the compressed file; unpack in the converter and check what comes back; a mock registry for tests. Design: docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md, sections 3, 4.1, 5.2 and 5.3.
+
+## Acceptance Criteria
+
+Hostile and wrong packages are refused in tests, and nothing is half stored.
+
