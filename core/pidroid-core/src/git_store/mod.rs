@@ -42,11 +42,11 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{watch, Semaphore};
 
 use crate::broker::capability::{FsOp, Mode};
-use crate::broker::{AbortWatch, Broker, Request};
+use crate::broker::{Broker, Request};
 use crate::egress::{Egress, EgressError, TakenBody};
 use crate::host_args::{self, lenient, safe_uint};
 use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
-use crate::vfs::{is_dir, run_asking_watching, FsError, Resolved, Vfs};
+use crate::vfs::{is_dir, run_asking, FsError, Resolved, Vfs};
 use checkout::{Failure, Step};
 
 /// The largest object JS gets the contents of.
@@ -233,7 +233,7 @@ fn size(n: u64) -> String {
 
 /// The arguments every call has.
 #[derive(Deserialize)]
-struct CallerArgs {
+struct Caller {
     /// The tool call's lease token.
     #[serde(default, deserialize_with = "lenient")]
     call: Option<String>,
@@ -241,14 +241,6 @@ struct CallerArgs {
     /// since the end of the runtime is told by it too.
     #[serde(default, rename = "abortId", deserialize_with = "lenient")]
     abort_id: Option<String>,
-}
-
-/// A call from its start to its end.
-struct Caller {
-    call: Option<String>,
-    abort_id: String,
-    /// The call's one switch, which every step looks at: a Stop between two of them counts.
-    abort: AbortWatch,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, Problem> {
@@ -288,15 +280,11 @@ impl Git {
                 .map_err(|e| Problem::new("invalid", format!("bad host-call arguments: {e}")))
                 .and_then(|args| {
                     let taken = take(&args)?;
-                    let CallerArgs { call, abort_id } = parse(&args)?;
-                    let abort_id = abort_id
-                        .filter(|id| !id.is_empty())
-                        .unwrap_or_else(|| format!("git-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-                    let caller = Caller {
-                        call,
-                        abort: git.broker.watch_abort(Some(&abort_id)),
-                        abort_id,
-                    };
+                    let mut caller = parse::<Caller>(&args)?;
+                    if caller.abort_id.as_ref().is_none_or(|id| id.is_empty()) {
+                        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                        caller.abort_id = Some(format!("git-{n}"));
+                    }
                     Ok(op(git.clone(), args, caller, taken))
                 });
             async move {
@@ -345,22 +333,8 @@ impl Git {
             }
             Ok(found)
         };
-        self.ask(caller, folders, attempt).await
-    }
-
-    /// Runs `attempt`, asking where the call may ([`run_asking_watching`]).
-    async fn ask<S: Send + 'static, T: Send + 'static>(
-        &self,
-        caller: &Caller,
-        state: S,
-        attempt: impl Fn(&mut S) -> Result<T, FsError> + Clone + Send + 'static,
-    ) -> Result<T, Problem> {
-        let abort = self.broker.abort_watch(caller.abort.signal());
-        let done = run_asking_watching(&self.broker, abort, state, attempt).await;
-        if caller.abort.is_aborted() {
-            return Err(Problem::aborted());
-        }
-        Ok(done?)
+        let abort = caller.abort_id.as_deref();
+        Ok(run_asking(&self.broker, abort, folders, attempt).await?)
     }
 
     async fn gitdir(
@@ -394,7 +368,8 @@ impl Git {
         T: Send + 'static,
         E: Send + 'static,
     {
-        let mut abort = self.broker.abort_watch(caller.abort.signal());
+        let id = caller.abort_id.as_deref();
+        let mut abort = self.broker.watch_abort(id);
         let slot = tokio::select! {
             biased;
             () = abort.aborted() => return Err(Problem::aborted()),
@@ -402,7 +377,7 @@ impl Git {
         };
         let slot = slot.map_err(|_| Problem::aborted())?;
         let report = Arc::new(Mutex::new(Report::default()));
-        let _listed = Listed::add(self, &caller.abort_id, &report);
+        let _listed = Listed::add(self, id.unwrap_or_default(), &report);
         let job = Job {
             stop: abort.signal(),
             report,
@@ -519,7 +494,8 @@ impl Git {
             let r: Resolved = git.vfs.resolve(path, FsOp::Read, call.as_deref())?;
             Ok((r.disk()?.to_path_buf(), r.vfs))
         };
-        let (file, vfs) = self.ask(&caller, path, attempt).await?;
+        let abort = caller.abort_id.as_deref();
+        let (file, vfs) = run_asking(&self.broker, abort, path, attempt).await?;
         let store_in = match store_in {
             Some(gitdir) => Some(self.gitdir(&caller, gitdir, FsOp::Write).await?),
             None => None,
@@ -756,10 +732,6 @@ impl Watch for Job {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::capability::Defaults;
-    use crate::broker::SystemClock;
-    use crate::policy::PolicyStore;
-    use crate::vfs::WatchBackend;
 
     #[tokio::test]
     async fn a_panic_is_the_calls_error() {
@@ -779,40 +751,6 @@ mod tests {
         assert!(!job.stopped());
         drop(tx);
         assert!(job.stopped());
-    }
-
-    /// The call's switch is one from its start to its end, so a Stop between two steps is not lost.
-    #[tokio::test]
-    async fn a_stop_while_permission_is_checked_ends_the_call() {
-        let dir = tempfile::tempdir().unwrap();
-        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
-        let broker = Broker::new(policy, Defaults::default(), Arc::new(SystemClock));
-        let vfs = Vfs::new(
-            dir.path().join("vfs"),
-            broker.clone(),
-            WatchBackend::Polling,
-        );
-        let git = Arc::new(Git {
-            vfs,
-            broker: broker.clone(),
-            reads: Arc::new(Semaphore::new(1)),
-            jobs: Arc::new(Semaphore::new(1)),
-            progress: Mutex::default(),
-        });
-        let caller = Caller {
-            call: None,
-            abort_id: "stop".into(),
-            abort: broker.watch_abort(Some("stop")),
-        };
-        let checked = move |_: &mut ()| {
-            broker.abort_host_call("stop");
-            Ok(())
-        };
-        let asked = git.ask(&caller, (), checked).await;
-        assert_eq!(asked.map_err(|e| e.code), Err("aborted"));
-        let work = |_: &Job| Ok::<_, Problem>(());
-        let ran = git.run(&caller, &git.jobs, work).await;
-        assert_eq!(ran.map(|_| ()).map_err(|e| e.code), Err("aborted"));
     }
 
     #[test]

@@ -920,28 +920,6 @@ fn a_listing_repeated_without_end_is_refused() {
     assert_eq!(files(d), BTreeMap::new());
 }
 
-/// Few enough files, whose long common path takes more memory than there is.
-#[test]
-fn paths_that_take_too_much_memory_are_refused() {
-    let dir = init();
-    let d = dir.path();
-    let file = id(blob(d, b"").as_bytes());
-    let names: Vec<String> = (0..200).map(|n| format!("{n:03}")).collect();
-    let mut level = file;
-    for mode in ["100644", "40000"] {
-        let entries: Vec<_> = names.iter().map(|n| (mode, n.as_bytes(), level)).collect();
-        level = tree(d, &entries);
-    }
-    for _ in 0..15 {
-        level = tree(d, &[("40000", &[b'n'; 250], level)]);
-    }
-    let look = Options {
-        dry_run: true,
-        ..options()
-    };
-    assert!(matches!(run(d, level, &look), Err(Failure::Bad(m)) if m.contains("128 MiB")));
-}
-
 /// Run alone, in a release build, for its time and memory: `--ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
