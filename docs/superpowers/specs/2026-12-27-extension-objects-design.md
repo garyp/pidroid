@@ -143,3 +143,23 @@ dialog end, as on any version change.
 ## 5. Out of scope
 
 Changes to the manifest, to approvals, or to what any extension does; phases 11 to 19.
+
+## 6. Amendments from the build (pid-w3eh)
+
+These replace what the sections above say where they differ.
+
+1. **§4.5, rewriting a turned-off extension.** `edit_extension` copies the active version. With none active, it copies
+   the newest version turned off with the old-style sentence, unless another version of the extension has passed its
+   tests on this PiDroid: then the extension is off by the user's choice, and it is refused as before.
+2. **§4.1, `registerCommand` and `onAction`.** Both stay as export names of `pidroid:ui` that only throw, and are gone
+   from its types and docs. Deleting them would let `import * as ui` with an optional call load an extension with parts
+   silently missing.
+3. **§4.5, what triggers the re-test.** The API stamp (the bundled versions and the import-map hash), not
+   `INTERFACE_VERSION`. Adding `pidroid:extension` changes the map, so every installed version is re-tested.
+4. **§3, the types.** `Extension & PiDroidParts` is the type of the function's argument. Its result is the wrapper
+   object, `{ extension, ...parts }`.
+5. **§4.2, declared slots.** They are set through a host function, `ui_slots_declare`, all or nothing and before the
+   registry changes, because Rust checks the surfaces and a refused version must leave its predecessor whole.
+6. **§4.5, the 2.4.0 fixture.** A release data-dir fixture is captured from released code and installs only `greeter`,
+   so the 2.4.0 sources of one extension per old form are a fixture of their own,
+   `core/pidroid-core/tests/fixtures/ext/oldstyle-2.4.0/`.

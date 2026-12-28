@@ -20,8 +20,6 @@ declare module "pidroid:ui" {
   export const ask: Ui["ask"];
   export const setSlot: Ui["setSlot"];
   export const updateSlot: Ui["updateSlot"];
-  export const onAction: Ui["onAction"];
-  export const registerCommand: Ui["registerCommand"];
   export type CommandHandler = import("./ui.ts").CommandHandler;
   export type ActionHandler = import("./ui.ts").ActionHandler;
 }

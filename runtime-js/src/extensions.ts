@@ -16,10 +16,10 @@ import type { PiDroidExtension, PiDroidParts, SlotDeclaration } from "./pidroid/
 import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, declareToolTraits, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { ownerOf, stampTool, toolOwners } from "./builtins/install.ts";
-import { collectComputed, computedDeclaration, type Permissions } from "./computed-permissions.ts";
+import { collectComputed, computedDeclaration } from "./computed-permissions.ts";
 import { outsideRun, wrappedExecute } from "./wrapped-execute.ts";
 import { hostCall } from "./host.ts";
-import { checkCommands, clearExtensionUi, setExtensionUi, type CommandSpec } from "./pidroid/ui.ts";
+import { checkCommands, clearExtensionUi, OLD_STYLE_MARK, oldStyleUse, sealUi, setExtensionUi, type CommandSpec } from "./pidroid/ui.ts";
 
 let registry: Registry | undefined;
 /** The extensions kept last in the registry, in order. */
@@ -98,6 +98,37 @@ function joinUi(name: string, objects: PiDroidExtension[]): Required<Pick<PiDroi
     }
   }
   return { commands: Object.fromEntries(commands), onAction, slots: [...slots.values()] };
+}
+
+/**
+ * Refuses a version of extension `name` written for an older PiDroid, whose parts would otherwise be silently missing:
+ * one that called `registerCommand`, `onAction` or a top-level `setSlot` (even if it caught the refusal), or that
+ * exports a `Provider` or `permissions` by name which its object does not hold. `namespaces` are its entries'. Every
+ * message starts with `OLD_STYLE_MARK` and names the field to use.
+ */
+export function refuseOldStyleExtension(name: string, version: string, namespaces: object[]): void {
+  const used = oldStyleUse(name, version);
+  if (used !== undefined) throw new Error(used);
+  const objects = namespaces.flatMap(namespace => {
+    try {
+      return extensionObjectOf(namespace) ?? [];
+    } catch {
+      // `installExtension` reports an export it cannot take.
+      return [];
+    }
+  });
+  const providers = new Set<unknown>(objects.flatMap(o => o.providers ?? []));
+  for (const namespace of namespaces) {
+    const permissions = (namespace as { permissions?: unknown }).permissions;
+    if (permissions !== undefined && !objects.some(o => o.permissions === permissions)) {
+      throw new Error(`${OLD_STYLE_MARK}give the exported permissions as \`permissions\` to definePiDroidExtension`);
+    }
+    for (const value of Object.values(namespace)) {
+      if (isProvider(value) && !providers.has(value)) {
+        throw new Error(`${OLD_STYLE_MARK}give the exported provider "${value.id}" in \`providers\` to definePiDroidExtension`);
+      }
+    }
+  }
 }
 
 /** Offers extension `name`'s providers to the runtime's `ProviderSet`; Rust's list decides which register. */
@@ -234,9 +265,9 @@ const stoppedText = (name: string, stopped: string[]): string =>
  * (`ui_slots_declare`, all or nothing), before the registry changes, so a refused version leaves the old one installed.
  * The rest is swapped with no `await` between. `capabilities` are the manifest's declarations (Rust validated each
  * template): each tool's requests are filled from a call's arguments by `fillRequests`. A tool in `declares` computes
- * its requests instead, with the object's `permissions` or an entry's export of that name (computed-permissions.ts).
- * `providerIds` are the manifest's model provider ids: the objects' `providers` and the entries' `Provider` exports
- * must give a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`. A wrap of
+ * its requests instead, with the object's `permissions` (computed-permissions.ts). `providerIds` are the manifest's
+ * model provider ids: the objects' `providers` must give a pi-ai `Provider` for each and no other, and they are
+ * offered to the runtime's `ProviderSet`. A version written for an older PiDroid is refused (`refuseOldStyleExtension`). A wrap of
  * the extension's own tool applies inside its stamp (`wrapOwn`). A wrap of another extension's tool is a `foreignWrap`:
  * `wraps` names the tools its `execute` runs around, and `warnings` says what of it was stopped.
  */
@@ -252,6 +283,7 @@ export async function installExtension(
   if (r.snapshot().extension(name) !== undefined && !installed.has(name)) {
     throw new Error(`${name} is the name of a built-in extension`);
   }
+  refuseOldStyleExtension(name, version, entries);
   const objects = entries.map((entry, i) => {
     let object: PiDroidExtension | undefined;
     try {
@@ -293,16 +325,12 @@ export async function installExtension(
   }
   const computed = collectComputed(
     name,
-    [...objects.map(o => o.permissions), ...entries.map(e => (e as { permissions?: Permissions }).permissions)],
+    objects.map(o => o.permissions),
     tools,
     capabilities,
     declares,
   );
-  const providers = collectProviders(
-    name,
-    [...objects.flatMap(o => o.providers ?? []), ...entries.flatMap(e => Object.values(e).filter(isProvider))],
-    providerIds,
-  );
+  const providers = collectProviders(name, objects.flatMap(o => o.providers ?? []), providerIds);
   const ui = joinUi(name, objects);
   const around = new Set<string>();
   const stopped = new Set<string>();
@@ -338,6 +366,7 @@ export async function installExtension(
     if (value?.untrustedContent === true) declareToolTraits(tool, { untrustedContent: true });
   }
   setExtensionUi(name, ui);
+  sealUi(name, version);
   installed.add(name);
   keepLast(r);
   return {

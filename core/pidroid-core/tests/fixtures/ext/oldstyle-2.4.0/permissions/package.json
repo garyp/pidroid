@@ -1,0 +1,11 @@
+{
+  "name": "permissions",
+  "version": "1.0.0",
+  "description": "Computed permissions exported by name, as PiDroid 2.4.0 took them.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts",
+    "declares": { "ping": ["net:https://api.example.com"] }
+  }
+}

@@ -124,14 +124,16 @@ const proposeTool = defineTool({
 
 // `edit_extension` (plan 2d Task 7, owner answer 13): copies the active installed version of an extension back into
 // its draft, byte for byte, so the agent can change it and propose it again. Rust (host call `ext_edit`,
-// core/pidroid-core/src/ext/proposal.rs) refuses built-ins, unknown and turned-off extensions, files that no longer match
-// what the user installed, and a draft that already has files unless `replace` is set; the copy is swapped in whole, so a
+// core/pidroid-core/src/ext/proposal.rs) refuses built-ins, unknown extensions, ones the user turned off (one PiDroid
+// turned off for being written for an older PiDroid is copied, to be rewritten), files that no longer match what the user
+// installed, and a draft that already has files unless `replace` is set; the copy is swapped in whole, so a
 // failure leaves the old draft or nothing. `replay: "unsafe"` as `propose_extension`: a call cut off by a restart ends
 // `interrupted`, and a second run would only meet the existing draft.
 const editTool = defineTool({
   name: "edit_extension",
   description:
-    `Copy the active installed version of an extension into ${DRAFTS}/<name>, so you can change it: edit the draft, ` +
+    `Copy the active installed version of an extension (or the one turned off for being written for an older ` +
+    `PiDroid) into ${DRAFTS}/<name>, so you can change it: edit the draft, ` +
     "raise its version and call propose_extension; the card shows what changed. Refused when the draft already has " +
     "files, unless replace is true (which overwrites them); reuse that draft instead if it is current.",
   parameters: obj({

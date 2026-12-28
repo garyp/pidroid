@@ -1,0 +1,19 @@
+---
+id: pid-dmog
+status: open
+deps: []
+links: []
+created: 2026-12-28T01:33:48Z
+type: chore
+priority: 1
+parent: pid-brni
+tags: [docs, release-2-5]
+---
+# Name the extension break in the 2.5.0 release notes
+
+When 2.5.0's changelog is written (docs/release/checklist.md, Changelog), say under For you: extensions written for an older PiDroid are turned off; ask the assistant to update them. That is one that calls registerCommand, onAction or a top-level setSlot, or exports a model provider or permissions by name; tool-only ones keep working. Source: docs/superpowers/specs/2026-12-27-extension-objects-design.md §4.5 (pid-w3eh).
+
+## Acceptance Criteria
+
+docs/CHANGELOG.md's 2.5.0 entry names the break
+

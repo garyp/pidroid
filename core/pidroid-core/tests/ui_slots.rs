@@ -637,8 +637,8 @@ async fn boot_drops_slots_of_unloaded_extensions() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Extension `name` that sets a global `status` segment `seg` at the top level of its module,
-/// and then, with `fail`, throws.
+/// Extension `name` that declares a global `status` segment `seg`, and, with `fail`, throws as
+/// its module loads.
 fn segment_setter(name: &str, fail: bool) -> pidroid_core::ext::Snapshot {
     let tail = if fail {
         r#"throw new Error("boom at load");"#
@@ -648,22 +648,23 @@ fn segment_setter(name: &str, fail: bool) -> pidroid_core::ext::Snapshot {
     inline(
         name,
         &format!(
-            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
-import {{ setSlot }} from "pidroid:ui";
-export const E = defineExtension({{ name: "{name}", tools: [] }});
-await setSlot("status", "seg", {{ components: [{{ id: "root", component: "Text", text: "{name} at load" }}] }});
+            r#"import {{ definePiDroidExtension }} from "pidroid:extension";
+export default definePiDroidExtension({{
+  name: "{name}",
+  slots: [{{ slot: "status", key: "seg", surface: {{ components: [{{ id: "root", component: "Text", text: "{name} at load" }}] }} }}],
+}});
 {tail}
 "#
         ),
     )
 }
 
-/// An installed extension sets its surfaces while its module loads (spec §5.4: a third-party
-/// segment beside the built-in one): the call is attributed to the extension loading. A load
-/// that fails afterwards turns the version off, which removes what it set, and leaves its name
-/// unknown, so nothing can set a surface in its name.
+/// An installed extension's declared surfaces are set as it loads (spec §5.4: a third-party
+/// segment beside the built-in one), attributed to the extension loading. A load that fails
+/// turns the version off, with none of its surfaces, and leaves its name unknown, so nothing
+/// can set a surface in its name.
 #[tokio::test(flavor = "multi_thread")]
-async fn load_time_set_slot_of_installed_extension() {
+async fn declared_slots_of_installed_extension() {
     let dir = tempfile::tempdir().unwrap();
     install(
         dir.path(),

@@ -11,13 +11,14 @@
 import * as piAiFaux from "@earendil-works/pi-ai/providers/faux";
 import { bind as bindDevice, DeviceError } from "./pidroid/device.ts";
 import { bind as bindSurface } from "./pidroid/surface.ts";
-import { bind as bindUi } from "./pidroid/ui.ts";
+import { bind as bindUi, OLD_STYLE_MARK, oldStyleUse } from "./pidroid/ui.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
 import { bind as bindConversations } from "./pidroid/conversations.ts";
 import { bind as bindSecrets } from "./pidroid/secrets.ts";
 import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
 import { bind as bindExtension } from "./pidroid/extension.ts";
+import { refuseOldStyleExtension } from "./extensions.ts";
 import { expect, vi } from "./expect.ts";
 
 /** A case's timeout when `it` is given none (vitest's `testTimeout`). */
@@ -122,9 +123,12 @@ export function pidroidMock(module: "extension" | "surface" | "device" | "html" 
     case "surface":
       mock = mockAll(bindSurface(ext), ext, () => ({ updated: 0 }));
       break;
-    case "ui":
-      mock = mockAll(bindUi(ext), ext, () => ({}));
+    case "ui": {
+      // The refused calls stay the real, throwing ones.
+      const { onAction, registerCommand, ...calls } = bindUi(ext) as ReturnType<typeof bindUi> & Record<"onAction" | "registerCommand", () => never>;
+      mock = { ...mockAll(calls, ext, () => ({})), onAction, registerCommand };
       break;
+    }
     case "device":
       mock = Object.fromEntries(
         Object.entries(bindDevice(ext)).map(([k, v]) => [
@@ -173,6 +177,21 @@ export function pidroidMock(module: "extension" | "surface" | "device" | "html" 
   const frozen = Object.freeze(mock);
   mocks.set(key, frozen);
   return frozen;
+}
+
+/**
+ * What the sandbox runs once extension `name`'s entries (`namespaces`) have loaded, before its tests: refuses a version
+ * written for an older PiDroid (`refuseOldStyleExtension`), so a proposal and a re-test fail for one. A `setSlot` on
+ * the mock by then was made while a module loaded. The mocks belong to no version, so neither do their refusals.
+ */
+export function checkExtensionStyle(name: string, version: string, namespaces: object[]): void {
+  const setSlot = (mocks.get(`ui@${name}`) as { setSlot: { mock: { calls: unknown[] } } } | undefined)?.setSlot;
+  if (setSlot !== undefined && setSlot.mock.calls.length > 0) {
+    throw new Error(`${OLD_STYLE_MARK}setSlot while the module loads is refused: give \`slots\` to definePiDroidExtension`);
+  }
+  const used = oldStyleUse(name);
+  if (used !== undefined) throw new Error(used);
+  refuseOldStyleExtension(name, version, namespaces);
 }
 
 /** `real`'s keys: `ext`, and a `vi.fn` per function resolving `result()`. */

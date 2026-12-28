@@ -27,14 +27,15 @@ const TOOL_ORIGIN: &str = "https://tool.test";
 /// POSTs to the tool origin as the provider, with its key's placeholder and the call's signal.
 fn toolext() -> pidroid_core::ext::Snapshot {
     let source = format!(
-        r#"import {{ defineExtension, defineTool }} from "@earendil-works/pi-durable";
+        r#"import {{ defineTool }} from "@earendil-works/pi-durable";
+import {{ definePiDroidExtension }} from "pidroid:extension";
 import {{ envApiKeyAuth }} from "@earendil-works/pi-ai";
 import {{ createProvider }} from "@earendil-works/pi-ai/models";
 import {{ openAICompletionsApi }} from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import {{ obj }} from "@earendil-works/pi-schema";
 import {{ providerFetch, providerKey }} from "pidroid:model";
 
-export const provider = createProvider({{
+const provider = createProvider({{
   id: "ext-tool", name: "Tool", baseUrl: "{MODEL_ORIGIN}/v1", auth: {{ apiKey: envApiKeyAuth("Tool", ["UNUSED_KEY"]) }},
   models: [{{ id: "m1", name: "M1", api: "openai-completions", provider: "ext-tool", baseUrl: "{MODEL_ORIGIN}/v1",
     reasoning: false, input: ["text"], cost: {{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }}, contextWindow: 4096, maxTokens: 1024 }}],
@@ -58,7 +59,7 @@ const lookup = defineTool({{
     return {{ output: [{{ type: "text", text: await res.text() }}] }};
   }},
 }});
-export const E = defineExtension({{ name: "toolext", tools: [lookup] }});
+export default definePiDroidExtension({{ name: "toolext", tools: [lookup], providers: [provider] }});
 "#
     );
     let mut snap = common::inline("toolext", &source);

@@ -1,0 +1,7 @@
+{
+  "name": "top-slot",
+  "version": "1.0.0",
+  "description": "A status segment set while the module loads, as PiDroid 2.4.0 took one.",
+  "type": "module",
+  "pidroid": { "extensions": ["./index.ts"], "test": "./test.ts" }
+}

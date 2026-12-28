@@ -1,0 +1,300 @@
+//! Extensions written for an older PiDroid (spec
+//! docs/superpowers/specs/2026-12-27-extension-objects-design.md §4.5): one that registers by
+//! calls or named exports is turned off with a notice saying to have it updated, never loaded
+//! with parts missing, and the assistant can rewrite it. A tool-only one keeps working.
+//! `fixtures/ext/oldstyle-2.4.0/` holds extensions as PiDroid 2.4.0 took them.
+
+use crate::common;
+
+use common::{install, script, test_config, tool_calls_sse, within};
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::datadir::DataDir;
+use pidroid_core::ext::{read_draft, ExtensionStore, ExtensionVersion, Snapshot};
+use pidroid_core::policy::PolicyStore;
+use pidroid_core::runtime::Message;
+use pidroid_core::ui::api::types::UiInbox;
+use pidroid_core::ui_slots::SlotEntry;
+use pidroid_core::waker::RecordingPlatform;
+use serde_json::{json, Value};
+use test_support::ScriptedServer;
+
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+/// The extensions of `fixtures/ext/oldstyle-2.4.0/`, one for each old form.
+const OLD: [&str; 4] = ["plan-notes", "provider", "permissions", "top-slot"];
+
+fn reason(name: &str) -> String {
+    format!("{name} was written for an older PiDroid. Ask the assistant to update it.")
+}
+
+fn fixture(path: &str) -> Snapshot {
+    read_draft(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ext")
+            .join(path),
+    )
+    .unwrap()
+}
+
+fn old(name: &str) -> Snapshot {
+    fixture(&format!("oldstyle-2.4.0/{name}"))
+}
+
+/// Installs `snaps` active, as tested before an app update: under an earlier build's tests
+/// stamp.
+fn installed_before_update(dir: &Path, snaps: &[Snapshot]) {
+    install(dir, snaps);
+    let data = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+    let store = ExtensionStore::new(data, policy).unwrap();
+    for v in store.versions().unwrap() {
+        store.set_tests_stamp(&v.name, &v.version, "old").unwrap();
+    }
+}
+
+/// An app over `dir` whose re-test pass has finished, with `turns` as the model's answers.
+async fn running(dir: &Path, turns: Vec<String>) -> (Arc<App>, ScriptedServer) {
+    let scripts = turns.iter().map(|t| script(t)).collect();
+    let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+    let app = App::new(AppConfig::new(
+        test_config(dir, &server.origin()),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    within(
+        "the re-tests",
+        app.with_agent(async |a| a.debug_retests_done().await),
+    )
+    .await
+    .unwrap();
+    (app, server)
+}
+
+async fn versions(app: &App) -> Vec<ExtensionVersion> {
+    app.with_agent(async |a| a.extensions().versions().unwrap())
+        .await
+        .unwrap()
+}
+
+async fn tool_results(app: &App) -> Vec<String> {
+    let out = app
+        .with_agent(async |a| a.debug_call("agent", "debugToolResults", "[]").await)
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
+async fn inbox_until(app: &App, ok: impl Fn(&UiInbox) -> bool) -> Arc<UiInbox> {
+    let mut rx = app.watch_inbox();
+    let seen = within("the Inbox", rx.wait_for(|i| ok(i)))
+        .await
+        .unwrap()
+        .clone();
+    seen
+}
+
+/// `ext_edit` as `edit_extension` calls it.
+async fn edit(app: &App, name: &str) -> Result<Value, String> {
+    let args = json!({"name": name, "ext": "extension-install", "replace": true});
+    app.with_agent(async |a| {
+        a.debug_host_call("ext_edit", Message::json(args.to_string()))
+            .await
+            .map(|m| serde_json::from_str(&m.json).unwrap())
+    })
+    .await
+    .unwrap()
+}
+
+fn draft(dir: &Path, name: &str) -> PathBuf {
+    dir.join("vfs/workspace/ext-drafts").join(name)
+}
+
+/// Writes the bundled example `plan-notes`, at `version`, over its draft.
+fn write_new_plan_notes(dir: &Path, version: &str) {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../runtime-js/agent-docs/examples/extensions/plan-notes");
+    let draft = draft(dir, "plan-notes");
+    std::fs::create_dir_all(&draft).unwrap();
+    for file in ["package.json", "index.ts", "test.ts"] {
+        let text = std::fs::read_to_string(example.join(file)).unwrap();
+        let text = text.replace(
+            r#""version": "1.0.0""#,
+            &format!(r#""version": "{version}""#),
+        );
+        std::fs::write(draft.join(file), text).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_style_extensions_are_turned_off_after_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut snaps: Vec<Snapshot> = OLD.iter().map(|n| old(n)).collect();
+    snaps.push(fixture("greeter"));
+    installed_before_update(dir.path(), &snaps);
+    let greet = tool_calls_sse(&[(
+        "greet",
+        json!({"name": "Ada", "path": "/workspace/hello.txt"}),
+    )]);
+    let (app, _server) = running(dir.path(), vec![greet, HELLO.to_string()]).await;
+
+    let versions = versions(&app).await;
+    for name in OLD {
+        let v = versions.iter().find(|v| v.name == name).unwrap();
+        assert!(!v.active, "{name}");
+        assert_eq!(
+            v.load_error.as_deref(),
+            Some(reason(name).as_str()),
+            "{name}"
+        );
+    }
+    let inbox = inbox_until(&app, |i| i.notices.len() == OLD.len()).await;
+    for name in OLD {
+        let notice = inbox.notices.iter().find(|n| n.body == reason(name));
+        let notice = notice.unwrap_or_else(|| panic!("no notice for {name}: {inbox:?}"));
+        assert_eq!(notice.title, "An extension was turned off");
+    }
+    // The tool-only one is on, and its tool runs.
+    let greeter = versions.iter().find(|v| v.name == "greeter").unwrap();
+    assert!(
+        greeter.active && greeter.load_error.is_none(),
+        "{greeter:?}"
+    );
+    within("greet", app.submit_text("greet Ada", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(tool_results(&app).await.pop().unwrap(), "Hello, Ada!");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
+    let dir = tempfile::tempdir().unwrap();
+    installed_before_update(dir.path(), &[old("plan-notes")]);
+    let propose = tool_calls_sse(&[("propose_extension", json!({"name": "plan-notes"}))]);
+    let (app, _server) = running(dir.path(), vec![propose, HELLO.to_string()]).await;
+
+    // Off, and still editable: the draft is what was installed.
+    assert_eq!(edit(&app, "plan-notes").await.unwrap()["version"], "1.0.0");
+    assert_eq!(
+        read_draft(&draft(dir.path(), "plan-notes")).unwrap(),
+        old("plan-notes")
+    );
+    write_new_plan_notes(dir.path(), "1.1.0");
+    within("propose", app.submit_text("update it", vec![]))
+        .await
+        .unwrap();
+    let inbox = inbox_until(&app, |i| i.extensions.len() == 1).await;
+    within(
+        "approve",
+        app.answer_extension_proposal(inbox.extensions[0].id.clone(), true),
+    )
+    .await
+    .unwrap();
+    let versions = versions(&app).await;
+    let new = versions.iter().find(|v| v.version == "1.1.0").unwrap();
+    assert!(new.active && new.load_error.is_none(), "{new:?}");
+    within("the command list", async {
+        while !app.commands().iter().any(|c| c.id == "plan-notes/plan") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    // Turned off by the user, it is theirs to turn on again: the older, marked version is not
+    // edited in its place.
+    within("off", app.set_extension_active("plan-notes".into(), None))
+        .await
+        .unwrap();
+    let err = edit(&app, "plan-notes").await.unwrap_err();
+    assert!(err.starts_with("plan-notes is turned off"), "{err}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The sandbox refuses each old form, so a proposal never makes a card for one, and the agent
+/// is told which field to use.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_in_the_old_style_fails_its_tests_naming_the_field() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in OLD {
+        let draft = draft(dir.path(), name);
+        std::fs::create_dir_all(&draft).unwrap();
+        for (file, bytes) in &old(name).files {
+            std::fs::write(draft.join(file), bytes).unwrap();
+        }
+    }
+    let calls: Vec<_> = OLD
+        .iter()
+        .map(|name| ("propose_extension", json!({"name": name})))
+        .collect();
+    let (app, _server) = running(dir.path(), vec![tool_calls_sse(&calls), HELLO.to_string()]).await;
+    within("propose", app.submit_text("propose them", vec![]))
+        .await
+        .unwrap();
+    let results = tool_results(&app).await;
+    // The calls run side by side, so their results come in any order: one names each field.
+    let fields = ["`commands`", "`providers`", "`permissions`", "`slots`"];
+    assert_eq!(results.len(), fields.len(), "{results:?}");
+    for field in fields {
+        let named = results
+            .iter()
+            .filter(|r| r.contains("old-style extension: ") && r.contains(field))
+            .count();
+        assert_eq!(named, 1, "{field}: {results:?}");
+    }
+    for result in &results {
+        assert!(result.contains("so nothing was proposed"), "{result}");
+    }
+    assert!(app.watch_inbox().borrow().extensions.is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// An installed extension's object gives its commands and the surfaces every conversation
+/// shows; a version whose module fails to load sets none.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installed_object_loads_with_its_commands_and_slots() {
+    let object = |name: &str, tail: &str| {
+        common::inline(
+            name,
+            &format!(
+                r#"import {{ definePiDroidExtension }} from "pidroid:extension";
+export default definePiDroidExtension({{
+  name: "{name}",
+  commands: {{ check: {{ description: "Check", handler: async () => {{}} }} }},
+  slots: [{{ slot: "status", key: "seg", surface: {{ components: [{{ id: "root", component: "Text", text: "{name}" }}] }} }}],
+}});
+{tail}
+"#
+            ),
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    install(
+        dir.path(),
+        &[
+            object("battery", ""),
+            object("broken", r#"throw new Error("boom at load");"#),
+        ],
+    );
+    let (app, _server) = running(dir.path(), vec![]).await;
+    within("the command list", async {
+        while app.commands().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let ids: Vec<String> = app.commands().into_iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["battery/check"]);
+    let entries: Vec<SlotEntry> = app
+        .with_agent(async |a| a.debug_surfaces().slots_for("1", &[]).unwrap())
+        .await
+        .unwrap();
+    let of = |name: &str| entries.iter().find(|e| e.ext == name);
+    assert_eq!(of("battery").unwrap().components[0]["text"], "battery");
+    assert!(of("broken").is_none(), "{entries:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

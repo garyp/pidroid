@@ -5912,24 +5912,14 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         Err(e) => Err(e),
     };
     let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
-    let name = v.name.clone();
-    // Known from the moment its modules evaluate, so `pidroid:ui` calls made at load (a top-level
-    // `setSlot`) are attributed to it ([`KnownExtensions::check`]); forgotten again unless the
+    // Known from the moment its modules evaluate, so host calls made while it loads (its declared
+    // `slots`) are attributed to it ([`KnownExtensions::check`]); forgotten again unless the
     // load succeeds. A name already known (another version of it is loaded) stays known.
     let newly_known = !settings.known.contains(&v.name);
     if newly_known {
         settings.known.insert(&v.name);
     }
     let loaded = tokio::time::timeout(left, async move {
-        // The `pidroid:ui` handlers an earlier version of this extension set in this runtime are
-        // dropped first: the new version's modules set their own as they evaluate, and one that
-        // sets none must not keep the old version's.
-        rt.call(
-            MODULE,
-            "forgetExtensionUi",
-            Message::json(json!([name]).to_string()),
-        )
-        .await?;
         rt.load_module(
             &install,
             source.map_err(RuntimeError::Js)?,
@@ -5975,7 +5965,11 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             }
         }
         // Code that ran before the error (timers it set) stays until the runtime restarts.
-        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(failed_to_load(&e)),
+        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(if e.contains(OLD_STYLE_MARK) {
+            old_style_reason(&v.name)
+        } else {
+            failed_to_load(&e)
+        }),
         Ok(Err(e)) => Loaded::Stopped(e),
         Err(_) => Loaded::TimedOut,
     };
@@ -6034,6 +6028,15 @@ impl Warning {
     }
 }
 
+/// What the runtime's and the sandbox's errors say of an extension written for an older PiDroid
+/// (`OLD_STYLE_MARK` in runtime-js/src/pidroid/ui.ts).
+const OLD_STYLE_MARK: &str = "old-style extension: ";
+
+/// Why installed extension `name`, written for an older PiDroid, is off.
+pub(crate) fn old_style_reason(name: &str) -> String {
+    format!("{name} was written for an older PiDroid. Ask the assistant to update it.")
+}
+
 /// Why an installed extension named like one of this build's built-ins stays off.
 fn name_taken(name: &str) -> String {
     format!(
@@ -6063,7 +6066,8 @@ enum NotPassed {
 
 /// Re-runs stale version `v`'s tests in the sandbox ([`ExtTests::run`]) after checking its pin
 /// (the caller records a pass, [`record_passed`]). A failure's reason is `prefix: <case>:
-/// <error>` (the first failing case) or `prefix: <error>`, cleaned as [`ext_error_text`].
+/// <error>` (the first failing case) or `prefix: <error>`, cleaned as [`ext_error_text`]; for a
+/// version written for an older PiDroid it is [`old_style_reason`].
 async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Result<(), NotPassed> {
     let t0 = Instant::now();
     let ext = settings.extensions.clone();
@@ -6081,12 +6085,15 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
     let outcome = match settings.tests.run(&snap).await {
         Ok(report) if report.ok() => Ok(()),
         Ok(report) => Err(NotPassed::Failed(match report.failed.first() {
+            Some((_, error)) if error.contains(OLD_STYLE_MARK) => old_style_reason(&v.name),
             Some((case, error)) => ext_error_text(&format!("{prefix}: {case}: {error}")),
             None => ext_error_text(&format!("{prefix}: no test passed")),
         })),
-        Err(TestError::Failed(e)) => {
-            Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}"))))
-        }
+        Err(TestError::Failed(e)) => Err(NotPassed::Failed(if e.contains(OLD_STYLE_MARK) {
+            old_style_reason(&v.name)
+        } else {
+            ext_error_text(&format!("{prefix}: {e}"))
+        })),
         // A converter that keeps crashing is not the version's fault (fix wave M4).
         Err(TestError::Unavailable(e) | TestError::ConverterFailed(e)) => {
             Err(NotPassed::Unavailable(e))
@@ -6452,7 +6459,11 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
     {
         log::error!(target: "pidroid::agent", "recording the load error of {} {}: {e}", v.name, v.version);
     }
-    let detail = json!({"name": v.name, "version": v.version, "reason": reason});
+    let mut detail = json!({"name": v.name, "version": v.version, "reason": reason});
+    // The reason says it all: the Inbox shows it alone.
+    if reason == old_style_reason(&v.name) {
+        detail["oldStyle"] = true.into();
+    }
     if let Err(e) = settings
         .policy
         .add_notice(NoticeKind::ExtensionFailed, detail)

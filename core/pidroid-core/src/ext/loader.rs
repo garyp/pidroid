@@ -8,13 +8,18 @@
 //! ext:<name>@<version>/<path>    a file of an installed version (transpiled JS)
 //! install:<name>@<version>       generated: imports the entries, exports install(caps)
 //! pidroid:<m>@<name>             generated: export const { <keys> } = pidroidBind("<m>", "<name>")
+//! pidroid:ui@<name>@<version>    the same for `pidroid:ui`, whose instance belongs to one version:
+//!                                pidroidBind("ui", "<name>", "<version>")
 //! <spec>                         generated per import-map spec: re-exports virtualModules["<spec>"]
 //! ```
 //!
 //! A sandbox test run ([`ExtModules::sandbox`], plan 2b Task 5) has no `install:` module; it adds:
 //!
 //! ```text
-//! test:<name>@<version>          generated: imports the test file, exports run() = runTests()
+//! check:<name>@<version>         generated: imports the entries and refuses a version written for an
+//!                                older PiDroid (checkExtensionStyle)
+//! test:<name>@<version>          generated: imports the check and then the test file, exports
+//!                                run() = runTests()
 //! <test spec>                    generated per import-map `test` spec (vitest, pi-ai's test helpers):
 //!                                re-exports testModules["<spec>"]
 //! pidroid:<m>@<name>             generated: export const { <keys> } = pidroidMock("<m>", "<name>")
@@ -195,7 +200,7 @@ impl ExtModules {
 
     /// Adds `p` (in a [`sandbox`](Self::sandbox) source) and returns `test:<name>@<version>`, a
     /// generated module
-    /// `import { runTests } from "agent"; import "ext:<key>/<test>"; export function run() { return runTests(); }`.
+    /// `import { runTests } from "agent"; import "check:<key>"; import "ext:<key>/<test>"; export function run() { return runTests(); }`.
     /// Err (naming the file) if `test` is not a .ts, .js or .mjs file of `p`.
     pub fn add_test(&self, mut p: Prepared, test: &str) -> Result<String, String> {
         if !self.sandbox {
@@ -251,18 +256,27 @@ impl ExtModules {
         self.lock().values().any(|v| v.name == name)
     }
 
-    /// The module `install:<key>` (key `<name>@<version>`).
-    fn install_source(&self, key: &str) -> Option<String> {
-        let v = self.version(key)?;
-        let q = |s: &str| serde_json::to_string(s).expect("a string serializes");
-        let mut src = String::from("import { installExtension } from \"agent\";\n");
+    /// The imports of `v`'s entries (`e0`, `e1`, …) from a generated module, after importing
+    /// `from_agent` from the bundle, and the list of them.
+    fn import_entries(key: &str, v: &Version, from_agent: &str) -> (String, String) {
+        let mut src = format!("import {{ {from_agent} }} from \"agent\";\n");
         for (i, e) in v.entries.iter().enumerate() {
-            src += &format!("import * as e{i} from {};\n", q(&format!("ext:{key}/{e}")));
+            let path =
+                serde_json::to_string(&format!("ext:{key}/{e}")).expect("a string serializes");
+            src += &format!("import * as e{i} from {path};\n");
         }
         let list = (0..v.entries.len())
             .map(|i| format!("e{i}"))
             .collect::<Vec<_>>()
             .join(", ");
+        (src, list)
+    }
+
+    /// The module `install:<key>` (key `<name>@<version>`).
+    fn install_source(&self, key: &str) -> Option<String> {
+        let v = self.version(key)?;
+        let q = |s: &str| serde_json::to_string(s).expect("a string serializes");
+        let (mut src, list) = Self::import_entries(key, &v, "installExtension");
         src += &format!(
             "export function install(capabilities) {{ return installExtension({}, {}, [{list}], capabilities, {}, {}); }}\n",
             q(&v.name),
@@ -273,12 +287,26 @@ impl ExtModules {
         Some(src)
     }
 
+    /// The module `check:<key>` (key `<name>@<version>`).
+    fn check_source(&self, key: &str) -> Option<String> {
+        let v = self.version(key)?;
+        let q = |s: &str| serde_json::to_string(s).expect("a string serializes");
+        let (mut src, list) = Self::import_entries(key, &v, "checkExtensionStyle");
+        src += &format!(
+            "checkExtensionStyle({}, {}, [{list}]);\n",
+            q(&v.name),
+            q(&v.version)
+        );
+        Some(src)
+    }
+
     /// The module `test:<key>` (key `<name>@<version>`).
     fn test_source(&self, key: &str) -> Option<String> {
         let test = self.version(key)?.test.clone()?;
         let q = serde_json::to_string(&format!("ext:{key}/{test}")).expect("a string serializes");
+        let check = serde_json::to_string(&format!("check:{key}")).expect("a string serializes");
         Some(format!(
-            "import {{ runTests }} from \"agent\";\nimport {q};\nexport function run() {{ return runTests(); }}\n"
+            "import {{ runTests }} from \"agent\";\nimport {check};\nimport {q};\nexport function run() {{ return runTests(); }}\n"
         ))
     }
 
@@ -297,9 +325,17 @@ fn split_ext(module: &str) -> Option<(&str, &str)> {
         .then(|| (&module[4..4 + name.len() + 1 + version.len()], path))
 }
 
-/// `pidroid:<m>@<name>` split into `(<m>, <name>)`.
-fn split_pidroid(module: &str) -> Option<(&str, &str)> {
-    module.strip_prefix("pidroid:")?.split_once('@')
+/// The `pidroid:*` module whose instances belong to one version of an extension.
+const UI: &str = "ui";
+
+/// `pidroid:<m>@<name>` split into `(<m>, <name>, None)`, and `pidroid:ui@<name>@<version>`
+/// into `("ui", <name>, Some(<version>))`.
+fn split_pidroid(module: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (m, rest) = module.strip_prefix("pidroid:")?.split_once('@')?;
+    Some(match rest.split_once('@') {
+        Some((name, version)) if m == UI => (m, name, Some(version)),
+        _ => (m, rest, None),
+    })
 }
 
 /// The snapshot path `spec` (`./…` or `../…`) names from the file at `from`; `None` if it climbs
@@ -340,7 +376,13 @@ impl ModuleSource for ExtModules {
             }
             if let Some(m) = name.strip_prefix("pidroid:") {
                 if map.pidroid.contains_key(m) {
-                    return Ok(format!("pidroid:{m}@{}", v.name));
+                    // `ui` tells a version that is still loading from one that runs, so each
+                    // version has its own. The sandbox's mocks are by name.
+                    return Ok(if m == UI && !self.sandbox {
+                        format!("pidroid:{m}@{}@{}", v.name, v.version)
+                    } else {
+                        format!("pidroid:{m}@{}", v.name)
+                    });
                 }
             }
             return Err(format!(
@@ -348,7 +390,11 @@ impl ModuleSource for ExtModules {
                 available(self.sandbox)
             ));
         }
-        if let Some(key) = base.strip_prefix("install:") {
+        // The modules that import a version's entries: its install, and the sandbox's check.
+        if let Some(key) = base
+            .strip_prefix("install:")
+            .or_else(|| base.strip_prefix("check:").filter(|_| self.sandbox))
+        {
             if let Some(v) = self.version(key) {
                 let entry = name
                     .strip_prefix("ext:")
@@ -362,7 +408,10 @@ impl ModuleSource for ExtModules {
         }
         if let Some(key) = base.strip_prefix("test:").filter(|_| self.sandbox) {
             if let Some(test) = self.version(key).and_then(|v| v.test.clone()) {
-                if name == "agent" || name == format!("ext:{key}/{test}") {
+                if name == "agent"
+                    || name == format!("check:{key}")
+                    || name == format!("ext:{key}/{test}")
+                {
                     return Ok(name.to_string());
                 }
             }
@@ -371,7 +420,7 @@ impl ModuleSource for ExtModules {
         let generated = map.specs.contains_key(base)
             || self.is_test_spec(base)
             || split_pidroid(base)
-                .is_some_and(|(m, n)| map.pidroid.contains_key(m) && self.has_name(n));
+                .is_some_and(|(m, n, _)| map.pidroid.contains_key(m) && self.has_name(n));
         if generated && name == "agent" {
             return Ok(name.to_string());
         }
@@ -400,11 +449,15 @@ impl ExtModules {
             if let Some(src) = self.install_source(key) {
                 return Ok(src);
             }
+        } else if let Some(key) = name.strip_prefix("check:").filter(|_| self.sandbox) {
+            if let Some(src) = self.check_source(key) {
+                return Ok(src);
+            }
         } else if let Some(key) = name.strip_prefix("test:").filter(|_| self.sandbox) {
             if let Some(src) = self.test_source(key) {
                 return Ok(src);
             }
-        } else if let Some((m, ext)) = split_pidroid(name) {
+        } else if let Some((m, ext, version)) = split_pidroid(name) {
             if let Some(keys) = map.pidroid.get(m).filter(|_| self.has_name(ext)) {
                 // The sandbox gets the mock, which makes no host call.
                 let bind = if self.sandbox {
@@ -412,11 +465,15 @@ impl ExtModules {
                 } else {
                     "pidroidBind"
                 };
+                let args = [Some(m), Some(ext), version]
+                    .into_iter()
+                    .flatten()
+                    .map(|s| serde_json::to_string(s).expect("a string serializes"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return Ok(format!(
-                    "import {{ {bind} }} from \"agent\";\nexport const {{ {} }} = {bind}({}, {});\n",
+                    "import {{ {bind} }} from \"agent\";\nexport const {{ {} }} = {bind}({args});\n",
                     keys.join(", "),
-                    serde_json::to_string(m).expect("a string serializes"),
-                    serde_json::to_string(ext).expect("a string serializes"),
                 ));
             }
         } else if let Some(names) = map.specs.get(name) {
@@ -928,8 +985,22 @@ mod tests {
         let run = m.source("test:greeter@1.0.0").unwrap();
         assert_eq!(
             run,
-            "import { runTests } from \"agent\";\nimport \"ext:greeter@1.0.0/test.ts\";\nexport function run() { return runTests(); }\n"
+            "import { runTests } from \"agent\";\nimport \"check:greeter@1.0.0\";\nimport \"ext:greeter@1.0.0/test.ts\";\nexport function run() { return runTests(); }\n"
         );
+        // The check the test imports first, which only the sandbox has.
+        assert_eq!(
+            m.source("check:greeter@1.0.0").unwrap(),
+            "import { checkExtensionStyle } from \"agent\";\nimport * as e0 from \"ext:greeter@1.0.0/index.ts\";\ncheckExtensionStyle(\"greeter\", \"1.0.0\", [e0]);\n"
+        );
+        assert_eq!(
+            m.resolve("check:greeter@1.0.0", "ext:greeter@1.0.0/index.ts")
+                .unwrap(),
+            "ext:greeter@1.0.0/index.ts"
+        );
+        assert!(m
+            .resolve("check:greeter@1.0.0", "ext:greeter@1.0.0/test.ts")
+            .is_err());
+        assert!(agent.source("check:greeter@1.0.0").is_err());
         assert_eq!(m.resolve("test:greeter@1.0.0", "agent").unwrap(), "agent");
         assert_eq!(
             m.resolve("test:greeter@1.0.0", "ext:greeter@1.0.0/test.ts")

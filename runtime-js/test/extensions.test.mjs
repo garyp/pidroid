@@ -22,7 +22,8 @@ const m = await bundleAndImport(
     'export { bindCall, callOf, holdLease } from "./src/approvals.ts";\n' +
     'export { declarationOf } from "./src/approvals.ts";\n' +
     'export { definePiDroidExtension } from "./src/pidroid/extension.ts";\n' +
-    'export { actionHandlerOf, commandHandlerOf } from "./src/pidroid/ui.ts";\n' +
+    'export { actionHandlerOf, bind, commandHandlerOf, oldStyleUse } from "./src/pidroid/ui.ts";\n' +
+    'export { checkExtensionStyle, pidroidMock } from "./src/ext-test.ts";\n' +
     'export { ProviderSet } from "./src/providers.ts";\n' +
     'export { createProvider } from "@earendil-works/pi-ai/models";\n' +
     'export { envApiKeyAuth } from "@earendil-works/pi-ai";\n' +
@@ -666,10 +667,10 @@ test("a wrapper's override reaches the methods an object has of its own", async 
   }
 });
 
-test("install_extension_takes_computed_permissions_from_the_entry", async () => {
+test("install_extension_takes_computed_permissions_from_the_object", async () => {
   const registry = bootRegistry();
   const permissions = { fetch_it: { requests: ({ host }) => [{ verb: "read", path: `/net/https/com.example.${host}/`, args: { method: "GET", url: `https://${host}.example.com/` } }], says: () => "Fetch it" } };
-  const entry = { A: ext("calc", ["fetch_it"]), permissions };
+  const entry = { default: m.definePiDroidExtension({ name: "calc", tools: ext("calc", ["fetch_it"]).tools, permissions }) };
   await m.installExtension("calc", "1.0.0", [entry], {}, [], { fetch_it: ["net"] });
   const declaration = m.declarationOf("fetch_it");
   assert.deepEqual((await declaration.declare({ host: "api" }, "/workspace", "2")).map(r => r.args.url), ["https://api.example.com/"]);
@@ -804,4 +805,116 @@ test("values_also_exported_by_name_are_taken_once", async () => {
   await m.installExtension("twice", "1.0.0", [{ default: object, permissions }], {}, [], { t_one: [] });
   assert.ok(m.declarationOf("t_one"));
   m.uninstallExtension("twice");
+});
+
+/** A host that takes commands, slots and slot sets, and records the slot sets. */
+function uiHost() {
+  const sets = [];
+  useHost({
+    ui_commands: async () => ["{}", []],
+    ui_slots_declare: async () => ["null", []],
+    ui_slot_set: async json => (sets.push(JSON.parse(json)), ["null", []]),
+  });
+  return sets;
+}
+
+/** An entry exporting a plain extension `name`, as old-style code does. */
+const plain = name => ({ [name]: ext(name, []) });
+const OLD = /old-style extension: /;
+
+test("old_calls_refuse_even_when_caught", async () => {
+  const registry = bootRegistry();
+  uiHost();
+  for (const [name, call, field] of [
+    ["caught-command", ui => ui.registerCommand("x", command(async () => {})), /`commands`/],
+    ["caught-tap", ui => ui.onAction(async () => {}), /`onAction`/],
+  ]) {
+    const ui = m.bind(name, "1.0.0");
+    assert.throws(() => call(ui), e => OLD.test(e.message) && field.test(e.message));
+    await assert.rejects(() => m.installExtension(name, "1.0.0", [plain(name)], {}), field);
+    assert.equal(registry.snapshot().extension(name), undefined);
+    // Only the version that called is refused.
+    await m.installExtension(name, "2.0.0", [plain(name)], {});
+    m.uninstallExtension(name);
+  }
+  useHost({});
+});
+
+test("namespace_optional_call_is_refused", async () => {
+  bootRegistry();
+  uiHost();
+  const ui = m.bind("optional", "1.0.0");
+  // `import * as ui` then `ui.onAction?.(f)`: the export is there, so the call is made.
+  assert.throws(() => ui.onAction?.(async () => {}), OLD);
+  assert.equal(m.actionHandlerOf("optional"), undefined);
+  await assert.rejects(() => m.installExtension("optional", "1.0.0", [plain("optional")], {}), OLD);
+  useHost({});
+});
+
+test("top_level_setSlot_is_refused_and_names_slots", async () => {
+  bootRegistry();
+  const sets = uiHost();
+  const ui = m.bind("toppy", "1.0.0");
+  // Refused before any promise, so a module that does not await it still fails or is recorded.
+  assert.throws(() => ui.setSlot("status", "k", undefined), /^Error: old-style extension: .*`slots`/);
+  await assert.rejects(() => m.installExtension("toppy", "1.0.0", [plain("toppy")], {}), /`slots`/);
+  assert.equal(sets.length, 0);
+  useHost({});
+});
+
+test("sealed_older_version_may_setSlot_while_a_new_one_loads", async () => {
+  bootRegistry();
+  const sets = uiHost();
+  const old = m.bind("sealed", "1.0.0");
+  await m.installExtension("sealed", "1.0.0", [plain("sealed")], {});
+  const next = m.bind("sealed", "2.0.0");
+  await old.setSlot("status", "k", undefined);
+  assert.equal(sets.length, 1);
+  await m.installExtension("sealed", "2.0.0", [plain("sealed")], {});
+  await next.setSlot("status", "k", undefined);
+  assert.equal(sets.length, 2);
+  m.uninstallExtension("sealed");
+  useHost({});
+});
+
+test("same_value_exported_by_name_is_accepted", async () => {
+  bootRegistry();
+  const set = new m.ProviderSet();
+  m.bindProviders(set);
+  const provider = m.createProvider({ id: "ext-b", name: "B", baseUrl: "https://enclave.example", auth: { apiKey: m.envApiKeyAuth("ext-b", ["UNUSED_KEY"]) }, models: [], api: { stream: () => {}, streamSimple: () => {} } });
+  const permissions = { b_one: { requests: () => [] } };
+  const object = m.definePiDroidExtension({ name: "both", tools: ext("both", ["b_one"]).tools, providers: [provider], permissions });
+  const entry = { default: object, provider, permissions };
+  m.checkExtensionStyle("both", "1.0.0", [entry]);
+  await m.installExtension("both", "1.0.0", [entry], {}, ["ext-b"], { b_one: [] });
+  m.uninstallExtension("both");
+});
+
+test("named_provider_alone_is_refused", async () => {
+  bootRegistry();
+  const provider = m.createProvider({ id: "ext-c", name: "C", baseUrl: "https://enclave.example", auth: { apiKey: m.envApiKeyAuth("ext-c", ["UNUSED_KEY"]) }, models: [], api: { stream: () => {}, streamSimple: () => {} } });
+  for (const [entry, field] of [
+    [{ ...plain("named-p"), provider }, /`providers`/],
+    [{ ...plain("named-p"), permissions: {} }, /`permissions`/],
+    [{ default: m.definePiDroidExtension({ name: "named-p", permissions: {} }), permissions: {} }, /`permissions`/],
+  ]) {
+    assert.throws(() => m.checkExtensionStyle("named-p", "1.0.0", [entry]), field);
+    await assert.rejects(() => m.installExtension("named-p", "1.0.0", [entry], {}, ["ext-c"]), field);
+  }
+});
+
+test("the_sandbox_check_finds_calls_on_the_mocks", () => {
+  m.checkExtensionStyle("quiet", "1.0.0", [plain("quiet")]);
+  m.pidroidMock("ui", "noisy").setSlot("status", "k", undefined);
+  assert.throws(() => m.checkExtensionStyle("noisy", "1.0.0", [plain("noisy")]), /`slots`/);
+  assert.throws(() => m.pidroidMock("ui", "caller").registerCommand("x", {}), OLD);
+  assert.throws(() => m.checkExtensionStyle("caller", "1.0.0", [plain("caller")]), /`commands`/);
+});
+
+test("an_unrelated_named_export_with_an_extension_member_is_ignored", async () => {
+  const registry = bootRegistry();
+  const lookalike = { extension: { name: "other" } };
+  await m.installExtension("tooly", "1.0.0", [{ default: ext("tooly", ["t_tooly"]), config: lookalike }], {});
+  assert.ok(registry.snapshot().extension("tooly"));
+  m.uninstallExtension("tooly");
 });

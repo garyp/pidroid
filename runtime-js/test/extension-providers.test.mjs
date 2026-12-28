@@ -25,6 +25,7 @@ const m = await bundleAndImport(
     'export { createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";\n' +
     'export { envApiKeyAuth } from "@earendil-works/pi-ai";\n' +
     'export { createProvider } from "@earendil-works/pi-ai/models";\n' +
+    'export { definePiDroidExtension } from "./src/pidroid/extension.ts";\n' +
     'export { obj } from "@earendil-works/pi-schema";\n',
 );
 
@@ -42,8 +43,9 @@ function provider(id, { name = id, modelProvider = id, modelId = "m1" } = {}) {
 }
 
 const extension = name => m.defineExtension({ name, tools: [] });
-const entryNamed = (name, id, opts) => ({ default: extension(name), p: provider(id, opts) });
-const entry = (name, ...ids) => ({ default: extension(name), ...Object.fromEntries(ids.map((id, i) => [`p${i}`, provider(id)])) });
+const giving = (name, providers) => ({ default: m.definePiDroidExtension({ name, providers }) });
+const entryNamed = (name, id, opts) => giving(name, [provider(id, opts)]);
+const entry = (name, ...ids) => giving(name, ids.map(id => provider(id)));
 const listed = (id, ext, extra = {}) => ({ id, kind: "extension", ext, name: id, ...extra });
 
 /** A booted registry and provider set. */
@@ -243,7 +245,7 @@ test("registering_an_extension_provider_refreshes_it_once", async () => {
   const refreshes = countRefreshes(set);
   set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
   assert.deepEqual(refreshes, [], "nothing offered yet");
-  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await m.installExtension("demo", "1.0.0", [giving("demo", [p])], {}, ["ext-dyn"]);
   assert.deepEqual(refreshes, [["ext-dyn"]]);
   await set.refreshSettled("ext-dyn", 5000);
   assert.equal(calls.n, 1);
@@ -304,7 +306,7 @@ test("refresh_settled_waits_for_the_list_within_a_bound", async () => {
     return [["ext-dyn", "late"]];
   });
   set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
-  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await m.installExtension("demo", "1.0.0", [giving("demo", [p])], {}, ["ext-dyn"]);
   // The boot race: the model is not listed yet.
   assert.equal(set.models.getModel("ext-dyn", "late"), undefined);
   const started = Date.now();
@@ -327,7 +329,7 @@ test("refresh_now_fetches_the_list_again_and_reports_a_failure", async () => {
     return n === 1 ? [["ext-dyn", "a"]] : [["ext-dyn", "a"], ["ext-dyn", "b"]];
   });
   set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
-  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await m.installExtension("demo", "1.0.0", [giving("demo", [p])], {}, ["ext-dyn"]);
   await set.refreshSettled("ext-dyn", 5000);
   assert.deepEqual(modelIds(set), ["ext-dyn/a"]);
   // An explicit refresh asks again, and has the new list when it resolves.
@@ -350,7 +352,7 @@ test("a_refresh_superseded_by_another_is_not_an_error", async () => {
     return n === 1 ? [["ext-dyn", "a"]] : [["ext-dyn", "a"], ["ext-dyn", "b"]];
   });
   set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
-  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  await m.installExtension("demo", "1.0.0", [giving("demo", [p])], {}, ["ext-dyn"]);
   await set.refreshSettled("ext-dyn", 5000);
   // Two taps in a row: both resolve, and the list is the newer one's.
   await Promise.all([set.refreshNow("ext-dyn"), set.refreshNow("ext-dyn")]);
@@ -361,14 +363,14 @@ test("refreshable_lists_the_providers_with_a_dynamic_list", async () => {
   const { set } = boot();
   const { p } = dynamic("ext-dyn", async () => [["ext-dyn", "a"]]);
   set.apply([listed("ext-dyn", "demo"), listed("ext-static", "demo")]);
-  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }, { default: extension("demo"), p: provider("ext-static") }], {}, ["ext-dyn", "ext-static"]);
+  await m.installExtension("demo", "1.0.0", [giving("demo", [p, provider("ext-static")])], {}, ["ext-dyn", "ext-static"]);
   assert.deepEqual(set.refreshable(), ["ext-dyn"]);
 });
 
 test("refresh_now_refuses_a_provider_with_no_model_list", async () => {
   const { set } = boot();
   set.apply([listed("ext-static", "demo", { placeholder: KEY("ext-static") })]);
-  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p: provider("ext-static") }], {}, ["ext-static"]);
+  await m.installExtension("demo", "1.0.0", [giving("demo", [provider("ext-static")])], {}, ["ext-static"]);
   await assert.rejects(set.refreshNow("ext-static"), /^Error: invalid: ext-static has no model list to refresh/);
   await assert.rejects(set.refreshNow("ext-unknown"), /^Error: invalid: ext-unknown has no model list to refresh/);
 });
@@ -384,7 +386,7 @@ test("a_failed_refresh_is_logged_and_keeps_the_list", async () => {
   console.error = (...a) => logged.push(a.join(" "));
   try {
     set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
-    await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+    await m.installExtension("demo", "1.0.0", [giving("demo", [p])], {}, ["ext-dyn"]);
     await set.refreshSettled("ext-dyn", 5000);
     assert.deepEqual(logged, []);
     // A removed then re-added key refreshes, and that one fails.
@@ -415,7 +417,7 @@ test("keyless_extension_provider_resolves_its_auth", async () => {
     models: [model],
     api: { stream: () => { throw new Error("not called"); }, streamSimple: () => { throw new Error("not called"); } },
   });
-  await m.installExtension("demo", "1.0.0", [{ default: extension("demo"), keyless }], {}, [id]);
+  await m.installExtension("demo", "1.0.0", [giving("demo", [keyless])], {}, [id]);
   set.apply([listed(id, "demo")]);
   assert.deepEqual(modelIds(set), ["ext-free/m1"]);
   // No key is stored, and the provider still resolves: the fixed non-secret key, no Authorization header, and the tag.

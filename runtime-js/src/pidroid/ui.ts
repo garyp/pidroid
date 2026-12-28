@@ -7,10 +7,13 @@
 // Rust routes each tap to the extension that holds the tapped surface, and each command to the extension that has it,
 // and the runtime's `pidroid.ext-run` task (src/runs) calls the handler (spec
 // docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6). An extension gives its
-// commands and tap handler in its object (`definePiDroidExtension`), which the runtime registers (`setExtensionUi`);
-// `onAction` and `registerCommand` register them while a module loads, and count only where the object gives none of
-// its own. Rust clears an extension's handlers (`forgetExtensionUi`) before it loads a version of it. Whenever the
-// commands change, the whole list goes to Rust (`ui_commands`), which names them in the sheet.
+// commands and tap handler in its object (`definePiDroidExtension`), which the runtime registers (`setExtensionUi`).
+// Whenever the commands change, the whole list goes to Rust (`ui_commands`), which names them in the sheet.
+//
+// Extensions written for an older PiDroid register by calling `registerCommand` and `onAction`, or call `setSlot` while
+// their module loads (spec docs/superpowers/specs/2026-12-27-extension-objects-design.md §4). Those calls throw and are
+// recorded, so that such an extension is refused even when it catches the error. An installed extension's instance of
+// this module belongs to one version (`bind`), and may `setSlot` once that version has finished installing (`sealUi`).
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -141,15 +144,32 @@ export interface CommandSpec {
 export const COMMAND_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** The handlers of each extension's object. */
-const objectHandlers = new Map<string, { commands: Map<string, CommandSpec>; onAction?: ActionHandler }>();
-/** The `onAction` handler each extension registered while loading. */
-const actionHandlers = new Map<string, ActionHandler>();
-/** The commands each extension registered while loading, by name. */
-const commandHandlers = new Map<string, Map<string, CommandSpec>>();
+const handlers = new Map<string, { commands: Map<string, CommandSpec>; onAction?: ActionHandler }>();
 
-/** Extension `ext`'s commands, by name. */
-function commandsOf(ext: string): Map<string, CommandSpec> {
-  return new Map([...(commandHandlers.get(ext) ?? []), ...(objectHandlers.get(ext)?.commands ?? [])]);
+/** What starts the message of every refusal of an old-style extension; Rust looks for it (`agent.rs`). */
+export const OLD_STYLE_MARK = "old-style extension: ";
+
+/** What each binding, by `ext@version`, called of the old style. */
+const oldStyleUses = new Map<string, string>();
+/** The bindings, by `ext@version`, whose version has finished installing. */
+const sealed = new Set<string>();
+const bindingKey = (ext: string, version: string | undefined): string => `${ext}@${version ?? ""}`;
+
+/** What `ext`'s binding for `version` called of the old style, even if it caught the error. */
+export function oldStyleUse(ext: string, version?: string): string | undefined {
+  return oldStyleUses.get(bindingKey(ext, version));
+}
+
+/** Version `version` of `ext` finished installing: its `setSlot` calls are ones made while something runs. */
+export function sealUi(ext: string, version: string): void {
+  sealed.add(bindingKey(ext, version));
+}
+
+/** Records and throws the refusal of an old-style call by `ext`'s binding for `version`. */
+function refuseOldStyle(ext: string, version: string | undefined, what: string): never {
+  const message = OLD_STYLE_MARK + what;
+  oldStyleUses.set(bindingKey(ext, version), message);
+  throw new Error(message);
 }
 
 /** The command list Rust last took (`ui_commands`), as JSON; a report goes only when the list changed. */
@@ -158,13 +178,13 @@ let reportedCommands = "[]";
 const REPORT_RETRY_MS = [1_000, 10_000, 60_000];
 /** Failed reports since the last one Rust took. */
 let reportFailures = 0;
-/** A report is due at the end of the current job, so one module's registrations go in one report. */
+/** A report is due at the end of the current job, so changes made in one job go in one report. */
 let reportDue = false;
 
 /** Every registered command, by extension then name, as `ui_commands` takes them. */
 function commandList(): { ext: string; name: string; description: string }[] {
-  return [...new Set([...commandHandlers.keys(), ...objectHandlers.keys()])].flatMap(ext =>
-    [...commandsOf(ext)].map(([name, spec]) => ({ ext, name, description: spec.description })),
+  return [...handlers].flatMap(([ext, { commands }]) =>
+    [...commands].map(([name, spec]) => ({ ext, name, description: spec.description })),
   );
 }
 
@@ -195,12 +215,12 @@ function reportCommands(): void {
 
 /** Extension `ext`'s `onAction` handler, if it has one. */
 export function actionHandlerOf(ext: string): ActionHandler | undefined {
-  return objectHandlers.get(ext)?.onAction ?? actionHandlers.get(ext);
+  return handlers.get(ext)?.onAction;
 }
 
 /** Extension `ext`'s handler of command `command`, if it has one. */
 export function commandHandlerOf(ext: string, command: string): CommandHandler | undefined {
-  return commandsOf(ext).get(command)?.handler;
+  return handlers.get(ext)?.commands.get(command)?.handler;
 }
 
 /** One command of an extension, checked, as a copy of its own. */
@@ -225,25 +245,18 @@ export function checkCommands(ext: string, commands: unknown): Map<string, Comma
   return new Map(Object.entries(commands as Record<string, CommandSpec>).map(([name, spec]) => [name, checkCommand(name, spec)]));
 }
 
-/** Registers the commands and tap handler of extension `ext`'s object, replacing those of the object before. */
+/** Registers the commands and tap handler of extension `ext`'s object, replacing those of the version before. */
 export function setExtensionUi(ext: string, parts: { commands?: Record<string, CommandSpec>; onAction?: ActionHandler }): void {
   const commands = checkCommands(ext, parts.commands);
   const { onAction } = parts;
-  if (commands.size === 0 && onAction === undefined) objectHandlers.delete(ext);
-  else objectHandlers.set(ext, { commands, onAction });
+  if (commands.size === 0 && onAction === undefined) handlers.delete(ext);
+  else handlers.set(ext, { commands, onAction });
   reportCommands();
 }
 
 /** Forgets every handler of extension `ext`: it was uninstalled. */
 export function clearExtensionUi(ext: string): void {
-  forgetExtensionUi(ext);
-  if (objectHandlers.delete(ext)) reportCommands();
-}
-
-/** Forgets the handlers extension `ext` registered while loading: a version of it is about to load. */
-export function forgetExtensionUi(ext: string): void {
-  actionHandlers.delete(ext);
-  if (commandHandlers.delete(ext)) reportCommands();
+  if (handlers.delete(ext)) reportCommands();
 }
 
 /** An A2UI surface for a slot. `catalogId` defaults to `pidroid-app`, the app's superset catalog. */
@@ -253,7 +266,7 @@ export interface SlotSurface {
   catalogId?: string;
 }
 
-export function bind(ext: string): {
+export function bind(ext: string, version?: string): {
   /** The extension this instance is bound to. */
   readonly ext: string;
   /** A tool call's dialog (`ask`). */
@@ -283,26 +296,11 @@ export function bind(ext: string): {
     opts?: { conversationId?: string },
     context?: Context,
   ): Promise<void>;
-  /**
-   * Sets this extension's handler for taps on its slot surfaces, replacing any it set before. Each tap runs it once,
-   * in its own run: `action` is the tapped component's A2UI action (`name`, `context`) and the surface's `slot` and
-   * `key`. A handler that throws ends its run, and its error shows briefly in the app naming the extension.
-   */
-  onAction(handler: ActionHandler): void;
-  /**
-   * Registers command `name` (a lowercase letter, then up to 31 lowercase letters, digits and `-`), replacing one this
-   * extension registered under the same name. The composer's `/` sheet lists it with `description` under the
-   * Commands heading; when other extensions have a command of the same name, each of them shows with a suffix in
-   * extension load order, `/<name>:1`, `/<name>:2` (as Pi numbers them). Choosing it runs `handler` once, in its own run, with the text typed in the composer as
-   * `args`. A handler that throws ends its run, and its error shows briefly in the app naming the extension. An
-   * extension that only registers commands still exports a `defineExtension`, with `tools: []`.
-   */
-  registerCommand(name: string, spec: CommandSpec): void;
 } {
-  return {
+  const binding = {
     ext,
     ask,
-    setSlot: async (slot, key, surface, opts, context) => {
+    setSlot: async (slot: string, key: string, surface: SlotSurface | undefined, opts?: { conversationId?: string; order?: number }, context?: Context) => {
       const call = context === undefined ? undefined : callOf(context);
       await hostCallUntil<unknown>(
         "ui_slot_set",
@@ -318,7 +316,7 @@ export function bind(ext: string): {
         context?.abortSignal,
       );
     },
-    updateSlot: async (slot, key, path, value, opts, context) => {
+    updateSlot: async (slot: string, key: string, path: string, value: unknown, opts?: { conversationId?: string }, context?: Context) => {
       if (value === undefined) throw new Error("invalid: value is undefined");
       const call = context === undefined ? undefined : callOf(context);
       await hostCallUntil<unknown>(
@@ -335,19 +333,20 @@ export function bind(ext: string): {
         context?.abortSignal,
       );
     },
-    onAction: handler => {
-      if (typeof handler !== "function") throw new Error("invalid: onAction takes a function");
-      actionHandlers.set(ext, handler);
-    },
-    registerCommand: (name, spec) => {
-      const checked = checkCommand(name, spec);
-      let commands = commandHandlers.get(ext);
-      if (commands === undefined) {
-        commands = new Map();
-        commandHandlers.set(ext, commands);
-      }
-      commands.set(name, checked);
-      reportCommands();
-    },
   };
+  // Exported, though not in the type, so that old-style code, which imports them by name or calls them on the module's
+  // namespace, is refused rather than loaded without its handlers.
+  const removed = {
+    onAction: (): never => refuseOldStyle(ext, version, "onAction is gone: give `onAction` to definePiDroidExtension"),
+    registerCommand: (): never =>
+      refuseOldStyle(ext, version, "registerCommand is gone: give `commands` to definePiDroidExtension"),
+  };
+  // Not `async`: a top-level call that is never awaited still fails the module, or is recorded.
+  const setSlot: typeof binding.setSlot = (...args) => {
+    if (version !== undefined && !sealed.has(bindingKey(ext, version))) {
+      refuseOldStyle(ext, version, "setSlot while the module loads is refused: give `slots` to definePiDroidExtension");
+    }
+    return binding.setSlot(...args);
+  };
+  return { ...binding, setSlot, ...removed };
 }

@@ -1,0 +1,13 @@
+{
+  "name": "provider",
+  "version": "1.0.0",
+  "description": "A model provider exported by name, as PiDroid 2.4.0 took one.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts",
+    "providers": {
+      "ext-old": { "name": "Old", "origins": [{ "origin": "https://ext.test" }] }
+    }
+  }
+}

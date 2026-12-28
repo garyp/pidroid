@@ -8,6 +8,7 @@ import { defineExtension } from "@earendil-works/pi-durable";
 import type { Extension } from "@earendil-works/pi-durable";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import type { Permissions } from "../computed-permissions.ts";
+import { DEFINED } from "../extension-shape.js";
 import type { ActionHandler, CommandSpec, SlotSurface } from "./ui.ts";
 
 /** Where a slot surface shows. */
@@ -34,10 +35,11 @@ export type PiDroidExtension = { extension: Extension } & PiDroidParts;
 export function definePiDroidExtension(spec: Extension & PiDroidParts): PiDroidExtension {
   const { commands, onAction, slots, providers, permissions, ...upstream } = spec;
   const parts = { commands, onAction, slots, providers, permissions };
-  return {
+  const object = {
     extension: defineExtension(upstream),
     ...(Object.fromEntries(Object.entries(parts).filter(([, value]) => value !== undefined)) as PiDroidParts),
   };
+  return Object.defineProperty(object, DEFINED, { value: true });
 }
 
 /** `pidroid:extension` as extension `ext` imports it. */
