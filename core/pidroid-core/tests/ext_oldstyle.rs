@@ -5,6 +5,7 @@
 //! `fixtures/ext/oldstyle-2.4.0/` holds extensions as PiDroid 2.4.0 took them.
 
 use crate::common;
+use crate::common::review::answer;
 
 use common::{install, script, test_config, tool_calls_sse, within};
 
@@ -251,9 +252,9 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
     within("propose", app.submit_text("update it", vec![]))
         .await
         .unwrap();
-    let inbox = inbox_until(&app, |i| i.extensions.len() == 1).await;
+    let inbox = inbox_until(&app, |i| i.reviews.len() == 1).await;
     // The card shows what changes from the version that is off.
-    let diff = &inbox.extensions[0].diff;
+    let diff = &inbox.reviews[0].diff;
     assert!(
         diff.starts_with("(Compared with 1.0.0, which is installed but off.)\n"),
         "{diff}"
@@ -263,12 +264,9 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
             .any(|l| l.starts_with("-") && l.contains("registerCommand")),
         "{diff}"
     );
-    within(
-        "approve",
-        app.answer_extension_proposal(inbox.extensions[0].id.clone(), true),
-    )
-    .await
-    .unwrap();
+    within("approve", answer(&app, inbox.reviews[0].id.clone(), true))
+        .await
+        .unwrap();
     let versions = versions(&app).await;
     let new = versions.iter().find(|v| v.version == "1.1.0").unwrap();
     assert!(new.active && new.load_error.is_none(), "{new:?}");
@@ -348,7 +346,7 @@ async fn a_proposal_in_the_old_style_fails_its_tests_naming_the_field() {
     for result in &results {
         assert!(result.contains("so nothing was proposed"), "{result}");
     }
-    assert!(app.watch_inbox().borrow().extensions.is_empty());
+    assert!(app.watch_inbox().borrow().reviews.is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -371,7 +369,7 @@ async fn a_manifest_in_the_old_style_is_refused_and_can_be_edited() {
             result.contains(&format!("old-style extension: {field}")),
             "{result}"
         );
-        assert!(app.watch_inbox().borrow().extensions.is_empty());
+        assert!(app.watch_inbox().borrow().reviews.is_empty());
         within("shutdown", app.shutdown()).await.unwrap();
     }
 }
@@ -420,13 +418,10 @@ async fn a_named_permission_rewritten_from_the_guide_is_turned_on() {
     within("propose", app.submit_text("update it", vec![]))
         .await
         .unwrap();
-    let inbox = inbox_until(&app, |i| i.extensions.len() == 1).await;
-    within(
-        "approve",
-        app.answer_extension_proposal(inbox.extensions[0].id.clone(), true),
-    )
-    .await
-    .unwrap();
+    let inbox = inbox_until(&app, |i| i.reviews.len() == 1).await;
+    within("approve", answer(&app, inbox.reviews[0].id.clone(), true))
+        .await
+        .unwrap();
     let versions = versions(&app).await;
     let new = versions.iter().find(|v| v.version == "1.1.0").unwrap();
     assert!(new.active && new.load_error.is_none(), "{new:?}");

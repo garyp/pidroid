@@ -395,17 +395,17 @@ async fn extension_copy_of_web_fetch_matches_builtin() {
         .await
         .unwrap();
     let mut rx = app.watch_inbox();
-    let inbox = within("the card", rx.wait_for(|i| i.extensions.len() == 1))
+    let inbox = within("the card", rx.wait_for(|i| i.reviews.len() == 1))
         .await
         .unwrap()
         .clone();
-    let card = inbox.extensions[0].clone();
+    let card = inbox.reviews[0].clone();
     drop(rx);
-    within("install", app.answer_extension_proposal(card.id, true))
+    within("install", common::review::answer(&app, card.id, true))
         .await
         .unwrap();
     let mut rx = app.watch_inbox();
-    within("installed", rx.wait_for(|i| i.extensions.is_empty()))
+    within("installed", rx.wait_for(|i| i.reviews.is_empty()))
         .await
         .unwrap();
     drop(rx);

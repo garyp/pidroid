@@ -11,7 +11,7 @@ import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
-import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/review_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/source_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
@@ -105,7 +105,7 @@ UiInbox inboxWith(UiApproval approval) => UiInbox(
   questions: const [],
   approvals: [approval],
   notices: const [],
-  extensions: const [],
+  reviews: const [],
   skills: const [],
 );
 
@@ -135,7 +135,7 @@ void main() {
       approvals: const [],
       notices: const [],
       questions: [colourQuestion()],
-      extensions: const [],
+      reviews: const [],
       skills: const [],
     );
     expect(inboxWaiting(inbox), 1);
@@ -312,7 +312,7 @@ void main() {
         questions: const [],
         approvals: [older, newer],
         notices: [_cap, _required],
-        extensions: const [],
+        reviews: const [],
         skills: const [],
       ),
     );
@@ -349,7 +349,7 @@ void main() {
         questions: const [],
         approvals: [netApproval()],
         notices: const [],
-        extensions: const [],
+        reviews: const [],
         skills: const [],
       ),
     );
@@ -372,7 +372,7 @@ void main() {
         questions: [],
         approvals: [],
         notices: [_required, _cap],
-        extensions: [],
+        reviews: [],
         skills: [],
       ),
     );
@@ -416,7 +416,7 @@ void main() {
         questions: [],
         approvals: [],
         notices: [_runFailed, _cap],
-        extensions: [],
+        reviews: [],
         skills: [],
       ),
     );
@@ -493,7 +493,7 @@ void main() {
             conversationId: '4',
           ),
         ],
-        extensions: [],
+        reviews: [],
         skills: [],
       ),
     );
@@ -532,7 +532,7 @@ void main() {
             conversationId: '4',
           ),
         ],
-        extensions: const [],
+        reviews: const [],
         skills: const [],
       ),
     );
@@ -563,7 +563,7 @@ void main() {
         questions: [],
         approvals: [],
         notices: [_required],
-        extensions: [],
+        reviews: [],
         skills: [],
       ),
     );
@@ -592,7 +592,7 @@ void main() {
         questions: const [],
         approvals: [fsApproval()],
         notices: const [_required],
-        extensions: const [],
+        reviews: const [],
         skills: const [],
       ),
     );
@@ -613,11 +613,11 @@ void main() {
         questions: const [],
         approvals: const [],
         notices: const [_cap],
-        extensions: [updateProposal()],
+        reviews: [updateProposal()],
         skills: const [],
       ),
     );
-    final card = find.byType(ExtensionCard);
+    final card = find.byType(ReviewCard);
     expect(card, findsOneWidget);
     expect(
       find.ancestor(of: card, matching: find.byType(AgentContentFrame)),
@@ -631,7 +631,7 @@ void main() {
     await tester.pump(Arming.delay); // Past the arming delay (W3 C2).
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    expect(gateway.calls, ['answerReview(prop_1, true)']);
   });
 
   testWidgets('source_card_shows_alone_and_answers', (tester) async {
@@ -643,7 +643,7 @@ void main() {
         questions: const [],
         approvals: const [],
         notices: const [],
-        extensions: const [],
+        reviews: const [],
         skills: const [],
         source: sourceProposal(),
       ),
@@ -666,7 +666,7 @@ void main() {
         questions: [],
         approvals: [],
         notices: [_faulted, _cap],
-        extensions: [],
+        reviews: [],
         skills: [],
       ),
     );
@@ -702,7 +702,7 @@ void main() {
         questions: [],
         approvals: [],
         notices: [_turnedOff, _cap],
-        extensions: [],
+        reviews: [],
         skills: [],
       ),
     );
@@ -727,7 +727,7 @@ void main() {
         questions: [],
         approvals: [],
         notices: [],
-        extensions: [],
+        reviews: [],
         skills: [],
       ),
     );

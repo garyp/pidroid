@@ -1512,6 +1512,42 @@ fn restore_refuses_bad_extension_rows() {
     restore(&root, &out).unwrap();
 }
 
+/// A restore keeps no review and no note: a proposal is answered only on the device it was made on.
+#[test]
+fn restore_keeps_no_review() {
+    use pidroid_core::ext::{read_draft, ExtensionStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let greeter =
+        read_draft(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"))
+            .unwrap();
+    {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        store.stage(&greeter, "{}", "stamp-1").unwrap();
+        assert_eq!(store.proposals().unwrap().len(), 1);
+    }
+    let db = root.join("policy/policy.db");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("INSERT INTO review_notes VALUES ('n', '1', 'told', '')")
+        .unwrap();
+    let out = tmp.path().join("out.age");
+    export::export_dir(&root, &out, PASS).unwrap();
+    restore(&root, &out).unwrap();
+    let left: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM reviews) + (SELECT COUNT(*) FROM review_notes)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
 /// Plan 2b Task 6: a restore keeps each version's tests stamp; an archive whose `policy.db` is
 /// the previous version (4) is refused and changes nothing.
 #[test]

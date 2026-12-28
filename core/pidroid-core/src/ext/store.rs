@@ -270,9 +270,20 @@ impl ExtensionStore {
         card_json: &str,
         tests_stamp: &str,
     ) -> Result<String, ExtError> {
+        self.stage_from(snap, card_json, tests_stamp, &Origin::default())
+    }
+
+    /// [`ExtensionStore::stage`], for a proposal made at `origin`.
+    pub(crate) fn stage_from(
+        &self,
+        snap: &Snapshot,
+        card_json: &str,
+        tests_stamp: &str,
+        origin: &Origin,
+    ) -> Result<String, ExtError> {
         no_empty_stamp(tests_stamp)?;
         check_card(card_json)?;
-        let id = self.begin(snap, tests_stamp, &Origin::default())?;
+        let id = self.begin(snap, tests_stamp, origin)?;
         if let Err(e) = self.ready(&id, card_json, tests_stamp) {
             self.refuse(&id);
             return Err(e);
@@ -380,11 +391,11 @@ impl ExtensionStore {
     /// newest installed), as `<version>:<digest>|on` or `|off`; empty with none installed.
     pub(crate) fn base_of(&self, name: &str) -> Result<String, ExtError> {
         let versions = self.all_versions()?;
-        let mine = versions.iter().filter(|v| v.name == name);
+        let mut mine = versions.iter().filter(|v| v.name == name);
         let active = mine.clone().find(|v| v.active);
         let on = if active.is_some() { "on" } else { "off" };
         Ok(active
-            .or_else(|| mine.last())
+            .or_else(|| mine.next_back())
             .map(|v| format!("{}:{}|{on}", v.version, v.digest))
             .unwrap_or_default())
     }
@@ -717,7 +728,11 @@ impl ExtensionStore {
     }
 
     /// [`ExtensionStore::reject`], leaving `note` for the conversation that proposed it.
-    pub(crate) fn dismiss(&self, proposal: &str, note: Option<(&str, &str)>) -> Result<(), ExtError> {
+    pub(crate) fn dismiss(
+        &self,
+        proposal: &str,
+        note: Option<(&str, &str)>,
+    ) -> Result<(), ExtError> {
         let _w = self.lock();
         let review = self.review(proposal)?;
         let note = note_for(&review, note)?;
@@ -756,7 +771,12 @@ impl ExtensionStore {
     }
 
     /// Replaces the card of waiting proposal `proposal`, built against `base`.
-    pub(crate) fn recard(&self, proposal: &str, card_json: &str, base: &str) -> Result<(), ExtError> {
+    pub(crate) fn recard(
+        &self,
+        proposal: &str,
+        card_json: &str,
+        base: &str,
+    ) -> Result<(), ExtError> {
         check_card(card_json)?;
         let _w = self.lock();
         self.policy
@@ -767,7 +787,9 @@ impl ExtensionStore {
 
     /// [`review::start_apply`]: only one answer of a waiting proposal gets through.
     pub(crate) fn start_apply(&self, proposal: &str) -> Result<bool, ExtError> {
-        let started = self.policy.with_tx(|tx| review::start_apply(tx, proposal))?;
+        let started = self
+            .policy
+            .with_tx(|tx| review::start_apply(tx, proposal))?;
         if started {
             self.changed();
         }

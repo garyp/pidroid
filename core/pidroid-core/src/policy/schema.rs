@@ -683,7 +683,7 @@ mod tests {
         check_schema(&c).unwrap();
         open_schema(&mut c).unwrap();
         let kept: String = c
-            .query_row("SELECT name FROM ext_proposals", [], |r| r.get(0))
+            .query_row("SELECT item FROM reviews", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, "n");
         let bound: Option<Vec<u8>> = c
@@ -1050,6 +1050,70 @@ mod tests {
         let label = own_path("git", "force-push", &long).unwrap().label.unwrap();
         assert_eq!(label.chars().count(), crate::broker::MAX_LABEL_CHARS);
         assert!(label.ends_with('…'), "{label}");
+    }
+
+    /// A database as 2.5.0 left it, with waiting proposals, a grant and an unanswered approval.
+    fn release_2_5_0() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        for batch in [SCHEMA, SINCE_2_0_0, SINCE_2_1_0] {
+            c.execute_batch(batch).unwrap();
+        }
+        c.execute_batch(
+            r#"INSERT INTO ext_proposals VALUES ('i', 'greeter', '1.0.0', 'd',
+                   '{"anchor":{"conversation_id":"7","call_id":"toolu_1"}}', 's', 5);
+               INSERT INTO ext_proposals VALUES ('j', 'plain', '2', 'e', '{"anchor":null}', 't', 6);
+               INSERT INTO ext_proposals VALUES ('k', 'damaged', '3', 'f', 'not json', 'u', 7);
+               INSERT INTO grants(verb, path, match_kind, mode, scope, conversation, label, created_ms)
+                   VALUES ('call', '/ext/greeter/send', 'prefix', 'allow', 'conversation', '7', 'L', 5);
+               INSERT INTO approvals (id, task_id, tool, request_json, attempt, created_ms)
+                   VALUES ('a', '1', 'write', '{}', 0, 1);"#,
+        )
+        .unwrap();
+        c.pragma_update(None, "user_version", RELEASE_2_5_0)
+            .unwrap();
+        check_schema(&c).unwrap();
+        c
+    }
+
+    /// Every column of every row of `table`, as text.
+    fn rows_of(c: &Connection, table: &str) -> Vec<String> {
+        let mut stmt = c.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = stmt.column_count();
+        let rows = stmt
+            .query_map([], |r| {
+                let mut out = vec![];
+                for i in 0..columns {
+                    out.push(format!("{:?}", r.get::<_, rusqlite::types::Value>(i)?));
+                }
+                Ok(out.join("|"))
+            })
+            .unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    #[test]
+    fn release_2_5_0_proposals_become_reviews_without_a_card() {
+        let mut c = release_2_5_0();
+        let before = (rows_of(&c, "grants"), rows_of(&c, "approvals"));
+        open_schema(&mut c).unwrap();
+        assert_eq!((rows_of(&c, "grants"), rows_of(&c, "approvals")), before);
+        assert_eq!(
+            all(
+                &c,
+                "SELECT concat_ws('|', id, kind, item, state, version, digest, stamp, \
+                 ifnull(conversation, '-'), ifnull(call_id, '-'), created_ms, ifnull(card_json, '-'), base, blocked, \
+                 retry, replaced) FROM reviews ORDER BY created_ms"
+            ),
+            [
+                "i|extension|greeter|waiting|1.0.0|d|s|7|toolu_1|5|-||0|0|0",
+                "j|extension|plain|waiting|2|e|t|-|-|6|-||0|0|0",
+                "k|extension|damaged|waiting|3|f|u|-|-|7|-||0|0|0",
+            ]
+        );
+        let mut fresh = Connection::open_in_memory().unwrap();
+        open_schema(&mut fresh).unwrap();
+        assert_eq!(schema_rows(&c).unwrap(), schema_rows(&fresh).unwrap());
+        check_schema(&c).unwrap();
     }
 
     #[test]

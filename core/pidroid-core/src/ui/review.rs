@@ -9,8 +9,6 @@ use crate::ext::review::Extensions;
 use crate::review::{self, Kind, Review, State};
 use crate::ui::api::types::{UiReview, UiReviewLine, UiReviewSection};
 
-const LOG: &str = "pidroid::review";
-
 /// The warning of an extension's card.
 const TRUST_WARNING: &str =
     "Install only code you trust. PiDroid refuses a call an extension changes after you approve \

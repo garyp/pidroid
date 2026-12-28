@@ -60,7 +60,7 @@ UiInbox twoApprovals() => UiInbox(
       ),
   ],
   notices: const [],
-  extensions: const [],
+  reviews: const [],
   skills: const [],
 );
 
@@ -342,7 +342,7 @@ void main() {
         questions: const [],
         approvals: [fsApproval(conversationId: '5')],
         notices: const [],
-        extensions: const [],
+        reviews: const [],
         skills: const [],
       ),
     );

@@ -44,23 +44,56 @@ pub async fn proposal(app: &App, review: &UiReview) -> Proposal {
     }
 }
 
-/// Answers review `id`, and for a yes waits until it was applied. `Err`: the refusal, or why it returned to waiting.
+/// The proposals the Inbox shows, once there are `n`.
+pub async fn proposals(app: &App, n: usize) -> Vec<Proposal> {
+    let mut inbox = app.watch_inbox();
+    let seen = tokio::time::timeout(
+        Duration::from_secs(30),
+        inbox.wait_for(|i| i.reviews.len() == n),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{n} reviews within 30 s: {:?}", app.watch_inbox().borrow()))
+    .expect("the app is alive")
+    .clone();
+    let mut out = vec![];
+    for review in &seen.reviews {
+        out.push(proposal(app, review).await);
+    }
+    out
+}
+
+/// Answers review `id`, and for a yes waits until it was applied (or, for an id the Inbox never shows, refused). `Err`: the refusal, or why it returned to waiting.
 pub async fn answer(app: &App, id: impl Into<String>, accept: bool) -> Result<(), String> {
     let id = id.into();
+    let mut inbox = app.watch_inbox();
+    // Just after a start the Inbox may not hold the card yet.
+    let before = tokio::time::timeout(
+        Duration::from_secs(10),
+        inbox.wait_for(|i| i.reviews.iter().any(|r| r.id == id)),
+    )
+    .await
+    .ok()
+    .and_then(|i| {
+        let i = i.expect("the app is alive");
+        i.reviews
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.reason.clone())
+    });
     app.answer_review(id.clone(), accept)
         .await
         .map_err(|e| e.to_string())?;
     if !accept {
         return Ok(());
     }
-    let mut inbox = app.watch_inbox();
     let settled = tokio::time::timeout(
         Duration::from_secs(30),
         inbox.wait_for(|i| {
             i.reviews
                 .iter()
                 .find(|r| r.id == id)
-                .is_none_or(|r| !r.applying && r.reason.is_some())
+                // A second attempt is only seen to end when the review goes or fails otherwise.
+                .is_none_or(|r| !r.applying && r.reason.is_some() && r.reason != before)
         }),
     )
     .await

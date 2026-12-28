@@ -18,7 +18,7 @@ import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
-import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/review_card.dart';
 
 import 'chat_fixtures.dart';
 import 'drawer_helpers.dart';
@@ -49,7 +49,7 @@ Future<void> pumpChat(
       questions: const [],
       approvals: approvals,
       notices: [],
-      extensions: const [],
+      reviews: const [],
       skills: const [],
     ),
   );
@@ -235,7 +235,30 @@ void main() {
     expect(gateway.calls, ['answerApproval(apr_9, allow: true, scope: once)']);
   });
 
-  testWidgets('extension_card_under_the_call_that_proposed_it', (tester) async {
+  testWidgets('a_note_item_is_a_small_line', (tester) async {
+    const note = 'greeter 1.0.1 was installed.';
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'make an extension'),
+        noteItem('n1', note),
+        assistantItem('a1', 'Good.'),
+      ]),
+    );
+    final line = find.text(note);
+    expect(line, findsOneWidget);
+    expect(
+      find.ancestor(of: line, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+    expect(
+      tester.widget<Text>(line).style,
+      Theme.of(tester.element(line)).textTheme.bodySmall,
+    );
+  });
+
+  testWidgets('review_card_under_the_call_that_proposed_it', (tester) async {
     final gateway = FakeGateway();
     await pumpChat(
       tester,
@@ -246,23 +269,22 @@ void main() {
         assistantItem('a1', 'Proposed.'),
       ]),
     );
-    void push(List<UiExtensionProposal> proposals) =>
-        gateway.inboxController.add(
-          UiInbox(
-            questions: const [],
-            approvals: const [],
-            notices: const [],
-            extensions: proposals,
-            skills: const [],
-          ),
-        );
+    void push(List<UiReview> proposals) => gateway.inboxController.add(
+      UiInbox(
+        questions: const [],
+        approvals: const [],
+        notices: const [],
+        reviews: proposals,
+        skills: const [],
+      ),
+    );
     // One from another conversation, then this one's.
     push([updateProposal(conversationId: '2', callId: 'c1')]);
     await tester.pumpAndSettle();
-    expect(find.byType(ExtensionCard), findsNothing);
+    expect(find.byType(ReviewCard), findsNothing);
     push([updateProposal(conversationId: '1', callId: 'c1')]);
     await tester.pumpAndSettle();
-    final card = find.byType(ExtensionCard);
+    final card = find.byType(ReviewCard);
     expect(card, findsOneWidget);
     expect(
       tester.getTopLeft(card).dy,
@@ -278,7 +300,7 @@ void main() {
     expect(card, findsNothing);
   });
 
-  testWidgets('extension_card_places_and_holds', (tester) async {
+  testWidgets('review_card_places_and_holds', (tester) async {
     final gateway = FakeGateway();
     await pumpChat(
       tester,
@@ -295,7 +317,7 @@ void main() {
           questions: const [],
           approvals: const [],
           notices: const [],
-          extensions: [updateProposal(conversationId: '1', callId: callId)],
+          reviews: [updateProposal(conversationId: '1', callId: callId)],
           skills: const [],
         ),
       );
@@ -304,22 +326,19 @@ void main() {
 
     // Another tool that reuses the id does not take the card.
     await push('c2');
-    expect(find.byType(ExtensionCard), findsNothing);
+    expect(find.byType(ReviewCard), findsNothing);
     // A script's nested call shows under the script.
     await push('c1/k');
-    expect(find.byType(ExtensionCard), findsOneWidget);
+    expect(find.byType(ReviewCard), findsOneWidget);
     // While a reply streams the card may move, so its buttons are off.
     gateway.liveController.add(live(streaming: 'More text'));
     await tester.pumpAndSettle();
     await tester.pump(Arming.delay);
     expect(find.text(heldCardLine), findsOneWidget);
-    await tester.ensureVisible(find.text('Reject'));
-    await tester.tap(find.text('Reject'), warnIfMissed: false);
+    await tester.ensureVisible(find.text('Dismiss'));
+    await tester.tap(find.text('Dismiss'), warnIfMissed: false);
     await tester.pumpAndSettle();
-    expect(
-      gateway.calls.where((c) => c.startsWith('answerExtensionProposal')),
-      isEmpty,
-    );
+    expect(gateway.calls.where((c) => c.startsWith('answerReview')), isEmpty);
   });
 
   testWidgets('agent_text_is_boxed_card_is_not', (tester) async {

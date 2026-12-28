@@ -18,24 +18,22 @@ use crate::broker::Request;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::egress::SecretBinding;
+use crate::ext::review::Extensions;
 use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
 use crate::media::{MediaError, MediaKind};
 use crate::models::{check_choice, AgentChoice};
 use crate::policy::NoticeKind;
 use crate::providers::is_provider_secret;
+use crate::review::{Review, State};
 use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
 use crate::surfaces::read_home;
-use crate::ext::review::Extensions;
-use crate::review::{Review, State};
 use crate::ui::api::types::{
-    UiReview,
-    UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation,
-    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft,
-    UiDraftAttachment, UiExportFile, UiExtension,
-    UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive,
-    UiMedia, UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage, UiReturnedSend,
+    UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation, UiConversationMeta,
+    UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft, UiDraftAttachment, UiExportFile,
+    UiExtension, UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia,
+    UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage, UiReturnedSend, UiReview,
     UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep,
     UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
@@ -2041,7 +2039,11 @@ fn review_view(review: &Review, secrets: &SavedSecrets) -> Option<UiReview> {
         .into_iter()
         .map(|c| c.lines)
         .collect();
-    Some(crate::ui::review::extension_card(review, card, secret_lines))
+    Some(crate::ui::review::extension_card(
+        review,
+        card,
+        secret_lines,
+    ))
 }
 
 /// What the cards' secret lines depend on: the bindings of the saved values and the labels PiDroid's fields show.
@@ -3202,11 +3204,9 @@ impl App {
     /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
     /// boot (they got the built-ins' alone while the agent was down).
     fn extension_views(&self, agent: &Agent, secrets: &SavedSecrets) -> Vec<UiReview> {
-        // Cards are brought up to date with what is installed before they are read.
-        Extensions { agent }.settle();
         self.deliver_review_notes_if_any(agent);
         let store = agent.extensions();
-        let key = (Arc::as_ptr(store) as usize, store.generation());
+        let mut key = (Arc::as_ptr(store) as usize, store.generation());
         let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((ptr, generation, bindings, cards)) = cache.as_ref() {
             // A card's secret lines say whether a value is saved.
@@ -3214,6 +3214,9 @@ impl App {
                 return cards.clone();
             }
         }
+        // After a store change, cards are brought up to date with what is installed before they are read.
+        Extensions { agent }.settle();
+        key.1 = store.generation();
         let cards: Vec<UiReview> = match store.reviews() {
             Ok(reviews) => reviews
                 .iter()

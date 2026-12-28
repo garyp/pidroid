@@ -28,6 +28,7 @@ use crate::broker::card::template_line;
 use crate::broker::Broker;
 use crate::ext::manifest::Template;
 use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
+use crate::review::Origin;
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
@@ -184,10 +185,16 @@ pub fn propose(
 ) -> Result<(String, ProposalCard), String> {
     let mut card = card(store, snap)?;
     card.tests = report.card_text();
+    // The review keeps where it was proposed: its card shows there too, and the conversation is told what became of
+    // it.
+    let origin = Origin {
+        conversation: anchor.as_ref().map(|a| a.conversation_id.clone()),
+        call_id: anchor.as_ref().map(|a| a.call_id.clone()),
+    };
     card.anchor = anchor;
     let json = serde_json::to_string(&card).map_err(|e| e.to_string())?;
     let id = store
-        .stage(snap, &json, &super::api_stamp())
+        .stage_from(snap, &json, &super::api_stamp(), &origin)
         .map_err(|e| e.to_string())?;
     Ok((id, card))
 }

@@ -68,7 +68,7 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/startup.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
-import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/review_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/skill_card.dart';
 import 'package:pidroid/trusted/source_card.dart';
@@ -140,7 +140,7 @@ void _cardLine(WidgetTester tester, Finder card, String event) {
   final w = tester.widget(card.first);
   final (kind, id) = switch (w) {
     ApprovalCard(:final approval) => (approval.tool, approval.id),
-    ExtensionCard(:final proposal) => ('extension', proposal.id),
+    ReviewCard(:final review) => (review.kind, review.id),
     SkillCard(:final proposal) => ('skill', proposal.id),
     SourceCard(:final proposal) => ('source', proposal.id),
     _ => (w.runtimeType.toString(), '${identityHashCode(w)}'),
@@ -2572,7 +2572,7 @@ void journeys() {
     await goTo(tester, 'Inbox');
     final install = find.ancestor(
       of: find.text('Install skill-pack 1.0.0?'),
-      matching: find.byType(ExtensionCard),
+      matching: find.byType(ReviewCard),
     );
     await waitFor(tester, install, timeout: const Duration(seconds: 30));
     for (final text in [
@@ -3093,7 +3093,7 @@ describe("$name", () => {
     await goTo(tester, 'Inbox');
     final install = find.ancestor(
       of: find.text('Install $name 1.0.0?'),
-      matching: find.byType(ExtensionCard),
+      matching: find.byType(ReviewCard),
     );
     await waitFor(tester, install, timeout: const Duration(seconds: 30));
     await waitFor(
@@ -3226,7 +3226,7 @@ describe("$name", () => {
     await goTo(tester, 'Inbox');
     final install = find.ancestor(
       of: find.text('Install fetch-page 1.0.0?'),
-      matching: find.byType(ExtensionCard),
+      matching: find.byType(ReviewCard),
     );
     await waitFor(tester, install);
     await waitFor(
@@ -5823,7 +5823,7 @@ describe("$name", () => {
     await goTo(tester, 'Inbox');
     final install = find.ancestor(
       of: find.text('Install plan-notes 1.0.0?'),
-      matching: find.byType(ExtensionCard),
+      matching: find.byType(ReviewCard),
     );
     await waitFor(tester, install, timeout: const Duration(seconds: 30));
     await waitArmed(tester, install);
@@ -6364,7 +6364,7 @@ Future<void> installDraft(
   await goTo(tester, 'Inbox');
   final install = find.ancestor(
     of: find.text('Install $name 1.0.0?'),
-    matching: find.byType(ExtensionCard),
+    matching: find.byType(ReviewCard),
   );
   await waitFor(tester, install, timeout: const Duration(seconds: 30));
   await waitArmed(tester, install);

@@ -56,7 +56,7 @@ pub struct Review {
     pub card_json: Option<String>,
     /// What the card was built against, in the kind's own form.
     pub base: String,
-    /// What the checks ran under, in the kind's own form; empty when they have not passed.
+    /// What the checks last ran under, in the kind's own form; empty before they have.
     pub stamp: String,
     /// Why the last attempt failed, in words for the user.
     pub reason: Option<String>,
@@ -281,4 +281,99 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
 fn to_review((mut review, state): Row) -> Result<Review, PolicyError> {
     review.state = State::parse(&state)?;
     Ok(review)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::PolicyStore;
+
+    /// Runs `body` in a transaction on a fresh `policy.db`.
+    fn in_tx(body: impl FnOnce(&Transaction<'_>)) {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        policy
+            .with_tx(|tx| {
+                body(tx);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn add(tx: &Transaction<'_>, id: &str, item: &str) {
+        let origin = Origin::default();
+        begin(
+            tx,
+            &New {
+                id,
+                kind: "extension",
+                item,
+                version: "1",
+                digest: "d",
+                stamp: "s",
+                origin: &origin,
+                created_ms: 1,
+            },
+        )
+        .unwrap();
+    }
+
+    fn row(tx: &Transaction<'_>, id: &str) -> Review {
+        get(tx, id).unwrap().unwrap()
+    }
+
+    #[test]
+    fn ready_replaces_the_waiting_one_and_says_so() {
+        in_tx(|tx| {
+            add(tx, "a", "x");
+            add(tx, "other", "y");
+            assert!(ready(tx, "a", "{}", "", "s").unwrap().is_empty());
+            assert!(!row(tx, "a").replaced);
+            ready(tx, "other", "{}", "", "s").unwrap();
+            add(tx, "b", "x");
+            // Still being prepared: the older one waits.
+            assert_eq!(row(tx, "a").state, State::Waiting);
+            assert_eq!(ready(tx, "b", "{}", "", "s").unwrap(), ["a"]);
+            assert!(get(tx, "a").unwrap().is_none());
+            assert!(row(tx, "b").replaced);
+            assert!(!row(tx, "other").replaced);
+        });
+    }
+
+    #[test]
+    fn start_apply_takes_only_a_waiting_review_that_can_be_applied() {
+        in_tx(|tx| {
+            add(tx, "a", "x");
+            assert!(!start_apply(tx, "a").unwrap(), "preparing");
+            ready(tx, "a", "{}", "", "s").unwrap();
+            assert!(start_apply(tx, "a").unwrap());
+            assert!(!start_apply(tx, "a").unwrap(), "applying");
+            assert!(!start_apply(tx, "gone").unwrap());
+            assert!(fail(tx, "a", "no", false, true).unwrap());
+            assert!(!start_apply(tx, "a").unwrap(), "blocked");
+        });
+    }
+
+    #[test]
+    fn a_failure_returns_to_waiting_with_its_reason_unless_a_newer_one_waits() {
+        in_tx(|tx| {
+            add(tx, "a", "x");
+            ready(tx, "a", "{}", "", "s").unwrap();
+            start_apply(tx, "a").unwrap();
+            assert!(fail(tx, "a", "the disk is full", true, false).unwrap());
+            let a = row(tx, "a");
+            assert_eq!(
+                (a.state, a.reason.as_deref(), a.retry, a.blocked),
+                (State::Waiting, Some("the disk is full"), true, false)
+            );
+            // A second try clears the reason; a newer proposal arrives while it applies.
+            start_apply(tx, "a").unwrap();
+            assert_eq!(row(tx, "a").reason, None);
+            add(tx, "b", "x");
+            assert!(ready(tx, "b", "{}", "", "s").unwrap().is_empty());
+            assert!(!fail(tx, "a", "no", true, false).unwrap());
+            assert!(get(tx, "a").unwrap().is_none());
+            assert!(row(tx, "b").replaced);
+        });
+    }
 }

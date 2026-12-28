@@ -112,7 +112,7 @@ void main() {
           ]),
         ],
         notices: const [],
-        extensions: const [],
+        reviews: const [],
         skills: const [],
       ),
     );
@@ -143,7 +143,7 @@ void main() {
         questions: [],
         approvals: [],
         notices: [],
-        extensions: [],
+        reviews: [],
         skills: [],
       ),
     );
@@ -165,7 +165,7 @@ void main() {
         questions: const [],
         approvals: [_approval('apr_2', fields)],
         notices: const [],
-        extensions: const [],
+        reviews: const [],
         skills: const [],
       ),
     );

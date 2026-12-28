@@ -168,7 +168,11 @@ impl Kind for Extensions<'_> {
                     card_json,
                     stamp: api_stamp(),
                 },
-                Some(reason) => Prepared::Blocked { card_json, reason },
+                Some(reason) => Prepared::Blocked {
+                    card_json,
+                    reason,
+                    stamp: api_stamp(),
+                },
             },
             Err(e) => Prepared::Gone(e),
         }

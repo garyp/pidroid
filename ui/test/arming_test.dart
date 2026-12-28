@@ -8,7 +8,7 @@ import 'package:pidroid/settings/mcp_servers_page.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
-import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/review_card.dart';
 
 import 'approval_card_test.dart' show pickerApproval;
 import 'chat_fixtures.dart';
@@ -638,14 +638,14 @@ void main() {
     final p = updateProposal();
     await pumpAtEnd(
       tester,
-      ExtensionCard(proposal: p, gateway: FakeGateway(), host: FakeHost()),
+      ReviewCard(review: p, gateway: FakeGateway(), host: FakeHost()),
     );
     final install = find.widgetWithText(FilledButton, 'Install');
     expect(tester.widget<FilledButton>(install).onPressed, isNotNull);
     final once = [
-      'Update ${p.name} ${p.previous} → ${p.version}?',
-      for (final c in p.capabilities) '${c.tool}: ${c.request}',
-      for (final m in p.providers) ...m.lines,
+      p.title,
+      for (final s in p.sections)
+        for (final l in s.lines) l.text,
     ];
     for (final text in once) {
       expect(find.textContaining(text), findsOneWidget);

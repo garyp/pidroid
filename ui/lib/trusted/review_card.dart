@@ -209,7 +209,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(p.asks, style: label),
+                  // [TrustedFrame]'s title is who asks ([UiReview.asks]).
                   Text(p.title, style: theme.textTheme.titleSmall),
                   if (p.replaced) Text(replacedNote, style: body),
                   if (p.reason case final reason?) ...[

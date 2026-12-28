@@ -894,8 +894,8 @@ class FakeGateway implements Gateway {
       _call('answerSourceProposal($id, $install)', null);
 
   @override
-  Future<void> answerExtensionProposal(String id, bool install) =>
-      _call('answerExtensionProposal($id, $install)', null);
+  Future<void> answerReview(String id, bool accept) =>
+      _call('answerReview($id, $accept)', null);
 
   @override
   Future<void> answerSkillProposal(String id, bool add) =>

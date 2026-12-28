@@ -17,8 +17,12 @@ pub use store::{
 pub(crate) enum Prepared {
     /// The card is built and its checks passed, under `stamp`.
     Ready { card_json: String, stamp: String },
-    /// The card is built and its checks failed: it shows why and cannot be applied.
-    Blocked { card_json: String, reason: String },
+    /// The card is built and its checks failed, under `stamp`: it shows why and cannot be applied.
+    Blocked {
+        card_json: String,
+        reason: String,
+        stamp: String,
+    },
     /// The checks cannot run now; the next start tries again.
     Later(String),
     /// It can never be shown (its snapshot is damaged, or what it changes is gone).
@@ -100,8 +104,13 @@ pub(crate) async fn resume<K: Kind>(kind: &K, reviews: Vec<Review>) {
             }),
             State::Waiting if kind.outdated(&review) => match kind.prepare(&review).await {
                 Prepared::Ready { card_json, stamp } => kind.put_up(&review, &card_json, &stamp),
-                Prepared::Blocked { card_json, reason } => {
-                    kind.put_up(&review, &card_json, "").and_then(|()| {
+                Prepared::Blocked {
+                    card_json,
+                    reason,
+                    stamp,
+                } => {
+                    // The stamp keeps it from being checked, and reported, again by the same build.
+                    kind.put_up(&review, &card_json, &stamp).and_then(|()| {
                         let failure = Failure {
                             reason,
                             retry: false,

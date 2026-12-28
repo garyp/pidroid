@@ -6,6 +6,7 @@
 //! and the card shows the passed run.
 
 use crate::common;
+use crate::common::review::{answer, proposals, Proposal};
 
 use common::{script, within};
 
@@ -23,7 +24,7 @@ use pidroid_core::ext::proposal::{MAX_DIFF_BYTES, PREVIOUS_CHANGED};
 use pidroid_core::ext::{api_stamp, read_draft};
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
-use pidroid_core::ui::api::types::{UiExtensionProposal, UiInbox};
+use pidroid_core::ui::api::types::{UiInbox, UiItemKind};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
 use test_support::ScriptedServer;
@@ -82,6 +83,7 @@ fn tool_calls_sse(calls: &[(&str, Value)]) -> String {
 enum Turn {
     Propose,
     Greet,
+    Say,
     Calls(Vec<(&'static str, Value)>),
 }
 
@@ -98,6 +100,7 @@ async fn model(turns: &[Turn]) -> ScriptedServer {
             let call = match t {
                 Turn::Propose => PROPOSE.to_string(),
                 Turn::Greet => greet(),
+                Turn::Say => return vec![script(HELLO)],
                 Turn::Calls(calls) => tool_calls_sse(calls),
             };
             vec![script(&call), script(HELLO)]
@@ -137,6 +140,60 @@ fn package_json(version: &str, extra: &[&str]) -> String {
     }))
     .unwrap()
         + "\n"
+}
+
+/// How often the model request numbered `request` holds `text`.
+fn said(server: &ScriptedServer, request: usize, text: &str) -> usize {
+    String::from_utf8_lossy(&server.requests()[request].body)
+        .matches(text)
+        .count()
+}
+
+/// The lines of the app's own in the shown conversation.
+fn note_lines(app: &App) -> Vec<String> {
+    app.watch_conversation()
+        .borrow()
+        .items
+        .iter()
+        .filter(|i| i.kind == UiItemKind::Note)
+        .map(|i| i.text.clone())
+        .collect()
+}
+
+async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    within(what, async {
+        while !ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+/// Runs `sql` on the `policy.db` of a stopped app.
+fn policy_sql(dir: &Path, sql: &str) {
+    let db = rusqlite::Connection::open(dir.join("policy/policy.db")).unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+fn count(dir: &Path, sql: &str) -> i64 {
+    let db = rusqlite::Connection::open(dir.join("policy/policy.db")).unwrap();
+    db.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn staged_dirs(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join("ext-staging"))
+        .map(|d| d.count())
+        .unwrap_or(0)
+}
+
+async fn notices_of(app: &App, kind: NoticeKind) -> Vec<Value> {
+    app.with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == kind)
+        .map(|n| n.detail)
+        .collect()
 }
 
 fn draft_dir(dir: &Path) -> PathBuf {
@@ -204,12 +261,11 @@ async fn inbox_until(app: &App, what: &str, ok: impl Fn(&UiInbox) -> bool) -> Ar
 }
 
 /// Submits a turn (the model proposes) and returns the one card.
-async fn propose(app: &App) -> UiExtensionProposal {
+async fn propose(app: &App) -> Proposal {
     within("submit", app.submit_text("propose it", vec![]))
         .await
         .unwrap();
-    let inbox = inbox_until(app, "a card", |i| i.extensions.len() == 1).await;
-    let card = inbox.extensions[0].clone();
+    let card = proposals(app, 1).await.remove(0);
     assert!(
         card.created_ms.is_some_and(|t| t > 0),
         "the card says when it arrived"
@@ -252,10 +308,10 @@ fn diff_of<'a>(diff: &'a str, file: &str) -> &'a str {
     }
 }
 
-fn changes(card: &UiExtensionProposal) -> Vec<(String, String, String)> {
+fn changes(card: &Proposal) -> Vec<(String, String, String)> {
     card.capabilities
         .iter()
-        .map(|c| (c.tool.clone(), c.request.clone(), c.change.clone()))
+        .map(|c| (c.tool.clone(), c.request.clone(), c.change.as_str().into()))
         .collect()
 }
 
@@ -312,7 +368,7 @@ async fn proposal_card_shows_the_snapshot() {
     let files: Vec<(String, i64)> = card
         .files
         .iter()
-        .map(|f| (f.path.clone(), f.bytes))
+        .map(|(path, bytes)| (path.clone(), *bytes as i64))
         .collect();
     assert_eq!(
         files,
@@ -371,10 +427,8 @@ async fn authoring_loop_draft_to_enabled() {
     let card = propose(&app).await;
     assert_eq!(last_result(&app).await, PROPOSED);
     assert_passed(&card.tests, 1);
-    within("answer", app.answer_extension_proposal(card.id, true))
-        .await
-        .unwrap();
-    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    within("answer", answer(&app, card.id, true)).await.unwrap();
+    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
     assert_eq!(greet(&app).await, "Hello, Ada!");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("vfs/workspace/hello.txt")).unwrap(),
@@ -387,7 +441,7 @@ async fn authoring_loop_draft_to_enabled() {
 /// Asserts that no card and no staging directory exist.
 fn assert_nothing_staged(app: &App, dir: &Path) {
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.extensions.is_empty(), "{inbox:?}");
+    assert!(inbox.reviews.is_empty(), "{inbox:?}");
     assert_eq!(
         std::fs::read_dir(dir.join("ext-staging"))
             .map(|d| d.count())
@@ -460,11 +514,11 @@ async fn parallel_proposals_both_get_cards() {
     within("submit", app.submit_text("propose both", vec![]))
         .await
         .unwrap();
-    let inbox = inbox_until(&app, "two cards", |i| i.extensions.len() == 2).await;
-    let mut names: Vec<&str> = inbox.extensions.iter().map(|c| c.name.as_str()).collect();
+    let cards = proposals(&app, 2).await;
+    let mut names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
     names.sort();
     assert_eq!(names, ["greeter", "notifier"]);
-    for card in &inbox.extensions {
+    for card in &cards {
         assert_passed(&card.tests, 1);
     }
     let runs = app
@@ -483,9 +537,7 @@ async fn installed_version_is_refused_before_the_tests() {
     let server = model(&[Turn::Propose, Turn::Propose]).await;
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
-    within("answer", app.answer_extension_proposal(card.id, true))
-        .await
-        .unwrap();
+    within("answer", answer(&app, card.id, true)).await.unwrap();
     let runs = async || {
         app.with_agent(async |a| a.extension_tests().debug_runs())
             .await
@@ -512,9 +564,7 @@ async fn install_records_the_stamp() {
     let server = model(&[Turn::Propose]).await;
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
-    within("answer", app.answer_extension_proposal(card.id, true))
-        .await
-        .unwrap();
+    within("answer", answer(&app, card.id, true)).await.unwrap();
     let versions = app
         .with_agent(async |a| a.extensions().versions().unwrap())
         .await
@@ -536,13 +586,10 @@ async fn install_uses_the_snapshot_not_the_draft() {
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
     write_draft(dir.path(), "1.0.0", "Bye", "", &[]);
-    within(
-        "answer",
-        app.answer_extension_proposal(card.id.clone(), true),
-    )
-    .await
-    .unwrap();
-    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    within("answer", answer(&app, card.id.clone(), true))
+        .await
+        .unwrap();
+    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
     assert_eq!(greet(&app).await, "Hello, Ada!");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("vfs/extensions/greeter/1.0.0/index.ts")).unwrap(),
@@ -563,10 +610,8 @@ async fn update_shows_capability_and_source_diff() {
     let server = model(&[Turn::Propose, Turn::Propose]).await;
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
-    within("answer", app.answer_extension_proposal(card.id, true))
-        .await
-        .unwrap();
-    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    within("answer", answer(&app, card.id, true)).await.unwrap();
+    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
     write_draft(dir.path(), "1.0.1", "Hi", "", &[NET]);
     let card = propose(&app).await;
     assert_eq!(card.version, "1.0.1");
@@ -605,18 +650,48 @@ async fn update_shows_capability_and_source_diff() {
     );
 }
 
+/// Asserts a failed activation: the update's review waits with the reason and Install off, nothing of the new version
+/// is installed, the old one stays on, and the card is the only report of it.
+async fn assert_failed_activation(app: &App, dir: &Path, reason: &str) {
+    let card = proposals(app, 1).await.remove(0);
+    let why = card.ui.reason.clone().unwrap_or_default();
+    assert!(why.contains(reason), "{why}");
+    assert!(card.ui.blocked && !card.ui.can_retry, "{:?}", card.ui);
+    assert!(!card.ui.applying);
+    let exts = app.extensions().await.unwrap();
+    assert_eq!(exts[0].active.as_deref(), Some("1.0.0"));
+    let versions: Vec<&str> = exts[0]
+        .versions
+        .iter()
+        .map(|v| v.version.as_str())
+        .collect();
+    assert_eq!(versions, ["1.0.0"]);
+    assert!(!dir.join("vfs/extensions/greeter/1.0.1").exists());
+    let notices = app
+        .with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        notices
+            .iter()
+            .all(|n| n.kind != NoticeKind::ExtensionFailed),
+        "{notices:?}"
+    );
+    // A blocked review cannot be applied; dismissing it is left.
+    assert!(answer(app, card.id.clone(), true).await.is_err());
+    answer(app, card.id, false).await.unwrap();
+    proposals(app, 0).await;
+}
+
 /// Review Focus 5.
 #[tokio::test]
-async fn failed_update_keeps_the_old_version() {
+async fn failed_activation_waits_with_the_reason() {
     let dir = tempfile::tempdir().unwrap();
     write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
     let server = model(&[Turn::Propose, Turn::Propose, Turn::Greet]).await;
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
-    within("answer", app.answer_extension_proposal(card.id, true))
-        .await
-        .unwrap();
-    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    answer(&app, card.id, true).await.unwrap();
     write_draft(
         dir.path(),
         "1.0.1",
@@ -625,36 +700,18 @@ async fn failed_update_keeps_the_old_version() {
         &[],
     );
     let card = propose(&app).await;
-    let res = within("answer", app.answer_extension_proposal(card.id, true)).await;
-    assert!(res.is_err(), "{res:?}");
+    let err = answer(&app, card.id, true).await.unwrap_err();
+    assert!(err.contains("boom at load"), "{err}");
+    let before = server.requests().len();
     assert_eq!(greet(&app).await, "Hello, Ada!");
-    let exts = app.extensions().await.unwrap();
-    assert_eq!(exts[0].active.as_deref(), Some("1.0.0"));
-    let new = exts[0]
-        .versions
-        .iter()
-        .find(|v| v.version == "1.0.1")
-        .unwrap();
-    let err = new.load_error.clone().unwrap_or_default();
-    assert!(err.contains("it failed to load: boom at load"), "{err}");
-    let notices = app
-        .with_agent(async |a| a.notices().unwrap())
-        .await
-        .unwrap();
-    assert!(
-        notices.iter().any(|n| n.kind == NoticeKind::ExtensionFailed
-            && n.detail["version"] == "1.0.1"
-            && n.detail["reason"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("boom at load")),
-        "{notices:?}"
-    );
+    // The assistant was told why.
+    let told = "Installing extension greeter 1.0.1 failed, and nothing was changed: ";
+    assert_eq!(said(&server, before, told), 1);
+    assert_failed_activation(&app, dir.path(), "boom at load").await;
 }
 
 /// Carry-over from Task 7: a hot install whose load trips the CPU limit goes through the
-/// attribution path. Only the new version is blamed (`ExtensionFailed`, its load error); the
-/// runtime restarts with the previous version active and working.
+/// attribution path. The runtime restarts with the previous version active and working.
 #[tokio::test]
 async fn hot_install_that_trips_keeps_the_old_version() {
     let dir = tempfile::tempdir().unwrap();
@@ -662,10 +719,7 @@ async fn hot_install_that_trips_keeps_the_old_version() {
     let server = model(&[Turn::Propose, Turn::Propose, Turn::Greet]).await;
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
-    within("answer", app.answer_extension_proposal(card.id, true))
-        .await
-        .unwrap();
-    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    answer(&app, card.id, true).await.unwrap();
     write_draft(
         dir.path(),
         "1.0.1",
@@ -674,23 +728,10 @@ async fn hot_install_that_trips_keeps_the_old_version() {
         &[],
     );
     let card = propose(&app).await;
-    let res = within("answer", app.answer_extension_proposal(card.id, true)).await;
-    let err = res.unwrap_err().to_string();
-    assert!(
-        err.contains("it used too much time or memory while loading"),
-        "{err}"
-    );
-    let exts = app.extensions().await.unwrap();
-    assert_eq!(exts[0].active.as_deref(), Some("1.0.0"));
-    let new = exts[0]
-        .versions
-        .iter()
-        .find(|v| v.version == "1.0.1")
-        .unwrap();
-    assert_eq!(
-        new.load_error.as_deref(),
-        Some("it used too much time or memory while loading")
-    );
+    let reason = "it used too much time or memory while loading";
+    let err = answer(&app, card.id, true).await.unwrap_err();
+    assert!(err.contains(reason), "{err}");
+    assert_failed_activation(&app, dir.path(), reason).await;
     assert_eq!(greet(&app).await, "Hello, Ada!");
 }
 
@@ -716,10 +757,8 @@ async fn rollback_and_disable() {
             &[],
         );
         let card = propose(&app).await;
-        within("answer", app.answer_extension_proposal(card.id, true))
-            .await
-            .unwrap();
-        inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+        within("answer", answer(&app, card.id, true)).await.unwrap();
+        inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
     }
     assert_eq!(greet(&app).await, "Hi, Ada!");
     within(
@@ -818,7 +857,7 @@ async fn large_diff_is_cut_and_cards_are_cached() {
     .await
     .unwrap();
     let inbox = inbox_until(&app, "the approval", |i| i.approvals.len() == 1).await;
-    assert_eq!(inbox.extensions.len(), 1);
+    assert_eq!(inbox.reviews.len(), 1);
     let after = app
         .with_agent(async |a| a.extensions().debug_proposal_reads())
         .await
@@ -835,13 +874,10 @@ async fn reject_removes_the_card() {
     let card = propose(&app).await;
     let staging = dir.path().join("ext-staging");
     assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 1);
-    within(
-        "answer",
-        app.answer_extension_proposal(card.id.clone(), false),
-    )
-    .await
-    .unwrap();
-    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    within("answer", answer(&app, card.id.clone(), false))
+        .await
+        .unwrap();
+    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
     assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
     assert!(app.extensions().await.unwrap().is_empty());
     let rejected: Vec<_> = app
@@ -853,7 +889,7 @@ async fn reject_removes_the_card() {
         .collect();
     assert_eq!(rejected.len(), 1, "{rejected:?}");
     // Answered once: a second answer finds nothing.
-    assert!(app.answer_extension_proposal(card.id, true).await.is_err());
+    assert!(answer(&app, card.id, true).await.is_err());
 }
 
 #[tokio::test]
@@ -903,7 +939,7 @@ async fn propose_refuses_bad_drafts() {
     );
 
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.extensions.is_empty(), "{inbox:?}");
+    assert!(inbox.reviews.is_empty(), "{inbox:?}");
     assert_eq!(
         std::fs::read_dir(dir.path().join("ext-staging"))
             .map(|d| d.count())
@@ -941,7 +977,7 @@ async fn revoked_read_blocks_proposals() {
     let result = last_result(&app).await;
     assert!(result.contains("CapabilityDenied"), "{result}");
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.extensions.is_empty(), "{inbox:?}");
+    assert!(inbox.reviews.is_empty(), "{inbox:?}");
     assert!(
         !dir.path().join("ext-staging").exists()
             || std::fs::read_dir(dir.path().join("ext-staging"))
@@ -974,7 +1010,7 @@ async fn bad_tool_view_is_a_tool_error() {
         "{result}"
     );
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.extensions.is_empty(), "{inbox:?}");
+    assert!(inbox.reviews.is_empty(), "{inbox:?}");
 }
 
 /// When the active version's files no longer match what was installed there is no diff base:
@@ -986,10 +1022,8 @@ async fn previous_unreadable_shows_every_file_as_new() {
     let server = model(&[Turn::Propose, Turn::Propose]).await;
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
-    within("answer", app.answer_extension_proposal(card.id, true))
-        .await
-        .unwrap();
-    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    within("answer", answer(&app, card.id, true)).await.unwrap();
+    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
     let installed = dir.path().join("vfs/extensions/greeter/1.0.0/index.ts");
     let mut src = std::fs::read_to_string(&installed).unwrap();
     src.push_str("\n// changed after install\n");
@@ -1032,12 +1066,12 @@ async fn no_runtime_path_installs() {
             assert!(!n.contains(bad), "host fn {n} matches {bad}");
         }
     }
-    // Two stores have an `install`: `ExtensionStore` (the agent's extensions) and `GenerationStore` (PiDroid's own JS
-    // overlay generations). A plain `.install(` text match cannot tell them apart, so the scan sorts each production
-    // file by whether it names `GenerationStore` (its callers must import that type; a file naming both stores may not
-    // call `.install(` at all, asserted below) and pins each store's callers separately.
+    // An extension proposal is applied by `ExtensionStore::place`, which only the review kind calls, after
+    // `App::answer_review` moved it to applying. `GenerationStore` (PiDroid's own JS overlay generations) has an
+    // `install` of its own, whose callers must import that type.
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let (mut ext_callers, mut gen_callers) = (vec![], vec![]);
+    let (mut placers, mut appliers, mut answerers, mut gen_callers) =
+        (vec![], vec![], vec![], vec![]);
     for entry in walk(&src) {
         if entry.extension().is_none_or(|e| e != "rs") || entry.ends_with("frb_generated.rs") {
             continue;
@@ -1050,20 +1084,24 @@ async fn no_runtime_path_installs() {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        if text.contains("GenerationStore") {
-            assert!(
-                !text.contains("ExtensionStore") || !text.contains(".install("),
-                "{rel} names both stores and installs: the scan cannot tell which"
-            );
-            if text.contains(".install(") || text.contains(".activate(") {
-                gen_callers.push(rel);
-            }
-        } else if text.contains(".install(") || text.contains(".reject(") {
-            ext_callers.push(rel);
+        if text.contains(".place(&") {
+            placers.push(rel.clone());
+        }
+        if text.contains("carry_out(&") {
+            appliers.push(rel.clone());
+        }
+        if text.contains(".answer_review(") {
+            answerers.push(rel.clone());
+        }
+        if text.contains("GenerationStore")
+            && (text.contains(".install(") || text.contains(".activate("))
+        {
+            gen_callers.push(rel);
         }
     }
-    // Every call of the extension store's `install` and `reject` is in the trusted UI's code.
-    assert_eq!(ext_callers, vec!["ui/app.rs".to_string()]);
+    assert_eq!(placers, ["ext/review.rs"]);
+    assert_eq!(appliers, ["ui/review.rs"]);
+    assert_eq!(answerers, ["ui/api/mod.rs"]);
     // `GenerationStore::install` / `activate`, none reachable from the JS runtime (no host fn names jsbuild):
     // `install.rs` (the user's approval of the source card, via `answer_source_proposal`, and Settings'
     // `set_js_generation`) and `reconcile.rs` (the core's own boot-time reconciliation after an update).
@@ -1147,9 +1185,7 @@ async fn faulted_extension_notice_offers_turn_off() {
     let server = model(&[Turn::Propose]).await;
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
-    within("answer", app.answer_extension_proposal(card.id, true))
-        .await
-        .unwrap();
+    within("answer", answer(&app, card.id, true)).await.unwrap();
     let report = |extension: &str, kind: &str, reason: &str| {
         let mut r = json!({
             "kind": kind,
@@ -1263,16 +1299,12 @@ async fn shipped_example_installs_and_shares() {
     within("submit", app.submit_text("propose it", vec![]))
         .await
         .unwrap();
-    let inbox = inbox_until(&app, "a card", |i| i.extensions.len() == 1).await;
-    let card = inbox.extensions[0].clone();
+    let card = proposals(&app, 1).await.remove(0);
     assert_eq!(card.name, "ask-before-sharing");
-    within(
-        "answer",
-        app.answer_extension_proposal(card.id.clone(), true),
-    )
-    .await
-    .unwrap();
-    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    within("answer", answer(&app, card.id.clone(), true))
+        .await
+        .unwrap();
+    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
     assert_eq!(
         app.extensions().await.unwrap()[0].active.as_deref(),
         Some("1.0.0")
@@ -1308,4 +1340,493 @@ async fn shipped_example_installs_and_shares() {
     .unwrap();
     assert_eq!(device.calls.lock().unwrap().len(), 1);
     assert_eq!(last_result(&app).await, r#"{"shown":"activity"}"#);
+}
+
+const DISMISSED: &str =
+    "The user dismissed your proposal to install extension greeter 1.0.0. It was not installed.";
+
+/// Dismiss tells the conversation that proposed it: a line in the feed, and the text once in the next request. The
+/// note starts no turn, and stays said once after a restart.
+#[tokio::test]
+async fn dismiss_tells_the_proposing_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose, Turn::Say, Turn::Say]).await;
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    let before = server.requests().len();
+    answer(&app, card.id, false).await.unwrap();
+    until("the note line", || {
+        note_lines(&app) == ["You dismissed greeter 1.0.0."]
+    })
+    .await;
+    assert_eq!(server.requests().len(), before, "the note starts no turn");
+    within("submit", app.submit_text("go on", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(server.requests().len(), before + 1);
+    assert_eq!(said(&server, before, DISMISSED), 1);
+
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(count(dir.path(), "SELECT COUNT(*) FROM review_notes"), 0);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    within("submit", app.submit_text("and again", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(said(&server, before + 1, DISMISSED), 1);
+    assert_eq!(note_lines(&app), ["You dismissed greeter 1.0.0."]);
+}
+
+/// A note the last process stored and did not deliver arrives after the next start, and one whose conversation is gone
+/// is dropped.
+#[tokio::test]
+async fn undelivered_notes_arrive_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Say, Turn::Say]).await;
+    let app = running(dir.path(), &server).await;
+    within("submit", app.submit_text("hello", vec![]))
+        .await
+        .unwrap();
+    let conversation = app.watch_conversation().borrow().conversation_id.clone();
+    within("shutdown", app.shutdown()).await.unwrap();
+    policy_sql(
+        dir.path(),
+        &format!(
+            "INSERT INTO review_notes VALUES ('review-a', '{conversation}', 'kept for you', 'A line.'), \
+             ('review-b', '999999', 'for nobody', '');"
+        ),
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    until("both notes settled", || {
+        count(dir.path(), "SELECT COUNT(*) FROM review_notes") == 0
+    })
+    .await;
+    within("submit", app.submit_text("go on", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(said(&server, 1, "kept for you"), 1);
+    assert_eq!(said(&server, 1, "for nobody"), 0);
+}
+
+#[tokio::test]
+async fn newer_proposal_replaces_the_waiting_one() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose, Turn::Propose, Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    let first = propose(&app).await;
+    assert!(!first.ui.replaced);
+    write_draft(dir.path(), "1.0.1", "Hi", "", &[]);
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    inbox_until(&app, "the newer card", |i| {
+        i.reviews.len() == 1 && i.reviews[0].id != first.id
+    })
+    .await;
+    let second = proposals(&app, 1).await.remove(0);
+    assert_eq!(second.version, "1.0.1");
+    assert!(second.ui.replaced);
+    assert_eq!(staged_dirs(dir.path()), 1);
+    let err = answer(&app, first.id, true).await.unwrap_err();
+    assert!(err.contains("already answered or replaced"), "{err}");
+
+    // A newer one that fails its tests leaves this one waiting.
+    write_draft(dir.path(), "1.0.2", "Hey", "", &[]);
+    write_test(dir.path(), &GREETER_TEST.replace("Hello", "Bye"));
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    assert!(last_result(&app).await.starts_with("The tests failed"));
+    let still = proposals(&app, 1).await.remove(0);
+    assert_eq!(
+        (still.id.clone(), still.version.clone()),
+        (second.id.clone(), "1.0.1".into())
+    );
+    assert_eq!(staged_dirs(dir.path()), 1);
+    answer(&app, second.id, true).await.unwrap();
+    assert_eq!(
+        app.extensions().await.unwrap()[0].active.as_deref(),
+        Some("1.0.1")
+    );
+}
+
+/// An app with greeter 1.0.0 installed and its update to 1.0.1 waiting.
+async fn update_waiting(dir: &Path, server: &ScriptedServer) -> (Arc<App>, Proposal) {
+    write_draft(dir, "1.0.0", "Hello", "", &[]);
+    let app = running(dir, server).await;
+    let card = propose(&app).await;
+    answer(&app, card.id, true).await.unwrap();
+    write_draft(dir, "1.0.1", "Hi", "", &[]);
+    let update = propose(&app).await;
+    (app, update)
+}
+
+#[tokio::test]
+async fn deleting_the_extension_withdraws_its_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Propose, Turn::Say]).await;
+    let (app, update) = update_waiting(dir.path(), &server).await;
+    within("delete", app.delete_extension("greeter".into(), None))
+        .await
+        .unwrap();
+    proposals(&app, 0).await;
+    assert_eq!(staged_dirs(dir.path()), 0);
+    let notices = notices_of(&app, NoticeKind::ReviewWithdrawn).await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["name"], "greeter");
+    assert_eq!(notices[0]["version"], "1.0.1");
+    let inbox = inbox_until(&app, "the notice", |i| {
+        i.notices.iter().any(|n| n.kind == "ReviewWithdrawn")
+    })
+    .await;
+    let notice = &inbox.notices[0];
+    assert_eq!(notice.title, "A proposal was withdrawn");
+    assert_eq!(
+        notice.body,
+        "The proposal for the extension greeter 1.0.1 was withdrawn: The version of greeter it would update is no \
+         longer installed."
+    );
+    assert!(answer(&app, update.id, true).await.is_err());
+    until("the note delivered", || {
+        count(dir.path(), "SELECT COUNT(*) FROM review_notes") == 0
+    })
+    .await;
+    let before = server.requests().len();
+    within("submit", app.submit_text("go on", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(
+        said(
+            &server,
+            before,
+            "Your proposal to install extension greeter 1.0.1 was withdrawn: "
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn turning_the_extension_off_keeps_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Propose]).await;
+    let (app, update) = update_waiting(dir.path(), &server).await;
+    assert_eq!(changes(&update)[0].2, "same");
+    within("off", app.set_extension_active("greeter".into(), None))
+        .await
+        .unwrap();
+    // Built again: with the extension off, turning it on grants all of it.
+    inbox_until(&app, "the rebuilt card", |i| {
+        i.reviews.len() == 1 && i.reviews[0].sections[0].lines[0].text.starts_with('+')
+    })
+    .await;
+    let rebuilt = proposals(&app, 1).await.remove(0);
+    assert_eq!(rebuilt.id, update.id);
+    assert_eq!(rebuilt.previous, None);
+    assert!(
+        rebuilt
+            .diff
+            .starts_with("(Compared with 1.0.0, which is installed but off.)\n"),
+        "{}",
+        rebuilt.diff
+    );
+    assert_eq!(changes(&rebuilt)[0].2, "added");
+    assert_eq!(rebuilt.tests, update.tests);
+    assert_eq!(rebuilt.call_id, update.call_id);
+    assert!(notices_of(&app, NoticeKind::ReviewWithdrawn)
+        .await
+        .is_empty());
+    answer(&app, rebuilt.id, true).await.unwrap();
+    assert_eq!(
+        app.extensions().await.unwrap()[0].active.as_deref(),
+        Some("1.0.1")
+    );
+}
+
+/// A death while applying leaves the row `applying`; the next start settles it.
+#[tokio::test]
+async fn a_review_left_applying_is_settled_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Propose]).await;
+    let (app, update) = update_waiting(dir.path(), &server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    policy_sql(dir.path(), "UPDATE reviews SET state = 'applying';");
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    inbox_until(&app, "back to waiting", |i| {
+        i.reviews.iter().any(|r| !r.applying && r.reason.is_some())
+    })
+    .await;
+    let card = proposals(&app, 1).await.remove(0);
+    assert_eq!(card.id, update.id);
+    assert_eq!(
+        card.ui.reason.as_deref(),
+        Some("PiDroid stopped while installing this. Nothing was changed.")
+    );
+    assert!(card.ui.can_retry && !card.ui.blocked);
+
+    // Died between the install and the activation: the inactive version goes, and the card stays.
+    within("shutdown", app.shutdown()).await.unwrap();
+    let saved = keep_review(dir.path(), &card.id);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    within(
+        "install",
+        app.with_agent(async |a| a.extensions().install(&card.id).map(drop)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    saved.restore("applying");
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    inbox_until(&app, "waiting again", |i| {
+        i.reviews.iter().any(|r| !r.applying)
+    })
+    .await;
+    until("the inactive version removed", || {
+        !dir.path().join("vfs/extensions/greeter/1.0.1").exists()
+    })
+    .await;
+    let exts = app.extensions().await.unwrap();
+    assert_eq!(exts[0].active.as_deref(), Some("1.0.0"));
+    assert_eq!(exts[0].versions.len(), 1);
+
+    // Died after the activation: the review is over.
+    within("shutdown", app.shutdown()).await.unwrap();
+    let saved = keep_review(dir.path(), &card.id);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    answer(&app, card.id.clone(), true).await.unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    saved.restore("applying");
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    until("the row gone", || {
+        count(dir.path(), "SELECT COUNT(*) FROM reviews") == 0
+    })
+    .await;
+    proposals(&app, 0).await;
+    assert_eq!(staged_dirs(dir.path()), 0);
+    assert_eq!(
+        app.extensions().await.unwrap()[0].active.as_deref(),
+        Some("1.0.1")
+    );
+}
+
+/// A review's row and staged files, kept to put back as a process that died while applying would have left them.
+struct KeptReview {
+    dir: PathBuf,
+    id: String,
+    files: tempfile::TempDir,
+}
+
+fn keep_review(dir: &Path, id: &str) -> KeptReview {
+    let files = tempfile::tempdir().unwrap();
+    copy_tree(&dir.join("ext-staging").join(id), files.path());
+    policy_sql(dir, "CREATE TABLE kept_review AS SELECT * FROM reviews;");
+    KeptReview {
+        dir: dir.to_path_buf(),
+        id: id.to_owned(),
+        files,
+    }
+}
+
+impl KeptReview {
+    fn restore(self, state: &str) {
+        copy_tree(
+            self.files.path(),
+            &self.dir.join("ext-staging").join(&self.id),
+        );
+        policy_sql(
+            &self.dir,
+            &format!(
+                "DELETE FROM reviews; INSERT INTO reviews SELECT * FROM kept_review; DROP TABLE kept_review; \
+                 UPDATE reviews SET state = '{state}';"
+            ),
+        );
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Makes the `policy.db` of a stopped app as PiDroid 2.5.0 left it: each review an `ext_proposals` row.
+fn as_2_5_0(dir: &Path) {
+    policy_sql(
+        dir,
+        "CREATE TABLE ext_proposals (
+             id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, version TEXT NOT NULL, digest TEXT NOT NULL,
+             card_json TEXT NOT NULL, tests_stamp TEXT NOT NULL, created_ms INTEGER NOT NULL);
+         INSERT INTO ext_proposals
+             SELECT id, item, version, digest, card_json, stamp, created_ms FROM reviews;
+         DROP TABLE reviews;
+         DROP TABLE review_notes;
+         PRAGMA user_version = 18;",
+    );
+}
+
+/// A proposal 2.5.0 left waiting is a waiting review, whose card the next start builds again, in the same conversation
+/// and under the same call.
+#[tokio::test]
+async fn a_2_5_0_proposal_gets_its_card_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    as_2_5_0(dir.path());
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let again = proposals(&app, 1).await.remove(0);
+    assert_eq!(again.id, card.id);
+    assert_eq!(again.conversation_id, card.conversation_id);
+    assert!(again.conversation_id.is_some());
+    assert_eq!(again.call_id, card.call_id);
+    assert_eq!(again.created_ms, card.created_ms);
+    assert!(again.ui.reason.is_none() && !again.ui.blocked && !again.ui.replaced);
+    assert_passed(&again.tests, 1);
+    assert_eq!(again.digest12, card.digest12);
+    answer(&app, again.id, true).await.unwrap();
+    assert_eq!(
+        app.extensions().await.unwrap()[0].active.as_deref(),
+        Some("1.0.0")
+    );
+}
+
+/// One whose tests fail on this build shows why, cannot be applied, and can be dismissed. The assistant is told once,
+/// however often PiDroid starts.
+#[tokio::test]
+async fn a_2_5_0_proposal_that_fails_now_is_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Say, Turn::Say]).await;
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    as_2_5_0(dir.path());
+    // The staged snapshot and its pin change together: tests that fail now.
+    let staged = dir.path().join("ext-staging").join(&card.id);
+    std::fs::write(staged.join("test.ts"), GREETER_TEST.replace("Hello", "Bye")).unwrap();
+    let digest: String = read_draft(&staged)
+        .unwrap()
+        .digest()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    policy_sql(
+        dir.path(),
+        &format!("UPDATE ext_proposals SET digest = '{digest}';"),
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    inbox_until(&app, "the blocked card", |i| {
+        i.reviews.iter().any(|r| r.blocked)
+    })
+    .await;
+    let blocked = proposals(&app, 1).await.remove(0);
+    let reason = blocked.ui.reason.clone().unwrap();
+    assert!(reason.starts_with("The tests failed (1 of 1)"), "{reason}");
+    assert!(!blocked.ui.can_retry);
+    assert_eq!(blocked.tests, "failed");
+    assert!(answer(&app, blocked.id.clone(), true).await.is_err());
+    let told = "Installing extension greeter 1.0.0 failed, and nothing was changed: ";
+    let delivered = || count(dir.path(), "SELECT COUNT(*) FROM review_notes") == 0;
+    until("told", delivered).await;
+    let before = server.requests().len();
+    within("submit", app.submit_text("go on", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(said(&server, before, told), 1);
+
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    inbox_until(&app, "the card again", |i| {
+        i.reviews.iter().any(|r| r.blocked)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    within("submit", app.submit_text("and again", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(said(&server, before + 1, told), 1, "told once");
+    answer(&app, blocked.id, false).await.unwrap();
+    proposals(&app, 0).await;
+    assert_eq!(staged_dirs(dir.path()), 0);
+}
+
+/// A proposal cut off while being prepared is dropped at the next start: its tool call ended interrupted.
+#[tokio::test]
+async fn a_review_left_preparing_is_dropped_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    propose(&app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    policy_sql(
+        dir.path(),
+        "UPDATE reviews SET state = 'preparing', card_json = NULL;",
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    until("the row gone", || {
+        count(dir.path(), "SELECT COUNT(*) FROM reviews") == 0 && staged_dirs(dir.path()) == 0
+    })
+    .await;
+    proposals(&app, 0).await;
+}
+
+/// An update from 2.5.0 whose installed version no longer passes: PiDroid turns that one off, and the waiting update,
+/// which passes, keeps its card.
+#[tokio::test]
+async fn a_2_5_0_update_of_a_version_that_fails_its_retest_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Propose]).await;
+    let (app, update) = update_waiting(dir.path(), &server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    as_2_5_0(dir.path());
+    let installed = dir.path().join("vfs/extensions/greeter/1.0.0");
+    std::fs::write(
+        installed.join("test.ts"),
+        GREETER_TEST.replace("Hello", "Bye"),
+    )
+    .unwrap();
+    let digest: String = read_draft(&installed)
+        .unwrap()
+        .digest()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    policy_sql(
+        dir.path(),
+        &format!("UPDATE extensions SET digest = '{digest}', tests_stamp = 'older';"),
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let card = proposals(&app, 1).await.remove(0);
+    assert_eq!(card.id, update.id);
+    assert_eq!(app.extensions().await.unwrap()[0].active, None);
+    assert!(
+        !card.ui.blocked && card.ui.reason.is_none(),
+        "{:?}",
+        card.ui
+    );
+    assert!(
+        card.diff
+            .starts_with("(Compared with 1.0.0, which is installed but off.)\n"),
+        "{}",
+        card.diff
+    );
+    assert!(notices_of(&app, NoticeKind::ReviewWithdrawn)
+        .await
+        .is_empty());
+    answer(&app, card.id, true).await.unwrap();
+    assert_eq!(
+        app.extensions().await.unwrap()[0].active.as_deref(),
+        Some("1.0.1")
+    );
 }
