@@ -26,9 +26,9 @@ pub mod anytype;
 #[cfg(feature = "test-hooks")]
 pub mod exfil;
 pub mod gate;
-pub mod review;
 pub mod git_server;
 pub mod heap;
+pub mod review;
 
 /// The dummy provider key every agent test stores.
 pub const TEST_KEY: &str = "test-key";

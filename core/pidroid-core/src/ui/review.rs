@@ -12,7 +12,8 @@ use crate::ui::api::types::{UiReview, UiReviewLine, UiReviewSection};
 const LOG: &str = "pidroid::review";
 
 /// The warning of an extension's card.
-const TRUST_WARNING: &str = "Install only code you trust. PiDroid refuses a call an extension changes after you approve \
+const TRUST_WARNING: &str =
+    "Install only code you trust. PiDroid refuses a call an extension changes after you approve \
                              it, but that does not stop an extension written to deceive PiDroid.";
 
 /// The answer for a review that is no longer the one the user saw.
@@ -228,7 +229,9 @@ impl App {
             // It ends when the pass does, which drops the sender.
             while retested.changed().await.is_ok() {}
             let slot = app.slot().await;
-            let Ok(agent) = app.running(&slot) else { return };
+            let Ok(agent) = app.running(&slot) else {
+                return;
+            };
             let kind = Extensions { agent };
             review::resume(&kind, left).await;
             kind.settle();
