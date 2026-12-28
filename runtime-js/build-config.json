@@ -112,6 +112,11 @@
       "fsRequest",
       "fsFolderRequest",
       "namedRequest"
+    ],
+    "files": [
+      "ext",
+      "resolvePath",
+      "envFs"
     ]
   },
   "publicBuiltins": [

@@ -237,6 +237,50 @@ test("stamped_run_names_its_call_by_context_and_signal", async () => {
   useHost({});
 });
 
+// A tool's files through `pidroid:files` are its call's: the call's environment names the lease, and `envFs` runs under
+// the call's Context.
+test("files_module_runs_an_fs_call_under_the_tools_lease", async () => {
+  installFakeHost();
+  const calls = [];
+  useHost({
+    broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []],
+    vfs_info: async json => {
+      calls.push(JSON.parse(json));
+      return [JSON.stringify({ ok: false, error: { code: "not_found", message: "no" } }), []];
+    },
+  });
+  const { installBuiltin, bindFiles, vfsEnv } = await bundleAndImport(
+    'export { installBuiltin } from "./src/core/install.ts";\n' +
+      'export { bind as bindFiles } from "./src/pidroid/files.ts";\n' +
+      'export { vfsEnv } from "./src/vfs-env.ts";\n',
+    "files.ts",
+  );
+  let code;
+  const execute = async (_args, _api, ctx) => {
+    const { promises } = bindFiles("e").envFs(vfsEnv({ cwd: "/files" }, ctx), ctx);
+    code = await promises.stat("/files/x").catch(e => e.code);
+    return { output: [] };
+  };
+  let installed;
+  installBuiltin({ install: e => (installed = e) }, "e", { version: "1.0.0" }, { name: "e", tools: [{ name: "t", execute }] });
+  const context = { abortSignal: new AbortController().signal, value: () => undefined };
+  await installed.tools[0].execute({}, { taskId: 7, wake: undefined, details: async () => {}, snapshot: async () => undefined }, context);
+  assert.equal(code, "ENOENT");
+  // With the call's lease, and an id by which its Context's signal cancels it.
+  assert.deepEqual(calls.map(({ path, call, abortId }) => [path, call, typeof abortId]), [["/files/x", "k", "string"]]);
+  useHost({});
+});
+
+test("files_mock_is_the_real_module", async () => {
+  installFakeHost();
+  const { pidroidMock } = await bundleAndImport('export { pidroidMock } from "./src/ext-test.ts";\n', "files-mock.ts");
+  const files = pidroidMock("files", "x");
+  assert.deepEqual(Object.keys(files), ["ext", "resolvePath", "envFs"]);
+  assert.equal(files.resolvePath("a/../b", "/files"), "/files/b");
+  const env = { readTextFile: async () => ({ ok: true, value: "hi" }) };
+  assert.equal(await files.envFs(env, {}).promises.readFile("/f", "utf8"), "hi");
+});
+
 test("stamp_unbound_run_ends_when_its_gate_fails", async () => {
   const tool = await stampedTool(async () => ({ output: [] }));
   useHost({

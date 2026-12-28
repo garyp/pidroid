@@ -18,6 +18,7 @@ import { bind as bindSecrets } from "./pidroid/secrets.ts";
 import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
 import { bind as bindExtension } from "./pidroid/extension.ts";
+import { bind as bindFiles } from "./pidroid/files.ts";
 import { refuseOldStyleExtension } from "./extensions.ts";
 import { expect, vi } from "./expect.ts";
 
@@ -114,7 +115,7 @@ function mockDeviceOp(
  * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html); `pidroid:model`'s `providerFetch` is a spy over the real tagging fetch and its `providerKey` returns `undefined` (no key stored). A device op settles as `DEVICE_MOCK_RESULTS` says
  * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
  */
-export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets", ext: string): object {
+export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files", ext: string): object {
   const key = `${module}@${ext}`;
   const found = mocks.get(key);
   if (found !== undefined) return found;
@@ -170,6 +171,10 @@ export function pidroidMock(module: "extension" | "surface" | "device" | "html" 
     case "permissions":
       // Pure functions, which make no host call: the test gets the real ones.
       mock = { ...bindPermissions(ext) };
+      break;
+    case "files":
+      // Over the environment the test passes, so the test gets the real ones.
+      mock = { ...bindFiles(ext) };
       break;
     default:
       throw new Error(`unknown module pidroid:${String(module)}`);

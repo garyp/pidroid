@@ -59,6 +59,13 @@ declare module "pidroid:permissions" {
   export type Request = import("../approvals.ts").Request;
   export type Declarations = import("../computed-permissions.ts").Permissions;
 }
+declare module "pidroid:files" {
+  type Files = ReturnType<typeof import("./files.ts").bind>;
+  export const ext: Files["ext"];
+  export const resolvePath: Files["resolvePath"];
+  export const envFs: Files["envFs"];
+  export type NodeFsPromises = import("./files.ts").NodeFsPromises;
+}
 declare module "pidroid:device" {
   type Device = ReturnType<typeof import("./device.ts").bind>;
   export const ext: Device["ext"];
