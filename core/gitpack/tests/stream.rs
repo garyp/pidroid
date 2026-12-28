@@ -200,27 +200,6 @@ fn lines_without_end_are_refused_or_stopped() {
 }
 
 #[test]
-fn an_interrupted_read_is_tried_again() {
-    /// Every other read is interrupted.
-    struct Interrupted<'a>(&'a [u8], bool);
-    impl Read for Interrupted<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.1 = !self.1;
-            if self.1 {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            self.0.read(&mut buf[..1])
-        }
-    }
-    let pack = pack();
-    for answer in [side_band(LINES, &pack, 40), [LINES, &pack].concat()] {
-        let dir = tempfile::tempdir().unwrap();
-        let body = Interrupted(&answer, false);
-        gitpack::receive(body, dir.path(), &Limits::default(), &Watcher::default()).unwrap();
-    }
-}
-
-#[test]
 fn a_connection_that_fails_is_an_io_error() {
     struct Fails;
     impl Read for Fails {

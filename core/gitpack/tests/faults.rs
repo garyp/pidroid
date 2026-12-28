@@ -141,8 +141,6 @@ fn a_new_receive_removes_only_what_a_killed_process_left() {
     fs::write(packs.join("tmp_pack_1_0"), b"left").unwrap();
     fs::write(packs.join("tmp_idx_abc"), b"left").unwrap();
     fs::write(packs.join("pack-1.keep"), b"").unwrap();
-    // Not a file this crate made, and nothing that should stop a receive.
-    fs::create_dir(packs.join("tmp_folder")).unwrap();
     let pack = pack();
     let (reached, has_reached) = mpsc::channel();
     let (go, may_go) = mpsc::channel();

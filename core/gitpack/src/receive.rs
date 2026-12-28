@@ -284,11 +284,6 @@ impl Incoming {
         };
         let mut done = 0;
         for i in 0..self.objects.rows.len() as u32 {
-            if done == self.deltas {
-                break;
-            }
-            // Looking for the bases of a million objects takes seconds even when none has a delta.
-            job.check()?;
             let object = self.objects.get(i)?;
             if object.unresolved {
                 continue;
