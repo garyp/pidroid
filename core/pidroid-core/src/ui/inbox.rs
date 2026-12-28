@@ -14,6 +14,14 @@ use crate::ui::api::types::{
     UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays,
 };
 
+/// A scheduled run's card and notification when no model provider could take it.
+const NO_PROVIDER_NOTICE: &str =
+    "Couldn't run: no model provider is set up. Add one in Settings, then retry.";
+
+/// The same run's line in its conversation.
+pub(crate) const NO_PROVIDER_ROW: &str =
+    "No model provider is set up, so this didn't run. Add one in Settings.";
+
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
@@ -65,6 +73,14 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             "PiDroid stopped after storage failed 3 times. Export a backup in Settings → Backup, \
              then restart the app."
                 .into(),
+        ),
+        // The title is the schedule's label, cleaned by `run_failed`.
+        NoticeKind::RunFailed if n.detail["reason"] == "no_provider" => (
+            n.detail["label"]
+                .as_str()
+                .unwrap_or("Scheduled action")
+                .to_owned(),
+            NO_PROVIDER_NOTICE.into(),
         ),
         NoticeKind::RunFailed => {
             // `reason` is one of the three `run_failed` accepts (F5: no runtime text on the card).
@@ -1274,6 +1290,18 @@ mod tests {
                 ("A reply was cut off".to_string(), body.to_string())
             );
         }
+        let n = notice(
+            NoticeKind::RunFailed,
+            json!({"reason": "no_provider", "label": "Check"}),
+        );
+        assert_eq!(
+            notice_text(&n),
+            (
+                "Check".to_string(),
+                "Couldn't run: no model provider is set up. Add one in Settings, then retry."
+                    .to_string()
+            )
+        );
         let st = notice_text(&notice(NoticeKind::StorageTerminal, json!({})));
         assert_eq!(st.0, "Storage failed");
         assert_eq!(

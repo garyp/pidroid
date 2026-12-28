@@ -99,8 +99,14 @@ void main() {
           id: '2',
           who: 'assistant',
           excerpt: 'The Medlar is ripe',
+          entryId: '5',
         ),
-        UiConversationHit(id: '1', who: 'user', excerpt: 'medlar again'),
+        UiConversationHit(
+          id: '1',
+          who: 'user',
+          excerpt: 'medlar again',
+          entryId: '9',
+        ),
       ],
       partial: false,
     );
@@ -150,6 +156,42 @@ void main() {
         top(tester, 'Assistant: The Medlar is ripe'),
         lessThan(tester.getTopLeft(onPage('1970').last).dy),
       );
+    });
+
+    for (final found in [true, false]) {
+      testWidgets('a_hit_in_the_text_opens_at_the_match_$found', (
+        tester,
+      ) async {
+        final gateway = await searching(
+          tester,
+          answer: (_) async => inMessages,
+        );
+        gateway.nextShowEntry = found;
+        await tester.enterText(find.byType(SearchBar), 'medlar');
+        await settleSearch(tester);
+        await tester.tap(onPage('Garden'));
+        await tester.pumpAndSettle();
+        expect(
+          gateway.calls.where(
+            (c) => c.startsWith('openConversation') || c.startsWith('show'),
+          ),
+          ['openConversation(2)', 'showEntry(2, 5)'],
+        );
+        expect(
+          find.text("Couldn't jump to the match. Use Load earlier to find it."),
+          found ? findsNothing : findsOneWidget,
+        );
+      });
+    }
+
+    testWidgets('a_hit_in_the_title_opens_as_usual', (tester) async {
+      final gateway = await searching(tester, answer: (_) async => inMessages);
+      await tester.enterText(find.byType(SearchBar), 'medlar');
+      await settleSearch(tester);
+      await tester.tap(onPage('Medlar jam'));
+      await tester.pumpAndSettle();
+      expect(gateway.calls, contains('openConversation(1)'));
+      expect(gateway.calls.where((c) => c.startsWith('showEntry')), isEmpty);
     });
 
     testWidgets('titles_alone_have_no_heading', (tester) async {

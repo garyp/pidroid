@@ -11,7 +11,7 @@ frb_hidden! {
     pub(crate) mod drafts;
     pub mod export_bug;
     pub mod export_md;
-    mod inbox;
+    pub(crate) mod inbox;
     pub(crate) mod providers;
     mod signin;
 }

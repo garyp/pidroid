@@ -1265,6 +1265,25 @@ pub fn read_live_runs(policy_db: &Path, conversation: &str) -> Result<Vec<String
     Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
 }
 
+/// The task ids of `conversation`'s tool calls that wait on a dialog, shown or queued behind
+/// another, oldest request first, read as [`read_custom_input`] reads.
+pub fn read_asking_tasks(policy_db: &Path, conversation: &str) -> Result<Vec<String>, PolicyError> {
+    let Some(c) = open_read_only(policy_db)? else {
+        return Ok(vec![]);
+    };
+    let mut stmt = c.prepare(
+        "SELECT task_id, tool FROM ext_runs WHERE conversation = ?1 AND input_n IS NOT NULL \
+         ORDER BY input_seq",
+    )?;
+    let rows = stmt
+        .query_map([conversation], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .filter(|row| !matches!(row, Ok((_, tool)) if CallKind::of(tool) != CallKind::Tool))
+        .map(|row| row.map(|(task_id, _)| task_id));
+    Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

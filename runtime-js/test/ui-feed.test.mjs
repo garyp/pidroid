@@ -260,7 +260,7 @@ test("scheduled_notice_without_model_is_shaped", () => {
   };
   const malformed = { ...notice, id: "n2", data: { scheduleId: "x" } };
   assert.deepEqual(shapeEntries([notice, malformed]), [
-    { id: "n1", role: "user", text: "Scheduled: Stretch\n\nStand up", origin: "scheduled" },
+    { id: "n1", role: "user", text: "Scheduled: Stretch\n\nStand up", origin: "scheduled", reminder: true },
   ]);
 });
 
@@ -273,7 +273,7 @@ test("a late scheduled entry says so in its feed text", () => {
   };
   const input = { ...notice, id: "i1", kind: "pidroid.scheduled-input", data: { scheduleId: "x", label: "Backup", dueAt: 5, lateMs: 1 } };
   assert.deepEqual(shapeEntries([notice, input]), [
-    { id: "n1", role: "user", text: "Scheduled: Stretch (late)\n\nStand up", origin: "scheduled" },
+    { id: "n1", role: "user", text: "Scheduled: Stretch (late)\n\nStand up", origin: "scheduled", reminder: true },
     { id: "i1", role: "user", text: "Scheduled: Backup (late)", origin: "scheduled" },
   ]);
 });

@@ -1421,3 +1421,62 @@ async fn turn_times_cross_check() {
         within("close", agent.close()).await.unwrap();
     }
 }
+
+/// A Stop that has to discard the runtime withdraws what waits behind the reply and hands each message back once.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_discard_hands_waiting_messages_back_once() {
+    use pidroid_core::agent::StopOutcome;
+    use pidroid_core::app::{App, AppConfig, AppStatus};
+    use pidroid_core::ui::api::types::UiDraft;
+    let server = stalled_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.runtime_factory = hostile("ignore-stop");
+    let app = App::new(AppConfig::new(
+        cfg,
+        pidroid_core::waker::RecordingPlatform::new(),
+    ));
+    app.set_ui_visible(true);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let mut live = app.watch_live();
+    let send = |text: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { app.submit_composer("2", text, vec![], None, None).await })
+    };
+    let first = send("first");
+    within("busy", live.wait_for(|l| l.busy)).await.unwrap();
+    let second = send("second");
+    within("second waits", live.wait_for(|l| l.waiting.len() == 1))
+        .await
+        .unwrap();
+    let stopped = within("stop", app.stop_turn("2")).await.unwrap();
+    assert_eq!(stopped, StopOutcome::Discarded);
+    for turn in [first, second] {
+        let _ = within("a send ends", turn).await.unwrap();
+    }
+    let back = within("returned", async {
+        loop {
+            let back = app.returned_sends("2").await.unwrap();
+            if !back.is_empty() {
+                return back;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        back.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+        ["second"]
+    );
+    let draft = UiDraft {
+        text: "second".into(),
+        ..UiDraft::default()
+    };
+    let ids = back.iter().map(|s| s.id.clone()).collect();
+    within("taken", app.take_returned("2", draft.clone(), ids))
+        .await
+        .unwrap();
+    assert!(app.returned_sends("2").await.unwrap().is_empty());
+    assert_eq!(app.composer_draft("2").await.unwrap(), Some(draft));
+    within("shutdown", app.shutdown()).await.unwrap();
+}

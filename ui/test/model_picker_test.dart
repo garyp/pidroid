@@ -34,6 +34,7 @@ Future<void> showStatus(
   gateway.emitSlots(
     UiSlots(
       conversationId: '1',
+      askingTasks: const [],
       status: [
         UiSlotSurface(
           slot: 'status',

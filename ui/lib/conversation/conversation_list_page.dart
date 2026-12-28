@@ -17,8 +17,9 @@ List<UiConversationMeta> orderedConversations(List<UiConversationMeta> rows) =>
           if (r.pinned == pinned) r,
     ];
 
-/// What [ConversationListPage] pops with: the conversation to show, or a new one (`id` null).
-typedef ConversationChoice = ({String? id});
+/// What [ConversationListPage] pops with: the conversation to show, or a new one (`id` null),
+/// and the message to show it at, for one found by its text (`entryId`).
+typedef ConversationChoice = ({String? id, String? entryId});
 
 /// Every conversation, full screen, with whole titles and a search: the conversations whose
 /// title matches, at once, then under **In messages** those that match in their text only
@@ -60,7 +61,10 @@ class _ConversationListPageState extends State<ConversationListPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('Chats')),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Navigator.pop<ConversationChoice>(context, (id: null)),
+        onPressed: () => Navigator.pop<ConversationChoice>(context, (
+          id: null,
+          entryId: null,
+        )),
         icon: const Icon(Icons.add),
         label: const Text('New conversation'),
       ),
@@ -115,7 +119,10 @@ class _ConversationListPageState extends State<ConversationListPage> {
           fullTitle: true,
           excerpt: hit == null ? null : SearchExcerpt(hit, words: words),
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          onTap: () => Navigator.pop<ConversationChoice>(context, (id: r.id)),
+          onTap: () => Navigator.pop<ConversationChoice>(context, (
+            id: r.id,
+            entryId: hit?.entryId,
+          )),
           onLongPress: () => conversationActions(context, widget.gateway, r),
         );
     final theme = Theme.of(context);

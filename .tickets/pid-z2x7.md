@@ -1,6 +1,6 @@
 ---
 id: pid-z2x7
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T00:41:53Z
@@ -18,3 +18,11 @@ Deferred minors from the review of pid-97de. (1) pendingSends reads the inbox on
 **2026-12-28T01:12:55Z**
 
 2026-12-28 (architect, PR 328): also bound composer.pending.<conversation> in Rust (count and bytes); each entry can hold 256 KiB, and a send that never ends leaves the list growing.
+
+**2026-12-28T09:11:14Z**
+
+begin_send takes boot_lock and needs it (it can open the policy store with no agent): no change. Bounds are in begin_send (1 MiB a message, 21 unadmitted sends and 4 MiB of text per conversation).
+
+**2026-12-28T11:27:55Z**
+
+begin_send already takes boot_lock and needs it; no change.

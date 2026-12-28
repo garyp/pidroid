@@ -94,12 +94,8 @@ fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, A
         Ok(SubmitOutcome::Parked) => UiSubmitStatus::Parked,
         Ok(SubmitOutcome::Dropped) => UiSubmitStatus::Dropped,
         Ok(SubmitOutcome::Withdrawn) => UiSubmitStatus::Withdrawn,
-        Ok(SubmitOutcome::Interrupted) => {
-            return Ok(UiSubmitResult {
-                status: UiSubmitStatus::Failed,
-                error: Some("PiDroid restarted during the reply.".into()),
-            })
-        }
+        // The turn is recovered and runs on, so the UI reports nothing, as for a parked one.
+        Ok(SubmitOutcome::Interrupted) => UiSubmitStatus::Parked,
         Err(e) => match super::app::run_failure(&e) {
             Some(reason) if reason == "aborted" || reason.starts_with("aborted: ") => {
                 UiSubmitStatus::Stopped
@@ -587,6 +583,13 @@ pub async fn search_conversations(query: String) -> Result<UiConversationSearch,
 /// Loads a page of earlier entries; `false` when nothing was added.
 pub async fn load_earlier() -> Result<bool, UiError> {
     run(|app| async move { app.load_earlier().await }).await
+}
+
+/// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
+/// part of the conversation shown, loading earlier pages as needed; `false` when it cannot be
+/// reached.
+pub async fn show_entry(conversation_id: String, entry_id: String) -> Result<bool, UiError> {
+    run(|app| async move { app.show_entry(&conversation_id, &entry_id).await }).await
 }
 
 /// Submits composer text to conversation `conversation_id` (the one on screen when Send was
@@ -1379,6 +1382,14 @@ mod tests {
         );
         assert!(submit_result(js("Error: Busy: the conversation is busy")).is_err());
         assert!(submit_result(Err(AppError::NotRunning(AppStatus::Paused))).is_err());
+        // The stored message's turn is recovered and still running: nothing failed.
+        assert_eq!(
+            submit_result(Ok(SubmitOutcome::Interrupted)).unwrap(),
+            UiSubmitResult {
+                status: UiSubmitStatus::Parked,
+                error: None
+            }
+        );
         assert_eq!(
             submit_result(Ok(SubmitOutcome::Parked)).unwrap(),
             UiSubmitResult {

@@ -15,6 +15,7 @@ import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
 import '../trusted/extension_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
+import 'feed_scroll.dart';
 import 'inline_surface.dart';
 import 'model_picker.dart';
 import 'overlay.dart';
@@ -27,6 +28,9 @@ import 'ui_slots.dart';
 
 /// More than the height of a step's row, mostly ([_ConversationPageState._toggleSteps]).
 const _extentPerStep = 200.0;
+
+/// A search's match the conversation could not be opened at.
+const jumpFailed = "Couldn't jump to the match. Use Load earlier to find it.";
 
 /// Under an install card while a reply is still coming.
 const heldCardLine =
@@ -63,6 +67,7 @@ class ConversationPage extends StatefulWidget {
     required this.gateway,
     required this.host,
     this.liveRuns = const [],
+    this.target,
   });
 
   final Gateway gateway;
@@ -73,6 +78,10 @@ class ConversationPage extends StatefulWidget {
   /// The task ids of the conversation's extension runs that have not ended
   /// (`UiSlots.liveRuns`), for the run rows' status.
   final List<String> liveRuns;
+
+  /// The message to open at. Once the conversation holds it the page goes there, tints it
+  /// until a touch or a moment has passed, and sets this back to null.
+  final ValueNotifier<FeedTarget?>? target;
 
   @override
   State<ConversationPage> createState() => _ConversationPageState();
@@ -113,13 +122,25 @@ class _ConversationPageState extends State<ConversationPage> {
   /// The row keys of the steps in the runs the user opened ([StepGroup.isOpen]).
   final _openSteps = <String>{};
 
-  /// Whether thinking was streaming at the last build.
-  bool _thinking = false;
+  /// The thinking streaming at the last build (null if none).
+  String? _thinking;
 
   /// Whether the newest streamed thinking is yet to land as an item, and the key of the last
   /// item when it began to stream (null if there was none).
   bool _landing = false;
   String? _streamedAfter;
+
+  final _scroll = FeedScrollController();
+
+  /// The feed's entries as last built.
+  List<Widget> _entries = const [];
+
+  /// A jump to the target is under way.
+  bool _jumping = false;
+
+  /// The key of the tinted message, and when the tint goes.
+  String? _tinted;
+  Timer? _fade;
 
   /// Room to build beyond the screen for the one frame that keeps a run's line in place.
   double? _cacheExtent;
@@ -129,6 +150,7 @@ class _ConversationPageState extends State<ConversationPage> {
   @override
   void initState() {
     super.initState();
+    widget.target?.addListener(_targeted);
     void failed(Object e) =>
         setState(() => _error = e is UiError ? e.message : '$e');
     _subs
@@ -138,7 +160,15 @@ class _ConversationPageState extends State<ConversationPage> {
             // Another conversation's rows may reuse keys.
             if (_conv?.conversationId != c.conversationId) {
               _openSteps.clear();
-              _thinking = _landing = false;
+              _thinking = null;
+              _landing = false;
+              _scroll.release();
+              _untint();
+              if (widget.target?.value case final target?
+                  when _conv != null &&
+                      target.conversationId != c.conversationId) {
+                widget.target!.value = null;
+              }
             }
             _conv = c;
             _error = null;
@@ -208,7 +238,57 @@ class _ConversationPageState extends State<ConversationPage> {
     for (final s in _subs) {
       s.cancel();
     }
+    widget.target?.removeListener(_targeted);
+    _fade?.cancel();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _targeted() {
+    if (widget.target!.value != null) setState(() {});
+  }
+
+  /// The list's child index of the entry keyed [key] (the separators are children too).
+  int? _childIndex(String key) {
+    final at = _entries.indexWhere((e) => e.key == ValueKey<String>(key));
+    return at < 0 ? null : 2 * (_entries.length - 1 - at);
+  }
+
+  /// Goes to the target once the frame that holds its entry is laid out.
+  void _jumpWhenHeld(String conversationId) {
+    final target = widget.target?.value;
+    if (_jumping ||
+        target == null ||
+        target.conversationId != conversationId ||
+        _childIndex(target.entryId) == null) {
+      return;
+    }
+    _jumping = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final found = await _scroll.reveal(
+        () =>
+            widget.target!.value == target ? _childIndex(target.entryId) : null,
+      );
+      if (!mounted) return;
+      _jumping = false;
+      // Another target, or another conversation, took over meanwhile.
+      if (widget.target!.value != target) return setState(() {});
+      widget.target!.value = null;
+      if (!found) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(const SnackBar(content: Text(jumpFailed)));
+        return;
+      }
+      _fade?.cancel();
+      _fade = Timer(const Duration(seconds: 2), _untint);
+      setState(() => _tinted = target.entryId);
+    });
+  }
+
+  void _untint() {
+    _fade?.cancel();
+    if (_tinted != null && mounted) setState(() => _tinted = null);
   }
 
   Future<void> _loadEarlier() async {
@@ -344,12 +424,13 @@ class _ConversationPageState extends State<ConversationPage> {
   /// Streamed thinking lands as an item with another key, while the answer still streams or
   /// after it has ended; an open run is carried over to that item.
   void _keepOpen(UiConversation conv, List<FeedPart> parts) {
-    final thinking = _live.streaming != null && _live.streamingThinking != null;
-    if (thinking && !_thinking) {
-      _landing = true;
-      _streamedAfter = conv.items.lastOrNull?.key;
-    }
-    _thinking = thinking;
+    final text = _live.streaming == null ? null : _live.streamingThinking;
+    final thinking = text != null;
+    // Live pushes coalesce, so one answer's thinking can follow another's with no build
+    // between: text that does not continue the last is another's.
+    final next =
+        thinking && (_thinking == null || !text.startsWith(_thinking!));
+    _thinking = text;
     if (_landing) {
       final at = conv.items.indexWhere((i) => i.key == _streamedAfter);
       final since = _streamedAfter != null && at < 0
@@ -366,6 +447,10 @@ class _ConversationPageState extends State<ConversationPage> {
         // It will not land: a later run does not open for it.
         _landing = false;
       }
+    }
+    if (next) {
+      _landing = true;
+      _streamedAfter = conv.items.lastOrNull?.key;
     }
     final open = [
       for (final part in parts.whereType<StepGroup>())
@@ -417,16 +502,11 @@ class _ConversationPageState extends State<ConversationPage> {
     FeedPart part,
     UiConversation conv,
     Map<String, SurfaceTrack> tracks,
-    Set<String> timedReplies, {
-    required String? question,
-  }) {
+    Set<String> timedReplies,
+  ) {
     switch (part) {
       case RowEntry(:final row):
-        final entry = _timed(
-          row,
-          _row(asked(row, question), conv, tracks),
-          timedReplies,
-        );
+        final entry = _timed(row, _row(row, conv, tracks), timedReplies);
         // A call's row may join a run later, or have left one.
         final call = row.slot != null || row.item?.kind == UiItemKind.tool;
         return [
@@ -455,9 +535,8 @@ class _ConversationPageState extends State<ConversationPage> {
           onOpen: (open) => setState(() => _setOpen(part, open)),
           onToggle: (open, line) => _toggleSteps(part, open, line),
           views: _views,
-          asking: question != null,
           row: (row, {onExpanded}) =>
-              _row(asked(row, question), conv, tracks, onExpanded: onExpanded),
+              _row(row, conv, tracks, onExpanded: onExpanded),
         );
     }
   }
@@ -528,13 +607,11 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (conv == null) return const SizedBox.shrink();
-    final rows = overlay(conv, _live, _approvals, _proposals);
+    final overlaid = overlay(conv, _live, _approvals, _proposals);
     final tracks = surfaceTracks(conv);
-    final timedReplies = _timedReplies(rows);
+    final timedReplies = _timedReplies(overlaid);
     final status = theme.textTheme.bodySmall;
-    final parts = groupSteps(rows, busy: _live.busy);
-    _keepOpen(conv, parts);
-    List<Widget> entries({required String? question}) => [
+    List<Widget> entries(List<FeedPart> parts) => [
       if (conv.canLoadEarlier)
         Center(
           key: const ValueKey('earlier'),
@@ -543,8 +620,7 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final part in parts)
-        ..._part(part, conv, tracks, timedReplies, question: question),
+      for (final part in parts) ..._part(part, conv, tracks, timedReplies),
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -558,7 +634,7 @@ class _ConversationPageState extends State<ConversationPage> {
           'Stopped.',
           style: status?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         )
-      else if (_live.failure case final failure?)
+      else if (_live.failure case final failure? when failure != saidByRow)
         AgentContentFrame(
           key: const ValueKey('failure'),
           capped: false,
@@ -591,25 +667,26 @@ class _ConversationPageState extends State<ConversationPage> {
     return UiSlotsBuilder(
       gateway: _gateway,
       conversationId: conv.conversationId,
-      builder: (context, slots, live) => Column(
-        children: [
-          UiSlotRow(
-            slots: slots,
-            conversationId: conv.conversationId,
-            live: live,
-          ),
-          Expanded(
-            child: _feed(
-              entries(
-                question: switch (slots?.customInput) {
-                  final input? when input.fromTool => input.runId,
-                  _ => null,
-                },
-              ),
+      builder: (context, slots, live) {
+        // Questions are marked before grouping, so a run's line counts them.
+        final asking = slots?.askingTasks ?? const <String>[];
+        final parts = groupSteps([
+          for (final row in overlaid) asked(row, asking),
+        ], busy: _live.busy);
+        _keepOpen(conv, parts);
+        final feed = _feed(entries(parts));
+        _jumpWhenHeld(conv.conversationId);
+        return Column(
+          children: [
+            UiSlotRow(
+              slots: slots,
+              conversationId: conv.conversationId,
+              live: live,
             ),
-          ),
-        ],
-      ),
+            Expanded(child: feed),
+          ],
+        );
+      },
     );
   }
 
@@ -664,7 +741,7 @@ class _ConversationPageState extends State<ConversationPage> {
       key: entry.key,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        entry,
+        MatchTint(on: item.key == _tinted, child: entry),
         if (item.atMs case final atMs? when timed)
           ArrivalTime(atMs, alignment: alignment),
       ],
@@ -672,7 +749,9 @@ class _ConversationPageState extends State<ConversationPage> {
   }
 
   Widget _feed(List<Widget> entries) {
-    return ListView.separated(
+    _entries = entries;
+    final list = ListView.separated(
+      controller: _scroll,
       reverse: true,
       scrollCacheExtent: _cacheExtent == null
           ? null
@@ -691,6 +770,26 @@ class _ConversationPageState extends State<ConversationPage> {
         final i = entries.indexWhere((e) => e.key == key);
         return i < 0 ? null : entries.length - 1 - i;
       },
+    );
+    void touched() {
+      _untint();
+      _scroll.touched();
+    }
+
+    return Listener(
+      // A tap, a drag or a wheel ends the tint, and the hold on the feed's top edge.
+      onPointerDown: (_) => touched(),
+      onPointerSignal: (_) => touched(),
+      child: NotificationListener<ScrollEndNotification>(
+        // Back at the newest end, the feed follows again.
+        onNotification: (n) {
+          if (n.depth == 0 && n.metrics.pixels <= n.metrics.minScrollExtent) {
+            _scroll.release();
+          }
+          return false;
+        },
+        child: list,
+      ),
     );
   }
 }
@@ -942,6 +1041,9 @@ class _WaitingBubble extends StatelessWidget {
     );
   }
 }
+
+/// The `UiLive.failure` of a run whose row in the transcript says why it failed (Rust's ui feed).
+const saidByRow = 'no_provider';
 
 /// Whether a run failure (`UiLive.failure`: `<reason>[: <detail>]`) is a run the user stopped:
 /// Durable's reason `aborted`.

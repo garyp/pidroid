@@ -144,6 +144,7 @@ import {
   startRun,
 } from "./runs/index.ts";
 import { UiAnswerSignal } from "./runs/dialogs.ts";
+import { ScheduledFailure } from "./scheduled-failure.ts";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
 import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
@@ -521,6 +522,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // handlers in it (`runExtension`). It is the runtime's, not an extension's, so it is installed with the registry
   // directly.
   registry.install(RunExtension);
+  registry.install(ScheduledFailure);
   // Deferred tools cost no context until `tool_search` loads them: it is there whenever a built-in is deferred, whether
   // or not an MCP server is listed (Durable's `tool-search`, `dist/tool-search/tool-search.js`).
   if (registry.snapshot().tools().some(({ tool }) => tool.deferred === true)) registry.install(createToolSearchExtension());
@@ -559,7 +561,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   settings = s;
   providerSet = set;
   bootModels = models;
-  setPendingSends((conversation, busy) => pendingSends(h, conversation, busy));
+  setPendingSends((conversation, busy, inbox) => pendingSends(h, conversation, busy, inbox));
   setModelDescriber((provider, modelId) => {
     const m = models.getModel(provider, modelId);
     return m ? { name: m.name, contextWindow: m.contextWindow, images: m.input.includes("image") } : undefined;
@@ -922,12 +924,12 @@ let newestSearch = 0;
 /**
  * The message half of the Chats list's search (the list matches titles itself): the conversations with one message
  * holding every word of `query`, and no title that does (`pidroid:conversations` `search`), each with the latest such
- * message's excerpt. The user's own search, so nothing is redacted. A newer search ends an older one. `partial`: some
- * matches or some history are left out.
+ * message's excerpt and entry id. The user's own search, so nothing is redacted. A newer search ends an older one.
+ * `partial`: some matches or some history are left out.
  */
 export async function searchConversations(
   query: string,
-): Promise<{ hits: { id: string; who: string; excerpt: string }[]; partial: boolean }> {
+): Promise<{ hits: { id: string; who: string; excerpt: string; entryId: string }[]; partial: boolean }> {
   const mine = ++newestSearch;
   const words = query.length > MAX_SEARCH_CHARS ? [] : query.split(/\s+/).filter(word => word !== "");
   const { matches, unsearched } = await bindConversations("core").search(booted().harness, words, BACKGROUND_CONTEXT, {
@@ -936,7 +938,9 @@ export async function searchConversations(
     pick: "latest",
     superseded: () => mine !== newestSearch,
   });
-  const hits = matches.flatMap(({ conversation, said }) => (said ? [{ id: conversation.id, ...said }] : []));
+  const hits = matches.flatMap(({ conversation, said }) =>
+    said ? [{ id: conversation.id, ...said, entryId: String(said.entryId) }] : [],
+  );
   return { hits: hits.slice(0, MAX_SEARCH_HITS), partial: hits.length > MAX_SEARCH_HITS || unsearched };
 }
 

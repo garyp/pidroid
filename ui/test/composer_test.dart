@@ -219,6 +219,19 @@ void main() {
     expect(composerText(tester).text, isEmpty);
   });
 
+  // What Rust returns for a stored message whose turn a runtime restart cut off: the turn is
+  // recovered and still running, so nothing is told and nothing put back.
+  testWidgets('interrupted_send_is_not_a_failure', (tester) async {
+    final gateway = FakeGateway()
+      ..nextSubmit = const UiSubmitResult(status: UiSubmitStatus.parked);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(composerText(tester).text, isEmpty);
+  });
+
   testWidgets('refusal_restores', (tester) async {
     final gateway = FakeGateway()
       ..failOn['submit'] = const UiError(

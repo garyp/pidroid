@@ -23,7 +23,7 @@ use pidroid_core::policy::PolicyStore;
 use pidroid_core::runtime::Message;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
-use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage};
+use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage, UiSlots};
 use pidroid_core::ui_runs::{
     read_custom_input, read_live_runs, read_questions, RunRecord, UiRunNotice, ROUTE_TTL_MS,
 };
@@ -762,6 +762,8 @@ async fn second_dialog_queues() {
     .await;
     // The first still shows.
     assert_eq!(shown(dir.path()).unwrap().run_id, a.run_id);
+    // Only a tool call's question is reported as asking.
+    assert!(ui_slots(&app).await.asking_tasks.is_empty());
     // Only the dialog shown can be answered.
     let b_id = {
         let c = rusqlite::Connection::open(policy_db(dir.path())).unwrap();
@@ -1559,6 +1561,16 @@ async fn stop_with_no_turn_cancels_shown_conversations_runs() {
 
 // ---- `ask_user` ----
 
+/// What the first conversation's slots show now.
+async fn ui_slots(app: &App) -> Arc<UiSlots> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.watch_ui_slots(FIRST, &tokio::runtime::Handle::current(), move |s| {
+        tx.send(s).is_ok()
+    })
+    .unwrap();
+    within("the slots", rx.recv()).await.unwrap()
+}
+
 /// A model that calls `ask_user` and, once it has the result, answers.
 async fn asking_server() -> ScriptedServer {
     let call = common::tool_call_sse(
@@ -1908,6 +1920,11 @@ async fn parallel_questions_are_answered_one_at_a_time() {
         }
     })
     .await;
+    // Both calls ask: the one whose question shows, and the one queued behind it.
+    let asking = ui_slots(&app).await.asking_tasks.clone();
+    assert_eq!(asking.len(), 2, "{asking:?}");
+    assert_eq!(asking[0], first.run_id);
+    assert_ne!(asking[1], first.run_id);
     let index = |q: &UiCustomInput| u32::from(q.components_json.contains("Which size?"));
     within(
         "first answer",
@@ -1917,6 +1934,7 @@ async fn parallel_questions_are_answered_one_at_a_time() {
     .unwrap();
     let second = shows(dir.path(), 1).await;
     assert_ne!(second.run_id, first.run_id);
+    assert_eq!(ui_slots(&app).await.asking_tasks, [second.run_id.as_str()]);
     within(
         "second answer",
         app.answer_custom_input(&second.run_id, 1, choose(index(&second))),

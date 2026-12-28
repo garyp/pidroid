@@ -17,6 +17,7 @@ use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{schedule_runs, schedules, Verb};
 use pidroid_core::broker::{Clock, GrantScope, GrantSpec, ManualClock, SystemClock};
 use pidroid_core::datadir::DataDir;
+use pidroid_core::device::RecordingDevice;
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::ui::api::types::UiConversation;
 use pidroid_core::waker::{
@@ -1541,11 +1542,13 @@ async fn user_stop_still_cancels_the_schedule_alarm() {
 }
 
 /// An install restored without its key: schedules still fall due. The reminder is delivered and the
-/// agent run is refused once, without a model request, and the app settles.
+/// agent run is refused once, without a model request, one notice tells the user (for a run that
+/// reports, too) and the app settles. A failed chat of the user's own adds no notice.
 #[tokio::test(flavor = "multi_thread")]
 async fn schedules_with_no_provider() {
     let reminder = json!({"label": "Stretch", "message": "Stretch now", "after": "1m"});
-    let run = json!({"label": "Check", "prompt": "check the tracker", "after": "1m"});
+    let run =
+        json!({"label": "Check", "prompt": "check the tracker", "after": "1m", "report": true});
     let answers = [
         FIXTURE.to_owned(),
         common::tool_call_sse("schedule_create", &reminder),
@@ -1553,11 +1556,9 @@ async fn schedules_with_no_provider() {
         common::tool_call_sse("schedule_create", &run),
         FIXTURE.to_owned(),
     ];
-    let server = ScriptedServer::start(vec![(
-        "/v1/messages",
-        answers.iter().map(|a| script(a)).collect(),
-    )])
-    .await;
+    let mut scripts: Vec<_> = answers.iter().map(|a| script(a)).collect();
+    scripts.push(vec![Step::Status(400), Step::End]);
+    let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let dir = tempfile::tempdir().unwrap();
     let (app, _p) = app_with(
         test_config(dir.path(), &server.origin()),
@@ -1587,6 +1588,10 @@ async fn schedules_with_no_provider() {
     within("run", app.submit_text("check later", vec![]))
         .await
         .unwrap();
+    within("failed chat", app.submit_text("fail", vec![]))
+        .await
+        .expect_err("the request is refused");
+    assert_eq!(run_failed_notices(&app).await, vec![]);
     let provider = keyed_row().unwrap().id;
     within("remove", app.remove_provider_credential(&provider))
         .await
@@ -1594,29 +1599,75 @@ async fn schedules_with_no_provider() {
     within("shutdown", app.shutdown()).await.unwrap();
     let asked = server.requests().len();
 
-    let (app, _p) = app_with(
-        config_without_key(dir.path(), &server.origin()),
-        Duration::from_millis(100),
-    );
+    let device = Arc::new(RecordingDevice::default());
+    let mut cfg = config_without_key(dir.path(), &server.origin());
+    cfg.device = Some(device.clone());
+    let (app, _p) = app_with(cfg, Duration::from_millis(100));
     assert_eq!(
         within("restart", app.start(false)).await,
         AppStatus::Running
     );
     // Both fall due a minute after they were made: the reminder is delivered and the run fails.
     let mut feed = app.watch_conversation();
+    // The failed chat's row is there from the start.
     let failed = |c: &UiConversation| c.items.iter().filter(|i| i.error.is_some()).count();
-    tokio::time::timeout(Duration::from_secs(150), feed.wait_for(|c| failed(c) > 0))
+    tokio::time::timeout(Duration::from_secs(150), feed.wait_for(|c| failed(c) > 1))
         .await
         .expect("the scheduled run ends")
         .unwrap();
     last_plan_becomes(&app, WakePlan::OFF).await;
     let shown = feed.borrow().clone();
-    assert_eq!(failed(&shown), 1);
+    assert_eq!(failed(&shown), 2);
+    assert_eq!(
+        shown.items.iter().rev().find_map(|i| i.error.as_deref()),
+        Some("No model provider is set up, so this didn't run. Add one in Settings.")
+    );
     assert!(shown.items.iter().any(|i| i.text.contains("Stretch now")));
     assert_eq!(
         server.requests().len(),
         asked,
         "no model request without a key"
     );
+    let text = "Couldn't run: no model provider is set up. Add one in Settings, then retry.";
+    assert_eq!(
+        run_failed_notices(&app).await,
+        vec![("Check".to_owned(), text.to_owned())]
+    );
+    let mut notified: Vec<(String, String)> = device
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(source, _, _)| source == "/device/notify")
+        .map(|(_, _, args)| {
+            let field = |k: &str| args[k].as_str().unwrap_or_default().to_owned();
+            (field("title"), field("text"))
+        })
+        .collect();
+    notified.sort();
+    assert_eq!(
+        notified,
+        vec![
+            ("Check".to_owned(), text.to_owned()),
+            ("Stretch".to_owned(), "Stretch now".to_owned()),
+        ]
+    );
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The open `RunFailed` notices' titles and texts, as the Inbox shows them.
+async fn run_failed_notices(app: &App) -> Vec<(String, String)> {
+    let mut inbox = app.watch_inbox();
+    within("inbox", async {
+        // The Inbox follows the store: give it a moment to catch up.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    })
+    .await;
+    let shown = inbox.borrow_and_update().clone();
+    shown
+        .notices
+        .iter()
+        .filter(|n| n.kind == "RunFailed")
+        .map(|n| (n.title.clone(), n.body.clone()))
+        .collect()
 }

@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::host_args::{self, lenient};
 use crate::models::{clean_model_name, valid_model_id, THINKING_LEVELS};
+use crate::ui::inbox::NO_PROVIDER_ROW;
 use crate::vfs::path::check_folder;
 
 /// `Number.MAX_SAFE_INTEGER`: the most a runtime-reported `truncatedBytes` counts for.
@@ -94,6 +95,9 @@ pub enum FeedEntry {
         /// [`FeedEntry::cap`].
         #[serde(default)]
         origin: Option<String>,
+        /// A `scheduled` reminder that fired: it starts no run.
+        #[serde(default)]
+        reminder: bool,
         /// The extension whose `sendUserMessage` the turn is (`origin` `extension`). Cleaned
         /// and cut to 64 characters by [`FeedEntry::cap`].
         #[serde(default)]
@@ -383,6 +387,29 @@ struct ConversationsPush {
     items: Vec<ConversationRow>,
 }
 
+/// The `UiLive::failure` of a failed run whose row says why: the UI offers Retry and adds no line.
+const IN_ROW: &str = "no_provider";
+
+/// How pi-ai's error for a request to a provider without auth starts (`dist/models.js`).
+const NOT_CONFIGURED: &str = "Provider is not configured: ";
+
+/// Whether the newest user-side turn of `entries` is a scheduled one. A reminder that fired
+/// starts no run, so it is no turn.
+fn is_scheduled_turn(entries: &[FeedEntry]) -> bool {
+    entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            FeedEntry::User {
+                reminder: false,
+                origin,
+                ..
+            } => Some(origin.as_deref() == Some("scheduled")),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// `s`'s first 64 characters, for an error text.
 fn cut_for_error(s: &str) -> String {
     s.chars().take(64).collect()
@@ -411,9 +438,9 @@ pub(crate) fn clean_title(raw: &str) -> String {
 const MAX_SEARCH_HITS: usize = 50;
 const MAX_EXCERPT_BYTES: usize = 1000;
 
-/// Parses `searchConversations`'s `{hits: [{id, who, excerpt}], partial}`: hits past
-/// [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), a malformed id or speaker is an
-/// error, and excerpts lose card-unsafe characters and are cut to [`MAX_EXCERPT_BYTES`].
+/// Parses `searchConversations`'s `{hits: [{id, who, excerpt, entryId}], partial}`: hits past
+/// [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), a malformed id, entry id or
+/// speaker is an error, and excerpts lose card-unsafe characters and are cut to [`MAX_EXCERPT_BYTES`].
 pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
     let bad = || format!("searchConversations: {}", cut_for_error(&v.to_string()));
     let all = v["hits"].as_array().ok_or_else(bad)?;
@@ -439,10 +466,15 @@ pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
             }
             excerpt.push(c);
         }
+        let entry_id = hit["entryId"]
+            .as_str()
+            .filter(|e| valid_entry_id(e))
+            .ok_or_else(bad)?;
         hits.push(UiConversationHit {
             id: id.to_owned(),
             who,
             excerpt,
+            entry_id: entry_id.to_owned(),
         });
     }
     Ok(UiConversationSearch {
@@ -1154,6 +1186,21 @@ impl ConvHolder {
         true
     }
 
+    /// Grows the snapshot to include held entry `id`. `None` when no held entry has that id,
+    /// else whether the snapshot changed.
+    pub fn reveal_entry(&mut self, id: &str) -> Option<bool> {
+        if !self.ids.contains(id) {
+            return None;
+        }
+        let at = self.entries.iter().position(|e| e.id() == id)?;
+        if at >= self.shown_from() {
+            return Some(false);
+        }
+        self.show_from(at);
+        self.rev += 1;
+        Some(true)
+    }
+
     /// The oldest held entry's id.
     pub fn oldest(&self) -> Option<&str> {
         self.entries.first().map(FeedEntry::id)
@@ -1213,6 +1260,23 @@ impl ConvHolder {
         self.has_earlier = true;
     }
 
+    /// The run failure shown under the transcript (`UiLive::failure`). For a scheduled run with
+    /// no usable provider: [`IN_ROW`] when its row says it ([`ConvHolder::snapshot`]), and the row's
+    /// words when the model is gone, which leaves no row.
+    pub fn shown_failure(&self, failure: Option<String>) -> Option<String> {
+        let failure = failure?;
+        if !is_scheduled_turn(&self.entries) {
+            return Some(failure);
+        }
+        match failure.split_once(": ") {
+            Some(("model_error", detail)) if detail.starts_with(NOT_CONFIGURED) => {
+                Some(IN_ROW.to_owned())
+            }
+            Some(("no_model", _)) => Some(NO_PROVIDER_ROW.to_owned()),
+            _ => Some(failure),
+        }
+    }
+
     /// The items of the shown entries ([`ConvHolder::shown_from`]): one per user and
     /// assistant entry, each tool call a [`UiItemKind::Tool`] item right after its assistant
     /// entry, completed by the first later result with the same call id that no nearer call
@@ -1260,32 +1324,40 @@ impl ConvHolder {
             }
         }
         let mut items = Vec::with_capacity(shown.len());
+        // Whether the user-side turn being answered is a scheduled one.
+        let mut scheduled = is_scheduled_turn(&self.entries[..start]);
         for (i, e) in shown.iter().enumerate() {
             match e {
                 FeedEntry::User {
                     id,
                     text,
                     origin,
+                    reminder,
                     ext,
                     skill,
                     template,
                     at_ms,
                     ..
-                } => items.push(UiItem {
-                    key: id.clone(),
-                    kind: UiItemKind::User,
-                    text: text.clone(),
-                    error: None,
-                    tool: None,
-                    run: None,
-                    origin: origin.clone(),
-                    ext: ext.clone(),
-                    skill: skill.clone(),
-                    template: template.clone(),
-                    redacted: false,
-                    at_ms: shown_time(*at_ms),
-                    truncated_bytes: to_i64(e.truncated()),
-                }),
+                } => {
+                    if !reminder {
+                        scheduled = origin.as_deref() == Some("scheduled");
+                    }
+                    items.push(UiItem {
+                        key: id.clone(),
+                        kind: UiItemKind::User,
+                        text: text.clone(),
+                        error: None,
+                        tool: None,
+                        run: None,
+                        origin: origin.clone(),
+                        ext: ext.clone(),
+                        skill: skill.clone(),
+                        template: template.clone(),
+                        redacted: false,
+                        at_ms: shown_time(*at_ms),
+                        truncated_bytes: to_i64(e.truncated()),
+                    });
+                }
                 FeedEntry::Assistant {
                     id,
                     text,
@@ -1313,6 +1385,14 @@ impl ConvHolder {
                             truncated_bytes: 0,
                         });
                     }
+                    // pi-ai's words for a provider without auth, in a scheduled run's row.
+                    let error = &error.as_ref().map(|message| {
+                        if scheduled && message.starts_with(NOT_CONFIGURED) {
+                            NO_PROVIDER_ROW.to_owned()
+                        } else {
+                            message.clone()
+                        }
+                    });
                     let mut own = e.truncated();
                     if !(text.is_empty() && error.is_none() && !tool_calls.is_empty()) {
                         items.push(UiItem {
@@ -1528,6 +1608,7 @@ mod tests {
             id: id.to_string(),
             text: text.into(),
             origin: None,
+            reminder: false,
             ext: None,
             skill: None,
             template: None,
@@ -1990,6 +2071,67 @@ mod tests {
         cap_text(&mut s, &mut cut);
         assert_eq!(s.len(), MAX_UI_TEXT - 3);
         assert_eq!(cut, (1 + 400 * KIB - (MAX_UI_TEXT - 3)) as u64);
+    }
+
+    #[test]
+    fn a_scheduled_run_without_a_provider_says_so() {
+        let scheduled = |id| {
+            let mut e = user(id, "Scheduled: Check");
+            if let FeedEntry::User { origin, .. } = &mut e {
+                *origin = Some("scheduled".into());
+            }
+            e
+        };
+        let refused = |id, message: &str| {
+            let mut e = answer(id, "");
+            if let FeedEntry::Assistant { error, .. } = &mut e {
+                *error = Some(message.into());
+            }
+            e
+        };
+        let pi = "Provider is not configured: a";
+        let failure = format!("model_error: {pi}");
+        let row = "No model provider is set up, so this didn't run. Add one in Settings.";
+
+        // The row says it, so the line under the transcript does not repeat it.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![scheduled(1), refused(2, pi)]);
+        assert_eq!(h.snapshot().items[1].error.as_deref(), Some(row));
+        // The failure stays, for Retry.
+        let in_row = Some(IN_ROW.to_owned());
+        assert_eq!(h.shown_failure(Some(failure.clone())), in_row);
+        // A model that is gone leaves no row: the line says it.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![scheduled(1)]);
+        let gone = Some("no_model: Model a/b is not available".to_string());
+        assert_eq!(h.shown_failure(gone).as_deref(), Some(row));
+        let other = Some("model_error: 400".to_string());
+        assert_eq!(h.shown_failure(other.clone()), other);
+        // A reminder that fires is no turn: what failed before it is still what failed.
+        let reminder = |id| {
+            let mut e = scheduled(id);
+            if let FeedEntry::User { reminder, .. } = &mut e {
+                *reminder = true;
+            }
+            e
+        };
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![user(1, "hi"), refused(2, pi), reminder(3)]);
+        assert_eq!(h.snapshot().items[1].error.as_deref(), Some(pi));
+        assert_eq!(
+            h.shown_failure(Some(failure.clone())),
+            Some(failure.clone())
+        );
+        let gone = Some("no_model: Model a/b is not available".to_string());
+        assert_eq!(h.shown_failure(gone.clone()), gone);
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![scheduled(1), reminder(2), refused(3, pi)]);
+        assert_eq!(h.snapshot().items[2].error.as_deref(), Some(row));
+        // The user's own turn after it keeps the runtime's words.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![scheduled(1), user(2, "hi"), refused(3, pi)]);
+        assert_eq!(h.snapshot().items[2].error.as_deref(), Some(pi));
+        assert_eq!(h.shown_failure(Some(failure.clone())), Some(failure));
     }
 
     #[test]

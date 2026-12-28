@@ -6,7 +6,11 @@ use common::{script, within};
 
 use common::test_config;
 use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::runtime::Message;
 use pidroid_core::waker::RecordingPlatform;
+use serde_json::json;
+use std::path::Path;
+use std::sync::Arc;
 use test_support::ScriptedServer;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -36,6 +40,19 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
     assert_eq!(found.hits.len(), 1, "{found:?}");
     assert_eq!(found.hits[0].who, "assistant");
     assert_eq!(found.hits[0].excerpt, "Hello there.");
+    // The hit names the message that matched: its item's key.
+    let mut conv = app.watch_conversation();
+    let shown = within("the reply", conv.wait_for(|c| c.items.len() == 2))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(found.hits[0].entry_id, shown.items[1].key);
+    assert!(within(
+        "show",
+        app.show_entry(&shown.conversation_id, &found.hits[0].entry_id)
+    )
+    .await
+    .unwrap());
 
     // The title is the first message, so this one matches by its title, which the list finds itself.
     let titled = within("title", app.search_conversations("medlar"))
@@ -49,5 +66,136 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
             .unwrap();
         assert!(found.hits.is_empty(), "{none:?}: {found:?}");
     }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The first conversation a data dir has.
+const FIRST: &str = "2";
+
+/// A running app over `dir` whose feed window holds at least `window_min` entries.
+async fn running(dir: &Path, server: &ScriptedServer, window_min: Option<u32>) -> Arc<App> {
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.debug_ui_window_min = window_min;
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    app.set_ui_visible(true);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+/// Writes `turns` turns into the first conversation, the second one about a medlar, and returns
+/// the entry id a search gives for it. The app is shut down again.
+async fn history(dir: &Path, server: &ScriptedServer, turns: usize) -> String {
+    let app = running(dir, server, None).await;
+    for n in 1..=turns {
+        let text = if n == 2 {
+            "the medlar".to_owned()
+        } else {
+            format!("turn {n}")
+        };
+        within("submit", app.submit_text(&text, vec![]))
+            .await
+            .unwrap();
+    }
+    let found = within("search", app.search_conversations("medlar"))
+        .await
+        .unwrap();
+    assert_eq!(found.hits.len(), 1, "{found:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+    found.hits[0].entry_id.clone()
+}
+
+#[tokio::test]
+async fn a_match_several_pages_back_is_paged_in() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let medlar = history(dir.path(), &server, 60).await;
+    let app = running(dir.path(), &server, Some(2)).await;
+    within("open", app.open_conversation(FIRST)).await.unwrap();
+    // At once: the window may not have reached the feed yet.
+    assert!(within("show", app.show_entry(FIRST, &medlar))
+        .await
+        .unwrap());
+    let shown = app.watch_conversation().borrow().clone();
+    let at = shown.items.iter().position(|i| i.key == medlar);
+    assert_eq!(
+        shown.items[at.expect("the match is shown")].text,
+        "the medlar"
+    );
+    assert_eq!(shown.items.last().unwrap().text, "Hello there.");
+    // Held now, so shown again without a page.
+    assert!(within("again", app.show_entry(FIRST, &medlar))
+        .await
+        .unwrap());
+
+    // An id the history passes without holding, another conversation, and what is no id.
+    assert!(!within("passed", app.show_entry(FIRST, "0")).await.unwrap());
+    assert!(!within("other", app.show_entry("999", &medlar))
+        .await
+        .unwrap());
+    for (conversation, entry) in [("x", "5"), (FIRST, "x"), (FIRST, "")] {
+        assert!(app.show_entry(conversation, entry).await.is_err());
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_switch_while_paging_ends_the_jump() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let medlar = history(dir.path(), &server, 3).await;
+    let app = running(dir.path(), &server, Some(2)).await;
+    let other = within("new", app.new_conversation(None)).await.unwrap();
+    within("open", app.open_conversation(FIRST)).await.unwrap();
+    let (jumping, id) = (app.clone(), medlar.clone());
+    let jump = tokio::spawn(async move { jumping.show_entry(FIRST, &id).await });
+    // The jump runs up to its page request.
+    tokio::task::yield_now().await;
+    within("switch", app.open_conversation(&other))
+        .await
+        .unwrap();
+    assert!(!within("jump", jump).await.unwrap().unwrap());
+    let shown = app.watch_conversation().borrow().clone();
+    assert_eq!(shown.conversation_id, other);
+    assert!(shown.items.is_empty(), "{shown:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The held entries are at most 1,000: a match before them is not reached, one among them is.
+#[tokio::test]
+async fn a_match_beyond_the_held_limit_is_not_reached() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut conv = app.watch_conversation();
+    let mut before = 999;
+    for push in 0..5 {
+        let first = 1000 + push * 200;
+        let entries: Vec<_> = (first..first + 200)
+            .map(|i| json!({"id": i.to_string(), "role": "user", "text": "x"}))
+            .collect();
+        let push = json!({"conversationId": FIRST, "before": before.to_string(), "entries": entries,
+            "live": {"busy": false, "slots": []}});
+        app.with_agent(async |a| {
+            a.debug_host_call("ui_conversation", Message::json(push.to_string()))
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        before = first + 199;
+        let newest = before.to_string();
+        within(
+            "the push",
+            conv.wait_for(|c| c.items.last().is_some_and(|i| i.key == newest)),
+        )
+        .await
+        .unwrap();
+    }
+    assert!(!within("beyond", app.show_entry(FIRST, "5")).await.unwrap());
+    assert!(within("oldest held", app.show_entry(FIRST, "1000"))
+        .await
+        .unwrap());
+    let shown = app.watch_conversation().borrow().clone();
+    assert_eq!(shown.items.first().unwrap().key, "1000");
     within("shutdown", app.shutdown()).await.unwrap();
 }

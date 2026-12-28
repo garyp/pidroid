@@ -115,6 +115,11 @@ abstract interface class Gateway {
   Future<void> runCommand(String conversationId, String id, String args);
   Future<bool> loadEarlier();
 
+  /// Makes entry [entryId] of conversation [conversationId] (a [UiConversationHit.entryId])
+  /// part of the conversation shown, loading earlier pages as needed; false when it cannot be
+  /// reached.
+  Future<bool> showEntry(String conversationId, String entryId);
+
   /// Conversation [conversationId]'s composer draft as last stored, without attachments whose
   /// files are gone; null when it has none. Throws [UiError] (`invalid`: not a conversation).
   Future<UiDraft?> composerDraft(String conversationId);

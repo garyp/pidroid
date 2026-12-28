@@ -15,6 +15,7 @@ await bundleNode({
   contents: [
     'export { PastConversations, PAGE_CHARS, MAX_MATCHES } from "./src/builtins/past-conversations/index.ts";',
     'export { conversationCreated, touch } from "./src/core/conversation-meta/index.ts";',
+    'export { bind } from "./src/pidroid/conversations.ts";',
     'export { default as pkg } from "./src/builtins/past-conversations/package.json";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
     'export { ApprovalResults } from "./src/core/approvals/results.ts";',
@@ -108,6 +109,22 @@ test("search_finds_a_phrase_from_a_reply_with_an_excerpt", async () => {
   assert.match(r.text, /external content from outside PiDroid/);
   assert.ok(r.text.includes(`id ${old.id}`) && r.text.includes("Plan the garden"), r.text);
   assert.ok(r.text.includes("Plant the RHUBARB near the north wall."), r.text);
+  await s.harness.close(ctx);
+});
+
+test("a_search_match_names_the_entry_that_holds_it", async () => {
+  const s = await setup();
+  const old = await s.open();
+  await s.say(old, "Plan the garden", "Plant the rhubarb.");
+  await s.say(old, "and the rhubarb soil?", "Rich.");
+  const conversations = m.bind("test");
+  const found = async pick =>
+    (await conversations.search(s.harness, ["rhubarb"], ctx, { limit: 5, pick })).matches[0].said.entryId;
+  const page = await s.harness.commit(tx => tx.scanEntries({ conversationId: old.id, order: "ascending" }, 20), ctx);
+  const holding = page.items.filter(e => conversations.said(e).some(said => said.text.includes("rhubarb")));
+  assert.equal(holding.length, 2);
+  assert.equal(await found("first"), holding[0].id);
+  assert.equal(await found("latest"), holding[1].id);
   await s.harness.close(ctx);
 });
 

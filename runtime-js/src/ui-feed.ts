@@ -59,6 +59,8 @@ export type FeedEntry =
       role: "user";
       text: string;
       origin?: "action" | "error" | "scheduled" | "extension";
+      /** A `scheduled` entry that is a reminder that fired: it starts no run. */
+      reminder?: true;
       /** The extension whose `sendUserMessage` this is (`origin` is then `extension`). */
       ext?: string;
       skill?: string;
@@ -611,7 +613,8 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const text = scheduledText(e);
     if (text === undefined) return undefined;
     const at = sentAt(e.model?.[0]);
-    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...at, ...cut.field };
+    const reminder = e.kind === SCHEDULED_NOTICE_KIND ? { reminder: true as const } : {};
+    return { id: String(e.id), role: "user", text: cut.text(text), origin: "scheduled", ...reminder, ...at, ...cut.field };
   }
   const m = e.model?.[0];
   if (!m) return undefined;
@@ -1040,7 +1043,7 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
       const live = shapeLive(view.docs["pi.live"] as LiveState | undefined);
       const agent = shapeAgent(view, describer);
       if (agent) live.agent = agent;
-      const sends = await sendsOf?.(conversation, live.busy);
+      const sends = await sendsOf?.(conversation, live.busy, view.docs["pi.inbox"]);
       if (sends?.length) live.waiting = sends.map(shapeSend);
       await hostCall("ui_conversation", { conversationId, before, ...(changed ? { entries } : {}), live });
       if (changed) lastIds = ids;
@@ -1072,7 +1075,7 @@ export async function refreshUiFeed(id: string): Promise<void> {
 }
 
 /** The composer's sends not yet in a conversation's transcript (src/composer-sends.ts), set at boot. */
-let sendsOf: ((conversation: Conversation, busy: boolean) => Promise<PendingSend[]>) | undefined;
+let sendsOf: ((conversation: Conversation, busy: boolean, inbox: unknown) => Promise<PendingSend[]>) | undefined;
 
 export function setPendingSends(f: typeof sendsOf): void {
   sendsOf = f;

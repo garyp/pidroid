@@ -47,13 +47,9 @@ class StepGroup extends FeedPart {
   /// The run is busy and nothing follows the group yet.
   final bool inProgress;
 
-  /// The step with a card that waits for the user, if any.
-  ChatRow? get waiting {
-    for (final s in steps.reversed) {
-      if (s.approvals.isNotEmpty) return s;
-    }
-    return null;
-  }
+  /// Whether a step waits for the user: a card or a question.
+  bool get waiting =>
+      steps.any((s) => s.approvals.isNotEmpty || s.askingTasks.isNotEmpty);
 
   /// The last unfinished step, else the last.
   ChatRow get current => steps.lastWhere(

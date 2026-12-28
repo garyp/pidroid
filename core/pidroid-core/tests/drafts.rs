@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use common::test_config;
+use pidroid_core::agent::AgentError;
 use pidroid_core::app::{App, AppConfig, AppError};
 use pidroid_core::export::{self, RestoreConfirm};
 use pidroid_core::ui::api::types::{UiDraft, UiDraftAttachment};
@@ -151,4 +152,78 @@ async fn a_backup_holds_no_drafts() {
     let bytes = std::fs::read(target.join("policy/policy.db")).unwrap();
     let needle = b"zq-secret-draft-text";
     assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+}
+
+fn refusal(e: AppError) -> String {
+    match e {
+        AppError::Agent(AgentError::CannotWait(text)) => text.to_owned(),
+        e => panic!("not a send refusal: {e:?}"),
+    }
+}
+
+const TOO_LONG: &str = "This message is too long to send. Shorten it or attach it as a file.";
+const TOO_MANY: &str = "Too many messages are waiting. Wait for the reply or press Stop.";
+
+/// The message limit is checked before anything is stored, so the composer keeps the text.
+#[tokio::test]
+async fn a_message_over_a_mebibyte_is_refused_before_anything_is_stored() {
+    let d = dirs();
+    let app = app(&d);
+    let text = "x".repeat((1 << 20) + 1);
+    let e = app
+        .submit_composer("2", &text, vec![], None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(e), TOO_LONG);
+    assert_eq!(app.composer_draft("2").await.unwrap(), None);
+    app.debug_begin_send("2", "r1", draft(&text[1..]))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn pending_sends_are_bounded_in_count_per_conversation() {
+    let d = dirs();
+    let app = app(&d);
+    for n in 0..21 {
+        app.debug_begin_send("2", &format!("r{n}"), draft("m"))
+            .await
+            .unwrap();
+    }
+    let e = app.debug_begin_send("2", "more", draft("m")).await;
+    assert_eq!(refusal(e.unwrap_err()), TOO_MANY);
+    app.debug_begin_send("3", "elsewhere", draft("m"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn pending_sends_are_bounded_in_bytes() {
+    let d = dirs();
+    let app = app(&d);
+    for n in 0..4 {
+        app.debug_begin_send("2", &format!("r{n}"), draft(&"x".repeat(1 << 20)))
+            .await
+            .unwrap();
+    }
+    let e = app.debug_begin_send("2", "more", draft("y")).await;
+    assert_eq!(refusal(e.unwrap_err()), TOO_MANY);
+}
+
+/// A process that ends between the send being kept and its admission.
+#[tokio::test]
+async fn a_send_the_app_died_on_is_back_in_the_draft() {
+    let d = dirs();
+    let first = app(&d);
+    first
+        .debug_begin_send("2", "r1", draft("half sent"))
+        .await
+        .unwrap();
+    assert_eq!(first.composer_draft("2").await.unwrap(), None);
+    drop(first);
+    let second = app(&d);
+    assert_eq!(
+        second.composer_draft("2").await.unwrap(),
+        Some(draft("half sent"))
+    );
 }

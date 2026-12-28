@@ -518,6 +518,25 @@ void main() {
     expect(find.widgetWithText(OutlinedButton, 'Retry'), findsOneWidget);
   });
 
+  testWidgets('a failure its row explains offers Retry and no second line', (
+    tester,
+  ) async {
+    const row =
+        'No model provider is set up, so this didn\'t run. Add one in Settings.';
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'Scheduled: Check'),
+        assistantItem('a1', '', error: row),
+      ]),
+      state: live(failure: 'no_provider'),
+    );
+    expect(find.text(row), findsOneWidget);
+    expect(find.textContaining('Last run failed'), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Retry'), findsOneWidget);
+  });
+
   testWidgets('retry_under_failure', (tester) async {
     final gateway = FakeGateway();
     await pumpChat(

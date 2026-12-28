@@ -7,7 +7,7 @@
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc, defineDoc } from "@earendil-works/pi-durable";
-import type { Conversation, Harness, SubmissionId, Tx } from "@earendil-works/pi-durable";
+import type { Conversation, Harness, InboxState, SubmissionId, Tx } from "@earendil-works/pi-durable";
 
 /** How many sends may wait in one conversation. */
 export const MAX_WAITING = 20;
@@ -57,12 +57,28 @@ async function stored(harness: Harness, conversation: Conversation): Promise<rea
   return (await harness.snapshot(ComposerSendsDoc, conversation.id, BACKGROUND_CONTEXT))?.items ?? [];
 }
 
-/** The conversation's sends not yet in the transcript, in send order. `busy`: a run works (`pi.live.run`). */
-export async function pendingSends(harness: Harness, conversation: Conversation, busy: boolean): Promise<PendingSend[]> {
+/** The ids of sends seen in the transcript, per harness: a placed send stays placed. */
+const placedSends = new WeakMap<Harness, Set<string>>();
+
+/**
+ * The conversation's sends not yet in the transcript, in send order. `busy`: a run works (`pi.live.run`). `inbox`: the
+ * watched view's `pi.inbox`, whose items are queued, so their submissions need no read.
+ */
+export async function pendingSends(
+  harness: Harness,
+  conversation: Conversation,
+  busy: boolean,
+  inbox?: unknown,
+): Promise<PendingSend[]> {
+  const queued = new Set(((inbox as InboxState | undefined)?.items ?? []).map(item => String(item.id)));
+  let placed = placedSends.get(harness);
+  if (!placed) placedSends.set(harness, (placed = new Set()));
   const out: PendingSend[] = [];
   for (const item of await stored(harness, conversation)) {
-    const state = await stateOf(harness, item.id, busy);
-    if (state !== "placed") out.push({ ...item, state });
+    if (placed.has(item.id)) continue;
+    const state = queued.has(item.id) ? (busy ? "waiting" : "notSent") : await stateOf(harness, item.id, busy);
+    if (state === "placed") placed.add(item.id);
+    else out.push({ ...item, state });
   }
   return out;
 }
