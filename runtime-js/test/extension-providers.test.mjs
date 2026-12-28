@@ -20,8 +20,8 @@ useHost({});
 const m = await bundleAndImport(
   'export * from "./src/extensions.ts";\n' +
     'export { ProviderSet, isProvider, customProvider, BUILTIN_FACTORIES } from "./src/providers.ts";\n' +
-    'export { installBuiltin } from "./src/builtins/install.ts";\n' +
-    'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
+    'export { installBuiltin } from "./src/core/install.ts";\n' +
+    'export { Stamp } from "./src/core/stamp/index.ts";\n' +
     'export { createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";\n' +
     'export { envApiKeyAuth } from "@earendil-works/pi-ai";\n' +
     'export { createProvider } from "@earendil-works/pi-ai/models";\n' +

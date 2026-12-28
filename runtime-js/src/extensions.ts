@@ -15,7 +15,7 @@ import { extensionObjectOf } from "./extension-shape.js";
 import type { PiDroidExtension, PiDroidParts, SlotDeclaration } from "./pidroid/extension.ts";
 import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, declareToolTraits, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
-import { ownerOf, stampTool, toolOwners } from "./builtins/install.ts";
+import { ownerOf, stampTool, toolOwners } from "./core/install.ts";
 import { collectComputed, computedDeclaration } from "./computed-permissions.ts";
 import { outsideRun, wrappedExecute } from "./wrapped-execute.ts";
 import { hostCall } from "./host.ts";

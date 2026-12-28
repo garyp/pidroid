@@ -17,7 +17,7 @@ async function load() {
     contents:
       'export { default as statusLine } from "./src/builtins/status-line/index.ts";\n' +
       'export { default as pkg } from "./src/builtins/status-line/package.json";\n' +
-      'export { declareBuiltinSlots, installBuiltin } from "./src/builtins/install.ts";\n' +
+      'export { declareBuiltinSlots, installBuiltin } from "./src/core/install.ts";\n' +
       'export { createRegistry } from "@earendil-works/pi-durable";\n',
     out,
   });

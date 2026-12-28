@@ -1,5 +1,5 @@
 // Approvals in the runtime (spec §7.3): tools declare the capabilities a call uses, the `approvals` extension's
-// `beforeTool` gate (builtins/approvals) asks Rust's broker about them, and a call that needs the user parks on
+// `beforeTool` gate (core/approvals) asks Rust's broker about them, and a call that needs the user parks on
 // `ApprovalSignal` until Rust delivers the answer with `deliverApproval`. Rust is the only security boundary: every host
 // call is authorized again there, and the signal's value only wakes the call.
 import type { ConversationId, DocumentReader, Harness, SignalResult, TaskId } from "@earendil-works/pi-durable";
@@ -596,7 +596,7 @@ function titleOfNamed(capability: string, requests: Request[]): string | undefin
 
 /**
  * One `broker_check` pass for tool call `taskId` of `tool` using `requests` (spec §7.3), for the `beforeTool` gate
- * (builtins/approvals) and `ensureBound`; internal to the approvals machinery, never a tool's. A nested call (a
+ * (core/approvals) and `ensureBound`; internal to the approvals machinery, never a tool's. A nested call (a
  * codemode script's) asks like any call (plan 2c). `conversationId` is the conversation the call runs in and
  * `threadId` its thread root (`threadOf`); Rust stores both with the call's lease token and its cards, and attributes
  * the call's host calls to the thread.
@@ -665,7 +665,7 @@ export function onGatePark(listener: ((taskId: string) => void) | undefined): vo
   gateParkListener = listener;
 }
 
-/** The gate's `ask`: tool call `taskId` is about to park on its card (builtins/approvals). */
+/** The gate's `ask`: tool call `taskId` is about to park on its card (core/approvals). */
 export function gateParked(taskId: string): void {
   gateParkListener?.(taskId);
 }

@@ -15,7 +15,7 @@ import { UserEntry } from "@earendil-works/pi-durable";
 import type { ConversationId, SubmissionDraft, Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { SendUserMessageOptions } from "../pidroid/ui.ts";
-import { USER_INPUT_KIND } from "../builtins/attachments/index.ts";
+import { USER_INPUT_KIND } from "../core/attachments/index.ts";
 import type { RunRequest } from "./request.ts";
 
 /** The transcript entry kind of a run's row in the chat (the model does not see it). */

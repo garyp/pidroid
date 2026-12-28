@@ -1,8 +1,8 @@
-// The skill format and discovery (plan 2d Task 1): `builtins/skills/format.ts` and `discover.ts`, a port of
+// The skill format and discovery (plan 2d Task 1): `core/skills/format.ts` and `discover.ts`, a port of
 // pi-coding-agent 1.8.0's `skills.js` and `frontmatter.js` over Durable's `ExecutionEnv`. The parity test compares
 // them with `test/fixtures/skills/pi-1.12.0.json`, recorded from the real package by `scripts/skills-parity.mjs`
 // (see its header for how to obtain upstream). The prompt-section half of parity (plan 2d F12) and the index's
-// first-wins pass are the `skills` built-in's (`builtins/skills/index.ts`, Task 3), tested at the end.
+// first-wins pass are the `skills` built-in's (`core/skills/index.ts`, Task 3), tested at the end.
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -17,7 +17,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-test-"));
 const bundled = path.join(work, "skills.mjs");
 await bundleNode({
-  contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, skillsChanged, debugSkillsDeps, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/builtins/skills/index.ts";`,
+  contents: `export * from "./src/core/skills/format.ts"; export * from "./src/core/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, skillsChanged, debugSkillsDeps, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/core/skills/index.ts";`,
   out: bundled,
 });
 const {

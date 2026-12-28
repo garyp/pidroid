@@ -55,37 +55,37 @@ import { conversationEnv, conversationFolder, isConversationFolder, localDate } 
 import { DEFAULT_CWD, VfsExecutionEnv } from "./vfs-env.ts";
 import { hostImageProcessor } from "./image-processor.ts";
 import { createImageBudget } from "./image-budget.ts";
-import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, refitAttachment, userContent } from "./builtins/attachments/index.ts";
-import attachmentsPkg from "./builtins/attachments/package.json";
+import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, refitAttachment, userContent } from "./core/attachments/index.ts";
+import attachmentsPkg from "./core/attachments/package.json";
 import { FsTools } from "./builtins/fs-tools/index.ts";
-import { Approvals } from "./builtins/approvals/index.ts";
-import { ApprovalResults } from "./builtins/approvals/results.ts";
-import { RequestGrant } from "./builtins/request-grant/index.ts";
+import { Approvals } from "./core/approvals/index.ts";
+import { ApprovalResults } from "./core/approvals/results.ts";
+import { RequestGrant } from "./core/request-grant/index.ts";
 import { AskUser } from "./builtins/ask-user/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { Skills, primeSkills, setBuiltinSkills, stopSkills } from "./builtins/skills/index.ts";
-import type { BuiltinSkillInfo } from "./builtins/skills/index.ts";
+import { Skills, primeSkills, setBuiltinSkills, stopSkills } from "./core/skills/index.ts";
+import type { BuiltinSkillInfo } from "./core/skills/index.ts";
 import {
   MAX_EXPANDED_BYTES,
   PromptTemplates,
   primeTemplates,
   stopTemplates,
   templateContent,
-} from "./builtins/prompt-templates/index.ts";
-import { expandTemplate } from "./builtins/prompt-templates/format.ts";
-import { invocationContent } from "./builtins/skills/invoke.ts";
-import { A2ui, errorTurnAllowed, latestRenderOf, pagedRenderHistory, setRenderHistory, uiTurn } from "./builtins/a2ui/index.ts";
-import type { UserSideInput } from "./builtins/a2ui/index.ts";
-import { UserInstructions } from "./builtins/user-instructions/index.ts";
+} from "./core/prompt-templates/index.ts";
+import { expandTemplate } from "./core/prompt-templates/format.ts";
+import { invocationContent } from "./core/skills/invoke.ts";
+import { A2ui, errorTurnAllowed, latestRenderOf, pagedRenderHistory, setRenderHistory, uiTurn } from "./core/a2ui/index.ts";
+import type { UserSideInput } from "./core/a2ui/index.ts";
+import { UserInstructions } from "./core/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
 import { bind as bindConversations } from "./pidroid/conversations.ts";
 import pastConversations from "./builtins/past-conversations/index.ts";
-import { Codemode, closeCodemode } from "./builtins/codemode/index.ts";
-import codemodePkg from "./builtins/codemode/package.json";
+import { Codemode, closeCodemode } from "./core/codemode/index.ts";
+import codemodePkg from "./core/codemode/package.json";
 import { Device } from "./builtins/device/index.ts";
 import { Calendar } from "./builtins/calendar/index.ts";
-import { Schedule } from "./builtins/schedule/index.ts";
+import { Schedule } from "./core/schedule/index.ts";
 import {
   ConversationMetaExtension,
   ConversationsDoc,
@@ -97,27 +97,27 @@ import {
   touch,
   unwatchConversations,
   watchConversations,
-} from "./builtins/conversation-meta/index.ts";
-import { declareBuiltinSlots, installBuiltin } from "./builtins/install.ts";
-import { Stamp } from "./builtins/stamp/index.ts";
-import approvalsPkg from "./builtins/approvals/package.json";
+} from "./core/conversation-meta/index.ts";
+import { declareBuiltinSlots, installBuiltin } from "./core/install.ts";
+import { Stamp } from "./core/stamp/index.ts";
+import approvalsPkg from "./core/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
-import requestGrantPkg from "./builtins/request-grant/package.json";
+import requestGrantPkg from "./core/request-grant/package.json";
 import askUserPkg from "./builtins/ask-user/package.json";
 import docsPkg from "./builtins/docs/package.json";
-import skillsPkg from "./builtins/skills/package.json";
-import promptTemplatesPkg from "./builtins/prompt-templates/package.json";
-import a2uiPkg from "./builtins/a2ui/package.json";
-import userInstructionsPkg from "./builtins/user-instructions/package.json";
+import skillsPkg from "./core/skills/package.json";
+import promptTemplatesPkg from "./core/prompt-templates/package.json";
+import a2uiPkg from "./core/a2ui/package.json";
+import userInstructionsPkg from "./core/user-instructions/package.json";
 import fsSearchPkg from "./builtins/fs-search/package.json";
 import webFetchPkg from "./builtins/web-fetch/package.json";
 import pastConversationsPkg from "./builtins/past-conversations/package.json";
 import devicePkg from "./builtins/device/package.json";
 import calendarPkg from "./builtins/calendar/package.json";
-import schedulePkg from "./builtins/schedule/package.json";
-import conversationMetaPkg from "./builtins/conversation-meta/package.json";
-import { ExtensionInstall } from "./builtins/extension-install/index.ts";
-import extensionInstallPkg from "./builtins/extension-install/package.json";
+import schedulePkg from "./core/schedule/package.json";
+import conversationMetaPkg from "./core/conversation-meta/package.json";
+import { ExtensionInstall } from "./core/extension-install/index.ts";
+import extensionInstallPkg from "./core/extension-install/package.json";
 import git from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
 import github from "./builtins/github/index.ts";
@@ -126,12 +126,12 @@ import { Tickets } from "./builtins/tickets/index.ts";
 import ticketsPkg from "./builtins/tickets/package.json";
 import tinfoil from "./builtins/tinfoil/index.ts";
 import tinfoilPkg from "./builtins/tinfoil/package.json";
-import { WorkingFolder } from "./builtins/working-folder/index.ts";
-import workingFolderPkg from "./builtins/working-folder/package.json";
-import { SourceEdit } from "./builtins/source-edit/index.ts";
-import sourceEditPkg from "./builtins/source-edit/package.json";
-import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
-import mcpHttpPkg from "./builtins/mcp-http/package.json";
+import { WorkingFolder } from "./core/working-folder/index.ts";
+import workingFolderPkg from "./core/working-folder/package.json";
+import { SourceEdit } from "./core/source-edit/index.ts";
+import sourceEditPkg from "./core/source-edit/package.json";
+import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./core/mcp-http/index.ts";
+import mcpHttpPkg from "./core/mcp-http/package.json";
 import statusLine from "./builtins/status-line/index.ts";
 import statusLinePkg from "./builtins/status-line/package.json";
 import {

@@ -29,7 +29,7 @@ pub use tests::{ExtTests, TestError, TestReport};
 pub use transpile::{transpile, TranspileCache, TranspileError};
 
 /// The extensions the runtime installs itself, with their tools: `{"<name>": ["<tool>", …]}`. They come from the
-/// build ([`crate::jsbuild::derived`]): the built-ins under `src/builtins` (the runtime's `describeDerived().builtins`),
+/// build ([`crate::jsbuild::derived`]): the built-ins under `src/builtins` and `src/core` (the runtime's `describeDerived().builtins`),
 /// then the others `build-config.json` `otherExtensions` lists (`approval-results`, `fit-images`, `image-budget`,
 /// `ext-run`, `tool-search`, `debug-tools`). Empty until the first boot sets the build's facts.
 /// `tests/tool_views.rs` (`registry_names_are_reserved`) checks it against the booted registry.

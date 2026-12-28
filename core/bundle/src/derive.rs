@@ -5,9 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{BuildError, StaticDerived, Tree};
+use crate::{BuildError, StaticDerived, Tree, BUILTIN_ROOTS};
 
-const BUILTINS_ROOT: &str = "src/builtins";
 const CONFIG_PATH: &str = "build-config.json";
 
 /// What the Rust side needs from the tree without bundling: each built-in's name, version, tool views, providers and secrets,
@@ -56,27 +55,38 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         other_extensions.insert(name.clone(), tools);
     }
 
-    let prefix = format!("{BUILTINS_ROOT}/");
-    let dirs: BTreeSet<&str> = tree
-        .files
-        .keys()
-        .filter_map(|p| p.strip_prefix(prefix.as_str()))
-        .filter_map(|r| r.split_once('/').map(|(dir, _)| dir))
-        .collect();
+    // Each built-in's directory name and the root that holds it.
+    let mut dirs: BTreeMap<&str, &str> = BTreeMap::new();
     let mut errors = Vec::new();
+    for root in BUILTIN_ROOTS {
+        let found: BTreeSet<&str> = tree
+            .files
+            .keys()
+            .filter_map(|p| p.strip_prefix(root)?.strip_prefix('/'))
+            .filter_map(|r| r.split_once('/').map(|(dir, _)| dir))
+            .collect();
+        for dir in found {
+            if let Some(other) = dirs.insert(dir, root) {
+                errors.push(format!(
+                    "built-in {dir}: it has a directory in both {other} and {root}"
+                ));
+            }
+        }
+    }
     let mut views = serde_json::Map::new();
     let mut providers = serde_json::Map::new();
     let mut secrets = serde_json::Map::new();
     let mut renamed_tools = std::collections::BTreeMap::new();
     let mut asker_names = std::collections::BTreeMap::new();
-    for dir in &dirs {
-        let pkg: Option<serde_json::Value> =
-            match tree.files.get(&format!("{prefix}{dir}/package.json")) {
-                None => None,
-                Some(b) => Some(serde_json::from_slice(b).map_err(|e| {
-                    BuildError::Other(format!("{prefix}{dir}/package.json is not valid JSON: {e}"))
-                })?),
-            };
+    for (dir, root) in &dirs {
+        let path = format!("{root}/{dir}/package.json");
+        let pkg: Option<serde_json::Value> = match tree.files.get(&path) {
+            None => None,
+            Some(b) => Some(
+                serde_json::from_slice(b)
+                    .map_err(|e| BuildError::Other(format!("{path} is not valid JSON: {e}")))?,
+            ),
+        };
         let name = pkg
             .as_ref()
             .and_then(|p| p.get("name"))
@@ -160,7 +170,7 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         versions.push(format!("{p}@{version}"));
     }
     Ok(StaticDerived {
-        builtin_dirs: dirs.iter().map(|d| d.to_string()).collect(),
+        builtin_dirs: dirs.keys().map(|d| d.to_string()).collect(),
         other_extensions,
         tool_views: serde_json::Value::Object(views),
         providers: serde_json::Value::Object(providers),

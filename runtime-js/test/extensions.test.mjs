@@ -27,8 +27,8 @@ const m = await bundleAndImport(
     'export { ProviderSet } from "./src/providers.ts";\n' +
     'export { createProvider } from "@earendil-works/pi-ai/models";\n' +
     'export { envApiKeyAuth } from "@earendil-works/pi-ai";\n' +
-    'export { installBuiltin, ownerOf } from "./src/builtins/install.ts";\n' +
-    'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
+    'export { installBuiltin, ownerOf } from "./src/core/install.ts";\n' +
+    'export { Stamp } from "./src/core/stamp/index.ts";\n' +
     'export { createRegistry, defineExtension, defineTool, wrapTool } from "@earendil-works/pi-durable";\n' +
     'export { resolveAgent } from "./node_modules/@earendil-works/pi-durable/dist/harness/agent.js";\n' +
     'export { obj, str } from "@earendil-works/pi-schema";\n' +

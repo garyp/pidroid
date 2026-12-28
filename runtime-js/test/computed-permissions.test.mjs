@@ -16,7 +16,7 @@ await bundleNode({
   contents:
     'export * from "./src/computed-permissions.ts";\n' +
     'export { netRequest, fsRequest, namedRequest, toolTraits } from "./src/approvals.ts";\n' +
-    'export { installBuiltin } from "./src/builtins/install.ts";\n' +
+    'export { installBuiltin } from "./src/core/install.ts";\n' +
     'export { createRegistry, defineExtension } from "@earendil-works/pi-durable";\n',
   out,
 });
@@ -196,10 +196,10 @@ test("the_functions_are_read_once_and_called_on_their_object", async () => {
 // permissions is installed with its default export.
 test("every_built_in_that_declares_computed_permissions_is_installed_with_its_object", () => {
   const adapter = fs.readFileSync("src/harness-adapter.ts", "utf8");
-  for (const name of fs.readdirSync("src/builtins")) {
-    const file = path.join("src/builtins", name, "package.json");
+  for (const [root, name] of ["builtins", "core"].flatMap(r => fs.readdirSync(`src/${r}`).map(n => [r, n]))) {
+    const file = path.join("src", root, name, "package.json");
     if (!fs.existsSync(file) || JSON.parse(fs.readFileSync(file, "utf8")).pidroid?.declares === undefined) continue;
-    const imported = new RegExp(`import (\\w+) from "./builtins/${name}/index.ts";`).exec(adapter);
+    const imported = new RegExp(`import (\\w+) from "./${root}/${name}/index.ts";`).exec(adapter);
     assert.ok(imported, name);
     assert.match(adapter, new RegExp(`installBuiltin\\(registry, "${name}", \\w+, ${imported[1]}\\)`), name);
   }

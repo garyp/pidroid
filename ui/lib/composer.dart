@@ -18,7 +18,7 @@ class StagedAttachment {
   final String mime;
 }
 
-/// The extensions the runtime sends as images (runtime-js/src/builtins/attachments).
+/// The extensions the runtime sends as images (runtime-js/src/core/attachments).
 const _imageExtensions = {
   'png',
   'jpg',

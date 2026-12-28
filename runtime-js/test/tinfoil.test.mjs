@@ -38,12 +38,12 @@ await bundleNode({
     'export { TRUST, WEBSEARCH_TRUST } from "./src/builtins/tinfoil/enclave.ts";\n' +
     'export { Verifier, KEY_X25519_HPKE_V1_FORMAT, KEY_MLKEM768_X25519_HPKE_V1_FORMAT, CRYPTO_MATERIAL_ID_HPKE, CRYPTO_MATERIAL_ID_HPKE_PQ } from "@tinfoilsh/verifier";\n' +
     'export { ProviderSet } from "./src/providers.ts";\n' +
-    'export { installBuiltin } from "./src/builtins/install.ts";\n' +
-    'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
+    'export { installBuiltin } from "./src/core/install.ts";\n' +
+    'export { Stamp } from "./src/core/stamp/index.ts";\n' +
     'export { bindProviders, bindRegistry } from "./src/extensions.ts";\n' +
     'export { setKeyLookup } from "./src/pidroid/model.ts";\n' +
     'export { computedDeclaration } from "./src/computed-permissions.ts";\n' +
-    'export { ownerOf } from "./src/builtins/install.ts";\n' +
+    'export { ownerOf } from "./src/core/install.ts";\n' +
     'export { tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
     'export { createRegistry } from "@earendil-works/pi-durable";\n' +
     'export { createModels } from "@earendil-works/pi-ai/models";\n',
@@ -719,10 +719,10 @@ test("builtin_exports_its_declared_provider", () => {
   assert.deepEqual(m.builtin.providers, [m.tinfoil]);
   const adapter = fs.readFileSync("src/harness-adapter.ts", "utf8");
   // Every built-in that declares providers is installed with its default export under the directory's name.
-  for (const dir of fs.readdirSync("src/builtins")) {
-    const file = path.join("src/builtins", dir, "package.json");
+  for (const [root, dir] of ["builtins", "core"].flatMap(r => fs.readdirSync(`src/${r}`).map(n => [r, n]))) {
+    const file = path.join("src", root, dir, "package.json");
     if (!fs.existsSync(file) || JSON.parse(fs.readFileSync(file, "utf8")).pidroid?.providers === undefined) continue;
-    const imported = new RegExp(`import (\\w+) from "./builtins/${dir}/index.ts";`).exec(adapter);
+    const imported = new RegExp(`import (\\w+) from "./${root}/${dir}/index.ts";`).exec(adapter);
     assert.ok(imported, dir);
     assert.match(adapter, new RegExp(`installBuiltin\\(registry, "${dir}", \\w+, ${imported[1]}\\)`), dir);
   }

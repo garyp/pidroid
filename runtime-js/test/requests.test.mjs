@@ -19,8 +19,8 @@ async function bundle(name, entry) {
 
 const API = 'export { declarationOf, declareCapabilities, mcpRequest, resolveTemplate } from "./src/approvals.ts";';
 const m = await bundle("device", ['import "./src/builtins/device/index.ts";', API, 'export { fillRequests } from "./src/extensions.ts";'].join("\n"));
-const skills = await bundle("skills", ['import "./src/builtins/skills/index.ts";', API].join("\n"));
-const extInstall = await bundle("ext-install", ['import "./src/builtins/extension-install/index.ts";', API].join("\n"));
+const skills = await bundle("skills", ['import "./src/core/skills/index.ts";', API].join("\n"));
+const extInstall = await bundle("ext-install", ['import "./src/core/extension-install/index.ts";', API].join("\n"));
 
 const VERBS = new Set(["read", "write", "call"]);
 

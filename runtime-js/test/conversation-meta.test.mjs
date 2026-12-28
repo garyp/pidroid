@@ -1,4 +1,4 @@
-// src/builtins/conversation-meta: titles from the first user line (plan 1d Task 10, 1d-R4, F14), cleaned and bounded.
+// src/core/conversation-meta: titles from the first user line (plan 1d Task 10, 1d-R4, F14), cleaned and bounded.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bundleNode } from "../build-plugin.mjs";
@@ -9,7 +9,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "conversation-meta-"));
 const out = path.join(dir, "conversation-meta.mjs");
-await bundleNode({ entry: "src/builtins/conversation-meta/index.ts", out });
+await bundleNode({ entry: "src/core/conversation-meta/index.ts", out });
 const { titleFromText, cleanTitle, conversationCreated, setOwnFolder, touch, setMeta, DEFAULT_TITLE, TITLE_CHARS, MAX_TITLE_BYTES, MAX_CONVERSATIONS } =
   await import(pathToFileURL(out).href);
 

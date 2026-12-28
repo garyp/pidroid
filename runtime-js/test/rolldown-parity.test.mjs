@@ -56,7 +56,7 @@ test("a2ui_catalog_checks_still_run", async () => {
   await assert.rejects(checkBuiltins(builtinsRoot({ y: ["y", "other"] })), /built-in y: index\.ts must export one extension named "y"/);
   assert.deepEqual(await checkBuiltins(builtinsRoot({ x: ["x", "x"] })), { x: [] });
   // The real built-ins pass, including the a2ui one.
-  const tools = await checkBuiltins("src/builtins");
+  const tools = await checkBuiltins();
   assert.ok("a2ui" in tools, JSON.stringify(Object.keys(tools)));
   // A built-in built as an installed extension that imports outside the import map fails.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-parity-public-"));

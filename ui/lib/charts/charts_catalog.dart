@@ -44,7 +44,7 @@ final Map<String, ComponentWidgetBuilder> chartComponentBuilders = {
 };
 
 /// The Flutter asset holding the catalog document: a symlink to the one checked-in document,
-/// `runtime-js/src/builtins/a2ui/charts/catalog.json`, which the JS runtime reads too.
+/// `runtime-js/src/core/a2ui/charts/catalog.json`, which the JS runtime reads too.
 const chartsCatalogAsset = 'assets/a2ui/charts-catalog.json';
 
 /// The id of PiDroid's charts catalog (the document's `catalogId`).

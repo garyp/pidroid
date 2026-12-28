@@ -17,8 +17,8 @@ await bundleNode({
   contents: [
     'export { declareCapabilities } from "./src/approvals.ts";',
     'export { callInput, callOf, ensureBound, gateCall, leaseOf, forgetLease, threadOf } from "./src/approvals.ts";',
-    'export { stampTool } from "./src/builtins/install.ts";',
-    'export { Approvals } from "./src/builtins/approvals/index.ts";',
+    'export { stampTool } from "./src/core/install.ts";',
+    'export { Approvals } from "./src/core/approvals/index.ts";',
   ].join("\n"),
   out: bundled,
 });

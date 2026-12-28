@@ -81,7 +81,7 @@ pub struct SkillFiles {
 /// Everything the core derives from a build.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Derived {
-    /// Every extension the runtime installs, with its tools: the built-ins (one per directory under `src/builtins`) and
+    /// Every extension the runtime installs, with its tools: the built-ins (one per directory under `src/builtins` and `src/core`) and
     /// the others `build-config.json` lists (`approval-results`, `fit-images`, `image-budget`, `ext-run`, `tool-search`, `debug-tools`).
     pub builtins: BTreeMap<String, Vec<String>>,
     pub import_map: ImportMap,
@@ -268,7 +268,7 @@ impl Derived {
         let invalid = |m: String| DerivedError::Invalid(m);
         check_catalogs(&js).map_err(DerivedError::Catalog)?;
 
-        // The built-ins: exactly the directories under `src/builtins`.
+        // The built-ins: exactly the directories under `src/builtins` and `src/core`.
         let listed: Vec<&String> = js.builtins.keys().collect();
         let missing: Vec<&String> = stat
             .builtin_dirs
@@ -283,12 +283,12 @@ impl Derived {
             let mut lines = Vec::new();
             for d in missing {
                 lines.push(format!(
-                    "src/builtins/{d} is not listed in the built-ins of src/derived.ts (add it there, or delete the directory)"
+                    "the directory {d} (under src/builtins or src/core) is not listed in the built-ins of src/derived.ts (add it there, or delete the directory)"
                 ));
             }
             for n in unknown {
                 lines.push(format!(
-                    "src/derived.ts lists the built-in {n}, but there is no src/builtins/{n} directory"
+                    "src/derived.ts lists the built-in {n}, but there is no {n} directory under src/builtins or src/core"
                 ));
             }
             return Err(invalid(format!(
@@ -681,7 +681,10 @@ mod tests {
         let mut j = js();
         j.builtins.remove("beta");
         let e = Derived::compute(j, stat()).unwrap_err().to_string();
-        assert!(e.contains("src/builtins/beta is not listed"), "{e}");
+        assert!(
+            e.contains("the directory beta (under src/builtins or src/core) is not listed"),
+            "{e}"
+        );
         let mut j = js();
         j.builtins.insert("gamma".into(), vec![]);
         let e = Derived::compute(j, stat()).unwrap_err().to_string();

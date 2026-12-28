@@ -14,7 +14,7 @@ useHost({});
 const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "source-edit-")), "source-edit.mjs");
 await bundleNode({
   contents: [
-    'export { SourceEdit, REPOSITORY } from "./src/builtins/source-edit/index.ts";',
+    'export { SourceEdit, REPOSITORY } from "./src/core/source-edit/index.ts";',
     'export { describeDerived } from "./src/derived.ts";',
     'export { envFs } from "./src/iso-fs.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
@@ -34,7 +34,7 @@ test("registered_as_a_built_in_with_one_tool", () => {
   assert.equal(m.SourceEdit.name, "source-edit");
   assert.deepEqual(m.SourceEdit.tools.map(t => t.name), ["propose_source_change"]);
   assert.deepEqual(m.describeDerived().builtins["source-edit"], ["propose_source_change"]);
-  const pkg = JSON.parse(fs.readFileSync("src/builtins/source-edit/package.json", "utf8"));
+  const pkg = JSON.parse(fs.readFileSync("src/core/source-edit/package.json", "utf8"));
   assert.equal(pkg.name, "source-edit");
   assert.deepEqual(Object.keys(pkg.pidroid.toolViews), ["propose_source_change"]);
 });

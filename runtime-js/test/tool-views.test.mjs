@@ -6,12 +6,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { bundleNode, collectToolViews } from "../build-plugin.mjs";
+import { BUILTIN_ROOTS, bundleNode, collectToolViews } from "../build-plugin.mjs";
 
 const m = await (async () => {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-views-")), "views.mjs");
   await bundleNode({
-    contents: 'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";\nexport { validatePayload } from "@a2ui/agent";\n',
+    contents: 'export { pidroidCatalog } from "./src/core/a2ui/catalog.ts";\nexport { validatePayload } from "@a2ui/agent";\n',
     out,
   });
   return import(pathToFileURL(out).href);
@@ -30,7 +30,7 @@ function root(views) {
 }
 
 test("builtin_views_collected", () => {
-  const views = collectToolViews("src/builtins", catalog, m.validatePayload);
+  const views = collectToolViews(BUILTIN_ROOTS, catalog, m.validatePayload);
   assert.deepEqual(Object.keys(views["fs-tools@1.0.0"]).sort(), ["delete", "delete_file", "edit", "move", "move_file", "read", "write"]);
   assert.deepEqual(views["fs-tools@1.0.0"].write, { displayName: "Write file", icon: "file", summary: "{args.path}" });
   assert.ok(views["web-fetch@1.0.0"].web_fetch.components);

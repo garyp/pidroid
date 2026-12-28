@@ -23,7 +23,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
 import { EXT_RUN_END_KIND, EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
 import type { RunEnd } from "./runs/index.ts";
-import { afterSkillBlock } from "./builtins/skills/block.ts";
+import { afterSkillBlock } from "./core/skills/block.ts";
 
 /** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
 export const MAX_UI_TEXT = 256 * 1024;
@@ -159,7 +159,7 @@ export function setModelDescriber(describe: ModelDescriber | undefined): void {
 
 const USER = "pi.user";
 /**
- * A user input with attachments (plan 1d Task 11, `builtins/attachments`): placed as this entry kind with
+ * A user input with attachments (plan 1d Task 11, `core/attachments`): placed as this entry kind with
  * `data.attachments`; its model message is the user message (text with the attachments' path lines and notes, then the
  * fitted images), shown as a user entry. With `data.skill` (plan 2d Task 4, a skill invoked from the composer) the
  * message starts with the skill's block, which is not shown: the entry carries `skill` and the text after the block.
@@ -180,12 +180,12 @@ function templateOf(e: EntryRecord): string | undefined {
   return typeof name === "string" ? name : undefined;
 }
 
-/** A surface's action turn (plan 1d Task 16, builtins/a2ui): a user item showing `userMessage`, else `Action: <name>`. */
+/** A surface's action turn (plan 1d Task 16, core/a2ui): a user item showing `userMessage`, else `Action: <name>`. */
 export const UI_ACTION_KIND = "pidroid.ui-action";
 /** A surface's renderer error turn (Task 16): a user item `Surface error: <code>`. */
 export const UI_ERROR_KIND = "pidroid.ui-error";
 /**
- * A scheduled action delivered into the conversation (builtins/schedule): an admitted input whose model content is the
+ * A scheduled action delivered into the conversation (core/schedule): an admitted input whose model content is the
  * agent's prompt. Shown from its entry data, never from that content.
  */
 export const SCHEDULED_INPUT_KIND = "pidroid.scheduled-input";
@@ -315,7 +315,7 @@ export function utf8Length(s: string): number {
 }
 
 /**
- * The built-in stamp of `details` (`_pidroid: {ext, ver}`, src/builtins/install.ts) as `ext` and `ver`, when both are
+ * The built-in stamp of `details` (`_pidroid: {ext, ver}`, src/core/install.ts) as `ext` and `ver`, when both are
  * strings. Read before `cut.json` can drop the details (F13), so a row whose details are over the cap keeps its view.
  */
 function stampOf(details: unknown, cut: Cut): { ext?: string; ver?: string } {
@@ -672,7 +672,7 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     cut.bytes += fitted.dropped;
     let details = cut.json(fitted.details);
     // Details still over the cap are dropped; a codemode result keeps its call count for the row's summary, and the
-    // surfaces its script drew (`renders`, builtins/a2ui), which the chat shows.
+    // surfaces its script drew (`renders`, core/a2ui), which the chat shows.
     const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
     const renders = (codemode as { renders?: unknown } | undefined)?.renders;
     const keep = keepVisible(own);

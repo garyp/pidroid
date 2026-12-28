@@ -134,6 +134,23 @@ fn builtin_dir_and_package_name_must_agree() {
 }
 
 #[test]
+fn builtin_name_is_in_one_root_only() {
+    let pkg = "{\"name\":\"twin\",\"version\":\"1.0.0\"}\n";
+    let tree = fixture(
+        &[
+            ("src/builtins/twin/package.json", pkg),
+            ("src/core/twin/package.json", pkg),
+        ],
+        json!({}),
+    );
+    let e = derive_static(&tree).expect_err("must fail").to_string();
+    assert!(
+        e.contains("built-in twin: it has a directory in both src/builtins and src/core"),
+        "{e}"
+    );
+}
+
+#[test]
 fn public_builtin_importing_outside_the_map_fails() {
     // The plugin-level cases are in plugins.rs; this is the entry through the Node path.
     let tree = fixture(
@@ -167,7 +184,8 @@ fn tool_views_collected_from_package_json() {
                 "{\"name\":\"alpha\",\"version\":\"2.1.0\",\"pidroid\":{\"toolViews\":{\"look\":{\"icon\":\"eye\"}}}}\n",
             ),
             ("src/builtins/beta/package.json", "{\"name\":\"beta\",\"version\":\"1.0.0\"}\n"),
-            ("src/builtins/install.ts", "export {};\n"),
+            ("src/core/gamma/package.json", "{\"name\":\"gamma\",\"version\":\"1.0.0\",\"pidroid\":{\"toolViews\":{\"g\":{}}}}\n"),
+            ("src/core/install.ts", "export {};\n"),
             ("node_modules/pkg/package.json", "{\"name\":\"pkg\",\"version\":\"9.9.9\"}\n"),
         ],
         json!({ "stampedPackages": ["pkg"] }),
@@ -175,11 +193,11 @@ fn tool_views_collected_from_package_json() {
     let d = derive_static(&tree).expect("derives");
     assert_eq!(
         d.tool_views,
-        json!({ "alpha@2.1.0": { "look": { "icon": "eye" } } })
+        json!({ "alpha@2.1.0": { "look": { "icon": "eye" } }, "gamma@1.0.0": { "g": {} } })
     );
     assert_eq!(d.versions, ["pkg@9.9.9"]);
 
-    assert_eq!(d.builtin_dirs, ["alpha", "beta"]);
+    assert_eq!(d.builtin_dirs, ["alpha", "beta", "gamma"]);
 
     // The real tree: every built-in directory, the other extensions from build-config.json, the tool views of the
     // built-ins that declare them, and the stamped packages' versions.

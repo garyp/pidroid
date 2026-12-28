@@ -1,5 +1,5 @@
 // `pidroid:conversations`: the conversations the Chats list shows, read-only, and which of their entries hold what the
-// user and the assistant said. It is the core's public face for its list (`builtins/conversation-meta`), so an
+// user and the assistant said. It is the core's public face for its list (`core/conversation-meta`), so an
 // extension needs no knowledge of how the list is stored or how the Harness lays conversations out.
 //
 // `search` walks the transcripts with `Tx.scanEntries` (pi-durable `dist/types.d.ts`, `Tx`), which has no text search.
@@ -8,9 +8,9 @@
 import { AssistantEntry, UserEntry } from "@earendil-works/pi-durable";
 import type { ConversationId, Cursor, DocumentReader, EntryId, EntryRecord, Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { ConversationsDoc } from "../builtins/conversation-meta/index.ts";
-import { USER_INPUT_KIND } from "../builtins/attachments/index.ts";
-import { afterSkillBlock } from "../builtins/skills/block.ts";
+import { ConversationsDoc } from "../core/conversation-meta/index.ts";
+import { USER_INPUT_KIND } from "../core/attachments/index.ts";
+import { afterSkillBlock } from "../core/skills/block.ts";
 
 export type ListedConversation = { id: string; title: string; updatedMs: number };
 

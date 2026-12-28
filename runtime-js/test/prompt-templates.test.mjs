@@ -1,4 +1,4 @@
-// The prompt template format (plan 2f Task 1): `builtins/prompt-templates/format.ts`, a port of pi-coding-agent
+// The prompt template format (plan 2f Task 1): `core/prompt-templates/format.ts`, a port of pi-coding-agent
 // 1.8.0's `dist/core/prompt-templates.js`. The parity cases are recorded from the real package by
 // `scripts/templates-parity.mjs` (see its header) into test/fixtures/prompt-templates/pi-1.12.0.json.
 import test from "node:test";
@@ -14,7 +14,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "templates-test-"));
 const bundled = path.join(work, "format.mjs");
 await bundleNode({
-  contents: `export * from "./src/builtins/prompt-templates/format.ts"; export * from "./src/builtins/prompt-templates/discover.ts"; export { PROMPTS_DIR, MAX_EXPANDED_BYTES, promptTemplates, templateContent, debugTemplatesDeps, stopTemplates } from "./src/builtins/prompt-templates/index.ts";`,
+  contents: `export * from "./src/core/prompt-templates/format.ts"; export * from "./src/core/prompt-templates/discover.ts"; export { PROMPTS_DIR, MAX_EXPANDED_BYTES, promptTemplates, templateContent, debugTemplatesDeps, stopTemplates } from "./src/core/prompt-templates/index.ts";`,
   out: bundled,
 });
 const F = await import(pathToFileURL(bundled).href);

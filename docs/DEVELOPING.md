@@ -56,7 +56,7 @@ for build types (debug, dev, release) and [ui/android/TESTING.md](../ui/android/
 | `core/pidroid-cli` | A Linux CLI over the core |
 | `core/test-support` | Test servers: mock model provider, MCP, OAuth, scripted HTTP |
 | `core/schema` | JSON Schemas for capabilities and device sources; Rust and TS types are generated from them |
-| `runtime-js` | PiDroid's agent-side TypeScript: the harness adapter, provider wrapper and built-in extensions (`src/builtins`) |
+| `runtime-js` | PiDroid's agent-side TypeScript: the harness adapter, provider wrapper, core modules (`src/core`) and built-in extensions (`src/builtins`) |
 | `ui` | The Flutter app; `ui/android` is the Android host (Kotlin) |
 | `scripts` | Test, build, release and emulator scripts, and `tk` (tickets) |
 | `docs` | Specs, plans and decisions (`docs/superpowers`), testing, performance and release docs |

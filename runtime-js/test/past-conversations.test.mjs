@@ -14,11 +14,11 @@ const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
     'export { PastConversations, PAGE_CHARS, MAX_MATCHES } from "./src/builtins/past-conversations/index.ts";',
-    'export { conversationCreated, touch } from "./src/builtins/conversation-meta/index.ts";',
+    'export { conversationCreated, touch } from "./src/core/conversation-meta/index.ts";',
     'export { default as pkg } from "./src/builtins/past-conversations/package.json";',
-    'export { Approvals } from "./src/builtins/approvals/index.ts";',
-    'export { ApprovalResults } from "./src/builtins/approvals/results.ts";',
-    'export { installBuiltin } from "./src/builtins/install.ts";',
+    'export { Approvals } from "./src/core/approvals/index.ts";',
+    'export { ApprovalResults } from "./src/core/approvals/results.ts";',
+    'export { installBuiltin } from "./src/core/install.ts";',
     'export * as module from "./src/builtins/past-conversations/index.ts";',
     'export { createImageBudget } from "./src/image-budget.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',

@@ -1,6 +1,6 @@
 //! Prompt templates (plan 2f; spec "Prompt templates"): the user's `/files/prompts/<name>.md`
 //! files, which the composer offers as quick actions. The `prompt-templates` built-in
-//! (`runtime-js/src/builtins/prompt-templates/`) reads and expands them; Rust is the boundary
+//! (`runtime-js/src/core/prompt-templates/`) reads and expands them; Rust is the boundary
 //! (spec §7.3): it checks a template name before a submission names it, and caps and cleans the
 //! list the runtime reports before any of it reaches a screen ([`cap_templates`]).
 
@@ -117,7 +117,7 @@ pub fn write_new_template(files_root: &Path, name: &str, text: &str) -> std::io:
 }
 
 /// The most UTF-8 bytes a template's expansion may have; the runtime's `MAX_EXPANDED_BYTES`
-/// (`runtime-js/src/builtins/prompt-templates/index.ts`), named in its refusal.
+/// (`runtime-js/src/core/prompt-templates/index.ts`), named in its refusal.
 pub const MAX_EXPANDED_BYTES: u64 = 262_144;
 
 /// The runtime's text for a submission it refused over `template`, as a [`TemplatesError`];
