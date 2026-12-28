@@ -1231,15 +1231,18 @@ test("the pauses of a held run grow to half an hour and stop at 24 hours", () =>
     assert.equal(input.data.skipped, true);
   }));
 
-test("a phone that comes on more than 24 hours late and offline skips at once", () =>
+test("a phone that comes on more than 24 hours late and offline gets one more look, then skips", () =>
   withRemote(async ({ create, advance, entries, state }) => {
     const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
     net.online = false;
-    await advance(DUE + DAY + 60_000, item.taskId);
+    const first = await advance(DUE + DAY + 60_000, item.taskId, held_(1));
+    assert.equal(first.state.until, DUE + DAY + 2 * 60_000);
+    assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    await advance(first.state.until, item.taskId);
     const [input] = await entries("pidroid.scheduled-input");
     assert.equal(input.data.skipped, true);
     assert.equal((await entries("pidroid.scheduled-notice")).length, 0);
-    assert.equal((await state()).items[0].note, "skipped: offline");
+    assert.equal((await state()).items[0].note, "sent after 24 hours offline");
   }));
 
 test("a model on this phone is not held", () =>

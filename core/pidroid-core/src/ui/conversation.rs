@@ -135,6 +135,9 @@ pub enum FeedEntry {
         tool_calls: Vec<FeedToolCall>,
         #[serde(default)]
         error: Option<String>,
+        /// The task that wrote it: a request's automatic retries share one.
+        #[serde(default, deserialize_with = "lenient")]
+        task: Option<String>,
         /// When the response ended (Unix ms), as [`FeedEntry::User`]'s.
         #[serde(default, deserialize_with = "lenient")]
         at_ms: Option<u64>,
@@ -402,40 +405,65 @@ const NOT_CONFIGURED: &str = "Provider is not configured: ";
 
 /// The user-side turn an answer belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Turn {
+enum Turn<'a> {
     Other,
     Scheduled,
-    /// A scheduled one skipped for want of a network, not answered yet.
-    Skipped,
+    /// A scheduled one skipped for want of a network, while nothing but the failed requests of
+    /// its first generation (`Some` once one failed) has answered it.
+    Skipped(Option<Option<&'a str>>),
 }
 
-impl Turn {
+impl<'a> Turn<'a> {
     fn of(origin: Option<&str>, skipped: bool) -> Self {
         match (origin, skipped) {
-            (Some("scheduled"), true) => Turn::Skipped,
+            (Some("scheduled"), true) => Turn::Skipped(None),
             (Some("scheduled"), false) => Turn::Scheduled,
             _ => Turn::Other,
         }
     }
+
+    /// Takes in the turn's next assistant entry. Returns whether its error is one of the
+    /// skipped run's. An answer, or a failure of a later run (a Retry), ends that.
+    fn answered(&mut self, error: bool, task: Option<&'a str>) -> bool {
+        let Turn::Skipped(first) = *self else {
+            return false;
+        };
+        if error && first.is_none_or(|t| t == task) {
+            *self = Turn::Skipped(Some(task));
+            return true;
+        }
+        *self = Turn::Scheduled;
+        false
+    }
 }
 
 /// The newest user-side turn of `entries`. A reminder that fired starts no run, so it is no
-/// turn. A skipped turn whose run failed and was tried again is a scheduled one like any other.
-fn last_turn(entries: &[FeedEntry]) -> Turn {
-    let mut failed = 0;
-    for e in entries.iter().rev() {
-        match e {
-            FeedEntry::Assistant { error: Some(_), .. } => failed += 1,
+/// turn. The turn is as the answers after it left it ([`Turn::answered`]).
+fn last_turn(entries: &[FeedEntry]) -> Turn<'_> {
+    let is_turn = |e: &FeedEntry| {
+        matches!(
+            e,
             FeedEntry::User {
                 reminder: false,
-                origin,
-                skipped,
                 ..
-            } => return Turn::of(origin.as_deref(), *skipped && failed <= 1),
-            _ => {}
+            }
+        )
+    };
+    let Some(at) = entries.iter().rposition(is_turn) else {
+        return Turn::Other;
+    };
+    let mut turn = match &entries[at] {
+        FeedEntry::User {
+            origin, skipped, ..
+        } => Turn::of(origin.as_deref(), *skipped),
+        _ => Turn::Other,
+    };
+    for e in &entries[at + 1..] {
+        if let FeedEntry::Assistant { error, task, .. } = e {
+            turn.answered(error.is_some(), task.as_deref());
         }
     }
-    Turn::Other
+    turn
 }
 
 /// `s`'s first 64 characters, for an error text.
@@ -1296,8 +1324,8 @@ impl ConvHolder {
         let failure = failure?;
         match (last_turn(&self.entries), failure.split_once(": ")) {
             (Turn::Other, _) => Some(failure),
-            (Turn::Skipped, Some(("model_error", _))) => Some(IN_ROW.to_owned()),
-            (Turn::Skipped, Some(("no_model", _))) => Some(SKIPPED_ROW.to_owned()),
+            (Turn::Skipped(_), Some(("model_error", _))) => Some(IN_ROW.to_owned()),
+            (Turn::Skipped(_), Some(("no_model", _))) => Some(SKIPPED_ROW.to_owned()),
             (Turn::Scheduled, Some(("model_error", detail)))
                 if detail.starts_with(NOT_CONFIGURED) =>
             {
@@ -1400,6 +1428,7 @@ impl ConvHolder {
                     thinking_redacted,
                     tool_calls,
                     error,
+                    task,
                     at_ms,
                     ..
                 } => {
@@ -1422,11 +1451,9 @@ impl ConvHolder {
                     }
                     // In a scheduled run's row, PiDroid's words for a skipped run's error and
                     // for pi-ai's about a provider without auth.
+                    let skipped = turn.answered(error.is_some(), task.as_deref());
                     let error = &error.as_ref().map(|message| match turn {
-                        Turn::Skipped => {
-                            turn = Turn::Scheduled;
-                            SKIPPED_ROW.to_owned()
-                        }
+                        _ if skipped => SKIPPED_ROW.to_owned(),
                         Turn::Scheduled if message.starts_with(NOT_CONFIGURED) => {
                             NO_PROVIDER_ROW.to_owned()
                         }
@@ -1665,6 +1692,7 @@ mod tests {
             thinking_redacted: false,
             tool_calls: vec![],
             error: None,
+            task: None,
             at_ms: None,
             truncated_bytes: 0,
         }
@@ -1682,6 +1710,7 @@ mod tests {
                 args: json!({"path": "/files/notes.md"}),
             }],
             error: None,
+            task: None,
             at_ms: None,
             truncated_bytes: 0,
         }
@@ -2206,12 +2235,37 @@ mod tests {
         h.merge_window(None, vec![skipped(1)]);
         let gone = Some("no_model: Model a/b is not available".to_string());
         assert_eq!(h.shown_failure(gone).as_deref(), Some(SKIPPED_ROW));
-        // A Retry that fails says why it failed.
+        let by = |id, task: &str| {
+            let mut e = refused(id);
+            if let FeedEntry::Assistant { task: t, .. } = &mut e {
+                *t = Some(task.into());
+            }
+            e
+        };
+        // The request's automatic retries are the same run; a Retry that fails says why.
         let mut h = ConvHolder::default();
-        h.merge_window(None, vec![skipped(1), refused(2), refused(3)]);
+        h.merge_window(
+            None,
+            vec![skipped(1), by(2, "7"), by(3, "7"), by(4, "7"), by(5, "7")],
+        );
         let items = h.snapshot().items;
-        assert_eq!(items[1].error.as_deref(), Some(SKIPPED_ROW));
-        assert_eq!(items[2].error.as_deref(), Some("fetch failed"));
+        for item in &items[1..] {
+            assert_eq!(item.error.as_deref(), Some(SKIPPED_ROW));
+        }
+        assert_eq!(h.shown_failure(failure.clone()).as_deref(), Some(IN_ROW));
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            None,
+            vec![skipped(1), by(2, "7"), by(3, "7"), by(4, "9")],
+        );
+        let items = h.snapshot().items;
+        assert_eq!(items[2].error.as_deref(), Some(SKIPPED_ROW));
+        assert_eq!(items[3].error.as_deref(), Some("fetch failed"));
+        assert_eq!(h.shown_failure(failure.clone()), failure);
+        // A run that got through is not skipped, whatever fails later.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![skipped(1), answer(2, "done"), by(3, "7")]);
+        assert_eq!(h.snapshot().items[2].error.as_deref(), Some("fetch failed"));
         assert_eq!(h.shown_failure(failure.clone()), failure);
     }
 
@@ -2607,6 +2661,7 @@ mod tests {
             thinking_redacted: false,
             tool_calls: calls,
             error: None,
+            task: None,
             at_ms: None,
             truncated_bytes: 0,
         };

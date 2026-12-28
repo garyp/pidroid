@@ -4,9 +4,6 @@ import { AgentDoc, type ConversationId, type DocumentReader, type RunEndApi } fr
 import type { Context } from "@earendil-works/chord/context";
 import { hostCall } from "../../host.ts";
 
-/** How long after its due time a run is still held; past it the run is skipped. */
-export const HOLD_WINDOW = 86_400_000;
-
 const MINUTE = 60_000;
 /** The pauses of the first hour or so, then `LONG_PAUSE` each time. */
 const PAUSES = [1, 2, 5, 10, 15, 15, 15];

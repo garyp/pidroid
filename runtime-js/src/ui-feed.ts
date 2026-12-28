@@ -72,6 +72,8 @@ export type FeedEntry =
   | {
       id: string;
       role: "assistant";
+      /** The task that wrote the entry. */
+      task?: string;
       text: string;
       thinking?: string;
       thinkingRedacted?: true;
@@ -662,6 +664,8 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
       ...redacted,
       toolCalls,
       ...(error === undefined ? {} : { error }),
+      // The generation that wrote it: a request's automatic retries share one.
+      ...(e.byTaskId === undefined ? {} : { task: String(e.byTaskId) }),
       ...sentAt(m),
       ...cut.field,
     };

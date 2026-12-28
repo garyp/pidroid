@@ -140,6 +140,13 @@ test("alarm_at_is_the_earliest_schedule_sleep", () => {
   assert.equal(alarmAt(inspection()), null);
 });
 
+test("a held schedule is a must-fire time only when its hold ends", () => {
+  const held = task(1, "pidroid.schedule", sleeping(9_000), { checkpoint: { phase: "deliver", held: 2 } });
+  held.record.input = { dueAt: 5_000 };
+  assert.equal(alarmAt(inspection(held)), 5_000 + 24 * 3_600_000);
+  assert.equal(alarmAt(inspection(held, task(2, "pidroid.schedule", sleeping(20_000)))), 20_000);
+});
+
 test("due_conversations_are_those_with_work_that_runs_soon", () => {
   const of = (conversationId, t) => ({ ...t, record: { ...t.record, conversationId } });
   const atGate = id => {

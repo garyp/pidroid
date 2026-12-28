@@ -7,8 +7,9 @@
 // - `report`: waits for the agent's reply (at most a day) and posts the start of it as a notification.
 //
 // A prompt due while the phone is offline is held: the deliver phase sleeps and looks again (`hold.ts`), and the
-// conversation says it is waiting. Held or not, a prompt more than 24 hours past due that finds no network is
-// delivered marked `skipped`, so that its run fails and can be retried (`scheduled-failure.ts` says it was skipped).
+// conversation says it is waiting. A prompt that finds no network more than 24 hours past due, after at least one
+// pause, is delivered marked `skipped`, so that its run fails and can be retried (`scheduled-failure.ts` says it was
+// skipped).
 //
 // A schedule whose due work starts more than five minutes after its due time (the app was stopped, the phone was off,
 // Android delayed the alarm) says so: the reminder's text gets a "shown late" line, the entries carry `lateMs`, the
@@ -26,8 +27,9 @@ import { BACKGROUND_WAIT_MS, unlistedModel } from "../../model-wait.ts";
 import { lacksProvider } from "../../scheduled-failure.ts";
 import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND } from "../../ui-feed.ts";
 import { Cancel, Schedules, type ScheduleItem, type ScheduleTaskInput } from "./doc.ts";
-import { HOLD_WINDOW, holdPause, reachable } from "./hold.ts";
+import { holdPause, reachable } from "./hold.ts";
 import { dueShort, LATE_AFTER_MS, localText } from "./time.ts";
+import { HOLD_WINDOW } from "./window.ts";
 
 declare const crypto: { getRandomValues<T extends Uint8Array>(a: T): T };
 
@@ -271,11 +273,12 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
       const looked = runtime.now();
       const online = cancelled || unopened || tapped || (await reachable(runtime, runtime.conversationId, context));
       const expired = looked >= input.dueAt + HOLD_WINDOW;
-      if (!online && !expired) {
+      // A first look past the window pauses once all the same: the phone may only just have started.
+      if (!online && (!expired || held === undefined)) {
         return runtime.commit(async tx => {
           const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
           if (item?.status !== "pending") return ended(item);
-          if (held === undefined) {
+          if (held === undefined && !expired) {
             if (handle !== undefined) {
               await handle.admit(tx, {
                 type: "write",
@@ -289,7 +292,7 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
             status: "sleeping",
             // A key of its own for each pause: a pause that ran out expired the one before it.
             signals: [Cancel.key(`cancel-hold-${looks}`)],
-            until: Math.min(runtime.now() + holdPause(looks), input.dueAt + HOLD_WINDOW),
+            until: expired ? runtime.now() + holdPause(looks) : Math.min(runtime.now() + holdPause(looks), input.dueAt + HOLD_WINDOW),
             checkpoint: { ...task.state.checkpoint, held: looks + 1 },
           };
         }, context);
@@ -338,7 +341,7 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
         });
         // A skipped run did not "run late".
         doc.items = without(doc.items, input.scheduleId, skipped ? [WAITING_NOTE, "ran late"] : [WAITING_NOTE]);
-        const note = skipped ? "skipped: offline" : held !== undefined && lateMs !== undefined ? "ran late" : undefined;
+        const note = skipped ? "sent after 24 hours offline" : held !== undefined && lateMs !== undefined ? "ran late" : undefined;
         const joined = note !== undefined && item.note?.split("; ").includes(note) !== true ? { note } : {};
         if (!input.report) {
           doc.items = patched(doc.items, input.scheduleId, { status: "done", finishedAt: now, ...joined });
