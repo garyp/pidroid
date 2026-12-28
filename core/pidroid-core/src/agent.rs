@@ -3571,6 +3571,20 @@ impl Agent {
         if !runs.is_shown(run_id, n)? {
             return Ok(false);
         }
+        // An installed extension that is not loaded yet (after an app update it waits for its
+        // re-test) cannot take the answer: woken without its code, the call would fail and the
+        // answer be lost. A cancel loses nothing.
+        if let Some(ext) = runs.ext_of(run_id)? {
+            let builtin = crate::jsbuild::derived::current()
+                .builtins
+                .contains_key(&ext);
+            if action.is_some() && !builtin && !self.settings.known.contains(&ext) {
+                return Err(ExtError::Invalid(format!(
+                    "{ext} isn't loaded yet. Try again in a moment."
+                ))
+                .into());
+            }
+        }
         let v = self.call("answerRun", json!([run_id, n, action])).await?;
         match v.as_str() {
             Some("delivered" | "duplicate") => {}

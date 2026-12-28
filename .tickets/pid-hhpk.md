@@ -1,6 +1,6 @@
 ---
 id: pid-hhpk
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-18T14:59:49Z
@@ -30,3 +30,11 @@ Acceptance: a TypeScript diff on the install card shows coloured keywords, strin
 **2026-12-23T23:03:25Z**
 
 2026-12-23: the owner will choose when this is picked up: (1) line tints only, no new package; (2) tints plus re_highlight (lesser-known, last release early 2024); (3) tints plus syntax_highlight (supports TypeScript, but depends on the native super_clipboard plugin).
+
+**2026-12-28T00:59:14Z**
+
+2026-12-28: coordinator chose line tints only, no new package (the thread's recommendation). Syntax colours are a later option: re_highlight or syntax_highlight, each needs the owner's OK as a lesser-known package.
+
+**2026-12-28T01:36:11Z**
+
+2026-12-28: done with added and removed line tints on the install, skill and source cards, no new package.

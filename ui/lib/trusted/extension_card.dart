@@ -1,3 +1,5 @@
+import 'diff_text.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -289,10 +291,9 @@ class _ExtensionCardState extends State<ExtensionCard>
                   // source cannot reorder the lines around it.
                   Directionality(
                     textDirection: TextDirection.ltr,
-                    child: Text(
-                      diff,
-                      key: const ValueKey('extension-diff'),
-                      style: mono,
+                    child: DiffText(
+                      unifiedDiffLines(diff),
+                      textKey: const ValueKey('extension-diff'),
                     ),
                   ),
                 ],

@@ -274,6 +274,7 @@ class _ConversationPageState extends State<ConversationPage> {
         key: ValueKey(item.key),
         text: item.text,
         origin: item.origin,
+        ext: item.ext,
         skill: item.skill,
         template: item.template,
       );
@@ -757,6 +758,7 @@ class _UserBubble extends StatelessWidget {
     super.key,
     required this.text,
     this.origin,
+    this.ext,
     this.skill,
     this.template,
   });
@@ -764,8 +766,11 @@ class _UserBubble extends StatelessWidget {
   final String text;
 
   /// `action` or `error` for a turn a surface made (its text is agent-written), `scheduled`
-  /// for a reminder or action a schedule delivered; null for what the user typed.
+  /// for a reminder or action a schedule delivered, `extension` for a message extension [ext]
+  /// sent; null for what the user typed.
   final String? origin;
+
+  final String? ext;
 
   /// The skill the turn invoked from the composer (plan 2d Task 4): a `Skill: <name>` chip
   /// above the typed text; the skill's body is never in [text]. Runtime-reported, so the chip
@@ -785,6 +790,7 @@ class _UserBubble extends StatelessWidget {
       'action' => (Icons.touch_app_outlined, 'Action'),
       'error' => (Icons.error_outline, 'Surface error'),
       'scheduled' => (Icons.schedule, 'Scheduled'),
+      'extension' => (Icons.extension_outlined, 'via ${ext ?? 'an extension'}'),
       _ => null,
     };
     return Align(
@@ -806,10 +812,13 @@ class _UserBubble extends StatelessWidget {
                   children: [
                     Icon(icon, size: 14, color: scheme.onSurfaceVariant),
                     const SizedBox(width: 4),
-                    Text(
-                      label,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                    Flexible(
+                      child: Text(
+                        label,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ],

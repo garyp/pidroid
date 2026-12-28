@@ -6258,6 +6258,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
         let mut var_tool = <Option<crate::ui::api::types::UiToolCall>>::sse_decode(deserializer);
         let mut var_run = <Option<crate::ui::api::types::UiRunRow>>::sse_decode(deserializer);
         let mut var_origin = <Option<String>>::sse_decode(deserializer);
+        let mut var_ext = <Option<String>>::sse_decode(deserializer);
         let mut var_skill = <Option<String>>::sse_decode(deserializer);
         let mut var_template = <Option<String>>::sse_decode(deserializer);
         let mut var_redacted = <bool>::sse_decode(deserializer);
@@ -6271,6 +6272,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
             tool: var_tool,
             run: var_run,
             origin: var_origin,
+            ext: var_ext,
             skill: var_skill,
             template: var_template,
             redacted: var_redacted,
@@ -8543,6 +8545,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiItem {
             self.tool.into_into_dart().into_dart(),
             self.run.into_into_dart().into_dart(),
             self.origin.into_into_dart().into_dart(),
+            self.ext.into_into_dart().into_dart(),
             self.skill.into_into_dart().into_dart(),
             self.template.into_into_dart().into_dart(),
             self.redacted.into_into_dart().into_dart(),
@@ -11301,6 +11304,7 @@ impl SseEncode for crate::ui::api::types::UiItem {
         <Option<crate::ui::api::types::UiToolCall>>::sse_encode(self.tool, serializer);
         <Option<crate::ui::api::types::UiRunRow>>::sse_encode(self.run, serializer);
         <Option<String>>::sse_encode(self.origin, serializer);
+        <Option<String>>::sse_encode(self.ext, serializer);
         <Option<String>>::sse_encode(self.skill, serializer);
         <Option<String>>::sse_encode(self.template, serializer);
         <bool>::sse_encode(self.redacted, serializer);

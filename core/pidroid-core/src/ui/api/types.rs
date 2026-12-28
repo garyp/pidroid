@@ -313,9 +313,13 @@ pub struct UiItem {
     /// Set for [`UiItemKind::Run`].
     pub run: Option<UiRunRow>,
     /// A user item made by a surface: `action` (its text is the surface's
-    /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
+    /// `userMessage` or `Action: <name>`, agent-written) or `error`; `scheduled` or `extension`
+    /// for a schedule's or an extension's message; `None` for typed input.
     /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
     pub origin: Option<String>,
+    /// The extension that sent a user item with `origin` `extension` (at most 64 characters,
+    /// card-unsafe characters replaced); the UI labels the item `via <name>`.
+    pub ext: Option<String>,
     /// A user item whose turn invoked a skill from the composer: its name (at
     /// most 64 characters, card-unsafe characters replaced); the item's `text` is then only what
     /// was typed, never the skill's body. The UI shows a `Skill: <name>` chip. Runtime-reported,

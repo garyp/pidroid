@@ -278,6 +278,19 @@ test("a late scheduled entry says so in its feed text", () => {
   ]);
 });
 
+test("an extension's message names the extension", () => {
+  const data = { origin: "extension", ext: "review" };
+  const model = [{ role: "user", content: "Look at it", timestamp: 1 }];
+  const sent = { id: "u1", conversationId: "c", kind: "pi.user", data, model };
+  const written = { ...sent, id: "u2", kind: "pidroid.user-input", data: { attachments: [], ...data } };
+  const typed = { ...sent, id: "u3", data: undefined };
+  assert.deepEqual(shapeEntries([sent, written, typed]), [
+    { id: "u1", role: "user", text: "Look at it", origin: "extension", ext: "review", atMs: 1 },
+    { id: "u2", role: "user", text: "Look at it", origin: "extension", ext: "review", atMs: 1 },
+    { id: "u3", role: "user", text: "Look at it", atMs: 1 },
+  ]);
+});
+
 test("aborted_and_error_assistant", () => {
   const [aborted, failed] = shapeEntries([
     assistant("a", [{ type: "text", text: "partial" }], { stopReason: "aborted" }),

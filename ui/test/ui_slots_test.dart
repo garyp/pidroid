@@ -814,7 +814,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(
       tester.getSize(find.byType(UiCustomInputView)).height,
-      lessThanOrEqualTo(600 * slotStackMaxFraction),
+      lessThanOrEqualTo(600 * customInputMaxFraction),
     );
     // The chat above keeps its room.
     expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(100));
@@ -846,7 +846,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(
       tester.getSize(find.byType(UiCustomInputView)).height,
-      lessThanOrEqualTo((900 - 350) * slotStackMaxFraction),
+      lessThanOrEqualTo((900 - 350) * customInputMaxFraction),
     );
     expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
   });
@@ -863,14 +863,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester.getSize(find.byType(UiCustomInputView)).height,
-      greaterThan((900 - 350) * slotStackMaxFraction),
+      greaterThan((900 - 350) * customInputMaxFraction),
     );
     tester.view.viewInsets = const FakeViewPadding(bottom: 350);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(
       tester.getSize(find.byType(UiCustomInputView)).height,
-      lessThanOrEqualTo((900 - 350) * slotStackMaxFraction),
+      lessThanOrEqualTo((900 - 350) * customInputMaxFraction),
     );
     expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
   });
@@ -889,7 +889,7 @@ void main() {
     expect(find.text('asker asks'), findsOneWidget);
     expect(
       tester.getSize(find.byType(UiCustomInputView)).height,
-      lessThanOrEqualTo((400 - 250) * slotStackMaxFraction),
+      lessThanOrEqualTo((400 - 250) * customInputMaxFraction),
     );
   });
 }

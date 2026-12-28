@@ -435,4 +435,41 @@ void main() {
       findsNothing,
     );
   });
+
+  testWidgets('an_extensions_message_is_labelled_beside_a_typed_one', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ConversationPage(gateway: gateway, host: FakeHost()),
+        ),
+      ),
+    );
+    gateway.conversationController.add(
+      conversation([
+        userItem('u1', 'typed by me'),
+        const UiItem(
+          key: 'u2',
+          kind: UiItemKind.user,
+          text: 'Review the diff',
+          origin: 'extension',
+          ext: 'review',
+          redacted: false,
+          truncatedBytes: 0,
+        ),
+      ]),
+    );
+    gateway.liveController.add(live());
+    await tester.pumpAndSettle();
+    final marker = find.text('via review');
+    expect(marker, findsOneWidget);
+    expect(find.byKey(const ValueKey('origin')), findsOneWidget);
+    expect(find.byIcon(Icons.extension_outlined), findsOneWidget);
+    expect(
+      find.ancestor(of: marker, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+  });
 }

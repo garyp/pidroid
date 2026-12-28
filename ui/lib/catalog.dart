@@ -204,8 +204,12 @@ ComponentWidgetBuilder boundedDateTimeInput(
   );
 };
 
+/// How strongly a disabled button's label shows (Material's disabled content opacity).
+const disabledLabelOpacity = 0.38;
+
 /// `Button` as the basic catalog builds it, except that a failing check's message shows
-/// under the disabled button instead of in a tooltip.
+/// under the disabled button instead of in a tooltip, and a disabled button's label is greyed:
+/// the label is a component of its own, whose text colour the button's style does not reach.
 Widget _buildButton(
   BuildContext context,
   ComponentNode<ComponentImplementation> node,
@@ -213,10 +217,11 @@ Widget _buildButton(
   ChildWidgetBuilder buildChild,
 ) {
   final child = props.child('child');
-  final Widget label = child == null
-      ? const SizedBox.shrink()
-      : buildChild(child);
   final VoidCallback? onPressed = props.isValid ? props.action('action') : null;
+  final Widget label = Opacity(
+    opacity: onPressed == null ? disabledLabelOpacity : 1,
+    child: child == null ? const SizedBox.shrink() : buildChild(child),
+  );
   final Widget button = switch (props.string('variant')) {
     'primary' => FilledButton(onPressed: onPressed, child: label),
     'borderless' => TextButton(onPressed: onPressed, child: label),
