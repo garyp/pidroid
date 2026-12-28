@@ -62,3 +62,7 @@ Product decisions, 2026-12-28 (points left by the design's independent reviewer;
 **2026-12-28T12:56:21Z**
 
 Owner, 2026-12-28: "Yes I should be able to turn off and upgrade/replace built-in extensions". The design is docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md (independent review beside it); it replaces the 2026-12-27 design named in the note above. Build tickets: pid-u2z3 store, pid-1l8y loader and card, pid-vdfw resolver, pid-g9js list and Settings, pid-0q79 shipped extensions, pid-2rqs git, pid-m75h PiDroid's own packages, pid-o3g1 real registry check. The spike is pid-98fe.
+
+**2026-12-28T12:59:30Z**
+
+Product ranking of the build tickets for 2.6.0, 2026-12-28: pid-98fe (spike, P1, may start before 2.5.0 ships since it changes no shipped code); then pid-u2z3, pid-1l8y, pid-vdfw in that order; pid-o3g1 with the resolver; then pid-0q79 and pid-2rqs (the owner's second goal: built-ins as standalone extensions, git first); then pid-g9js; pid-m75h (PiDroid's own packages) last of these, since extensions come first (design section 4.3, for the owner to confirm); pid-uvgv after 2.6.0 unless there is room. The dependencies already hold this order, so priorities stay as filed.
