@@ -89,6 +89,8 @@ definePiDroidExtension({
   does not know which documents are whose, so they are **kept** when the extension is turned off or deleted, as
   documents its tools write are, and an extension that later uses the same `kind` reads them. Nothing secret belongs
   in one.
+  The delete dialog of an extension with a settings page says so: the settings it saved are kept, and a later
+  extension can read them.
 
 ### 5.2 Running a handler
 
@@ -101,11 +103,14 @@ definePiDroidExtension({
   denies apply. A request that needs approval raises the normal approval card, shown on the page and in the Inbox.
   Without a conversation the card offers once or always. The card and its Inbox entry go through the one
   "waiting on you" mechanism of pid-fixt, not a path of their own.
-- **Lifetime:** one handler runs at a time per page (the page is busy meanwhile). There are two kinds.
+- **Lifetime:** one tap handler runs at a time per page (the page is busy meanwhile). There are two kinds.
   `onOpen` and an ordinary tap live only while the page is open: leaving it cancels them and withdraws their card.
   A handler started by `askAddress` or `askFile` (5.5) lives as long as its user job, since a clone can take
   minutes: leaving the page does not cancel it, the runtime stays awake for it, and reopening the page shows the
-  state it has written. Turning the extension off or replacing it cancels both kinds. Nothing resumes after the
+  state it has written. While one runs, the app draws its progress line with **Cancel**; it does not make the page
+  busy, so the user can read the page, tap other things and leave. One runs at a time per page. If it fails after the
+  user has left, the app adds one Inbox notice naming the extension and the address; a success shows as its waiting
+  review. A page has no notify of its own. Turning the extension off or replacing it cancels both kinds. Nothing resumes after the
   process dies; a card left over is dropped at the next start.
 - **Failure:** a handler that throws, or an extension that did not load, shows a banner on that page naming the
   extension, with Retry. The stored surfaces stay. The rest of Settings is unaffected.
@@ -157,7 +162,7 @@ Permission grants, turning off and removing an extension, and reviews are never 
 The owner said that a skill fetch the user starts should not ask for permission. An extension cannot be trusted to
 say what the user typed, so **the app collects it**, on its own form. The form is not about git: it has an address
 field, and the extension may declare up to a few extra plain text fields with its own labels, shown as the
-extension's words (Skills asks for "Branch or tag" and "Folder"). Rust then starts a user job that covers the typed
+extension's words, under a line in the app's voice that says they are the extension's (Skills asks for "Branch or tag" and "Folder"). Rust then starts a user job that covers the typed
 address, what is under it, and one staging folder, and runs the extension's `onAction` with
 `{ name: event, context: { url, fields, destination } }` under that lease. The extra fields are passed through and
 grant nothing. The extension fetches into `destination` with `page.signal`, then proposes a review from it. A file
@@ -166,10 +171,15 @@ job, and outside it the job allows nothing, so the handler reads and writes only
 
 A saved sign-in for the typed origin (a GitHub token for a private repository, which Add from git sends today)
 allows more here than there: today's job covers only a repository's two fetch pages, while this one covers
-everything under the address, a push included. So the form shows a choice, off until ticked, along the lines of: "Use my saved <host>
-sign-in. <Extension> can then read and change things at this address with it." The product manager words it. The
-user decides with that in front of them (OD-36). Without the tick no saved secret is attached to any of the job's
-requests: a public repository works, and a private one fails with a plain message that points at the tick.
+everything under the address, a push included. So when a sign-in is saved for the typed host, and only then, the form shows a choice, off until ticked (wording by
+the product manager):
+
+> **Use my saved (host) sign-in**
+> Needed for a private address. While this runs, (Extension) can read and change anything at this address as you.
+
+The user decides with that in front of them (OD-36). Without the tick no saved secret is attached to any of the job's
+requests: a public address works, and a failure with a sign-in saved but not ticked reads: "Couldn't read
+(address). If it is private, tick 'Use my saved (host) sign-in' and try again."
 
 This opens user jobs to extensions, through the app's forms only. pid-a55s needs it, and no ticket holds it yet.
 
@@ -228,7 +238,8 @@ part can only be run when pid-a55s exists; until then the test extension stands 
 
 ## 10. For the owner
 
-Nothing is waiting on him: the build is 2.6.0 work, and the new surface in section 7 reaches him as information.
+He is shown the summary and the new surface (section 7). pid-h045 asks that he accept the design, so build tickets
+are cut after he has seen it. No separate answer is needed before then: the build is 2.6.0 work.
 
 **Where pages are listed:** one list under Settings → Extensions, as P1 says, not a row each at the top level of
 Settings. The project coordinator chose it (2026-12-28), not the owner; it is easy to change before the build.
