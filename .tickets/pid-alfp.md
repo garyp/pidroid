@@ -17,3 +17,9 @@ docs/superpowers/specs/2026-12-28-trusted-side-design.md, sections 6 (step 2) an
 
 Recorded on a phone before step 2 ships: whether the process survives in the background with the screen off, and what the app does when it does not.
 
+
+## Notes
+
+**2026-12-28T20:40:00Z**
+
+From pid-kmjn: also measure the trusted process's start time and memory on the phone, loaded as stripped bytecode, against the table in docs/superpowers/spikes/2026-12-28-trusted-process-cost.md.
