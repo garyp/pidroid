@@ -25,6 +25,7 @@ export {
   boot,
   submit,
   resume,
+  awaitPendingModels,
   setPaused,
   debugSchedulingPaused,
   debugExtensions,

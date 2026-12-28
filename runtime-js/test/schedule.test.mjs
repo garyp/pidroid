@@ -23,6 +23,7 @@ await bundleNode({
     'export { default as schedulePkg } from "./src/core/schedule/package.json";',
     'export { Schedules, Cancel, prune } from "./src/core/schedule/doc.ts";',
     'export { ScheduleTask } from "./src/core/schedule/task.ts";',
+    'export { bindModelWait } from "./src/model-wait.ts";',
     'export { cancelSchedule } from "./src/core/schedule/tools.ts";',
     'export { bindHarness, declarationOf, deliverNotificationTap } from "./src/approvals.ts";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
@@ -140,6 +141,7 @@ function probe(grabbed) {
               {
                 conversationId: api.conversationId,
                 conversation: (id, cc) => api.conversation(id, cc),
+                snapshot: (...args) => api.snapshot(...args),
                 now: () => api.now(),
                 commit: async (change, cc) => {
                   await api.commit(async tx => void (await change(tx)), cc);
@@ -154,6 +156,7 @@ function probe(grabbed) {
           const runtime = {
             conversationId: api.conversationId,
             conversation: (id, cc) => api.conversation(id, cc),
+            snapshot: (...args) => api.snapshot(...args),
             now: () => api.now(),
             commit: async (change, cc) => {
               await api.commit(async tx => void (await change(tx, task)), cc);
@@ -738,6 +741,50 @@ test("a prompt delivered late tells the agent when it was due", () =>
       /This was due at 2027-01-04 14:00 America\/Los_Angeles and is running late because PiDroid wasn't running then\./,
     );
     assert.equal((await state()).items[0].note, "ran late");
+  }));
+
+test("a prompt waits for its conversation's model to be listed", () =>
+  withSession(async ({ create, wake, entries, faux, harness }) => {
+    const item = await create({ label: "Check build", after: "2h", prompt: "Check the build" });
+    faux.setResponses([m.fauxAssistantMessage("All green.")]);
+    let answer;
+    const asked = new Promise(resolve => {
+      m.bindModelWait({ waitForModel: (provider, id) => (resolve([provider, id]), new Promise(done => (answer = done))) });
+    });
+    try {
+      wake(DUE);
+      assert.deepEqual(await asked, ["faux", "m"]);
+      assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+      // Still not listed once the wait ends: the prompt goes, and its run says what is wrong.
+      answer(false);
+      await settle(harness, item.taskId, s => s.status === "terminal");
+      assert.equal((await entries("pidroid.scheduled-input")).length, 1);
+    } finally {
+      m.bindModelWait(undefined);
+    }
+  }));
+
+test("a schedule cancelled or not opened ends without waiting for a model", () =>
+  withSession(async ({ create, say, advance, entries, harness, conversation, state }) => {
+    const waits = [];
+    m.bindModelWait({ waitForModel: async (...args) => (waits.push(args), false) });
+    m.bindHarness(harness);
+    try {
+      const onOpen = label => create({ label, after: "2h", message: "Ready?", prompt: "Plan my day", start: "on_open" });
+      const cancelled = await onOpen("Cancelled");
+      const unopened = await onOpen("Not opened");
+      await advance(AFTER_DUE, cancelled.taskId, inPhase("deliver"));
+      await settle(harness, unopened.taskId, inPhase("deliver"));
+      assert.equal(await harness.commit(tx => m.cancelSchedule(tx, conversation.id, cancelled, clock.t), ctx), true);
+      await settle(harness, cancelled.taskId, terminal);
+      await advance(DUE + 7 * 24 * HOUR + 60_000, unopened.taskId);
+      assert.deepEqual((await state()).items.map(i => i.note), ["cancelled by request", "not opened"]);
+      assert.deepEqual(waits, []);
+      assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    } finally {
+      m.bindHarness(undefined);
+      m.bindModelWait(undefined);
+    }
   }));
 
 test("an on-time prompt does not mention lateness", () =>

@@ -12,3 +12,8 @@ last-checked: 2026-12-28
 - The first `type_text` into the composer lost characters once: read the field back before sending.
 - For a reply slow enough to act during, send `pidroid-perf:400:0:150:a` (400 chunks, 150 ms apart, about 60 s). In a
   scheduled run's `prompt` inside `pidroid-call:`, write the hyphen as `\u002d`, or the mock streams at once.
+- The debug APK sends only the built-in providers to the mock: Tinfoil (an extension's provider) talks to its real
+  server. To test a scheduled run on it, make the schedule on Anthropic with
+  `pidroid-call:schedule_create {"label":"Brief","prompt":"…","after":"5m"}`, then switch the conversation to a Tinfoil
+  model saved with a dummy key: a real `401 invalid_api_key` shows the run got past the model lookup. `terminate-app`
+  cancels alarms, so relaunch the app shortly before the schedule is due (2026-12-28).

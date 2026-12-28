@@ -146,7 +146,7 @@ import {
 import { UiAnswerSignal } from "./runs/dialogs.ts";
 import { ScheduledFailure } from "./scheduled-failure.ts";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
-import { GRACE_MS, alarmAt, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
+import { GRACE_MS, alarmAt, dueConversations, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { setKeyLookup } from "./pidroid/model.ts";
 import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND, UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed, refreshUiFeed, setPendingSends } from "./ui-feed.ts";
@@ -155,6 +155,8 @@ import { forgetSends, pendingSends, prepareSend, takeBackSend } from "./composer
 import type { PendingSend } from "./composer-sends.ts";
 import { exportPages } from "./export-md.ts";
 import { installOAuthStubs } from "./oauth-stubs.ts";
+import { BACKGROUND_WAIT_MS, USER_WAIT_MS, bindModelWait, unlistedModel } from "./model-wait.ts";
+import { MODELS_DB, createModelsStore } from "./models-store.ts";
 import { PROVIDER_TAG, ProviderSet, chatModels, resolveChoice } from "./providers.ts";
 import type { AgentChoice, BootProvider, ModelInfo } from "./providers.ts";
 
@@ -217,6 +219,8 @@ let bootRegistry: Registry | undefined;
 let agentOptions: AgentChange | undefined;
 /** The registered providers (`boot`, `setProviders`). */
 let providerSet: ProviderSet | undefined;
+/** Ends the providers' model refreshes and closes the store of their lists. */
+let closeProviders: () => Promise<void> = async () => {};
 /** The Harness's models (`providerSet.models`: the model list, clamping, and each conversation's image limits). */
 let bootModels: ReturnType<typeof createModels> | undefined;
 /** The UI feed's window (test-only bounds; Durable's default otherwise). */
@@ -267,13 +271,40 @@ export function waitingChanged(taskIds: unknown): void {
  * already updated in Rust (so a call it released is not counted as waiting on the user once the delivery returned:
  * Task 6 M1), then the approval signal to a call parked at its gate (`approvals.ts`). The wake is re-checked only once
  * the signal is in: read before it, the woken call would still be `sleeping` and the report would wait on the user.
+ * The woken call's run goes on to a model request, so its model is waited for before the signal, unless
+ * `awaitPendingModels` waited for this answer already (`modelAwaited`).
  */
-export async function deliverApproval(taskId: string, approvalId: string, decision: "allow" | "deny", waiting?: unknown) {
+export async function deliverApproval(
+  taskId: string,
+  approvalId: string,
+  decision: "allow" | "deny",
+  waiting?: unknown,
+  modelAwaited?: boolean,
+) {
   if (waiting !== undefined) setWaitingTasks(waiting);
   try {
+    if (modelAwaited !== true) await awaitTaskModel(taskId);
     return await deliverSignal(taskId, approvalId, decision);
   } finally {
     void recheckWake();
+  }
+}
+
+/**
+ * Waits, up to `BACKGROUND_WAIT_MS`, for the model of the conversation of task `taskId`, which an answer is about to
+ * wake (`dueConversations`). It never rejects.
+ */
+async function awaitTaskModel(taskId: string): Promise<void> {
+  const h = harness;
+  if (h === undefined) return;
+  try {
+    const { tasks, ...rest } = await h.inspect(BACKGROUND_CONTEXT);
+    const task = tasks.filter(({ record }) => String(record.id) === taskId);
+    for (const id of dueConversations({ ...rest, tasks: task }, Date.now(), new Set([taskId]))) {
+      await unlistedModel(h, id, BACKGROUND_WAIT_MS, BACKGROUND_CONTEXT);
+    }
+  } catch (e) {
+    console.error(`pidroid: waiting for the model of task ${taskId}: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -448,12 +479,18 @@ const ROOT_ID = String(ROOT_CONVERSATION_ID);
 export async function boot(cfg: BootConfig): Promise<string | null> {
   if (harness) throw new Error("already booted");
   schedulingPaused = cfg.paused === true;
+  pendingModelsAwaited = false;
   wakeRecheckMs = cfg.wakeRecheckMs ?? WAKE_RECHECK_MS;
   // Every shipped built-in and every saved custom provider, usable or not (spec "Registration"); Rust's admission
   // checks and egress decide what is used.
   installOAuthStubs();
   setBuiltinSkills(cfg.builtinSkills ?? []);
-  const set = new ProviderSet();
+  const lists = createModelsStore(() => hostSqliteDatabase(MODELS_DB));
+  const set = new ProviderSet({ modelsStore: lists.store });
+  closeProviders = async () => {
+    set.close();
+    await lists.close().catch(() => {});
+  };
   set.apply(cfg.providers);
   // Before any extension installs: the `Provider`s the built-ins and installed extensions export are offered to it.
   bindProviders(set);
@@ -553,6 +590,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
       BACKGROUND_CONTEXT,
     );
   } catch (e) {
+    await closeProviders();
     await tel.close().catch(() => {});
     await telDb.close().catch(() => {});
     throw e;
@@ -560,6 +598,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   telemetry = { store: tel, db: telDb };
   settings = s;
   providerSet = set;
+  bindModelWait(set);
   bootModels = models;
   setPendingSends((conversation, busy, inbox) => pendingSends(h, conversation, busy, inbox));
   setModelDescriber((provider, modelId) => {
@@ -586,10 +625,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     // The stored default, when pi-ai lists its model. Without one (none stored, or one Rust or pi-ai refuses), no
     // conversation is created, by boot or by `createConversation` without a choice; nothing is guessed (spec C5).
     const stored = cfg.default ?? undefined;
-    if (stored !== undefined && models.getModel(stored.provider, stored.modelId) === undefined) {
-      await set.refreshSettled(stored.provider, MODEL_WAIT_MS);
-    }
-    const defaultAvailable = stored !== undefined && models.getModel(stored.provider, stored.modelId) !== undefined;
+    const defaultAvailable = stored !== undefined && (await set.waitForModel(stored.provider, stored.modelId, USER_WAIT_MS));
     agentOptions = {
       ...(defaultAvailable ? resolveChoice(models, stored) : {}),
       ...(cfg.cwd == null ? {} : { cwd: cfg.cwd }),
@@ -642,6 +678,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     armWakeTimer(undefined);
     telemetry = undefined;
     settings = undefined;
+    await closeProviders();
     await h.close(BACKGROUND_CONTEXT).catch(() => {});
     await tel.close().catch(() => {});
     await telDb.close().catch(() => {});
@@ -753,17 +790,10 @@ export function models(): ModelInfo[] {
   return chatModels(bootedModels());
 }
 
-/**
- * How long a model pi-ai does not list yet waits for its provider's model refresh (an extension provider's list is
- * fetched after boot and after a key change) before the model counts as unavailable.
- */
-const MODEL_WAIT_MS = 5_000;
-
 /** `resolveChoice(choice)`, but a model pi-ai does not list is `ModelUnavailable: <id>` (a stored choice, not a pick). */
 async function available(choice: AgentChoice): Promise<ReturnType<typeof resolveChoice>> {
-  if (typeof choice?.modelId === "string" && !bootedModels().getModel(String(choice.provider), choice.modelId)) {
-    await providerSet?.refreshSettled(String(choice.provider), MODEL_WAIT_MS);
-    if (!bootedModels().getModel(String(choice.provider), choice.modelId)) throw new Error(`ModelUnavailable: ${choice.modelId}`);
+  if (typeof choice?.modelId === "string" && !(await providerSet?.waitForModel(String(choice.provider), choice.modelId, USER_WAIT_MS))) {
+    throw new Error(`ModelUnavailable: ${choice.modelId}`);
   }
   return resolveChoice(bootedModels(), choice);
 }
@@ -774,13 +804,26 @@ async function available(choice: AgentChoice): Promise<ReturnType<typeof resolve
  * picks another with `configureConversation`. Check 3 of the no-fallback order; Rust ran checks 0–2 first.
  */
 async function checkModel(conversation: Conversation): Promise<void> {
+  const missing = await unlistedModel(booted().harness, conversation.id, USER_WAIT_MS, BACKGROUND_CONTEXT);
+  if (missing !== undefined) throw new Error(`ModelUnavailable: ${missing}`);
+}
+
+/** Whether `awaitPendingModels` has run since the runtime booted or the awake cap last paused it. */
+let pendingModelsAwaited = false;
+
+/**
+ * Waits, up to `BACKGROUND_WAIT_MS` for all of them together, for the models of the conversations with work that is
+ * ready to run (`dueConversations`), and of the tasks `answered`, whose answers Rust delivers next. Durable has no hook
+ * before it looks up a run's model, so this runs before scheduling is enabled: Rust calls it once per start, after the
+ * extensions load (`finish_parts`), and `resume` when the awake cap lifts. After a Stop that had to restart the runtime,
+ * the stopped conversation's abort has enabled scheduling already (`abortAfterDiscard`), so the other conversations' work
+ * does not wait there. Work whose model is still missing runs and ends `no_model`, which the user can retry.
+ */
+export async function awaitPendingModels(answered: readonly string[] = []): Promise<void> {
   const { harness } = booted();
-  const state = await harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT);
-  const ref = state?.model;
-  if (ref && !bootModels?.getModel(ref.provider, ref.modelId)) {
-    await providerSet?.refreshSettled(ref.provider, MODEL_WAIT_MS);
-    if (!bootModels?.getModel(ref.provider, ref.modelId)) throw new Error(`ModelUnavailable: ${ref.modelId}`);
-  }
+  const due = dueConversations(await harness.inspect(BACKGROUND_CONTEXT), Date.now(), new Set(answered));
+  await Promise.all([...due].map(id => unlistedModel(harness, id, BACKGROUND_WAIT_MS, BACKGROUND_CONTEXT)));
+  pendingModelsAwaited = true;
 }
 
 /**
@@ -1297,10 +1340,11 @@ export async function runExtension(
  * Delivers the answer to run `taskId`'s dialog `n` (src/runs' `answerRun`): `action` is the tapped component's action
  * (`{name, context}`), or `null` for a cancel. Rust checked that the dialog is the one its conversation shows. Returns
  * Durable's result (`delivered`, `duplicate`, `closed`, `not_found`). A delivery wakes the run, so it starts the
- * scheduler, as a submit does.
+ * scheduler, as a submit does. The task may be a tool call (`ask_user`), whose turn goes on to a model request: its model
+ * is waited for first, as for an approval (`deliverApproval`).
  */
-export async function answerRun(taskId: string, n: number, action: unknown): Promise<string> {
-  const { harness } = booted();
+export async function answerRun(taskId: string, n: number, action: unknown, modelAwaited?: boolean): Promise<string> {
+  booted();
   const id = Number(taskId);
   if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid: a run's task id is a positive integer");
   let answer: { value?: { name: string; context: Record<string, unknown> }; cancelled: boolean } = { cancelled: true };
@@ -1310,6 +1354,8 @@ export async function answerRun(taskId: string, n: number, action: unknown): Pro
     const context = a.context !== null && typeof a.context === "object" && !Array.isArray(a.context) ? a.context : {};
     answer = { value: { name: a.name, context: context as Record<string, unknown> }, cancelled: false };
   }
+  if (modelAwaited !== true) await awaitTaskModel(String(id));
+  const { harness } = booted();
   const result = await answerRunTask(harness, id as TaskId, n, answer);
   harness.resume();
   return result;
@@ -1502,6 +1548,11 @@ export async function resume(): Promise<ReportedWake> {
   const { harness } = booted();
   // Paused by the awake cap: refused; what the Harness needs is answered as it stands.
   if (schedulingPaused) return (await recheckWake()) ?? plainReport(harness.wake());
+  // The cap has just lifted: work it held for hours may meet a model list that never came.
+  if (!pendingModelsAwaited) {
+    await awaitPendingModels();
+    if (schedulingPaused) return (await recheckWake()) ?? plainReport(harness.wake());
+  }
   harness.resume();
   const park = nextPark();
   let stopWaiting = () => {};
@@ -1531,6 +1582,7 @@ export async function resume(): Promise<ReportedWake> {
  */
 export function setPaused(paused: boolean): void {
   schedulingPaused = paused;
+  if (paused) pendingModelsAwaited = false;
   armWakeTimer(harness?.wake().at);
 }
 
@@ -1809,6 +1861,7 @@ export async function close(): Promise<void> {
   harness = undefined;
   agentOptions = undefined;
   providerSet = undefined;
+  bindModelWait(undefined);
   bootModels = undefined;
   setModelDescriber(undefined);
   feedWindow = undefined;
@@ -1828,6 +1881,7 @@ export async function close(): Promise<void> {
     if (h) await h.close(BACKGROUND_CONTEXT);
   } finally {
     // Drains the spans the close recorded, then closes their database.
+    await closeProviders();
     if (tel) await tel.store.close().finally(() => tel.db.close());
   }
 }

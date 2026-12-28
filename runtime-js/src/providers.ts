@@ -12,7 +12,7 @@
 import { clampThinkingLevel, createModels, createProvider, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import type { Models, MutableModels, Provider } from "@earendil-works/pi-ai/models";
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
-import type { Credential, CredentialStore, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Credential, CredentialStore, Model, ModelThinkingLevel, ModelsStore, ModelsStoreEntry } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
 import { BUILTIN_FACTORIES } from "./providers.generated.ts";
@@ -153,6 +153,46 @@ const EXT_PROVIDER_PREFIX = "ext-";
 /** Why the credential store refuses a write: keys are Rust's (`set_provider_key`), never pi-ai's. */
 const READ_ONLY = "read-only: provider keys are stored in Settings → Providers";
 
+/** The pauses before each further try of a model refresh that failed. */
+const RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000];
+/** How long one try of a model refresh may take: a request the network swallowed would otherwise keep the next try away. */
+const REFRESH_TIMEOUT_MS = 20_000;
+/** How often a wait for a model looks for it: pi-ai reports the end of a refresh, not the stored list it restores first. */
+const LISTED_POLL_MS = 50;
+
+/** Resolves after `ms`, or at once when `signal` aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve();
+    const end = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", end);
+      resolve();
+    };
+    const timer = setTimeout(end, ms);
+    signal.addEventListener("abort", end);
+  });
+}
+
+/**
+ * `store`, with each list kept beside its provider's base URL (`baseUrl`, by provider id) and read back only while the
+ * provider still has that one: the stored models carry the address requests go to, and an app or extension update may
+ * have changed it.
+ */
+function sameAddressStore(store: ModelsStore, baseUrl: (id: string) => string | undefined): ModelsStore {
+  return {
+    read: async (id, options) => {
+      const entry: (ModelsStoreEntry & { baseUrl?: string }) | undefined = await store.read(id, options);
+      return entry?.baseUrl === baseUrl(id) ? entry : undefined;
+    },
+    write: (id, entry, options) => {
+      const kept: ModelsStoreEntry & { baseUrl?: string } = { ...entry, baseUrl: baseUrl(id) };
+      return store.write(id, kept, options);
+    },
+    delete: (id, options) => store.delete(id, options),
+  };
+}
+
 /**
  * The runtime's providers (plan 2g Task 8, spec "Boot, runtime and the conversation's provider"): one pi-ai `Models`
  * with every listed provider registered, and each keyed provider's placeholder.
@@ -184,7 +224,17 @@ export class ProviderSet {
   /** Extension provider id → its model refresh in flight (`Models.refresh`), and the controller that cancels it. */
   #refreshing = new Map<string, { done: Promise<void>; controller: AbortController }>();
 
-  constructor() {
+  readonly #retryDelaysMs: readonly number[];
+  readonly #refreshTimeoutMs: number;
+
+  /** `modelsStore` keeps the fetched model lists (pi-ai's default is in memory); the times are for tests. */
+  constructor({
+    modelsStore,
+    retryDelaysMs = RETRY_DELAYS_MS,
+    refreshTimeoutMs = REFRESH_TIMEOUT_MS,
+  }: { modelsStore?: ModelsStore; retryDelaysMs?: readonly number[]; refreshTimeoutMs?: number } = {}) {
+    this.#retryDelaysMs = retryDelaysMs;
+    this.#refreshTimeoutMs = refreshTimeoutMs;
     const placeholders = this.#placeholders;
     const kinds = this.#kinds;
     // An `oauth` credential is the placeholder as the access token, valid forever: pi-ai refreshes only when
@@ -208,7 +258,8 @@ export class ProviderSet {
       },
     };
     this.credentials = credentials;
-    this.models = createModels({ credentials, authContext: { env: n => this.env(n), fileExists: async () => false } });
+    const store = modelsStore && sameAddressStore(modelsStore, id => this.models.getProvider(id)?.baseUrl);
+    this.models = createModels({ credentials, modelsStore: store, authContext: { env: n => this.env(n), fileExists: async () => false } });
   }
 
   /**
@@ -347,25 +398,41 @@ export class ProviderSet {
 
   /**
    * Starts `Models.refresh` for each registered provider in `ids` that has a dynamic list (`refreshModels`; pi-ai 1.8.0
-   * README "Custom Providers": `refresh` fills it, and runs a provider only once it is configured). It is not awaited;
-   * a failure is logged and the provider keeps the list it had. A refresh already running for a provider is
-   * superseded by pi-ai.
+   * README "Custom Providers": `refresh` restores the stored list, then fetches a new one, and runs a provider only once
+   * it is configured). It is not awaited; a failure, or a try longer than
+   * `REFRESH_TIMEOUT_MS`, is logged and tried again a few times (`RETRY_DELAYS_MS`), and the
+   * provider keeps the list it had. A refresh already running for a provider is superseded.
    */
   #refreshModels(ids: Iterable<string>): void {
     for (const id of ids) {
       if (this.models.getProvider(id)?.refreshModels === undefined) continue;
       const controller = new AbortController();
-      const done = this.models
-        .refresh({ providers: [id], signal: controller.signal })
-        .then(result => {
-          for (const [provider, error] of result.errors) console.error(`pidroid: refreshing the models of ${provider} failed: ${error.message}`);
-        })
-        .catch(error => console.error(`pidroid: refreshing the models of ${id} failed: ${error instanceof Error ? error.message : String(error)}`))
-        .finally(() => {
-          if (this.#refreshing.get(id)?.controller === controller) this.#refreshing.delete(id);
-        });
+      const done = this.#refreshUntilFetched(id, controller.signal).finally(() => {
+        if (this.#refreshing.get(id)?.controller === controller) this.#refreshing.delete(id);
+      });
       this.#refreshing.get(id)?.controller.abort();
       this.#refreshing.set(id, { done, controller });
+    }
+  }
+
+  async #refreshUntilFetched(id: string, signal: AbortSignal): Promise<void> {
+    for (const delay of [...this.#retryDelaysMs, undefined]) {
+      let error: unknown;
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(), this.#refreshTimeoutMs);
+      try {
+        const result = await this.models.refresh({ providers: [id], signal: AbortSignal.any([signal, timeout.signal]) });
+        error = result.errors.get(id) ?? (result.aborted ? new Error("timed out") : undefined);
+      } catch (e) {
+        error = e;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (error === undefined || signal.aborted) return;
+      console.error(`pidroid: refreshing the models of ${id} failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (delay === undefined) return;
+      await pause(delay, signal);
+      if (signal.aborted) return;
     }
   }
 
@@ -426,6 +493,26 @@ export class ProviderSet {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Whether pi-ai lists model `modelId` of provider `id`, waiting up to `timeoutMs` (or until `signal` aborts) while the
+   * provider's model refresh runs; one is started when the model is missing and none is running. It answers as soon as
+   * the model is listed or the refresh has ended, and at once for a provider with a fixed list. It never rejects.
+   */
+  async waitForModel(id: string, modelId: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+    const listed = (): boolean => this.models.getModel(id, modelId) !== undefined;
+    const deadline = Date.now() + timeoutMs;
+    if (!listed() && !this.#refreshing.has(id)) this.#refreshModels([id]);
+    while (!listed() && this.#refreshing.has(id) && Date.now() < deadline && signal?.aborted !== true) {
+      await this.refreshSettled(id, LISTED_POLL_MS);
+    }
+    return listed();
+  }
+
+  /** Aborts every model refresh that is running, for a runtime that closes. */
+  close(): void {
+    for (const id of [...this.#refreshing.keys()]) this.#stopRefresh(id);
   }
 
   /** The ambient env pi-ai's resolvers ask: nothing. Keys are stored credentials (see the class doc). */

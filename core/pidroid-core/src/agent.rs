@@ -2463,7 +2463,7 @@ impl Agent {
                 // Not holding the lock while delivering, so a restart is not held up.
                 let rt = parts.read().await.rt.clone();
                 drop(parts);
-                deliver_answer(&rt, &broker, &a).await;
+                deliver_answer(&rt, &broker, &a, false).await;
             }
             .boxed()
         });
@@ -5430,9 +5430,28 @@ async fn abort_stopped(parts: &Parts, stopped: &[String]) {
     }
 }
 
-/// The rest of [`build_parts`], once the extensions are loaded: the pause flag pushed again,
-/// and answers recorded while no runtime ran delivered.
+/// The rest of [`build_parts`], once the extensions are loaded: a bounded wait for the models of
+/// the work about to run, the pause flag pushed again, and answers recorded while no runtime ran
+/// delivered.
 async fn finish_parts(settings: &Settings, parts: &Parts) {
+    // Answers recorded while no runtime ran (or whose delivery failed), and questions no answer
+    // can come for, delivered below.
+    let answers = settings.broker.undelivered().unwrap_or_else(|e| {
+        log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}");
+        Vec::new()
+    });
+    let lost_questions = sweep_tool_dialogs(settings, parts).await;
+    // Before the answers and the first `resume`, which start work: a run whose model pi-ai does
+    // not list yet would end at once. One wait covers all of it, however many answers there are.
+    let answered: Vec<&str> = answers
+        .iter()
+        .map(|a| a.task_id.as_str())
+        .chain(lost_questions.iter().map(String::as_str))
+        .collect();
+    let args = Message::json(json!([answered]).to_string());
+    if let Err(e) = parts.rt.call(MODULE, "awaitPendingModels", args).await {
+        log::warn!(target: "pidroid::agent", "waiting for the models of pending work: {e}");
+    }
     // The runtime booted paused; the awake cap's flag as it stands now (a write whose call was
     // lost to this restart left only the flag, so the last write wins).
     let now_paused = settings
@@ -5442,14 +5461,12 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
     if let Err(e) = parts.rt.call(MODULE, "setPaused", args).await {
         log::error!(target: "pidroid::agent", "setPaused after boot: {e}");
     }
-    // Answers recorded while no runtime ran (or whose delivery failed).
-    match settings.broker.undelivered() {
-        Ok(answers) => {
-            for a in answers {
-                deliver_answer(&parts.rt, &settings.broker, &a).await;
-            }
-        }
-        Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
+    for a in &answers {
+        deliver_answer(&parts.rt, &settings.broker, a, true).await;
+    }
+    for task_id in &lost_questions {
+        // A tool call asks one question, its first.
+        answer_cancel(parts, task_id, 1, true).await;
     }
     sweep_runs(settings, parts).await;
     refresh_blocked_notice(settings, parts).await;
@@ -5509,7 +5526,6 @@ async fn sweep_runs(settings: &Settings, parts: &Parts) {
         .map(|l| l.task_id)
         .collect();
     abort_runs(settings, parts, orphans).await;
-    sweep_tool_dialogs(settings, parts).await;
     abort_outdated_runs(settings, parts).await;
 }
 
@@ -5521,10 +5537,10 @@ struct LiveToolCall {
 }
 
 /// Brings the tool calls' stored dialogs in step with the runtime's tasks at each boot: the row
-/// of a call that is gone or ended is forgotten, and a call that sleeps on a dialog with no
-/// stored one (a restore dropped it) is told the user cancelled, since nothing else can answer
-/// it.
-async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) {
+/// of a call that is gone or ended is forgotten. Returns the calls that sleep on a dialog with no
+/// stored one (a restore dropped it): the caller tells them the user cancelled, since nothing
+/// else can answer them.
+async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) -> Vec<String> {
     let live = match parts
         .rt
         .call(MODULE, "liveToolCalls", Message::json("[]"))
@@ -5535,11 +5551,11 @@ async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) {
         Ok(Ok(live)) => live,
         Ok(Err(e)) => {
             log::error!(target: "pidroid::agent", "liveToolCalls: {e}");
-            return;
+            return Vec::new();
         }
         Err(e) => {
             log::warn!(target: "pidroid::agent", "listing tool calls: {e}");
-            return;
+            return Vec::new();
         }
     };
     let runs = settings.broker.runs();
@@ -5547,7 +5563,7 @@ async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) {
         Ok(s) => s,
         Err(e) => {
             log::error!(target: "pidroid::agent", "reading the stored dialogs: {e}");
-            return;
+            return Vec::new();
         }
     };
     for row in stored
@@ -5558,17 +5574,16 @@ async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) {
             log::error!(target: "pidroid::agent", "forgetting ended call {}: {e}", row.task_id);
         }
     }
-    for call in live.iter().filter(|c| c.asking) {
-        if matches!(runs.pending_input(&call.task_id), Ok(None)) {
-            // A tool call asks one question, its first.
-            answer_cancel(parts, &call.task_id, 1).await;
-        }
-    }
+    live.into_iter()
+        .filter(|c| c.asking && matches!(runs.pending_input(&c.task_id), Ok(None)))
+        .map(|c| c.task_id)
+        .collect()
 }
 
-/// Delivers a cancel to dialog `n` of task `task_id`; whether the runtime took it.
-async fn answer_cancel(parts: &Parts, task_id: &str, n: u32) -> bool {
-    let args = Message::json(json!([task_id, n, null]).to_string());
+/// Delivers a cancel to dialog `n` of task `task_id`; whether the runtime took it. It waits for
+/// the model of the call's conversation as [`deliver_answer`] does, unless `model_awaited`.
+async fn answer_cancel(parts: &Parts, task_id: &str, n: u32, model_awaited: bool) -> bool {
+    let args = Message::json(json!([task_id, n, null, model_awaited]).to_string());
     match parts.rt.call(MODULE, "answerRun", args).await {
         Ok(_) => true,
         Err(e) => {
@@ -5607,7 +5622,7 @@ async fn cancel_dialog(settings: &Settings, parts: &Parts, task_id: &str) {
             return;
         }
     };
-    if !answer_cancel(parts, task_id, n).await {
+    if !answer_cancel(parts, task_id, n, false).await {
         return;
     }
     if let Err(e) = runs.clear_input(task_id, n) {
@@ -5637,14 +5652,14 @@ async fn abort_outdated_runs(settings: &Settings, parts: &Parts) {
         }
     };
     // A tool call whose extension was turned off or replaced cannot go on as it asked: its
-    // dialog is cancelled. A built-in's (no version recorded) stays.
-    for call in stored
+    // dialog is cancelled. A built-in's (no version recorded) stays. All at once, since each
+    // cancel may wait for its conversation's model.
+    let cancels = stored
         .iter()
         .filter(|r| r.kind == CallKind::Tool && !r.version.is_empty())
         .filter(|r| outdated(&r.ext, &r.version))
-    {
-        cancel_dialog(settings, parts, &call.task_id).await;
-    }
+        .map(|call| cancel_dialog(settings, parts, &call.task_id));
+    futures::future::join_all(cancels).await;
     let ids = stored
         .into_iter()
         .filter(|r| r.kind == CallKind::Run && outdated(&r.ext, &r.version))
@@ -7311,7 +7326,15 @@ fn json_result(m: Message) -> Result<String, RuntimeError> {
 /// which the answer already updated), ahead of [`push_waiting`]: once an answer's delivery has
 /// returned, the runtime no longer counts the answered call as waiting on the user (plan 2c
 /// Task 6 M1), so a resume right after it waits for the call's work.
-async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answered) {
+///
+/// The runtime first waits a bounded time for the model of the call's conversation, unless
+/// `model_awaited`: a start waits once for all its answers ([`finish_parts`]).
+async fn deliver_answer(
+    rt: &Arc<dyn AgentRuntime>,
+    broker: &Broker,
+    a: &Answered,
+    model_awaited: bool,
+) {
     // A surface link's approval (`App::open_link`) has no parked task in the runtime: the app
     // acts on its answer itself.
     if a.task_id.starts_with(crate::app::UI_OPEN_PREFIX) {
@@ -7322,7 +7345,8 @@ async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answere
     }
     let decision = if a.allow { "allow" } else { "deny" };
     let waiting = broker.waiting_tasks();
-    let args = Message::json(json!([a.task_id, a.id.0, decision, waiting]).to_string());
+    let args =
+        Message::json(json!([a.task_id, a.id.0, decision, waiting, model_awaited]).to_string());
     let res = rt.call(MODULE, "deliverApproval", args).await;
     let result = res
         .and_then(json_result)

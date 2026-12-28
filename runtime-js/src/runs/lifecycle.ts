@@ -33,6 +33,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { bindCall, bindSignal, gateCall } from "../approvals.ts";
 import type { GateOutcome } from "../approvals.ts";
 import { hostCall } from "../host.ts";
+import { BACKGROUND_WAIT_MS, unlistedModel } from "../model-wait.ts";
 import type { NotifyLevel, RunContext } from "../pidroid/ui.ts";
 import { appendRunEnd, conversationCalls } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
@@ -103,6 +104,7 @@ async function runHandler(
   stop: AbortSignal,
   read: (n: number) => Promise<{ value?: unknown; cancelled: boolean } | undefined>,
   open: () => Promise<Conversation | undefined>,
+  modelListed: (context: Context) => Promise<unknown>,
   memos: MemoStore,
   context: Context,
 ): Promise<Pass> {
@@ -143,7 +145,7 @@ async function runHandler(
   bindCall(run.context, lease);
   bindSignal(signal, lease);
   const { ui, parked } = dialogs(lease, read);
-  const { row, send, written } = conversationCalls(taskId, request, open, run.context, context);
+  const { row, send, written } = conversationCalls(taskId, request, open, () => modelListed(run.context), run.context, context);
   const ctx: RunContext = {
     conversationId,
     signal,
@@ -193,7 +195,8 @@ export const RunTask = defineTask<RunInput, RunState, null>({
         return state?.kind === "value" ? state.value : undefined;
       };
       const open = () => runtime.conversation(runtime.conversationId, context);
-      const pass = await runHandler(String(task.id), task.input, runtime.signal, read, open, runtime, context);
+      const modelListed = (c: Context) => unlistedModel(runtime, runtime.conversationId, BACKGROUND_WAIT_MS, c);
+      const pass = await runHandler(String(task.id), task.input, runtime.signal, read, open, modelListed, runtime, context);
       if (pass.kind === "stopped") return;
       if (pass.kind === "park") {
         await runtime.commit(
