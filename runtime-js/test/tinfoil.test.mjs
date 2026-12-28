@@ -8,6 +8,7 @@
 // `https://127.0.0.1:<port>`; the tests' fetch carries that to the mock over plain HTTP. Keys are `test-key`: nothing
 // here reaches the network.
 import test from "node:test";
+import { checkStructured } from "./structured.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -1651,5 +1652,123 @@ test("web_search_answer_mode_keeps_the_model_from_opening_pages", async () => {
     assert.deepEqual(JSON.parse(mock.opened.at(-1)).web_search_options, { external_web_access: false, filters: { allowed_domains: ["a.example"] } });
     await call("web_search", { query: "q", mode: "answer" });
     assert.deepEqual(JSON.parse(mock.opened.at(-1)).web_search_options, { external_web_access: false });
+  });
+});
+
+// --- structured results ---------------------------------------------------------------------------------------------------
+
+/** As `withSearch`, with each result's `value` checked against its tool's schema. */
+const withValues = run =>
+  withSearch(async ctx => {
+    const value = async (name, args) => {
+      const r = await ctx.call(name, args);
+      assert.notEqual(r.isError, true, r.output[0].text);
+      return checkStructured(ctx.built.webTools.find(t => t.name === name), r.structuredOutput);
+    };
+    await run({ ...ctx, value });
+  });
+
+test("a_script_gets_web_search_hits", async () => {
+  await withValues(async ({ web, value }) => {
+    web.mcp = () => asResult(searchPayload);
+    assert.deepEqual(await value("web_search", { query: "john@example.com hiking trails" }), {
+      mode: "results",
+      results: [
+        { title: "Alpha", url: "https://alpha.example/a", publishedDate: "2026-01-02", content: "Alpha excerpt" },
+        { title: "Beta", url: "https://beta.example/b", content: "Beta excerpt" },
+      ],
+      blocked: 1,
+      redactedQuery: "hiking trails",
+      truncated: false,
+    });
+    web.mcp = () => asResult({ results: [{ url: "https://a.example/", content: "w  ".repeat(2000) }] });
+    const [long] = (await value("web_search", { query: "q" })).results;
+    assert.deepEqual([long.content, long.cut], ["w ".repeat(750), true]);
+    // Hits past the text's cap are left out of the object too.
+    web.mcp = () => asResult({ results: Array.from({ length: 30 }, (_, i) => ({ title: "t".repeat(1000), url: `https://a.example/${i}`, content: "c".repeat(1500) })) });
+    const many = await value("web_search", { query: "q", max_results: 30 });
+    assert.equal(many.truncated, true);
+    assert.ok(many.results.length > 10 && many.results.length < 30, `${many.results.length}`);
+    web.mcp = () => ({ content: [{ type: "text", text: "not JSON" }], isError: false });
+    assert.deepEqual(await value("web_search", { query: "q" }), { mode: "text", text: "not JSON" });
+  });
+});
+
+test("a_script_gets_a_web_answer_with_its_sources_and_opened_pages", async () => {
+  await withValues(async ({ mock, value }) => {
+    const cite = (url, title) => ({ type: "url_citation", url_citation: { url, title } });
+    const message = (content, annotations = []) => ({ choices: [{ index: 0, message: { role: "assistant", content, annotations }, finish_reason: "stop" }] });
+    mock.chatJson = message("Paris.", [cite("https://a.example", "A"), cite("https://a.example", "A"), cite("https://b.example", "")]);
+    assert.deepEqual(await value("web_search", { query: "q", mode: "answer" }), {
+      mode: "answer",
+      answer: "Paris.",
+      sources: [{ title: "A", url: "https://a.example" }, { url: "https://b.example" }],
+      truncated: false,
+    });
+    mock.chatJson = message("");
+    assert.deepEqual(await value("web_search", { query: "q", mode: "answer" }), { mode: "answer", answer: "", sources: [], truncated: false });
+    mock.chatJson = message("w".repeat(50_000), [cite("https://a.example", "A")]);
+    const long = await value("web_search", { query: "q", mode: "answer" });
+    assert.deepEqual([long.answer.length, long.cut, long.sources, long.truncated], [40_000, true, [], true]);
+    mock.chatJson = undefined;
+    mock.pagesOpened = [{ url: "https://a.example/one" }, { url: "https://b.example/two", status: "failed" }];
+    mock.chatJson = message("An answer.");
+    const opened = await value("web_search", { query: "q", mode: "answer", open_pages: true });
+    assert.equal(opened.truncated, false);
+    mock.pagesOpened = Array.from({ length: 60 }, (_, i) => ({ url: `https://a.example/${i}/${"p".repeat(2100)}` }));
+    const many = await value("web_search", { query: "q", mode: "answer", open_pages: true });
+    assert.equal(many.truncated, true);
+    assert.equal(many.openedPages[0].cut, true);
+    assert.equal(many.openedPages[0].url.length, 2000);
+  });
+});
+
+test("a_script_gets_fetched_pages", async () => {
+  await withValues(async ({ web, value }) => {
+    web.mcp = () => asResult({
+      results: [
+        { url: "https://a.example/", status: "completed", content: "Page A", truncated: true },
+        { url: "https://b.example/", status: "failed", error: "timeout" },
+        { url: "https://c.example/", status: "completed", content: "x" },
+        { url: "https://d.example/", injection_check: "blocked" },
+      ],
+    });
+    assert.deepEqual(await value("tinfoil_web_fetch", { urls: ["https://a.example/"] }), {
+      pages: [
+        { url: "https://a.example/", content: "Page A", cut: true },
+        { url: "https://b.example/", error: "timeout" },
+        { url: "https://c.example/", content: "x" },
+        { url: "https://d.example/", error: "dropped: it carried instructions aimed at a model" },
+      ],
+      truncated: false,
+    });
+    web.mcp = () => asResult({ results: Array.from({ length: 4 }, (_, i) => ({ url: `https://a.example/${i}`, status: "completed", content: "c".repeat(100_000) })) });
+    const big = await value("tinfoil_web_fetch", { urls: ["https://a.example/"] });
+    assert.equal(big.truncated, true);
+    assert.equal(big.pages.at(-1).cut, true);
+    assert.ok(big.pages.reduce((n, p) => n + p.content.length, 0) <= 252_000);
+    web.mcp = () => ({ content: [{ type: "text", text: "not JSON" }], isError: false });
+    assert.deepEqual(await value("tinfoil_web_fetch", { urls: ["https://a.example/"] }), { pages: [], text: "not JSON", truncated: false });
+  });
+});
+
+test("a_cut_never_leaves_half_a_surrogate_pair", async () => {
+  await withValues(async ({ mock, web, call, value }) => {
+    // An "a" ahead of two-unit characters puts an even cap inside one.
+    const emoji = n => `a${"\u{1f600}".repeat(n)}`;
+    const whole = v => assert.ok(JSON.stringify(v).isWellFormed() && !/\\ud[89a-f]/i.test(JSON.stringify(v)), "half a surrogate pair");
+    web.mcp = () => asResult({ results: [{ url: "https://a.example/", content: emoji(1000) }] });
+    whole(await value("web_search", { query: "q" }));
+    whole((await call("web_search", { query: "q" })).output);
+    web.mcp = () => asResult({ results: [], pii_masked: true, redacted_query: emoji(30_000) });
+    whole(await value("web_search", { query: "q" }));
+    web.mcp = () => ({ content: [{ type: "text", text: emoji(30_000) }], isError: false });
+    whole(await value("web_search", { query: "q" }));
+    web.mcp = () => asResult({ results: [{ url: "https://a.example/", status: "completed", content: emoji(130_000) }] });
+    whole(await value("tinfoil_web_fetch", { urls: ["https://a.example/"] }));
+    whole((await call("tinfoil_web_fetch", { urls: ["https://a.example/"] })).output);
+    mock.chatJson = { choices: [{ index: 0, message: { role: "assistant", content: emoji(30_000) }, finish_reason: "stop" }] };
+    whole(await value("web_search", { query: "q", mode: "answer" }));
+    whole((await call("web_search", { query: "q", mode: "answer" })).output);
   });
 });

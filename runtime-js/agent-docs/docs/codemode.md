@@ -47,7 +47,13 @@ What a call resolves to depends on the tool:
 - Tools with an output schema resolve to a structured value. `bash` resolves to `{ output, truncated, full_output_path?, full_output_error?, exit_code, wall_time_seconds }`, also for non-zero exit codes. Its `output` is not limited to the 2000 lines or 50KB the model sees: it holds up to 1 MiB, and longer output keeps its first and last 512 KiB around an omission marker, with `truncated` set and the full output in `full_output_path`. When the full output could not be saved (for example a full temp directory), `full_output_error` says why and `output` holds only the retained tail.
 - MCP tools resolve to their `CallToolResult`, including `isError` and `structuredContent`.
 - `read` resolves to the file's text, or for an image to an image block `{ type: "image", data, mimeType, note }` that `image()` shows. `data` is the base64 image the model would see and `note` the text that goes with it, such as resize hints.
+- `search_conversations`, `read_conversation`, `grep`, `find`, `ls`, `schedule_list`, `web_search`, `tinfoil_web_fetch` and `web_fetch` resolve to objects, not the text you read when you call them yourself; `api(name)` shows each shape. Three flags say what is missing: `more`, another page can be asked for; `truncated`, the list was capped and the rest cannot be paged, so narrow the request; `cut`, this one string was shortened.
 - Other tools, such as `edit` and `write`, resolve to their text output.
+
+```js
+const { lines, truncated } = await tools.grep({ pattern: "TODO", path: "/files" });
+return { files: [...new Set(lines.map(line => line.path))], truncated };
+```
 
 A call that fails, is blocked, or gets invalid arguments rejects with an `Error` that carries the tool's error text. Use `Promise.allSettled()` to keep the results of the calls that succeed.
 

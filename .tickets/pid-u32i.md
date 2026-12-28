@@ -6,7 +6,7 @@ links: []
 created: 2026-12-25T02:54:49Z
 type: bug
 priority: 3
-tags: [core, flaky]
+tags: [core, flaky, tests]
 ---
 # Flaky: some integration tests fail when cargo test runs them in one process
 
@@ -30,3 +30,7 @@ Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it ha
 **2026-12-27T21:41:15Z**
 
 2026-12-27: also source_install::cut_off_replay_reruns, run by cargo test in one process with providers_runtime::debug_model_provider_follows_conversation, failed 3 of 3 at source_install.rs:745 ('git runs: NotFound'); it passes alone and under nextest.
+
+**2026-12-28T16:22:34Z**
+
+2026-12-28 (pid-hep8): source_install::overlay_adds_a_tool_to_a_builtin_end_to_end and source_install::install_installs_the_shown_commit_and_restarts_when_idle each failed once at a git command in core/pidroid-core/tests/common/mod.rs (git(), L737) and passed on rerun. The error text was not kept.

@@ -19,7 +19,7 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { ExecutionEnv, FileError, FileListEntry, FileListing, ListFilesOptions, Result } from "@earendil-works/pi-durable/env";
 import type { Context } from "@earendil-works/chord/context";
-import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import type { GrepFileLine, GrepFileOptions, GrepFileResult } from "../../vfs-env.ts";
 import { DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, OutputBuffer, limitLine } from "./search.ts";
 
@@ -115,6 +115,34 @@ async function listUnder(env: SearchEnv, dir: string, glob: string | undefined, 
   return { entries: entries.filter((_, i) => keep[i]), truncated: !complete };
 }
 
+const truncated = () =>
+  bool({ description: "The list was capped (limit, output size or a very large tree): narrow the search." });
+const kind = () => oneOf(["file", "directory", "symlink"]);
+
+// What a script gets. Each list holds what the text output holds.
+const grepOutput = obj({
+  lines: arr(
+    obj({
+      path: str(),
+      line: int(),
+      text: str(),
+      match: bool({ description: "False for a context line." }),
+      cut: opt(bool({ description: "The line was shortened." })),
+    }),
+  ),
+  truncated: truncated(),
+});
+const findOutput = obj({
+  root: str({ description: "The searched directory; each entry's path is relative to it." }),
+  entries: arr(obj({ path: str(), kind: kind() })),
+  truncated: truncated(),
+});
+const lsOutput = obj({
+  path: str(),
+  entries: arr(obj({ name: str(), kind: kind() })),
+  truncated: truncated(),
+});
+
 /** A line as upstream prints it: `path:line: text` for a match, `path-line- text` for context; a cut line marked. */
 function grepLine(file: string, l: GrepFileLine): string {
   const text = l.cut ? `${l.text}... [truncated]` : l.text;
@@ -139,6 +167,7 @@ const grep = defineTool({
     context: opt(num({ description: "Number of lines to show before and after each match (default: 0)" })),
     limit: opt(num({ description: "Maximum number of matches to return (default: 100)" })),
   }),
+  structuredOutputSchema: grepOutput,
   replay: "safe",
   outputLimits,
   execute: async (args, api, context) => {
@@ -148,8 +177,10 @@ const grep = defineTool({
     const ctx = args.context && args.context > 0 ? Math.min(MAX_CONTEXT, Math.floor(args.context)) : 0;
     const info = value(await env.fileInfo(root, context), root);
     let files: string[];
+    let listingCut = false;
     if (info.kind === "directory") {
       const listing = await listUnder(env, root, args.glob || undefined, context);
+      listingCut = listing.truncated;
       files = listing.entries.filter(e => e.kind === "file").map(e => join(root, e.path));
     } else {
       files = [root];
@@ -159,6 +190,7 @@ const grep = defineTool({
     let matches = 0;
     let matchedFiles = 0;
     let truncated = false;
+    const lines: Static<typeof grepOutput>["lines"] = [];
     let i = 0;
     for (; i < files.length && matches < limit; i++) {
       // One host call per file: the CPU slice ends between files.
@@ -168,7 +200,10 @@ const grep = defineTool({
       if ("skipped" in found || found.matches === 0) continue;
       matchedFiles++;
       matches += found.matches;
-      for (const l of found.lines) out.push(grepLine(files[i], l));
+      for (const l of found.lines) {
+        if (!out.push(grepLine(files[i], l))) continue;
+        lines.push({ path: files[i], line: l.line, text: l.text, match: l.match, ...(l.cut ? { cut: true } : {}) });
+      }
       // Lines Rust counted but did not return: the buffer is past its budget too.
       if (found.bytesCut) out.cut = true;
       if (found.more) truncated = true;
@@ -179,8 +214,9 @@ const grep = defineTool({
       if (!("skipped" in found) && found.matches > 0) truncated = true;
     }
     const details = { matches, files: matchedFiles, truncated };
-    if (matches === 0) return { output: [{ type: "text", text: "No matches found" }], details };
-    return { output: [{ type: "text", text: out.text(truncated ? [limitLine(limit)] : []) }], details };
+    const structuredOutput: Static<typeof grepOutput> = { lines, truncated: truncated || out.cut || listingCut };
+    if (matches === 0) return { output: [{ type: "text", text: "No matches found" }], structuredOutput, details };
+    return { output: [{ type: "text", text: out.text(truncated ? [limitLine(limit)] : []) }], structuredOutput, details };
   },
 });
 
@@ -196,6 +232,7 @@ const find = defineTool({
     path: opt(str({ description: "Directory to search in (default: current directory)" })),
     limit: opt(num({ description: "Maximum number of results (default: 1000)" })),
   }),
+  structuredOutputSchema: findOutput,
   replay: "safe",
   outputLimits,
   execute: async (args, api, context) => {
@@ -206,6 +243,7 @@ const find = defineTool({
     const out = new OutputBuffer();
     let results = 0;
     let truncated = false;
+    const entries: Static<typeof findOutput>["entries"] = [];
     for (const e of listing.entries) {
       if (results === limit) {
         truncated = true;
@@ -213,11 +251,12 @@ const find = defineTool({
       }
       results++;
       // As upstream's `relativizeFindResultPath`, a directory keeps a trailing "/".
-      out.push(e.kind === "directory" ? `${e.path}/` : e.path);
+      if (out.push(e.kind === "directory" ? `${e.path}/` : e.path)) entries.push({ path: e.path, kind: e.kind });
     }
     const details = { results, truncated };
-    if (results === 0) return { output: [{ type: "text", text: "No files found matching pattern" }], details };
-    return { output: [{ type: "text", text: out.text(truncated ? [limitLine(limit)] : []) }], details };
+    const structuredOutput: Static<typeof findOutput> = { root, entries, truncated: truncated || out.cut || listing.truncated };
+    if (results === 0) return { output: [{ type: "text", text: "No files found matching pattern" }], structuredOutput, details };
+    return { output: [{ type: "text", text: out.text(truncated ? [limitLine(limit)] : []) }], structuredOutput, details };
   },
 });
 
@@ -229,6 +268,7 @@ const ls = defineTool({
     path: opt(str({ description: "Directory to list (default: current directory)" })),
     limit: opt(num({ description: "Maximum number of entries to return (default: 500)" })),
   }),
+  structuredOutputSchema: lsOutput,
   replay: "safe",
   outputLimits,
   execute: async (args, api, context) => {
@@ -241,11 +281,15 @@ const ls = defineTool({
     // Upstream: sorted alphabetically, case-insensitive.
     entries.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
     const out = new OutputBuffer();
-    for (const e of entries.slice(0, limit)) out.push(e.kind === "directory" ? `${e.name}/` : e.name);
+    const shown: Static<typeof lsOutput>["entries"] = [];
+    for (const e of entries.slice(0, limit)) {
+      if (out.push(e.kind === "directory" ? `${e.name}/` : e.name)) shown.push({ name: e.name, kind: e.kind });
+    }
     const truncated = entries.length > limit;
     const details = { entries: Math.min(limit, entries.length), truncated };
-    if (entries.length === 0) return { output: [{ type: "text", text: "(empty directory)" }], details };
-    return { output: [{ type: "text", text: out.text(truncated ? [limitLine(limit)] : []) }], details };
+    const structuredOutput: Static<typeof lsOutput> = { path: dir, entries: shown, truncated: truncated || out.cut };
+    if (entries.length === 0) return { output: [{ type: "text", text: "(empty directory)" }], structuredOutput, details };
+    return { output: [{ type: "text", text: out.text(truncated ? [limitLine(limit)] : []) }], structuredOutput, details };
   },
 });
 
