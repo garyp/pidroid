@@ -2,7 +2,7 @@
 
 How an extension shapes what the user sees and does in the app: commands in the composer's `/` sheet, surfaces in the chat screen's UI slots, dialogs in place of the composer, taps on those surfaces, and the older ways (tool views, generated UI, pinned surfaces). Read [extensions.md](extensions.md) first: this page assumes you know `definePiDroidExtension`, `package.json` and the test sandbox. An extension that needs no UI does not need this page.
 
-An extension cannot ship Flutter code. It describes UI as A2UI components (JSON) and the app draws them. Everything an extension puts on screen is drawn inside the app's frame for agent content, a plain box that marks it as content an agent wrote, not part of the app; the app's own controls (approval cards, the header of a dialog that names the extension) are outside it and no extension can draw or answer them.
+An extension cannot ship Flutter code. It describes UI as A2UI components (JSON) and the app draws them. Everything an extension puts on screen is drawn inside the app's frame for agent content, a plain box that marks it as content an agent wrote, not part of the app; the app's own controls (approval cards, the header of a dialog, which names the extension) are outside it and no extension can draw or answer them.
 
 An extension's commands, tap handler and always-shown surfaces are fields of its object, made with `definePiDroidExtension` and exported as the entry's default (see [Writing an Extension](extensions.md#writing-an-extension)):
 
@@ -148,7 +148,7 @@ The built-in status segment, `runtime-js/src/builtins/status-line/index.ts`, is 
 
 ## Custom input and dialogs
 
-A command or tap handler can ask the user a question. The dialog shows in place of the composer, takes at most 40% of the room the chat has (its content scrolls), and is headed by the extension's name ("&lt;extension&gt; asks"), with a Cancel button that the app draws. Its title is cut to 80 characters. Only one dialog shows per conversation: a second request waits behind the first. A dialog shows only while its conversation is the open tab: for another conversation it waits, and that conversation's row in the drawer shows a "Waiting for you" badge until it is answered. Cancelling (the Cancel button or Android's Back) answers with nothing.
+A command or tap handler can ask the user a question. The dialog shows in place of the composer, takes at most 40% of the room the chat has (its content scrolls), and is headed by the extension's name ("&lt;extension&gt; asks"; "Extension &lt;extension&gt; asks" for one named `assistant` or `pidroid`), with a Cancel button that the app draws. Its title is cut to 80 characters. Only one dialog shows per conversation: a second request waits behind the first. A dialog shows only while its conversation is the open tab: for another conversation it waits, and that conversation's row in the drawer shows a "Waiting for you" badge until it is answered. Cancelling (the Cancel button or Android's Back) answers with nothing.
 
 ```typescript
 const name = await ctx.ui.input("New note", "Title");            // string | undefined
@@ -189,7 +189,7 @@ handler: async (args, ctx) => {
 
 ### Dialogs from a tool
 
-A tool can ask the user too, with `ask` from `pidroid:ui`. The dialog is the same: in place of the composer, listed in the Inbox, and it waits without holding a process, also across restarts. Unlike an extension's dialog, Back does not dismiss it: only its close button does.
+A tool can ask the user too, with `ask` from `pidroid:ui`. The dialog is the same: in place of the composer, listed in the Inbox, and it waits without holding a process, also across restarts. It is headed "Assistant (&lt;extension&gt; extension) asks", because a tool call is the assistant acting and the user sees whose tool it is; `package.json` cannot change the header. Unlike a command's or tap's dialog, Back does not dismiss it: only its close button does.
 
 ```typescript
 import { ask } from "pidroid:ui";

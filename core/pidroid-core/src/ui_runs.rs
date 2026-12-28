@@ -943,13 +943,7 @@ pub(crate) fn custom_show_host_fn(
                     .record_call(&task, &run)
                     .map_err(|e| format!("SqlError: {e}"))?;
             }
-            let derived = crate::jsbuild::derived::current();
-            // An installed extension may not read as the assistant or the app.
-            let asker = derived.asker_names.get(&run.ext).cloned().or_else(|| {
-                ["assistant", "pidroid"]
-                    .contains(&run.ext.to_lowercase().as_str())
-                    .then(|| format!("Extension {}", run.ext))
-            });
+            let asker = header_asker(&run);
             broker.runs().show_input(
                 &task,
                 args.n,
@@ -967,6 +961,27 @@ pub(crate) fn custom_show_host_fn(
             Ok("{}".to_string())
         }
     })
+}
+
+/// Who the header of a dialog of `run` says asks, where that is not the extension's name. A tool
+/// call is the assistant asking; an installed extension is named beside it, and a built-in is
+/// part of the assistant. A command's or tap's dialog is the extension's own, and may not read as
+/// the assistant or the app.
+fn header_asker(run: &RunRecord) -> Option<String> {
+    let ext = &run.ext;
+    if run.kind() == CallKind::Tool {
+        let built_in = crate::jsbuild::derived::current()
+            .builtins
+            .contains_key(ext);
+        return Some(if built_in {
+            "Assistant".to_string()
+        } else {
+            format!("Assistant ({ext} extension)")
+        });
+    }
+    ["assistant", "pidroid"]
+        .contains(&ext.to_lowercase().as_str())
+        .then(|| format!("Extension {ext}"))
 }
 
 /// Why [`crate::app::App::run_command`] refuses a command the list does not hold (its

@@ -679,6 +679,8 @@ async fn answer_after_agent_close_resumes_run() {
     ask(&app).await;
     let first = shows(dir.path(), 1).await;
     assert_eq!(first.ext, "asker");
+    // Not a tool call: the extension itself asks.
+    assert_eq!(first.asker, "asker");
     assert_eq!(first.title.as_deref(), Some("Colour"));
     assert_eq!(first.catalog_id, BASIC_CATALOG_V1);
     assert!(first.components_json.contains("green"), "{first:?}");
@@ -1760,32 +1762,16 @@ async fn calling(calls: &[(&str, Value)]) -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![script(&calls), script(HELLO)])]).await
 }
 
-/// An installed extension's tool asks under its own name: a manifest cannot give it another
-/// (`pidroid.askerName` is the built-ins' alone).
+/// An installed extension's tool asks through the assistant, and the header names the extension.
 #[tokio::test]
-async fn an_installed_extension_asks_under_its_own_name() {
-    let mut named = quiz();
-    let mut pkg: Value = serde_json::from_slice(&named.files["package.json"]).unwrap();
-    pkg["pidroid"]["askerName"] = "Assistant".into();
-    named
-        .files
-        .insert("package.json".into(), serde_json::to_vec(&pkg).unwrap());
-    let refused = tempfile::tempdir().unwrap();
-    let data = Arc::new(DataDir::open(refused.path().to_path_buf()).unwrap());
-    let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
-    let store = ExtensionStore::new(data, policy).unwrap();
-    let err = store
-        .stage(&named, "{}", &pidroid_core::ext::api_stamp())
-        .unwrap_err();
-    assert!(err.to_string().contains("pidroid.askerName"), "{err}");
-
+async fn an_installed_extension_s_question_names_it() {
     let server = calling(&[("quiz", json!({}))]).await;
     let dir = tempfile::tempdir().unwrap();
     install(dir.path(), &[quiz()]);
     let app = running(dir.path(), &server).await;
     let question = asked(dir.path(), &app).await;
     assert_eq!(question.ext, "quiz");
-    assert_eq!(question.asker, "quiz");
+    assert_eq!(question.asker, "Assistant (quiz extension)");
     within(
         "answer",
         app.answer_custom_input(&question.run_id, 1, choose(1)),

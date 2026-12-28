@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
@@ -876,6 +877,36 @@ void main() {
       lessThanOrEqualTo((900 - 350) * customInputMaxFraction),
     );
     expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
+  });
+
+  testWidgets('a_long_asker_is_shown_whole', (tester) async {
+    tester.view
+      ..physicalSize = const Size(320, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    final dialog = greenDialog();
+    const asker = 'Assistant (a-rather-long-weather-forecast-helper extension)';
+    gateway.emitSlots(
+      slotsOf(
+        customInput: UiCustomInput(
+          asker: asker,
+          fromTool: true,
+          runId: dialog.runId,
+          ext: dialog.ext,
+          n: dialog.n,
+          catalogId: dialog.catalogId,
+          componentsJson: dialog.componentsJson,
+          dataJson: dialog.dataJson,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final header = tester.renderObject<RenderParagraph>(
+      find.text('$asker asks'),
+    );
+    expect(header.didExceedMaxLines, isFalse);
+    expect(header.overflow, isNot(TextOverflow.ellipsis));
   });
 
   testWidgets('dialog_scrolls_whole_in_a_tiny_room', (tester) async {

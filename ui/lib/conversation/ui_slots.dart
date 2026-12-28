@@ -314,10 +314,10 @@ class UiCustomInputView extends StatelessWidget {
     final header = Row(
       children: [
         Expanded(
+          // Wraps: an extension's name is never cut off.
           child: Text(
             '${input.asker} asks',
             style: theme.textTheme.labelMedium,
-            overflow: TextOverflow.ellipsis,
           ),
         ),
         if (onStop case final stop?)
