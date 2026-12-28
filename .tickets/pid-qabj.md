@@ -1,6 +1,6 @@
 ---
 id: pid-qabj
-status: open
+status: in_progress
 deps: [pid-brni]
 links: [pid-fixt]
 created: 2026-12-28T13:05:09Z
