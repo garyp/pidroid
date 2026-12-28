@@ -29,3 +29,9 @@ Product requirements (product manager, 2026-12-28):
 
 On an emulator: the read card with both scopes; allowing one conversation does not cover another; an update from 2.4.0 keeps an 'always allow' for all past conversations and a force-push grant working with no new card, and Settings shows them in words. No named: rule remains. Product review of the cards and the own choices.
 
+
+## Notes
+
+**2026-12-28T13:12:43Z**
+
+The 2.4.0 data-dir fixture (datadir-2.4.0) holds 2.4.0's named permissions (past conversations, git, Tinfoil, the greeter: saved, denied, unused Once, waiting) and a test GitHub token; backup.rs asserts them in release_2_4_0_fixture_holds_named_permissions and release_2_4_0_fixture_opens_with_named_permissions, which the migration changes to the new shape. It was captured with extra seeding (project files fixtures-2.4.0/capture-2.4.0.patch). Its 1h grant expires an hour after capture.

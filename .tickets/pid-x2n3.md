@@ -1,6 +1,6 @@
 ---
 id: pid-x2n3
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T12:49:24Z
