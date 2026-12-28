@@ -35,6 +35,8 @@ declare module "pidroid:conversations" {
   export const isSpoken: Conversations["isSpoken"];
   export const said: Conversations["said"];
   export const search: Conversations["search"];
+  export type ListedConversation = import("./conversations.ts").ListedConversation;
+  export type Said = import("./conversations.ts").Said;
 }
 declare module "pidroid:secrets" {
   type Secrets = ReturnType<typeof import("./secrets.ts").bind>;
@@ -64,6 +66,10 @@ declare module "pidroid:files" {
   export const resolvePath: Files["resolvePath"];
   export const envFs: Files["envFs"];
   export type NodeFsPromises = import("./files.ts").NodeFsPromises;
+  export type GrepFileOptions = import("../vfs-env.ts").GrepFileOptions;
+  export type GrepFileLine = import("../vfs-env.ts").GrepFileLine;
+  export type GrepFileResult = import("../vfs-env.ts").GrepFileResult;
+  export type SearchEnv = import("../vfs-env.ts").SearchEnv;
 }
 declare module "pidroid:time" {
   type Time = ReturnType<typeof import("./time.ts").bind>;

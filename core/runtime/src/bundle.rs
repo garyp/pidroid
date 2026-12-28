@@ -15,7 +15,7 @@ pub const DURABLE_VERSION: &str = env!("PIDROID_DURABLE_VERSION");
 /// fails, then update `interface.pin`. A host function whose arguments or reply change incompatibly gets a new name, and
 /// the old one is listed in `pidroid-core`'s `RETIRED_HOST_FUNCTIONS`: an update carries the user's edits over unless
 /// they name a retired function or fail their check.
-pub const INTERFACE_VERSION: u32 = 11;
+pub const INTERFACE_VERSION: u32 = 12;
 
 /// The most bytes of the Durable version a `Start` answer may carry
 /// ([`crate::wire::RuntimeChild::Started`]).

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { bundleNode } from "../build-plugin.mjs";
+import { OUTSIDE_IMPORTS, bundleNode, checkBuiltinImports } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
 /**
@@ -424,4 +424,67 @@ test("stamp_unbound_run_ends_when_its_gate_fails", async () => {
   await assert.rejects(tool.execute({}, fakeApi(undefined).api, {}), /^Error: CapabilityRequired: the call's approval gate failed: Storage/);
   useHost({ broker_check: async () => [JSON.stringify({ verdict: "deny", capability: "x", reason: "default" }), []] });
   await assert.rejects(tool.execute({}, fakeApi(undefined).api, {}), /^Error: CapabilityDenied: Not allowed: x/);
+});
+
+/** A built-ins directory in a temp dir holding `files` (`{ "<ext>/<file>": contents }`). */
+function builtinSources(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-imports-"));
+  for (const [file, contents] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), contents);
+  }
+  return root;
+}
+
+test("built_ins_import_nothing_from_outside_their_folder_but_the_listed", async () => {
+  await checkBuiltinImports();
+});
+
+test("an_import_from_outside_a_built_ins_folder_fails_in_any_form", async () => {
+  for (const line of [
+    'import { a } from "../../a.ts";',
+    'import type { A } from "../../a.ts";',
+    'import "../../a.ts";',
+    'export * from "../../a.ts";',
+    'export type { A } from "../../a.ts";',
+    'export type A = import("../../a.ts").A;',
+    'export let a: typeof import("../../a.ts");',
+    'export const a = () => import("../../a.ts");',
+    'export const a = () => `${import("../../a.ts")}`;',
+    'const a = require("../../a.ts");',
+    'import a = require("../../a.ts");',
+    '/// <reference path="../../a.ts" />',
+    'import { a } from "../other/index.ts";',
+    'import { a } from "/abs/a.ts";',
+    'import { a } from "file:///abs/a.ts";',
+    'export * as ns from "../../a.ts";',
+    // A replacement character or a backtick in a regex earlier in the file hides nothing.
+    'export const s = "\uFFFD";\nimport "../../a.ts";',
+    'export const r = /[`]/g;\nexport const a = () => import("../../a.ts");',
+    'declare module "../../a.ts" {}',
+    '/// <reference path="sub/../../../a.ts" />',
+    '/// <reference types="../../a.ts" />',
+    'import { a } from "..";',
+  ]) {
+    for (const file of ["x/index.ts", "x/types.d.ts", "x/index.js"]) {
+      await assert.rejects(checkBuiltinImports(builtinSources({ [file]: `${line}\n` }), {}), e => e.message.includes(`${file} imports `), `${file}: ${line}`);
+    }
+  }
+});
+
+test("a_built_in_may_import_its_folder_packages_and_pidroid_modules", async () => {
+  const root = builtinSources({
+    "x/lib/deep.ts": 'import { a } from "../index.ts";\nimport { c } from "..";\nimport "../";\nimport "yaml";\nimport type { B } from "@scope/b/c";\n',
+    "x/index.ts": 'import { list } from "pidroid:conversations";\nimport "./lib/deep.ts";\n// import "../../a.ts";\nexport const s = \'from "../../a.ts"\';\n',
+  });
+  await checkBuiltinImports(root, {});
+});
+
+test("the_allow_list_holds_only_what_is_still_imported", async () => {
+  const root = builtinSources({ "x/index.ts": 'import "../../a.ts";\n' });
+  const at = path.posix.relative("src", path.posix.join("src/builtins/x", "../../a.ts"));
+  await checkBuiltinImports(root, { "x/index.ts": [at] });
+  await assert.rejects(checkBuiltinImports(root, { "x/index.ts": [at, "b.ts"] }), /x\/index\.ts no longer imports b\.ts/);
+  await assert.rejects(checkBuiltinImports(root, { "x/index.ts": [at], "y/index.ts": [at] }), /y\/index\.ts no longer imports a\.ts/);
+  assert.ok(!("past-conversations/index.ts" in OUTSIDE_IMPORTS) && !("fs-search/index.ts" in OUTSIDE_IMPORTS));
 });

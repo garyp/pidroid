@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { PUBLIC_BUILTINS, bundleNode, checkPublicImports, runBundler } from "./build-plugin.mjs";
+import { PUBLIC_BUILTINS, bundleNode, checkBuiltinImports, checkPublicImports, runBundler } from "./build-plugin.mjs";
 import { packRepo } from "./scripts/pack-repo.mjs";
 import { packSource } from "./scripts/pack-source.mjs";
 import { writeCatalogs } from "./scripts/catalogs.mjs";
@@ -35,6 +35,9 @@ await writeCatalogs();
 // installs them from the build's `describeDerived().skills`.)
 const resources = await buildResources({ out: "dist/resources" });
 console.log(`dist/resources: ${resources.files} files, ${resources.bytes} bytes`);
+
+// No built-in reaches outside its own folder, types included (build-plugin.mjs `OUTSIDE_IMPORTS`: the exceptions).
+await checkBuiltinImports();
 
 // The built-ins that import only what an installed extension may (the import map: build-config.json `virtualSpecs`
 // and `pidroidModules`), or the build fails. The CLI's agent build checks the rest.

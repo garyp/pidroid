@@ -121,11 +121,11 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `ask(surface, opts, api, context)` asks the user from a tool. Commands, tap handlers and surfaces every conversation shows are fields of `definePiDroidExtension`. See [extension-ui.md](extension-ui.md) |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
-| `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take |
+| `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take. Types `SearchEnv` (the search members of a tool's `api.env`, below), `GrepFileOptions`, `GrepFileResult` and `GrepFileLine` |
 | `pidroid:bytes` | `Inflater`: inflates a stream in pieces and says how much input it took; `Hasher`: SHA-1 and SHA-256 in pieces; `crc32(data, start?, end?, seed?)` |
 | `pidroid:time` | `now()`, `local(ms)`, `resolve(local, zone?)`: the phone's date, time and time zone |
 | `pidroid:images` | `imageProcessor`: decodes, shrinks and converts images for the model, up to `MAX_IMAGE_BYTES` |
-| `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`; a match by a message has `said: {who, excerpt, entryId}`, the transcript entry that holds it. A tool that searches asks for [its own permission](#your-own-permissions), since what it finds reaches the model |
+| `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`; a match by a message has `said: {who, excerpt, entryId}`, the transcript entry that holds it. Types `ListedConversation` (what `list` gives) and `Said` (what `said` gives). A tool that searches asks for [its own permission](#your-own-permissions), since what it finds reaches the model |
 | `pidroid:secrets` | `redactSecrets(text, { cut? })`: the text with every saved secret value replaced by `[redacted]`; `cut: true` says the text was cut off (a title, an excerpt), so the start of a key at its very end is replaced too. It catches mistakes and is no security boundary |
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
 | `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `extRequest`: the requests an extension's computed `permissions` give (see [Computed requests](#computed-requests) and [Your own permissions](#your-own-permissions)) |
@@ -199,6 +199,18 @@ try {
 Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
 A write that finds storage full fails with code `unknown`, and the message ends with `your phone's storage is full`, from `api.env` and `envFs` alike. Match that ending to tell a full disk from other failures.
+
+Searching files: a tool's `api.env` has three members beyond Durable's `ExecutionEnv`, which search in native code, so a pattern or glob from the model never reaches a JavaScript `RegExp`. Their type is `SearchEnv`:
+
+```typescript
+import type { SearchEnv } from "pidroid:files";
+
+const env = api.env as SearchEnv;
+```
+
+- `grepFile(path, { pattern, ignoreCase?, literal?, context?, maxMatches, maxBytes? }, context)` searches one file and resolves with a `Result<GrepFileResult, FileError>`. The value is `{ skipped: "large" }` for a file over 1 MiB, `{ skipped: "binary" }` for a binary one (a NUL byte in its first 8 KiB), and otherwise `{ lines: { line, text, match, cut }[], matches, more, bytesCut }`. `pattern` is a Rust `regex` (no look-around or backreferences), or plain text with `literal`. Each line is cut to 500 characters before the pattern runs on it (`cut: true`). `maxMatches` is 1 to 1,000 (`more` says another match follows), `context` at most 100 lines on each side, and `maxBytes` at most 64 KiB of line text, the default (`bytesCut` says lines were left out; they are still counted).
+- `globMatch(glob, paths, context)` resolves with a `Result<boolean[], FileError>`: which of at most 50,000 relative, `/`-separated `paths` match `glob` (at most 1,024 bytes). A glob without `/` matches the file name at any depth. It reads no file.
+- `listFiles(path, options, context)` is Durable's, with `glob` as one more option: only entries whose path relative to `path` matches it are returned. The listing's bounds (by default 50,000 entries, 4 MiB of paths or 10 seconds; `truncated` says one ended it) count every entry walked, matching or not. It is `not_supported` on `/` and under `/shared`: walk those with `listDir`.
 
 `pidroid:bytes`:
 

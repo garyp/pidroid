@@ -7,6 +7,7 @@
 // `Wake`), and a script awaiting a parked nested call keeps running (README "Parallel children"). So the rule is
 // PiDroid's, over upstream's `Harness.inspect()` (`TaskInspection`, `dist/harness/types.d.ts`), with the one waiting
 // predicate shared with `isParked` (`waitsOnUser`, preflight F6).
+import { HOLD_WINDOW } from "./core/schedule/window.ts";
 import type { ConversationId, HarnessInspection, TaskInspection, Wake } from "@earendil-works/pi-durable";
 import { EXT_RUN_TASK } from "./runs/index.ts";
 import { waitsOnUser } from "./ui-feed.ts";
@@ -89,15 +90,25 @@ export const MUST_FIRE_TASKS: ReadonlySet<string> = new Set(["pidroid.schedule"]
 
 /**
  * The earliest `until` of a sleeping task whose kind is in `MUST_FIRE_TASKS`, or null. Rust keeps an alarm for it
- * under the awake cap; a due time already past is reported as is, and the alarm fires at once.
+ * under the awake cap; a due time already past is reported as is, and the alarm fires at once. A schedule that is
+ * held for want of a network counts from the end of its hold, not from its next look: an alarm at this time ends the
+ * cap's pause, which looks every few minutes must not.
  */
 export function alarmAt(inspection: HarnessInspection): number | null {
   let earliest: number | null = null;
   for (const t of inspection.tasks) {
     if (!MUST_FIRE_TASKS.has(t.record.kind) || t.state.kind !== "sleeping" || t.state.until === undefined) continue;
-    if (earliest === null || t.state.until < earliest) earliest = t.state.until;
+    const at = heldUntil(t.record) ?? t.state.until;
+    if (earliest === null || at < earliest) earliest = at;
   }
   return earliest;
+}
+
+/** When a held schedule stops being held, or undefined for a task that is not one. */
+function heldUntil(record: TaskInspection["record"]): number | undefined {
+  const { input, state } = record as { input?: { dueAt?: unknown }; state: { checkpoint?: { held?: unknown } } };
+  if (state.checkpoint?.held === undefined || typeof input?.dueAt !== "number") return undefined;
+  return input.dueAt + HOLD_WINDOW;
 }
 
 /** Task kinds that wait for their conversation's model themselves, just before they send it a message. */

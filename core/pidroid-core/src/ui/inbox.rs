@@ -22,8 +22,33 @@ const NO_PROVIDER_NOTICE: &str =
 pub(crate) const NO_PROVIDER_ROW: &str =
     "No model provider is set up, so this didn't run. Add one in Settings.";
 
+/// A scheduled run whose provider is set up but did not list the model.
+const MODEL_UNAVAILABLE_NOTICE: &str = "Couldn't run: PiDroid couldn't get the model from your \
+     provider. Check your connection or choose another model, then retry.";
+
+/// The same run's line in its conversation.
+pub(crate) const MODEL_UNAVAILABLE_ROW: &str = "PiDroid couldn't get the model from your \
+     provider, so this didn't run. Retry, or choose another model.";
+
+/// A scheduled run that waited its 24 hours for a network and found none.
+const SKIPPED_NOTICE: &str = "Skipped: the phone was offline for more than 24 hours after this \
+     was due. Retry to run it now.";
+
+/// The same run's line in its conversation.
+pub(crate) const SKIPPED_ROW: &str = "The phone was offline, so this was skipped.";
+
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// The body of a `RunFailed` notice about a scheduled action, by its `reason`.
+pub(crate) fn scheduled_body(reason: &str) -> Option<&'static str> {
+    match reason {
+        "no_provider" => Some(NO_PROVIDER_NOTICE),
+        "model_unavailable" => Some(MODEL_UNAVAILABLE_NOTICE),
+        "offline" => Some(SKIPPED_NOTICE),
+        _ => None,
+    }
 }
 
 /// The notice's `(title, body)`.
@@ -75,13 +100,19 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 .into(),
         ),
         // The title is the schedule's label, cleaned by `run_failed`.
-        NoticeKind::RunFailed if n.detail["reason"] == "no_provider" => (
-            n.detail["label"]
-                .as_str()
-                .unwrap_or("Scheduled action")
-                .to_owned(),
-            NO_PROVIDER_NOTICE.into(),
-        ),
+        NoticeKind::RunFailed
+            if scheduled_body(n.detail["reason"].as_str().unwrap_or_default()).is_some() =>
+        {
+            (
+                n.detail["label"]
+                    .as_str()
+                    .unwrap_or("Scheduled action")
+                    .to_owned(),
+                scheduled_body(n.detail["reason"].as_str().unwrap_or_default())
+                    .unwrap_or_default()
+                    .into(),
+            )
+        }
         NoticeKind::RunFailed => {
             // `reason` is one of the three `run_failed` accepts (F5: no runtime text on the card).
             let why = match n.detail["reason"].as_str() {
@@ -1294,6 +1325,16 @@ mod tests {
                     .to_string()
             )
         );
+        for (reason, body) in [
+            ("model_unavailable", MODEL_UNAVAILABLE_NOTICE),
+            ("offline", SKIPPED_NOTICE),
+        ] {
+            let n = notice(
+                NoticeKind::RunFailed,
+                json!({"reason": reason, "label": "Check"}),
+            );
+            assert_eq!(notice_text(&n), ("Check".to_string(), body.to_string()));
+        }
         let st = notice_text(&notice(NoticeKind::StorageTerminal, json!({})));
         assert_eq!(st.0, "Storage failed");
         assert_eq!(

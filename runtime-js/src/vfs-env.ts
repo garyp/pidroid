@@ -369,6 +369,12 @@ export type GrepFileResult =
   | { skipped: "large" | "binary" }
   | { lines: GrepFileLine[]; matches: number; more: boolean; bytesCut: boolean };
 
+/**
+ * What a tool call's environment has beyond Durable's `ExecutionEnv`: searching one file and matching globs in Rust,
+ * and `listFiles` with a `glob`.
+ */
+export type SearchEnv = ExecutionEnv & Pick<VfsExecutionEnv, "grepFile" | "globMatch" | "listFiles">;
+
 export class VfsExecutionEnv implements ExecutionEnv {
   readonly id = "pidroid-vfs";
   cwd: string;

@@ -144,33 +144,6 @@ test("a_built_ins_computed_permissions_declare_its_untrusted_content", () => {
   assert.deepEqual(m.toolTraits("x_own"), {});
 });
 
-// An extension's built-ins stand alone: they use what every extension has (owner decision 35).
-
-/** What a built-in still imports from outside its folder, types included. An entry goes when its import does. */
-const OUTSIDE_IMPORTS = {
-  "calendar/index.ts": ["approvals.ts", "device-tool.ts"],
-  "device/index.ts": ["approvals.ts", "device-tool.ts", "vfs-env.ts"],
-  "fs-search/index.ts": ["vfs-env.ts"],
-  "past-conversations/index.ts": ["pidroid/conversations.ts"],
-  "tickets/index.ts": ["approvals.ts"],
-};
-
-test("built_ins_import_nothing_from_outside_their_folder_but_the_listed", () => {
-  // Every static, side-effect, dynamic and `import("...")` type import, and every re-export, of a relative path.
-  const specifiers = /(?:\bfrom|\bimport)\s*\(?\s*["'](\.[^"']*)["']/g;
-  const found = {};
-  for (const file of fs.readdirSync("src/builtins", { recursive: true }).filter(f => f.endsWith(".ts"))) {
-    const at = file.split(path.sep).join("/");
-    const folder = at.split("/")[0];
-    for (const [, spec] of fs.readFileSync(path.join("src/builtins", at), "utf8").matchAll(specifiers)) {
-      const target = path.posix.join("src/builtins", path.posix.dirname(at), spec);
-      if (target.startsWith(`src/builtins/${folder}/`)) continue;
-      (found[at] ??= new Set()).add(path.posix.relative("src", target));
-    }
-  }
-  assert.deepEqual(Object.fromEntries(Object.entries(found).map(([f, s]) => [f, [...s].sort()])), OUTSIDE_IMPORTS);
-});
-
 test("a_requests_function_that_throws_or_never_returns_refuses_the_call", async () => {
   await assert.rejects(one(["net"], { requests: () => { throw new Error("boom"); } }), /boom/);
   const never = { requests: () => new Promise(() => {}) };

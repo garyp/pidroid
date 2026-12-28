@@ -37,7 +37,7 @@ const NOTICE = { title: "Check", text: "Rust's text" };
  * the `run_failed` arguments and the notifications. `keyed`: the model's provider has auth; `gone`: the model is not
  * listed; `broken`: reading the provider's auth fails, as a failed OAuth refresh does.
  */
-async function run({ scheduled = true, keyed = false, gone = false, seen = false, broken = false, errorMessage } = {}) {
+async function run({ scheduled = true, keyed = false, gone = false, seen = false, broken = false, errorMessage, skipped = false } = {}) {
   const failed = [];
   const notified = [];
   useHost({
@@ -78,7 +78,7 @@ async function run({ scheduled = true, keyed = false, gone = false, seen = false
     {
       type: "input",
       content: "go",
-      ...(scheduled ? { entry: { kind: m.SCHEDULED_INPUT_KIND, data: { scheduleId: "s", label: "Check", dueAt: 0 } } } : {}),
+      ...(scheduled ? { entry: { kind: m.SCHEDULED_INPUT_KIND, data: { scheduleId: "s", label: "Check", dueAt: 0, ...(skipped ? { skipped: true } : {}) } } } : {}),
     },
     ctx,
   );
@@ -98,9 +98,10 @@ test("a scheduled run with no provider auth tells Rust once and posts its text",
   assert.deepEqual(notified, [{ op: "post", title: "Check", text: "Rust's text", conversationId }]);
 });
 
-test("a scheduled run whose model is gone is the same", async () => {
+test("a scheduled run whose model its provider does not list says the model could not be had", async () => {
   const { failed, notified } = await run({ keyed: true, gone: true });
   assert.equal(failed.length, 1);
+  assert.equal(failed[0].reason, "model_unavailable");
   assert.equal(notified.length, 1);
 });
 
@@ -130,4 +131,19 @@ test("auth that cannot be read is not a missing provider", async () => {
     },
   };
   assert.equal(await m.lacksProvider("model_error", 1, api, ctx), false);
+});
+
+test("a run skipped for want of a network says so, whatever the request's error was", async () => {
+  for (const options of [{ keyed: true, errorMessage: "fetch failed" }, {}, { keyed: true, gone: true }]) {
+    const { failed, notified } = await run({ ...options, skipped: true });
+    assert.equal(failed.length, 1, JSON.stringify(options));
+    assert.equal(failed[0].reason, "offline");
+    assert.equal(failed[0].label, "Check");
+    assert.equal(notified.length, 1);
+  }
+});
+
+test("a skipped run that got through after all adds nothing", async () => {
+  const { failed, notified } = await run({ keyed: true, skipped: true });
+  assert.deepEqual([failed, notified], [[], []]);
 });
