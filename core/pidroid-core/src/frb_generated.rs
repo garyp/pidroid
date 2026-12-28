@@ -5479,6 +5479,17 @@ impl SseDecode for Option<crate::ui::api::types::UiToolSays> {
     }
 }
 
+impl SseDecode for Option<crate::ui::api::types::UiWider> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiWider>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<Vec<crate::ui::api::types::UiCustomModel>> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5585,7 +5596,6 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
         let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
         let mut var_lastingNote = <Option<String>>::sse_decode(deserializer);
-        let mut var_denyNote = <Option<String>>::sse_decode(deserializer);
         let mut var_toolSays =
             <Option<crate::ui::api::types::UiToolSays>>::sse_decode(deserializer);
         let mut var_choicesTitle = <Option<String>>::sse_decode(deserializer);
@@ -5614,7 +5624,6 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             uses_keys: var_usesKeys,
             keys_note: var_keysNote,
             lasting_note: var_lastingNote,
-            deny_note: var_denyNote,
             tool_says: var_toolSays,
             choices_title: var_choicesTitle,
             choices: var_choices,
@@ -6765,6 +6774,7 @@ impl SseDecode for crate::ui::api::types::UiReach {
             0 => crate::ui::api::types::UiReach::Page,
             1 => crate::ui::api::types::UiReach::Site,
             2 => crate::ui::api::types::UiReach::SiteAndSubdomains,
+            3 => crate::ui::api::types::UiReach::Wider,
             _ => unreachable!("Invalid variant for UiReach: {}", inner),
         };
     }
@@ -7365,10 +7375,12 @@ impl SseDecode for crate::ui::api::types::UiToolSays {
         let mut var_title = <String>::sse_decode(deserializer);
         let mut var_rows = <Vec<crate::ui::api::types::UiField>>::sse_decode(deserializer);
         let mut var_covers = <Option<String>>::sse_decode(deserializer);
+        let mut var_wider = <Option<crate::ui::api::types::UiWider>>::sse_decode(deserializer);
         return crate::ui::api::types::UiToolSays {
             title: var_title,
             rows: var_rows,
             covers: var_covers,
+            wider: var_wider,
         };
     }
 }
@@ -7426,6 +7438,18 @@ impl SseDecode for crate::ui::api::types::UiWaitingState {
             1 => crate::ui::api::types::UiWaitingState::NotSent,
             2 => crate::ui::api::types::UiWaitingState::Returned,
             _ => unreachable!("Invalid variant for UiWaitingState: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiWider {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_covers = <String>::sse_decode(deserializer);
+        return crate::ui::api::types::UiWider {
+            name: var_name,
+            covers: var_covers,
         };
     }
 }
@@ -7700,7 +7724,6 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.uses_keys.into_into_dart().into_dart(),
             self.keys_note.into_into_dart().into_dart(),
             self.lasting_note.into_into_dart().into_dart(),
-            self.deny_note.into_into_dart().into_dart(),
             self.tool_says.into_into_dart().into_dart(),
             self.choices_title.into_into_dart().into_dart(),
             self.choices.into_into_dart().into_dart(),
@@ -9137,6 +9160,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiReach {
             Self::Page => 0.into_dart(),
             Self::Site => 1.into_dart(),
             Self::SiteAndSubdomains => 2.into_dart(),
+            Self::Wider => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -9895,6 +9919,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiToolSays {
             self.title.into_into_dart().into_dart(),
             self.rows.into_into_dart().into_dart(),
             self.covers.into_into_dart().into_dart(),
+            self.wider.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9981,6 +10006,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiWaitingState>
     for crate::ui::api::types::UiWaitingState
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiWaitingState {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiWider {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.name.into_into_dart().into_dart(),
+            self.covers.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiWider
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiWider>
+    for crate::ui::api::types::UiWider
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiWider {
         self
     }
 }
@@ -10845,6 +10891,16 @@ impl SseEncode for Option<crate::ui::api::types::UiToolSays> {
     }
 }
 
+impl SseEncode for Option<crate::ui::api::types::UiWider> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiWider>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<Vec<crate::ui::api::types::UiCustomModel>> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -10930,7 +10986,6 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <Vec<String>>::sse_encode(self.uses_keys, serializer);
         <Option<String>>::sse_encode(self.keys_note, serializer);
         <Option<String>>::sse_encode(self.lasting_note, serializer);
-        <Option<String>>::sse_encode(self.deny_note, serializer);
         <Option<crate::ui::api::types::UiToolSays>>::sse_encode(self.tool_says, serializer);
         <Option<String>>::sse_encode(self.choices_title, serializer);
         <Vec<crate::ui::api::types::UiChoice>>::sse_encode(self.choices, serializer);
@@ -11666,6 +11721,7 @@ impl SseEncode for crate::ui::api::types::UiReach {
                 crate::ui::api::types::UiReach::Page => 0,
                 crate::ui::api::types::UiReach::Site => 1,
                 crate::ui::api::types::UiReach::SiteAndSubdomains => 2,
+                crate::ui::api::types::UiReach::Wider => 3,
                 _ => {
                     unimplemented!("");
                 }
@@ -12067,6 +12123,7 @@ impl SseEncode for crate::ui::api::types::UiToolSays {
         <String>::sse_encode(self.title, serializer);
         <Vec<crate::ui::api::types::UiField>>::sse_encode(self.rows, serializer);
         <Option<String>>::sse_encode(self.covers, serializer);
+        <Option<crate::ui::api::types::UiWider>>::sse_encode(self.wider, serializer);
     }
 }
 
@@ -12110,6 +12167,14 @@ impl SseEncode for crate::ui::api::types::UiWaitingState {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiWider {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.name, serializer);
+        <String>::sse_encode(self.covers, serializer);
     }
 }
 

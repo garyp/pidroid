@@ -20,9 +20,10 @@ import 'trusted_frame.dart';
 /// Top to bottom: Rust's one line (the host bold where Rust places it), the detail fields (a
 /// page's URL, once), the extension's words, the agent's words, a picker card's items
 /// ([ChoicePicker]), the scope chips (P15, only the ones Rust offers) with the selected scope's
-/// line, Rust's lasting note, what the extension says a lasting Allow covers and Rust's note on
-/// a lasting Deny, the site hint on a page card, and the buttons. A page card offers its site buttons
-/// for a duration longer than Once. The scope applies to whichever Allow is tapped; Deny is Once unless
+/// line, Rust's lasting note, what the extension says each lasting scope covers, the site hint
+/// on a page card, and the buttons. A page card offers its site buttons for a duration longer
+/// than Once; a card whose extension has a wider scope ([UiToolSays.wider]) offers "this one"
+/// and that scope, the latter for a lasting duration. The scope applies to whichever Allow is tapped; Deny is Once unless
 /// the user picked a scope on this card (ruling Final I1).
 ///
 /// Its buttons are armed ([ArmedButtons]): disabled until the card has been fully on screen
@@ -51,8 +52,9 @@ class ApprovalCard extends StatefulWidget {
   final Host host;
 
   /// Answers the approval. [reach] is what an Allow covers: the request, its site (only
-  /// offered when `approval.siteAllowed`) or the site and its subdomains (only with
-  /// `approval.domain`); a deny gives [UiReach.page]. A `UiError` with code
+  /// offered when `approval.siteAllowed`), the site and its subdomains (only with
+  /// `approval.domain`) or the extension's wider scope (only with `approval.toolSays.wider`,
+  /// for an Allow or a Deny); any other deny gives [UiReach.page]. A `UiError` with code
   /// `already_answered` counts as success.
   final Future<void> Function(bool allow, UiScope scope, UiReach reach)
   onAnswer;
@@ -86,7 +88,6 @@ class ApprovalCard extends StatefulWidget {
     a.usesKeys,
     a.keysNote,
     a.lastingNote,
-    a.denyNote,
     if (a.toolSays case final says?)
       [
         says.title,
@@ -94,6 +95,8 @@ class ApprovalCard extends StatefulWidget {
           for (final f in says.rows) [f.name, f.value],
         ],
         says.covers,
+        says.wider?.name,
+        says.wider?.covers,
       ]
     else
       null,
@@ -123,12 +126,19 @@ const _scopes = [
 const _pickerDenyOnce = 'Deny applies only to this request.';
 
 /// The line under the chips: what the selected scope means (design "Card copy", word for
-/// word).
-String _scopeHelp(UiScope? scope) => switch (scope) {
+/// word). On an extension's own permission ([own]) the current conversation is "this chat", so
+/// that it cannot be read as the thing asked for.
+String _scopeHelp(UiScope? scope, bool own) => switch (scope) {
   null => 'Tap Always to allow this.',
   UiScope.once => 'Only for this request.',
-  UiScope.thisConversation => 'For this conversation, until you revoke it.',
-  UiScope.oneHour => 'For this conversation, for one hour.',
+  UiScope.thisConversation =>
+    own
+        ? 'When asked in this chat, until you revoke it.'
+        : 'For this conversation, until you revoke it.',
+  UiScope.oneHour =>
+    own
+        ? 'When asked in this chat, for one hour.'
+        : 'For this conversation, for one hour.',
   UiScope.always => 'In every conversation, until you revoke it.',
 };
 
@@ -223,10 +233,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// Deny is Once unless the user picked a scope (Final I1); on a picker card always Once
   /// (preflight H20: a lasting deny at the source's root would also cut the covered items).
   Future<void> _answer(bool allow, [UiReach reach = UiReach.page]) => _send(() {
-    final picker = widget.approval.choicesTitle != null;
-    final scope = allow || (_picked && !picker) ? _scope! : UiScope.once;
+    final scope = allow || _denyTakesScope ? _scope! : UiScope.once;
     return widget.onAnswer(allow, scope, reach);
   });
+
+  bool get _denyTakesScope => _picked && widget.approval.choicesTitle == null;
 
   /// Allow on a picker card: the ticked items, in Rust's order.
   Future<void> _pick() => _send(
@@ -341,6 +352,12 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final lasting = _scope != null && _scope != UiScope.once && !denyOnly;
     // A site is never allowed for one request.
     final sites = page && lasting;
+    // The extension's wider scope: nothing wider covers one request, and Deny takes it only
+    // while Deny itself lasts.
+    final wider = a.toolSays?.wider;
+    final allowWider = wider != null && lasting;
+    final denyWider =
+        wider != null && _denyTakesScope && _scope != UiScope.once;
     // Disabled until armed, and while an answer is in flight.
     final open = armed && !_busy;
     final allow = open && _scope != null;
@@ -459,7 +476,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
                   if (_offers(a, scope))
                     ChoiceChip(
                       key: ValueKey(key),
-                      label: Text(text),
+                      label: Text(
+                        a.toolSays != null && scope == UiScope.thisConversation
+                            ? 'In this chat'
+                            : text,
+                      ),
                       visualDensity: VisualDensity.compact,
                       showCheckmark: false,
                       selected: _scope == scope,
@@ -476,7 +497,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
             Text(
               denyOnly
                   ? 'Only to deny, until you revoke it.'
-                  : _scopeHelp(_scope),
+                  : _scopeHelp(_scope, a.toolSays != null),
               key: const ValueKey('scope-help'),
               textAlign: TextAlign.end,
               style: label,
@@ -497,24 +518,33 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 textAlign: TextAlign.end,
                 style: label,
               ),
-            if (a.toolSays?.covers case final covers? when lasting) ...[
+            // What the extension says each lasting scope covers, clipped as its words above.
+            if (a.toolSays?.covers case final covers?
+                when lasting || denyWider) ...[
               const SizedBox(height: 8),
               Text('The tool says', style: label),
               const SizedBox(height: 4),
-              _Quoted(
-                key: const ValueKey('tool-covers'),
-                children: [Text(covers, style: quoted)],
+              ClipRect(
+                child: _Quoted(
+                  key: const ValueKey('tool-covers'),
+                  children: [Text(covers, style: quoted)],
+                ),
               ),
-              const SizedBox(height: 8),
             ],
-            // A lasting scope picked also applies to Deny.
-            if (a.denyNote case final note? when lasting || denyOnly)
-              Text(
-                note,
-                key: const ValueKey('deny-note'),
-                textAlign: TextAlign.end,
-                style: label,
+            if (wider != null && (allowWider || denyWider)) ...[
+              const SizedBox(height: 8),
+              Text('For all, the tool says', style: label),
+              const SizedBox(height: 4),
+              ClipRect(
+                child: _Quoted(
+                  key: const ValueKey('tool-covers-all'),
+                  children: [Text(wider.covers, style: quoted)],
+                ),
               ),
+            ],
+            if ((lasting || denyWider) &&
+                (a.toolSays?.covers != null || wider != null))
+              const SizedBox(height: 8),
           ],
           if (_error case final error?) ...[
             const SizedBox(height: 8),
@@ -544,8 +574,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
             children: [
               OutlinedButton(
                 onPressed: open ? () => _answer(false) : null,
-                child: const Text('Deny'),
+                child: Text(denyWider ? 'Deny this one' : 'Deny'),
               ),
+              if (denyWider)
+                OutlinedButton(
+                  onPressed: open ? () => _answer(false, UiReach.wider) : null,
+                  // Clipped: the name is the extension's, as the covers boxes are.
+                  child: ClipRect(child: Text('Deny ${wider.name}')),
+                ),
               if (denyOnly)
                 ...[]
               else if (a.localNetwork)
@@ -569,6 +605,18 @@ class _ApprovalCardState extends State<ApprovalCard> {
                         ? () => _answer(true, UiReach.siteAndSubdomains)
                         : null,
                     child: const Text('Allow site and subdomains'),
+                  ),
+              ] else if (wider != null) ...[
+                FilledButton(
+                  onPressed: allow ? () => _answer(true) : null,
+                  child: const Text('Allow this one'),
+                ),
+                if (allowWider)
+                  FilledButton.tonal(
+                    onPressed: allow
+                        ? () => _answer(true, UiReach.wider)
+                        : null,
+                    child: ClipRect(child: Text('Allow ${wider.name}')),
                   ),
               ] else if (a.choicesTitle != null)
                 // A picker card allows only with at least one new tick.

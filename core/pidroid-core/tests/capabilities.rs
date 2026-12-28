@@ -546,6 +546,17 @@ fn grant_sentences() {
         "Deny · This conversation"
     );
     assert_eq!(status(Mode::Ask, GrantScope::Once, None), "Ask · Once");
+    // An extension's own permission: "This conversation" would read as the conversation asked for.
+    let mut own = grant(
+        Verb::Read,
+        "/ext/demo/items",
+        Prefix,
+        Allow,
+        GrantScope::Conversation,
+    );
+    assert_eq!(grant_status(&own, 1_000, 3600), "Allow · In this chat");
+    own.scope = GrantScope::Always;
+    assert_eq!(grant_status(&own, 1_000, 3600), "Allow · Always");
     // 13:05 UTC is 14:05 at +1 hour.
     let at = (13 * 3600 + 5 * 60) * 1000;
     assert_eq!(
