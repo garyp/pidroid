@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T11:57:02Z
 type: chore
 priority: 3
-tags: [docs]
+tags: [docs, release-2-5]
 ---
 # Start the emulator APK build while code review runs
 

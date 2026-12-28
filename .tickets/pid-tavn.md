@@ -5,8 +5,8 @@ deps: []
 links: []
 created: 2026-12-28T11:57:02Z
 type: task
-priority: 2
-tags: [docs]
+priority: 1
+tags: [docs, release-2-5]
 ---
 # Write the architecture commitments on one page and design against it
 
@@ -21,3 +21,9 @@ Add docs/architecture.md (short): Rust is the boundary; every permission is a pa
 ## Acceptance Criteria
 
 docs/architecture.md exists, CLAUDE.md points to it, and the Software architect thread has been told to design and review against it.
+
+## Notes
+
+**2026-12-28T12:00:42Z**
+
+Product, 2026-12-28: P1, first of the retrospective's tickets, and before the design of pid-50fs starts, so that design is the first one checked against the page.

@@ -5,8 +5,8 @@ deps: [pid-tavn]
 links: []
 created: 2026-12-28T11:57:02Z
 type: task
-priority: 2
-tags: [docs, tooling]
+priority: 1
+tags: [docs, tooling, release-2-5]
 ---
 # Have the architect review new core and public surface from the full design and final diff
 
@@ -23,3 +23,9 @@ Other work needs none of this. The import boundary is pid-i732's build check.
 ## Acceptance Criteria
 
 The rule is where threads read it (CLAUDE.md or the tickets skill) and the Software architect thread has been told.
+
+## Notes
+
+**2026-12-28T12:00:42Z**
+
+Product, 2026-12-28: P1, straight after pid-tavn; it covers the rest of 2.5.0's core and public-surface work (pid-50fs, pid-fics, pid-omnu, pid-5sk5).
