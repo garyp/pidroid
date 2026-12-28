@@ -3196,6 +3196,9 @@ impl Agent {
             })?;
         }
         self.settings.extensions.delete(name, version)?;
+        if staying.is_empty() {
+            dismiss_old_style_notices(&self.settings, name);
+        }
         {
             let mut off = self
                 .settings
@@ -6150,7 +6153,10 @@ async fn hot_load(
     match load_version(settings, &parts, v).await {
         Loaded::Ok { warning } => {
             let stored = if make_active {
-                settings.extensions.set_active(name, Some(version))
+                settings
+                    .extensions
+                    .set_active(name, Some(version))
+                    .map(|()| dismiss_old_style_notices(settings, name))
             } else {
                 Ok(())
             }
@@ -6463,12 +6469,20 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
     // The reason says it all: the Inbox shows it alone.
     if reason == old_style_reason(&v.name) {
         detail["oldStyle"] = true.into();
+        // One such notice per extension, however often it is tried.
+        dismiss_old_style_notices(settings, &v.name);
     }
     if let Err(e) = settings
         .policy
         .add_notice(NoticeKind::ExtensionFailed, detail)
     {
         log::error!(target: "pidroid::agent", "extension notice: {e}");
+    }
+}
+
+fn dismiss_old_style_notices(settings: &Settings, name: &str) {
+    if let Err(e) = settings.policy.dismiss_old_style_notices(name) {
+        log::error!(target: "pidroid::agent", "dismissing the notices of {name}: {e}");
     }
 }
 

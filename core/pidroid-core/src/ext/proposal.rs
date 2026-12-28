@@ -44,6 +44,8 @@ const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
 /// Most failures a refused proposal lists (plan 2b "Caps and values").
 pub const MAX_LISTED_FAILURES: usize = 10;
+/// The first line of a card's `diff` when it is against a version of an extension that is off.
+const COMPARED_WITH_OFF: &str = "(Compared with <previous>, which is installed but off.)";
 /// The first line of a card's `diff` when the active version's files cannot be read, so every
 /// file shows as new (`<previous>` is replaced by that version).
 pub const PREVIOUS_UNREADABLE: &str =
@@ -100,7 +102,8 @@ pub struct ProposalCard {
     pub secrets: Vec<SecretCardEntry>,
     /// Each file of the snapshot with its size, in path order.
     pub files: Vec<(String, u64)>,
-    /// A unified diff against the active version's files (or of the new files, whole), at most
+    /// A unified diff against the active version's files, with none active the newest installed
+    /// version's (or of the new files, whole), at most
     /// [`MAX_DIFF_LINES`] lines of at most [`MAX_DIFF_LINE_CHARS`] characters.
     pub diff: String,
     /// How many diff lines were left out, past [`MAX_DIFF_LINES`] or [`MAX_DIFF_BYTES`]
@@ -186,6 +189,8 @@ pub fn propose(
 }
 
 /// The card of `snap` against the active version of its name in `store`, its `tests` empty.
+/// With the name turned off, the source diff is against the newest installed version, while
+/// everything it declares is listed as new: turning it on grants all of it.
 pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, String> {
     let m = snap.manifest()?;
     let previous = store
@@ -196,11 +201,26 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
     // The pin check of the previous version fails with a mismatch (its files changed since the
     // install) or with an I/O error (they could not be read). Either way there is no diff base:
     // every file shows as new, and the first line of the diff says so.
+    let off = match previous {
+        Some(_) => None,
+        None => store
+            .all_versions()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .rev()
+            .find(|v| v.name == m.name),
+    };
     let mut note = None;
     let old_files = previous
         .as_ref()
+        .or(off.as_ref())
         .and_then(|v| match store.verify(v) {
-            Ok(s) => Some(s.files),
+            Ok(s) => {
+                if off.is_some() {
+                    note = Some(COMPARED_WITH_OFF.replace("<previous>", &v.version));
+                }
+                Some(s.files)
+            }
             Err(e) => {
                 log::warn!(target: "pidroid::ext", "card of {}: {e}", m.name);
                 let line = match e {
@@ -843,7 +863,7 @@ fn edit(vfs: &Vfs, store: &ExtensionStore, caller: &Caller, json: &str) -> Resul
 /// active one. With none, the newest one turned off for being written for an older PiDroid,
 /// unless another version has passed its tests on this PiDroid: the user can turn that one on,
 /// so the extension is off by their own choice.
-fn editable(mut versions: Vec<ExtensionVersion>) -> Option<ExtensionVersion> {
+pub(crate) fn editable(mut versions: Vec<ExtensionVersion>) -> Option<ExtensionVersion> {
     if let Some(at) = versions.iter().position(|v| v.active) {
         return Some(versions.swap_remove(at));
     }

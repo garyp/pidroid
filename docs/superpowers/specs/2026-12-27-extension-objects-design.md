@@ -163,3 +163,7 @@ These replace what the sections above say where they differ.
 6. **§4.5, the 2.4.0 fixture.** A release data-dir fixture is captured from released code and installs only `greeter`,
    so the 2.4.0 sources of one extension per old form are a fixture of their own,
    `core/pidroid-core/tests/fixtures/ext/oldstyle-2.4.0/`.
+7. **§4.5, what the user sees.** A collapsed Settings row of such an extension says "Off · needs an update". Its Inbox
+   notice is one per extension, and is dismissed when a version of it is turned on or the extension is deleted. The
+   card of a version proposed while the extension is off diffs the source against the newest installed version and says
+   so; what it declares is still listed as new.

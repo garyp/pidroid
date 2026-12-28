@@ -6038,11 +6038,13 @@ impl SseDecode for crate::ui::api::types::UiExtension {
         let mut var_versions =
             <Vec<crate::ui::api::types::UiExtensionVersion>>::sse_decode(deserializer);
         let mut var_wraps = <Vec<String>>::sse_decode(deserializer);
+        let mut var_needsUpdate = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiExtension {
             name: var_name,
             active: var_active,
             versions: var_versions,
             wraps: var_wraps,
+            needs_update: var_needsUpdate,
         };
     }
 }
@@ -8273,6 +8275,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExtension {
             self.active.into_into_dart().into_dart(),
             self.versions.into_into_dart().into_dart(),
             self.wraps.into_into_dart().into_dart(),
+            self.needs_update.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11175,6 +11178,7 @@ impl SseEncode for crate::ui::api::types::UiExtension {
         <Option<String>>::sse_encode(self.active, serializer);
         <Vec<crate::ui::api::types::UiExtensionVersion>>::sse_encode(self.versions, serializer);
         <Vec<String>>::sse_encode(self.wraps, serializer);
+        <bool>::sse_encode(self.needs_update, serializer);
     }
 }
 

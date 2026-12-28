@@ -16,6 +16,7 @@ UiExtension greeter({
   name: 'greeter',
   active: active,
   wraps: wraps,
+  needsUpdate: false,
   versions: const [
     UiExtensionVersion(
       version: '1.0.0',
@@ -68,12 +69,20 @@ void main() {
         name: 'notifier',
         versions: greeter().versions.take(1).toList(),
         wraps: const [],
+        needsUpdate: false,
+      ),
+      UiExtension(
+        name: 'planner',
+        versions: greeter().versions.take(1).toList(),
+        wraps: const [],
+        needsUpdate: true,
       ),
     ]);
     expect(find.text('greeter'), findsOneWidget);
     expect(find.text('1.0.1'), findsOneWidget);
     expect(find.text('notifier'), findsOneWidget);
     expect(find.text('Off'), findsOneWidget);
+    expect(find.text('Off · needs an update'), findsOneWidget);
     // A watch event replaces the list.
     gateway.extensionsController.add([greeter(active: null)]);
     await tester.pumpAndSettle();
@@ -153,6 +162,7 @@ void main() {
     active: '1.0.0',
     versions: greeter().versions.take(1).toList(),
     wraps: const [],
+    needsUpdate: false,
   );
 
   testWidgets('one_version_has_no_version_icon', (tester) async {

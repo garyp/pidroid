@@ -184,11 +184,33 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
         read_draft(&draft(dir.path(), "plan-notes")).unwrap(),
         old("plan-notes")
     );
+    // **Use this version** says why again, leaves it editable and adds no second notice.
+    let err = within(
+        "use this version",
+        app.set_extension_active("plan-notes".into(), Some("1.0.0".into())),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains(&reason("plan-notes")), "{err}");
+    assert_eq!(edit(&app, "plan-notes").await.unwrap()["version"], "1.0.0");
+    assert!(app.extensions().await.unwrap()[0].needs_update);
+    inbox_until(&app, |i| i.notices.len() == 1).await;
     write_new_plan_notes(dir.path(), "1.1.0");
     within("propose", app.submit_text("update it", vec![]))
         .await
         .unwrap();
     let inbox = inbox_until(&app, |i| i.extensions.len() == 1).await;
+    // The card shows what changes from the version that is off.
+    let diff = &inbox.extensions[0].diff;
+    assert!(
+        diff.starts_with("(Compared with 1.0.0, which is installed but off.)\n"),
+        "{diff}"
+    );
+    assert!(
+        diff.lines()
+            .any(|l| l.starts_with("-") && l.contains("registerCommand")),
+        "{diff}"
+    );
     within(
         "approve",
         app.answer_extension_proposal(inbox.extensions[0].id.clone(), true),
@@ -198,6 +220,7 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
     let versions = versions(&app).await;
     let new = versions.iter().find(|v| v.version == "1.1.0").unwrap();
     assert!(new.active && new.load_error.is_none(), "{new:?}");
+    inbox_until(&app, |i| i.notices.is_empty()).await;
     within("the command list", async {
         while !app.commands().iter().any(|c| c.id == "plan-notes/plan") {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -212,6 +235,7 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
         .unwrap();
     let err = edit(&app, "plan-notes").await.unwrap_err();
     assert!(err.starts_with("plan-notes is turned off"), "{err}");
+    assert!(!app.extensions().await.unwrap()[0].needs_update);
     // Nor after a PiDroid update, when the newer version's tests are from an earlier build.
     app.with_agent(async |a| {
         a.extensions()
@@ -222,6 +246,19 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
     .unwrap();
     let err = edit(&app, "plan-notes").await.unwrap_err();
     assert!(err.starts_with("plan-notes is turned off"), "{err}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_an_old_style_extension_removes_its_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    installed_before_update(dir.path(), &[old("plan-notes")]);
+    let (app, _server) = running(dir.path(), vec![]).await;
+    inbox_until(&app, |i| i.notices.len() == 1).await;
+    within("delete", app.delete_extension("plan-notes".into(), None))
+        .await
+        .unwrap();
+    inbox_until(&app, |i| i.notices.is_empty()).await;
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

@@ -20,6 +20,7 @@ use pidroid_core::broker::{ApprovalAnswer, Broker, GrantScope, ManualClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{ExtTools, ExtensionStore};
 use pidroid_core::policy::PolicyStore;
+use pidroid_core::runtime::Message;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
 use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage};
@@ -1198,14 +1199,10 @@ async fn command_list_change_republishes_installed() {
     let dir = tempfile::tempdir().unwrap();
     let grower = inline(
         "grower",
-        r#"import { defineExtension } from "@earendil-works/pi-durable";
-import { registerCommand } from "pidroid:ui";
-export const E = defineExtension({ name: "grower", tools: [] });
-registerCommand("grow", {
-  description: "Adds a command",
-  handler: async () => {
-    registerCommand("grown", { description: "Added", handler: async () => {} });
-  },
+        r#"import { definePiDroidExtension } from "pidroid:extension";
+export default definePiDroidExtension({
+  name: "grower",
+  commands: { grow: { description: "Adds a command", handler: async () => {} } },
 });
 "#,
     );
@@ -1216,9 +1213,18 @@ registerCommand("grow", {
     within("installed", installed.wait_for(|l| !l.is_empty()))
         .await
         .unwrap();
-    within("run", app.run_command(FIRST, "grower/grow", ""))
-        .await
-        .unwrap();
+    installed.mark_unchanged();
+    // The runtime reports a longer list, and nothing in the store changes.
+    let grown = |name: &str| serde_json::json!({"ext": "grower", "name": name, "description": "d"});
+    let args = serde_json::json!({"commands": [grown("grow"), grown("grown")]});
+    app.with_agent(async |a| {
+        a.debug_host_call("ui_commands", Message::json(args.to_string()))
+            .await
+            .map(|_| ())
+    })
+    .await
+    .unwrap()
+    .unwrap();
     within("republished", installed.changed()).await.unwrap();
     assert_eq!(app.commands().len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();

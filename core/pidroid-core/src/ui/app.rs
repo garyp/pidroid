@@ -2061,6 +2061,17 @@ fn source_view(c: &crate::jsbuild::SourceCard, secrets: &SavedSecrets) -> UiSour
     }
 }
 
+/// Whether `name`, one of the names of `versions`, is off because it was written for an older
+/// PiDroid ([`crate::ext::proposal::editable`]).
+fn needs_update(versions: &[ExtensionVersion], name: &str) -> bool {
+    let own: Vec<_> = versions
+        .iter()
+        .filter(|v| v.name == name)
+        .cloned()
+        .collect();
+    !own.iter().any(|v| v.active) && crate::ext::proposal::editable(own).is_some()
+}
+
 /// `versions` (by name, then install order) grouped by name.
 fn extension_views(
     versions: &[ExtensionVersion],
@@ -2074,6 +2085,7 @@ fn extension_views(
                 active: None,
                 versions: Vec::new(),
                 wraps: wraps(&v.name),
+                needs_update: needs_update(versions, &v.name),
             });
         }
         let e = out.last_mut().expect("pushed above");
