@@ -28,11 +28,13 @@ export const ApprovalSignal = defineSignal({
  * `NotificationTapped.key(<key>)`; the key is a nonce only the task and the notification know, so another app that
  * forges the launch intent cannot wake it. `at` is when the tap reached the runtime.
  */
-export const NotificationTapped = defineSignal({
-  name: "pidroid.notification-tapped",
-  version: 1,
-  schema: obj({ at: num() }),
-});
+export const NotificationTapped = Object.freeze(
+  defineSignal({
+    name: "pidroid.notification-tapped",
+    version: 1,
+    schema: obj({ at: num() }),
+  }),
+);
 
 /** What a declaration reads to name things on a card: committed documents, under the gate's context. */
 export type CardReader = { api: Pick<DocumentReader, "snapshot">; context: Context };
