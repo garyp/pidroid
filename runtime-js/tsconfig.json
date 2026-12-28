@@ -3,7 +3,7 @@
     "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2023", "ES2024.String"],
+    "lib": ["ES2023", "ES2024.String", "ES2024.ArrayBuffer"],
     "types": [],
     "strict": true,
     "noEmit": true,

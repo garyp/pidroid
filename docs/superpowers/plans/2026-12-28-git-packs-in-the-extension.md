@@ -158,7 +158,9 @@ export function crc32(data: Uint8Array, start?: number, end?: number, seed?: num
 runtime-js/src/builtins/git/
   index.ts       the tool: options, refusals, which path a command takes
   pace.ts        Pace, Turns
-  files.ts       must, Pages (cached range reads), Output (buffered writes)
+  files.ts       must, Pages (cached range reads), Output (buffered writes; whole in /shared)
+  entries.ts     a pack entry's header, and inflating its data
+  sort.ts        sorting object ids in pieces
   delta.ts       delta application in memory and through files
   receive.ts     receivePack: scan, resolve deltas, write the .idx
   objects.ts     ObjectStore: find, read, stream, expand, over packs and loose objects
@@ -200,7 +202,7 @@ bundle, the conversations and every other extension. What the budget pays for, a
 
 | Part | At 1,500,000 objects |
 |---|---|
-| Tables: 37 bytes an object while receiving, 49 while resolving deltas, 45 while sorting | 70 MiB |
+| Tables: 37 bytes an object while receiving, 49 while resolving deltas, 45 while sorting; up to 73 where deltas name their bases by id, and then fewer bases are held | 70 MiB |
 | Page cache of the pack | 8 MiB |
 | One delta and one result, each up to `IN_MEMORY` = 8 MiB | 16 MiB |
 | Bases held for later deltas: what is left, at most 48 MiB | 34 MiB |
@@ -419,7 +421,7 @@ crc32_goes_on_from_a_seed                // "123456789" == 0xcbf43926, whole and
 
 ### Task 3: Receive and index a pack
 
-**Files:** Create `pace.ts`, `files.ts`, `delta.ts`, `receive.ts` in `runtime-js/src/builtins/git/`;
+**Files:** Create `pace.ts`, `files.ts`, `entries.ts`, `sort.ts`, `delta.ts`, `receive.ts` in `runtime-js/src/builtins/git/`;
 `runtime-js/test/git-receive.test.mjs`; `runtime-js/test/packs.mjs` (builds packs by hand; start from the spike's
 `tools/hostile.mjs`).
 
@@ -433,7 +435,10 @@ function largeJob<T>(signal: AbortSignal, job: () => Promise<T>, waiting: () => 
 function must<T>(r: Result<T, FileError>): T
 class Pages { static open(env, path, context, page: number, pages: number): Promise<Pages>; size: number;
   peek(at: number, end: number): Uint8Array | undefined; read(at: number, end: number): Promise<Uint8Array>; close(): Promise<void> }
-class Output { constructor(env, path: string, context, whole?: boolean); size: number; add(b: Uint8Array): Promise<void> | undefined; finish(): Promise<void> }
+class Output { constructor(env, path: string, context, tooLarge?: string); path: string; size: number;
+  readonly whole: boolean; add(b: Uint8Array): Promise<void> | undefined; finish(path?: string): Promise<void> }      // whole in /shared
+class TooLarge extends Error {}                                                                     // a refusal by size
+function isStorageFull(e: unknown): boolean; function sizeText(bytes: number): string; function isShared(path: string): boolean
 class PackError extends Error {}
 type Progress = (phase: string, loaded: number, total?: number) => void
 type Base = (oid: string) => Promise<{ type: string; bytes: Uint8Array } | undefined>              // for a thin pack
@@ -443,7 +448,7 @@ function receivePack(env, context, gitdir: string, source: AsyncIterator<Uint8Ar
 
 Push `pace.ts` and `files.ts` first; Task 6 uses them.
 
-- [ ] Failing tests, each comparing with `git index-pack` or `git verify-pack` where real git takes the pack:
+- [x] Failing tests, each comparing with `git index-pack` or `git verify-pack` where real git takes the pack:
 
 ```js
 "the_index_is_the_one_git_writes"             // no deltas; ofs-deltas; ref-deltas (git pack-objects --no-delta-base-offset); byte for byte
@@ -462,10 +467,10 @@ Push `pace.ts` and `files.ts` first; Task 6 uses them.
 "stale_temporary_files_go"                     // tmp_pack_x 2 hours old goes, one 1 minute old stays
 ```
 
-- [ ] Run `node --test test/git-receive.test.mjs`. Expected: FAIL.
-- [ ] Implement from the spike's `pack.ts`, with section 3's sort, checks, names and limits. A ref-delta's base is found
+- [x] Run `node --test test/git-receive.test.mjs`. Expected: FAIL.
+- [x] Implement from the spike's `pack.ts`, with section 3's sort, checks, names and limits. A ref-delta's base is found
   after the scan through the sorted names of the whole objects, again as each delta is named.
-- [ ] Run. Expected: PASS. Commit `Receive and index git packs in the git extension (pid-5sk5)`.
+- [x] Run. Expected: PASS. Commit `Receive and index git packs in the git extension (pid-5sk5)`.
 
 ### Task 4: Object store, isomorphic-git hooks, fetch
 

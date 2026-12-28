@@ -47,6 +47,8 @@ class NativeInflater {
   reset() {
     if (this.#closed) throw new TypeError("closed");
     inflate.inflateReset(this.#z);
+    // pako's reset forgets the size of its window but not the window, and then uses it as one of no size.
+    this.#z.state.window = null;
     this.done = false;
     this.used = 0;
     this.#bad = undefined;
