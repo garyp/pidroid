@@ -22,7 +22,8 @@ export interface GitProgress {
 }
 
 export interface CheckoutOptions {
-  /** Overwrite the user's changes to files the commit has too. Files git does not track stay. */
+  /** Overwrite the user's changes, and untracked files where the commit has something. Other untracked files stay,
+   * unless `filepaths` names one. */
   force?: boolean;
   /** Only these paths, relative to the work folder, and what is below them. */
   filepaths?: string[];
@@ -119,7 +120,8 @@ export function bind(ext: string): {
   /**
    * Makes the work folder `dir` and the index of `gitdir` what `commit` (its full id) holds, and moves no ref. Without
    * `force`, changes of the user's that it would overwrite reject with `conflict` and nothing is changed. `skipped`
-   * names what cannot be on Android (symbolic links and submodules).
+   * names what is in the index only, since the storage or PiDroid cannot hold a file of its name. A symbolic link
+   * becomes a file with its target as text, and a submodule an empty folder.
    */
   checkout(
     dir: string,

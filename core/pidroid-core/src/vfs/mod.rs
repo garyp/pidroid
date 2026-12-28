@@ -56,7 +56,7 @@ use serde_json::{json, Value};
 use crate::boundary::Bufs;
 use crate::broker::capability::{FsOp, Mode, Mount};
 use crate::broker::Request;
-use crate::broker::{ApprovalId, AskPass, Broker, CardExtras, ABORTED_BEFORE_ANSWER};
+use crate::broker::{AbortWatch, ApprovalId, AskPass, Broker, CardExtras, ABORTED_BEFORE_ANSWER};
 use crate::datadir::DataDir;
 use crate::host_args::{self, lenient, safe_uint};
 use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
@@ -663,9 +663,23 @@ where
     S: Send + 'static,
     T: Send + 'static,
 {
+    run_asking_watching(broker, broker.watch_abort(abort), state, attempt).await
+}
+
+/// [`run_asking`] for a host call of several steps, whose one switch `aborted` watches
+/// ([`Broker::abort_watch`]). An abort during the last attempt is the caller's to notice.
+pub(crate) async fn run_asking_watching<S, T>(
+    broker: &Arc<Broker>,
+    mut aborted: AbortWatch,
+    state: S,
+    attempt: impl Fn(&mut S) -> Result<T, FsError> + Clone + Send + 'static,
+) -> Result<T, FsError>
+where
+    S: Send + 'static,
+    T: Send + 'static,
+{
     let mut state = state;
     let mut asked: Vec<String> = Vec::new();
-    let mut aborted = broker.watch_abort(abort);
     loop {
         if aborted.is_aborted() {
             return Err(FsError::permission_denied(format!(

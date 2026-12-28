@@ -48,6 +48,8 @@ const MAX_LISTING: u64 = 64 << 20;
 /// The most files and folders in one commit. A small pack can describe more than any memory holds, by naming the same
 /// folder again and again.
 const MAX_PATHS: usize = 1_000_000;
+/// The most memory the paths of one commit take: a long folder name counts again for every file below it.
+const MAX_PATH_BYTES: usize = 128 << 20;
 /// The longest path. The file system takes no longer one.
 const MAX_PATH: usize = 4096;
 /// Files take up whole blocks.
@@ -134,6 +136,7 @@ pub fn checkout(
         index_written: written,
         seen: 0,
         wanted: 0,
+        path_bytes: 0,
         conflicts: BTreeSet::new(),
         entries: BTreeMap::new(),
         removals: Vec::new(),
@@ -387,6 +390,8 @@ struct Plan<'a> {
     /// Names looked at, and those of them the commit has.
     seen: u64,
     wanted: usize,
+    /// What the paths of the commit take.
+    path_bytes: usize,
     conflicts: BTreeSet<BString>,
     /// The index entries that change; `None` for one that goes.
     entries: BTreeMap<BString, Option<Entry>>,
@@ -430,6 +435,15 @@ impl Plan<'_> {
                 path.extend_from_slice(&name);
                 if path.len() > MAX_PATH {
                     return bad("a path in the repository is too long");
+                }
+                if child.want.is_some() {
+                    self.path_bytes += path.len();
+                }
+                if self.path_bytes > MAX_PATH_BYTES {
+                    return bad(format!(
+                        "the paths in this commit take more than {} MiB, which is too much to check out",
+                        MAX_PATH_BYTES >> 20
+                    ));
                 }
                 folders.extend(self.child(path, child, &folder)?);
             }
