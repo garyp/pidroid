@@ -1,5 +1,8 @@
 # Clone any git repository that fits in storage: design and plan
 
+**Superseded** by [Git packs in the extension](2026-12-28-git-packs-in-the-extension.md). The Rust engine here is only a
+fallback and is not merged.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or
 > superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax.
 
