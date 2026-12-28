@@ -27,8 +27,12 @@ The source for this section is the
   has special knowledge of it. (OD-35)
 - The core stays lean: a small set of primitives, with the rest built on them as self-contained units. Code that needs
   private functions is core, not an extension. (OD-35)
-- A new feature is expected to be mostly an extension that builds on what the core already has. (Owner, 2026-12-28,
-  reviewing the 2.4.0 changelog)
+- One example of what is expected of a new feature, said of asking the user questions: "I was expecting this
+  functionality to mostly require only a new extension and build on what already exists in the core." (Owner,
+  2026-12-28)
+- A PiDroid extension is a separate object, made by a define function and registered explicitly by the harness, not by
+  top-level calls with side effects. (Owner, 2026-12-26, pid-jlvo. This is later than OD-21's "no wrapper SDK around
+  `defineExtension`" and wins on that point.)
 - Extensions should handle their own permissions, and the core holds no extension-specific code. (Owner, 2026-12-27,
   pid-2qwm; OD-35)
 
