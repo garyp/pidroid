@@ -3,6 +3,7 @@
 // them is bounded here. `truncated`: entries of a list were left out and cannot be paged. `cut`: a string was
 // shortened.
 import { arr, bool, int, lit, obj, opt, str, union, type Static } from "@earendil-works/pi-schema";
+import { STATED_PRIORITY, type View } from "./lib/graph.ts";
 
 /** Entries of a top-level list. */
 const MAX_ROWS = 500;
@@ -27,7 +28,7 @@ const view = () =>
     name: opt(str({ description: "The ticket file's name without .md." })),
     status: str(),
     title: str(),
-    priority: str(),
+    priority: opt(int({ description: "Absent when the file states no integer priority." })),
     type: str(),
     assignee: str(),
     tags: arr(str()),
@@ -108,6 +109,14 @@ export function boundedRow<T>(row: object): T {
     } else out[key] = v;
   }
   return { ...out, ...(cut ? { cut } : {}), ...(truncated ? { truncated } : {}) } as T;
+}
+
+/** A ticket's row as a script gets it: `priority` is the number the file states, if it states an integer. */
+export function scriptView({ priority: _, ...view }: View): object {
+  const stated = view[STATED_PRIORITY];
+  const n = stated !== undefined && /^[+-]?\d+$/.test(stated) ? Number(stated) : undefined;
+  // `|| 0` turns -0, which JSON does not keep, into 0.
+  return Number.isSafeInteger(n) ? { ...view, priority: n! || 0 } : view;
 }
 
 /** Caps the lists of one value, which share its byte budget with `held`, a row the value holds outside them. */

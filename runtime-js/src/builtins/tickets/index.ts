@@ -21,7 +21,7 @@ import { TicketError, resolve } from "./lib/ids.ts";
 import { blockedText, closedText, listText, readyText, skippedLines } from "./lib/render.ts";
 import { TicketStore, type TicketFs } from "./lib/store.ts";
 import type { View } from "./lib/graph.ts";
-import { boundedRow, boundedText, listOutput, rowBudget, showOutput, type ListOutput, type ShowOutput } from "./structured.ts";
+import { boundedRow, boundedText, listOutput, rowBudget, scriptView, showOutput, type ListOutput, type ShowOutput } from "./structured.ts";
 
 /** The ticket library's file interface over `env`; every call runs under `context`. */
 function envFiles(env: ExecutionEnv, context: Context): TicketFs {
@@ -125,7 +125,7 @@ function jsonRows(rows: unknown[], skipped: Listing["skipped"]): string {
 /** A listing as a script gets it. `left` says that rows are missing before the caps apply. */
 function listValue(key: "tickets" | "cycles", rows: readonly object[], skipped: Listing["skipped"], left: boolean): ListOutput {
   const budget = rowBudget();
-  const listed = budget.take(rows);
+  const listed = budget.take(key === "tickets" ? (rows as View[]).map(scriptView) : rows);
   const files = budget.take<ListOutput["skipped"][number]>(skippedEntries(skipped));
   return { [key]: listed, skipped: files, truncated: left || budget.truncated };
 }
@@ -149,7 +149,7 @@ const listTool = defineTool({
     "they read; `closed` reads only the most recently changed files). Filters: `status` " +
     "(list only), `tag`, `type`, `parent` (a ticket id), `assignee`; `limit` caps the rows. The result is tk's text rows " +
     "(`<id> [status] - title`), or, with `json: true`, JSON `{\"tickets\": [rows], \"skipped\": [{\"file\", \"reason\"}]}`. Read the repository's `.agents/skills/tickets/SKILL.md` " +
-    "first, if it has one, for its conventions.",
+    "first, if it has one, for its conventions. In code mode, a string marked `cut` was shortened; never write back a cut body.",
   parameters: obj({
     dir: str({ description: "The repository's folder (the one that holds `.tickets/`)." }),
     view: opt(str({ description: "list (default), ready, blocked, closed or cycles." })),
@@ -215,7 +215,7 @@ const showTool = defineTool({
     "blocks it, what it blocks, its children and its linked tickets. `id` is the ticket's id or a unique part of it. " +
     "With `tree`, show the tree of dependencies below the ticket instead: `deps` (each ticket once) or `full` (every " +
     "path). With `body: true`, return only the Markdown under the `# Title` line, exactly what `ticket_write` `set` " +
-    "with `body` replaces: read it, edit it and write it back.",
+    "with `body` replaces: read it, edit it and write it back. In code mode, a string marked `cut` was shortened; never write back a cut body.",
   parameters: obj({
     dir: str({ description: "The repository's folder (the one that holds `.tickets/`)." }),
     id: str({ description: "A ticket id or a unique part of one." }),
@@ -234,7 +234,7 @@ const showTool = defineTool({
       }
       if (input.tree === undefined) {
         const shown = await cmd.show(store, input.id);
-        const ticket = boundedRow<Extract<ShowOutput, { mode: "ticket" }>["ticket"]>(shown.ticket);
+        const ticket = boundedRow<Extract<ShowOutput, { mode: "ticket" }>["ticket"]>(scriptView(shown.ticket));
         const budget = rowBudget(ticket);
         const bounded = boundedText(shown.text);
         const value: ShowOutput = {

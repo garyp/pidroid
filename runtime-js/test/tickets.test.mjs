@@ -295,7 +295,7 @@ function seed(dir, files) {
 /** A ticket file: `front` are the frontmatter lines after `id`. */
 const file = (id, title, front = ["status: open"], body = "") => `---\nid: ${id}\n${front.join("\n")}\n---\n# ${title}\n${body}`;
 const view = (id, title, extra = {}) => ({
-  id, name: id, status: "open", title, priority: "2", type: "", assignee: "", tags: [], deps: [], links: [], parent: "", created: "", ...extra,
+  id, name: id, status: "open", title, type: "", assignee: "", tags: [], deps: [], links: [], parent: "", created: "", ...extra,
 });
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
 /** The size of `value` in the reply to a script, which holds its JSON as a string. */
@@ -311,7 +311,7 @@ test("list_gives_a_script_the_rows_of_every_view_whether_or_not_json_is_asked", 
     "bad-1": "---\nid: bad-1\nowner: me: there\n---\n# Broken\n",
   });
   const a = view("a-1", "Alpha");
-  const b = view("b-1", "Beta", { priority: "1", deps: ["a-1"], tags: ["x", "y"] });
+  const b = view("b-1", "Beta", { priority: 1, deps: ["a-1"], tags: ["x", "y"] });
   const plain = await list(dir);
   assert.ok(plain.text.startsWith("a-1      [open] - Alpha\nb-1      [open] - Beta <- [a-1]\nSkipped .tickets/bad-1.md: "), plain.text);
   const { skipped, ...rest } = plain.structured;
@@ -319,7 +319,12 @@ test("list_gives_a_script_the_rows_of_every_view_whether_or_not_json_is_asked", 
   assert.deepEqual(skipped.map(s => s.file), [".tickets/bad-1.md"]);
   assert.match(skipped[0].reason, /^malformed frontmatter: /);
   const json = await list(dir, { json: true });
-  assert.equal(json.text, JSON.stringify({ tickets: [a, b], skipped }));
+  // The JSON text keeps tk's text priority, with 2 for a ticket that states none.
+  const asText = (row, priority) => {
+    const { id, name, status, title, type, assignee, tags, deps, links, parent, created } = row;
+    return { id, name, status, title, priority, type, assignee, tags, deps, links, parent, created };
+  };
+  assert.equal(json.text, JSON.stringify({ tickets: [asText(a, "2"), asText(b, "1")], skipped }));
   assert.deepEqual(json.structured, plain.structured);
   assert.deepEqual((await list(dir, { view: "blocked" })).structured.tickets, [{ ...b, blockedBy: ["a-1"] }]);
   assert.deepEqual((await list(dir, { view: "ready" })).structured.tickets, [a]);
@@ -426,6 +431,39 @@ test("show_gives_a_script_the_ticket_the_tree_or_the_body_by_mode", async () => 
   const body = await show(dir, "b-1", { body: true });
   assert.deepEqual(body.structured, { mode: "body", body: "The body.", cut: false });
   assert.equal(body.text, "The body.");
+});
+
+test("priority_is_a_number_for_a_script_and_is_omitted_unless_the_file_states_an_integer", async () => {
+  const dir = "/files/s-priority";
+  const stated = { "p-0": "0", "p-1": "1", "p-7": "7", "p-frac": "1.5", "p-word": "high", "p-empty": "", "p-list": "[1]" };
+  const files = { "p-none": file("p-none", "None") };
+  for (const [id, priority] of Object.entries(stated)) files[id] = file(id, "T", ["status: open", `priority: ${priority}`, "tags: [ui]"]);
+  files["p-dep"] = file("p-dep", "Dep", ["status: open", "priority: 1", "deps: [p-0]"]);
+  seed(dir, files);
+  const numbers = { "p-0": 0, "p-1": 1, "p-7": 7, "p-dep": 1 };
+  const priorities = rows => Object.fromEntries(rows.filter(r => "priority" in r).map(r => [r.id, r.priority]));
+  for (const viewName of ["list", "ready", "blocked"]) {
+    const rows = (await list(dir, { view: viewName })).structured.tickets;
+    const expected = Object.fromEntries(rows.filter(r => r.id in numbers).map(r => [r.id, numbers[r.id]]));
+    assert.deepEqual(priorities(rows), expected, viewName);
+  }
+  for (const id of [...Object.keys(files), "p-none"]) {
+    assert.equal((await show(dir, id)).structured.ticket.priority, numbers[id], id);
+  }
+  // A file without an id line is shown though it is not listed.
+  seed(dir, { "p-noid": "---\nstatus: open\npriority: 3\n---\n# No id\n" });
+  assert.equal((await show(dir, "p-noid")).structured.ticket.priority, 3);
+  const out = await script(`
+    const { tickets } = await tools.ticket_list({ dir: "${dir}" });
+    text("urgent " + tickets.filter(t => t.priority <= 1 && t.tags.includes("ui")).map(t => t.id).join(","));
+  `);
+  assert.match(out, /urgent p-0,p-1$/m);
+});
+
+test("descriptions_say_that_a_cut_string_was_shortened_and_a_cut_body_is_not_written_back", () => {
+  for (const name of ["ticket_list", "ticket_show"]) {
+    assert.match(tools[name].description, /In code mode, a string marked `cut` was shortened; never write back a cut body\./, name);
+  }
 });
 
 test("odd_frontmatter_still_matches_the_schema", async () => {
