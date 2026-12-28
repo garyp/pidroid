@@ -10,8 +10,10 @@ use crate::ui::api::{run, UiError};
 /// Answers approval `id`: allow or deny, for `scope`. With `allow`, `reach` says what it
 /// covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
 /// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
-/// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`). A
-/// deny ignores `reach`. A second answer is `already_answered`, which the UI treats as done.
+/// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`).
+/// With [`UiReach::Wider`], on a card whose extension offers a wider scope, `allow` or deny
+/// takes that scope ([`ApprovalAnswer::AllowWider`], [`ApprovalAnswer::DenyWider`]; `invalid`
+/// for Once or on a card without one). A deny ignores any other `reach`. A second answer is `already_answered`, which the UI treats as done.
 pub async fn answer_approval(
     id: String,
     allow: bool,
@@ -46,6 +48,8 @@ pub fn answer_of(allow: bool, scope: UiScope, reach: UiReach) -> ApprovalAnswer 
         (true, UiReach::Page) => ApprovalAnswer::Allow(scope.into()),
         (true, UiReach::Site) => ApprovalAnswer::AllowSite(scope.into()),
         (true, UiReach::SiteAndSubdomains) => ApprovalAnswer::AllowSubdomains(scope.into()),
+        (true, UiReach::Wider) => ApprovalAnswer::AllowWider(scope.into()),
+        (false, UiReach::Wider) => ApprovalAnswer::DenyWider(scope.into()),
         (false, _) => ApprovalAnswer::Deny(scope.into()),
     }
 }
@@ -81,6 +85,16 @@ mod tests {
                 false,
                 UiReach::Page,
                 ApprovalAnswer::Deny(GrantScope::OneHour),
+            ),
+            (
+                true,
+                UiReach::Wider,
+                ApprovalAnswer::AllowWider(GrantScope::OneHour),
+            ),
+            (
+                false,
+                UiReach::Wider,
+                ApprovalAnswer::DenyWider(GrantScope::OneHour),
             ),
         ];
         assert_eq!(

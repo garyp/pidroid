@@ -4428,6 +4428,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiWider dco_decode_box_autoadd_ui_wider(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ui_wider(raw);
+  }
+
+  @protected
   double dco_decode_f_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as double;
@@ -4850,6 +4856,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiWider? dco_decode_opt_box_autoadd_ui_wider(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_ui_wider(raw);
+  }
+
+  @protected
   List<UiCustomModel>? dco_decode_opt_list_ui_custom_model(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_ui_custom_model(raw);
@@ -4919,8 +4931,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 27)
-      throw Exception('unexpected arr length: expect 27 but see ${arr.length}');
+    if (arr.length != 26)
+      throw Exception('unexpected arr length: expect 26 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
@@ -4943,12 +4955,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       usesKeys: dco_decode_list_String(arr[18]),
       keysNote: dco_decode_opt_String(arr[19]),
       lastingNote: dco_decode_opt_String(arr[20]),
-      denyNote: dco_decode_opt_String(arr[21]),
-      toolSays: dco_decode_opt_box_autoadd_ui_tool_says(arr[22]),
-      choicesTitle: dco_decode_opt_String(arr[23]),
-      choices: dco_decode_list_ui_choice(arr[24]),
-      covered: dco_decode_list_ui_covered(arr[25]),
-      maxPick: dco_decode_i_64(arr[26]),
+      toolSays: dco_decode_opt_box_autoadd_ui_tool_says(arr[21]),
+      choicesTitle: dco_decode_opt_String(arr[22]),
+      choices: dco_decode_list_ui_choice(arr[23]),
+      covered: dco_decode_list_ui_covered(arr[24]),
+      maxPick: dco_decode_i_64(arr[25]),
     );
   }
 
@@ -6268,12 +6279,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiToolSays dco_decode_ui_tool_says(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return UiToolSays(
       title: dco_decode_String(arr[0]),
       rows: dco_decode_list_ui_field(arr[1]),
       covers: dco_decode_opt_String(arr[2]),
+      wider: dco_decode_opt_box_autoadd_ui_wider(arr[3]),
     );
   }
 
@@ -6315,6 +6327,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiWaitingState dco_decode_ui_waiting_state(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return UiWaitingState.values[raw as int];
+  }
+
+  @protected
+  UiWider dco_decode_ui_wider(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return UiWider(
+      name: dco_decode_String(arr[0]),
+      covers: dco_decode_String(arr[1]),
+    );
   }
 
   @protected
@@ -6613,6 +6637,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiToolSays sse_decode_box_autoadd_ui_tool_says(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_ui_tool_says(deserializer));
+  }
+
+  @protected
+  UiWider sse_decode_box_autoadd_ui_wider(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ui_wider(deserializer));
   }
 
   @protected
@@ -7489,6 +7519,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiWider? sse_decode_opt_box_autoadd_ui_wider(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_ui_wider(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   List<UiCustomModel>? sse_decode_opt_list_ui_custom_model(
     SseDeserializer deserializer,
   ) {
@@ -7587,7 +7628,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_usesKeys = sse_decode_list_String(deserializer);
     var var_keysNote = sse_decode_opt_String(deserializer);
     var var_lastingNote = sse_decode_opt_String(deserializer);
-    var var_denyNote = sse_decode_opt_String(deserializer);
     var var_toolSays = sse_decode_opt_box_autoadd_ui_tool_says(deserializer);
     var var_choicesTitle = sse_decode_opt_String(deserializer);
     var var_choices = sse_decode_list_ui_choice(deserializer);
@@ -7615,7 +7655,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       usesKeys: var_usesKeys,
       keysNote: var_keysNote,
       lastingNote: var_lastingNote,
-      denyNote: var_denyNote,
       toolSays: var_toolSays,
       choicesTitle: var_choicesTitle,
       choices: var_choices,
@@ -9152,7 +9191,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_title = sse_decode_String(deserializer);
     var var_rows = sse_decode_list_ui_field(deserializer);
     var var_covers = sse_decode_opt_String(deserializer);
-    return UiToolSays(title: var_title, rows: var_rows, covers: var_covers);
+    var var_wider = sse_decode_opt_box_autoadd_ui_wider(deserializer);
+    return UiToolSays(
+      title: var_title,
+      rows: var_rows,
+      covers: var_covers,
+      wider: var_wider,
+    );
   }
 
   @protected
@@ -9202,6 +9247,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return UiWaitingState.values[inner];
+  }
+
+  @protected
+  UiWider sse_decode_ui_wider(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_name = sse_decode_String(deserializer);
+    var var_covers = sse_decode_String(deserializer);
+    return UiWider(name: var_name, covers: var_covers);
   }
 
   @protected
@@ -9652,6 +9705,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_ui_tool_says(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_ui_wider(UiWider self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ui_wider(self, serializer);
   }
 
   @protected
@@ -10457,6 +10516,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_wider(
+    UiWider? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_ui_wider(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_list_ui_custom_model(
     List<UiCustomModel>? self,
     SseSerializer serializer,
@@ -10547,7 +10619,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_String(self.usesKeys, serializer);
     sse_encode_opt_String(self.keysNote, serializer);
     sse_encode_opt_String(self.lastingNote, serializer);
-    sse_encode_opt_String(self.denyNote, serializer);
     sse_encode_opt_box_autoadd_ui_tool_says(self.toolSays, serializer);
     sse_encode_opt_String(self.choicesTitle, serializer);
     sse_encode_list_ui_choice(self.choices, serializer);
@@ -11603,6 +11674,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.title, serializer);
     sse_encode_list_ui_field(self.rows, serializer);
     sse_encode_opt_String(self.covers, serializer);
+    sse_encode_opt_box_autoadd_ui_wider(self.wider, serializer);
   }
 
   @protected
@@ -11636,6 +11708,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_wider(UiWider self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.covers, serializer);
   }
 
   @protected

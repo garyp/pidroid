@@ -1,6 +1,6 @@
 ---
 id: pid-50fs
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T10:34:21Z

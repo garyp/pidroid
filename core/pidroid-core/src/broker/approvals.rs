@@ -2455,6 +2455,14 @@ mod tests {
             ("name", json!("")),
             ("name", json!("n".repeat(41))),
             ("name", json!("a\nb")),
+            // The name completes "Allow …", so it cannot read as one of PiDroid's buttons.
+            ("name", json!("this one")),
+            ("name", json!("once")),
+            ("name", json!("All items")),
+            ("name", json!("allitems")),
+            ("name", json!("all")),
+            ("name", json!("all ")),
+            ("name", json!("all  \u{3164}")),
             ("covers", json!("c".repeat(201))),
             ("listed", json!("l".repeat(201))),
             ("extra", json!("x")),
@@ -2485,7 +2493,7 @@ mod tests {
         // Any parent, not only the nearest.
         let mut deep = own("read", "/ext/demo/a/b/c", "x");
         deep["args"]["card"]["wider"] =
-            json!({"path": "/ext/demo/a", "name": "n", "covers": "c", "listed": "l"});
+            json!({"path": "/ext/demo/a", "name": "all n", "covers": "c", "listed": "l"});
         assert_eq!(check(&b, "d", "demo_tool", deep)["verdict"], "ask");
     }
 

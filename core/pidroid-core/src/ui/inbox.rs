@@ -11,7 +11,7 @@ use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request}
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{
-    UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays,
+    UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays, UiWider,
 };
 
 /// A scheduled run's card and notification when no model provider could take it.
@@ -464,6 +464,12 @@ const LASTING_FOLDER_READ_NOTE: &str =
 /// What a lasting answer on the card of extension `ext`'s own permission reaches, in Rust's
 /// words, whatever the extension's own say.
 fn ext_note(req: &Request, ext: &str) -> String {
+    // Such a card has no address, and two scopes: the note is about the narrower one.
+    if req.card().is_some_and(|c| c.wider.is_some()) {
+        return "A lasting answer for this one applies whenever this same item is asked for again. \
+                You can remove it in Settings."
+            .into();
+    }
     let plain = req.lets_run();
     // The permission is kept on the address's path alone: neither the query nor the method pins it.
     let at = plain
@@ -490,6 +496,10 @@ fn tool_says(req: &Request) -> Option<UiToolSays> {
             .map(|(name, value)| UiField { name, value })
             .collect(),
         covers: card.covers.map(|c| quoted(&c)),
+        wider: card.wider.map(|w| UiWider {
+            name: w.name,
+            covers: quoted(&w.covers),
+        }),
     })
 }
 
@@ -565,7 +575,6 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
         lasting_note: lasting_note(p),
-        deny_note: None,
         tool_says: tool_says(&p.request),
         choices_title: p.picker.as_ref().map(|k| k.title.clone()),
         choices: p.picker.as_ref().map_or_else(Vec::new, |k| {

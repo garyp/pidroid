@@ -49,7 +49,8 @@ pub struct ExtCard {
 pub struct Wider {
     /// A parent of the request's path.
     pub path: ResourcePath,
-    /// Completes "Allow …": "all past conversations".
+    /// Completes "Allow …": "all past conversations". Starts with "all ", so that no button
+    /// with it reads as one of PiDroid's own.
     pub name: String,
     pub covers: String,
     /// As [`ExtCard::listed`].
@@ -76,14 +77,17 @@ fn bad(msg: impl Into<String>) -> RequestError {
 /// Characters that draw as nothing without being spaces or format characters.
 const BLANK: [char; 5] = ['\u{115f}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{ffa0}'];
 
+/// Whether `s` is only spaces and characters that draw as nothing.
+fn blank(s: &str) -> bool {
+    s.chars().all(|c| c.is_whitespace() || BLANK.contains(&c))
+}
+
 /// `v` as text a card can show: 1 to `max` characters, not all spaces or blanks, none of them
 /// [card-unsafe](card_unsafe).
 fn text(what: &str, v: Option<&Value>, max: usize) -> Result<String, RequestError> {
     v.and_then(Value::as_str)
         .filter(|s| {
-            (1..=max).contains(&s.chars().count())
-                && !s.chars().all(|c| c.is_whitespace() || BLANK.contains(&c))
-                && !s.chars().any(card_unsafe)
+            (1..=max).contains(&s.chars().count()) && !blank(s) && !s.chars().any(card_unsafe)
         })
         .map(str::to_owned)
         .ok_or_else(|| {
@@ -140,9 +144,15 @@ impl Wider {
                     "a permission's wider scope is a path above {at}, which has no address"
                 ))
             })?;
+        let name = text("wider name", m.get("name"), MAX_WIDER_NAME)?;
+        if name.strip_prefix("all ").is_none_or(blank) {
+            return Err(bad(
+                "a permission's wider name is \"all \" and what it covers",
+            ));
+        }
         Ok(Self {
             path,
-            name: text("wider name", m.get("name"), MAX_WIDER_NAME)?,
+            name,
             covers: text("wider covers", m.get("covers"), MAX_COVERS)?,
             listed: text("wider listed", m.get("listed"), MAX_LISTED)?,
         })

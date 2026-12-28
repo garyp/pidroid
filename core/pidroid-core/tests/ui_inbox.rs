@@ -1186,7 +1186,7 @@ async fn an_own_permissions_card_keeps_the_extensions_words_apart() {
              things, even if the details above differ. You can remove it in Settings."
         )
     );
-    assert_eq!(net.deny_note, None);
+    assert_eq!(says.wider, None);
     let bare = card("bare");
     assert_eq!(bare.what, "git wants to use a permission defined by git");
     assert_eq!(bare.what_host, None);
@@ -1198,7 +1198,6 @@ async fn an_own_permissions_card_keeps_the_extensions_words_apart() {
              differ. You can remove it in Settings."
         )
     );
-    assert_eq!(bare.deny_note, None);
     for card in [&net, &bare] {
         assert!(!format!("{card:?}").contains("/ext"), "{card:?}");
     }
@@ -1223,6 +1222,56 @@ async fn an_own_permissions_card_keeps_the_extensions_words_apart() {
             "git: \u{201c}Wipe every item\u{201d}",
         ]
     );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A card with a wider scope carries its name and words, and the wider answer is stored on the
+/// wider path, listed in Settings under the wider line.
+#[tokio::test]
+async fn a_wider_scope_reaches_the_card_and_settings() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    app.with_agent(async |a| {
+        let request = json!({"verb": "read", "path": "/ext/git/items/1", "args": {"card": {
+            "title": "Read an item",
+            "rows": [["item", "1"]],
+            "listed": "Read item 1",
+            "wider": {
+                "path": "/ext/git/items",
+                "name": "all items",
+                "covers": "Every item, not just this one.",
+                "listed": "Read all items",
+            },
+        }}});
+        let v = common::gate_as(a, "t1", "git", json!([request])).await;
+        assert_eq!(v["verdict"], "ask", "{v}");
+    })
+    .await
+    .unwrap();
+    let card = one_approval(&app).await.approvals[0].clone();
+    let wider = card.tool_says.clone().unwrap().wider.unwrap();
+    assert_eq!(wider.name, "all items");
+    assert_eq!(
+        wider.covers,
+        "\u{201c}Every item, not just this one.\u{201d}"
+    );
+    assert!(!format!("{card:?}").contains("/ext"), "{card:?}");
+    assert_eq!(
+        card.lasting_note.as_deref(),
+        Some(
+            "A lasting answer for this one applies whenever this same item is asked for again. \
+             You can remove it in Settings."
+        )
+    );
+    app.answer_approval(&card.id, ApprovalAnswer::AllowWider(GrantScope::Always))
+        .await
+        .unwrap();
+    let grants = app.grants().await.unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].path, "/ext/git/items");
+    assert_eq!(grants[0].matching, "prefix");
+    assert_eq!(grants[0].sentence, "git: \u{201c}Read all items\u{201d}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

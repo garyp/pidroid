@@ -15,8 +15,10 @@ import 'types.dart';
 /// Answers approval `id`: allow or deny, for `scope`. With `allow`, `reach` says what it
 /// covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
 /// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
-/// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`). A
-/// deny ignores `reach`. A second answer is `already_answered`, which the UI treats as done.
+/// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`).
+/// With [`UiReach::Wider`], on a card whose extension offers a wider scope, `allow` or deny
+/// takes that scope ([`ApprovalAnswer::AllowWider`], [`ApprovalAnswer::DenyWider`]; `invalid`
+/// for Once or on a card without one). A deny ignores any other `reach`. A second answer is `already_answered`, which the UI treats as done.
 Future<void> answerApproval({
   required String id,
   required bool allow,
