@@ -203,10 +203,18 @@ String? _closeCutJson(String cut) {
   return _parses(head) ? head : null;
 }
 
-class _NestedCallRowState extends State<NestedCallRow> {
+class _NestedCallRowState extends State<NestedCallRow>
+    with AutomaticKeepAliveClientMixin {
   bool _expanded = false;
 
-  void _toggle() => setState(() => _expanded = !_expanded);
+  /// What the user opened stays open when its row scrolls far away.
+  @override
+  bool get wantKeepAlive => _expanded;
+
+  void _toggle() {
+    setState(() => _expanded = !_expanded);
+    updateKeepAlive();
+  }
 
   @override
   void didUpdateWidget(NestedCallRow old) {
@@ -220,11 +228,15 @@ class _NestedCallRowState extends State<NestedCallRow> {
         (a.taskId != null && b.taskId != null
             ? a.taskId == b.taskId
             : a.taskId != b.taskId || a.args == b.args);
-    if (!same) _expanded = false;
+    if (!same) {
+      _expanded = false;
+      updateKeepAlive();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final call = widget.call;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;

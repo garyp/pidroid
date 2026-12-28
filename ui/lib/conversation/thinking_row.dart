@@ -37,16 +37,23 @@ class ThinkingRow extends StatefulWidget {
   State<ThinkingRow> createState() => _ThinkingRowState();
 }
 
-class _ThinkingRowState extends State<ThinkingRow> {
+class _ThinkingRowState extends State<ThinkingRow>
+    with AutomaticKeepAliveClientMixin {
   bool _expanded = false;
+
+  /// What the user opened stays open when the row scrolls far away.
+  @override
+  bool get wantKeepAlive => _expanded;
 
   void _toggle() {
     setState(() => _expanded = !_expanded);
+    updateKeepAlive();
     widget.onExpanded?.call(_expanded);
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
     return Column(
