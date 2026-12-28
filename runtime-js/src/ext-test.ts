@@ -19,6 +19,7 @@ import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
 import { bind as bindExtension } from "./pidroid/extension.ts";
 import { bind as bindFiles } from "./pidroid/files.ts";
+import { bind as bindBytes } from "./pidroid/bytes.ts";
 import { bind as bindTime } from "./pidroid/time.ts";
 import { bind as bindImages } from "./pidroid/images.ts";
 import { refuseOldStyleExtension } from "./extensions.ts";
@@ -121,7 +122,7 @@ function mockDeviceOp(
  * date and weekday), and `pidroid:images`' `prepare` gives the image back as it is. A device op settles as `DEVICE_MOCK_RESULTS` says
  * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
  */
-export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files" | "time" | "images", ext: string): object {
+export function pidroidMock(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files" | "bytes" | "time" | "images", ext: string): object {
   const key = `${module}@${ext}`;
   const found = mocks.get(key);
   if (found !== undefined) return found;
@@ -193,6 +194,10 @@ export function pidroidMock(module: "extension" | "surface" | "device" | "html" 
           prepare: vi.fn(async (...a: unknown[]) => ({ data: Buffer.from(a[0] as Uint8Array).toString("base64"), mimeType: a[1] as string })),
         }),
       };
+      break;
+    case "bytes":
+      // It computes on the bytes it is given, so the test gets the real one.
+      mock = { ...bindBytes(ext) };
       break;
     case "files":
       // Over the environment the test passes, so the test gets the real ones.

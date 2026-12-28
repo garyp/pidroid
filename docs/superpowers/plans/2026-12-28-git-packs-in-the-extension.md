@@ -395,7 +395,7 @@ total length.
 and replace its ids with `#[rquickjs::class]` values that hold the state. The count of open inflaters is a counter for
 each binding's `ext`, lowered in `Drop`.
 
-- [ ] Failing tests in `bytes.rs`, run in the real runtime:
+- [x] Failing tests in `bytes.rs`, run in the real runtime:
 
 ```rust
 inflater_reports_what_it_used            // two streams back to back: the first push stops at the first's end, done
@@ -411,11 +411,11 @@ hasher_matches_known_digests             // "abc" in pieces, strings and bytes: 
 crc32_goes_on_from_a_seed                // "123456789" == 0xcbf43926, whole and as "1234" then "56789"
 ```
 
-- [ ] Run `cargo nextest run -p pidroid-core --features test-hooks bytes`. Expected: FAIL, no module.
-- [ ] Implement. Run again, with `npm test` and `interface_pin`. Expected: PASS.
-- [ ] Document it in `extensions.md`: a table row, and an example that inflates a zlib member and checks its CRC, with the
+- [x] Run `cargo nextest run -p pidroid-core --features test-hooks bytes`. Expected: FAIL, no module.
+- [x] Implement. Run again, with `npm test` and `interface_pin`. Expected: PASS.
+- [x] Document it in `extensions.md`: a table row, and an example that inflates a zlib member and checks its CRC, with the
   rules table's limits and errors.
-- [ ] Commit `Add pidroid:bytes: inflate and hash in pieces (pid-5sk5)`.
+- [x] Commit `Add pidroid:bytes: inflate and hash in pieces (pid-5sk5)`.
 
 ### Task 3: Receive and index a pack
 
