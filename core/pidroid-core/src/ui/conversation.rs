@@ -330,6 +330,13 @@ impl UiPush {
         let v: Value = serde_json::from_str(json).map_err(bad)?;
         // Counted before anything is deserialized.
         check_counts(&v)?;
+        if let Some(n) = v["stale"].as_array().map(Vec::len) {
+            if n > MAX_PUSH_ENTRIES {
+                return Err(format!(
+                    "LimitExceeded: {n} stale ids; one push carries at most {MAX_PUSH_ENTRIES}"
+                ));
+            }
+        }
         if let Some(slots) = v["live"]["slots"].as_array() {
             let n = slots.len();
             if n > MAX_SLOTS {
@@ -354,8 +361,8 @@ impl UiPush {
                 cut_for_error(&push.conversation_id)
             ));
         }
-        if let Some(before) = &push.before {
-            check_entry_id(before)?;
+        for id in push.before.iter().chain(&push.stale) {
+            check_entry_id(id)?;
         }
         // Just parsed, so not shared yet.
         let entries = push.entries.as_mut().and_then(Arc::get_mut);
@@ -1778,6 +1785,22 @@ mod tests {
         assert!(h.merge_window(Some("4".into()), vec![user(5, "e")]));
         assert_eq!(ids(&h), ["1", "2", "3", "4", "5"]);
         assert!(h.snapshot().rev > rev);
+    }
+
+    #[test]
+    fn a_push_bounds_and_checks_its_stale_ids() {
+        let push = |stale: Vec<String>| {
+            UiPush::parse(
+                &json!({"conversationId": "1", "before": null, "stale": stale,
+                    "live": {"busy": false, "slots": []}})
+                .to_string(),
+            )
+        };
+        assert_eq!(push(vec!["2".into()]).unwrap().stale, ["2"]);
+        let e = push(vec!["2".into(); MAX_PUSH_ENTRIES + 1]).unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+        let e = push(vec!["x".into()]).unwrap_err();
+        assert!(e.starts_with("BadHandle:"), "{e}");
     }
 
     #[test]
