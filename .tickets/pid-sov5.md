@@ -25,3 +25,7 @@ The trusted/untrusted two-actor split (owner, 2026-12-04; open design).
 **2026-12-27T01:50:30Z**
 
 Owner (2026-12-27): moved up. The design (pid-32cv) is in the release after 2.3.0 (epic pid-tg2e), alongside pid-8far. The build is not scheduled yet.
+
+**2026-12-28T16:56:52Z**
+
+Owner (2026-12-28): the end goal is settled. The two-part Rust split is a milestone; the second half then moves into JavaScript ("We're not going to stop at just having 2 separate halves in Rust"). Recorded as owner decision 38. The design is docs/superpowers/specs/2026-12-28-trusted-side-design.md, passed by an independent review; it replaces the proposal of 2026-12-27. Steps and the releases they aim at (product manager's call with the architect, not the owner's decision): step 0 in 2.5.0 and 2.6.0 (pid-50fs, pid-qabj, pid-fixt, the phone trial pid-kmjn, and new core code placed on the side it will live on); the split in Rust in 2.7.0; the trusted JavaScript process in 2.8.0; permission decisions move in 2.9.0 with the adversarial review rerun; changing that code from the phone in 2.10.0. Open with the owner: the three questions in the design's section 11.
