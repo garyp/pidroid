@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
@@ -20,6 +21,7 @@ useHost({});
 const m = await bundleAndImport(
   'export * from "./src/extensions.ts";\n' +
     'export { ProviderSet, isProvider, customProvider, BUILTIN_FACTORIES } from "./src/providers.ts";\n' +
+    'export { createModelsStore } from "./src/models-store.ts";\n' +
     'export { installBuiltin } from "./src/core/install.ts";\n' +
     'export { Stamp } from "./src/core/stamp/index.ts";\n' +
     'export { createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";\n' +
@@ -48,12 +50,12 @@ const entryNamed = (name, id, opts) => giving(name, [provider(id, opts)]);
 const entry = (name, ...ids) => giving(name, ids.map(id => provider(id)));
 const listed = (id, ext, extra = {}) => ({ id, kind: "extension", ext, name: id, ...extra });
 
-/** A booted registry and provider set. */
-function boot() {
+/** A booted registry and provider set, made with `options` (`ProviderSet`'s). */
+function boot(options) {
   const registry = m.createRegistry();
   registry.install(m.Stamp);
   m.bindRegistry(registry, [m.Stamp]);
-  const set = new m.ProviderSet();
+  const set = new m.ProviderSet(options);
   m.bindProviders(set);
   return { registry, set };
 }
@@ -376,7 +378,7 @@ test("refresh_now_refuses_a_provider_with_no_model_list", async () => {
 });
 
 test("a_failed_refresh_is_logged_and_keeps_the_list", async () => {
-  const { set } = boot();
+  const { set } = boot({ retryDelaysMs: [] });
   const { p } = dynamic("ext-dyn", async n => {
     if (n > 1) throw new Error("network down");
     return [["ext-dyn", "a"]];
@@ -399,6 +401,183 @@ test("a_failed_refresh_is_logged_and_keeps_the_list", async () => {
   } finally {
     console.error = real;
   }
+});
+
+/** Runs `body` with `console.error` recorded; returns what it logged. */
+async function logging(body) {
+  const logged = [];
+  const real = console.error;
+  console.error = (...a) => logged.push(a.join(" "));
+  try {
+    await body();
+  } finally {
+    console.error = real;
+  }
+  return logged;
+}
+
+/** Registers dynamic provider `ext-dyn`, with its key stored, in a set made with `options`. */
+async function bootDynamic(fetched, options) {
+  const { set } = boot(options);
+  const { p, calls } = dynamic("ext-dyn", fetched);
+  set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+  await m.installExtension("demo", "1.0.0", [giving("demo", [p])], {}, ["ext-dyn"]);
+  return { set, calls };
+}
+
+test("a_failed_refresh_is_tried_again_and_a_wait_gets_the_model", async () => {
+  const logged = await logging(async () => {
+    const { set, calls } = await bootDynamic(
+      async n => {
+        if (n < 3) throw new Error("network down");
+        return [["ext-dyn", "a"]];
+      },
+      { retryDelaysMs: [5, 5, 5] },
+    );
+    assert.equal(await set.waitForModel("ext-dyn", "a", 5000), true);
+    assert.equal(calls.n, 3);
+    await set.refreshSettled("ext-dyn", 5000);
+    assert.equal(calls.n, 3, "a success ends the retries");
+  });
+  assert.equal(logged.length, 2);
+});
+
+test("a_wait_starts_a_refresh_when_none_is_running", async () => {
+  await logging(async () => {
+    const { set, calls } = await bootDynamic(
+      async n => {
+        if (n === 1) throw new Error("network down");
+        return [["ext-dyn", "a"]];
+      },
+      { retryDelaysMs: [] },
+    );
+    await set.refreshSettled("ext-dyn", 5000);
+    assert.equal(calls.n, 1);
+    assert.equal(await set.waitForModel("ext-dyn", "a", 5000), true);
+    assert.equal(calls.n, 2);
+    // A listed model asks for nothing; one the fresh list lacks is answered as soon as the list is there.
+    assert.equal(await set.waitForModel("ext-dyn", "a", 5000), true);
+    assert.equal(calls.n, 2);
+    const started = Date.now();
+    assert.equal(await set.waitForModel("ext-dyn", "gone", 60_000), false);
+    assert.ok(Date.now() - started < 10_000);
+    assert.equal(calls.n, 3);
+  });
+});
+
+test("a_wait_is_bounded_and_ends_when_cancelled", async () => {
+  let release;
+  const { set } = await bootDynamic(() => new Promise(resolve => (release = () => resolve([["ext-dyn", "a"]]))));
+  assert.equal(await set.waitForModel("ext-dyn", "a", 30), false);
+  const controller = new AbortController();
+  const waiting = set.waitForModel("ext-dyn", "a", 600_000, controller.signal);
+  controller.abort();
+  assert.equal(await waiting, false);
+  // The refresh itself goes on.
+  release();
+  assert.equal(await set.waitForModel("ext-dyn", "a", 5000), true);
+  // A provider with a fixed list, or none of that id, is answered at once.
+  assert.equal(await set.waitForModel("ext-none", "a", 600_000), false);
+});
+
+test("a_removed_provider_is_not_tried_again", async () => {
+  await logging(async () => {
+    const { set, calls } = await bootDynamic(async () => Promise.reject(new Error("network down")), { retryDelaysMs: [20, 20, 20] });
+    while (calls.n === 0) await new Promise(r => setTimeout(r, 1));
+    set.apply([]);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(calls.n, 1);
+  });
+});
+
+/** An in-memory `SqliteDatabase` over node:sqlite with the calls `createModelsStore` makes. */
+function memoryDb() {
+  const db = new DatabaseSync(":memory:");
+  return {
+    exec: async sql => db.exec(sql),
+    run: async (sql, ...params) => void db.prepare(sql).run(...params),
+    get: async (sql, ...params) => db.prepare(sql).get(...params),
+    close: async () => {},
+    raw: db,
+  };
+}
+
+test("a_stored_list_is_used_while_the_network_is_down", async () => {
+  const db = memoryDb();
+  const store = () => m.createModelsStore(async () => db).store;
+  const first = await bootDynamic(async () => [["ext-dyn", "a"]], { modelsStore: store() });
+  await first.set.refreshSettled("ext-dyn", 5000);
+  await logging(async () => {
+    // The next runtime: the fetch hangs, and the list is the stored one at once.
+    const next = await bootDynamic(() => new Promise(() => {}), { modelsStore: store() });
+    assert.equal(await next.set.waitForModel("ext-dyn", "a", 5000), true);
+    next.set.close();
+    const failing = await bootDynamic(async () => Promise.reject(new Error("network down")), { modelsStore: store(), retryDelaysMs: [] });
+    await failing.set.refreshSettled("ext-dyn", 5000);
+    assert.deepEqual(modelIds(failing.set), ["ext-dyn/a"]);
+    // A fetched list replaces the stored one.
+    const fresh = await bootDynamic(async () => [["ext-dyn", "b"]], { modelsStore: store() });
+    await fresh.set.refreshSettled("ext-dyn", 5000);
+    assert.deepEqual(modelIds(fresh.set), ["ext-dyn/b"]);
+    const last = await bootDynamic(() => new Promise(() => {}), { modelsStore: store() });
+    assert.equal(await last.set.waitForModel("ext-dyn", "b", 5000), true);
+    assert.deepEqual(modelIds(last.set), ["ext-dyn/b"]);
+    last.set.close();
+  });
+});
+
+test("a_fetch_that_hangs_is_given_up_and_tried_again", async () => {
+  const logged = await logging(async () => {
+    const { set, calls } = await bootDynamic(n => (n === 1 ? new Promise(() => {}) : Promise.resolve([["ext-dyn", "a"]])), {
+      retryDelaysMs: [5],
+      refreshTimeoutMs: 30,
+    });
+    assert.equal(await set.waitForModel("ext-dyn", "a", 5000), true);
+    assert.equal(calls.n, 2);
+  });
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /ext-dyn failed: timed out/);
+});
+
+test("a_list_stored_for_another_base_url_is_not_used", async () => {
+  const db = memoryDb();
+  const options = { modelsStore: m.createModelsStore(async () => db).store, retryDelaysMs: [] };
+  const at = async (baseUrl, fetched) => {
+    const { set } = boot(options);
+    const { p } = dynamic("ext-dyn", fetched);
+    set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+    await m.installExtension("demo", "1.0.0", [giving("demo", [{ ...p, baseUrl }])], {}, ["ext-dyn"]);
+    await set.refreshSettled("ext-dyn", 5000);
+    return modelIds(set);
+  };
+  const down = async () => Promise.reject(new Error("network down"));
+  await logging(async () => {
+    assert.deepEqual(await at("https://a.test/v1", async () => [["ext-dyn", "a"]]), ["ext-dyn/a"]);
+    assert.deepEqual(await at("https://b.test/v1", down), []);
+    assert.deepEqual(await at("https://a.test/v1", down), ["ext-dyn/a"]);
+  });
+});
+
+test("a_store_that_fails_never_blocks_a_refresh", async () => {
+  const broken = async () => Promise.reject(new Error("disk full"));
+  const unreadable = memoryDb();
+  const stores = [
+    m.createModelsStore(broken),
+    m.createModelsStore(async () => ({ exec: async () => {}, run: broken, get: broken, close: async () => {} })),
+    m.createModelsStore(async () => unreadable),
+  ];
+  await stores[2].store.write("ext-dyn", { models: [] });
+  for (const entry of ["not json", "null", '{"models":7}', '{"models":[null]}']) {
+    unreadable.raw.prepare("UPDATE models SET entry = ?").run(entry);
+    assert.equal(await stores[2].store.read("ext-dyn"), undefined, entry);
+  }
+  await logging(async () => {
+    for (const { store, close } of stores) {
+      const { set } = await bootDynamic(async () => [["ext-dyn", "a"]], { modelsStore: store, retryDelaysMs: [] });
+      assert.equal(await set.waitForModel("ext-dyn", "a", 5000), true);
+      await close();
+    }
+  });
 });
 
 test("keyless_extension_provider_resolves_its_auth", async () => {

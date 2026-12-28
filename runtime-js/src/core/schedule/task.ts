@@ -18,6 +18,7 @@
 import { defineTask, SubmissionSettled, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { NotificationTapped, notify } from "pidroid:device";
+import { BACKGROUND_WAIT_MS, unlistedModel } from "../../model-wait.ts";
 import { lacksProvider } from "../../scheduled-failure.ts";
 import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND } from "../../ui-feed.ts";
 import { Cancel, Schedules, type ScheduleItem, type ScheduleTaskInput } from "./doc.ts";
@@ -241,6 +242,8 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
       const handle = await runtime.conversation(runtime.conversationId, context);
       const { lateMs } = task.state.checkpoint;
       const late = lateMs === undefined ? undefined : await localText(input.dueAt);
+      // Whatever the wait finds, the prompt goes: a run that ends for want of its model is in the conversation to retry.
+      await unlistedModel(runtime, runtime.conversationId, BACKGROUND_WAIT_MS, context);
       await runtime.commit(async tx => {
         const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
         if (item?.status !== "pending" && item?.status !== "waiting") return ended(item);

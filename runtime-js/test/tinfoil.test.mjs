@@ -44,7 +44,7 @@ await bundleNode({
     'export { setKeyLookup } from "./src/pidroid/model.ts";\n' +
     'export { computedDeclaration } from "./src/computed-permissions.ts";\n' +
     'export { ownerOf } from "./src/core/install.ts";\n' +
-    'export { tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
+    'export { createTinfoilProvider, tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
     'export { createRegistry } from "@earendil-works/pi-durable";\n' +
     'export { createModels } from "@earendil-works/pi-ai/models";\n',
   out,
@@ -314,15 +314,15 @@ async function webEnclave() {
   return web;
 }
 
-/** A model registry holding `provider`, with `key` stored as its credential. */
-function modelsWith(provider, key = "test-key") {
+/** A model registry holding `provider`, with `key` stored as its credential, and `modelsStore` for its lists. */
+function modelsWith(provider, key = "test-key", modelsStore = undefined) {
   const credentials = {
     read: async () => ({ type: "api_key", key }),
     list: async () => [{ providerId: "ext-tinfoil", type: "api_key" }],
     modify: async () => { throw new Error("read-only"); },
     delete: async () => { throw new Error("read-only"); },
   };
-  const models = m.createModels({ credentials, authContext: { env: async () => undefined, fileExists: async () => false } });
+  const models = m.createModels({ credentials, modelsStore, authContext: { env: async () => undefined, fileExists: async () => false } });
   models.setProvider(provider);
   return models;
 }
@@ -1065,6 +1065,45 @@ test("refresh_failure_keeps_previous_list", async () => {
     const unreachable = await models.refresh({ providers: ["ext-tinfoil"] });
     assert.equal(unreachable.errors.size, 1);
     assert.deepEqual(idsOf(models), before);
+  } finally {
+    mock.close();
+  }
+});
+
+test("a_stored_list_brings_back_everything_the_list_said", async () => {
+  const mock = await enclave();
+  try {
+    const entries = new Map();
+    // As the runtime stores it: JSON.
+    const modelsStore = {
+      read: async id => (entries.has(id) ? JSON.parse(entries.get(id)) : undefined),
+      write: async (id, entry) => void entries.set(id, JSON.stringify(entry)),
+      delete: async id => void entries.delete(id),
+    };
+    tinfoilFor(mock); // attests the mock's key
+    const start = () => {
+      const built = m.createTinfoilProvider({ origin: mock.origin });
+      return { built, models: modelsWith(built.provider, "test-key", modelsStore) };
+    };
+    mock.modelsReply = { status: 200, body: { data: [...recordedModels.data, chatEntry("no-tools", { tool_calling: false })] } };
+    const first = start();
+    await first.models.refresh({ providers: ["ext-tinfoil"] });
+    const price = first.built.searchPrice();
+    assert.ok(price > 0, "the recorded list names a web search price");
+
+    mock.modelsReply = { status: 503, body: "down" };
+    const second = start();
+    await second.models.refresh({ providers: ["ext-tinfoil"] });
+    assert.deepEqual(idsOf(second.models), idsOf(first.models));
+    assert.deepEqual(second.built.chatModels().map(c => c.id), idsOf(first.models));
+    assert.equal(second.built.searchPrice(), price);
+    // The model that cannot call tools still gets none.
+    const context = { messages: [{ role: "user", content: "hi", timestamp: 1 }], tools: [{ name: "t", description: "d", parameters: { type: "object", properties: {} } }] };
+    for (const [id, tools] of [["no-tools", undefined], [idsOf(first.models)[0], 1]]) {
+      const reply = await second.models.complete(second.models.getModel("ext-tinfoil", id), context);
+      assert.equal(reply.stopReason, "stop", reply.errorMessage);
+      assert.equal(JSON.parse(mock.opened.at(-1)).tools?.length, tools, id);
+    }
   } finally {
     mock.close();
   }

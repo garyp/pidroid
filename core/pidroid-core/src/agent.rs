@@ -5430,9 +5430,16 @@ async fn abort_stopped(parts: &Parts, stopped: &[String]) {
     }
 }
 
-/// The rest of [`build_parts`], once the extensions are loaded: the pause flag pushed again,
-/// and answers recorded while no runtime ran delivered.
+/// The rest of [`build_parts`], once the extensions are loaded: a bounded wait for the models of
+/// the work about to run, the pause flag pushed again, and answers recorded while no runtime ran
+/// delivered.
 async fn finish_parts(settings: &Settings, parts: &Parts) {
+    // Before the pause flag and the answers, which both start work: a run whose model pi-ai does
+    // not list yet would end at once.
+    let args = Message::json("[]");
+    if let Err(e) = parts.rt.call(MODULE, "awaitPendingModels", args).await {
+        log::warn!(target: "pidroid::agent", "waiting for the models of pending work: {e}");
+    }
     // The runtime booted paused; the awake cap's flag as it stands now (a write whose call was
     // lost to this restart left only the flag, so the last write wins).
     let now_paused = settings

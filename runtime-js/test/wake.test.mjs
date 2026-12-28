@@ -11,7 +11,7 @@ import path from "node:path";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wake-"));
 const out = path.join(dir, "wake.mjs");
 await bundleNode({ entry: "src/wake.ts", out });
-const { alarmAt, isWaitingOnUser, holdsUnsafeCall, reportedWake, parkSettled, GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS } =
+const { alarmAt, dueConversations, isWaitingOnUser, holdsUnsafeCall, reportedWake, parkSettled, GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS } =
   await import(pathToFileURL(out).href);
 
 const NOW = 1_000_000;
@@ -138,4 +138,23 @@ test("alarm_at_is_the_earliest_schedule_sleep", () => {
   assert.equal(alarmAt(inspection(task(3, "pi.tool", sleeping(1_000)))), null);
   assert.equal(alarmAt(inspection(task(4, "pidroid.schedule", running), schedule(5, undefined))), null);
   assert.equal(alarmAt(inspection()), null);
+});
+
+test("due_conversations_are_those_with_work_that_runs_soon", () => {
+  const of = (conversationId, t) => ({ ...t, record: { ...t.record, conversationId } });
+  const found = dueConversations(
+    inspection(
+      of(2, task(1, "pi.generation", { kind: "pending", migrates: false })),
+      of(3, task(2, "pidroid.schedule", sleeping(NOW - 5))),
+      of(4, task(3, "pidroid.schedule", sleeping(NOW + GRACE_MS))),
+      of(5, task(4, "pidroid.schedule", sleeping(NOW + GRACE_MS + 1))),
+      // A turn parked on a card: the answer goes straight on to the next model request.
+      of(6, task(5, "pi.generation", waitingOn(6))),
+      of(6, task(6, "pi.tool", sleeping(), { owner: 5 })),
+      of(7, task(7, "pi.tool", sleeping())),
+      of(2, task(8, "pi.tool", running)),
+    ),
+    NOW,
+  );
+  assert.deepEqual([...found], [2, 3, 4, 6]);
 });

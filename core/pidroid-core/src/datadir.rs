@@ -8,6 +8,8 @@
 //!                                 `*.db`), written atomically, not exported
 //! <root>/db/restored-export       left by a restore beside the archive's stamp: harness.db
 //!                                 came from an export (crate::backup); removed at the next start
+//! <root>/db/models.db             the providers' fetched model lists, a cache of the runtime
+//!                                 (runtime-js/src/models-store.ts), opened by the SQLite facade
 //! <root>/db/surfaces.db           Home's pinned surfaces and the UI slot surfaces; Rust only
 //!                                 (the facade refuses it)
 //! <root>/policy/policy.db         Rust only; no facade can name it
@@ -72,6 +74,9 @@
 //! | PiDroid's JavaScript data | `js/version` (the number) | [`crate::jsbuild::JS_DATA_VERSION`] |
 //! | JavaScript overlay generations | `js/overlay/version` (the number) | [`crate::jsbuild::OVERLAY_VERSION`] |
 //! | Export archive | `manifest.json` (`format`) | [`crate::export::FORMAT`] |
+//!
+//! `db/models.db` has no version: an entry the runtime cannot read counts as absent and is fetched
+//! again.
 //!
 //! Durable's own `harness.db` is versioned by Pi Durable, which migrates it; the core backs it up
 //! first ([`crate::backup`]).
@@ -203,7 +208,7 @@ impl DataDir {
         &self.root
     }
 
-    /// The SQLite facade's directory (`harness.db`, `telemetry.db`).
+    /// The SQLite facade's directory (`harness.db`, `telemetry.db`, `models.db`).
     pub fn db_dir(&self) -> PathBuf {
         self.root.join("db")
     }

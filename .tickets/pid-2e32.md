@@ -2,7 +2,7 @@
 id: pid-2e32
 status: open
 deps: []
-links: []
+links: [pid-dsca]
 created: 2026-12-26T17:37:00Z
 type: bug
 priority: 4

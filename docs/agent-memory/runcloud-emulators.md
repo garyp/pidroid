@@ -1,7 +1,7 @@
 ---
 name: run.cloud emulator cleanup
-description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install and ui-go, pasting text into the composer, a stuck state save and the "isn't responding" freeze
-last-checked: 2026-12-27
+description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install and ui-go, pasting text into the composer, a stuck state save, the "isn't responding" freeze, launching the dev variant and airplane mode
+last-checked: 2026-12-28
 ---
 
 The runcloud CLI is installed in `~/.cache/pidroid-runcloud` (setup in `AGENTS.md` › "run.cloud"). Emulators are
@@ -29,3 +29,7 @@ A new install starts the agent with no key; before pid-82bs (2.4.0 and earlier) 
 PiDroid sometimes freezes with "PiDroid debug isn't responding" (RenderThread spinning in the kernel), most likely the
 emulator's graphics. Terminate and relaunch the app on the same emulator, then carry on; don't treat it as your change's
 bug without other evidence. Details and traces: ticket pid-2vpx (2026-12-26).
+
+`launch-app` answered "could not launch the app" for the dev variant (`app.pidroid.dev`): press home, swipe up and tap
+"PiDroid dev" in the app drawer. To take the network away, swipe down twice from the top and tap Airplane mode in Quick
+Settings; the session keeps working, since run.cloud's control does not use the emulator's network (2026-12-28).

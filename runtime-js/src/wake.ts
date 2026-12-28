@@ -7,7 +7,7 @@
 // `Wake`), and a script awaiting a parked nested call keeps running (README "Parallel children"). So the rule is
 // PiDroid's, over upstream's `Harness.inspect()` (`TaskInspection`, `dist/harness/types.d.ts`), with the one waiting
 // predicate shared with `isParked` (`waitsOnUser`, preflight F6).
-import type { HarnessInspection, TaskInspection, Wake } from "@earendil-works/pi-durable";
+import type { ConversationId, HarnessInspection, TaskInspection, Wake } from "@earendil-works/pi-durable";
 import { EXT_RUN_TASK } from "./runs/index.ts";
 import { waitsOnUser } from "./ui-feed.ts";
 import type { LiveTask } from "./ui-feed.ts";
@@ -98,6 +98,18 @@ export function alarmAt(inspection: HarnessInspection): number | null {
     if (earliest === null || t.state.until < earliest) earliest = t.state.until;
   }
   return earliest;
+}
+
+/**
+ * The conversations with work that runs, or may start a model request, soon after scheduling starts: those of every live
+ * task except one asleep until a signal or past the grace window. A turn parked on a card counts through its generation,
+ * which waits on the parked call.
+ */
+export function dueConversations(inspection: HarnessInspection, now: number): Set<ConversationId> {
+  const due = inspection.tasks.filter(
+    ({ state }) => state.kind !== "sleeping" || (state.until !== undefined && state.until - now <= GRACE_MS),
+  );
+  return new Set(due.flatMap(({ record }) => (record.conversationId === undefined ? [] : [record.conversationId])));
 }
 
 /** A task as `waitsOnUser` reads it: `String(id)` (as the broker names it) and its inspection state. */
