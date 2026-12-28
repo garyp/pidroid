@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost } from "./fake-host.mjs";
 import { installNativeBytes } from "./native-bytes.mjs";
-import { appending, commitAll, copying, git, gitIndex, inPieces, oidOf, PackWriter, repository, varint, withShared } from "./packs.mjs";
+import { appending, commitAll, copying, git, gitIndex, inPieces, oidOf, PackWriter, repository, scattered, varint, withShared } from "./packs.mjs";
 
 installFakeHost();
 installNativeBytes();
@@ -160,6 +160,32 @@ test("an_object_over_8_mib_goes_through_files", async () => {
   const insert = Buffer.concat(Array.from({ length: 80_000 }, () => Buffer.concat([Buffer.from([127]), randomBytes(127)])));
   w.ofs(small, Buffer.concat([varint(1000), varint(80_000 * 127), insert]));
   await sameAsGit(w.finish());
+});
+
+/** `env`, counting the reads of files that hold one object. */
+function countingObjectReads() {
+  const on = Object.create(env);
+  on.reads = 0;
+  on.openBinaryReader = async (p, ...rest) => {
+    const r = await env.openBinaryReader(p, ...rest);
+    if (r.ok && path.basename(p).startsWith("tmp_object")) {
+      const read = r.value.read.bind(r.value);
+      r.value.read = (...args) => (on.reads++, read(...args));
+    }
+    return r;
+  };
+  return on;
+}
+
+test("a_delta_on_a_large_file_does_not_read_it_again_for_every_run", async () => {
+  const w = new PackWriter();
+  const big = Buffer.concat([randomBytes(1000), Buffer.alloc(12 << 20), randomBytes(1000)]);
+  const at = w.whole(3, big);
+  for (let i = 0; i < 3; i++) w.ofs(at, scattered(big.length, 5000 + i));
+  const on = countingObjectReads();
+  await sameAsGit(w.finish(), { on });
+  // The base is 193 pages long.
+  assert.ok(on.reads > 0 && on.reads < 1000, `${on.reads} reads`);
 });
 
 /** A chain of 1 MiB objects, each also the base of a second one: 68 KB that make 3 GB. */

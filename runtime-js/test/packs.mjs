@@ -87,6 +87,15 @@ export function copying(size, from, n, times) {
   return Buffer.concat([varint(size), varint(n * times), ...Array(times).fill(one)]);
 }
 
+/** A delta of `runs` runs of 40 bytes from all over a base of `size` bytes. */
+export function scattered(size, runs) {
+  const copy = i => {
+    const from = (i * 7_368_787) % (size - 40);
+    return Buffer.from([0x97, from & 255, (from >> 8) & 255, from >> 16, 40]);
+  };
+  return Buffer.concat([varint(size), varint(40 * runs), ...Array.from({ length: runs }, (_, i) => copy(i))]);
+}
+
 export { varint };
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@e", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };

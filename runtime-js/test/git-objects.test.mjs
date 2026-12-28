@@ -14,7 +14,7 @@ import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 import { startGitServer } from "./fixtures/git-server.mjs";
 import { installNativeBytes } from "./native-bytes.mjs";
-import { appending, commitAll, git, gitIndex, oidOf, PackWriter, repository, withShared } from "./packs.mjs";
+import { appending, commitAll, git, gitIndex, oidOf, PackWriter, repository, scattered, withShared } from "./packs.mjs";
 
 installFakeHost();
 installNativeBytes();
@@ -191,6 +191,33 @@ test("large_objects_and_deltas_on_them_are_streamed", async () => {
   fs.writeFileSync(file, deflateSync(Buffer.concat([Buffer.from(`blob ${loose.length}\0`), loose.fill("q", 100, 200)])));
   await assert.rejects(store.read(oid), { message: `The repository's data is damaged: object ${oid} is damaged.` });
   await store.close();
+});
+
+test("a_large_file_made_from_another_does_not_read_it_again_for_every_run", async () => {
+  const dir = repository(fresh());
+  const w = new PackWriter();
+  const base = Buffer.concat([randomBytes(1000), Buffer.alloc(12 << 20), randomBytes(1000)]);
+  const delta = scattered(base.length, 5000);
+  w.ofs(w.whole(3, base), delta);
+  const bytes = w.finish();
+  const packs = path.join(dir, ".git/objects/pack");
+  fs.writeFileSync(path.join(packs, "pack-a.pack"), bytes);
+  fs.writeFileSync(path.join(packs, "pack-a.idx"), gitIndex(fresh(), bytes));
+  const made = git(dir, ["cat-file", "--batch-all-objects", "--batch-check"]).toString().split("\n").find(l => l.endsWith(" 200000"));
+  let reads = 0;
+  const on = Object.create(env);
+  on.openBinaryReader = async (p, ...rest) => {
+    const r = await env.openBinaryReader(p, ...rest);
+    if (r.ok) {
+      const read = r.value.read.bind(r.value);
+      r.value.read = (...args) => (reads++, read(...args));
+    }
+    return r;
+  };
+  const store = await openStore(path.join(dir, ".git"), on);
+  assert.equal((await store.read(made.split(" ")[0])).object.length, 200_000);
+  await store.close();
+  assert.ok(reads < 1000, `${reads} reads`);
 });
 
 test("a_short_oid_expands", async () => {

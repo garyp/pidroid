@@ -6,7 +6,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { crc32, Hasher, Inflater } from "pidroid:bytes";
 import { applyDelta, deltaResult, streamDelta } from "./delta.ts";
 import { header, headerAt, HEADER_MAX, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, readHeader, REF_DELTA, TYPES, type Sink } from "./entries.ts";
-import { isShared, isStorageFull, must, Output, Pages, sizeText, TooLarge } from "./files.ts";
+import { baseCache, isShared, isStorageFull, must, openBase, Output, Pages, sizeText, TooLarge } from "./files.ts";
 import { CHECK_ITEMS, type Pace } from "./pace.ts";
 import { compareAt, lowerBound, sortByOid } from "./sort.ts";
 
@@ -119,7 +119,7 @@ class Job {
   /** The files it has made. They are removed at its end, but for those it says to `keep`. */
   private readonly made = new Set<string>();
   private next = 0;
-  private open: { path: string; pages: Pages } | undefined;
+  private open: { path: string; pages: Pages; cache: number } | undefined;
   readonly z = new Inflater();
 
   constructor(
@@ -157,20 +157,33 @@ class Job {
     for (const path of paths) this.made.delete(path);
   }
 
-  /** Range reads of `content`'s file. One is open at a time: only the base in use is read. */
-  async file(content: Content): Promise<Pages> {
-    const path = content.path as string;
-    if (this.open?.path !== path) {
-      await this.closeFile();
-      this.open = { path, pages: await Pages.open(this.env, path, this.context, 64 << 10, 16) };
-    }
-    return (this.open as { pages: Pages }).pages;
+  /** The memory that the cache of the open file takes. */
+  get cache(): number {
+    return this.open?.cache ?? 0;
   }
 
-  private async closeFile(): Promise<void> {
+  /**
+   * Range reads of `content`'s file, with a cache of up to `room` bytes. One is open at a time: only the base in use is
+   * read.
+   */
+  async file(content: Content, room: number): Promise<Pages> {
+    const path = content.path as string;
+    if (this.open?.path === path) return this.open.pages;
+    await this.closeFile();
+    const cache = baseCache(content.size, room);
+    const pages = await openBase(this.env, path, this.context, cache);
+    this.budget.take(cache);
+    this.open = { path, pages, cache };
+    return pages;
+  }
+
+  /** Closes the open file and gives its cache back. */
+  async closeFile(): Promise<void> {
     const { open } = this;
+    if (open === undefined) return;
     this.open = undefined;
-    await open?.pages.close();
+    this.budget.give(open.cache);
+    await open.pages.close();
   }
 
   /** Removes `path`, which this job made. */
@@ -582,7 +595,7 @@ async function resolveDeltas(
       }
       // Whether another delta may need it is known only once it is named, while some wait for a base.
       const needed = child[k] >= 0 || left > 0;
-      const free = heldMax - held + (last ? (base.bytes?.length ?? 0) : 0);
+      const free = heldMax - held - job.cache + (last ? (base.bytes?.length ?? 0) : 0);
       const sum = new Hasher("SHA-1");
       if (delta !== undefined && base.bytes !== undefined && size <= IN_MEMORY && (!needed || size <= free)) {
         const bytes = await applyDelta(base.bytes, delta, pace);
@@ -590,7 +603,7 @@ async function resolveDeltas(
         made = { type: base.type, size, bytes };
       } else {
         delta = undefined;
-        const file = base.path === undefined ? undefined : await job.file(base);
+        const file = base.path === undefined ? undefined : await job.file(base, (heldMax - held) / 2);
         const kept = needed ? job.output("object") : undefined;
         await streamDelta({ pack, at, end: dataEnd, size: deltaSize }, { ...base, file }, total => {
           size = total;
@@ -667,6 +680,7 @@ async function resolveDeltas(
     report("Resolving deltas", deltas, deltas);
     return extra;
   } finally {
+    await job.closeFile().catch(() => {});
     await pack.close();
     budget.give(budget.used - before);
   }

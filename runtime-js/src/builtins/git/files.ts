@@ -92,6 +92,24 @@ export class Pages {
   }
 }
 
+/** The pages of a base's file, and the fewest and the most memory a cache of them takes. */
+const BASE_PAGE = 64 << 10;
+export const BASE_CACHE_MIN = 1 << 20;
+export const BASE_CACHE_MAX = 24 << 20;
+
+/** The memory that the cache of a base of `size` bytes takes, with `room` for it. */
+export function baseCache(size: number, room: number): number {
+  return Math.max(BASE_CACHE_MIN, Math.min(Math.ceil(size / BASE_PAGE) * BASE_PAGE, room, BASE_CACHE_MAX));
+}
+
+/**
+ * Opens the base of a delta at `path` with a cache of `cache` bytes. A delta copies short runs from all over its base, so
+ * with a small cache nearly every run reads a page again: hundreds of thousands of reads for one large source file.
+ */
+export function openBase(env: ExecutionEnv, path: string, context: Context, cache: number): Promise<Pages> {
+  return Pages.open(env, path, context, BASE_PAGE, Math.floor(cache / BASE_PAGE));
+}
+
 const PIECE = 1 << 20;
 
 /**

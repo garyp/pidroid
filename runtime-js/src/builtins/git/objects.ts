@@ -6,7 +6,7 @@ import git from "isomorphic-git";
 import { Hasher, Inflater } from "pidroid:bytes";
 import { applyDelta, deltaResult, streamDelta } from "./delta.ts";
 import { header, headerAt, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, REF_DELTA, TYPES, type Sink } from "./entries.ts";
-import { isShared, must, Output, Pages } from "./files.ts";
+import { BASE_CACHE_MAX, baseCache, isShared, must, openBase, Output, Pages } from "./files.ts";
 import type { Pace } from "./pace.ts";
 import { hex, IN_MEMORY } from "./receive.ts";
 
@@ -517,7 +517,7 @@ export class ObjectStore {
             continue;
           }
         }
-        const from = base.path === undefined ? undefined : await Pages.open(this.env, base.path, this.context, 64 << 10, 16);
+        const from = base.path === undefined ? undefined : await openBase(this.env, base.path, this.context, baseCache(base.size, BASE_CACHE_MAX));
         const whole = i > 0 ? output() : undefined;
         let size = 0;
         try {
