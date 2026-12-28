@@ -2,7 +2,7 @@
 id: pid-fixt
 status: open
 deps: []
-links: []
+links: [pid-qabj]
 created: 2026-12-28T10:34:21Z
 type: task
 priority: 2
