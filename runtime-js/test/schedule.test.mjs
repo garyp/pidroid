@@ -26,6 +26,7 @@ await bundleNode({
     'export { ScheduleTask } from "./src/core/schedule/task.ts";',
     'export { bindModelWait } from "./src/model-wait.ts";',
     'export { cancelSchedule } from "./src/core/schedule/tools.ts";',
+    'export { entriesBeforeIn } from "./src/ui-feed.ts";',
     'export { bindHarness, declarationOf, deliverNotificationTap } from "./src/approvals.ts";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
     'export { ApprovalResults } from "./src/core/approvals/results.ts";',
@@ -58,7 +59,9 @@ const notified = [];
  */
 function host({ resolve = () => assert.fail("unexpected time_resolve"), notify = () => ({ shown: "notification" }) } = {}) {
   notified.length = 0;
+  net.online = true;
   useHost({
+    device_online: async () => [JSON.stringify({ online: net.online }), []],
     device_call: async json => {
       const { path: source, args } = JSON.parse(json);
       assert.equal(source, "/device/notify");
@@ -85,6 +88,8 @@ function host({ resolve = () => assert.fail("unexpected time_resolve"), notify =
   });
 }
 const clock = { t: T0 };
+/** Whether the fake phone has a network. */
+const net = { online: true };
 
 /** Test-only tools that reach what a tool's `api` can: the document, other tasks, a rerun of `schedule_create`. */
 function probe(grabbed) {
@@ -158,6 +163,7 @@ function probe(grabbed) {
             conversationId: api.conversationId,
             conversation: (id, cc) => api.conversation(id, cc),
             snapshot: (...args) => api.snapshot(...args),
+            models: { getModel: () => undefined },
             now: () => api.now(),
             commit: async (change, cc) => {
               await api.commit(async tx => void (await change(tx, task)), cc);
@@ -1161,4 +1167,123 @@ test("the report reads a multi-block reply's first paragraph", () =>
     ]);
     await advance(AFTER_DUE, item.taskId);
     assert.deepEqual(notified.map(n => n.text), ["First block."]);
+  }));
+
+// Offline: a due prompt is held in its task's deliver phase, which sleeps between looks at the network.
+
+const DAY = 24 * HOUR;
+const held_ = n => s => s.status === "sleeping" && s.checkpoint?.held === n;
+
+/** `withSession` whose faux model is served from `baseUrl` (the faux default is loopback, which is never held). */
+const withRemote = (run, baseUrl = "https://models.example/v1") =>
+  withSession(async s => {
+    s.faux.getModel().baseUrl = baseUrl;
+    await run(s);
+  });
+
+test("a prompt due while offline is held, with one line in the conversation", () =>
+  withRemote(async ({ create, advance, entries, faux, state, conversation }) => {
+    const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
+    net.online = false;
+    const first = await advance(DUE, item.taskId, held_(1));
+    assert.equal(first.state.until, DUE + 60_000);
+    const second = await advance(DUE + 60_000, item.taskId, held_(2));
+    assert.equal(second.state.until, DUE + 3 * 60_000);
+    assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    const notices = await entries("pidroid.scheduled-notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].data.message, "Waiting for a connection to run this.");
+    assert.equal(notices[0].data.waiting, true);
+    const waiting = (await state()).items[0];
+    assert.equal(waiting.status, "pending");
+    assert.equal(waiting.note, "waiting for a connection");
+
+    net.online = true;
+    faux.setResponses([m.fauxAssistantMessage("Here it is.")]);
+    await advance(DUE + 10 * 60_000, item.taskId);
+    const [input] = await entries("pidroid.scheduled-input");
+    // The waiting line is gone from the feed, on an older page too, wherever the page ends.
+    const [line] = await entries("pidroid.scheduled-notice");
+    for (const before of [Number(input.id), 1_000_000]) {
+      const page = await m.entriesBeforeIn(conversation, String(before), 50);
+      assert.equal(page.entries.some(e => e.id === String(line.id)), false, `before ${before}`);
+    }
+    assert.equal(input.data.lateMs, 10 * 60_000);
+    assert.equal(input.data.due, "14:00");
+    assert.equal("skipped" in input.data, false);
+    assert.match(
+      JSON.stringify(input.model),
+      /This was due at 2027-01-04 14:00 America\/Los_Angeles and is running late because the phone was offline then\./,
+    );
+    const done = (await state()).items[0];
+    assert.equal(done.status, "done");
+    assert.equal(done.note, "ran late");
+  }));
+
+test("the pauses of a held run grow to half an hour and stop at 24 hours", () =>
+  withRemote(async ({ create, advance, entries }) => {
+    const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
+    net.online = false;
+    const pauses = [];
+    let now = DUE;
+    let n = 0;
+    while (now < DUE + DAY) {
+      const record = await advance(now, item.taskId, held_(++n));
+      pauses.push((record.state.until - now) / 60_000);
+      now = record.state.until;
+    }
+    assert.deepEqual(pauses.slice(0, 9), [1, 2, 5, 10, 15, 15, 15, 30, 30]);
+    assert.equal(now, DUE + DAY);
+    await advance(now, item.taskId);
+    const [input] = await entries("pidroid.scheduled-input");
+    assert.equal(input.data.skipped, true);
+  }));
+
+test("a phone that comes on more than 24 hours late and offline gets one more look, then skips", () =>
+  withRemote(async ({ create, advance, entries, state }) => {
+    const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
+    net.online = false;
+    const first = await advance(DUE + DAY + 60_000, item.taskId, held_(1));
+    assert.equal(first.state.until, DUE + DAY + 2 * 60_000);
+    assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    await advance(first.state.until, item.taskId);
+    const [input] = await entries("pidroid.scheduled-input");
+    assert.equal(input.data.skipped, true);
+    assert.equal((await entries("pidroid.scheduled-notice")).length, 0);
+    assert.equal((await state()).items[0].note, "sent after 24 hours offline");
+  }));
+
+test("a model on this phone is not held", () =>
+  withRemote(async ({ create, advance, entries, faux }) => {
+    const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
+    net.online = false;
+    faux.setResponses([m.fauxAssistantMessage("Done.")]);
+    await advance(AFTER_DUE, item.taskId);
+    assert.equal((await entries("pidroid.scheduled-input")).length, 1);
+  }, "http://127.0.0.1:8080/v1"));
+
+test("cancelling a held schedule ends it at once", () =>
+  withRemote(async ({ create, advance, entries, harness, conversation, state }) => {
+    const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
+    net.online = false;
+    await advance(DUE, item.taskId, held_(1));
+    assert.equal(await harness.commit(tx => m.cancelSchedule(tx, conversation.id, item, clock.t), ctx), true);
+    const record = await settle(harness, item.taskId, s => s.status === "terminal");
+    assert.equal(record.state.outcome.status, "aborted");
+    assert.equal((await entries("pidroid.scheduled-input")).length, 0);
+    assert.equal((await state()).items[0].status, "cancelled");
+    const notices = await entries("pidroid.scheduled-notice");
+    assert.equal(notices.at(-1).data.message, "Cancelled while waiting for a connection.");
+  }));
+
+test("a cancel after a pause ran out still replaces the waiting line", () =>
+  withRemote(async ({ create, advance, entries, harness, conversation }) => {
+    const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
+    net.online = false;
+    const held = await advance(DUE, item.taskId, held_(1));
+    clock.t = held.state.until + 1;
+    assert.equal(await harness.commit(tx => m.cancelSchedule(tx, conversation.id, item, clock.t), ctx), true);
+    await advance(clock.t, item.taskId);
+    const notices = await entries("pidroid.scheduled-notice");
+    assert.equal(notices.at(-1).data.message, "Cancelled while waiting for a connection.");
   }));

@@ -105,6 +105,7 @@ use crate::ui::conversation::{
     parse_conversations, parse_search, valid_conversation_id, valid_entry_id,
     visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
+use crate::ui::inbox::scheduled_body;
 use crate::ui_runs::{CallKind, RunRecord, RunRequest, RunStarted, StoredRun};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
@@ -5068,6 +5069,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "device_read".into(),
         crate::device::read_host_fn(device.clone()),
     );
+    host.insert(
+        "device_online".into(),
+        crate::device::online_host_fn(settings.device.clone()),
+    );
     host.insert("device_call".into(), crate::device::host_fn(device));
     host.insert(
         "ext_propose".into(),
@@ -6629,6 +6634,7 @@ fn ui_conversation_fn(
                     }) {
                         push.before = prev.before.clone();
                         push.entries = prev.entries.clone();
+                        push.stale = prev.stale.clone();
                     }
                 }
                 *last = Some(Arc::new(push));
@@ -6656,14 +6662,12 @@ fn ui_conversations_fn(list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta
 /// Why a run ended that gets a `RunFailed` notice (`pi.live.runFailure.reason`).
 const RETRYABLE_REASONS: [&str; 3] = ["interrupted", "restart_limit", "faulted"];
 
-/// Why a scheduled run that found no usable model provider gets one too.
-const NO_PROVIDER: &str = "no_provider";
-
 /// Host function `run_failed` `{conversationId, taskId, reason, label?}` -> `{title?, text?}`: the
 /// runtime saw conversation `conversationId`'s run end without an answer (task `taskId`, `reason`
-/// one of [`RETRYABLE_REASONS`], or [`NO_PROVIDER`] for the scheduled action `label`). Adds a
+/// one of [`RETRYABLE_REASONS`], or one of [`scheduled_body`]'s for the scheduled action
+/// `label`). Adds a
 /// `RunFailed` notice once per failed run (`taskId`); it replaces the conversation's open one
-/// ([`PolicyStore::add_run_failed_notice`]). For a [`NO_PROVIDER`] notice this call added, answers
+/// ([`PolicyStore::add_run_failed_notice`]). For a scheduled action's notice this call added, answers
 /// with its title and text, which the runtime posts as a notification. `conversationId` must be in
 /// the conversation list last pushed (`ui_conversations`). Only these checked values are stored,
 /// and the card's text is Rust's (F5: no free runtime text reaches it, the label cleaned).
@@ -6699,23 +6703,24 @@ fn run_failed_fn(
                 .ok_or("BadHandle: run_failed needs a taskId of 1 to 64 [A-Za-z0-9_-]")?;
             let reason = v["reason"]
                 .as_str()
-                .filter(|r| RETRYABLE_REASONS.contains(r) || *r == NO_PROVIDER)
+                .filter(|r| RETRYABLE_REASONS.contains(r) || scheduled_body(r).is_some())
                 .ok_or(
-                    "BadHandle: run_failed reason is interrupted, restart_limit, faulted or \
-                     no_provider",
+                    "BadHandle: run_failed reason is interrupted, restart_limit, faulted, \
+                     no_provider, model_unavailable or offline",
                 )?;
+            let scheduled = scheduled_body(reason).is_some();
             let mut detail =
                 json!({"conversationId": conversation, "taskId": task, "reason": reason});
-            if reason == NO_PROVIDER {
+            if scheduled {
                 let label = v["label"]
                     .as_str()
-                    .ok_or("BadHandle: run_failed no_provider needs a label")?;
+                    .ok_or("BadHandle: run_failed needs a scheduled action's label")?;
                 detail["label"] = crate::device::kinds::card_text(label).into();
             }
             let added = policy
                 .add_run_failed_notice(conversation, task, detail.clone())
                 .map_err(|e| format!("SqlError: {e}"))?;
-            if added.is_none() || reason != NO_PROVIDER {
+            if added.is_none() || !scheduled {
                 return Ok("{}".to_string());
             }
             let (title, text) = crate::ui::inbox::notice_text(&Notice {

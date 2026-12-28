@@ -520,6 +520,24 @@ impl Converter for AndroidBridge {
 /// ([`crate::device`]). The raw reply is checked by [`crate::device::result::check_reply`]; a
 /// failed upcall is an `{"error": …}` reply, so it is checked the same way.
 impl Device for AndroidBridge {
+    /// `HostBridge.isOnline()`; `true` if the upcall fails, so a run is never held on a fault.
+    fn online(&self) -> bool {
+        upcall(&self.vm, |env| {
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("isOnline"),
+                jni_sig!("()Z"),
+                &[],
+            )
+            .and_then(|v| v.z())
+            .map_err(|e| caught(env, e))
+        })
+        .unwrap_or_else(|e| {
+            log::warn!("isOnline failed: {e}");
+            true
+        })
+    }
+
     fn call(&self, source: &str, op: &str, args: &Value) -> String {
         let reply = upcall(&self.vm, |env| {
             let source = env.new_string(source).map_err(|e| caught(env, e))?;

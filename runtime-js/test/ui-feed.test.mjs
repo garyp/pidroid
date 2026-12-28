@@ -264,6 +264,16 @@ test("scheduled_notice_without_model_is_shaped", () => {
   ]);
 });
 
+test("a waiting line goes once a later entry of its schedule follows", () => {
+  const entry = (id, kind, data) => ({ id, conversationId: "c", kind, data: { label: "Brief", dueAt: 5, ...data } });
+  const waiting = (id, scheduleId) =>
+    entry(id, "pidroid.scheduled-notice", { scheduleId, message: "Waiting for a connection to run this.", waiting: true });
+  const ids = entries => shapeEntries(entries).map(e => e.id);
+  assert.deepEqual(ids([waiting("1", "a"), waiting("2", "b")]), ["1", "2"]);
+  assert.deepEqual(ids([waiting("1", "a"), waiting("2", "b"), entry("3", "pidroid.scheduled-input", { scheduleId: "a" })]), ["2", "3"]);
+  assert.deepEqual(ids([waiting("1", "a"), entry("2", "pidroid.scheduled-notice", { scheduleId: "a" })]), ["2"]);
+});
+
 test("a late scheduled entry says so in its feed text", () => {
   const notice = {
     id: "n1",

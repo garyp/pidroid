@@ -37,3 +37,7 @@ Settings; the session keeps working, since run.cloud's control does not use the 
 To update an app in place (an upgrade check), keep the session and call the run.cloud MCP `install_app` with the new
 APK's asset id, both APKs signed with one throwaway key, then terminate and launch (2026-12-28). It is quicker than
 saving and restoring a state, and `android delete --save-state --wait` can end without giving a state id.
+
+To test what happens after a day or more (a schedule's hold window), move the clock in Android's Settings (search "date
+time", turn off Automatic date and time, pick a later date): the RTC alarm fires at once (2026-12-28). The debug mock
+answers in airplane mode, so a run that must fail offline needs an extension's provider such as Tinfoil.
