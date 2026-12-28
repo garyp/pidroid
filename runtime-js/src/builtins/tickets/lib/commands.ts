@@ -243,7 +243,7 @@ export async function blocked(store: TicketStore, f: Omit<Filters, "status"> = {
 }
 
 // tk looks only at this many of the most recently changed files.
-const CLOSED_WINDOW = 100;
+export const CLOSED_WINDOW = 100;
 
 /**
  * `closed`: of the 100 most recently modified ticket files, the closed (or `done`) ones, newest first, at most `limit`

@@ -16,11 +16,12 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { declareCapabilities, declareToolTraits, fsRequest } from "../../approvals.ts";
 import { resolvePath } from "pidroid:files";
 import * as cmd from "./lib/commands.ts";
-import { depTree, type Listing } from "./lib/commands.ts";
+import { CLOSED_WINDOW, depTree, type Listing } from "./lib/commands.ts";
 import { TicketError, resolve } from "./lib/ids.ts";
 import { blockedText, closedText, listText, readyText, skippedLines } from "./lib/render.ts";
 import { TicketStore, type TicketFs } from "./lib/store.ts";
 import type { View } from "./lib/graph.ts";
+import { boundedRow, boundedText, listOutput, rowBudget, showOutput, type ListOutput, type ShowOutput } from "./structured.ts";
 
 /** The ticket library's file interface over `env`; every call runs under `context`. */
 function envFiles(env: ExecutionEnv, context: Context): TicketFs {
@@ -57,8 +58,10 @@ function failure(text: string) {
   return { output: [{ type: "text" as const, text }], isError: true };
 }
 
-function done(text: string) {
-  return { output: [{ type: "text" as const, text }] };
+/** A success: the text a direct call reads and, for a tool with an output schema, what a script gets. */
+function done<V>(result: string | { text: string; value: V }) {
+  const { text, value } = typeof result === "string" ? { text: result, value: undefined } : result;
+  return { output: [{ type: "text" as const, text }], ...(value === undefined ? {} : { structuredOutput: value }) };
 }
 
 /** The `.tickets` request(s) a call declares: the folder `dir` names, resolved as the call resolves it. */
@@ -94,27 +97,37 @@ async function open(input: Input, env: ExecutionEnv | undefined, context: Contex
 const missing = (dir: string): string => `Error: there is no .tickets folder in ${dir}. Tickets are created with ticket_write action "create".`;
 
 /** Runs `body` on the folder's store; a ticket error becomes the tool's error text. */
-async function withStore(
+async function withStore<V = never>(
   input: Input,
   env: ExecutionEnv | undefined,
   context: Context,
   o: { create?: boolean },
-  body: (store: TicketStore) => Promise<string>,
+  body: (store: TicketStore) => Promise<string | { text: string; value: V }>,
 ) {
   try {
     const opened = await open(input, env, context);
     if ("error" in opened) return failure(opened.error);
     if (!opened.exists && !o.create) return failure(missing(opened.dir));
-    return done(await body(opened.store));
+    return done<V>(await body(opened.store));
   } catch (e) {
     if (context.abortSignal?.aborted) throw e;
     return failure(e instanceof Error ? e.message : String(e));
   }
 }
 
+const skippedEntries = (skipped: Listing["skipped"]) => skipped.map(s => ({ file: `.tickets/${s.name}.md`, reason: s.reason }));
+
 /** The JSON of `json: true`: the rows as `tickets`, and the files left out as `skipped`. */
 function jsonRows(rows: unknown[], skipped: Listing["skipped"]): string {
-  return JSON.stringify({ tickets: rows, skipped: skipped.map(s => ({ file: `.tickets/${s.name}.md`, reason: s.reason })) });
+  return JSON.stringify({ tickets: rows, skipped: skippedEntries(skipped) });
+}
+
+/** A listing as a script gets it. `left` says that rows are missing before the caps apply. */
+function listValue(key: "tickets" | "cycles", rows: readonly object[], skipped: Listing["skipped"], left: boolean): ListOutput {
+  const budget = rowBudget();
+  const listed = budget.take(rows);
+  const files = budget.take<ListOutput["skipped"][number]>(skippedEntries(skipped));
+  return { [key]: listed, skipped: files, truncated: left || budget.truncated };
 }
 
 /** The listing, then a line for each ticket file it left out because its frontmatter is malformed. */
@@ -148,10 +161,11 @@ const listTool = defineTool({
     limit: opt(num({ description: "At most this many rows." })),
     json: opt(unknown({ description: "true for JSON ({tickets, skipped}) instead of text." })),
   }),
+  structuredOutputSchema: listOutput,
   deferred: true,
   replay: "safe",
   execute: (input, api, context: Context) =>
-    withStore(input, api.env, context, {}, async store => {
+    withStore<ListOutput>(input, api.env, context, {}, async store => {
       const view = input.view ?? "list";
       if (!LIST_VIEWS.includes(view)) throw new TicketError(`Error: view must be one of: ${LIST_VIEWS.join(", ")}`);
       if (input.status !== undefined && view !== "list") throw new TicketError('Error: status applies to view "list" only');
@@ -162,26 +176,35 @@ const listTool = defineTool({
         case "list": found = await cmd.list(store, { ...filters, status: input.status }); break;
         case "ready": found = await cmd.ready(store, filters); break;
         case "blocked": found = await cmd.blocked(store, filters); break;
-        case "closed": found = await cmd.closed(store, { ...filters, ...(cap === undefined ? {} : { limit: cap }) }); break;
+        // Every closed row of the window, so that the rows its cap leaves out are known.
+        case "closed": found = await cmd.closed(store, { ...filters, limit: Number.POSITIVE_INFINITY }); break;
         default: {
           const cycles = await cmd.depCycles(store);
-          return input.json === true ? jsonRows(cycles.rows, cycles.skipped) : withSkipped(cycles.text, cycles.skipped);
+          return {
+            text: input.json === true ? jsonRows(cycles.rows, cycles.skipped) : withSkipped(cycles.text, cycles.skipped),
+            value: listValue("cycles", cycles.rows, cycles.skipped, false),
+          };
         }
       }
-      let rows = found.rows as (View & { blockedBy?: string[] })[];
-      if (input.type !== undefined) rows = rows.filter(r => r.type === input.type);
-      if (input.parent !== undefined) {
-        const parent = resolve(await store.names(), input.parent);
-        rows = rows.filter(r => r.parent === parent);
-      }
+      let all = found.rows as (View & { blockedBy?: string[] })[];
+      let rows = view === "closed" ? all.slice(0, cap ?? 20) : all;
+      const parent = input.parent === undefined ? undefined : resolve(await store.names(), input.parent);
+      const wanted = (r: View) =>
+        (input.type === undefined || r.type === input.type) && (parent === undefined || r.parent === parent);
+      all = all.filter(wanted);
+      rows = rows.filter(wanted);
       if (input.limit !== undefined && input.limit >= 0) rows = rows.slice(0, Math.floor(input.limit));
-      if (input.json === true) return jsonRows(rows, found.skipped);
-      switch (view) {
-        case "ready": return withSkipped(readyText(rows), found.skipped);
-        case "blocked": return withSkipped(blockedText(rows as (View & { blockedBy: string[] })[]), found.skipped);
-        case "closed": return withSkipped(closedText(rows), found.skipped);
-        default: return withSkipped(listText(rows), found.skipped);
-      }
+      const windowed = view === "closed" && (await store.names()).length > CLOSED_WINDOW;
+      const text = (): string => {
+        if (input.json === true) return jsonRows(rows, found.skipped);
+        switch (view) {
+          case "ready": return withSkipped(readyText(rows), found.skipped);
+          case "blocked": return withSkipped(blockedText(rows as (View & { blockedBy: string[] })[]), found.skipped);
+          case "closed": return withSkipped(closedText(rows), found.skipped);
+          default: return withSkipped(listText(rows), found.skipped);
+        }
+      };
+      return { text: text(), value: listValue("tickets", rows, found.skipped, windowed || rows.length < all.length) };
     }),
 });
 
@@ -199,15 +222,39 @@ const showTool = defineTool({
     tree: opt(str({ description: "deps or full: the dependency tree instead of the ticket." })),
     body: opt(unknown({ description: "true: only the stored Markdown under the title, to edit and pass to ticket_write set body." })),
   }),
+  structuredOutputSchema: showOutput,
   deferred: true,
   replay: "safe",
   execute: (input, api, context: Context) =>
-    withStore(input, api.env, context, {}, async store => {
-      if (input.body === true) return cmd.showBody(store, input.id);
-      if (input.tree === undefined) return (await cmd.show(store, input.id)).text;
+    withStore<ShowOutput>(input, api.env, context, {}, async store => {
+      if (input.body === true) {
+        const body = await cmd.showBody(store, input.id);
+        const bounded = boundedText(body);
+        return { text: body, value: { mode: "body", body: bounded.text, cut: bounded.cut } };
+      }
+      if (input.tree === undefined) {
+        const shown = await cmd.show(store, input.id);
+        const budget = rowBudget();
+        const bounded = boundedText(shown.text);
+        const value: ShowOutput = {
+          mode: "ticket",
+          ticket: boundedRow(shown.ticket),
+          blockers: budget.take(shown.blockers),
+          blocking: budget.take(shown.blocking),
+          children: budget.take(shown.children),
+          linked: budget.take(shown.linked),
+          text: bounded.text,
+          cut: bounded.cut,
+          truncated: budget.truncated,
+        };
+        return { text: shown.text, value };
+      }
       if (input.tree !== "deps" && input.tree !== "full") throw new TicketError('Error: tree must be "deps" or "full"');
       const tree = await depTree(store, input.id, { full: input.tree === "full" });
-      return withSkipped(tree.text, tree.skipped);
+      const budget = rowBudget();
+      const rows = budget.take<Extract<ShowOutput, { mode: "tree" }>["tree"][number]>(tree.rows);
+      const skipped = budget.take<ListOutput["skipped"][number]>(skippedEntries(tree.skipped));
+      return { text: withSkipped(tree.text, tree.skipped), value: { mode: "tree", tree: rows, skipped, truncated: budget.truncated } };
     }),
 });
 
