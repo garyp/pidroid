@@ -18,6 +18,7 @@
 import { defineTask, SubmissionSettled, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { NotificationTapped, notify } from "pidroid:device";
+import { lacksProvider } from "../../scheduled-failure.ts";
 import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND } from "../../ui-feed.ts";
 import { Cancel, Schedules, type ScheduleItem, type ScheduleTaskInput } from "./doc.ts";
 import { dueShort, LATE_AFTER_MS, localText } from "./time.ts";
@@ -304,8 +305,10 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
         text = reportText(reply) || `"${input.label}" finished.`;
       } else if (settled?.kind === "value") {
         status = "failed";
-        text = `"${input.label}" didn't finish.`;
         note = settled.value.status === "unanswered" ? settled.value.reason : undefined;
+        // A run refused for want of a model provider has its own notification (`scheduled-failure.ts`).
+        const told = note !== undefined && (await lacksProvider(note, runtime.conversationId, runtime, context));
+        text = told ? undefined : `"${input.label}" didn't finish.`;
       } else {
         status = "failed";
         text = `"${input.label}" didn't finish.`;

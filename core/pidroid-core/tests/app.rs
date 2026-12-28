@@ -1542,8 +1542,8 @@ async fn user_stop_still_cancels_the_schedule_alarm() {
 }
 
 /// An install restored without its key: schedules still fall due. The reminder is delivered and the
-/// agent run is refused once, without a model request, one notice tells the user and the app
-/// settles. A failed chat of the user's own adds no notice.
+/// agent run is refused once, without a model request, one notice tells the user (for a run that
+/// reports, too) and the app settles. A failed chat of the user's own adds no notice.
 #[tokio::test(flavor = "multi_thread")]
 async fn schedules_with_no_provider() {
     let reminder = json!({"label": "Stretch", "message": "Stretch now", "after": "1m"});
@@ -1645,11 +1645,9 @@ async fn schedules_with_no_provider() {
         })
         .collect();
     notified.sort();
-    // The reporting schedule posts its own "didn't finish" besides.
     assert_eq!(
         notified,
         vec![
-            ("Check".to_owned(), "\"Check\" didn't finish.".to_owned()),
             ("Check".to_owned(), text.to_owned()),
             ("Stretch".to_owned(), "Stretch now".to_owned()),
         ]
