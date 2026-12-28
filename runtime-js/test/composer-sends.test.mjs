@@ -15,7 +15,7 @@ const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
     'export * as sends from "./src/composer-sends.ts";',
-    'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
+    'export { Harness, InboxDoc, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
     'export { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
@@ -115,4 +115,28 @@ test("waiting_is_bounded", async () => {
   await assert.rejects(t.send("one more"), /LimitExceeded: 20 messages are already waiting/);
   await t.conversation.abort(ctx);
   await t.send("after stop, returned ones do not count");
+});
+
+test("pending_reads_queued_sends_from_the_inbox_and_remembers_placed_ones", async () => {
+  const t = await setup();
+  await t.send("first");
+  await t.send("second");
+  await t.send("third");
+  const real = t.harness.submission.bind(t.harness);
+  const asked = [];
+  t.harness.submission = (id, context) => (asked.push(String(id)), real(id, context));
+  const read = async () => {
+    const inbox = await t.harness.snapshot(m.InboxDoc, t.conversation.id, ctx);
+    return (await sends.pendingSends(t.harness, t.conversation, true, inbox)).map(s => [s.text, s.state]);
+  };
+  assert.deepEqual(await read(), [["second", "waiting"], ["third", "waiting"]]);
+  assert.equal(asked.length, 0, "queued sends are read from the inbox");
+  await t.release();
+  while ((await t.pending()).length > 1) await new Promise(r => setTimeout(r, 5));
+  asked.length = 0;
+  t.harness.submission = real;
+  await read();
+  t.harness.submission = (id, context) => (asked.push(String(id)), real(id, context));
+  assert.deepEqual(await read(), [["third", "waiting"]]);
+  assert.equal(asked.length, 0, "a placed send is remembered");
 });

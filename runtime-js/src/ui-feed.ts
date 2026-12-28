@@ -1040,7 +1040,7 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
       const live = shapeLive(view.docs["pi.live"] as LiveState | undefined);
       const agent = shapeAgent(view, describer);
       if (agent) live.agent = agent;
-      const sends = await sendsOf?.(conversation, live.busy);
+      const sends = await sendsOf?.(conversation, live.busy, view.docs["pi.inbox"]);
       if (sends?.length) live.waiting = sends.map(shapeSend);
       await hostCall("ui_conversation", { conversationId, before, ...(changed ? { entries } : {}), live });
       if (changed) lastIds = ids;
@@ -1072,7 +1072,7 @@ export async function refreshUiFeed(id: string): Promise<void> {
 }
 
 /** The composer's sends not yet in a conversation's transcript (src/composer-sends.ts), set at boot. */
-let sendsOf: ((conversation: Conversation, busy: boolean) => Promise<PendingSend[]>) | undefined;
+let sendsOf: ((conversation: Conversation, busy: boolean, inbox: unknown) => Promise<PendingSend[]>) | undefined;
 
 export function setPendingSends(f: typeof sendsOf): void {
   sendsOf = f;

@@ -559,7 +559,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   settings = s;
   providerSet = set;
   bootModels = models;
-  setPendingSends((conversation, busy) => pendingSends(h, conversation, busy));
+  setPendingSends((conversation, busy, inbox) => pendingSends(h, conversation, busy, inbox));
   setModelDescriber((provider, modelId) => {
     const m = models.getModel(provider, modelId);
     return m ? { name: m.name, contextWindow: m.contextWindow, images: m.input.includes("image") } : undefined;
