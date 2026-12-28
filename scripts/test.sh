@@ -475,6 +475,8 @@ elif section android; then
     "$ROOT/scripts/changelog-section-test.sh"
     # What a "Release" run builds and drafts.
     "$ROOT/scripts/release-decide-test.sh"
+    # What the "Publish release" workflow publishes.
+    "$ROOT/scripts/release-publish-test.sh"
 
     so="$(mktemp)"
     rtl="$(mktemp)"

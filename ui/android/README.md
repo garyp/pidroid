@@ -517,12 +517,13 @@ build unless it says otherwise:
     (`filterTouchesWhenObscured`, `setHideOverlayWindows`); after leaving the card or page, the
     overlay shows again.
 40. **The owner-signed release (Phase 4b Task 1; after the release, `docs/release/checklist.md`
-    section 4).** Download the APK from the GitHub Release (built and checked by
+    section 4; only when something specific needs it).** Download the APK from the GitHub Release (built and checked by
     `.github/workflows/release.yml`; `docs/release/checklist.md`), install it on the Pixel over the
     installed `app.pidroid` with `adb install -r`, which keeps the app's data, and smoke-test: Home
     shows, one real-key turn answers, and one approval card is answered. **Pass:** all three. If the emulator update test could not
     run on either install path (F1 "D"), this item also runs the update test, and it is
-    release-blocking: install a build of the next `versionCode` with `adb install -r` and check
+    release-blocking (ask the owner on the
+    draft, checklist section 3): install a build of the next `versionCode` with `adb install -r` and check
     the conversation, a saved key and a grant are still there.
 
     Do not uninstall first. Uninstall `app.pidroid` only if `adb` refuses the install with

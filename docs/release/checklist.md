@@ -22,7 +22,10 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   Pi Durable, pi-mcp, A2UI) to their latest versions within the exact-pin policy. Record the versions for the release
   notes. Read the dependencies' release notes and ticket what is worth adopting or lets PiDroid code go (`AGENTS.md`,
   "Dependencies"); QuickJS comes through `rquickjs`.
-- [ ] **Tests (release-blocking).** In two cloud sessions at once, on the commit to release; record its SHA.
+- [ ] **Tests (release-blocking).** In two cloud sessions at once, on the commit to release; record its SHA. Start
+  this round only once every change in the release's scope has merged: one that lands later means running it again.
+  Work that a later change cannot spoil, such as drafting the version PR or seeding the last release's state on an
+  emulator, can start earlier.
   - Suite: `PIDROID_REQUIRE_AUDIT=1 mise exec -- scripts/test.sh`, with the Android section.
   - Journeys and self-tests: `mise exec -- scripts/emulator-selftest.sh all` and
     `mise exec -- scripts/emulator-selftest.sh ui`.
@@ -31,8 +34,7 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   has a migration (`AGENTS.md`, "Data compatibility").
 - [ ] **Changelog (release-blocking).** The agent summarizes everything since the last `v*` tag (`git fetch --tags
   origin`, then `git log --cherry-pick --right-only <tag>...origin/main`, which leaves out fixes the last release
-  already has from its own branch, and the merged PRs) as `## <version>` in `docs/CHANGELOG.md`, in the version PR,
-  where the owner reviews it:
+  already has from its own branch, and the merged PRs) as `## <version>` in `docs/CHANGELOG.md`, in the version PR:
   - `### For you`: changes the user can see or notice.
   - `### For the agent`: changes PiDroid's own agent can see or use (tools, extension APIs, prompts) that are not
     already under "For you".
@@ -48,9 +50,15 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
 
   `scripts/changelog-section.sh <version>` prints the release notes' text. A `versionName` already on `main` but never
   released gets its entry the same way, followed by a manual "Release" run with `publish`.
+- [ ] **The owner reviews the release notes (release-blocking).** As soon as the version PR is open with its
+  changelog entry, send the owner the entry's text and any change to the known limits, in the message itself, and wait
+  for their approval before merging the PR: the merge builds the APK, and What's new is inside it, so a later wording
+  change needs a new build. Testing goes on meanwhile. Whenever the entry changes after their approval, show them the
+  change and get approval again. In the same message, say whether this release needs a test on their phone (section 3).
 - [ ] **No older draft.** Before bumping, check for unpublished drafts
   (`gh api repos/garyp/pidroid/releases --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"'`) and ask the owner to
-  publish or delete each one on the repository's Releases page: a cloud session cannot write releases. A draft of an older version published after a newer release
+  publish it (section 3) if it is tested and its notes are approved, or else delete it on the repository's Releases
+  page: a cloud session cannot delete one. A draft of an older version published after a newer release
   could be offered by Obtainium as the latest, and the upgrade test does not count an unpublished version.
 - [ ] **Version.** A PR sets `versionName` in `ui/android/app/build.gradle.kts` to the new version, with no GitHub
   Release yet. `versionCode` follows from it (major * 10000 + minor * 100 + patch), higher than every earlier release.
@@ -117,17 +125,16 @@ build the fix from a branch off the draft's commit:
 4. Continue with section 3 on that commit. Don't merge the branch, and don't reset or delete it before the release is
    published: the tag then keeps its commits.
 
-## 3. Publish (while the draft builds)
+## 3. Publish
 
-Only the owner can publish: a cloud session is refused ("releases is not permitted for this session type"). Ask for
-both of the owner's steps in one message, as soon as the draft is saved:
+The agent publishes, with the "Publish release" workflow: a cloud session cannot write releases itself. The owner is
+not asked for a smoke test (owner, 2026-12-28).
 
-1. Try the signed draft on the phone: export a backup, install the APK over the last release, and send a message.
-   For 2.3.0 only, also ask it to clone https://github.com/garyp/pidroid into a new folder, show the last commit and
-   commit a small change: the emulator checks of the shallow clone use a mock GitHub.
-2. Tap "Publish release" once the agent says the released commit's tests have passed.
-
-A new draft replaces the tried one, so it needs a new phone trial.
+Ask the owner to try the draft only when this release has something specific that needs a real device and that no
+emulator run can show: for example hardware-backed keys, how a phone maker's Android treats background work or
+notifications, a sign-in or service that needs the owner's own account, or a new native library or a change to how the
+arm64 APK is built (the tests run x86_64 only). Say what to do and what to look for, and ask them to export a backup
+first. Then publish once they say it is good. A new draft replaces the tried one, so it needs a new trial.
 
 The released commit is the one the "Release" run built: the version PR's merge commit
 (`gh api repos/garyp/pidroid/pulls/<pr> --jq .merge_commit_sha`), or, after a manual run with `publish`, that run's
@@ -167,9 +174,22 @@ commit, or its `commit` input when it had one (GitHub shows such a run with `mai
 
   The commit must equal the full SHA of the commit the upgrade test ran on (`git rev-parse HEAD` there). If it
   differs, do not publish: test that commit, or build a new draft. The files must include `pidroid-<version>.apk` and
-  `pidroid-<version>-symbols.zip`, both `uploaded`; otherwise build a new draft. Then publish, which creates the tag
-  `v<version>` (Obtainium then sees the release): when every check above has passed and the owner's phone trial is good,
-  tell the owner to tap "Publish release" on the draft.
+  `pidroid-<version>-symbols.zip`, both `uploaded`; otherwise build a new draft. When every check above has passed,
+  the owner has approved the notes and any phone trial they were asked for is good, publish, which creates the tag
+  `v<version>` (Obtainium then sees the release):
+
+  ```sh
+  gh api -X POST repos/garyp/pidroid/actions/workflows/publish-release.yml/dispatches \
+    -f ref=main -F 'inputs[version]=<version>' -F 'inputs[commit]=<full SHA of the released commit>'
+  ```
+
+  Dispatch only when the command above shows no unfinished "Release" run: the two workflows share a concurrency
+  group, where a newer waiting run cancels an older waiting one.
+
+  The workflow (`scripts/release-publish.sh`) refuses unless there is one draft of the version, on that commit, with
+  both files and that commit's changelog entry, and no newer release is published. Check that its run passed and the
+  release is no longer a draft, then tell the owner it is out. GitHub may refuse the workflow's token the tag when
+  `main`'s workflow files differ from the released commit's; then ask the owner to tap "Publish release" on the draft.
 
 ## 4. After the release
 
@@ -180,11 +200,12 @@ commit, or its `commit` input when it had one (GitHub shows such a run with `mai
   `core/pidroid-core/tests/fixtures/datadir-<version>/` and never overwrites an older one. In a PR against `main`,
   commit that directory, add it to `FIXTURES` in `core/pidroid-core/tests/backup.rs`, and add tests there that open
   it, restore its export and pin its format versions. The next release's data compatibility check runs them.
-- [ ] **On the Pixel:** install the APK from the release (an update over the last release keeps its data). Run
-  `ui/android/README.md` item 40 (owner, 2026-12-21: after the release, not blocking it). Items 38, 39 and 39a are
-  not run for each release (product manager, 2026-12-28, to keep the owner's phone checks few): pid-cijl holds
-  item 38, and items 39 and 39a move to emulator checks (pid-rwgz, pid-g15b). Never
-  install a throwaway-signed `app.pidroid` on a phone (G15).
+- [ ] **On the Pixel (only when something specific needs it; owner, 2026-12-28):** `ui/android/README.md` item 40 and
+  the like are not asked of the owner for every release. A check that must block the release is asked on the draft
+  (section 3); one asked here does not block it.
+  Items 38, 39 and 39a are not run for each release (product manager, 2026-12-28, to keep the owner's phone checks
+  few): pid-cijl holds item 38, and items 39 and 39a move to emulator checks (pid-rwgz, pid-g15b). Never install a
+  throwaway-signed `app.pidroid` on a phone (G15).
 
 ## Before a wider release
 

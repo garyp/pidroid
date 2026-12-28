@@ -1,6 +1,6 @@
 ---
 id: pid-tg2e
-status: open
+status: closed
 deps: [pid-2jly]
 links: []
 created: 2026-12-27T01:50:30Z
