@@ -1,3 +1,5 @@
+import 'diff_text.dart';
+
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -123,15 +125,6 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
     };
   }
 
-  static TextStyle? _diffStyle(UiDiffLine l, TextStyle? mono, ColorScheme c) =>
-      switch (l.kind) {
-        'added' => mono?.copyWith(color: c.primary),
-        'removed' => mono?.copyWith(color: c.error),
-        'header' => mono?.copyWith(fontWeight: FontWeight.bold),
-        'hunk' => mono?.copyWith(color: c.onSurfaceVariant),
-        _ => mono,
-      };
-
   @override
   Widget build(BuildContext context) {
     final p = widget.proposal;
@@ -141,7 +134,6 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
       color: scheme.onSurfaceVariant,
     );
     final body = theme.textTheme.bodyMedium;
-    final mono = body?.copyWith(fontFamily: 'monospace');
     final truncated = p.truncated.toInt();
     final collapsed = !_showAll && p.diff.length > collapsedDiffLines;
     final shown = collapsed ? p.diff.take(collapsedDiffLines) : p.diff;
@@ -235,14 +227,9 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
                   // the source cannot reorder the lines around it.
                   Directionality(
                     textDirection: TextDirection.ltr,
-                    child: Column(
-                      key: const ValueKey('source-diff'),
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (final l in shown)
-                          Text(l.text, style: _diffStyle(l, mono, scheme)),
-                      ],
-                    ),
+                    child: DiffText([
+                      for (final l in shown) (l.kind, l.text),
+                    ], textKey: const ValueKey('source-diff')),
                   ),
                 ],
               ),

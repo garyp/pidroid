@@ -563,6 +563,9 @@ pub(crate) fn diff_detail(
             .context_radius(3)
             .header(&format!("a/{p}"), &format!("b/{p}"))
             .to_string();
+        // A lone carriage return ends a line of source too (`similar` splits there and writes
+        // no newline after it), so it ends one on the card.
+        let unified = unified.replace("\r\n", "\n").replace('\r', "\n");
         for l in unified.lines() {
             if l.chars().count() > MAX_DIFF_LINE_CHARS {
                 cut.insert(p.clone());
@@ -1151,6 +1154,16 @@ mod tests {
                 ("gone".into(), Change::Removed)
             ]
         );
+    }
+
+    /// A lone carriage return ends a line of source, so it ends one on the card: the added code
+    /// cannot sit inside an unchanged line.
+    #[test]
+    fn a_lone_carriage_return_splits_diff_lines() {
+        let old = BTreeMap::from([("a.js".to_string(), b"a\rb\n".to_vec())]);
+        let new = BTreeMap::from([("a.js".to_string(), b"a\revil();\rb\n".to_vec())]);
+        let (diff, _) = source_diff(&old, &new);
+        assert!(diff.lines().any(|l| l == "+evil();"), "{diff:?}");
     }
 
     #[test]

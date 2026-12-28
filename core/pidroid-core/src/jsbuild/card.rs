@@ -281,23 +281,7 @@ pub fn card(
         // diff_detail's own `… N more lines` ends its text; `truncated` says it.
         lines.pop();
     }
-    let diff = lines
-        .into_iter()
-        .map(|l| DiffLine {
-            kind: if l.starts_with("---") || l.starts_with("+++") {
-                DiffKind::Header
-            } else if l.starts_with("@@") {
-                DiffKind::Hunk
-            } else if l.starts_with('+') {
-                DiffKind::Added
-            } else if l.starts_with('-') {
-                DiffKind::Removed
-            } else {
-                DiffKind::Context
-            },
-            text: l.to_string(),
-        })
-        .collect();
+    let diff = diff_lines(&lines);
     Ok(SourceCard {
         leaves_out: None,
         created_ms: Some(crate::policy::now_ms()),
@@ -331,9 +315,67 @@ pub fn card(
     })
 }
 
+/// Each line of a unified diff with its kind. A line of the source can start like a file header
+/// (`-- a/x` removed reads `--- a/x`), so a header is told by where it stands: the `---`,
+/// `+++`, `@@` run that starts a file.
+fn diff_lines(lines: &[&str]) -> Vec<DiffLine> {
+    let starts = |i: usize, prefix: &str| lines.get(i).is_some_and(|l| l.starts_with(prefix));
+    let mut in_hunk = false;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if starts(i, "--- a/") && starts(i + 1, "+++ b/") && starts(i + 2, "@@") {
+                in_hunk = false;
+            }
+            let kind = if l.starts_with("@@") {
+                in_hunk = true;
+                DiffKind::Hunk
+            } else if !in_hunk {
+                if l.starts_with("---") || l.starts_with("+++") {
+                    DiffKind::Header
+                } else {
+                    DiffKind::Context
+                }
+            } else if l.starts_with('+') {
+                DiffKind::Added
+            } else if l.starts_with('-') {
+                DiffKind::Removed
+            } else {
+                DiffKind::Context
+            };
+            DiffLine {
+                kind,
+                text: l.to_string(),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_lines_that_look_like_a_header_keep_their_kind() {
+        let kinds: Vec<DiffKind> = diff_lines(&[
+            "--- a/x.ts",
+            "+++ b/x.ts",
+            "@@ -1,2 +1,2 @@",
+            "--- a/x",
+            "+++ b/x",
+            "+++n;",
+            "--x;",
+        ])
+        .into_iter()
+        .map(|l| l.kind)
+        .collect();
+        use DiffKind::*;
+        assert_eq!(
+            kinds,
+            [Header, Header, Hunk, Removed, Added, Added, Removed]
+        );
+    }
     use crate::jsbuild::overlay::{Overlay, OverlayEntry};
     use crate::jsbuild::proposal::ProposedCommit;
     use std::sync::Arc;

@@ -121,9 +121,12 @@ void main() {
     );
     expect(framed(find.textContaining('src/host.ts: edited')), isTrue);
     // The per-file diff.
-    expect(find.text('--- a/src/host.ts'), findsOneWidget);
-    expect(find.text('-const hello = 1;'), findsOneWidget);
-    expect(find.text('+const hello = 2;'), findsOneWidget);
+    final shown = tester
+        .widget<Text>(find.byKey(const ValueKey('source-diff')))
+        .textSpan!
+        .toPlainText();
+    expect(shown, contains('--- a/src/host.ts'));
+    expect(shown, contains('-const hello = 1;\n+const hello = 2;'));
     // The checks and when it applies.
     expect(find.text('Build: passed'), findsOneWidget);
     expect(find.text('boot: passed'), findsOneWidget);

@@ -151,8 +151,11 @@ void main() {
       inCard(find.byKey(const ValueKey('extension-diff'))),
     );
     expect(diff.style?.fontFamily, 'monospace');
-    expect(diff.data, contains('-const GREETING = "Hello";'));
-    expect(diff.data, contains('+const GREETING = "Hi";'));
+    expect(
+      diff.textSpan!.toPlainText(),
+      contains('-const GREETING = "Hello";'),
+    );
+    expect(diff.textSpan!.toPlainText(), contains('+const GREETING = "Hi";'));
     await expectLater(
       find.byType(ExtensionCard),
       matchesGoldenFile('goldens/extension_card.png'),
@@ -238,11 +241,14 @@ void main() {
     Text diff() => tester.widget<Text>(
       inCard(find.byKey(const ValueKey('extension-diff'))),
     );
-    expect(diff().data!.split('\n'), lines.take(collapsedDiffLines).toList());
+    expect(
+      diff().textSpan!.toPlainText().split('\n'),
+      lines.take(collapsedDiffLines).toList(),
+    );
     await tester.ensureVisible(find.text('Show all (100 lines)'));
     await tester.tap(find.text('Show all (100 lines)'));
     await tester.pumpAndSettle();
-    expect(diff().data!.split('\n'), lines);
+    expect(diff().textSpan!.toPlainText().split('\n'), lines);
     expect(find.textContaining('Show all'), findsNothing);
   });
 

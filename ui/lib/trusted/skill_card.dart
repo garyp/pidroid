@@ -1,3 +1,5 @@
+import 'diff_text.dart';
+
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -169,10 +171,9 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
                 // files cannot reorder the lines around it.
                 child: Directionality(
                   textDirection: TextDirection.ltr,
-                  child: Text(
-                    diff,
-                    key: const ValueKey('skill-diff'),
-                    style: mono,
+                  child: DiffText(
+                    unifiedDiffLines(diff),
+                    textKey: const ValueKey('skill-diff'),
                   ),
                 ),
               ),
