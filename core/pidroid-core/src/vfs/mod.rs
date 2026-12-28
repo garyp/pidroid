@@ -765,9 +765,12 @@ mod tests {
 
     #[test]
     fn a_full_shared_folder_says_so_too() {
-        let said = |m: &str| shared::storage_full("/shared/t/a", FsError::new("unknown", m)).message;
+        let said =
+            |m: &str| shared::storage_full("/shared/t/a", FsError::new("unknown", m)).message;
         assert_eq!(
-            said("/shared/t/a: java.io.IOException: write failed: ENOSPC (No space left on device)"),
+            said(
+                "/shared/t/a: java.io.IOException: write failed: ENOSPC (No space left on device)"
+            ),
             "/shared/t/a: your phone's storage is full"
         );
         assert_eq!(said("/shared/t/a: not deleted"), "/shared/t/a: not deleted");

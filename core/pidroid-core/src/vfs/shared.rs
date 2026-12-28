@@ -342,9 +342,9 @@ pub(super) fn mkdir(
                     format!("/shared/{tree}/{}: not a directory", prefix.join("/")),
                 ))
             }
-            Err(e) if e.code == "not_found" => p
-                .mkdir(tree, prefix)
-                .map_err(|e| storage_full(&r.vfs, e))?,
+            Err(e) if e.code == "not_found" => {
+                p.mkdir(tree, prefix).map_err(|e| storage_full(&r.vfs, e))?
+            }
             Err(e) => return Err(e),
         }
     }
