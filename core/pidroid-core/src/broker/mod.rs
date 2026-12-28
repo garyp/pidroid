@@ -19,11 +19,11 @@ mod approvals;
 pub mod capability;
 pub mod card;
 mod clock;
+pub mod ext_card;
 mod grants;
 mod input;
 mod job;
 mod made;
-pub mod named;
 pub mod path;
 pub mod request;
 pub mod site;
@@ -47,11 +47,11 @@ use capability::{default_mode, Defaults, Mode};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
+pub use ext_card::{ExtCard, Wider};
 use grants::Leases;
-pub(crate) use grants::{mode_str, validate_spec};
-pub use grants::{Grant, GrantAdmin, GrantKind, GrantScope, GrantSpec};
+pub(crate) use grants::{mode_str, validate_spec, MAX_LABEL_CHARS};
+pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec};
 pub use job::{JobScope, UserJob, USER_JOB_TOOL};
-pub use named::Named;
 use path::{Match, Root};
 pub use request::{Request, RequestError};
 
@@ -242,9 +242,9 @@ pub struct Broker {
     /// The live lease tokens ([`GateVerdict::Allow`]), in memory only: a token names its task
     /// until [`Broker::cancel_task`].
     leases: Mutex<LeaseTokens>,
-    /// The always-ask requests of each live tool call that its gate let run, in memory only:
-    /// see [`Broker::marked_allows`].
-    marked: Mutex<HashMap<String, Vec<Request>>>,
+    /// The requests of each live tool call its gate let run that stand for a plain one the call
+    /// then makes ([`stands_for`]), in memory only: see [`Broker::stand_in_allows`].
+    stand_ins: Mutex<HashMap<String, Vec<Request>>>,
     /// Host calls waiting on a card ([`Broker::ask`]), in memory only.
     waiters: Mutex<Waiters>,
     /// The tasks of [`Broker::waiters`], sorted ([`Broker::waiting_tasks`]).
@@ -413,7 +413,7 @@ impl Broker {
             clock,
             changes: watch::Sender::new(0),
             leases: Mutex::default(),
-            marked: Mutex::default(),
+            stand_ins: Mutex::default(),
             waiters: Mutex::default(),
             waiting: watch::Sender::new(Vec::new()),
             aborts: Mutex::default(),
@@ -427,14 +427,14 @@ impl Broker {
     }
 
     /// Sets which extension owns each tool: the agent's record of the loaded extensions, set
-    /// when it builds the host functions. It names the extension of a permission a call asks
-    /// for ([`named`]); until it is set, only a built-in's tools and extension runs have one.
+    /// when it builds the host functions. It decides whose own paths (`/ext/<extension>/…`) a
+    /// call may ask for; until it is set, only a built-in's tools and extension runs have any.
     pub fn set_ext_tools(&self, tools: crate::ext::ExtTools) {
         *self.ext_tools.write().unwrap_or_else(|e| e.into_inner()) = tools;
     }
 
     /// Says that an extension's cards and permissions are about to be removed, after its tools stopped being its.
-    /// A gate that resolved an extension before this call files no card for a named permission, so none can outlive
+    /// A gate that resolved an extension before this call files no card for one of its own, so none can outlive
     /// the removal; one whose card is already filed is seen by whoever lists the waiting cards next.
     pub(crate) fn forgetting_extension(&self) {
         self.forgets.fetch_add(1, Ordering::SeqCst);
@@ -533,11 +533,13 @@ impl Broker {
         self.policy
             .with_tx(|tx| {
                 let (mode, _) = self.evaluate(tx, req, leases, thread, false)?;
-                let marked = match (&live, mode) {
-                    (Some(c), Mode::Ask) => self.marked_allows(tx, req, &c.task, thread, false)?,
+                let stand_in = match (&live, mode) {
+                    (Some(c), Mode::Ask) => {
+                        self.stand_in_allows(tx, req, &c.task, thread, false)?
+                    }
                     _ => None,
                 };
-                Ok(marked.map_or(mode, |g| g.mode))
+                Ok(stand_in.map_or(mode, |g| g.mode))
             })
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "check failed closed: {e}");
@@ -599,7 +601,7 @@ impl Broker {
                 let leases = task.map_or(Leases::None, Leases::Opened);
                 let (mut mode, mut grant) = self.evaluate(tx, req, leases, thread, pinned)?;
                 if let (Mode::Ask, Some(task)) = (mode, task) {
-                    if let Some(g) = self.marked_allows(tx, req, task, thread, pinned)? {
+                    if let Some(g) = self.stand_in_allows(tx, req, task, thread, pinned)? {
                         (mode, grant) = (g.mode, Some(g));
                     }
                 }
@@ -643,23 +645,27 @@ impl Broker {
         }
     }
 
-    /// Keeps the always-ask requests among `reqs`, which the gate of tool call `task` let run.
-    fn remember_marked(&self, task: &str, reqs: &[Request]) {
-        let marked: Vec<Request> = reqs.iter().filter(|r| r.always_ask()).cloned().collect();
-        if marked.is_empty() {
+    /// Keeps the requests among `reqs`, which the gate of tool call `task` let run, that stand
+    /// for a plain one ([`stands_for`]).
+    fn remember_stand_ins(&self, task: &str, reqs: &[Request]) {
+        let stand_ins: Vec<Request> = reqs
+            .iter()
+            .filter(|r| r.lets_run().is_some())
+            .cloned()
+            .collect();
+        if stand_ins.is_empty() {
             return;
         }
-        self.marked
+        self.stand_ins
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(task.to_owned(), marked);
+            .insert(task.to_owned(), stand_ins);
     }
 
-    /// The lasting grant under which tool call `task` makes the plain request `req`: one that
-    /// still allows an always-ask request of the call's that stands for it
-    /// ([`Request::covered_by_pin`]). A card's `once` answer mints a lease instead, which
-    /// [`Broker::evaluate`] counts itself.
-    fn marked_allows(
+    /// The grant under which tool call `task` makes the plain request `req`: one that still
+    /// allows a request of the call's gate that stands for it ([`stands_for`]), lasting or an
+    /// opened lease of the call.
+    fn stand_in_allows(
         &self,
         c: &Connection,
         req: &Request,
@@ -667,21 +673,17 @@ impl Broker {
         thread: Option<&str>,
         pinned: bool,
     ) -> Result<Option<Grant>, PolicyError> {
-        let marked: Vec<Request> = self
-            .marked
+        let stand_ins: Vec<Request> = self
+            .stand_ins
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(task)
             .cloned()
             .unwrap_or_default();
-        for m in marked {
-            if m.verb() != req.verb()
-                || m.path() != req.path()
-                || !req.covered_by_pin(m.args_text())
+        for s in stand_ins.iter().filter(|s| stands_for(s, req)) {
+            if let (Mode::Allow, Some(g)) =
+                self.evaluate(c, s, Leases::Opened(task), thread, pinned)?
             {
-                continue;
-            }
-            if let (Mode::Allow, Some(g)) = self.evaluate(c, &m, Leases::None, thread, pinned)? {
                 return Ok(Some(g));
             }
         }
@@ -1397,7 +1399,8 @@ impl Broker {
     /// stored on the leases' task's approval for it (looked up only when such a grant would
     /// decide). A default `Deny` (anything outside the spec's table) is final: no grant opens
     /// it. A request that does not survive re-validation unchanged is denied (defence in depth:
-    /// construction already validates).
+    /// construction already validates). One for an extension's own permission that lets a
+    /// network request run ([`Request::lets_run`]) is denied when that request is.
     fn evaluate(
         &self,
         c: &Connection,
@@ -1427,6 +1430,12 @@ impl Broker {
         }
         if let Some(items) = items_request(req).filter(|i| i.items_op) {
             return self.evaluate_items(c, req, &items, leases, thread, pinned, default);
+        }
+        if let Some(plain) = req.lets_run() {
+            let decided = self.evaluate(c, &plain, leases, thread, pinned)?;
+            if decided.0 == Mode::Deny {
+                return Ok(decided);
+            }
         }
         let decided = |pinned: bool| -> Result<Option<Grant>, PolicyError> {
             let live = grants::request_grants(c, req, self.clock.now_ms(), leases, thread)?;
@@ -1886,7 +1895,6 @@ impl Broker {
                 verb: request.verb(),
                 path: notice_grant_path(&request),
                 matching: Match::Prefix,
-                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope,
                 conversation: None,
@@ -1952,12 +1960,19 @@ fn stored_pin(c: &Connection, task_id: &str, rj: &str) -> Result<StoredPin, Poli
     })
 }
 
+/// Whether `asked`, a request a call's gate let run, stands for the plain request `req` that the
+/// call then makes: one for an extension's own permission that lets exactly `req` run
+/// ([`Request::lets_run`]).
+fn stands_for(asked: &Request, req: &Request) -> bool {
+    asked.lets_run().as_ref() == Some(req)
+}
+
 /// Whether refusals of `req` add an Inbox notice that can grant it: not for a device source
 /// approved one use at a time on its card: a Once-only source (share), a templated one (a link
-/// of any scheme, `open`; P19), or one whose items are picked on its card. Nor for an always-ask
-/// request, which no grant allows.
+/// of any scheme, `open`; P19), or one whose items are picked on its card. Nor for an
+/// extension's own permission, which only its own card allows.
 pub(crate) fn noticeable(req: &Request) -> bool {
-    if req.always_ask() {
+    if req.path().root() == Root::Ext {
         return false;
     }
     if req.path().root() != Root::Device {
@@ -2283,7 +2298,6 @@ mod tests {
                 verb: path::Verb::Write,
                 path: path::fs("/files/repo").unwrap(),
                 matching: Match::Exact,
-                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,

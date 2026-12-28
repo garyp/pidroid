@@ -9,14 +9,15 @@ export const MAX_REDACT_CHARS = 256 * 1024;
 export function bind(ext: string): {
   /** The extension this instance is bound to. */
   readonly ext: string;
-  /** `text` with every whole saved secret value replaced by `[redacted]`; at most `MAX_REDACT_CHARS` units. */
-  redactSecrets(text: string): Promise<string>;
-  /** As `redactSecrets`, for a conversation title, which may have been cut inside a key. */
-  redactTitle(title: string): Promise<string>;
+  /**
+   * `text` with every whole saved secret value replaced by `[redacted]`; at most `MAX_REDACT_CHARS` units. `cut`: the
+   * text was cut off, so the start of a key at its very end is replaced too.
+   */
+  redactSecrets(text: string, options?: { cut?: true }): Promise<string>;
 } {
   return {
     ext,
-    redactSecrets: async text => (await hostCall<{ text: string }>("redact_text", { text })).text,
-    redactTitle: async text => (await hostCall<{ text: string }>("redact_text", { text, title: true })).text,
+    redactSecrets: async (text, options) =>
+      (await hostCall<{ text: string }>("redact_text", { text, ...(options?.cut ? { cut: true } : {}) })).text,
   };
 }

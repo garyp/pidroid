@@ -161,7 +161,6 @@ export function pidroidMock(module: "extension" | "surface" | "device" | "html" 
       mock = {
         ext,
         redactSecrets: vi.fn(async (...a: unknown[]) => String(a[0])),
-        redactTitle: vi.fn(async (...a: unknown[]) => String(a[0])),
       };
       break;
     case "model":

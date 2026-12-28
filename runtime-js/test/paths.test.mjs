@@ -13,7 +13,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paths-"));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const out = path.join(dir, "paths.mjs");
 await bundleNode({ contents: 'export * from "./src/paths.ts";\n', out });
-const { fsContentsPath, fsPath, netPath, netOriginPath, mcpPath, modelPath, schedulePath, SURFACES_PATH } = await import(pathToFileURL(out).href);
+const { extPath, extSegments, fsContentsPath, fsPath, netPath, netOriginPath, mcpPath, modelPath, schedulePath, SURFACES_PATH } = await import(pathToFileURL(out).href);
 
 const vectors = JSON.parse(fs.readFileSync("../core/schema/tests/path-vectors.json", "utf8"));
 
@@ -44,6 +44,25 @@ test("build vectors match Rust", () => {
     }
   }
   assert.ok(checked > 40, `only ${checked} rows checked`);
+});
+
+test("extension paths are built as Rust builds them", () => {
+  assert.ok(vectors.ext.length > 30);
+  for (const row of vectors.ext) {
+    const what = JSON.stringify(row);
+    if (row.error) assert.throws(() => extPath(...row.input), Error, what);
+    else {
+      assert.equal(extPath(...row.input), row.path, what);
+      const [ext, segments] = row.input;
+      assert.deepEqual(extSegments(row.path), { ext, segments, addressed: row.input.length > 2 }, what);
+    }
+  }
+  for (const path of vectors.extRefused) {
+    const parsed = extSegments(path);
+    // An address is checked by building the path again from it.
+    if (!path.includes("/@net/")) assert.equal(parsed, undefined, path);
+  }
+  assert.throws(() => extPath("demo", ["\ud800"]));
 });
 
 test("helpers throw on input Rust refuses", () => {

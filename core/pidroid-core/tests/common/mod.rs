@@ -9,7 +9,6 @@ use std::time::Duration;
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError};
 use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalId, Broker, BrokerError, GrantAdmin, GrantScope, GrantSpec, Request,
     SystemClock,
@@ -414,7 +413,6 @@ pub fn spec(verb: Verb, path: ResourcePath, mode: Mode, scope: GrantScope) -> Gr
         verb,
         path,
         matching: Match::Prefix,
-        kind: GrantKind::Plain,
         mode,
         scope,
         conversation: None,

@@ -12,8 +12,8 @@ import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { list, said, search } from "pidroid:conversations";
 import type { ListedConversation, Said } from "../../pidroid/conversations.ts";
-import { redactSecrets, redactTitle } from "pidroid:secrets";
-import { namedRequest, type Declarations } from "pidroid:permissions";
+import { redactSecrets } from "pidroid:secrets";
+import { extRequest, type Declarations } from "pidroid:permissions";
 import { definePiDroidExtension } from "pidroid:extension";
 
 export const MAX_MATCHES = 10;
@@ -30,6 +30,20 @@ const SENT_TO: [string, string] = [
   "sent to",
   "the model this conversation uses, which may be from another provider than the one the old conversation used",
 ];
+
+/** The most characters of the line Settings lists a permission under. */
+const MAX_LISTED_CHARS = 200;
+
+/** `title` with saved keys scrubbed, the start of one that a title was cut inside included. */
+const scrubTitle = (title: string): Promise<string> => redactSecrets(title, { cut: true });
+
+/** `Read the conversation “<title>”`, the title cut with an ellipsis to fit what Settings lists. */
+function listedAs(title: string): string {
+  const line = (shown: string): string => `Read the conversation “${shown}”`;
+  const room = MAX_LISTED_CHARS - [...line("")].length;
+  const chars = [...title];
+  return line(chars.length <= room ? title : `${chars.slice(0, room - 1).join("")}…`);
+}
 
 const SPEAKER = { user: "User", assistant: "Assistant" } as const;
 /** The most one scrub of several messages takes; one message alone may take more (`MAX_REDACT_CHARS`). */
@@ -101,7 +115,7 @@ async function find(api: ToolExecutionApi, query: string, context: Context): Pro
     limit: MAX_MATCHES,
     pick: "first",
     // Only what matches after scrubbing counts: a match on raw text would confirm guesses at a saved key.
-    clean: { title: redactTitle, text: async text => (await scrub([text]))[0]! },
+    clean: { title: scrubTitle, text: async text => (await scrub([text]))[0]! },
     bound: { id: String(api.conversationId), ...(current === undefined ? {} : { before: current }) },
   });
   const found = matches.map(({ conversation, title, said }) => {
@@ -134,7 +148,7 @@ async function read(api: ToolExecutionApi, conversation: ListedConversation, pag
   const more = before + text.length > to;
   const body = text.slice(boundary(text, from - before), more ? boundary(text, to - before) : text.length);
   const note = more ? `[more follows: read page ${page + 1}]` : "[end of the conversation]";
-  const head = `Conversation ${conversation.id} (${date(conversation.updatedMs)}): ${await redactTitle(conversation.title)}`;
+  const head = `Conversation ${conversation.id} (${date(conversation.updatedMs)}): ${await scrubTitle(conversation.title)}`;
   return `${head}\n\n${body === "" ? "(nothing on this page)" : body}\n\n${note}`;
 }
 
@@ -144,7 +158,7 @@ function phraseOf(query: unknown): string | undefined {
   return phrase !== "" && phrase.length <= MAX_QUERY_CHARS && !/[\p{C}\p{Zl}\p{Zp}]/u.test(phrase) ? phrase : undefined;
 }
 
-/** Each call asks by name: what is read reaches the model, and no file or web permission covers that. */
+/** Each call asks for this extension's own permission: what is read reaches the model, which no file or web one covers. */
 export const permissions: Declarations = {
   search_conversations: {
     untrustedContent: true,
@@ -153,8 +167,7 @@ export const permissions: Declarations = {
       // A call `execute` refuses raises no card.
       if (phrase === undefined) return [];
       return [
-        namedRequest({
-          key: "search",
+        extRequest("read", ["search"], {
           title: "Search past conversations",
           rows: [["phrase", phrase], SENT_TO],
           covers: "Searching every past conversation, for any phrase. What is found is sent to the model.",
@@ -167,12 +180,18 @@ export const permissions: Declarations = {
     requests: async (args, { api, context }) => {
       const conversation = (await list(api, context)).find(c => c.id === args.id);
       if (conversation === undefined) return [];
+      const title = await scrubTitle(conversation.title);
       return [
-        namedRequest({
-          key: "read",
+        extRequest("read", ["conversations", conversation.id], {
           title: "Read a past conversation",
-          rows: [["conversation", await redactTitle(conversation.title)], SENT_TO],
-          covers: "Reading any past conversation. What is read is sent to the model.",
+          rows: [["conversation", title], SENT_TO],
+          listed: listedAs(title),
+          wider: {
+            path: ["conversations"],
+            name: "all past conversations",
+            covers: "Reading every past conversation, not just this one. What is read is sent to the model.",
+            listed: "Read all past conversations",
+          },
         }),
       ];
     },

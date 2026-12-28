@@ -221,7 +221,8 @@ impl super::Broker {
     /// The saved keys a card for `req` names: the lookup of a `net` request's origin; none for
     /// any other root.
     pub(super) fn uses_keys(&self, req: &Request) -> Vec<String> {
-        let Some(origin) = req.path().display_origin() else {
+        let address = req.path().ext_address();
+        let Some(origin) = address.as_ref().unwrap_or(req.path()).display_origin() else {
             return Vec::new();
         };
         let lookup = self

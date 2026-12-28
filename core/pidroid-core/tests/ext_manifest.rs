@@ -369,23 +369,44 @@ fn manifest_reads_providers() {
     assert!(e.starts_with("pidroid.providers.demo"), "{e}");
 }
 
-/// A named permission is one the extension's code asks for, never a template: a literal network
-/// path takes no arguments, and a placeholder path, whose arguments are checked only once filled,
-/// may not name one. An MCP tool's own argument of that name is not that.
+/// No request is marked `always_ask`: a template whose path is filled later, so that its arguments
+/// are not checked here, is of an older PiDroid. An MCP tool's own argument of that name is not
+/// that.
 #[test]
-fn refuses_named_permissions_in_request_templates() {
+fn refuses_always_ask_in_request_templates() {
+    let args = json!({"always_ask": true, "method": "POST", "url": "{args.url}"});
+    let e =
+        with_requests(json!([{"verb": "call", "path": "{args.path}", "args": args}])).unwrap_err();
+    let field = "old-style extension: pidroid.capabilities.greet[0].args.always_ask: ";
+    assert!(e.starts_with(field), "{e}");
+    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"always_ask": true}}]))
+        .unwrap();
+}
+
+/// An extension's own permission is one its code asks for, never a template: a literal path
+/// below `/ext` is refused, and a placeholder path, whose arguments are checked only once filled,
+/// takes no card. An MCP tool's own argument of that name is not that.
+#[test]
+fn refuses_own_permissions_in_request_templates() {
     for args in [
-        json!({"named": "{args.named}"}),
-        json!({"always_ask": true, "method": "POST", "url": "https://s.example/mcp",
-               "named": {"key": "k", "title": "T", "rows": []}}),
+        json!({"card": "{args.card}"}),
+        json!({"method": "POST", "url": "https://s.example/mcp",
+               "card": {"title": "T", "rows": []}}),
     ] {
-        for path in ["/net/https/example.s/mcp", "{args.path}"] {
+        for (path, field) in [
+            ("/ext/greeter/k", "[0].path"),
+            ("/ext/greeter/k/@net/https/example.s/mcp", "[0].path"),
+            ("/ext/other/k", "[0].path"),
+            ("{args.path}", "[0].args"),
+        ] {
             let e = with_requests(json!([{"verb": "call", "path": path, "args": args}]))
                 .expect_err(path);
-            assert!(e.contains("[0].args"), "{e}");
+            assert!(e.contains(field), "{e}");
         }
     }
-    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"named": "{args.named}"}}]))
+    let e = with_requests(json!([{"verb": "read", "path": "/ext/greeter/k"}])).unwrap_err();
+    assert!(e.contains("[0].path"), "{e}");
+    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"card": "{args.card}"}}]))
         .unwrap();
 }
 
@@ -399,10 +420,34 @@ fn with_declares(list: Value) -> Result<std::collections::BTreeMap<String, Vec<S
 
 #[test]
 fn declares_lists_what_computed_permissions_may_ask_for() {
-    let named = json!(["named:force-push", "net"]);
+    let own = json!([
+        "call /ext/greeter/force-push",
+        "read /ext/greeter/conversations",
+        "write /ext/greeter/a%20b/c",
+        "net"
+    ]);
+    assert_eq!(json!(with_declares(own.clone()).unwrap()["greet"]), own);
+    for bad in [
+        "call /ext/greeter",
+        "call /ext/other/k",
+        "call /ext/greeter/k/",
+        "call /ext/greeter/%2e",
+        "call /ext/greeter/k/@net/https/com.example/",
+        "call /fs/files/a",
+        "delete /ext/greeter/k",
+        "/ext/greeter/k",
+        "call  /ext/greeter/k",
+    ] {
+        let e = with_declares(json!([bad])).unwrap_err();
+        assert!(e.starts_with("pidroid.declares.greet"), "{bad}: {e}");
+    }
+    // The form of PiDroid 2.4.0 is refused as old-style, naming the new one, and still reads
+    // when installed.
+    let e = with_declares(json!(["net", "named:replace-site"])).unwrap_err();
     assert_eq!(
-        with_declares(named).unwrap()["greet"],
-        ["named:force-push", "net"]
+        e,
+        "old-style extension: pidroid.declares.greet: \"named:replace-site\" is gone: list \"call \
+         /ext/greeter/replace-site\" and use extRequest"
     );
     for bad in ["named:", "named:A", "named:a:b", "named:a/b"] {
         let e = with_declares(json!([bad])).unwrap_err();

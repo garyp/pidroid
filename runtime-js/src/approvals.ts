@@ -10,7 +10,7 @@ import { lit, num, obj, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Request, Verb } from "./generated/capabilities";
 import { hostCall } from "./host.ts";
-import { fsContentsPath, fsPath as fsResourcePath, mcpPath, modelPath, netPath, schedulePath, SURFACES_PATH } from "./paths.ts";
+import { fsContentsPath, fsPath as fsResourcePath, extPath, mcpPath, modelPath, netPath, schedulePath, SURFACES_PATH } from "./paths.ts";
 import { resolveReadToolPath, toolPath } from "./tool-paths.ts";
 import { resolveVfsPath } from "./vfs-env.ts";
 
@@ -147,29 +147,48 @@ export function netRequest(method: string, url: string): Request {
 }
 
 /**
- * A permission an extension names, asked about on its own card. `key` tells the extension's permissions apart (1-40 of
- * `[a-z0-9-]`); the rest is what the card says the tool says: `title`, a row for each thing this call does, and `covers`,
- * what a lasting Allow reaches. Rust bounds and checks the text (broker/named.rs).
+ * What a card says about an extension's own permission, as the tool says it: `title` is what the call does, `rows` its
+ * details, `covers` what a lasting answer for exactly this path reaches, `listed` the line Settings shows it under
+ * (default `title`), and `wider` a second scope, a parent of the path. Rust bounds and checks the text
+ * (broker/ext_card.rs).
  */
-export type NamedPermission = { key: string; title: string; rows: [label: string, value: string][]; covers?: string };
+export type PermissionCard = {
+  title: string;
+  rows: [label: string, value: string][];
+  covers?: string;
+  listed?: string;
+  wider?: { path: string[]; name: string; covers: string; listed: string };
+};
 
 /**
- * The request for the extension's permission `named`: with `net`, the permission at that address; without, one with no
- * resource (`/ext`). It is asked about every time unless the user allowed this name there, and no other grant covers
- * it (Rust `Request::always_ask`). A plain request of the same method and URL made by the call runs under the card's
- * answer. A tool that asks one must be replay `"unsafe"`, because a rerun skips the gate. Throws on a `net` that only
- * reads (`GET`, `HEAD`) or a URL Rust would refuse.
+ * The request for extension `ext`'s own permission: `verb` on `/ext/<ext>/<path>`, asked about on a card unless the user
+ * answered for good, and covered by no grant outside `/ext`. With `net`, the path ends in that address, and a plain
+ * request of the same method and URL made by the call runs under the card's answer. A tool that asks one must be replay
+ * `"unsafe"`, because a rerun skips the gate. Throws on a path or URL Rust would refuse, on a `net` that only reads
+ * (`GET`, `HEAD`) or with another verb than `call`, and on a `wider` scope that is not a parent of `path`.
  */
-export function namedRequest(named: NamedPermission, net?: { method: string; url: string }): Request {
-  const asked = { always_ask: true, named };
-  if (net === undefined) return { verb: "call", path: EXT_PATH, args: asked };
+export function extRequest(
+  ext: string,
+  verb: "read" | "write" | "call",
+  path: string[],
+  card: PermissionCard,
+  net?: { method: string; url: string },
+): Request {
+  const { wider, ...own } = card;
+  let shown: Record<string, unknown> = own;
+  if (wider !== undefined) {
+    const parent = wider.path.length < path.length && wider.path.every((seg, i) => seg === path[i]);
+    if (net !== undefined || !parent) throw new Error("a permission's wider scope is a parent of its path, which has no address");
+    shown = { ...own, wider: { ...wider, path: extPath(ext, wider.path) } };
+  }
+  if (net === undefined) return { verb, path: extPath(ext, path), args: { card: shown as JsonObject } };
   const page = netRequest(net.method, net.url);
-  if (page.verb !== "call") throw new Error(`a named permission is for a request that can change things, not ${page.args?.method}`);
-  return { ...page, args: { ...page.args, ...asked } };
+  if (verb !== "call" || page.verb !== "call") {
+    throw new Error(`a permission with an address is a call, for a request that can change things, not ${verb} for ${page.args?.method}`);
+  }
+  const { method, url } = page.args as { method: string; url: string };
+  return { verb, path: extPath(ext, path, url), args: { card: shown as JsonObject, method, url } };
 }
-
-/** The path of a request with no resource; Rust rewrites it with the extension's name and the key. */
-export const EXT_PATH = "/ext";
 
 /** `call /mcp/<server>/<tool>` with the call's arguments. */
 export function mcpRequest(server: string, tool: string, args: JsonObject): Request {
@@ -584,14 +603,12 @@ export async function threadOf(
 }
 
 /**
- * The title of the named permission with no address that `capability` (`call /ext/<extension>/<key> …`) stands for: its
- * path means nothing to a reader. `undefined` for any other request.
+ * The title on the card of the extension's own permission that `capability` (`<verb> <path>`) stands for: its path means
+ * little to a reader. `undefined` for any other request.
  */
-function titleOfNamed(capability: string, requests: Request[]): string | undefined {
-  const key = /^call \/ext\/[^/ ]+\/([^/ ]+)/.exec(capability)?.[1];
-  if (key === undefined) return undefined;
-  const named = requests.map(r => (r.path === EXT_PATH ? (r.args?.named as NamedPermission | undefined) : undefined));
-  return named.find(n => n?.key === key)?.title;
+function titleOfRefused(capability: string, requests: Request[]): string | undefined {
+  const refused = requests.find(r => r.path.startsWith("/ext/") && `${r.verb} ${r.path}` === capability);
+  return (refused?.args?.card as PermissionCard | undefined)?.title;
 }
 
 /**
@@ -640,7 +657,7 @@ export async function gateCall(
       const text = Object.hasOwn(DENY_TEXT, v.reason) ? DENY_TEXT[v.reason] : undefined;
       if (text === undefined) return unknown;
       // A changed call names no capability.
-      const what = v.reason === "changed" ? "" : `: ${titleOfNamed(v.capability, requests) ?? v.capability}`;
+      const what = v.reason === "changed" ? "" : `: ${titleOfRefused(v.capability, requests) ?? v.capability}`;
       return { kind: "refused", text: `CapabilityDenied: ${text}${what}` };
     }
     case "invalid":

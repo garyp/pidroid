@@ -104,7 +104,7 @@ function seamReport(report, facts) {
 
 /** `built`'s declaration of `tool`, as `installBuiltin` makes it from the export and the manifest. */
 const declarationOf = (built, tool) =>
-  m.computedDeclaration(tool, built.permissions[tool], JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8")).pidroid.declares[tool]);
+  m.computedDeclaration("tinfoil", tool, built.permissions[tool], JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8")).pidroid.declares[tool]);
 
 const realCreate = m.Verifier.create.bind(m.Verifier);
 m.Verifier.create = async (...args) => {
@@ -1559,12 +1559,10 @@ test("web_tools_declare_a_net_request_and_untrusted_content", async () => {
   assert.deepEqual(opening, [
     {
       verb: "call",
-      path: "/net/https/sh.tinfoil.inference/v1/chat/completions",
+      path: "/ext/tinfoil/open-pages/@net/https/sh.tinfoil.inference/v1/chat/completions",
       args: {
         ...chat,
-        always_ask: true,
-        named: {
-          key: "open-pages",
+        card: {
           title: "Open web pages",
           rows: [["pages", "The service there may open web pages. You will not be asked about them, and PiDroid cannot check them first."]],
           covers: "Any search that may open web pages. PiDroid does not check what is sent or which pages are opened. Searches that open no pages are allowed separately.",
@@ -1580,12 +1578,10 @@ test("web_tools_declare_a_net_request_and_untrusted_content", async () => {
   assert.deepEqual(await fetched(["HTTPS://A.example/p q", "https://b.example/"]), [
     {
       verb: "call",
-      path,
+      path: "/ext/tinfoil/fetch-pages/@net/https/sh.tinfoil.websearch/mcp",
       args: {
         ...transport,
-        always_ask: true,
-        named: {
-          key: "fetch-pages",
+        card: {
           title: "Read web pages",
           rows: [["page", "https://a.example/p%20q"], ["page", "https://b.example/"]],
           covers: "Reading any web pages through Tinfoil's service. PiDroid does not check which pages or what is sent, and the service may follow redirects.",
@@ -1596,7 +1592,7 @@ test("web_tools_declare_a_net_request_and_untrusted_content", async () => {
   // Every address as long as the tool takes is declared whole, however long it is once normalized.
   const long = "https://a.example/" + "é".repeat(2000 - 18);
   assert.equal(long.length, 2000);
-  const rows = (await fetched(Array(5).fill(long)))[0].args.named.rows;
+  const rows = (await fetched(Array(5).fill(long)))[0].args.card.rows;
   assert.deepEqual(rows, Array(5).fill(["page", new URL(long).href]));
   // Addresses the call refuses declare nothing: it sends nothing.
   for (const url of ["file:///etc/passwd", "https://user:pw@a.example/", "https://a.example./", "nonsense"]) {

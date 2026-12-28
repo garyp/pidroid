@@ -124,10 +124,10 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take |
 | `pidroid:time` | `now()`, `local(ms)`, `resolve(local, zone?)`: the phone's date, time and time zone |
 | `pidroid:images` | `imageProcessor`: decodes, shrinks and converts images for the model, up to `MAX_IMAGE_BYTES` |
-| `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`; a match by a message has `said: {who, excerpt, entryId}`, the transcript entry that holds it. A tool that searches declares a [named permission](#named-permissions) for it, since what it finds reaches the model |
-| `pidroid:secrets` | `redactSecrets(text)`: the text with every saved secret value replaced by `[redacted]`; `redactTitle(title)` also catches a key cut off at the end of a title. It catches mistakes and is no security boundary |
+| `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`; a match by a message has `said: {who, excerpt, entryId}`, the transcript entry that holds it. A tool that searches asks for [its own permission](#your-own-permissions), since what it finds reaches the model |
+| `pidroid:secrets` | `redactSecrets(text, { cut? })`: the text with every saved secret value replaced by `[redacted]`; `cut: true` says the text was cut off (a title, an excerpt), so the start of a key at its very end is replaced too. It catches mistakes and is no security boundary |
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
-| `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `namedRequest`: the requests an extension's computed `permissions` give (see [Computed requests](#computed-requests) and [Named permissions](#named-permissions)) |
+| `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `extRequest`: the requests an extension's computed `permissions` give (see [Computed requests](#computed-requests) and [Your own permissions](#your-own-permissions)) |
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
@@ -464,6 +464,8 @@ An extension that registers things by calling functions while it loads, or by ex
 
 The tools, sections, hooks, wraps and tasks of its `defineExtension` call go into the same object. `package.json` stays as it is. `setSlot` and `updateSlot` calls inside a tool, command or tap stay as they are. A test that reads handlers from the `registerCommand` or `onAction` mocks takes them from the default export instead: `extension.commands.plan.handler`, `extension.onAction`, with `registry.install(extension.extension)` where it needs a registry.
 
+An extension that uses `namedRequest`, a `"named:<key>"` declaration or `redactTitle` is turned off the same way: see [Updating a named permission](#updating-a-named-permission).
+
 Then: call `edit_extension` (or reuse your draft if it is current), edit the files, raise `version`, and call `propose_extension`. This needs no network: these docs and `/resources/examples/extensions/plan-notes/` are all it takes. A tool-only extension (a plain `defineExtension` export) needs no change.
 
 Every conversation selects every installed extension, in install order. PiDroid's built-ins are installed first, and the approvals gate is kept after every extension, so your `beforeTool` runs before the user is asked (see [Changing a call](#changing-a-call)). Nothing in the registry is stored: conversations store extension names, so a conversation picks the extension up again when it is reinstalled.
@@ -679,27 +681,84 @@ and list in `package.json` what those requests may ask for:
 "pidroid": { "declares": { "forecast": ["net:https://api.example.com"] } }
 ```
 
-- An item is `"fs"` (files), `"net"` (any site), `"net:<origin>"` or `"named:<key>"` (a [named permission](#named-permissions)). The install card shows them.
+- An item is `"fs"` (files), `"net"` (any site), `"net:<origin>"` or `"<verb> /ext/<your extension>/<path>"` ([your own permissions](#your-own-permissions)). The install card shows them.
 - `requests(args, { cwd, conversationId, api, context })` returns a list of requests and may be `async`. `api.snapshot(doc, context)` reads committed documents, for what a card names (with `pidroid:conversations` `list(api, context)`, a conversation's title). It runs before the call and again each time the call wakes, so it must have no side effects. An `async` one has 5 seconds.
 - `netRequest(method, url)` is one page request. `fsRequest("read" | "write", path)` and `fsFolderRequest` return lists, so spread them: `[...fsRequest("read", "/files/a.md"), netRequest("GET", url)]`. The path is absolute; one outside every mount gives an empty list.
 - The call is refused when `requests` throws, takes too long, returns anything else, or returns a request `declares` does not list.
 - A tool has templates or `permissions`, not both, and every tool in `declares` needs its `permissions` entry. A `permissions` exported by name that is not the object's own is refused.
 - `untrustedContent: true` beside `requests` says the tool's results are external content (see Untrusted content above).
 
-#### Named permissions
+#### Your own permissions
 
-Some calls deserve a question of their own, which a permission for the address must not answer: overwriting a branch, or having a service open pages of its choosing. An extension names such a permission itself:
+Some calls deserve a question of their own, which a permission for the address must not answer: overwriting a branch, or having a service open pages of its choosing. An extension asks for such a permission with `extRequest`, a verb on a path of its own:
 
 ```typescript
-import { namedRequest, type Declarations } from "pidroid:permissions";
+import { extRequest, type Declarations } from "pidroid:permissions";
 
 // Given to definePiDroidExtension as `permissions`, as above.
 const permissions: Declarations = {
+  read_note: {
+    requests: ({ id }) => [
+      extRequest("read", ["notes", String(id)], {
+        title: "Read a note",
+        rows: [["note", String(id)]],
+        listed: `Read the note ${String(id)}`,
+        wider: {
+          path: ["notes"],
+          name: "all notes",
+          covers: "Reading every note, not just this one. What is read is sent to the model.",
+          listed: "Read all notes",
+        },
+      }),
+    ],
+  },
+};
+```
+
+```json
+"pidroid": { "declares": { "read_note": ["read /ext/notes/notes"] } }
+```
+
+`extRequest(verb, path, card, net?)`:
+
+- `verb` is `"read"`, `"write"` or `"call"`; none covers another. `path` is a list of segments below `/ext/<your extension>/`, 1 to 16 of them, each any text but `.` and `..`, at most 1,000 bytes. A segment is one level whatever it holds, so pass an id or an address part as it is.
+- The user is asked unless they answered such a card for good. A lasting answer covers exactly this path; `wider`, a parent of it with at least one segment, adds buttons that cover it and everything below. No grant outside `/ext` covers your paths, and a grant of one extension never covers another's.
+- `card`: `title` (at most 80 characters) is what the call does; `rows`, at most 20 `[label, value]` pairs with labels of at most 40 and values of at most 25,000 characters; `covers` (at most 200) says what a lasting answer for this path reaches; `listed` (at most 200, default `title`) is the line Settings lists it under, so clip it yourself; `wider` is `{ path, name, covers, listed }`, with `name` (at most 40) completing "Allow …". All text is at most 130,000 characters, not blank, with no control or invisible formatting character. A request that breaks a limit refuses the call. Lasting answers cover whatever you ask on the path, whatever the rows say, so word `covers` for that.
+- The card says in PiDroid's words which extension asks, then shows your text as what the tool says. It does not show the path.
+- `net`, `{ method, url }`, is for a permission that also lets a web request run: the verb must be `"call"`, the method one that can change things (not `GET` or `HEAD`), and `wider` is not allowed. The path then ends in the address, and a request of the same method and URL made by the call runs under the card's answer. It needs its origin declared as a page does (`"net:<origin>"`). A grant of a path without an address never covers one with it.
+- `declares` lists `"<verb> <path>"`, covering that path and everything below it; write the path as a grant has it (`/ext/<name>/…`, with any byte outside `A-Z a-z 0-9 - . _ ~` as `%XX`), with no address.
+- PiDroid guards nothing behind a path without an address: it is your extension asking the user, which helps against a manipulated model, not against hostile code.
+- A tool that asks one must be `replay: "unsafe"` (the default): a rerun after a restart skips the gate.
+
+#### Updating a named permission
+
+PiDroid 2.4.0's `namedRequest` and `"named:<key>"` are gone: an extension using them is turned off, and its `edit_extension` draft needs this change. Grants the user gave move to a path named after the key, `/ext/<name>/<key>` (with `net`, followed by the address), so asking for that path keeps them.
+
+**Before** (2.4.0):
+
+```typescript
+namedRequest(
+  { key: "replace-site", title: "Replace a published site", rows: [["site", String(site)]], covers: "…" },
+  { method: "POST", url: "https://api.example.com/publish" },
+)
+```
+
+```json
+"pidroid": { "declares": { "publish": ["net:https://api.example.com", "named:replace-site"] } }
+```
+
+**After**, for an extension named `named`:
+
+```typescript
+import { extRequest, type Declarations } from "pidroid:permissions";
+
+const permissions: Declarations = {
   publish: {
     requests: ({ site }) => [
-      namedRequest(
+      extRequest(
+        "call",
+        ["replace-site"],
         {
-          key: "replace-site",
           title: "Replace a published site",
           rows: [["site", String(site)]],
           covers: "Replacing any site at this address. The old pages cannot be restored.",
@@ -712,15 +771,10 @@ const permissions: Declarations = {
 ```
 
 ```json
-"pidroid": { "declares": { "publish": ["net:https://api.example.com", "named:replace-site"] } }
+"pidroid": { "declares": { "publish": ["net:https://api.example.com", "call /ext/named/replace-site"] } }
 ```
 
-- The user is asked every time, unless they chose on such a card to allow this `key` of your extension at this address. No other permission covers it, and it covers no other key. A request of the same method and URL that the call then makes runs under the card's answer.
-- Without the second argument the permission has no address: it guards no resource, so only the call's gate asks about it. `declares` then needs only `"named:<key>"`.
-- `key` is 1 to 40 characters of `[a-z0-9-]`. `title` is at most 80 characters, `covers` at most 200, `rows` at most 20 `[label, value]` pairs with labels of at most 40 and values of at most 25,000 characters, 130,000 in all. No string is blank or holds a control or invisible formatting character. A request that breaks a limit refuses the call.
-- The card says in PiDroid's words which extension asks and at which host, then shows your title and rows as what the tool says; `covers` shows while a lasting answer is picked. A lasting Allow covers everything you ask under that key at that address, whatever the rows say, so word `title` and `covers` for that.
-- The address is a `POST`, `PUT`, `PATCH` or `DELETE` one: a `GET` cannot be asked about by name.
-- A tool that asks a named permission must be `replay: "unsafe"` (the default): a rerun after a restart skips the gate.
+Also replace `redactTitle(title)` with `redactSecrets(title, { cut: true })`.
 
 ### Model calls
 

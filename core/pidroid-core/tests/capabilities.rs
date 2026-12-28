@@ -1,8 +1,6 @@
 //! Requests (Phase 6 design "Requests", "Card copy", P2, P3): the schema's wire type, the
 //! per-root closed argument sets, the canonical argument text, default modes by family root, the
 //! card's line and fields, and a grant's sentence and status.
-
-use pidroid_core::broker::GrantKind;
 use std::path::{Path, PathBuf};
 
 use pidroid_core::broker::capability::{default_mode, Defaults, Mode};
@@ -425,7 +423,6 @@ fn grant(verb: Verb, path: &str, matching: Match, mode: Mode, scope: GrantScope)
         verb,
         path: p(path),
         matching,
-        kind: GrantKind::Plain,
         args_pin: None,
         mode,
         scope,

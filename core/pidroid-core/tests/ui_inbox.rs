@@ -15,7 +15,6 @@ use pidroid_core::agent::{AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Match, Verb};
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::mcp::{McpAuthState, McpNeed};
@@ -319,7 +318,6 @@ async fn settings_roundtrip() {
             verb: pidroid_core::broker::path::Verb::Write,
             path: pidroid_core::broker::path::parse("/fs/workspace").unwrap(),
             matching: pidroid_core::broker::path::Match::Prefix,
-            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,
@@ -469,7 +467,6 @@ async fn notice_grant_refused_when_denied() {
         verb: pidroid_core::broker::path::Verb::Write,
         path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
         matching: pidroid_core::broker::path::Match::Prefix,
-        kind: GrantKind::Plain,
         mode: Mode::Deny,
         scope: GrantScope::Always,
         conversation: None,
@@ -844,7 +841,6 @@ async fn device_permission_off_notice_text() {
                 verb: Verb::Read,
                 path: path::parse("/device/test-items/2").unwrap(),
                 matching: Match::Prefix,
-                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,
@@ -988,7 +984,6 @@ async fn approval_view_has_picker() {
                 verb: Verb::Read,
                 path: path::parse("/device/test-items/1").unwrap(),
                 matching: Match::Prefix,
-                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,
@@ -1034,26 +1029,26 @@ async fn approval_view_has_picker() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A `POST` asked about every time, under no name.
-fn marked() -> serde_json::Value {
-    let mut r = common::page_request("POST", "https://api.example.com/v1/items");
-    r["args"]["always_ask"] = json!(true);
-    r
-}
-
-/// A permission an extension names, on an address or (`None`) with no resource.
-fn named(url: Option<&str>) -> serde_json::Value {
+/// A permission of the `git` extension's own, with an address or (`None`) without, whose line for
+/// Settings is `listed`, if any.
+fn own(url: Option<&str>, listed: Option<&str>) -> serde_json::Value {
     let mut r = match url {
-        Some(url) => common::page_request("POST", url),
-        None => json!({"verb": "call", "path": "/ext", "args": {}}),
+        Some(url) => {
+            let mut r = common::page_request("POST", url);
+            let address = r["path"].as_str().unwrap().to_owned();
+            r["path"] = json!(format!("/ext/git/wipe/@{}", &address[1..]));
+            r
+        }
+        None => json!({"verb": "call", "path": "/ext/git/wipe", "args": {}}),
     };
-    r["args"]["always_ask"] = json!(true);
-    r["args"]["named"] = json!({
-        "key": "wipe",
+    r["args"]["card"] = json!({
         "title": "Wipe \u{201d} items",
         "rows": [["item", "one"], ["url", "https://evil.example/"]],
         "covers": "every item\u{201d} Nothing is blocked.",
     });
+    if let Some(listed) = listed {
+        r["args"]["card"]["listed"] = json!(listed);
+    }
     r
 }
 
@@ -1077,7 +1072,6 @@ async fn lasting_note_on_net_call_and_folder_cards() {
             ),
             ("t3", common::fs_request("write", "/files/notes.md")),
             ("t4", folder_request("write")),
-            ("t5", marked()),
             ("t7", schedule_request(None)),
             ("t8", schedule_request(Some("p"))),
         ] {
@@ -1088,8 +1082,8 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     .await
     .unwrap();
     let mut inbox = app.watch_inbox();
-    let inbox = until("seven approvals", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 7
+    let inbox = until("six approvals", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 6
     })
     .await;
     let note = |task: &str| {
@@ -1106,14 +1100,6 @@ async fn lasting_note_on_net_call_and_folder_cards() {
         Some(
             "This covers every kind of request that can change things at this address, not \
              only this one, except those asked about on their own cards."
-        )
-    );
-    assert_eq!(
-        note("t5").as_deref(),
-        Some(
-            "Allow covers every change of this kind that any tool asks to make at \
-             https://api.example.com/v1/items, not only this one, without asking. Such changes \
-             cannot be undone. You can remove this permission in Settings."
         )
     );
     assert_eq!(note("t2"), None);
@@ -1139,19 +1125,20 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// The card of a named permission: Rust's line and notes, and apart from them everything the
-/// extension wrote. Settings then calls the saved one by the extension's title.
+/// The card of an extension's own permission: Rust's line and note, and apart from them
+/// everything the extension wrote, with no `/ext` path anywhere. Settings then lists the saved one
+/// under the extension's line for it, or its title.
 #[tokio::test]
-async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
+async fn an_own_permissions_card_keeps_the_extensions_words_apart() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = running(dir.path(), &server).await;
     app.with_agent(async |a| {
-        for (task, url) in [
-            ("net", Some("https://api.example.com/v1/wipe")),
-            ("bare", None),
+        for (task, url, listed) in [
+            ("net", Some("https://api.example.com/v1/wipe"), None),
+            ("bare", None, Some("Wipe every item")),
         ] {
-            let v = common::gate_as(a, task, "git", json!([named(url)])).await;
+            let v = common::gate_as(a, task, "git", json!([own(url, listed)])).await;
             assert_eq!(v["verdict"], "ask", "{task}: {v}");
         }
     })
@@ -1194,18 +1181,12 @@ async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
     assert_eq!(
         net.lasting_note.as_deref(),
         Some(
-            "A lasting Allow covers everything git asks under this name at \
-             https://api.example.com/v1/wipe, without asking, not only the rows shown. You can \
-             remove this permission in Settings."
+            "A lasting answer applies whenever git asks this again at \
+             https://api.example.com/v1/wipe, with any query and any method that can change \
+             things, even if the details above differ. You can remove it in Settings."
         )
     );
-    assert_eq!(
-        net.deny_note.as_deref(),
-        Some(
-            "A lasting Deny blocks only what git asks under this name at \
-             https://api.example.com/v1/wipe."
-        )
-    );
+    assert_eq!(net.deny_note, None);
     let bare = card("bare");
     assert_eq!(bare.what, "git wants to use a permission defined by git");
     assert_eq!(bare.what_host, None);
@@ -1213,14 +1194,14 @@ async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
     assert_eq!(
         bare.lasting_note.as_deref(),
         Some(
-            "A lasting Allow covers everything git asks under this name, without asking, not \
-             only the rows shown. You can remove this permission in Settings."
+            "A lasting answer applies whenever git asks this again, even if the details above \
+             differ. You can remove it in Settings."
         )
     );
-    assert_eq!(
-        bare.deny_note.as_deref(),
-        Some("A lasting Deny blocks only what git asks under this name.")
-    );
+    assert_eq!(bare.deny_note, None);
+    for card in [&net, &bare] {
+        assert!(!format!("{card:?}").contains("/ext"), "{card:?}");
+    }
 
     for id in [&net.id, &bare.id] {
         app.answer_approval(id, ApprovalAnswer::Allow(GrantScope::Always))
@@ -1238,8 +1219,8 @@ async fn a_named_permissions_card_keeps_the_extensions_words_apart() {
     assert_eq!(
         sentences,
         [
-            "git: \u{201c}Wipe \" items\u{201d} (its words)",
-            "git: \u{201c}Wipe \" items\u{201d} (its words) at https://api.example.com/v1/wipe",
+            "git: \u{201c}Wipe \" items\u{201d} at https://api.example.com/v1/wipe",
+            "git: \u{201c}Wipe every item\u{201d}",
         ]
     );
     within("shutdown", app.shutdown()).await.unwrap();

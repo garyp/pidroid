@@ -1,0 +1,7 @@
+{
+  "name": "redact-title",
+  "version": "1.0.0",
+  "description": "Imports a function PiDroid 2.4.0 gave.",
+  "type": "module",
+  "pidroid": { "extensions": ["./index.ts"], "test": "./test.ts" }
+}

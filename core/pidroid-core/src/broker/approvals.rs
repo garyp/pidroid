@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::capability::{card_unsafe, Mode};
 use super::card::{card_description, card_what};
-use super::grants::{insert_grant, validate_spec, GrantKind, Leases};
+use super::grants::{insert_grant, validate_spec, Leases};
 use super::input::{self, Binding, InputDigest};
 use super::path::{self, Match, ResourcePath, Root, Verb};
 use super::request::Request;
@@ -146,7 +146,15 @@ pub enum ApprovalAnswer {
     /// call). [`BrokerError::InvalidGrant`] otherwise; `Once` on a [`REQUEST_GRANT`] card
     /// is [`BrokerError::OnceNotAllowed`], as for `Allow`.
     AllowSubdomains(GrantScope),
+    /// An extension's own permission whose card has a wider scope ([`ExtCard::wider`]): allows
+    /// that path and everything below it, in a lasting scope. [`BrokerError::InvalidGrant`] for
+    /// `Once` and on any other card.
+    ///
+    /// [`ExtCard::wider`]: super::ExtCard::wider
+    AllowWider(GrantScope),
     Deny(GrantScope),
+    /// As [`ApprovalAnswer::AllowWider`], denied.
+    DenyWider(GrantScope),
 }
 
 /// An answer, for delivery to the parked task.
@@ -209,10 +217,7 @@ impl DenyReason {
 /// `read` (`GET`, `HEAD`): a site grant covers every page, so a card that can change things
 /// never offers it.
 fn site_allowed(req: &Request) -> bool {
-    req.path().root() == Root::Net
-        && req.verb() == Verb::Read
-        && req.url().is_some()
-        && !req.always_ask()
+    req.path().root() == Root::Net && req.verb() == Verb::Read && req.url().is_some()
 }
 
 /// The one test (preflight P2) for "site and subdomains", shared by [`Broker::pending`] (the
@@ -460,7 +465,8 @@ impl Broker {
     /// card without its picker could not be answered), unless its choices call found every
     /// listed item covered for an `askArg` request ([`GatePick::Covered`], P7): it runs. One
     /// whose earlier pick left none of its items is denied by default. `resolved_at` is [`Broker::forgets`] as it was
-    /// before the requests' extension was looked up or its run bound: a named request is denied if it has changed.
+    /// before the requests' extension was looked up or its run bound: a request for an extension's own permission is denied if
+    /// it has changed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gate_with(
         &self,
@@ -499,7 +505,7 @@ impl Broker {
         let outcome = self.policy.with_tx(|tx| {
             // Read under the store's lock, which listing the waiting cards takes too.
             if resolved_at.is_some_and(|at| at != self.forgets.load(Ordering::SeqCst)) {
-                if let Some(request) = reqs.iter().find(|r| r.named().is_some()) {
+                if let Some(request) = reqs.iter().find(|r| r.path().ext_owner().is_some()) {
                     return Ok(Outcome::Refused {
                         request: request.clone(),
                         denied: Some(DenyReason::Default),
@@ -600,7 +606,7 @@ impl Broker {
         Ok(match outcome {
             Outcome::Runs => {
                 self.release_input(task_id);
-                self.remember_marked(task_id, reqs);
+                self.remember_stand_ins(task_id, reqs);
                 GateVerdict::Allow {
                     lease: self.lease_token(task_id, tool, &at)?,
                 }
@@ -835,7 +841,10 @@ impl Broker {
     /// - [`ApprovalAnswer::AllowSite`]: `read` on the origin path, prefix;
     ///   [`ApprovalAnswer::AllowSubdomains`]: `read` on the domain form ([`subdomain_offer`]).
     /// - `Deny`: a deny at the target's family root in that scope (`Once`: a lease, P12); on a
-    ///   scheduled agent run's card, at the target itself, `/schedules/<conversationId>/run`.
+    ///   scheduled agent run's card, at the target itself, `/schedules/<conversationId>/run`; on
+    ///   an extension's own path, that path exactly, as its `Allow` is.
+    /// - [`ApprovalAnswer::AllowWider`] and [`ApprovalAnswer::DenyWider`]: the card's wider
+    ///   path, prefix.
     ///
     /// A `conversation` grant carries the approval's thread; an approval with none refuses it.
     ///
@@ -871,11 +880,15 @@ impl Broker {
     ) -> Result<Answered, BrokerError> {
         let now = self.clock.now_ms();
         let (allow, site, subdomains, scope) = match answer {
-            ApprovalAnswer::Allow(s) => (true, false, false, s),
+            ApprovalAnswer::Allow(s) | ApprovalAnswer::AllowWider(s) => (true, false, false, s),
             ApprovalAnswer::AllowSite(s) => (true, true, false, s),
             ApprovalAnswer::AllowSubdomains(s) => (true, true, true, s),
-            ApprovalAnswer::Deny(s) => (false, false, false, s),
+            ApprovalAnswer::Deny(s) | ApprovalAnswer::DenyWider(s) => (false, false, false, s),
         };
+        let widened = matches!(
+            answer,
+            ApprovalAnswer::AllowWider(_) | ApprovalAnswer::DenyWider(_)
+        );
         let decision = if allow { "allow" } else { "deny" };
         let answered = self.policy.with_tx(|tx| {
             type Row = (
@@ -940,10 +953,22 @@ impl Broker {
                 ApprovalAnswer::Deny(_) => "deny",
                 ApprovalAnswer::AllowSite(_) => "site",
                 ApprovalAnswer::AllowSubdomains(_) => "domain",
+                ApprovalAnswer::AllowWider(_) | ApprovalAnswer::DenyWider(_) => "wider",
                 ApprovalAnswer::Allow(_) if local => "once",
                 ApprovalAnswer::Allow(_) if site_allowed(&request) => "page",
                 ApprovalAnswer::Allow(_) => "allow",
             };
+            let card = request.card();
+            let wider = card
+                .as_ref()
+                .and_then(|c| c.wider.as_ref())
+                .filter(|_| widened);
+            if widened && (wider.is_none() || scope == GrantScope::Once) {
+                return Ok(Err(BrokerError::InvalidGrant(format!(
+                    "approval {} has no wider scope for this answer",
+                    id.0
+                ))));
+            }
             if local && (site || scope != GrantScope::Once) {
                 return Ok(Err(BrokerError::InvalidGrant(format!(
                     "approval {} is for a device on your local network: allow it once or deny it",
@@ -1016,10 +1041,11 @@ impl Broker {
                 )));
             }
             let target = request.target();
-            // A lasting deny of a named permission covers what its lasting allow would, and
-            // nothing else; any other deny is of the whole family (the site, on a network).
-            let named_deny = !allow && scope != GrantScope::Once && request.named().is_some();
-            let (path, matching) = if named_deny {
+            let (path, matching) = if let Some(wider) = wider {
+                (wider.path.clone(), Match::Prefix)
+            } else if card.is_some() {
+                // An answer on an extension's own path is of that path alone, a deny too; any
+                // other deny is of the whole family (the site, on a network).
                 (target.clone(), Match::Exact)
             } else if !allow {
                 (deny_path(target), Match::Prefix)
@@ -1054,17 +1080,11 @@ impl Broker {
                 verb: request.verb(),
                 path,
                 matching,
-                // A `once` lease is bound by its pin; only a lasting grant has a kind.
-                kind: if (allow && scope != GrantScope::Once) || named_deny {
-                    GrantKind::of(&request)
-                } else {
-                    GrantKind::Plain
-                },
-                // What the extension calls its permission, which Settings shows.
-                label: request
-                    .named()
+                // The extension's line for it, which Settings shows.
+                label: card
+                    .as_ref()
                     .filter(|_| scope != GrantScope::Once)
-                    .map(|n| n.title),
+                    .map(|c| wider.map_or(&c.listed, |w| &w.listed).clone()),
                 mode: if allow { Mode::Allow } else { Mode::Deny },
                 scope,
                 conversation: scope.in_conversation().then(|| thread.clone()).flatten(),
@@ -1408,7 +1428,6 @@ fn picked_specs(
             verb: req.verb(),
             path,
             matching: Match::Prefix,
-            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope,
             conversation: scope.in_conversation().then(|| thread.clone()).flatten(),
@@ -1457,9 +1476,6 @@ fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), St
     if req.is_folder() {
         return Ok((target.clone(), Match::Files));
     }
-    if req.always_ask() {
-        return Ok((target.clone(), Match::Exact));
-    }
     if asked {
         // What a folder holds is granted as asked: by prefix it would also cover changing
         // every file under the folder.
@@ -1496,7 +1512,6 @@ fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), St
                 (req.path().clone(), Match::Prefix)
             }
         }
-        // An `ext` request is always asked about, so it returned above.
         Root::Mcp | Root::Model | Root::Ui => (req.path().clone(), Match::Prefix),
         Root::Schedules | Root::Ext => (target.clone(), Match::Exact),
     })
@@ -1683,7 +1698,7 @@ impl Broker {
         }
         self.end_waiters(|w| w.task == task_id);
         self.made.forget(task_id);
-        self.marked
+        self.stand_ins
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
@@ -1790,7 +1805,7 @@ impl Broker {
             Ok(ids) => ids,
             Err(detail) => return Ok(json!({ "verdict": "invalid", "detail": detail })),
         };
-        // The extension of a permission the call names is the tool's, never the request's.
+        // Only the extension that owns the tool may ask for its own paths, whatever the request says.
         let tools = self.ext_tools();
         let ext = crate::broker::ext_of_tool(&args.tool, &tools);
         let mut reqs = Vec::with_capacity(args.requests.len());
@@ -1816,10 +1831,10 @@ impl Broker {
         if args.tool == REQUEST_GRANT {
             if let Some(req) = reqs
                 .iter()
-                .find(|r| r.always_ask() || !lasting_offered(r) || !always_offered(r))
+                .find(|r| r.path().root() == Root::Ext || !lasting_offered(r) || !always_offered(r))
             {
-                let why = if req.always_ask() {
-                    "is asked about every time it is made"
+                let why = if req.path().root() == Root::Ext {
+                    "is its extension's own"
                 } else if always_offered(req) {
                     "is allowed one use at a time, on its card"
                 } else {
@@ -2135,10 +2150,9 @@ mod tests {
         assert_eq!(cards[0].tool, "pi.codemode.models.classify");
     }
 
-    fn marked_push() -> Value {
-        json!({"verb": "call", "path": "/net/https/com.github/o/r.git/force-push",
-               "args": {"method": "POST", "url": "https://github.com/o/r.git/force-push",
-                        "always_ask": true}})
+    fn push() -> Value {
+        json!({"verb": "call", "path": "/net/https/com.github/o/r.git",
+               "args": {"method": "POST", "url": "https://github.com/o/r.git"}})
     }
 
     fn standing(b: &Arc<Broker>, mode: Mode, path: &str) {
@@ -2147,7 +2161,6 @@ mod tests {
                 verb: Verb::Call,
                 path: crate::broker::path::parse(path).unwrap(),
                 matching: Match::Prefix,
-                kind: GrantKind::Plain,
                 mode,
                 scope: GrantScope::Always,
                 conversation: None,
@@ -2156,52 +2169,9 @@ mod tests {
             .unwrap();
     }
 
-    /// A request marked `always_ask` is never covered by a standing grant, however broad or
-    /// narrow; the same request unmarked is.
-    #[test]
-    fn standing_grants_never_cover_an_always_ask_request() {
-        let dir = tempfile::tempdir().unwrap();
-        let b = broker(dir.path());
-        standing(&b, Mode::Allow, "/net/https/com.github/");
-        standing(&b, Mode::Allow, "/net/https/com.github/o/r.git/force-push");
-        let mut plain = marked_push();
-        plain["args"].as_object_mut().unwrap().remove("always_ask");
-        assert_eq!(check(&b, "t0", "git", plain)["verdict"], "allow");
-        assert_eq!(check(&b, "t1", "git", marked_push())["verdict"], "ask");
-        let cards = b.pending().unwrap();
-        assert_eq!(cards.len(), 1);
-        let c = &cards[0];
-        assert_eq!(
-            c.what,
-            "git wants to make a change that may not be reversible at github.com"
-        );
-        assert!(c.once_allowed && c.always_allowed);
-        assert!(!c.site_allowed);
-        assert!(c.domain.is_none());
-    }
-
-    /// A Once answer lets that call run and no other.
-    #[test]
-    fn a_once_answer_to_an_always_ask_request_covers_its_own_call_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let b = broker(dir.path());
-        let id = ask_card(&b, "t1", marked_push());
-        b.answer(&id, ApprovalAnswer::Allow(GrantScope::Once))
-            .unwrap();
-        assert_eq!(check(&b, "t1", "git", marked_push())["verdict"], "allow");
-        assert_eq!(check(&b, "t2", "git", marked_push())["verdict"], "ask");
-    }
-
-    fn named_kind(ext: &str, key: &str) -> GrantKind {
-        GrantKind::Named {
-            ext: ext.into(),
-            key: key.into(),
-        }
-    }
-
     /// A broker whose loaded extensions are `demo` (tool `demo_tool`) and `other` (tool
     /// `other_tool`).
-    fn named_broker(dir: &std::path::Path) -> Arc<Broker> {
+    fn ext_broker(dir: &std::path::Path) -> Arc<Broker> {
         let b = broker(dir);
         let tools = crate::ext::ExtTools::default();
         tools.set("demo", "1", vec!["demo_tool".into()]).unwrap();
@@ -2210,22 +2180,31 @@ mod tests {
         b
     }
 
-    fn named(key: &str, row: &str) -> Value {
-        json!({"key": key, "title": "Do the thing", "rows": [["what", row]],
-               "covers": "every thing"})
-    }
-
     const URL: &str = "https://api.test/v1/do";
+    const ADDRESSED: &str = "/ext/demo/k/@net/https/test.api/v1/do";
 
-    fn named_net(key: &str, row: &str) -> Value {
-        json!({"verb": "call", "path": "/net/https/test.api/v1/do",
-               "args": {"method": "POST", "url": URL, "always_ask": true,
-                        "named": named(key, row)}})
+    fn card(row: &str) -> Value {
+        json!({"title": "Do the thing", "rows": [["what", row]], "covers": "every thing"})
     }
 
-    fn named_bare(key: &str, row: &str) -> Value {
-        json!({"verb": "call", "path": "/ext",
-               "args": {"always_ask": true, "named": named(key, row)}})
+    /// A request on `path` with no address.
+    fn own(verb: &str, path: &str, row: &str) -> Value {
+        json!({"verb": verb, "path": path, "args": {"card": card(row)}})
+    }
+
+    /// One that lets `POST` [`URL`] run.
+    fn own_net(row: &str) -> Value {
+        json!({"verb": "call", "path": ADDRESSED,
+               "args": {"card": card(row), "method": "POST", "url": URL}})
+    }
+
+    /// Reading item `id` of `demo`, whose card can also answer for all of them.
+    fn item(id: &str) -> Value {
+        let mut r = own("read", &format!("/ext/demo/items/{id}"), id);
+        r["args"]["card"]["listed"] = json!(format!("Read item {id}"));
+        r["args"]["card"]["wider"] = json!({"path": "/ext/demo/items", "name": "all items",
+            "covers": "Every item.", "listed": "Read all items"});
+        r
     }
 
     fn plain_post() -> Value {
@@ -2233,94 +2212,110 @@ mod tests {
                "args": {"method": "POST", "url": URL}})
     }
 
-    fn allow(b: &Broker, task: &str, tool: &str, request: Value, scope: GrantScope) {
+    fn answer(b: &Broker, task: &str, tool: &str, request: Value, answer: ApprovalAnswer) {
         let v = check(b, task, tool, request);
         assert_eq!(v["verdict"], "ask", "{v}");
         let id = ApprovalId(v["approvalId"].as_str().unwrap().to_owned());
-        b.answer(&id, ApprovalAnswer::Allow(scope)).unwrap();
+        b.answer(&id, answer).unwrap();
+    }
+
+    fn allow(b: &Broker, task: &str, tool: &str, request: Value, scope: GrantScope) {
+        answer(b, task, tool, request, ApprovalAnswer::Allow(scope));
+    }
+
+    /// The verdict on `request` for a new call of `demo_tool` in conversation `thread`.
+    fn verdict_in(b: &Broker, task: &str, thread: &str, request: Value) -> Value {
+        let args = json!({"taskId": task, "tool": "demo_tool", "requests": [request],
+                          "conversationId": thread, "threadId": thread});
+        b.check_json(&args.to_string()).unwrap()
+    }
+
+    /// Every grant as `<verb> <path> <match> <mode> <label>`.
+    fn grants(b: &Arc<Broker>) -> Vec<String> {
+        let label = |g: &super::super::Grant| g.label.clone().unwrap_or_else(|| "-".into());
+        b.admin()
+            .list()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                format!(
+                    "{} {} {} {} {}",
+                    g.verb,
+                    g.path,
+                    g.matching.as_str(),
+                    super::super::mode_str(g.mode),
+                    label(g)
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn no_card_is_filed_for_an_extension_forgotten_while_its_gate_was_in_flight() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
+        let b = ext_broker(dir.path());
         *b.before_gate.lock().unwrap() = Some(Broker::forgetting_extension);
-        let v = check(&b, "t1", "demo_tool", named_bare("k", "a"));
+        let v = check(&b, "t1", "demo_tool", own("call", "/ext/demo/k", "a"));
         assert_eq!(v["verdict"], "deny", "{v}");
         assert!(b.pending().unwrap().is_empty());
         // A gate that starts afterwards asks as usual.
-        let v = check(&b, "t2", "demo_tool", named_bare("k", "a"));
+        let v = check(&b, "t2", "demo_tool", own("call", "/ext/demo/k", "a"));
         assert_eq!(v["verdict"], "ask", "{v}");
     }
 
-    /// The extension in a named request is the one that owns the tool, or the run's: the card,
-    /// the stored request and the grant all carry it.
+    /// Only the extension that owns the tool asks for its paths: no other tool files a card for
+    /// one, nor does one that nobody owns, nor `request_grant`.
     #[test]
-    fn the_extension_of_a_named_request_is_the_tools() {
+    fn an_own_path_is_asked_for_by_its_extensions_tools_only() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
-        allow(
-            &b,
-            "t1",
-            "demo_tool",
-            named_net("k", "a"),
-            GrantScope::Always,
-        );
-        allow(
-            &b,
-            "t2",
-            "demo_tool",
-            named_bare("k", "a"),
-            GrantScope::Always,
-        );
-        let grants = b.admin().list().unwrap();
-        assert_eq!(
-            grants
-                .iter()
-                .map(|g| (g.path.as_str(), g.match_text(), g.label.clone()))
-                .collect::<Vec<_>>(),
-            [
-                (
-                    "/net/https/test.api/v1/do",
-                    "named:demo:k".to_owned(),
-                    Some("Do the thing".to_owned())
-                ),
-                (
-                    "/ext/demo/k",
-                    "named:demo:k".to_owned(),
-                    Some("Do the thing".to_owned())
-                ),
-            ]
-        );
+        let b = ext_broker(dir.path());
+        for request in [own("read", "/ext/demo/k", "a"), own_net("a"), item("1")] {
+            for tool in ["other_tool", "nobodys_tool", REQUEST_GRANT] {
+                let v = check(&b, "t", tool, request.clone());
+                assert_eq!(v["verdict"], "invalid", "{tool}: {v}");
+            }
+        }
+        assert!(b.pending().unwrap().is_empty());
+        for (n, request) in [own("read", "/ext/demo/k", "a"), own_net("a"), item("1")]
+            .into_iter()
+            .enumerate()
+        {
+            let v = check(&b, &format!("t{n}"), "demo_tool", request);
+            assert_eq!(v["verdict"], "ask", "{v}");
+        }
     }
 
+    /// `request_grant` asks for no extension's own path, its own extension's included.
     #[test]
-    fn a_named_request_of_no_extension_is_invalid() {
+    fn request_grant_never_asks_for_an_own_path() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
-        for request in [named_net("k", "a"), named_bare("k", "a")] {
-            let v = check(&b, "t", "nobodys_tool", request);
-            assert_eq!(v["verdict"], "invalid", "{v}");
-        }
+        let b = ext_broker(dir.path());
+        let v = check(
+            &b,
+            "t",
+            REQUEST_GRANT,
+            own("read", "/ext/request-grant/k", "a"),
+        );
+        assert_eq!(v["verdict"], "invalid", "{v}");
         assert!(b.pending().unwrap().is_empty());
     }
 
     /// A row holds a web address in full, however long percent-encoding makes it: a fetch of
     /// five 2,000-character addresses is asked about, each whole.
     #[test]
-    fn a_named_request_shows_long_addresses_whole() {
+    fn an_own_request_shows_long_addresses_whole() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
+        let b = ext_broker(dir.path());
         let page = format!("https://a.example/{}", "%C3%A9".repeat(2000));
-        let mut r = named_net("k", "a");
-        r["args"]["named"]["rows"] = json!(vec![json!(["page", page]); 5]);
+        let mut r = own_net("a");
+        r["args"]["card"]["rows"] = json!(vec![json!(["page", page]); 5]);
         assert_eq!(check(&b, "t", "demo_tool", r)["verdict"], "ask");
     }
 
     #[test]
-    fn a_named_request_is_checked() {
+    fn an_own_request_is_checked() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
+        let b = ext_broker(dir.path());
         let refused = |request: Value| {
             let v = check(&b, "t", "demo_tool", request.clone());
             assert_eq!(v["verdict"], "invalid", "{request}: {v}");
@@ -2332,13 +2327,7 @@ mod tests {
         };
         for (field, value) in [
             ("ext", json!("demo")),
-            ("extension", json!("demo")),
-            ("key", json!("")),
-            ("key", json!("A")),
-            ("key", json!("a:b")),
-            ("key", json!("a/b")),
-            ("key", json!("a".repeat(41))),
-            ("key", json!(1)),
+            ("key", json!("k")),
             ("title", json!("")),
             ("title", json!("   ")),
             ("title", json!("t".repeat(81))),
@@ -2348,6 +2337,10 @@ mod tests {
             ("covers", json!("c".repeat(201))),
             ("covers", json!("a\u{2028}b")),
             ("covers", json!(null)),
+            ("listed", json!("")),
+            ("listed", json!("l".repeat(201))),
+            ("listed", json!("a\u{200b}b")),
+            ("listed", json!(null)),
             ("rows", json!("x")),
             ("rows", json!([["only-a-label"]])),
             ("rows", json!([["a", "b", "c"]])),
@@ -2362,175 +2355,471 @@ mod tests {
             // Over the total cap, each row within its own.
             ("rows", rows(6, 40, 25_000)),
         ] {
-            for mut r in [named_net("k", "a"), named_bare("k", "a")] {
-                r["args"]["named"][field] = value.clone();
+            for mut r in [own_net("a"), own("call", "/ext/demo/k", "a"), item("1")] {
+                r["args"]["card"][field] = value.clone();
                 refused(r);
             }
         }
-        for missing in ["key", "title", "rows"] {
-            let mut r = named_bare("k", "a");
-            r["args"]["named"].as_object_mut().unwrap().remove(missing);
+        for missing in ["title", "rows"] {
+            let mut r = own("call", "/ext/demo/k", "a");
+            r["args"]["card"].as_object_mut().unwrap().remove(missing);
             refused(r);
         }
-        // Marked, on a call, and nothing else beside it.
-        for base in [named_net("k", "a"), named_bare("k", "a")] {
-            let mut r = base.clone();
-            r["args"].as_object_mut().unwrap().remove("always_ask");
-            refused(r);
-            let mut r = base.clone();
-            r["args"]["extra"] = json!(1);
-            refused(r);
-            let mut r = base;
-            r["verb"] = json!("read");
+        // A card, and an address's method and URL where the path has one, and nothing else.
+        for missing in ["card", "method", "url"] {
+            let mut r = own_net("a");
+            r["args"].as_object_mut().unwrap().remove(missing);
             refused(r);
         }
-        let mut get = named_net("k", "a");
-        get["verb"] = json!("read");
-        get["args"]["method"] = json!("GET");
-        refused(get);
-        // `/ext` takes a named request and no path below it is the runtime's to write.
-        refused(json!({"verb": "call", "path": "/ext"}));
-        refused(json!({"verb": "call", "path": "/ext", "args": {"always_ask": true}}));
-        let mut below = named_bare("k", "a");
-        below["path"] = json!("/ext/demo/k");
-        refused(below);
-        for gone in ["pages", "opens_pages", "covers", "push"] {
+        refused(json!({"verb": "call", "path": "/ext/demo/k"}));
+        for (extra, value) in [
+            ("always_ask", json!(true)),
+            ("named", json!({})),
+            ("method", json!("POST")),
+            ("url", json!(URL)),
+        ] {
+            let mut r = own("call", "/ext/demo/k", "a");
+            r["args"][extra] = value;
+            refused(r);
+        }
+        let mut r = own_net("a");
+        r["args"]["always_ask"] = json!(true);
+        refused(r);
+        // The address, the method and the path agree, and the request can change things.
+        for (field, value) in [
+            ("url", "https://api.test/v1/other"),
+            ("url", "http://api.test/v1/do"),
+            ("url", "https://api.test:8443/v1/do"),
+            ("method", "GET"),
+            ("method", "head"),
+            ("method", "PO ST"),
+        ] {
+            let mut r = own_net("a");
+            r["args"][field] = json!(value);
+            refused(r);
+        }
+        for verb in ["read", "write"] {
+            let mut r = own_net("a");
+            r["verb"] = json!(verb);
+            refused(r);
+        }
+        // Only the canonical text of a path.
+        for path in [
+            "/ext",
+            "/ext/demo",
+            "/ext/demo/",
+            "/ext/demo/k/",
+            "/ext/demo/%6B",
+            "/ext/demo/a%2fb",
+            "/ext/demo/x/../k",
+            "/ext/demo/x/%2e%2e",
+        ] {
+            refused(own("read", path, "a"));
+        }
+        // A `net` request takes no card.
+        for gone in ["named", "card", "pages", "opens_pages", "covers", "push"] {
             let mut r = plain_post();
-            r["args"]["always_ask"] = json!(true);
-            r["args"][gone] = json!(true);
+            r["args"][gone] = card("a");
             refused(r);
         }
         assert!(b.pending().unwrap().is_empty());
         // At the limits it asks.
-        let mut full = named_bare(&"k".repeat(40), "a");
-        full["args"]["named"]["title"] = json!("t".repeat(80));
-        full["args"]["named"]["covers"] = json!("c".repeat(200));
-        full["args"]["named"]["rows"] = rows(20, 1, 1);
+        let mut full = own("write", "/ext/demo/k", "a");
+        full["args"]["card"]["title"] = json!("t".repeat(80));
+        full["args"]["card"]["covers"] = json!("c".repeat(200));
+        full["args"]["card"]["listed"] = json!("l".repeat(200));
+        full["args"]["card"]["rows"] = rows(20, 1, 1);
         assert_eq!(check(&b, "t", "demo_tool", full)["verdict"], "ask");
     }
 
-    /// A lasting allow is for one (address, extension, key), whatever the rows.
+    /// The wider scope is a parent of the request's own path, below the extension, with all its
+    /// words, and never on a request with an address.
     #[test]
-    fn a_lasting_named_allow_covers_its_address_extension_and_key_only() {
+    fn a_wider_scope_is_checked() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
-        allow(
-            &b,
-            "t1",
-            "demo_tool",
-            named_net("k", "a"),
-            GrantScope::Always,
+        let b = ext_broker(dir.path());
+        let refused = |request: Value| {
+            let v = check(&b, "t", "demo_tool", request.clone());
+            assert_eq!(v["verdict"], "invalid", "{request}: {v}");
+        };
+        for (field, value) in [
+            ("path", json!("/ext/demo/items/1")),
+            ("path", json!("/ext/demo/items/1/below")),
+            ("path", json!("/ext/demo/item")),
+            ("path", json!("/ext/demo/search")),
+            ("path", json!("/ext/demo")),
+            ("path", json!("/ext/demo/")),
+            ("path", json!("/ext/other/items")),
+            ("path", json!("/net/https/test.api/")),
+            ("path", json!(["items"])),
+            ("name", json!("")),
+            ("name", json!("n".repeat(41))),
+            ("name", json!("a\nb")),
+            ("covers", json!("c".repeat(201))),
+            ("listed", json!("l".repeat(201))),
+            ("extra", json!("x")),
+        ] {
+            let mut r = item("1");
+            r["args"]["card"]["wider"][field] = value;
+            refused(r);
+        }
+        for missing in ["path", "name", "covers", "listed"] {
+            let mut r = item("1");
+            r["args"]["card"]["wider"]
+                .as_object_mut()
+                .unwrap()
+                .remove(missing);
+            refused(r);
+        }
+        let mut addressed = own_net("a");
+        addressed["path"] = json!("/ext/demo/items/k/@net/https/test.api/v1/do");
+        assert_eq!(
+            check(&b, "a", "demo_tool", addressed.clone())["verdict"],
+            "ask"
         );
-        allow(
+        for path in ["/ext/demo/items", "/ext/demo/items/k"] {
+            addressed["args"]["card"]["wider"] = item("1")["args"]["card"]["wider"].clone();
+            addressed["args"]["card"]["wider"]["path"] = json!(path);
+            refused(addressed.clone());
+        }
+        // Any parent, not only the nearest.
+        let mut deep = own("read", "/ext/demo/a/b/c", "x");
+        deep["args"]["card"]["wider"] =
+            json!({"path": "/ext/demo/a", "name": "n", "covers": "c", "listed": "l"});
+        assert_eq!(check(&b, "d", "demo_tool", deep)["verdict"], "ask");
+    }
+
+    /// A lasting allow is of the verb and the path, whatever the rows; one with an address lets
+    /// the call that asked make the plain request, and no other call.
+    #[test]
+    fn a_lasting_allow_covers_its_verb_and_path_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = ext_broker(dir.path());
+        let bare = |verb, row| own(verb, "/ext/demo/k", row);
+        allow(&b, "t1", "demo_tool", own_net("a"), GrantScope::Always);
+        allow(&b, "t2", "demo_tool", bare("read", "a"), GrantScope::Always);
+        assert_eq!(
+            grants(&b),
+            [
+                format!("call {ADDRESSED} exact allow Do the thing"),
+                "read /ext/demo/k exact allow Do the thing".into(),
+            ]
+        );
+        let v = check(&b, "t3", "demo_tool", own_net("another row"));
+        assert_eq!(v["verdict"], "allow", "{v}");
+        let lease = v["lease"].as_str().unwrap().to_owned();
+        b.authorize(&parsed(plain_post()), None, Some(&lease))
+            .unwrap();
+        assert_eq!(b.check(&parsed(plain_post()), Some(&lease)), Mode::Allow);
+        // That method and that URL, query included.
+        for (method, url) in [
+            ("PUT", URL),
+            ("GET", URL),
+            ("POST", "https://api.test/v1/do?q=1"),
+            ("POST", "https://api.test/v1/do/x"),
+            ("POST", "https://api.test/"),
+        ] {
+            let other = Request::net(method, url).unwrap();
+            assert!(
+                b.authorize(&other, None, Some(&lease)).is_err(),
+                "{method} {url}"
+            );
+        }
+        // Not once the call has ended.
+        b.cancel_task("t3").unwrap();
+        assert!(b
+            .authorize(&parsed(plain_post()), None, Some(&lease))
+            .is_err());
+        assert_eq!(
+            check(&b, "t4", "demo_tool", bare("read", "z"))["verdict"],
+            "allow"
+        );
+        // Another call that did not ask, though the grant is there.
+        let v = check(&b, "t5", "demo_tool", bare("read", "z"));
+        let lease = v["lease"].as_str().unwrap().to_owned();
+        assert!(b
+            .authorize(&parsed(plain_post()), None, Some(&lease))
+            .is_err());
+        assert!(b.authorize(&parsed(plain_post()), None, None).is_err());
+        for (n, other) in [
+            bare("write", "a"),
+            bare("call", "a"),
+            own("read", "/ext/demo/k2", "a"),
+            own("read", "/ext/demo/k/below", "a"),
+            plain_post(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let v = check(&b, &format!("o{n}"), "demo_tool", other.clone());
+            assert_eq!(v["verdict"], "ask", "{other}");
+        }
+    }
+
+    /// A Once answer is for the exact rows its card showed, and lets the plain request run
+    /// under its own lease.
+    #[test]
+    fn a_once_answer_on_an_own_path_is_pinned_to_its_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = ext_broker(dir.path());
+        allow(&b, "t1", "demo_tool", own_net("a"), GrantScope::Once);
+        let v = check(&b, "t1", "demo_tool", own_net("a"));
+        assert_eq!(v["verdict"], "allow", "{v}");
+        let lease = v["lease"].as_str().unwrap().to_owned();
+        b.authorize(&parsed(plain_post()), None, Some(&lease))
+            .unwrap();
+        assert_eq!(check(&b, "t1", "demo_tool", own_net("b"))["verdict"], "ask");
+        assert_eq!(check(&b, "t2", "demo_tool", own_net("a"))["verdict"], "ask");
+        let mut listed = own_net("a");
+        listed["args"]["card"]["listed"] = json!("Another line");
+        assert_eq!(check(&b, "t1", "demo_tool", listed)["verdict"], "ask");
+    }
+
+    /// Both scopes a card offers, allowed and denied: each reaches its own path and no other,
+    /// a wider deny beats a narrower allow, and a conversation's answer stays in it.
+    #[test]
+    fn the_wider_answer_covers_every_item_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = ext_broker(dir.path());
+        let search = || own("read", "/ext/demo/search", "x");
+        allow(&b, "t1", "demo_tool", item("1"), GrantScope::Always);
+        assert_eq!(check(&b, "t2", "demo_tool", item("1"))["verdict"], "allow");
+        assert_eq!(check(&b, "t3", "demo_tool", item("2"))["verdict"], "ask");
+        answer(
+            &b,
+            "t4",
+            "demo_tool",
+            item("3"),
+            ApprovalAnswer::AllowWider(GrantScope::Always),
+        );
+        assert_eq!(
+            grants(&b),
+            [
+                "read /ext/demo/items/1 exact allow Read item 1",
+                "read /ext/demo/items prefix allow Read all items",
+            ]
+        );
+        assert_eq!(check(&b, "t5", "demo_tool", item("2"))["verdict"], "allow");
+        assert_eq!(check(&b, "t6", "demo_tool", search())["verdict"], "ask");
+        let write = own("write", "/ext/demo/items/1", "x");
+        assert_eq!(check(&b, "t7", "demo_tool", write)["verdict"], "ask");
+        // Neither lets a request to an address below it run, or asks for it silently.
+        let mut below = own_net("a");
+        below["path"] = json!("/ext/demo/items/k/@net/https/test.api/v1/do");
+        assert_eq!(check(&b, "t8", "demo_tool", below)["verdict"], "ask");
+
+        // In another store: a deny of all beats an allow of one.
+        let dir = tempfile::tempdir().unwrap();
+        let b = ext_broker(dir.path());
+        allow(&b, "t1", "demo_tool", item("1"), GrantScope::Always);
+        answer(
             &b,
             "t2",
             "demo_tool",
-            named_bare("k", "a"),
-            GrantScope::Always,
+            item("2"),
+            ApprovalAnswer::DenyWider(GrantScope::Always),
         );
-        let v = check(&b, "t3", "demo_tool", named_net("k", "another row"));
-        assert_eq!(v["verdict"], "allow", "{v}");
-        let lease = v["lease"].as_str().unwrap().to_owned();
-        b.authorize(&parsed(plain_post()), None, Some(&lease))
-            .unwrap();
-        assert_eq!(
-            check(&b, "t4", "demo_tool", named_bare("k", "z"))["verdict"],
-            "allow"
-        );
-        let mut marked = plain_post();
-        marked["args"]["always_ask"] = json!(true);
-        for (task, tool, other) in [
-            ("t5", "demo_tool", named_net("k2", "a")),
-            ("t6", "other_tool", named_net("k", "a")),
-            ("t7", "demo_tool", named_bare("k2", "a")),
-            ("t8", "other_tool", named_bare("k", "a")),
-            ("t9", "demo_tool", plain_post()),
-            ("t10", "demo_tool", marked),
-        ] {
-            assert_eq!(check(&b, task, tool, other)["verdict"], "ask", "{task}");
+        for id in ["1", "2", "3"] {
+            let v = check(&b, &format!("d{id}"), "demo_tool", item(id));
+            assert_eq!(v["verdict"], "deny", "{id}: {v}");
         }
-        assert!(b.authorize(&parsed(plain_post()), None, None).is_err());
+        assert_eq!(check(&b, "t3", "demo_tool", search())["verdict"], "ask");
     }
 
-    /// A Once answer is for the exact rows its card showed.
     #[test]
-    fn a_once_named_answer_is_pinned_to_its_rows() {
+    fn a_wider_answer_in_a_conversation_stays_in_it() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
-        allow(&b, "t1", "demo_tool", named_net("k", "a"), GrantScope::Once);
-        let v = check(&b, "t1", "demo_tool", named_net("k", "a"));
-        assert_eq!(v["verdict"], "allow", "{v}");
-        let lease = v["lease"].as_str().unwrap().to_owned();
-        b.authorize(&parsed(plain_post()), None, Some(&lease))
+        let b = ext_broker(dir.path());
+        let v = verdict_in(&b, "t1", "7", item("1"));
+        let id = ApprovalId(v["approvalId"].as_str().unwrap().to_owned());
+        b.answer(&id, ApprovalAnswer::AllowWider(GrantScope::Conversation))
             .unwrap();
-        assert_eq!(
-            check(&b, "t1", "demo_tool", named_net("k", "b"))["verdict"],
-            "ask"
-        );
-        assert!(b
-            .admin()
-            .list()
-            .unwrap()
-            .iter()
-            .all(|g| g.kind == GrantKind::Plain));
+        assert_eq!(verdict_in(&b, "t2", "7", item("2"))["verdict"], "allow");
+        assert_eq!(verdict_in(&b, "t3", "8", item("2"))["verdict"], "ask");
     }
 
+    /// The wider answers are refused for one use, and on a card that offers none; the card
+    /// still waits then.
     #[test]
-    fn a_lasting_deny_of_a_named_request_is_for_that_permission_alone() {
+    fn a_wider_answer_needs_a_lasting_scope_and_a_card_that_offers_it() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
-        for (task, request) in [("t1", named_net("k", "a")), ("t2", named_bare("k", "a"))] {
+        let b = ext_broker(dir.path());
+        for (task, request, scope) in [
+            ("t1", item("1"), GrantScope::Once),
+            ("t2", own("read", "/ext/demo/k", "a"), GrantScope::Always),
+            ("t3", own_net("a"), GrantScope::Always),
+            ("t4", plain_post(), GrantScope::Always),
+        ] {
             let v = check(&b, task, "demo_tool", request);
             let id = ApprovalId(v["approvalId"].as_str().unwrap().to_owned());
-            b.answer(&id, ApprovalAnswer::Deny(GrantScope::Always))
-                .unwrap();
+            for wrong in [
+                ApprovalAnswer::AllowWider(scope),
+                ApprovalAnswer::DenyWider(scope),
+            ] {
+                let e = b.answer(&id, wrong).unwrap_err();
+                assert!(matches!(e, BrokerError::InvalidGrant(_)), "{task}: {e}");
+            }
         }
-        let grants = b.admin().list().unwrap();
-        assert_eq!(
-            grants.iter().map(|g| g.path.as_str()).collect::<Vec<_>>(),
-            ["/net/https/test.api/v1/do", "/ext/demo/k"]
-        );
-        assert_eq!(check(&b, "t3", "demo_tool", plain_post())["verdict"], "ask");
-        assert_eq!(
-            check(&b, "t4", "demo_tool", named_bare("k", "b"))["verdict"],
-            "deny"
-        );
-        assert_eq!(
-            check(&b, "t5", "demo_tool", named_bare("k2", "a"))["verdict"],
-            "ask"
-        );
+        assert_eq!(b.pending().unwrap().len(), 4);
+        assert!(b.admin().list().unwrap().is_empty());
     }
 
-    /// The stored form of a named grant is only ever read back whole.
     #[test]
-    fn a_named_grant_is_only_its_cards_to_make() {
+    fn a_lasting_deny_on_an_own_path_is_of_that_path_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let b = named_broker(dir.path());
-        let spec = |path: &str, kind: GrantKind| GrantSpec {
-            verb: Verb::Call,
+        let b = ext_broker(dir.path());
+        for (task, request) in [
+            ("t1", own_net("a")),
+            ("t2", own("read", "/ext/demo/k", "a")),
+        ] {
+            let deny = ApprovalAnswer::Deny(GrantScope::Always);
+            answer(&b, task, "demo_tool", request, deny);
+        }
+        assert_eq!(
+            grants(&b),
+            [
+                format!("call {ADDRESSED} exact deny Do the thing"),
+                "read /ext/demo/k exact deny Do the thing".into(),
+            ]
+        );
+        assert_eq!(check(&b, "t3", "demo_tool", plain_post())["verdict"], "ask");
+        for (n, request, want) in [
+            (4, own("read", "/ext/demo/k", "b"), "deny"),
+            (5, own_net("b"), "deny"),
+            (6, own("read", "/ext/demo/k/below", "a"), "ask"),
+            (7, own("read", "/ext/demo/k2", "a"), "ask"),
+            (8, own("write", "/ext/demo/k", "a"), "ask"),
+        ] {
+            let v = check(&b, &format!("t{n}"), "demo_tool", request);
+            assert_eq!(v["verdict"], want, "{n}");
+        }
+    }
+
+    /// Denying the address itself wins over the extension's own permission for it: at once,
+    /// with no card, and for a call that already runs.
+    #[test]
+    fn a_deny_of_the_address_beats_an_own_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = ext_broker(dir.path());
+        allow(&b, "t1", "demo_tool", own_net("a"), GrantScope::Always);
+        let v = check(&b, "t2", "demo_tool", own_net("a"));
+        let lease = v["lease"].as_str().unwrap().to_owned();
+        standing(&b, Mode::Deny, "/net/https/test.api/");
+        assert!(matches!(
+            b.authorize(&parsed(plain_post()), None, Some(&lease)),
+            Err(crate::broker::CapabilityError::Denied(_))
+        ));
+        assert_eq!(
+            check(&b, "t3", "demo_tool", own_net("a"))["verdict"],
+            "deny"
+        );
+        assert!(b.pending().unwrap().is_empty());
+    }
+
+    /// An allow on an extension's paths, however wide, changes nothing for any other root.
+    #[test]
+    fn an_own_allow_decides_no_other_root() {
+        let verdicts = |b: &Arc<Broker>| -> Vec<Value> {
+            [
+                files_write(),
+                json!({"verb": "read", "path": "/fs/files/notes.md"}),
+                plain_post(),
+                json!({"verb": "read", "path": "/net/https/test.api/v1/do",
+                       "args": {"method": "GET", "url": URL}}),
+                json!({"verb": "call", "path": "/mcp/demo/items", "args": {}}),
+                json!({"verb": "call", "path": "/model/prov-a"}),
+                json!({"verb": "call", "path": "/model/demo"}),
+                json!({"verb": "call", "path": "/device/notify",
+                       "args": {"op": "post", "title": "t", "text": "x"}}),
+                json!({"verb": "write", "path": "/ui/surfaces"}),
+                json!({"verb": "write", "path": "/schedules/42",
+                       "args": {"label": "x", "when": "in 2h"}}),
+            ]
+            .into_iter()
+            .map(|r| check(b, &format!("v-{r}"), "demo_tool", r)["verdict"].clone())
+            .collect()
+        };
+        let plain = tempfile::tempdir().unwrap();
+        let before = verdicts(&ext_broker(plain.path()));
+        assert_eq!(before.iter().filter(|v| *v == "invalid").count(), 0);
+        let dir = tempfile::tempdir().unwrap();
+        let b = ext_broker(dir.path());
+        for verb in ["read", "write", "call"] {
+            let mut r = item("1");
+            r["verb"] = json!(verb);
+            let wider = ApprovalAnswer::AllowWider(GrantScope::Always);
+            answer(&b, verb, "demo_tool", r, wider);
+        }
+        allow(&b, "net", "demo_tool", own_net("a"), GrantScope::Always);
+        assert_eq!(verdicts(&b), before);
+    }
+
+    /// Only a card's answer decides an own path: Settings adds none, and the store takes only
+    /// what an answer can mean.
+    #[test]
+    fn a_grant_on_an_own_path_is_only_its_cards_to_make() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = ext_broker(dir.path());
+        let spec = |verb, path: &str, matching, mode| GrantSpec {
+            verb,
             path: crate::broker::path::parse(path).unwrap(),
-            matching: Match::Exact,
-            kind,
-            mode: Mode::Allow,
+            matching,
+            mode,
             scope: GrantScope::Always,
             conversation: None,
             label: None,
         };
-        validate_spec(&spec("/ext/demo/k", named_kind("demo", "k"))).unwrap();
-        assert!(b
-            .admin()
-            .set(spec("/ext/demo/k", named_kind("demo", "k")))
-            .is_err());
+        use {Match::*, Mode::*, Verb::*};
+        for good in [
+            spec(Read, "/ext/demo/k", Exact, Allow),
+            spec(Write, "/ext/demo/k", Prefix, Deny),
+            spec(Call, ADDRESSED, Exact, Allow),
+            spec(Call, ADDRESSED, Exact, Deny),
+        ] {
+            validate_spec(&good).unwrap();
+            assert!(b.admin().set(good).is_err());
+        }
+        // Every verb means something there, unlike on the other roots.
+        for verb in [Read, Write, Call] {
+            for (matching, mode) in [
+                (Exact, Allow),
+                (Prefix, Allow),
+                (Exact, Deny),
+                (Prefix, Deny),
+            ] {
+                validate_spec(&spec(verb, "/ext/demo/k", matching, mode)).unwrap();
+            }
+        }
         for bad in [
-            spec("/ext/demo/k", named_kind("demo", "k2")),
-            spec("/ext/demo/k", named_kind("other", "k")),
-            spec("/ext/demo/k", GrantKind::Plain),
-            spec("/ext/demo/k", GrantKind::Marked),
-            spec("/net/https/test.api/v1/do", named_kind("a:b", "k")),
-            spec("/net/https/test.api/v1/do", named_kind("demo", "K")),
+            spec(Read, "/ext/demo/k", Exact, Ask),
+            spec(Read, "/ext/demo/k", Prefix, Ask),
+            spec(Read, "/ext/demo/k", Files, Allow),
+            spec(Call, ADDRESSED, Prefix, Allow),
+            spec(Call, ADDRESSED, Prefix, Deny),
+            spec(Read, ADDRESSED, Exact, Allow),
         ] {
             assert!(validate_spec(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// Forgetting an extension removes what is below its paths, not a neighbour's.
+    #[test]
+    fn revoking_an_extension_is_by_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = ext_broker(dir.path());
+        b.ext_tools()
+            .set("demo-other", "1", vec!["third_tool".into()])
+            .unwrap();
+        allow(&b, "t1", "demo_tool", own_net("a"), GrantScope::Always);
+        let wider = ApprovalAnswer::DenyWider(GrantScope::Always);
+        answer(&b, "t2", "demo_tool", item("1"), wider);
+        let theirs = own("read", "/ext/demo-other/k", "a");
+        allow(&b, "t3", "third_tool", theirs, GrantScope::Always);
+        b.admin().revoke_extension("demo").unwrap();
+        assert_eq!(
+            grants(&b),
+            ["read /ext/demo-other/k exact allow Do the thing"]
+        );
     }
 
     fn ask_card(b: &Broker, task: &str, request: Value) -> ApprovalId {
@@ -2547,81 +2836,41 @@ mod tests {
     fn a_deny_grant_beats_a_lasting_allow() {
         let dir = tempfile::tempdir().unwrap();
         let b = broker(dir.path());
-        let id = ask_card(&b, "t1", marked_push());
+        let id = ask_card(&b, "t1", push());
         b.answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
             .unwrap();
         standing(&b, Mode::Deny, "/net/https/com.github/");
-        assert_eq!(check(&b, "t2", "git", marked_push())["verdict"], "deny");
+        assert_eq!(check(&b, "t2", "git", push())["verdict"], "deny");
     }
 
+    /// A `net` request cannot ask to be asked about apart from the others: that is what an
+    /// extension's own path is for.
     #[test]
-    fn settings_cannot_add_a_grant_for_always_ask_requests() {
-        let dir = tempfile::tempdir().unwrap();
-        let b = broker(dir.path());
-        for kind in [GrantKind::Marked, named_kind("demo", "k")] {
-            let spec = GrantSpec {
-                verb: Verb::Call,
-                path: crate::broker::path::parse("/net/https/test.search/mcp").unwrap(),
-                matching: Match::Exact,
-                kind: kind.clone(),
-                mode: Mode::Allow,
-                scope: GrantScope::Always,
-                conversation: None,
-                label: None,
-            };
-            validate_spec(&spec).unwrap();
-            assert!(b.admin().set(spec.clone()).is_err());
-            assert!(validate_spec(&GrantSpec {
-                mode: Mode::Deny,
-                matching: Match::Prefix,
-                ..spec
-            })
-            .is_err());
+    fn a_net_request_takes_no_always_ask() {
+        for value in [true, false] {
+            let mut marked = push();
+            marked["args"]["always_ask"] = json!(value);
+            let wire: wire::Request = serde_json::from_value(marked).unwrap();
+            assert!(Request::try_from(wire).is_err());
         }
     }
 
-    /// A lease of the same call that was not minted for the marked request (a broader one,
-    /// with no pin) does not cover it.
+    /// No grant for the network covers a request for an extension's own permission, however
+    /// broad or narrow, and its card offers no site.
     #[test]
-    fn an_unpinned_lease_does_not_cover_an_always_ask_request() {
+    fn network_grants_never_cover_an_own_path() {
         let dir = tempfile::tempdir().unwrap();
-        let b = broker(dir.path());
-        let page = json!({"verb": "read", "path": "/net/https/com.github/o",
-                          "args": {"method": "GET", "url": "https://github.com/o"}});
-        let v = check(&b, "t1", "git", page);
-        let id = ApprovalId(v["approvalId"].as_str().unwrap().to_owned());
-        b.answer(&id, ApprovalAnswer::AllowSite(GrantScope::Once))
-            .unwrap();
-        let marked = json!({"verb": "read", "path": "/net/https/com.github/o/x",
-                            "args": {"method": "GET", "url": "https://github.com/o/x",
-                                     "always_ask": true}});
-        assert_eq!(check(&b, "t1", "git", marked)["verdict"], "ask");
-    }
-
-    #[test]
-    fn a_deny_grant_still_refuses_an_always_ask_request() {
-        let dir = tempfile::tempdir().unwrap();
-        let b = broker(dir.path());
-        standing(&b, Mode::Deny, "/net/https/com.github/");
-        assert_eq!(check(&b, "t1", "git", marked_push())["verdict"], "deny");
-        assert!(b.pending().unwrap().is_empty());
-    }
-
-    /// Only the request's own card grants a lasting allow of it: refused, no card.
-    #[test]
-    fn request_grant_for_an_always_ask_request_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let b = broker(dir.path());
-        let v = check(&b, "t", REQUEST_GRANT, marked_push());
-        assert_eq!(v["verdict"], "invalid", "{v}");
-        assert!(b.pending().unwrap().is_empty());
-    }
-
-    #[test]
-    fn always_ask_must_be_true() {
-        let mut bad = marked_push();
-        bad["args"]["always_ask"] = json!(false);
-        let wire: wire::Request = serde_json::from_value(bad).unwrap();
-        assert!(Request::try_from(wire).is_err());
+        let b = ext_broker(dir.path());
+        standing(&b, Mode::Allow, "/net/https/test.api/");
+        standing(&b, Mode::Allow, "/net/https/test.api/v1/do");
+        assert_eq!(
+            check(&b, "t0", "demo_tool", plain_post())["verdict"],
+            "allow"
+        );
+        assert_eq!(check(&b, "t1", "demo_tool", own_net("a"))["verdict"], "ask");
+        let cards = b.pending().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].once_allowed && cards[0].always_allowed);
+        assert!(!cards[0].site_allowed && cards[0].domain.is_none());
     }
 }

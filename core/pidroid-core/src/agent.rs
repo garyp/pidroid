@@ -75,6 +75,7 @@ use crate::egress::{
     is_loopback_origin, key_note_names, Egress, EgressConfig, EgressSecrets, SecretBinding,
 };
 use crate::export::{self, ExportError, ExportSummary};
+use crate::ext::manifest::OLD_STYLE_MARK;
 use crate::ext::{
     api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtTools, ExtensionStore,
     ExtensionVersion, KnownExtensions, TestError, TranspileCache, TranspileError,
@@ -3212,7 +3213,7 @@ impl Agent {
         Ok(())
     }
 
-    /// Denies the cards waiting for a named permission of extension `name`, then removes every
+    /// Denies the cards waiting for a permission of extension `name`'s own, then removes every
     /// permission it has, so that nothing of it reaches an extension installed under the name
     /// later. The caller holds the `activation` lock and has turned `name` off.
     async fn forget_permissions(&self, name: &str) -> Result<(), AgentError> {
@@ -3229,7 +3230,7 @@ impl Agent {
                 .pending()
                 .map_err(|e| failed(&e))?
                 .into_iter()
-                .filter(|p| p.request.named().is_some_and(|n| n.ext == name))
+                .filter(|p| p.request.path().ext_owner() == Some(name))
                 .map(|p| p.id)
                 .collect())
         };
@@ -5983,7 +5984,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             }
         }
         // Code that ran before the error (timers it set) stays until the runtime restarts.
-        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(if e.contains(OLD_STYLE_MARK) {
+        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(if is_old_style(&e) {
             old_style_reason(&v.name)
         } else {
             failed_to_load(&e)
@@ -5995,6 +5996,18 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         settings.known.remove(&v.name);
     }
     outcome
+}
+
+/// Whether `error`, from loading or testing an installed version, says it was written for an
+/// older PiDroid: the mark such a refusal starts with, or a `pidroid:` module without an export
+/// the version imports (QuickJS's words). It passed its tests when it was installed, so the
+/// module's exports have changed since.
+fn is_old_style(error: &str) -> bool {
+    error.contains(OLD_STYLE_MARK)
+        || error
+            .split_once("Could not find export '")
+            .and_then(|(_, rest)| rest.split_once("' in module '"))
+            .is_some_and(|(_, module)| module.starts_with("pidroid:"))
 }
 
 /// What to tell the user when `name`'s code names a built-in tool by a former name (`former`,
@@ -6045,10 +6058,6 @@ impl Warning {
         })
     }
 }
-
-/// What the runtime's and the sandbox's errors say of an extension written for an older PiDroid
-/// (`OLD_STYLE_MARK` in runtime-js/src/pidroid/ui.ts).
-const OLD_STYLE_MARK: &str = "old-style extension: ";
 
 /// Why installed extension `name`, written for an older PiDroid, is off.
 pub(crate) fn old_style_reason(name: &str) -> String {
@@ -6103,11 +6112,11 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
     let outcome = match settings.tests.run(&snap).await {
         Ok(report) if report.ok() => Ok(()),
         Ok(report) => Err(NotPassed::Failed(match report.failed.first() {
-            Some((_, error)) if error.contains(OLD_STYLE_MARK) => old_style_reason(&v.name),
+            Some((_, error)) if is_old_style(error) => old_style_reason(&v.name),
             Some((case, error)) => ext_error_text(&format!("{prefix}: {case}: {error}")),
             None => ext_error_text(&format!("{prefix}: no test passed")),
         })),
-        Err(TestError::Failed(e)) => Err(NotPassed::Failed(if e.contains(OLD_STYLE_MARK) {
+        Err(TestError::Failed(e)) => Err(NotPassed::Failed(if is_old_style(&e) {
             old_style_reason(&v.name)
         } else {
             ext_error_text(&format!("{prefix}: {e}"))

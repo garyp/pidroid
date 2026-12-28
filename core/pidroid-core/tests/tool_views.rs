@@ -16,7 +16,6 @@ use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Match, Verb};
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::surfaces::MAX_SURFACE_BYTES;
 use pidroid_core::ui::api::types::{UiConversation, UiItem, UiItemKind};
@@ -159,7 +158,6 @@ async fn write_row(dir: &Path, mode: Mode) -> UiItem {
         verb: Verb::Write,
         path: path::parse("/fs/files").unwrap(),
         matching: Match::Prefix,
-        kind: GrantKind::Plain,
         mode,
         scope: GrantScope::Always,
         conversation: None,

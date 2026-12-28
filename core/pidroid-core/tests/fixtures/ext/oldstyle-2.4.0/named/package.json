@@ -1,0 +1,11 @@
+{
+  "name": "named",
+  "version": "1.0.0",
+  "description": "A named permission, as PiDroid 2.4.0 took it.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts",
+    "declares": { "publish": ["net:https://api.example.com", "named:replace-site"] }
+  }
+}

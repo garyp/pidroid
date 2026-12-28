@@ -139,11 +139,11 @@ async fn a_search_asks_first_and_shows_the_query() {
                 || fields.contains(&("Permission".into(), url.into())),
             "{fields:?}"
         );
-        // A fetch names a permission of the built-in's own, with a row for each page.
-        let rows = pending[0].request.named().map(|n| (n.key, n.rows));
+        // A fetch asks for a permission of the built-in's own, with a row for each page.
+        let rows = pending[0].request.card().map(|c| c.rows);
         if tool == "tinfoil_web_fetch" {
             let page = ("page".to_owned(), "https://a.example/p".to_owned());
-            assert_eq!(rows, Some(("fetch-pages".to_owned(), vec![page])));
+            assert_eq!(rows, Some(vec![page]));
         } else {
             assert_eq!(rows, None);
         }
@@ -340,10 +340,13 @@ async fn a_search_grant_never_covers_a_fetch() {
             "https://websearch.tinfoil.sh/mcp".to_string()
         ),]
     );
-    let named = pending[0].request.named().expect("a named permission");
     assert_eq!(
-        (named.ext.as_str(), named.key.as_str(), named.rows),
-        ("tinfoil", "fetch-pages", vec![("page".to_owned(), page)])
+        pending[0].request.to_string(),
+        "call /ext/tinfoil/fetch-pages/@net/https/sh.tinfoil.websearch/mcp"
+    );
+    assert_eq!(
+        pending[0].request.card().expect("its own permission").rows,
+        [("page".to_owned(), page)]
     );
     agent
         .approvals()
@@ -393,10 +396,9 @@ async fn a_plain_search_grant_never_covers_page_opening() {
     let sent = enclave.requests().len();
     let pending = agent.approvals().pending().unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
-    let named = pending[0].request.named().expect("a named permission");
     assert_eq!(
-        (named.ext.as_str(), named.key.as_str()),
-        ("tinfoil", "open-pages")
+        pending[0].request.to_string(),
+        "call /ext/tinfoil/open-pages/@net/https/sh.tinfoil.inference/v1/chat/completions"
     );
     assert!(pending[0].always_allowed && pending[0].conversation_allowed);
     let what = pidroid_core::broker::card::card_what("web_search", &pending[0].request, None);

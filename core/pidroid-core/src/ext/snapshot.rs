@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::manifest::{parse_manifest, Manifest};
+use super::manifest::{parse_installed_manifest, parse_manifest, Manifest};
 
 /// Most files in a snapshot.
 pub const MAX_FILES: usize = 128;
@@ -305,7 +305,7 @@ impl Snapshot {
     /// ([`super::skills::extension_skills`]), whose error it returns. A snapshot whose manifest
     /// does not parse has none: its manifest error comes when it is used.
     pub fn check_extension_types(&self) -> Result<(), String> {
-        let roots = match self.manifest() {
+        let roots = match self.installed_manifest() {
             Ok(m) => super::skills::extension_skills(self, &m)?.roots(),
             Err(_) => Vec::new(),
         };
@@ -315,11 +315,23 @@ impl Snapshot {
     /// `package.json`, parsed ([`parse_manifest`]), whose entries and test are files of this
     /// snapshot (a leading `./` stripped).
     pub fn manifest(&self) -> Result<Manifest, String> {
+        self.manifest_by(parse_manifest)
+    }
+
+    /// [`Snapshot::manifest`] of an installed version's files ([`parse_installed_manifest`]).
+    pub(crate) fn installed_manifest(&self) -> Result<Manifest, String> {
+        self.manifest_by(parse_installed_manifest)
+    }
+
+    fn manifest_by(
+        &self,
+        parse: fn(&[u8]) -> Result<Manifest, String>,
+    ) -> Result<Manifest, String> {
         let json = self
             .files
             .get(PACKAGE_JSON)
             .ok_or_else(|| format!("{PACKAGE_JSON}: missing"))?;
-        let m = parse_manifest(json)?;
+        let m = parse(json)?;
         for (field, path) in m
             .entries
             .iter()

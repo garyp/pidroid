@@ -1,11 +1,11 @@
 //! The `redact_text` host function (`pidroid:secrets`): a text with every saved secret value
 //! replaced by `[redacted]`, so an extension can scrub what it hands the model without holding
 //! the values. It reuses the bug report's scrub ([`crate::ui::export_bug`]), for whole values
-//! only. It catches mistakes; it is no security boundary.
+//! and, with `cut` (the text was cut off), the start of one at the very end. It catches mistakes; it is no security boundary.
 //!
 //! | name | request | reply |
 //! |---|---|---|
-//! | `redact_text` | `{text, title?}` | `{text}` |
+//! | `redact_text` | `{text, cut?}` | `{text}` |
 
 use std::sync::Arc;
 
@@ -37,9 +37,8 @@ pub fn host_fns(store: Arc<SecretStore>) -> HostTable {
             let secrets = store
                 .secret_values()
                 .map_err(|e| format!("Could not read the saved keys: {e}"))?;
-            // A title may have been cut inside a secret.
-            let text = if args["title"].as_bool() == Some(true) {
-                crate::ui::export_bug::redact_title(&secrets, text)
+            let text = if args["cut"].as_bool() == Some(true) {
+                crate::ui::export_bug::redact_cut_text(&secrets, text)
             } else {
                 crate::ui::export_bug::redact_text(&secrets, text)
             };

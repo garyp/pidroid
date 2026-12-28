@@ -377,7 +377,7 @@ export async function installExtension(
     if (templates !== undefined) declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
     const value = computed.get(tool);
     // An installed extension's `says` is not shown: the card would put its words under "The agent says".
-    if (value !== undefined) declareCapabilities(tool, computedDeclaration(tool, value, declares[tool]).declare);
+    if (value !== undefined) declareCapabilities(tool, computedDeclaration(name, tool, value, declares[tool]).declare);
     if (value?.untrustedContent === true) declareToolTraits(tool, { untrustedContent: true });
   }
   setExtensionUi(name, ui);

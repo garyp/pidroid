@@ -1078,18 +1078,19 @@ async fn deleting_the_active_version_turns_the_extension_off() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// The named permissions of `tool`'s extension asked and answered: one card for `key` at a network
-/// address (`url` true) or with no resource.
-async fn ask_named(agent: &Agent, task: &str, tool: &str, key: &str, url: bool) -> ApprovalId {
-    let named = json!({"key": key, "title": "Do it", "rows": []});
+/// A permission of `ext`'s own asked for by its tool: one card for `key`, with a network address
+/// (`url` true) or without.
+async fn ask_own(agent: &Agent, task: &str, ext: &str, key: &str, url: bool) -> ApprovalId {
+    let card = json!({"title": "Do it", "rows": []});
+    let path = format!("/ext/{ext}/{key}");
     let request = if url {
-        json!({"verb": "call", "path": "/net/https/test.api/do",
-               "args": {"method": "POST", "url": "https://api.test/do", "always_ask": true,
-                        "named": named}})
+        json!({"verb": "call", "path": format!("{path}/@net/https/test.api/do"),
+               "args": {"method": "POST", "url": "https://api.test/do", "card": card}})
     } else {
-        json!({"verb": "call", "path": "/ext", "args": {"always_ask": true, "named": named}})
+        json!({"verb": "call", "path": path, "args": {"card": card}})
     };
-    let asked = common::gate_as(agent, task, tool, json!([request])).await;
+    let tool = format!("{ext}_tool");
+    let asked = common::gate_as(agent, task, &tool, json!([request])).await;
     let id = asked["approvalId"]
         .as_str()
         .unwrap_or_else(|| panic!("expected ask, got {asked}"));
@@ -1104,18 +1105,18 @@ fn granted(agent: &Agent) -> Vec<String> {
         .unwrap()
         .iter()
         .filter(|g| !(g.mode == Mode::Deny && g.scope == GrantScope::Once))
-        .map(|g| format!("{} {}", g.path, g.match_text()))
+        .map(|g| format!("{} {}", g.path, g.matching.as_str()))
         .collect();
     paths.sort();
     paths
 }
 
 #[tokio::test]
-async fn deleting_an_extension_removes_its_named_permissions() {
+async fn deleting_an_extension_removes_its_own_permissions() {
     let server = provider(&[]).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = agent_on(dir.path(), &server).await;
-    // Each with one tool, which its named requests are attributed by. `go` begins `gone`: each
+    // Each with one tool, which its requests are attributed by. `go` begins `gone`: each
     // extension's permissions are its own.
     let with_tool = |name: &str, version: &str| {
         let mut snap = ext(name, version, None, &[]);
@@ -1134,13 +1135,13 @@ export const E = defineExtension({{ name: "{name}", tools: [defineTool({{ name: 
     install(&agent, &with_tool("go", "1.0.0")).await;
     install(&agent, &with_tool("gone", "1.0.0")).await;
     install(&agent, &with_tool("gone", "1.0.1")).await;
-    for (task, tool, url) in [
-        ("t1", "gone_tool", true),
-        ("t2", "gone_tool", false),
-        ("t3", "go_tool", true),
-        ("t4", "go_tool", false),
+    for (task, name, url) in [
+        ("t1", "gone", true),
+        ("t2", "gone", false),
+        ("t3", "go", true),
+        ("t4", "go", false),
     ] {
-        let id = ask_named(&agent, task, tool, "k", url).await;
+        let id = ask_own(&agent, task, name, "k", url).await;
         within(
             "answer",
             agent
@@ -1150,7 +1151,7 @@ export const E = defineExtension({{ name: "{name}", tools: [defineTool({{ name: 
         .await
         .unwrap();
     }
-    let waiting = ask_named(&agent, "t5", "gone_tool", "other", true).await;
+    let waiting = ask_own(&agent, "t5", "gone", "other", true).await;
     let all = granted(&agent);
     assert_eq!(all.len(), 4, "{all:?}");
 
@@ -1166,7 +1167,7 @@ export const E = defineExtension({{ name: "{name}", tools: [defineTool({{ name: 
         .unwrap();
     assert_eq!(
         granted(&agent),
-        ["/ext/go/k named:go:k", "/net/https/test.api/do named:go:k"]
+        ["/ext/go/k exact", "/ext/go/k/@net/https/test.api/do exact"]
     );
     // Its waiting card is denied, so no later answer can allow it for a reinstall.
     assert!(agent.approvals().pending().unwrap().is_empty());

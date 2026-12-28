@@ -14,7 +14,7 @@
 //! | `mcp` | `/mcp/<server>/<tool>` |
 //! | `model` | `/model/<provider>` |
 //! | `ui` | `/ui/surfaces` |
-//! | `ext` | `/ext/<extension>/<key>`, a permission with no resource ([`super::named`]); only Rust writes one |
+//! | `ext` | `/ext/<extension>/<segment>[/<segment>…][/@net/<address as net>]`, what an extension asks for of its own ([`ext`], [`ext_net`]) |
 //! | `schedules` | `/schedules/<conversationId>`, and `/schedules/<conversationId>/run` for scheduled agent runs |
 //! | `device` | `/device/<source>[/<segment>…]`; links: `/device/open/<http(s) as net>` or `/device/open/<scheme>/<percent-encoded rest>` |
 //!
@@ -329,14 +329,86 @@ pub fn surfaces() -> ResourcePath {
     ResourcePath(SURFACES.to_owned())
 }
 
-/// `/ext/<extension>/<key>`: a permission extension `ext` names `key`, with no resource.
-pub fn ext(ext: &str, key: &str) -> Result<ResourcePath, PathError> {
-    if !super::named::is_ext(ext) || !super::named::is_key(key) {
+/// Most segments below `/ext/<extension>`, before an address.
+const MAX_EXT_SEGMENTS: usize = 16;
+/// Most bytes of one of them, decoded.
+const MAX_EXT_SEGMENT_BYTES: usize = 1_000;
+/// Most bytes of an `ext` path before its address, as written.
+const MAX_EXT_BYTES: usize = 4_000;
+/// What stands between an extension's segments and the address of an addressed `ext` path. `@`
+/// is always encoded in a segment, so no segment reads as it.
+const EXT_NET: &str = "/@net";
+
+/// `/ext/<extension>/<segment>[/<segment>…]`: a path extension `ext` owns. `segments` are any
+/// non-empty texts but `.` and `..`, at least one; each is written with every byte outside RFC
+/// 3986 unreserved percent-encoded, so it is one segment whatever it holds.
+pub fn ext(ext: &str, segments: &[&str]) -> Result<ResourcePath, PathError> {
+    if !super::ext_card::is_ext(ext) {
+        return Err(bad(format!("{ext:?} is not an extension's name")));
+    }
+    if !(1..=MAX_EXT_SEGMENTS).contains(&segments.len()) {
         return Err(bad(format!(
-            "/ext/{ext:?}/{key:?} is not an extension and a permission key"
+            "a path of {ext} has 1 to {MAX_EXT_SEGMENTS} segments, not {}",
+            segments.len()
         )));
     }
-    Ok(ResourcePath(format!("/ext/{ext}/{key}")))
+    let mut out = format!("/ext/{ext}");
+    for seg in segments {
+        if seg.is_empty() || matches!(*seg, "." | "..") || seg.len() > MAX_EXT_SEGMENT_BYTES {
+            return Err(bad(format!(
+                "a segment of a path of {ext} is 1 to {MAX_EXT_SEGMENT_BYTES} bytes and not \".\" \
+                 or \"..\""
+            )));
+        }
+        out.push('/');
+        out.extend(utf8_percent_encode(seg, LINK_TEXT));
+    }
+    if out.len() > MAX_EXT_BYTES {
+        return Err(bad(format!(
+            "a path of {ext} is at most {MAX_EXT_BYTES} bytes"
+        )));
+    }
+    Ok(ResourcePath(out))
+}
+
+/// [`ext`] followed by `/@net/` and the [`net`] form of `url`: a path extension `ext` owns whose
+/// permission also lets a request to that address run.
+pub fn ext_net(ext: &str, segments: &[&str], url: &url::Url) -> Result<ResourcePath, PathError> {
+    let own = self::ext(ext, segments)?;
+    http_path(&format!("{own}{EXT_NET}"), url)
+}
+
+fn parse_ext(tail: &str, s: &str) -> Result<ResourcePath, PathError> {
+    let (own, address) = match tail.split_once(&format!("{EXT_NET}/")) {
+        Some((own, address)) => (own, Some(address)),
+        None => (tail, None),
+    };
+    let (name, segments) = own
+        .split_once('/')
+        .ok_or_else(|| bad(format!("{s:?} names nothing of its extension")))?;
+    let segments = decoded_segments(segments)
+        .ok_or_else(|| bad(format!("{s:?} does not encode UTF-8 text")))?;
+    let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+    let own = ext(name, &segments)?;
+    let Some(address) = address else {
+        return Ok(own);
+    };
+    let path = parse_http(&format!("{own}{EXT_NET}"), address, s)?;
+    if path.ext_address().is_none_or(|a| a.is_domain_form()) {
+        return Err(bad(format!("{s:?} has no web address")));
+    }
+    Ok(path)
+}
+
+/// The texts of `/`-separated percent-encoded segments; `None` when one is not UTF-8.
+fn decoded_segments(segments: &str) -> Option<Vec<String>> {
+    segments
+        .split('/')
+        .map(|seg| {
+            let text = percent_decode_str(seg).decode_utf8().ok()?;
+            Some(text.into_owned())
+        })
+        .collect()
 }
 
 /// `/schedules/<conversationId>`: work scheduled for later in one conversation. The id is a
@@ -428,10 +500,7 @@ pub fn parse(s: &str) -> Result<ResourcePath, PathError> {
             None => schedules(tail),
         },
         Root::Device => parse_device(tail, s),
-        Root::Ext => match tail.split('/').collect::<Vec<_>>()[..] {
-            [name, key] => ext(name, key),
-            _ => Err(bad(format!("{s:?} is not /ext/<extension>/<key>"))),
-        },
+        Root::Ext => parse_ext(tail, s),
     }?;
     if built.0 != s {
         return Err(bad(format!("{s:?} is not canonical")));
@@ -547,6 +616,32 @@ impl ResourcePath {
         self.vfs_path()?.strip_suffix('/')
     }
 
+    /// The extension that owns an `ext` path.
+    pub fn ext_owner(&self) -> Option<&str> {
+        Some(self.ext_parts()?.0)
+    }
+
+    /// The segments below the extension of an `ext` path, decoded, without its address.
+    pub fn ext_segments(&self) -> Option<Vec<String>> {
+        decoded_segments(self.ext_parts()?.1)
+    }
+
+    /// The address of an addressed `ext` path ([`ext_net`]), as its `net` path.
+    pub fn ext_address(&self) -> Option<ResourcePath> {
+        let address = self.ext_parts()?.2?;
+        Some(ResourcePath(format!("/net/{address}")))
+    }
+
+    /// An `ext` path's extension, its segments and its address, as written.
+    fn ext_parts(&self) -> Option<(&str, &str, Option<&str>)> {
+        let tail = self.0.strip_prefix("/ext/")?;
+        let (name, rest) = tail.split_once('/')?;
+        Some(match rest.split_once(EXT_NET) {
+            Some((segments, address)) => (name, segments, address.strip_prefix('/')),
+            None => (name, rest, None),
+        })
+    }
+
     /// The byte range of the host segment of a `net` or `http(s)` `/device/open` path.
     fn host_span(&self) -> Option<(usize, usize)> {
         let scheme_at = match self.root() {
@@ -632,7 +727,8 @@ impl fmt::Display for ResourcePath {
 /// the verbs are compared apart. Exact: the same path. Prefix: the same path, or `req` starts
 /// with `grant` and `grant` ends with `/`, or the next character of `req` is `/`, or it is `.`
 /// inside `req`'s DNS host segment (a label boundary; never in an IP literal or a trailing-dot
-/// host, preflight H2).
+/// host, preflight H2). An `ext` path with an address is covered only by itself: what lets a
+/// network request run names its address.
 pub fn covers(grant: &ResourcePath, m: Match, req: &ResourcePath) -> bool {
     let (g, p) = (grant.as_str(), req.as_str());
     if g == p {
@@ -641,7 +737,7 @@ pub fn covers(grant: &ResourcePath, m: Match, req: &ResourcePath) -> bool {
     if m == Match::Files && req.contents_of().is_some() {
         return false;
     }
-    if m == Match::Exact || !p.starts_with(g) {
+    if m == Match::Exact || !p.starts_with(g) || req.ext_address().is_some() {
         return false;
     }
     if g.ends_with('/') {
