@@ -197,6 +197,8 @@ try {
 
 Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
+A write that finds storage full fails with code `unknown`, and the message ends with `your phone's storage is full`, from `api.env` and `envFs` alike. Match that ending to tell a full disk from other failures.
+
 `pidroid:time`:
 
 ```typescript

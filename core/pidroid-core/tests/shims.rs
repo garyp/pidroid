@@ -17,13 +17,17 @@ async fn run(body: &str) -> Value {
 }
 
 async fn run_in(rt: &RuntimeHandle, body: &str) -> Value {
+    run_for(rt, body, Duration::from_secs(5)).await
+}
+
+async fn run_for(rt: &RuntimeHandle, body: &str, most: Duration) -> Value {
     let name = format!("m{}", body.len());
     rt.load_module(&name, format!("export async function f(){{ {body} }}"))
         .await
         .unwrap();
-    let out = tokio::time::timeout(Duration::from_secs(5), rt.call(&name, "f", "[]".into()))
+    let out = tokio::time::timeout(most, rt.call(&name, "f", "[]".into()))
         .await
-        .expect("call did not finish within 5 s")
+        .expect("call did not finish in time")
         .unwrap();
     serde_json::from_str(&out.json).unwrap()
 }
@@ -500,6 +504,46 @@ async fn decompression_stream_refuses_a_bomb() {
         run(&body).await,
         json!({"small": true, "name": "TypeError", "again": true})
     );
+}
+
+#[tokio::test]
+async fn a_compression_stream_has_no_total_limit() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    let body = r#"const mb = new Uint8Array(1 << 20);
+                   for (let i = 0; i < mb.length; i += 65536) crypto.getRandomValues(mb.subarray(i, i + 65536));
+                   const cs = new CompressionStream("deflate");
+                   const w = cs.writable.getWriter(), r = cs.readable.getReader();
+                   const fed = (async () => { for (let i = 0; i < 66; i++) { await w.write(mb); await new Promise(r => setTimeout(r, 0)); } await w.close(); })();
+                   let n = 0;
+                   for (let c; !(c = await r.read()).done;) n += c.value.length;
+                   await fed;
+                   return n > 64 * 1024 * 1024;"#;
+    // Deflating takes a few seconds in an unoptimised build.
+    let v = run_for(&rt, body, Duration::from_secs(60)).await;
+    assert_eq!(v, json!(true));
+}
+
+#[tokio::test]
+async fn a_decompression_stream_stops_at_its_total_limit() {
+    let v = run(r#"const pack = async () => {
+                       const cs = new CompressionStream("deflate");
+                       const w = cs.writable.getWriter(), r = cs.readable.getReader();
+                       const fed = (async () => { for (let i = 0; i < 80; i++) await w.write(new Uint8Array(1 << 20)); await w.close(); })();
+                       const parts = [];
+                       for (let c; !(c = await r.read()).done;) parts.push(c.value);
+                       await fed;
+                       return parts.flatMap(p => [...p]);
+                   };
+                   const packed = await pack();
+                   const ds = new DecompressionStream("deflate");
+                   const w = ds.writable.getWriter(), r = ds.readable.getReader();
+                   const fed = (async () => { for (let i = 0; i < packed.length; i += 1000) await w.write(new Uint8Array(packed.slice(i, i + 1000))); await w.close(); })().catch(() => {});
+                   let n = 0, name = "ok";
+                   try { for (let c; !(c = await r.read()).done;) n += c.value.length; } catch (e) { name = e.name; }
+                   await fed;
+                   return [n <= 64 * 1024 * 1024, name];"#)
+    .await;
+    assert_eq!(v, json!([true, "TypeError"]));
 }
 
 #[tokio::test]

@@ -373,14 +373,14 @@ total length.
 
 - [x] Both shared fixes are on `main` (#354). Run `npm test -- --test-name-pattern Buffer` and `cargo nextest run -p pidroid-core
   --features test-hooks shims`. Expected: PASS.
-- [ ] Failing test `a_full_disk_says_storage_is_full`: `FsError::io("/files/a", &io::Error::from(ErrorKind::StorageFull))`
+- [x] Failing test `a_full_disk_says_storage_is_full`: `FsError::io("/files/a", &io::Error::from(ErrorKind::StorageFull))`
   has code `unknown` and message `/files/a: your phone's storage is full`. `extensions.md` states the ending, and the
   test checks that it does.
-- [ ] Failing test `a_compression_stream_has_no_total_limit`: 80 MiB of random bytes in 1 MiB chunks through
+- [x] Failing test `a_compression_stream_has_no_total_limit`: 80 MiB of random bytes in 1 MiB chunks through
   `CompressionStream("deflate")` gives more than 64 MiB. The existing test that a decompression bomb stops at 64 MiB
   still passes.
-- [ ] Implement: a `StorageFull` arm in `FsError::io`; `ZLIB_STREAM_OUTPUT_MAX` only for decoders. Run both. PASS.
-- [ ] Commit `Say when storage is full, and let a compression stream be any length (pid-5sk5)`.
+- [x] Implement: a `StorageFull` arm in `FsError::io`; `ZLIB_STREAM_OUTPUT_MAX` only for decoders. Run both. PASS.
+- [x] Commit `Say when storage is full, and let a compression stream be any length (pid-5sk5)`.
 
 ### Task 2: `pidroid:bytes`
 
