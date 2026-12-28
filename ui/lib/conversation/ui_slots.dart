@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -273,7 +274,7 @@ class _UiSlotSurfaceViewState extends State<UiSlotSurfaceView> {
 /// with nothing (the close button; the shell sends Android Back there too). [onStop] is the
 /// composer's Stop, which the dialog hides: it cancels the conversation's runs (spec
 /// docs/superpowers/specs/2026-12-17-pidroid-v2-phase8-extension-surfaces-design.md §5.6).
-class UiCustomInputView extends StatelessWidget {
+class UiCustomInputView extends StatefulWidget {
   const UiCustomInputView({
     super.key,
     required this.input,
@@ -295,30 +296,46 @@ class UiCustomInputView extends StatelessWidget {
   /// [customInputMaxFraction] of it.
   final double room;
 
+  @override
+  State<UiCustomInputView> createState() => _UiCustomInputViewState();
+}
+
+class _UiCustomInputViewState extends State<UiCustomInputView> {
+  /// Moves the surface, with what the user typed in it and the focus, between the two
+  /// layouts of [build]: the keyboard opening or closing can switch them while the user types.
+  final _surfaceKey = GlobalKey();
+
   void _openModelPicker(BuildContext context) {
     final services = SurfaceServices.of(context);
     showModelPicker(
       context,
       services.gateway,
       services.host,
-      conversationId,
-      live?.agent,
+      widget.conversationId,
+      widget.live?.agent,
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final UiCustomInputView(
+      :input,
+      :conversationId,
+      :onCancel,
+      :onStop,
+      :live,
+      :room,
+    ) = widget;
     final title = input.title;
     final cap = room * customInputMaxFraction;
+    final heading = '${input.asker} asks';
+    final headingStyle = theme.textTheme.labelMedium;
     final header = Row(
       children: [
         Expanded(
-          child: Text(
-            '${input.asker} asks',
-            style: theme.textTheme.labelMedium,
-            overflow: TextOverflow.ellipsis,
-          ),
+          // Wraps: an extension's name is never cut off.
+          child: Text(heading, style: headingStyle),
         ),
         if (onStop case final stop?)
           IconButton(
@@ -347,6 +364,7 @@ class UiCustomInputView extends StatelessWidget {
               child: Text(title, style: theme.textTheme.titleSmall),
             ),
           SurfaceView(
+            key: _surfaceKey,
             framed: false,
             surface: UiSurface(
               id: 'custom-${input.runId}-${input.n}',
@@ -368,35 +386,59 @@ class UiCustomInputView extends StatelessWidget {
       ),
     );
     const padding = EdgeInsets.fromLTRB(12, 4, 12, 8);
-    // Too little room for the header over a scrolling frame (landscape with the keyboard up):
-    // the whole dialog scrolls inside the cap.
-    if (cap < customInputSplitMinHeight) {
-      return ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: cap),
-        child: SingleChildScrollView(
-          padding: padding,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [header, frame(capped: false)],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // How much taller than its buttons the wrapped heading makes the header.
+        final buttons = onStop == null ? 1 : 2;
+        final painter =
+            TextPainter(
+              text: TextSpan(
+                text: heading,
+                style: DefaultTextStyle.of(context).style.merge(headingStyle),
+              ),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+            )..layout(
+              maxWidth: math.max(
+                0,
+                constraints.maxWidth -
+                    padding.horizontal -
+                    buttons * kMinInteractiveDimension,
+              ),
+            );
+        final extra = math.max(0, painter.height - kMinInteractiveDimension);
+        painter.dispose();
+        // Too little room for the header over a scrolling frame (landscape with the keyboard
+        // up, or a long name at large text): the whole dialog scrolls inside the cap.
+        if (cap - extra < customInputSplitMinHeight) {
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: cap),
+            child: SingleChildScrollView(
+              padding: padding,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [header, frame(capped: false)],
+              ),
+            ),
+          );
+        }
+        // The header stays; the surface scrolls inside its frame.
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: cap),
+          child: Padding(
+            padding: padding,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                Flexible(child: frame(capped: true)),
+              ],
+            ),
           ),
-        ),
-      );
-    }
-    // The header stays; the surface scrolls inside its frame.
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: cap),
-      child: Padding(
-        padding: padding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            header,
-            Flexible(child: frame(capped: true)),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

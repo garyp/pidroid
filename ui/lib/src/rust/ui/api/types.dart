@@ -811,8 +811,9 @@ class UiCustomInput {
   /// The extension the run or tool call belongs to, as Rust attributes it.
   final String ext;
 
-  /// Who the header says asks: `ext`, or the name a built-in gives itself
-  /// (`pidroid.askerName`).
+  /// Who the header says asks: `<ext> extension` for a command's or tap's dialog; for a
+  /// tool's question `Assistant` (a built-in's) or `Assistant (<ext> extension)` (an installed
+  /// extension's).
   final String asker;
 
   /// Whether a tool call asks (a question) and not an extension run (a dialog): Back leaves a

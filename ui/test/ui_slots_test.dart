@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
@@ -877,6 +878,150 @@ void main() {
     );
     expect(tester.getSize(find.byType(IndexedStack)).height, greaterThan(0));
   });
+
+  testWidgets('a_long_asker_is_shown_whole', (tester) async {
+    tester.view
+      ..physicalSize = const Size(320, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = await onChat(tester);
+    final dialog = greenDialog();
+    const asker = 'Assistant (a-rather-long-weather-forecast-helper extension)';
+    gateway.emitSlots(
+      slotsOf(
+        customInput: UiCustomInput(
+          asker: asker,
+          fromTool: true,
+          runId: dialog.runId,
+          ext: dialog.ext,
+          n: dialog.n,
+          catalogId: dialog.catalogId,
+          componentsJson: dialog.componentsJson,
+          dataJson: dialog.dataJson,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final header = tester.renderObject<RenderParagraph>(
+      find.text('$asker asks'),
+    );
+    expect(header.didExceedMaxLines, isFalse);
+    expect(header.overflow, isNot(TextOverflow.ellipsis));
+  });
+
+  testWidgets('a_header_taller_than_the_cap_scrolls_with_the_dialog', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(320, 640)
+      ..devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final gateway = await onChat(tester);
+    final dialog = greenDialog();
+    final asker = 'Assistant (${'w' * 64} extension)';
+    gateway.emitSlots(
+      slotsOf(
+        customInput: UiCustomInput(
+          asker: asker,
+          fromTool: true,
+          runId: dialog.runId,
+          ext: dialog.ext,
+          n: dialog.n,
+          catalogId: dialog.catalogId,
+          componentsJson: dialog.componentsJson,
+          dataJson: dialog.dataJson,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // The question can be scrolled into view and answered.
+    await tester.ensureVisible(find.text('Green'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Green'));
+    await tester.pumpAndSettle();
+    expect(gateway.uiMessages.single.surfaceKey, 'custom:7:1');
+  });
+
+  // What the user typed and the focus stay as the keyboard opens and closes, also where that
+  // takes the dialog across the point where it scrolls whole instead of keeping its header.
+  for (final (name, size, scale, keyboard, crosses) in [
+    ('portrait_1_3x', const Size(360, 640), 1.3, 300.0, true),
+    ('portrait_2x', const Size(360, 800), 2.0, 300.0, true),
+    ('landscape', const Size(740, 412), 1.0, 200.0, true),
+    ('tall_screen', const Size(400, 1000), 1.0, 300.0, false),
+  ]) {
+    testWidgets('typing_survives_the_keyboard_$name', (tester) async {
+      tester.view
+        ..physicalSize = size
+        ..devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final gateway = await onChat(tester);
+      final surface = fixtureSurface('ask-user');
+      const asker =
+          'Assistant (a-rather-long-weather-forecast-helper extension)';
+      gateway.emitSlots(
+        slotsOf(
+          customInput: UiCustomInput(
+            asker: asker,
+            fromTool: true,
+            runId: '7',
+            ext: 'weather',
+            n: 1,
+            catalogId: surface.catalogId,
+            componentsJson: surface.componentsJson,
+            dataJson: surface.dataJson,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = find.descendant(
+        of: find.byType(UiCustomInputView),
+        matching: find.byType(TextField),
+      );
+      bool headerScrolls() => find
+          .ancestor(
+            of: find.text('$asker asks'),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .evaluate()
+          .isNotEmpty;
+      EditableText editable() => tester.widget<EditableText>(
+        find.descendant(of: field, matching: find.byType(EditableText)),
+      );
+      void expectTypedAndFocused() {
+        expect(editable().controller.text, 'blue');
+        expect(editable().focusNode.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+      }
+
+      expect(headerScrolls(), isFalse);
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'blue');
+      await tester.pumpAndSettle();
+
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(headerScrolls(), crosses);
+      expectTypedAndFocused();
+      // The field is on screen to type into.
+      expect(field.hitTestable(), findsOneWidget);
+
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(headerScrolls(), isFalse);
+      expectTypedAndFocused();
+    });
+  }
 
   testWidgets('dialog_scrolls_whole_in_a_tiny_room', (tester) async {
     tester.view

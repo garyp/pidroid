@@ -5854,7 +5854,10 @@ describe("$name", () => {
     final dialog = find.byType(UiCustomInputView);
     await waitFor(
       tester,
-      find.descendant(of: dialog, matching: find.text('plan-notes asks')),
+      find.descendant(
+        of: dialog,
+        matching: find.text('plan-notes extension asks'),
+      ),
       timeout: const Duration(seconds: 30),
     );
     await waitFor(

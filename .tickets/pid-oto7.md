@@ -1,8 +1,8 @@
 ---
 id: pid-oto7
-status: in_progress
+status: closed
 deps: []
-links: []
+links: [pid-xa82]
 created: 2026-12-28T10:34:21Z
 type: task
 priority: 2
@@ -17,3 +17,13 @@ Owner, 2026-12-28: "what is askerName for?" It is a package.json key only the bu
 
 The key is gone; a built-in question and an installed extension's question both show the right header on an emulator; product review of the header wording.
 
+
+## Notes
+
+**2026-12-28T12:25:15Z**
+
+Implemented on claude/project-thread-rxu9pv. A built-in tool's question: 'Assistant asks' / 'Assistant has a question'. An installed one: 'Assistant (<name> extension) asks' / '... has a question'. A command or tap dialog: '<name> asks'. Waiting on code review and product review of the wording.
+
+**2026-12-28T12:57:06Z**
+
+Review rulings applied: a command or tap dialog is headed '<name> extension asks' for every extension; a header too tall for the dialog's cap scrolls with it. The gap through executeTool and argument rewriting is pid-xa82.
