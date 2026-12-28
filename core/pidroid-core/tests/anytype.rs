@@ -842,7 +842,6 @@ mod lifecycle {
     use pidroid_core::anytype::{trusted_certs, AnytypeHost, AnytypeLink, AnytypeState};
     use pidroid_core::app::{App, AppConfig, AppStatus};
     use pidroid_core::broker::capability::Mode;
-    use pidroid_core::broker::GrantKind;
     use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
     use pidroid_core::mcp::{McpStore, ANYTYPE_DEFAULT_PACKAGE, ANYTYPE_DESCRIPTION};
     use pidroid_core::policy::NoticeKind;
@@ -1082,7 +1081,6 @@ mod lifecycle {
             verb: pidroid_core::broker::path::Verb::Call,
             path: pidroid_core::broker::path::mcp(NAME, "note").unwrap(),
             matching: pidroid_core::broker::path::Match::Prefix,
-            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,

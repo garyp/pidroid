@@ -8,7 +8,7 @@
 //! | Root | Verbs | `args` |
 //! |---|---|---|
 //! | `fs` | read, write | none |
-//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}` and optionally `always_ask: true` ([`Request::always_ask`]); `path` = the path of `url`; none on an origin path |
+//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}`; `path` = the path of `url`; none on an origin path |
 //! | `ext` | read, write, call | `{card}` ([`super::ext_card`]), and on a path with an address, which takes only `call`, also `{method, url}` of the request it lets run ([`Request::lets_run`]) |
 //! | `mcp` | call | the tool call's arguments (any object) |
 //! | `model` | call | none |
@@ -57,9 +57,6 @@ pub struct RequestError(pub String);
 fn bad(msg: impl Into<String>) -> RequestError {
     RequestError(msg.into())
 }
-
-/// The argument of a `net` request that marks it [`Request::always_ask`].
-const ALWAYS_ASK: &str = "always_ask";
 
 /// The text of an object no request writes arguments into.
 const NO_ARGS: &str = "{}";
@@ -254,10 +251,10 @@ impl Request {
         }
         if let Some(k) = args
             .keys()
-            .find(|k| !matches!(k.as_str(), "method" | "url" | ALWAYS_ASK))
+            .find(|k| !matches!(k.as_str(), "method" | "url"))
         {
             return Err(bad(format!(
-                "a net request's args are method, url and always_ask, not {:?}",
+                "a net request's args are method and url, not {:?}",
                 k.chars().take(64).collect::<String>()
             )));
         }
@@ -270,15 +267,7 @@ impl Request {
         if want != verb {
             return Err(bad(format!("{method} is {want}, not {verb}")));
         }
-        let always_ask = match args.get(ALWAYS_ASK) {
-            None => false,
-            Some(Value::Bool(true)) => true,
-            Some(_) => return Err(bad("a net request's always_ask can only be true")),
-        };
         let mut args = Map::new();
-        if always_ask {
-            args.insert(ALWAYS_ASK.into(), Value::Bool(true));
-        }
         args.insert("method".into(), Value::String(method));
         args.insert("url".into(), Value::String(url.to_string()));
         let args = sort_keys(args);
@@ -645,16 +634,6 @@ impl Request {
         &self.args_text
     }
 
-    /// Whether the request asks on its own card: no grant made for other requests allows it,
-    /// only the lease its card's answer minted or a lasting grant of its kind
-    /// ([`GrantKind`](super::GrantKind)) that such an answer made. For an action a broader
-    /// grant was never meant to reach. Untrusted code may set it, so a card never says which
-    /// tool or what content a lasting grant of its kind is limited to: a call that such a grant
-    /// lets run may also make the plain request of the same method and URL.
-    pub fn always_ask(&self) -> bool {
-        self.path.root() == Root::Net && self.args.contains_key(ALWAYS_ASK)
-    }
-
     /// What the extension says about the permission of its own it asks for with this request.
     pub fn card(&self) -> Option<ExtCard> {
         (self.path.root() == Root::Ext)
@@ -669,25 +648,6 @@ impl Request {
         self.path.ext_address()?;
         let text = |k: &str| self.args.get(k).and_then(Value::as_str);
         Self::net(text("method")?, text("url")?).ok()
-    }
-
-    /// Whether a lease pinned to the arguments `pin` ([`Request::args_text`]) covers this
-    /// request: its own text, or, when `pin` is marked [`Request::always_ask`] and this
-    /// request is not, the same method and URL. The latter is the plain request the marked
-    /// call then makes under its lease.
-    pub(crate) fn covered_by_pin(&self, pin: &str) -> bool {
-        if pin == self.args_text {
-            return true;
-        }
-        if self.path.root() != Root::Net || self.always_ask() || self.url().is_none() {
-            return false;
-        }
-        serde_json::from_str::<Map<String, Value>>(pin).is_ok_and(|pin| {
-            pin.contains_key(ALWAYS_ASK)
-                && ["method", "url"]
-                    .iter()
-                    .all(|k| pin.get(*k) == self.args.get(*k))
-        })
     }
 
     /// A `net` page request's method (uppercase).

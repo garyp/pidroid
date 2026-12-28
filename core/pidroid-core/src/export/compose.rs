@@ -9,6 +9,8 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::ExportError;
+use crate::broker::path::{Match, Root};
+use crate::broker::Grant;
 use crate::datadir::{CONFIG, INSTRUCTIONS, MCP_CONFIG, PROVIDERS_CONFIG, SKILLS_RECORD, SWAPPED};
 use crate::gateway::{BudgetLimits, LIMITS_KEY};
 use crate::mcp::McpStore;
@@ -319,6 +321,12 @@ pub(super) fn held(staging: &Path, policy: &PolicyStore) -> Result<Held, ExportE
     })
 }
 
+/// Whether `g` is for one exact path of an extension's own, which may hold an id that means
+/// something only in the database of conversations it was made with.
+pub(super) fn is_exact_own(g: &Grant) -> bool {
+    g.path.root() == Root::Ext && g.matching == Match::Exact
+}
+
 /// Writes `staged`, the filtered `policy.db` of the backup, as the restore of `parts` leaves
 /// it, with the rows of the other parts from `device`, a copy of the live one (which this
 /// consumes). Neither file may be open.
@@ -355,6 +363,10 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
              expires_ms, consumed, approval",
             "scope = 'always'",
         )?;
+        // Those grants and the conversations are of two sides. An exact path of an extension's own may
+        // hold the id of a conversation, which names another one there ([`is_exact_own`]).
+        run("DELETE FROM main.grants
+             WHERE scope = 'always' AND match_kind = 'exact' AND path LIKE '/ext/%'")?;
     }
     if elsewhere(Extensions) {
         take(
@@ -617,6 +629,77 @@ mod tests {
                 "\"d\"",
                 "d"
             ]),
+        );
+    }
+
+    /// The grants left after composing `parts` from an archive and a device that each hold, for
+    /// extension paths and others, one grant of every kind, named for their side.
+    fn composed_grants(parts: &[Part]) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let (archive, device) = (tmp.path().join("a.db"), tmp.path().join("d.db"));
+        for (path, who) in [(&archive, "a"), (&device, "d")] {
+            let store = PolicyStore::open(path).unwrap();
+            store
+                .with_tx(|tx| {
+                    tx.execute_batch(&format!(
+                        "INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) VALUES
+                           ('read', '/ext/e/{who}/12', 'exact', 'allow', 'always', 1),
+                           ('read', '/ext/e/{who}/13', 'exact', 'deny', 'always', 1),
+                           ('read', '/ext/e/{who}', 'prefix', 'allow', 'always', 1),
+                           ('read', '/fs/files/{who}', 'exact', 'allow', 'always', 1);"
+                    ))?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        // The device's alone: a backup is staged without grants of one conversation.
+        PolicyStore::open(&device)
+            .unwrap()
+            .with_tx(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO grants(verb, path, match_kind, mode, scope, conversation,
+                         created_ms)
+                       VALUES ('read', '/ext/e/d/14', 'exact', 'allow', 'conversation', '1', 1);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        policy_db(&archive, &device, &parts.iter().copied().collect()).unwrap();
+        let c = Connection::open(&archive).unwrap();
+        let mut s = c.prepare("SELECT path FROM grants ORDER BY path").unwrap();
+        let rows = s.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    /// An extension's exact path may hold the id of a conversation, which means another one in
+    /// another database: it goes when the permissions and the conversations are not of one side.
+    #[test]
+    fn exact_extension_grants_stay_with_their_conversations() {
+        use Part::*;
+        // The backup's permissions, over the device's conversations.
+        assert_eq!(
+            composed_grants(&[Permissions]),
+            ["/ext/e/a", "/ext/e/d/14", "/fs/files/a"]
+        );
+        // The device's permissions, over the backup's conversations.
+        assert_eq!(
+            composed_grants(&[Conversations]),
+            ["/ext/e/d", "/fs/files/d"]
+        );
+        // Both of one side.
+        assert_eq!(
+            composed_grants(&[Conversations, Permissions]),
+            ["/ext/e/a", "/ext/e/a/12", "/ext/e/a/13", "/fs/files/a"]
+        );
+        assert_eq!(
+            composed_grants(&[Settings]),
+            [
+                "/ext/e/d",
+                "/ext/e/d/12",
+                "/ext/e/d/13",
+                "/ext/e/d/14",
+                "/fs/files/d"
+            ]
         );
     }
 

@@ -6,7 +6,6 @@ use crate::common;
 use common::test_config;
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::mcp::{McpServer, McpStore};
 use serde_json::{json, Value};
@@ -64,7 +63,6 @@ async fn agent_for(origin: &str) -> (tempfile::TempDir, Agent) {
             verb: pidroid_core::broker::path::Verb::Call,
             path: pidroid_core::broker::path::mcp("s", "echo").unwrap(),
             matching: pidroid_core::broker::path::Match::Prefix,
-            kind: GrantKind::Plain,
             mode: Mode::Allow,
             scope: GrantScope::Always,
             conversation: None,

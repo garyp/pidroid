@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
 use super::capability::{card_arguments, card_unsafe, Mode};
-use super::grants::{Grant, GrantKind, GrantScope};
+use super::grants::{Grant, GrantScope};
 use super::path::{Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use crate::device::decl;
@@ -215,8 +215,7 @@ pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
     capitalize(&request_line(req, pinned).0)
 }
 
-/// [`line`] of request `req`; an always-ask request ([`Request::always_ask`]) says what is
-/// at stake, naming the same host. One for an extension's own permission says whose it is, and
+/// [`line`] of request `req`; one for an extension's own permission says whose it is, and
 /// the host of its address if it has one: what the extension says it does is apart from this
 /// line, and its path is on no card.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
@@ -243,26 +242,14 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
         let (text, at) = bold(&format!("{lead} for {request} to "), &host);
         return (format!("{text} that may not be reversible"), at);
     }
-    let (text, host) = line(
+    line(
         req.verb(),
         req.path(),
         req.url(),
         op,
         pinned,
         req.is_folder(),
-    );
-    match host {
-        Some(host) if req.always_ask() => {
-            let lead = "make a change that may not be reversible at ";
-            let start = lead.len();
-            let len = host.len();
-            (
-                format!("{lead}{}", &text[host.start..]),
-                Some(start..start + len),
-            )
-        }
-        host => (text, host),
-    }
+    )
 }
 
 /// A device argument's value as the card shows it: a text cut for the card, anything else its
@@ -418,9 +405,6 @@ pub fn grant_sentence(g: &Grant) -> String {
         Root::Net => {
             let host = path_host(path).unwrap_or_else(|| path.to_string());
             let url = || path_url(path).unwrap_or_else(|| path.to_string());
-            if g.kind == GrantKind::Marked {
-                return format!("Make changes that cannot be undone at {}", url());
-            }
             // A prefix grant at the site root (`/net/<scheme>/<host>/`) covers the whole host;
             // one below it covers its path and the paths below, never the whole host (final
             // review M1).

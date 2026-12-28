@@ -50,7 +50,7 @@ pub use clock::{local_day, Clock, SystemClock};
 pub use ext_card::{ExtCard, Wider};
 use grants::Leases;
 pub(crate) use grants::{mode_str, validate_spec, MAX_LABEL_CHARS};
-pub use grants::{Grant, GrantAdmin, GrantKind, GrantScope, GrantSpec};
+pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec};
 pub use job::{JobScope, UserJob, USER_JOB_TOOL};
 use path::{Match, Root};
 pub use request::{Request, RequestError};
@@ -650,7 +650,7 @@ impl Broker {
     fn remember_stand_ins(&self, task: &str, reqs: &[Request]) {
         let stand_ins: Vec<Request> = reqs
             .iter()
-            .filter(|r| r.always_ask() || r.lets_run().is_some())
+            .filter(|r| r.lets_run().is_some())
             .cloned()
             .collect();
         if stand_ins.is_empty() {
@@ -663,9 +663,8 @@ impl Broker {
     }
 
     /// The grant under which tool call `task` makes the plain request `req`: one that still
-    /// allows a request of the call's gate that stands for it ([`stands_for`]), lasting or, for
-    /// an extension's own permission, an opened lease of the call. (The lease of an always-ask
-    /// request is on `req`'s own path, so [`Broker::evaluate`] counts it itself.)
+    /// allows a request of the call's gate that stands for it ([`stands_for`]), lasting or an
+    /// opened lease of the call.
     fn stand_in_allows(
         &self,
         c: &Connection,
@@ -682,11 +681,7 @@ impl Broker {
             .cloned()
             .unwrap_or_default();
         for s in stand_ins.iter().filter(|s| stands_for(s, req)) {
-            let leases = match s.path().root() {
-                Root::Ext => Leases::Opened(task),
-                _ => Leases::None,
-            };
-            if let (Mode::Allow, Some(g)) = self.evaluate(c, s, leases, thread, pinned)? {
+            if let (Mode::Allow, Some(g)) = self.evaluate(c, s, Leases::Opened(task), thread, pinned)? {
                 return Ok(Some(g));
             }
         }
@@ -1898,7 +1893,6 @@ impl Broker {
                 verb: request.verb(),
                 path: notice_grant_path(&request),
                 matching: Match::Prefix,
-                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope,
                 conversation: None,
@@ -1965,23 +1959,18 @@ fn stored_pin(c: &Connection, task_id: &str, rj: &str) -> Result<StoredPin, Poli
 }
 
 /// Whether `asked`, a request a call's gate let run, stands for the plain request `req` that the
-/// call then makes: an always-ask one of the same method and URL ([`Request::covered_by_pin`]),
-/// or one for an extension's own permission that lets exactly `req` run ([`Request::lets_run`]).
+/// call then makes: one for an extension's own permission that lets exactly `req` run
+/// ([`Request::lets_run`]).
 fn stands_for(asked: &Request, req: &Request) -> bool {
-    if asked.path().root() == Root::Ext {
-        return asked.lets_run().as_ref() == Some(req);
-    }
-    asked.verb() == req.verb()
-        && asked.path() == req.path()
-        && req.covered_by_pin(asked.args_text())
+    asked.lets_run().as_ref() == Some(req)
 }
 
 /// Whether refusals of `req` add an Inbox notice that can grant it: not for a device source
 /// approved one use at a time on its card: a Once-only source (share), a templated one (a link
-/// of any scheme, `open`; P19), or one whose items are picked on its card. Nor for an always-ask
-/// request or an extension's own permission, which only their own cards allow.
+/// of any scheme, `open`; P19), or one whose items are picked on its card. Nor for an
+/// extension's own permission, which only its own card allows.
 pub(crate) fn noticeable(req: &Request) -> bool {
-    if req.always_ask() || req.path().root() == Root::Ext {
+    if req.path().root() == Root::Ext {
         return false;
     }
     if req.path().root() != Root::Device {
@@ -2307,7 +2296,6 @@ mod tests {
                 verb: path::Verb::Write,
                 path: path::fs("/files/repo").unwrap(),
                 matching: Match::Exact,
-                kind: GrantKind::Plain,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
                 conversation: None,

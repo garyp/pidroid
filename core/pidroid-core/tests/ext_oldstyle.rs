@@ -24,8 +24,10 @@ use serde_json::{json, Value};
 use test_support::ScriptedServer;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
-/// The extensions of `fixtures/ext/oldstyle-2.4.0/`, one for each old form.
+/// The extensions of `fixtures/ext/oldstyle-2.4.0/` whose code is in an old form, one for each.
 const OLD: [&str; 4] = ["plan-notes", "provider", "permissions", "top-slot"];
+/// The one whose manifest is: a request template with `always_ask`.
+const OLD_MANIFEST: &str = "always-ask";
 
 fn reason(name: &str) -> String {
     format!("{name} was written for an older PiDroid. Ask the assistant to update it.")
@@ -47,10 +49,35 @@ fn old(name: &str) -> Snapshot {
 /// Installs `snaps` active, as tested before an app update: under an earlier build's tests
 /// stamp.
 fn installed_before_update(dir: &Path, snaps: &[Snapshot]) {
-    install(dir, snaps);
+    // This build stages no manifest in an old form: the version goes in without `always_ask`,
+    // then its files and its row become what the older PiDroid stored.
+    let stageable = |snap: &Snapshot| {
+        let mut snap = snap.clone();
+        let json = snap.files.get_mut("package.json").unwrap();
+        let text = String::from_utf8(json.clone()).unwrap();
+        *json = text.replace(r#""always_ask": true, "#, "").into_bytes();
+        snap
+    };
+    install(dir, &snaps.iter().map(stageable).collect::<Vec<_>>());
     let data = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
     let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
-    let store = ExtensionStore::new(data, policy).unwrap();
+    let store = ExtensionStore::new(data, policy.clone()).unwrap();
+    for snap in snaps.iter().filter(|s| stageable(s) != **s) {
+        let json = &snap.files["package.json"];
+        let manifest: Value = serde_json::from_slice(json).unwrap();
+        let (name, version) = (&manifest["name"], &manifest["version"]);
+        let (name, version) = (name.as_str().unwrap(), version.as_str().unwrap());
+        let file = format!("vfs/extensions/{name}/{version}/package.json");
+        std::fs::write(dir.join(file), json).unwrap();
+        let digest: String = snap.digest().iter().map(|b| format!("{b:02x}")).collect();
+        let json = std::str::from_utf8(json).unwrap().replace('\'', "''");
+        policy
+            .execute_for_test(&format!(
+                "UPDATE extensions SET digest = '{digest}', manifest_json = '{json}' \
+                 WHERE name = '{name}'"
+            ))
+            .unwrap();
+    }
     for v in store.versions().unwrap() {
         store.set_tests_stamp(&v.name, &v.version, "old").unwrap();
     }
@@ -133,7 +160,8 @@ fn write_new_plan_notes(dir: &Path, version: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn old_style_extensions_are_turned_off_after_update() {
     let dir = tempfile::tempdir().unwrap();
-    let mut snaps: Vec<Snapshot> = OLD.iter().map(|n| old(n)).collect();
+    let all = || OLD.into_iter().chain([OLD_MANIFEST]);
+    let mut snaps: Vec<Snapshot> = all().map(old).collect();
     snaps.push(fixture("greeter"));
     installed_before_update(dir.path(), &snaps);
     let greet = tool_calls_sse(&[(
@@ -143,7 +171,7 @@ async fn old_style_extensions_are_turned_off_after_update() {
     let (app, _server) = running(dir.path(), vec![greet, HELLO.to_string()]).await;
 
     let versions = versions(&app).await;
-    for name in OLD {
+    for name in all() {
         let v = versions.iter().find(|v| v.name == name).unwrap();
         assert!(!v.active, "{name}");
         assert_eq!(
@@ -152,8 +180,8 @@ async fn old_style_extensions_are_turned_off_after_update() {
             "{name}"
         );
     }
-    let inbox = inbox_until(&app, |i| i.notices.len() == OLD.len()).await;
-    for name in OLD {
+    let inbox = inbox_until(&app, |i| i.notices.len() == all().count()).await;
+    for name in all() {
         let notice = inbox.notices.iter().find(|n| n.body == reason(name));
         let notice = notice.unwrap_or_else(|| panic!("no notice for {name}: {inbox:?}"));
         assert_eq!(notice.title, "An extension was turned off");
@@ -296,6 +324,31 @@ async fn a_proposal_in_the_old_style_fails_its_tests_naming_the_field() {
     for result in &results {
         assert!(result.contains("so nothing was proposed"), "{result}");
     }
+    assert!(app.watch_inbox().borrow().extensions.is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A manifest in an old form is refused before any test, naming the field; an installed version with
+/// one still reads, so the assistant can copy it and rewrite it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manifest_in_the_old_style_is_refused_and_can_be_edited() {
+    let dir = tempfile::tempdir().unwrap();
+    installed_before_update(dir.path(), &[old(OLD_MANIFEST)]);
+    let propose = tool_calls_sse(&[("propose_extension", json!({"name": OLD_MANIFEST}))]);
+    let (app, _server) = running(dir.path(), vec![propose, HELLO.to_string()]).await;
+    assert_eq!(edit(&app, OLD_MANIFEST).await.unwrap()["version"], "1.0.0");
+    assert_eq!(
+        read_draft(&draft(dir.path(), OLD_MANIFEST)).unwrap(),
+        old(OLD_MANIFEST)
+    );
+    within("propose", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let result = tool_results(&app).await.pop().unwrap();
+    assert!(
+        result.contains("old-style extension: pidroid.capabilities.relay[0].args.always_ask"),
+        "{result}"
+    );
     assert!(app.watch_inbox().borrow().extensions.is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
 }

@@ -8,7 +8,6 @@ use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::card::{card_description, card_details, card_what};
 use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
 use pidroid_core::broker::site::{domain_of, subdomain_origin};
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
     CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, HopPin, ManualClock,
@@ -76,7 +75,6 @@ fn spec(verb: Verb, path: &str, matching: Match, mode: Mode, scope: GrantScope) 
         verb,
         path: p(path),
         matching,
-        kind: GrantKind::Plain,
         mode,
         scope,
         conversation: None,
@@ -2954,31 +2952,6 @@ fn an_own_permissions_card_says_a_method_other_than_post() {
          not be reversible"
     );
     assert_eq!(&w.text[w.host.unwrap()], "s.test");
-}
-
-/// A marked request's lease covers its call's plain request of the same method and URL,
-/// and no other.
-#[test]
-fn an_always_ask_lease_covers_the_plain_request_of_its_call() {
-    let f = fixture();
-    let b = &f.broker;
-    let marked = Request::new(
-        Verb::Call,
-        p("/net/https/test.s/mcp"),
-        Some(json!({"always_ask": true, "method": "POST", "url": "https://s.test/mcp"})),
-    )
-    .unwrap();
-    let k = lease(b, "t1", &marked);
-    let plain = Request::net("POST", "https://s.test/mcp").unwrap();
-    assert!(b.authorize(&plain, None, Some(&k)).is_ok());
-    assert!(b
-        .authorize(
-            &Request::net("POST", "https://s.test/mcp2").unwrap(),
-            None,
-            Some(&k)
-        )
-        .is_err());
-    assert!(b.authorize(&plain, None, None).is_err());
 }
 
 #[test]

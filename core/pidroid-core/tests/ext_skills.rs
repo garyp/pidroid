@@ -1105,7 +1105,7 @@ fn granted(agent: &Agent) -> Vec<String> {
         .unwrap()
         .iter()
         .filter(|g| !(g.mode == Mode::Deny && g.scope == GrantScope::Once))
-        .map(|g| format!("{} {}", g.path, g.match_text()))
+        .map(|g| format!("{} {}", g.path, g.matching.as_str()))
         .collect();
     paths.sort();
     paths

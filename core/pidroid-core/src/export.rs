@@ -980,7 +980,7 @@ fn restore_inner(
     let staging = root.join(RESTORE_STAGING);
     let mut cleanup = RemoveOnDrop(Some(staging.clone()));
     // 2, 3. Unpack and check.
-    let (summary, policy, mut keys) = stage(archive, passphrase, &staging)?;
+    let (mut summary, policy, mut keys) = stage(archive, passphrase, &staging)?;
     if !has(Part::Keys) {
         keys.clear();
     }
@@ -989,6 +989,12 @@ fn restore_inner(
     let RestoreConfirm::Digest(confirmed) = confirm;
     if summary.digest != *confirmed {
         return Err(ExportError::ArchiveChanged);
+    }
+    // `compose::policy_db` drops these: they were made with the backup's conversations.
+    if !has(Part::Conversations) {
+        summary
+            .grants_restored
+            .retain(|g| !compose::is_exact_own(g));
     }
     // `policy.db`, `config` and `vfs/files` take from both sides. The device's policy
     // database is brought to this build's schema first.
@@ -1410,7 +1416,6 @@ fn stage(
             verb: g.verb,
             path: g.path.clone(),
             matching: g.matching,
-            kind: g.kind,
             mode: g.mode,
             scope,
             conversation: g.conversation.clone(),

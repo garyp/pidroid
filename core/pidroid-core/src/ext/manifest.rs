@@ -34,6 +34,10 @@ use super::snapshot::{check_path, snapshot_key};
 use crate::broker::path::{Root, Verb};
 use crate::broker::request::Request;
 
+/// What an error says first when an extension is written for an older PiDroid (`OLD_STYLE_MARK` in
+/// `runtime-js/src/pidroid/ui.ts` too).
+pub(crate) const OLD_STYLE_MARK: &str = "old-style extension: ";
+
 /// Most entries in `pidroid.extensions`.
 pub const MAX_ENTRIES: usize = 8;
 
@@ -84,6 +88,15 @@ const PIDROID_KEYS: [&str; 7] = [
 /// Parses and checks `package.json`. The error starts with the field it is about
 /// (`version: …`, `pidroid.capabilities.fetch[0].mount: …`).
 pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
+    let m = parse_installed_manifest(package_json)?;
+    refuse_old_style(&m)?;
+    Ok(m)
+}
+
+/// [`parse_manifest`] of an installed version, which an older PiDroid may have taken: it reads in
+/// that PiDroid's form too, so that the version can be told apart from a damaged one and copied to be
+/// rewritten. It is not loaded: its re-test refuses it ([`refuse_old_style`]).
+pub(crate) fn parse_installed_manifest(package_json: &[u8]) -> Result<Manifest, String> {
     let m = parse_manifest_any_name(package_json)?;
     if super::is_reserved_name(&m.name) {
         return Err(format!(
@@ -94,7 +107,25 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
     Ok(m)
 }
 
-/// [`parse_manifest`] without the reserved-name check, for code that runs before a boot has set the build's
+/// Refuses what only an older PiDroid takes, with [`OLD_STYLE_MARK`]: a request template with the
+/// argument `always_ask`. One on a literal path takes no such argument, or passes it to an MCP tool.
+fn refuse_old_style(m: &Manifest) -> Result<(), String> {
+    for (tool, templates) in &m.capabilities {
+        for (i, t) in templates.iter().enumerate() {
+            let filled = t["path"].as_str().is_some_and(is_placeholder);
+            if filled && t["args"].get("always_ask").is_some() {
+                return Err(format!(
+                    "{OLD_STYLE_MARK}pidroid.capabilities.{tool}[{i}].args.always_ask: PiDroid does not take it: to \
+                     ask on a card of its own, list a permission of the extension's own in \
+                     pidroid.declares and ask for it in the extension's `permissions`"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`parse_installed_manifest`] without the reserved-name check, for code that runs before a boot has set the build's
 /// built-in names (a restore): loading the extension checks the name.
 pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, String> {
     let v: Value =

@@ -7,7 +7,7 @@
 use crate::broker::capability::Mode;
 use crate::broker::card::{card_details, grant_sentence, grant_status, quoted};
 use crate::broker::path::{Match, Root, Verb};
-use crate::broker::{ApprovalAnswer, Grant, GrantKind, GrantScope, PendingApproval, Request};
+use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{
@@ -371,7 +371,6 @@ fn notice_grant(req: &Request) -> Grant {
         verb: req.verb(),
         path: crate::broker::notice_grant_path(req),
         matching: Match::Prefix,
-        kind: GrantKind::Plain,
         args_pin: None,
         mode: Mode::Allow,
         scope: GrantScope::Always,
@@ -462,27 +461,18 @@ const LASTING_FOLDER_WRITE_NOTE: &str =
 const LASTING_FOLDER_READ_NOTE: &str =
     "Allow covers any tool that reads files in this folder, not only this operation.";
 
-/// What a lasting allow of an always-ask request ([`Request::always_ask`]) covers, and its
-/// risk, in Rust's words.
-fn always_ask_note(req: &Request) -> String {
-    format!(
-        "Allow covers every change of this kind that any tool asks to make at {}, not only this \
-         one, without asking. Such changes cannot be undone. You can remove this permission in \
-         Settings.",
-        req.url().unwrap_or_default()
-    )
-}
-
 /// What a lasting answer on the card of extension `ext`'s own permission reaches, in Rust's
 /// words, whatever the extension's own say.
 fn ext_note(req: &Request, ext: &str) -> String {
     let plain = req.lets_run();
-    // The permission is kept on the address's path, whatever the query.
+    // The permission is kept on the address's path alone: neither the query nor the method pins it.
     let at = plain
         .as_ref()
         .and_then(Request::url)
         .map(|u| u.split_once('?').map_or(u, |(a, _)| a))
-        .map_or_else(String::new, |u| format!(" at {u}"));
+        .map_or_else(String::new, |u| {
+            format!(" at {u}, with any query and any method that can change things")
+        });
     format!(
         "A lasting answer applies whenever {ext} asks this again{at}, even if the details above \
          differ. You can remove it in Settings."
@@ -513,9 +503,6 @@ const LASTING_RUN_NOTE: &str = "Allow covers later AI runs in this conversation,
 /// What the card says while a lasting scope is picked, when the grant reaches further than the
 /// card's line.
 fn lasting_note(p: &PendingApproval) -> Option<String> {
-    if p.request.always_ask() {
-        return Some(always_ask_note(&p.request));
-    }
     if let Some(ext) = p.request.path().ext_owner() {
         return Some(ext_note(&p.request, ext));
     }
@@ -720,7 +707,7 @@ pub(crate) fn grant_view(
         id: g.id,
         verb: g.verb.as_str().into(),
         path: g.path.to_string(),
-        matching: g.match_text(),
+        matching: g.matching.as_str().into(),
         sentence: grant_sentence(g),
         status: grant_status(g, now_ms, offset_secs),
         mode: crate::broker::mode_str(g.mode).into(),
@@ -924,7 +911,6 @@ mod tests {
             verb,
             path: path::parse(p).unwrap(),
             matching,
-            kind: GrantKind::Plain,
             args_pin: None,
             mode,
             scope: GrantScope::Always,

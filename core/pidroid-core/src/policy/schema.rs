@@ -398,11 +398,12 @@ fn drop_unsettled(c: &Connection, stale: fn(&str, &str) -> bool) -> Result<(), P
     Ok(())
 }
 
-/// Whether a stored request on `path` with arguments `args` names a permission as 2.4.0's do.
-fn is_named(path: &str, args: &str) -> bool {
+/// Whether a stored request on `path` with arguments `args` is one that asks on its own card in
+/// 2.4.0's form: marked `always_ask`, or naming a permission (`named`).
+fn asks_apart(path: &str, args: &str) -> bool {
     (path.starts_with("/net/") || path.starts_with("/ext/"))
         && matches!(serde_json::from_str(args),
-            Ok(serde_json::Value::Object(args)) if args.contains_key("named"))
+            Ok(serde_json::Value::Object(args)) if args.contains_key("named") || args.contains_key("always_ask"))
 }
 
 /// Where a named grant of 2.4.0 goes: its verb, path and match here, and a new label (`None`
@@ -494,8 +495,9 @@ fn clipped(label: &str) -> String {
 
 /// 2.4.0's named permissions (`match_kind` `named:<extension>:<key>`) as grants on the
 /// extension's own paths ([`own_path`]), each with its mode, scope, conversation, times and
-/// approval as they were. One that no path stands for is deleted, so the user is asked again;
-/// so is what was not used or answered yet ([`drop_unsettled`]).
+/// approval as they were. One that no path stands for is deleted, so the user is asked again; so are
+/// the grants of requests marked `always_ask`, and what was not used or answered yet
+/// ([`drop_unsettled`]).
 fn own_paths(c: &Connection) -> Result<(), PolicyError> {
     let mut stmt = c.prepare(
         "SELECT id, verb, path, match_kind FROM grants WHERE substr(match_kind, 1, 6) = 'named:'",
@@ -531,7 +533,9 @@ fn own_paths(c: &Connection) -> Result<(), PolicyError> {
             None => c.execute("DELETE FROM grants WHERE id = ?1", [id])?,
         };
     }
-    drop_unsettled(c, is_named)
+    // A lasting allow of the requests an extension marked `always_ask`: none is marked here.
+    c.execute("DELETE FROM grants WHERE match_kind = 'marked'", [])?;
+    drop_unsettled(c, asks_apart)
 }
 
 /// Checks an untrusted `policy.db` (an archive's): its version must be [`VERSION`] or a release's
@@ -732,9 +736,7 @@ mod tests {
                     .into(),
                 "/ext/tinfoil/open-pages/@net/https/test.m/c exact always 0 - - Open web pages"
                     .into(),
-                "/net/https/test.s/other marked always 0 - - -".into(),
                 format!("{repo} exact once 1 - - -"),
-                "/net/https/test.s/other exact once 0 - - -".into(),
             ]
         );
         assert_eq!(
@@ -746,7 +748,7 @@ mod tests {
                 "push cancelled 0",
                 "pages cancelled 0",
                 "opens cancelled 0",
-                "marked - 0",
+                "marked cancelled 0",
                 "answered allow 1",
                 "unreadable - 0",
             ]
@@ -816,8 +818,9 @@ mod tests {
                 "allow",
                 "always",
             ),
-            // Not named: as they are.
+            // For requests asked about every time, which none is: deleted.
             ("/net/https/org.example.site/x", "marked", "allow", "always"),
+            // Not named: as it is.
             ("/net/https/org.example.site/", "prefix", "allow", "always"),
         ] {
             grant(path, kind, mode, scope);
@@ -847,7 +850,6 @@ mod tests {
                 "call /ext/site/replace-site/@net/https:8443/org.example.site/deploy/ exact allow \
                  always - 5 - apr 0 L"
                     .into(),
-                "call /net/https/org.example.site/x marked allow always - 5 - apr 0 L".into(),
                 "call /net/https/org.example.site/ prefix allow always - 5 - apr 0 L".into(),
             ]
         );
@@ -924,13 +926,13 @@ mod tests {
         let mut c = release_2_4_0();
         let named = r#"{"always_ask":true,"named":{"ext":"demo","key":"k","rows":[],"title":"T"}}"#;
         let plain = r#"{"always_ask":true,"method":"POST","url":"https://s.test/"}"#;
-        let tool = r#"{"named":"x"}"#;
+        let tool = r#"{"always_ask":true,"named":"x"}"#;
         for (path, pin, consumed) in [
             ("/ext/demo/k", named, false),
             ("/net/https/test.s/", named, false),
             ("/ext/demo/k", named, true),
             ("/net/https/test.s/", plain, false),
-            // An MCP tool with an argument of that name.
+            // An MCP tool with arguments of those names.
             ("/mcp/s/t", tool, false),
         ] {
             c.execute(
@@ -959,7 +961,7 @@ mod tests {
         open_schema(&mut c).unwrap();
         assert_eq!(
             all(&c, "SELECT path || ' ' || consumed FROM grants ORDER BY id"),
-            ["/ext/demo/k 1", "/net/https/test.s/ 0", "/mcp/s/t 0"]
+            ["/ext/demo/k 1", "/mcp/s/t 0"]
         );
         assert_eq!(
             all(
@@ -971,7 +973,7 @@ mod tests {
                 "bare cancelled 0",
                 "net cancelled 0",
                 "answered allow 1",
-                "marked - 0",
+                "marked cancelled 0",
                 "mcp - 0"
             ]
         );

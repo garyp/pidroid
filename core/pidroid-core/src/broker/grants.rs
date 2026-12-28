@@ -62,44 +62,6 @@ impl GrantScope {
     }
 }
 
-/// Which requests on its path a grant is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrantKind {
-    /// Those not marked [`Request::always_ask`]. A deny or ask grant of this kind decides
-    /// marked requests too.
-    Plain,
-    /// The marked requests, and no other request.
-    Marked,
-}
-
-impl GrantKind {
-    /// The kind of grant that lasting-allows `req`.
-    pub(crate) fn of(req: &Request) -> Self {
-        if req.always_ask() {
-            Self::Marked
-        } else {
-            Self::Plain
-        }
-    }
-}
-
-/// The stored `match_kind` of a grant: its path match, or `marked` for that kind, which matches
-/// its path exactly.
-fn match_kind(matching: Match, kind: GrantKind) -> &'static str {
-    match kind {
-        GrantKind::Plain => matching.as_str(),
-        GrantKind::Marked => "marked",
-    }
-}
-
-/// [`match_kind`] read back; `None` for text it never writes.
-fn parse_match_kind(s: &str) -> Option<(Match, GrantKind)> {
-    if s == "marked" {
-        return Some((Match::Exact, GrantKind::Marked));
-    }
-    Match::parse(s).map(|m| (m, GrantKind::Plain))
-}
-
 /// A stored grant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grant {
@@ -107,9 +69,8 @@ pub struct Grant {
     pub verb: Verb,
     pub path: ResourcePath,
     pub matching: Match,
-    pub kind: GrantKind,
-    /// A Once lease's pin: the [`Request::args_text`] of its card's request, which decides
-    /// what the lease covers ([`Request::covered_by_pin`]). Only a lease has one (B1).
+    /// A Once lease's pin: the [`Request::args_text`] of its card's request, the only one
+    /// the lease covers. Only a lease has one (B1).
     pub args_pin: Option<String>,
     pub mode: Mode,
     pub scope: GrantScope,
@@ -128,17 +89,12 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// How it matches, as stored: the path match, or the kind of always-ask grant.
-    pub fn match_text(&self) -> String {
-        match_kind(self.matching, self.kind).to_owned()
-    }
-
     /// Whether this grant decides `req`: the same verb, and its path covers `req`'s
     /// [target](Request::target) ([`path::covers`]). `pinned`: `req` is a redirect hop pinned to
     /// a device's address, to which a "site and subdomains" grant (the domain form), made for a
     /// public site, never applies (Task 5 review, Important 1). `thread`: the thread root the
-    /// host call is attributed to; a grant that names a conversation applies only to it. An args pin
-    /// applies only to the requests it covers ([`Request::covered_by_pin`]).
+    /// host call is attributed to; a grant that names a conversation applies only to it. A pinned lease
+    /// applies only to a request with exactly the pinned arguments.
     pub(crate) fn applies_to(&self, req: &Request, pinned: bool, thread: Option<&str>) -> bool {
         self.applies_at(req, req.target(), pinned, thread)
     }
@@ -176,18 +132,9 @@ impl Grant {
         if self
             .args_pin
             .as_deref()
-            .is_some_and(|pin| !req.covered_by_pin(pin))
+            .is_some_and(|pin| pin != req.args_text())
         {
             return false;
-        }
-        // An always-ask request is allowed only by the lease minted for it (its pin is the
-        // request's text, mark included) or by the lasting grant of its own kind, which in turn
-        // covers no other request. A deny or ask grant applies as ever.
-        let unpinned_allow = self.mode == Mode::Allow && self.args_pin.is_none();
-        match self.kind {
-            GrantKind::Plain if req.always_ask() && unpinned_allow => return false,
-            GrantKind::Marked if !req.always_ask() => return false,
-            _ => {}
         }
         path::covers(&self.path, self.matching, target)
     }
@@ -204,7 +151,6 @@ pub struct GrantSpec {
     pub verb: Verb,
     pub path: ResourcePath,
     pub matching: Match,
-    pub kind: GrantKind,
     pub mode: Mode,
     pub scope: GrantScope,
     /// The thread root id, with [`GrantScope::Conversation`] and [`GrantScope::OneHour`] only.
@@ -247,7 +193,7 @@ pub(crate) fn insert_grant(
         params![
             spec.verb.as_str(),
             spec.path.as_str(),
-            match_kind(spec.matching, spec.kind),
+            spec.matching.as_str(),
             args_pin,
             mode_str(spec.mode),
             spec.scope.as_str(),
@@ -276,14 +222,13 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Grant, PolicyError
     let consumed: bool = r.get(11)?;
     let approval: Option<String> = r.get(12)?;
     Ok((|| {
-        let (matching, kind) =
-            parse_match_kind(&matching).ok_or_else(|| corrupt(format!("grant {id}'s match")))?;
+        let matching =
+            Match::parse(&matching).ok_or_else(|| corrupt(format!("grant {id}'s match")))?;
         Ok(Grant {
             id,
             verb: Verb::parse(&verb).ok_or_else(|| corrupt(format!("grant {id}'s verb")))?,
             path: path::parse(&path).map_err(|e| corrupt(format!("grant {id}'s path: {e}")))?,
             matching,
-            kind,
             args_pin,
             mode: parse_mode(&mode)?,
             scope: GrantScope::parse(&scope)?,
@@ -530,7 +475,6 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
             ));
         }
     }
-    check_kind(spec, &what)?;
     let root = p.root();
     if !verb_fits(root, verb) {
         return Err(format!("{verb} does not apply to {p}"));
@@ -585,21 +529,6 @@ fn check_ext(spec: &GrantSpec, what: &str) -> Result<(), String> {
     }
     if spec.path.ext_address().is_some() && spec.verb != Verb::Call {
         return Err(format!("{} does not apply to {}", spec.verb, spec.path));
-    }
-    Ok(())
-}
-
-/// The rules of a grant's kind: one for requests asked about every time allows one network
-/// address.
-fn check_kind(spec: &GrantSpec, what: &str) -> Result<(), String> {
-    let fits = spec.kind == GrantKind::Plain
-        || (spec.path.root() == Root::Net
-            && spec.mode == Mode::Allow
-            && spec.matching == Match::Exact);
-    if !fits {
-        return Err(format!(
-            "only an allow of one network address is for requests asked about every time, not {what}"
-        ));
     }
     Ok(())
 }
@@ -672,10 +601,9 @@ impl GrantAdmin {
     /// Adds a grant and returns its id, after [`validate_spec`].
     pub fn set(&self, spec: GrantSpec) -> Result<i64, BrokerError> {
         validate_spec(&spec)?;
-        if spec.kind != GrantKind::Plain || spec.path.root() == Root::Ext {
+        if spec.path.root() == Root::Ext {
             return Err(BrokerError::InvalidGrant(
-                "only the answer to its own card decides a request that is asked about every time \
-                 or for an extension's own permission"
+                "only the answer to its own card decides an extension's own permission"
                     .into(),
             ));
         }
@@ -744,7 +672,7 @@ impl GrantAdmin {
             kind: AuditKind::GrantRevoked {
                 verb: g.verb.as_str().into(),
                 path: g.path.to_string(),
-                r#match: g.match_text(),
+                r#match: g.matching.as_str().into(),
                 mode: mode_str(g.mode).into(),
                 scope: g.scope.as_str().into(),
                 conversation: g.conversation,
@@ -758,7 +686,7 @@ pub(crate) fn grant_set_audit(spec: &GrantSpec) -> AuditKind {
     AuditKind::GrantSet {
         verb: spec.verb.as_str().into(),
         path: spec.path.to_string(),
-        r#match: match_kind(spec.matching, spec.kind).into(),
+        r#match: spec.matching.as_str().into(),
         mode: mode_str(spec.mode).into(),
         scope: spec.scope.as_str().into(),
         conversation: spec.conversation.clone(),

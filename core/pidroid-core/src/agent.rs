@@ -75,6 +75,7 @@ use crate::egress::{
     is_loopback_origin, key_note_names, Egress, EgressConfig, EgressSecrets, SecretBinding,
 };
 use crate::export::{self, ExportError, ExportSummary};
+use crate::ext::manifest::OLD_STYLE_MARK;
 use crate::ext::{
     api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtTools, ExtensionStore,
     ExtensionVersion, KnownExtensions, TestError, TranspileCache, TranspileError,
@@ -6045,10 +6046,6 @@ impl Warning {
         })
     }
 }
-
-/// What the runtime's and the sandbox's errors say of an extension written for an older PiDroid
-/// (`OLD_STYLE_MARK` in runtime-js/src/pidroid/ui.ts).
-const OLD_STYLE_MARK: &str = "old-style extension: ";
 
 /// Why installed extension `name`, written for an older PiDroid, is off.
 pub(crate) fn old_style_reason(name: &str) -> String {

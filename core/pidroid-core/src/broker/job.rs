@@ -44,8 +44,7 @@ impl JobScope {
     pub(crate) fn allows(&self, req: &Request) -> bool {
         match req.path().root() {
             Root::Net => {
-                !req.always_ask()
-                    && self.pages.iter().any(|(method, page)| {
+                self.pages.iter().any(|(method, page)| {
                         req.method().is_some_and(|m| m.eq_ignore_ascii_case(method))
                             && req.path() == page
                     })
@@ -230,7 +229,6 @@ mod tests {
             verb: page.verb(),
             path: page.path().clone(),
             matching: path::Match::Exact,
-            kind: crate::broker::GrantKind::Plain,
             mode,
             scope: crate::broker::GrantScope::Always,
             conversation: None,

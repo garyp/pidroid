@@ -1007,7 +1007,7 @@ async fn release_2_3_0_fixture_opens_with_own_permissions() {
     let grants = app.grants().await.unwrap();
     let mut asked_every_time: Vec<(&str, &str, &str, &str)> = grants
         .iter()
-        .filter(|g| g.path.starts_with("/ext/") || g.matching == "marked")
+        .filter(|g| g.path.starts_with("/ext/"))
         .map(|g| {
             (
                 g.path.as_str(),
@@ -1623,7 +1623,7 @@ fn own_restored(fixture: &str) -> Vec<String> {
         .grants_restored
         .iter()
         .filter(|g| g.path.ext_owner().is_some())
-        .map(|g| format!("{} {}", g.path, g.match_text()))
+        .map(|g| format!("{} {}", g.path, g.matching.as_str()))
         .collect();
     own.sort();
     own.dedup();
@@ -1663,6 +1663,39 @@ async fn export_archive_2_4_0_restores() {
         ]
     );
     export_restores(FIXTURE_2_4_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
+}
+
+/// Permissions restored without their conversations lose the exact ones on extensions' own paths,
+/// which may name a conversation; the summary and the audit log count what is left.
+#[test]
+fn permissions_alone_restore_without_exact_own_grants() {
+    let archive = Path::new(FIXTURE_2_4_0).join("export.age");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let digest = export::inspect_archive(&archive, FIXTURE_PASSPHRASE)
+        .unwrap()
+        .digest;
+    let summary = export::restore_with_keys(
+        &root,
+        &archive,
+        FIXTURE_PASSPHRASE,
+        RestoreConfirm::Digest(digest),
+        &[export::Part::Permissions].into(),
+        &|| panic!("no keys are restored"),
+    )
+    .unwrap();
+    let c = rusqlite::Connection::open(root.join("policy/policy.db")).unwrap();
+    let text = |sql: &str| -> String { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        text("SELECT group_concat(DISTINCT path || ' ' || match_kind) FROM grants WHERE path LIKE '/ext/%'"),
+        "/ext/past-conversations/conversations prefix"
+    );
+    let stored = text("SELECT CAST(count(*) AS TEXT) FROM grants");
+    assert_eq!(summary.grants_restored.len().to_string(), stored);
+    assert_eq!(
+        text("SELECT json_extract(detail_json, '$.grants_restored') || '' FROM audit WHERE kind = 'Restore'"),
+        stored
+    );
 }
 
 /// Restores `fixture`'s export into a fresh directory and finds a conversation starting with

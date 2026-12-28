@@ -369,6 +369,20 @@ fn manifest_reads_providers() {
     assert!(e.starts_with("pidroid.providers.demo"), "{e}");
 }
 
+/// No request is marked `always_ask`: a template whose path is filled later, so that its arguments
+/// are not checked here, is of an older PiDroid. An MCP tool's own argument of that name is not
+/// that.
+#[test]
+fn refuses_always_ask_in_request_templates() {
+    let args = json!({"always_ask": true, "method": "POST", "url": "{args.url}"});
+    let e =
+        with_requests(json!([{"verb": "call", "path": "{args.path}", "args": args}])).unwrap_err();
+    let field = "old-style extension: pidroid.capabilities.greet[0].args.always_ask: ";
+    assert!(e.starts_with(field), "{e}");
+    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"always_ask": true}}]))
+        .unwrap();
+}
+
 /// An extension's own permission is one its code asks for, never a template: a literal path
 /// below `/ext` is refused, and a placeholder path, whose arguments are checked only once filled,
 /// takes no card. An MCP tool's own argument of that name is not that.

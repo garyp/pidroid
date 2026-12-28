@@ -96,7 +96,6 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::path::{self, Match, Verb};
-use pidroid_core::broker::GrantKind;
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Broker, Grant, GrantScope, GrantSpec,
     PendingApproval, SystemClock,
@@ -502,7 +501,6 @@ fn grant_spec(
         verb,
         path,
         matching: if exact { Match::Exact } else { Match::Prefix },
-        kind: GrantKind::Plain,
         mode,
         scope,
         conversation: None,
@@ -573,7 +571,7 @@ fn restore_json(s: &RestoreSummary) -> serde_json::Value {
             json!({
                 "verb": g.verb.as_str(),
                 "path": g.path.to_string(),
-                "match": g.match_text(),
+                "match": g.matching.as_str(),
                 "mode": mode_str(g.mode),
                 "scope": g.scope.as_str(),
             })
@@ -645,7 +643,7 @@ fn grant_json(g: &Grant) -> Value {
         "id": g.id,
         "verb": g.verb.as_str(),
         "path": g.path.to_string(),
-        "match": g.match_text(),
+        "match": g.matching.as_str(),
         "argsPin": g.args_pin,
         "mode": mode_str(g.mode),
         "scope": g.scope.as_str(),
@@ -1007,7 +1005,6 @@ mod tests {
 
     #[test]
     fn parse_new_commands() {
-        use pidroid_core::broker::GrantKind;
         use pidroid_core::broker::{GrantScope, GrantSpec};
         let cmd = |v: &[&str]| {
             let mut all = vec!["--data", "d"];
@@ -1018,7 +1015,6 @@ mod tests {
             verb,
             path: path::parse(p).unwrap(),
             matching,
-            kind: GrantKind::Plain,
             mode,
             scope,
             conversation: None,

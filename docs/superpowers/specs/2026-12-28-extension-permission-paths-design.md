@@ -26,8 +26,8 @@
 | Tinfoil reads pages | `call` | `/ext/tinfoil/fetch-pages/@net/https/sh.tinfoil.websearch/mcp` | exact |
 | Tinfoil search that may open pages | `call` | `/ext/tinfoil/open-pages/@net/https/sh.tinfoil.inference/v1/chat/completions` | exact |
 
-- Grants are matched by verb and path. `GrantKind::Named` and `match_kind` `named:…` go. `Plain` and `Marked` stay; `marked` is for manifest templates with `always_ask` and has nothing to do with this ticket.
-- `/ext` requests always default to ask. They carry no `always_ask`: no grant on another root can cover an `/ext` path, so the flag has nothing left to say.
+- Grants are matched by verb and path. `GrantKind` goes, with `match_kind` `named:…` and `marked`: a grant's only rule beside its path is `exact`, `prefix` or `files`. The `net` argument `always_ask` goes with it: only an installed extension's manifest template could still use it, and an `/ext` path is how an extension asks on a card of its own.
+- `/ext` requests always default to ask, for `read`, `write` and `call` alike. No grant on another root can cover an `/ext` path.
 - `search` and `conversations` are siblings, so neither grant covers the other.
 - The force-push path keeps scheme and port. The ticket's example leaves them out, but 2.4.0's grant was for one exact address, so dropping them would widen it.
 
@@ -125,9 +125,9 @@ Line 1, `rows`, `title` and the "PiDroid asks" frame stay as 2.4.0. **No `/ext` 
 
 - "Allow this one", "Deny this one" and the words "Allow " and "Deny " are PiDroid's; `wider.name` completes the wider buttons. The wider buttons show only for a lasting duration, exactly as "Allow site" does today. For Once they would mean nothing.
 - "Allow this one" is first of the Allow buttons and filled; the wider one is tonal, as on the web page card.
-- One Rust note replaces 2.4.0's two: "A lasting answer applies whenever `<extension>` asks this again, even if the details above differ. You can remove it in Settings." (On an addressed card: "asks this again at `<url>`".)
+- One Rust note replaces 2.4.0's two: "A lasting answer applies whenever `<extension>` asks this again, even if the details above differ. You can remove it in Settings." (On an addressed card: "asks this again at `<url without its query>`, with any query and any method that can change things, even if …": the grant pins neither, so the note must not read as if the exact URL shown were all it covers.)
 - **"This conversation"** becomes **"In this chat"** on every card for an extension's own permission (the UI tests `toolSays != null`, not a name). Its help lines are "When asked in this chat, until you revoke it." and, for 1 hour, "When asked in this chat, for one hour." Settings' status for such a grant says "In this chat" too. Other cards keep their words.
-- A lasting Deny is stored on the same path and match as the Allow beside it. Deny wins over Allow at any depth, as everywhere.
+- A lasting Deny is stored on the same path and match as the Allow beside it, so one may sit below an Allow ("Deny this one" under "Allow all"). That is an exception to the architecture spec's rule that denies sit at a family root; it is safe because Deny wins over Allow at any depth, as everywhere.
 - The notification offers Deny only, as in 2.4.0.
 
 **Settings, Permissions.** Line 1: `<extension>: “<listed>”`, for example `past-conversations: “Read all past conversations”`; an addressed one adds ` at <url>`. The name and quotes stay because an installed extension writes `listed`; "(its words)" goes. Line 2 is the verb and path in monospace, as for every grant (requirement 1 is about the card). A grant without a stored text falls back to its decoded segments. Titles are stored as they were when allowed; a later rename does not change the row.
@@ -170,9 +170,11 @@ Why none of these widens: 2.4.0's `read` card said a lasting Allow covers "Readi
 
 The git segments are the URL path's own text split at `/`, each then encoded (so `%20` becomes `%2520`). Rust's migration and git's new code must produce the same string; a shared vector list checks it. Git strips trailing slashes as today and refuses a force push whose URL path has an empty segment.
 
-After the table: no row starting `named:` may remain (delete any that does).
+After the table: no row starting `named:` may remain (delete any that does). Every `marked` row is deleted too, 2.3.0's force pushes having moved first; the user is asked again.
 
-**Waiting and unused answers**, as 2.4.0 did for 2.3.0's: an unused Once grant whose pin holds `named` is deleted; a waiting approval whose arguments hold `named` is set `cancelled`, `delivered = 0`, which wakes its call and asks again. Answered approvals and the audit log are left as history; nothing parses them.
+**Waiting and unused answers**, as 2.4.0 did for 2.3.0's: an unused Once grant whose pin holds `named` or `always_ask` is deleted; a waiting approval whose arguments hold either is set `cancelled`, `delivered = 0`, which wakes its call and asks again. Answered approvals and the audit log are left as history; nothing parses them.
+
+**Restoring one side only.** An `/ext` path may hold a conversation's id, which means another conversation in another `harness.db`. When a restore takes Permissions without Conversations, or the reverse, the always grants on exact `/ext` paths are dropped, allow and deny (`export/compose.rs`), and the user is asked again. Prefix ones stay. The rule names no extension, so it also drops exact paths that hold no id. Where a dropped exact Deny sat below a prefix Allow that stays ("Deny this one" under "Allow all"), that Allow then covers its path.
 
 **Also:** `statements` and `check_schema` gain 17, so a 2.4.0 export restores. No downgrade path, as for every schema step.
 
@@ -181,6 +183,7 @@ After the table: no row starting `named:` may remain (delete any that does).
 They are turned off with the pid-w3eh notice ("`<name>` was written for an older PiDroid. Ask the assistant to update it."), files and versions kept.
 
 - **Detection is by manifest.** Any use of `namedRequest` needed a `named:` item, so this is exact and needs no code to run. `parse_manifest_any_name` keeps reading `named:<key>`, or a stored extension row would read as corrupt. `parse_manifest` (proposals, re-test, load) refuses it with `OLD_STYLE_MARK` and the new form: `old-style extension: pidroid.declares.publish: "named:replace-site" is gone: list "call /ext/<name>/replace-site" and use extRequest`. `retest` maps an error with the mark to the notice; its snapshot-manifest error path must do so too.
+- **`always_ask` in a request template** (possible only on a placeholder path) is refused the same way: `old-style extension: pidroid.capabilities.<tool>[<i>].args.always_ask: …`. An installed version with one still reads (`parse_installed_manifest`), passes its pin check and can be copied by `edit_extension`; `parse_manifest`, which proposals and the re-test use, refuses it. An MCP tool's own argument of that name is not affected.
 - The re-test always happens: 2.5.0's import map differs from 2.4.0's, so the API stamp changes.
 - **Removed exports.** An extension that imports `redactTitle` (or `namedRequest` with no declaration) fails to link. For an *installed* version, an error saying a `pidroid:` module lacks an export (QuickJS: "Could not find export '…' in module '…'") means the API changed since it passed its tests, so it maps to the same notice. A new proposal shows the raw error. No throwing stubs are added.
 - Its grants move by the generic rows in section 7. They apply again only if the rewritten extension asks for the same path; otherwise it asks afresh and the user can remove the old row.
@@ -218,7 +221,7 @@ Finding a key that was cut in half needs the key's value, which never enters Jav
 ## Global constraints
 
 - Everything in Part 1. No built-in extension's name in Rust outside `policy/schema.rs`'s migration and tests.
-- No `named:` rule in any grant; no `GrantKind::Named`; no `namedRequest` or `redactTitle` outside migration code, the 2.4.0 fixtures and the docs' "before" example.
+- No `named:` or `marked` rule in any grant; no `GrantKind`; no `always_ask`; no `namedRequest` or `redactTitle` outside migration code, the 2.4.0 fixtures and the docs' "before" example.
 - Never widen a grant. When in doubt, delete it.
 - Comments describe the code as it is. No `docs/CHANGELOG.md` edit (pid-dmog covers the release note).
 - Test first. Run only the tests for what changed, then `scripts/pr-checks.sh` before merge.
@@ -295,6 +298,7 @@ Request `args` on `/ext`: `{card}` or `{card, method, url}`; `wider.path` is sto
 
 **Files:** `core/pidroid-core/src/ext/{manifest,proposal}.rs`, `agent.rs` (`retest`, load), `runtime-js/agent-docs/docs/extensions.md`; new fixture `tests/fixtures/ext/oldstyle-2.4.0/named/`; tests `ext_manifest.rs`, `ext_oldstyle.rs`.
 
+- [x] A manifest template with `always_ask` is refused as old-style, still reads when installed, and has the fixture `oldstyle-2.4.0/always-ask/`. `named:` can take the same road: `refuse_old_style` in `manifest.rs`.
 - [ ] `declares` items and the install card's words as section 6; another extension's path, `@net` and non-canonical paths are refused.
 - [ ] A stored `named:` manifest still reads, and `edit_extension` still copies such a version (its snapshot manifest no longer parses; `snapshot.rs` and `proposal.rs` call `manifest()` too). The `named` fixture is turned off with the notice, not reported corrupt; so is an installed extension importing `redactTitle`. A tool-only extension stays on.
 - [ ] The rewritten `named` fixture, following only the doc's before-and-after example, passes and turns on with no network.
@@ -305,7 +309,7 @@ Request `args` on `/ext`: `{card}` or `{card, method, url}`; `wider.path` is sto
 **Files:** `runtime-js/src/builtins/{past-conversations,git,tinfoil}/` with their `package.json`; tests `git.test.mjs`, `tinfoil.test.mjs`, `git_tool.rs`, `tinfoil_web_tools.rs`, `ext_skills.rs`, `ui_inbox.rs`; the superseded note in `docs/superpowers/specs/2026-12-27-extension-permissions-design.md`; the architecture spec's `/ext` row; this document as `docs/superpowers/specs/2026-12-28-extension-permission-paths-design.md`.
 
 - [ ] past-conversations as section 3, with titles clipped to fit `listed`; its own `scrubTitle`. A call it would refuse still raises no card.
-- [ ] git: segments `["force-push", scheme, url.host, ...repo path segments]`, one scope, `listed` "Delete or overwrite branches and tags in `<repo address>`". Empty path segments are refused with a plain message. Check against the migration's vector list.
+- [ ] git: segments `["force-push", scheme, url.host, ...repo path segments]`, one scope, `listed` "Delete or overwrite branches and tags in `<repo address>`", clipped to 200 characters with an ellipsis as the migration's `clipped` does: over the limit the call would be refused, so a repository with a long address could never be force pushed. Empty path segments are refused with a plain message. Check against the migration's vector list.
 - [ ] tinfoil: both permissions with `net`. One card per call, as now; a plain-search Allow covers neither.
 - [ ] `github` and other built-ins need no change; confirm with a search for removed names.
 - [ ] `npm run build`, then `pidroid-prefill` before Rust tests that count base builds (agent memory). `scripts/pr-checks.sh`. Quick emulator check: update from 2.4.0 with a lasting read and a force-push Allow; neither asks again.
