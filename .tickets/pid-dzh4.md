@@ -43,3 +43,7 @@ Owner, 2026-12-25, on 2.1.0: the item 40 check (old history, a reply with the sa
 **2026-12-27T11:25:57Z**
 
 2026-12-27: retitled from the 2.1.0 Pixel check to 2.3.0 (published 2026-12-27). Carried over: items 38, 39 and 39a have not been run on any release; item 40's check passed on 2.1.0 (2026-12-25) and is run again for each release.
+
+**2026-12-28T07:56:33Z**
+
+Product manager, 2026-12-28, to keep the owner's phone checks few (agreed with the coordinator; the owner may object): item 38 is off the per-release list (pid-cijl), item 39 moves to an emulator check (pid-rwgz) and item 39a to an emulator check with a test overlay app (pid-g15b). What stays for the owner on each release: install over the last release, open, one message answered, one approval card answered (item 40), and with a Tinfoil key one search and one fetch (pid-tfxo). 2.4.0 is the release to check now.

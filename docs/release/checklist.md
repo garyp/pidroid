@@ -181,7 +181,9 @@ commit, or its `commit` input when it had one (GitHub shows such a run with `mai
   commit that directory, add it to `FIXTURES` in `core/pidroid-core/tests/backup.rs`, and add tests there that open
   it, restore its export and pin its format versions. The next release's data compatibility check runs them.
 - [ ] **On the Pixel:** install the APK from the release (an update over the last release keeps its data). Run
-  `ui/android/README.md` items 38, 39, 39a and 40 (owner, 2026-12-21: after the release, not blocking it). Never
+  `ui/android/README.md` item 40 (owner, 2026-12-21: after the release, not blocking it). Items 38, 39 and 39a are
+  not run for each release (product manager, 2026-12-28, to keep the owner's phone checks few): pid-cijl holds
+  item 38, and items 39 and 39a move to emulator checks (pid-rwgz, pid-g15b). Never
   install a throwaway-signed `app.pidroid` on a phone (G15).
 
 ## Before a wider release
