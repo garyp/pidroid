@@ -1,6 +1,6 @@
 ---
 id: pid-i732
-status: open
+status: in_progress
 deps: [pid-jlvo]
 links: []
 created: 2026-12-27T19:45:38Z
