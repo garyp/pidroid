@@ -51,7 +51,12 @@ fn vector_paths() -> Vec<ResourcePath> {
             out.push(path::parse(p).unwrap());
         }
     }
-    for row in rows(&v, "covers") {
+    for row in rows(&v, "ext") {
+        if let Some(p) = row["path"].as_str() {
+            out.push(path::parse(p).unwrap());
+        }
+    }
+    for row in rows(&v, "covers").iter().chain(rows(&v, "extCovers")) {
         for key in ["grant", "request"] {
             if let Ok(p) = path::parse(row[key].as_str().unwrap()) {
                 out.push(p);
@@ -79,10 +84,94 @@ fn build_vectors() {
     }
 }
 
+/// An `ext` row's path through its builder: `None` where the builder refuses it.
+fn build_ext(row: &Value) -> Option<ResourcePath> {
+    let input = &row["input"];
+    let ext = input[0].as_str().expect("an extension");
+    let segments: Vec<&str> = input[1]
+        .as_array()
+        .expect("segments")
+        .iter()
+        .map(|s| s.as_str().expect("a segment"))
+        .collect();
+    match input[2].as_str() {
+        Some(address) => path::ext_net(ext, &segments, &url(address)?).ok(),
+        None => path::ext(ext, &segments).ok(),
+    }
+}
+
+#[test]
+fn ext_vectors() {
+    let v = vectors();
+    for row in rows(&v, "ext") {
+        let built = build_ext(row);
+        if row["error"] == Value::Bool(true) {
+            assert!(built.is_none(), "{row}: expected an error, got {built:?}");
+            continue;
+        }
+        let built = built.unwrap_or_else(|| panic!("{row}: refused"));
+        assert_eq!(built.as_str(), row["path"].as_str().unwrap(), "{row}");
+        assert_eq!(path::parse(built.as_str()).as_ref(), Ok(&built), "{row}");
+        assert_eq!(built.root(), Root::Ext);
+        assert_eq!(built.family_root(), built);
+        assert_eq!(built.ext_owner(), row["input"][0].as_str(), "{row}");
+        assert_eq!(
+            serde_json::json!(built.ext_segments().unwrap()),
+            row["input"][1],
+            "{row}"
+        );
+        let address = row["input"][2].as_str().map(|u| {
+            let mut u = url(u).unwrap();
+            u.set_query(None);
+            path::net(&u).unwrap()
+        });
+        assert_eq!(built.ext_address(), address, "{row}");
+    }
+    for refused in rows(&v, "extRefused") {
+        let refused = refused.as_str().unwrap();
+        assert!(path::parse(refused).is_err(), "{refused:?} parsed");
+    }
+    // Other roots have none of these.
+    let net = path::parse("/net/https/com.example/@net/https/com.example/").unwrap();
+    assert_eq!(
+        (net.ext_owner(), net.ext_segments(), net.ext_address()),
+        (None, None, None)
+    );
+}
+
+/// An extension's path is bounded: a segment by its decoded bytes, the part before an address
+/// by its written ones.
+#[test]
+fn ext_paths_are_bounded() {
+    let longest = "a".repeat(1000);
+    assert!(path::ext("demo", &[&longest]).is_ok());
+    assert!(path::ext("demo", &[&format!("{longest}a")]).is_err());
+    // "/ext/demo" is 9 bytes, and each segment brings its "/": 9 + 3 * 1001 + 988 = 4000.
+    let most = ["b".repeat(1000), "b".repeat(1000), "b".repeat(1000)];
+    let mut segments: Vec<&str> = most.iter().map(String::as_str).collect();
+    let last = "c".repeat(987);
+    segments.push(&last);
+    let full = path::ext("demo", &segments).unwrap();
+    assert_eq!(full.as_str().len(), 4000);
+    assert_eq!(path::parse(full.as_str()), Ok(full.clone()));
+    let over = "c".repeat(988);
+    segments[3] = &over;
+    assert!(path::ext("demo", &segments).is_err());
+    assert!(path::parse(&format!("{full}c")).is_err());
+    // An address is not counted.
+    segments[3] = &last;
+    let page = url(&format!("https://example.com/{longest}")).unwrap();
+    assert!(path::ext_net("demo", &segments, &page).is_ok());
+    // Encoded bytes count: 1,000 bytes of "/" are written as 3,000.
+    let slashes = "/".repeat(1000);
+    assert!(path::ext("demo", &[&slashes]).is_ok());
+    assert!(path::ext("demo", &[&slashes, &slashes]).is_err());
+}
+
 #[test]
 fn covers_vectors() {
     let v = vectors();
-    for row in rows(&v, "covers") {
+    for row in rows(&v, "covers").iter().chain(rows(&v, "extCovers")) {
         let grant = row["grant"].as_str().unwrap();
         let m = Match::parse(row["match"].as_str().unwrap()).expect("a match kind");
         let request = path::parse(row["request"].as_str().unwrap())

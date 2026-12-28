@@ -136,14 +136,15 @@ async fn a_push_is_judged_by_the_hosts_permissions_alone() {
 
 /// What the `git` tool declares for a force push or a remote delete of branch `name`.
 fn destructive_request(name: &str) -> Value {
-    let mut r = common::page_request("POST", &format!("{HOST}/demo.git/force-push"));
-    r["args"]["always_ask"] = json!(true);
-    r["args"]["named"] = json!({
-        "key": "force-push",
-        "title": "Delete or overwrite branches and tags",
-        "rows": [["branch to delete", name]],
-    });
-    r
+    let host = HOST.trim_start_matches("http://");
+    json!({
+        "verb": "call",
+        "path": format!("/ext/git/force-push/http/{host}/demo.git"),
+        "args": {"card": {
+            "title": "Delete or overwrite branches and tags",
+            "rows": [["branch to delete", name]],
+        }},
+    })
 }
 
 /// A lasting permission saved from the `git` tool's card covers its later such pushes, whatever

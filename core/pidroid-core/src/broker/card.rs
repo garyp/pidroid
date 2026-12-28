@@ -10,7 +10,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
-use super::capability::{card_arguments, Mode};
+use super::capability::{card_arguments, card_unsafe, Mode};
 use super::grants::{Grant, GrantKind, GrantScope};
 use super::path::{Match, ResourcePath, Root, Verb};
 use super::request::Request;
@@ -216,8 +216,9 @@ pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
 }
 
 /// [`line`] of request `req`; an always-ask request ([`Request::always_ask`]) says what is
-/// at stake, naming the same host. One that names a permission ([`Request::named`]) says whose
-/// it is: what the extension says it does is apart from this line.
+/// at stake, naming the same host. One for an extension's own permission says whose it is, and
+/// the host of its address if it has one: what the extension says it does is apart from this
+/// line, and its path is on no card.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
     if req.path().root() == Root::Schedules {
@@ -228,6 +229,20 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
         };
         return (what.into(), None);
     }
+    if let Some(ext) = req.path().ext_owner() {
+        let lead = format!("use a permission defined by {ext}");
+        let Some(plain) = req.lets_run() else {
+            return (lead, None);
+        };
+        // The card has no method field, so a method other than POST is said here.
+        let request = match plain.method() {
+            Some(m) if m != "POST" => format!("a {m} request"),
+            _ => "a request".to_owned(),
+        };
+        let host = plain.url().and_then(url_host).unwrap_or_default();
+        let (text, at) = bold(&format!("{lead} for {request} to "), &host);
+        return (format!("{text} that may not be reversible"), at);
+    }
     let (text, host) = line(
         req.verb(),
         req.path(),
@@ -236,36 +251,8 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
         pinned,
         req.is_folder(),
     );
-    match (host, req.named()) {
-        (Some(host), Some(named)) => {
-            let at = &text[host];
-            // The card has no method field, so a method other than POST is said here: an
-            // allow runs the plain request of this method and URL.
-            let request = match req.method() {
-                Some(m) if m != "POST" => format!("a {m} request"),
-                _ => "a request".to_owned(),
-            };
-            let lead = match pinned {
-                Some(_) => format!(
-                    "use a permission defined by {} for {request} to a device on your local \
-                     network, ",
-                    named.ext
-                ),
-                None => format!(
-                    "use a permission defined by {} for {request} to ",
-                    named.ext
-                ),
-            };
-            let tail = match pinned {
-                Some(_) => ", that may not be reversible",
-                None => " that may not be reversible",
-            };
-            (
-                format!("{lead}{at}{tail}"),
-                Some(lead.len()..lead.len() + at.len()),
-            )
-        }
-        (Some(host), None) if req.always_ask() => {
+    match host {
+        Some(host) if req.always_ask() => {
             let lead = "make a change that may not be reversible at ";
             let start = lead.len();
             let len = host.len();
@@ -274,7 +261,7 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
                 Some(start..start + len),
             )
         }
-        (host, _) => (text, host),
+        host => (text, host),
     }
 }
 
@@ -288,10 +275,9 @@ fn shown(v: &Value) -> String {
 }
 
 /// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
-/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first; a named
-/// permission gives that address as `Permission`, with no method (the
-/// rows of a named permission are the extension's words, shown apart, never among these); an
-/// `mcp` request its `arguments`; a device op the arguments its declaration's `card.fields`
+/// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first; an
+/// extension's own permission its address as `Permission`, if it has one (its rows are the
+/// extension's words, shown apart, never among these); an `mcp` request its `arguments`; a device op the arguments its declaration's `card.fields`
 /// names, when given; every other request none (the line says it all).
 pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, String)> {
     match req.path().root() {
@@ -303,10 +289,6 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
                 Some(ip) => format!("{url} ({ip})"),
                 None => url.to_owned(),
             };
-            // A named permission's address is where it is kept, which nothing need be sent to.
-            if req.named().is_some() {
-                return vec![("Permission".into(), url)];
-            }
             let mut out = Vec::new();
             if req.verb() == Verb::Call {
                 out.push(("method".into(), req.method().unwrap_or_default().to_owned()));
@@ -314,6 +296,10 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
             out.push(("url".into(), url));
             out
         }
+        Root::Ext => req
+            .lets_run()
+            .and_then(|plain| Some(vec![("Permission".into(), plain.url()?.to_owned())]))
+            .unwrap_or_default(),
         Root::Mcp => vec![("arguments".into(), card_arguments(req.args_text()))],
         Root::Schedules => schedule_details(req.args()),
         Root::Fs => req
@@ -388,28 +374,29 @@ pub(crate) fn quoted(text: &str) -> String {
     )
 }
 
-/// A named permission as Settings calls it: the extension, then its title marked as its words,
-/// or with no title stored, its key.
-fn permission(ext: &str, key: &str, title: Option<&str>) -> String {
-    match title {
-        Some(title) => format!("{ext}: {} (its words)", quoted(title)),
-        None => format!("{ext}: permission {key}"),
-    }
+/// An extension's own permission as Settings calls it: the extension, the line it gave for it
+/// in quotes (its segments, for a grant stored with none), and its address if it has one.
+fn permission(g: &Grant, ext: &str) -> String {
+    let what = match &g.label {
+        Some(listed) => listed.clone(),
+        None => {
+            let segments = g.path.ext_segments().unwrap_or_default().join(" / ");
+            // A decoded segment may hold any character.
+            segments.replace(card_unsafe, "\u{fffd}")
+        }
+    };
+    let at = g.path.ext_address().map_or_else(String::new, |address| {
+        format!(
+            " at {}",
+            path_url(&address).unwrap_or_else(|| address.to_string())
+        )
+    });
+    format!("{ext}: {}{at}", quoted(&what))
 }
 
 /// A grant's sentence (Settings, line 1; Copy "Grant sentences").
 pub fn grant_sentence(g: &Grant) -> String {
     let (path, exact) = (&g.path, g.matching == Match::Exact);
-    if let GrantKind::Named { ext, key } = &g.kind {
-        let what = permission(ext, key, g.label.as_deref());
-        return match path.root() {
-            Root::Net => {
-                let url = path_url(path).unwrap_or_else(|| path.to_string());
-                format!("{what} at {url}")
-            }
-            _ => what,
-        };
-    }
     match path.root() {
         Root::Fs => {
             let x = path.vfs_path().unwrap_or_default();
@@ -467,15 +454,7 @@ pub fn grant_sentence(g: &Grant) -> String {
             path.as_str().trim_start_matches("/model/")
         ),
         Root::Ui => "Update its surface".into(),
-        // A deny or ask of an `ext` path, which names the extension and the key.
-        Root::Ext => {
-            let mut segs = path.as_str().split('/').skip(2);
-            let (ext, key) = (
-                segs.next().unwrap_or_default(),
-                segs.next().unwrap_or_default(),
-            );
-            permission(ext, key, g.label.as_deref())
-        }
+        Root::Ext => permission(g, path.ext_owner().unwrap_or_default()),
         Root::Schedules => match g.mode {
             // The run path, allowed or denied.
             _ if *path != path.family_root() => "Schedule AI runs for later, which may cost money",

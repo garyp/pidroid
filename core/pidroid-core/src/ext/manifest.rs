@@ -225,7 +225,7 @@ fn declares(
 /// and a permission key.
 fn is_declared_kind(s: &str) -> bool {
     if let Some(key) = s.strip_prefix("named:") {
-        return crate::broker::named::is_key(key);
+        return crate::broker::ext_card::is_key(key);
     }
     match s.strip_prefix("net:") {
         None => matches!(s, "fs" | "net"),
@@ -597,17 +597,27 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
         }
         TemplateTarget::Path(p) => {
             if is_placeholder(p) {
-                // The path may fill to a network one, whose `named` argument is a permission the
-                // extension's code asks for (`pidroid.declares`), not a template.
-                if t.args.as_ref().is_some_and(|a| a.contains_key("named")) {
+                // The path may fill to one of the extension's own, which only its code asks for
+                // (`pidroid.declares`), not a template. Such a request always has a card.
+                if t.args.as_ref().is_some_and(|a| a.contains_key("card")) {
                     return Err(bad(
                         "args",
-                        "a request with a placeholder path cannot name a permission".into(),
+                        "a request with a placeholder path cannot ask for the extension's own \
+                         permission"
+                            .into(),
                     ));
                 }
                 return Ok(());
             }
             let path = crate::broker::path::parse(p).map_err(|e| bad("path", e.0))?;
+            if path.root() == Root::Ext {
+                return Err(bad(
+                    "path",
+                    "an extension's own permission is asked for in its code (pidroid.declares), \
+                     not by a template"
+                        .into(),
+                ));
+            }
             let mut placeholders = false;
             for (k, v) in t.args.iter().flatten() {
                 let f = format!("{at}.args.{k}");

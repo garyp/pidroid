@@ -463,58 +463,43 @@ const LASTING_FOLDER_READ_NOTE: &str =
     "Allow covers any tool that reads files in this folder, not only this operation.";
 
 /// What a lasting allow of an always-ask request ([`Request::always_ask`]) covers, and its
-/// risk, in Rust's words. One that names a permission ([`Request::named`]) covers what the
-/// extension asks under that name, whatever its card showed.
+/// risk, in Rust's words.
 fn always_ask_note(req: &Request) -> String {
-    let url = req.url();
-    // A named permission is kept on the address's path, whatever the query.
-    let at = url.map(|u| u.split_once('?').map_or(u, |(a, _)| a));
-    match (req.named(), at) {
-        (Some(n), Some(url)) => format!(
-            "A lasting Allow covers everything {} asks under this name at {url}, without \
-             asking, not only the rows shown. You can remove this permission in Settings.",
-            n.ext
-        ),
-        (Some(n), None) => format!(
-            "A lasting Allow covers everything {} asks under this name, without asking, not \
-             only the rows shown. You can remove this permission in Settings.",
-            n.ext
-        ),
-        (None, url) => format!(
-            "Allow covers every change of this kind that any tool asks to make at {}, not only \
-             this one, without asking. Such changes cannot be undone. You can remove this \
-             permission in Settings.",
-            url.unwrap_or_default()
-        ),
-    }
+    format!(
+        "Allow covers every change of this kind that any tool asks to make at {}, not only this \
+         one, without asking. Such changes cannot be undone. You can remove this permission in \
+         Settings.",
+        req.url().unwrap_or_default()
+    )
 }
 
-/// What a lasting deny blocks on the card of a named permission: what a lasting allow of it
-/// covers, and nothing else.
-fn deny_note(req: &Request) -> Option<String> {
-    let n = req.named()?;
-    let at = req
-        .url()
+/// What a lasting answer on the card of extension `ext`'s own permission reaches, in Rust's
+/// words, whatever the extension's own say.
+fn ext_note(req: &Request, ext: &str) -> String {
+    let plain = req.lets_run();
+    // The permission is kept on the address's path, whatever the query.
+    let at = plain
+        .as_ref()
+        .and_then(Request::url)
         .map(|u| u.split_once('?').map_or(u, |(a, _)| a))
         .map_or_else(String::new, |u| format!(" at {u}"));
-    Some(format!(
-        "A lasting Deny blocks only what {} asks under this name{at}.",
-        n.ext
-    ))
+    format!(
+        "A lasting answer applies whenever {ext} asks this again{at}, even if the details above \
+         differ. You can remove it in Settings."
+    )
 }
 
-/// What the extension says about its named permission, which the card shows as the tool's
-/// words.
+/// What the extension says about its own permission, which the card shows as the tool's words.
 fn tool_says(req: &Request) -> Option<UiToolSays> {
-    let n = req.named()?;
+    let card = req.card()?;
     Some(UiToolSays {
-        title: n.title,
-        rows: n
+        title: card.title,
+        rows: card
             .rows
             .into_iter()
             .map(|(name, value)| UiField { name, value })
             .collect(),
-        covers: n.covers.map(|c| quoted(&c)),
+        covers: card.covers.map(|c| quoted(&c)),
     })
 }
 
@@ -530,6 +515,9 @@ const LASTING_RUN_NOTE: &str = "Allow covers later AI runs in this conversation,
 fn lasting_note(p: &PendingApproval) -> Option<String> {
     if p.request.always_ask() {
         return Some(always_ask_note(&p.request));
+    }
+    if let Some(ext) = p.request.path().ext_owner() {
+        return Some(ext_note(&p.request, ext));
     }
     fixed_lasting_note(p).map(str::to_owned)
 }
@@ -590,7 +578,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
         lasting_note: lasting_note(p),
-        deny_note: deny_note(&p.request),
+        deny_note: None,
         tool_says: tool_says(&p.request),
         choices_title: p.picker.as_ref().map(|k| k.title.clone()),
         choices: p.picker.as_ref().map_or_else(Vec::new, |k| {
@@ -635,9 +623,9 @@ pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
         .iter()
         .take(MAX_NOTIFIED)
         .map(|p| {
-            // The notification's text names no item of a picker card and none of a named
-            // permission's words, so those are allowed on their cards only: it offers Deny.
-            let on_card = p.picker.is_some() || p.request.named().is_some();
+            // The notification's text names no item of a picker card and none of an extension's
+            // words, so those are allowed on their cards only: it offers Deny.
+            let on_card = p.picker.is_some() || p.request.path().ext_owner().is_some();
             serde_json::json!({
                 "id": p.id.0,
                 "tool": p.tool,
@@ -696,9 +684,18 @@ pub(crate) fn notification_answer(allow: bool, scope: &str) -> Result<ApprovalAn
 /// The saved keys requests that grant `g` allows can use (spec C22): for an allow on a `net`
 /// path, the non-provider `bindings` on an origin it covers, by the broker's own matching
 /// ([`Grant::applies_to`] of a page request to the binding's origin; a page grant covers its
-/// own origin). None for a deny or any other root.
+/// own origin), or on an extension's own path with an address, those of its origin. None for a
+/// deny or any other path.
 fn grant_keys(g: &Grant, bindings: &[SecretBinding]) -> Vec<String> {
-    if g.mode != Mode::Allow || g.path.root() != Root::Net {
+    if g.mode != Mode::Allow {
+        return Vec::new();
+    }
+    if let Some(address) = g.path.ext_address() {
+        return key_note_names(bindings, |origin| {
+            address.display_origin().as_deref() == Some(origin)
+        });
+    }
+    if g.path.root() != Root::Net {
         return Vec::new();
     }
     key_note_names(bindings, |origin| {

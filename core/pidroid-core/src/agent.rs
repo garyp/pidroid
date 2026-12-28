@@ -3212,7 +3212,7 @@ impl Agent {
         Ok(())
     }
 
-    /// Denies the cards waiting for a named permission of extension `name`, then removes every
+    /// Denies the cards waiting for a permission of extension `name`'s own, then removes every
     /// permission it has, so that nothing of it reaches an extension installed under the name
     /// later. The caller holds the `activation` lock and has turned `name` off.
     async fn forget_permissions(&self, name: &str) -> Result<(), AgentError> {
@@ -3229,7 +3229,7 @@ impl Agent {
                 .pending()
                 .map_err(|e| failed(&e))?
                 .into_iter()
-                .filter(|p| p.request.named().is_some_and(|n| n.ext == name))
+                .filter(|p| p.request.path().ext_owner() == Some(name))
                 .map(|p| p.id)
                 .collect())
         };

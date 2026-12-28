@@ -139,6 +139,12 @@ pub fn redact_title(secrets: &[(String, String)], title: &str) -> String {
     Redactor::new(secrets).apply_title(title).0
 }
 
+/// [`redact_text`] for a text that was cut off, by an ellipsis or not: the start of a secret at
+/// its end is replaced too.
+pub(crate) fn redact_cut_text(secrets: &[(String, String)], text: &str) -> String {
+    Redactor::new(secrets).apply_cut(text).0
+}
+
 /// `text` with every saved secret's whole value replaced by `[redacted]`, in each form
 /// [`forms`] searches for.
 pub(crate) fn redact_text(secrets: &[(String, String)], text: &str) -> String {
@@ -294,19 +300,24 @@ impl Redactor {
         (out, hits)
     }
 
-    /// [`Self::apply`] for a title, which may have been cut inside a secret: what is left of one
-    /// at the end of a cut title is replaced too. A title made from the first message is cut to
-    /// 60 characters and ends with `…`; the runtime and the core cut others to
-    /// [`MAX_TITLE_BYTES`]. A cut title that ends with the public start of a key (a vendor's
-    /// prefix) is redacted there too: it can't be told from a cut key.
+    /// [`Self::apply`] for a title, or [`Self::apply_cut`] for one that may have been cut inside
+    /// a secret. A title made from the first message is cut to 60 characters and ends with `…`;
+    /// the runtime and the core cut others to [`MAX_TITLE_BYTES`].
     fn apply_title(&self, title: &str) -> (String, Vec<String>) {
-        let (body, ellipsis) = match title.strip_suffix('…') {
-            Some(body) => (body, "…"),
-            None => (title, ""),
-        };
-        if ellipsis.is_empty() && title.len() + CUT_SLACK_BYTES < MAX_TITLE_BYTES {
+        if !title.ends_with('…') && title.len() + CUT_SLACK_BYTES < MAX_TITLE_BYTES {
             return self.apply(title);
         }
+        self.apply_cut(title)
+    }
+
+    /// [`Self::apply`] for a text that was cut off: what is left of a secret at its end, before
+    /// an ellipsis if it has one, is replaced too. A text that ends with the public start of a
+    /// key (a vendor's prefix) is redacted there as well: it can't be told from a cut key.
+    fn apply_cut(&self, text: &str) -> (String, Vec<String>) {
+        let (body, ellipsis) = match text.strip_suffix('…') {
+            Some(body) => (body, "…"),
+            None => (text, ""),
+        };
         // The longest start of a search text that `body` ends with. It is looked for before any
         // replacement, so that a secret held inside the cut one does not split it.
         let mut cut: Option<(usize, &String)> = None;
@@ -322,7 +333,7 @@ impl Redactor {
             }
         }
         let Some((n, name)) = cut else {
-            return self.apply(title);
+            return self.apply(text);
         };
         // A whole secret that runs into the cut piece is redacted with it.
         let mut start = body.len() - n;
@@ -902,6 +913,23 @@ mod tests {
         )
         .unwrap();
         Fixture { dir }
+    }
+
+    #[test]
+    fn redact_cut_text_replaces_the_start_of_a_value_at_the_end() {
+        let secrets = vec![("k".to_owned(), "sk-abcdef123456".to_owned())];
+        for (text, want) in [
+            // Short, and with no ellipsis: nothing about it but the caller's word says it was cut.
+            ("use sk-abcdef12", "use [redacted]"),
+            ("use sk-abcdef12…", "use [redacted]…"),
+            ("use sk-abcdef123456", "use [redacted]"),
+            ("sk-abcdef12 is it", "sk-abcdef12 is it"),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(redact_cut_text(&secrets, text), want, "{text}");
+        }
+        // A title is one only near the length titles are cut at.
+        assert_eq!(redact_title(&secrets, "use sk-abcdef12"), "use sk-abcdef12");
     }
 
     #[test]

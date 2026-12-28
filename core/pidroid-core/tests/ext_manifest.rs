@@ -369,23 +369,30 @@ fn manifest_reads_providers() {
     assert!(e.starts_with("pidroid.providers.demo"), "{e}");
 }
 
-/// A named permission is one the extension's code asks for, never a template: a literal network
-/// path takes no arguments, and a placeholder path, whose arguments are checked only once filled,
-/// may not name one. An MCP tool's own argument of that name is not that.
+/// An extension's own permission is one its code asks for, never a template: a literal path
+/// below `/ext` is refused, and a placeholder path, whose arguments are checked only once filled,
+/// takes no card. An MCP tool's own argument of that name is not that.
 #[test]
-fn refuses_named_permissions_in_request_templates() {
+fn refuses_own_permissions_in_request_templates() {
     for args in [
-        json!({"named": "{args.named}"}),
-        json!({"always_ask": true, "method": "POST", "url": "https://s.example/mcp",
-               "named": {"key": "k", "title": "T", "rows": []}}),
+        json!({"card": "{args.card}"}),
+        json!({"method": "POST", "url": "https://s.example/mcp",
+               "card": {"title": "T", "rows": []}}),
     ] {
-        for path in ["/net/https/example.s/mcp", "{args.path}"] {
+        for (path, field) in [
+            ("/ext/greeter/k", "[0].path"),
+            ("/ext/greeter/k/@net/https/example.s/mcp", "[0].path"),
+            ("/ext/other/k", "[0].path"),
+            ("{args.path}", "[0].args"),
+        ] {
             let e = with_requests(json!([{"verb": "call", "path": path, "args": args}]))
                 .expect_err(path);
-            assert!(e.contains("[0].args"), "{e}");
+            assert!(e.contains(field), "{e}");
         }
     }
-    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"named": "{args.named}"}}]))
+    let e = with_requests(json!([{"verb": "read", "path": "/ext/greeter/k"}])).unwrap_err();
+    assert!(e.contains("[0].path"), "{e}");
+    with_requests(json!([{"verb": "call", "path": "/mcp/s/t", "args": {"card": "{args.card}"}}]))
         .unwrap();
 }
 
