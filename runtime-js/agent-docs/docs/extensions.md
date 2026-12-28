@@ -119,7 +119,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:extension` | `definePiDroidExtension(spec)`: one object holding a Pi Durable extension's fields and PiDroid's (`commands`, `onAction`, `slots`, `providers`, `permissions`), which an entry exports as its default (see [Writing an Extension](#writing-an-extension)) |
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
 | `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `ask(surface, opts, api, context)` asks the user from a tool. Commands, tap handlers and surfaces every conversation shows are fields of `definePiDroidExtension`. See [extension-ui.md](extension-ui.md) |
-| `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
+| `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`); `toolResult` and `errorResult` make a tool's result of an op's value or `DeviceError` |
 | `pidroid:html` | Convert an HTML page to plain text |
 | `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take. Types `SearchEnv` (the search members of a tool's `api.env`, below), `GrepFileOptions`, `GrepFileResult` and `GrepFileLine` |
 | `pidroid:time` | `now()`, `local(ms)`, `resolve(local, zone?)`: the phone's date, time and time zone |
@@ -154,9 +154,34 @@ await share({ path: "/files/report.pdf" }, context);        // or { text, title?
 await notify({ title: "Backup done", text: "12 files copied." }, context);
 ```
 
-Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. `open({ url })` opens a link the same way, and `calendar` reads the calendars the user picks. A refusal by the device call rejects with an error whose `code` names it (`capability_denied`, `rate_limited`, `device_error`, ...) and whose `data` holds its fields. When the user says No on the approval card of a declared capability, the call never runs: its result is the text `CapabilityDenied: Denied by the user: ...`. Each op also has `request(args)` (the request it makes, for a declared capability), `schema` (its result's JSON Schema), `toolSchema` (that schema or `{ error: { code, ... } }`) and, for an op whose result is a list, `listPointer` (the JSON Pointer of the list array): a tool that returns the op's value as `structuredOutput` declares `structuredOutputSchema: share.toolSchema`, as the built-in `share`, `notify` and `open_url` tools do.
+Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. `open({ url })` opens a link the same way, and `calendar` reads the calendars the user picks. A refusal by the device call rejects with a `DeviceError` whose `code` names it (`capability_denied`, `rate_limited`, `device_error`, ...) and whose `data` holds its fields. When the user says No on the approval card of a declared capability, the call never runs: its result is the text `CapabilityDenied: Denied by the user: ...`. Each op also has `request(args)` (the request it makes, for a declared capability), `schema` (its result's JSON Schema), `toolSchema` (that schema or `{ error: { code, ... } }`) and, for an op whose result is a list, `listPointer` (the JSON Pointer of the list array): a tool that returns the op's value as `structuredOutput` declares `structuredOutputSchema: share.toolSchema`, as the built-in `share`, `notify` and `open_url` tools do.
 
-`calendar` is an object of four read ops, as PiDroid's built-in `calendar_list`, `calendar_events`, `calendar_search` and `calendar_event` tools use them: `calendar.list({ askUser? })` resolves with `{ calendars, notAllowed, truncated, notes }` (JMAP Calendar objects of the calendars the user allowed, and how many others exist; `askUser: true` shows the user a picker to allow more); `calendar.events({ from, to, calendars?, limit? })` and `calendar.search({ query, from?, to?, calendars?, limit? })` resolve with `{ events, truncated, notes }`, JSCalendar (RFC 8984) Event objects with JMAP's `id`, `baseEventId`, `calendarIds` and `utcStart`; `calendar.event({ calendarId, eventId, begin })` resolves with `{ event }`. The user picks which calendars an extension may read on the card. Declare a read in `pidroid.capabilities` as `{ "verb": "read", "path": "/device/calendar", "args": { "op": "events", "from": "{args.from}", "to": "{args.to}" } }`; placeholders fill only top-level strings, and what a template cannot express is checked when the tool makes the request. Event text is written by other people. The built-in calendar tools mark their results as external content, so the model sees them framed as data; an installed extension's tools cannot (there is no import for it), so what they return reaches the model as it is.
+`calendar` is an object of four read ops, as PiDroid's built-in `calendar_list`, `calendar_events`, `calendar_search` and `calendar_event` tools use them: `calendar.list({ askUser? })` resolves with `{ calendars, notAllowed, truncated, notes }` (JMAP Calendar objects of the calendars the user allowed, and how many others exist; `askUser: true` shows the user a picker to allow more); `calendar.events({ from, to, calendars?, limit? })` and `calendar.search({ query, from?, to?, calendars?, limit? })` resolve with `{ events, truncated, notes }`, JSCalendar (RFC 8984) Event objects with JMAP's `id`, `baseEventId`, `calendarIds` and `utcStart`; `calendar.event({ calendarId, eventId, begin })` resolves with `{ event }`. The user picks which calendars an extension may read on the card. Declare a read in `pidroid.capabilities` as `{ "verb": "read", "path": "/device/calendar", "args": { "op": "events", "from": "{args.from}", "to": "{args.to}" } }`; placeholders fill only top-level strings, and for what a template cannot express, compute the request (below). Event text is written by other people, so a tool that returns it says `untrustedContent: true` in its [`permissions`](#computed-requests), as PiDroid's calendar tools mark theirs: the model then sees the result framed as data.
+
+`toolResult(run, { details?, listPointer? })` runs an op and makes its value the tool's result: `structuredOutput`, and its JSON as the text for the model. `details(value)` gives the result's `details`. With a list op's `listPointer`, each list entry is on its own line, so a long result is cut between entries. An op's `DeviceError` becomes the error result `{ error: { code, ... } }`, which the op's `toolSchema` allows; any other error is thrown again. `errorResult(data)` makes that error result from data of your own, for arguments the tool refuses itself. `DeviceError` is the class an op rejects with (`code` and `data`; `new DeviceError(data)` in a test), and the type `DeviceErrorData` lists each code's fields:
+
+```typescript
+import { calendar, errorResult, toolResult } from "pidroid:device";
+
+execute: async (args, _api, context) => {
+  if (args.from > args.to) return errorResult({ code: "invalid_args", arg: "from", rule: "range" });
+  return toolResult(() => calendar.events({ from: args.from, to: args.to }, context), {
+    details: ({ events }) => ({ count: events.length }),
+    listPointer: calendar.events.listPointer,
+  });
+},
+```
+
+The tool declares `structuredOutputSchema: calendar.events.toolSchema`. Its permissions, computed with the op's `request`, with `"pidroid": { "declares": { "week": ["read /device/calendar"] } }` in `package.json`:
+
+```typescript
+const permissions: Declarations = {
+  week: {
+    requests: ({ from, to }) => [calendar.events.request({ from: String(from), to: String(to) })],
+    untrustedContent: true,
+  },
+};
+```
 
 `pidroid:html`:
 
@@ -693,7 +718,8 @@ and list in `package.json` what those requests may ask for:
 "pidroid": { "declares": { "forecast": ["net:https://api.example.com"] } }
 ```
 
-- An item is `"fs"` (files), `"net"` (any site), `"net:<origin>"` or `"<verb> /ext/<your extension>/<path>"` ([your own permissions](#your-own-permissions)). The install card shows them.
+- An item is `"fs"` (files), `"net"` (any site), `"net:<origin>"`, `"<verb> /device/<source>"` or `"<verb> /ext/<your extension>/<path>"` ([your own permissions](#your-own-permissions)). The install card shows them. An empty list is for a tool that asks for nothing.
+- A device item is a verb and exactly the source's path: `"call /device/share"`, `"call /device/notify"`, `"call /device/open"` or `"read /device/calendar"`. It covers the source's ops with that verb; build the request with the op's `request(args)` from `pidroid:device`.
 - `requests(args, { cwd, conversationId, api, context })` returns a list of requests and may be `async`. `api.snapshot(doc, context)` reads committed documents, for what a card names (with `pidroid:conversations` `list(api, context)`, a conversation's title). It runs before the call and again each time the call wakes, so it must have no side effects. An `async` one has 5 seconds.
 - `netRequest(method, url)` is one page request. `fsRequest("read" | "write", path)` and `fsFolderRequest` return lists, so spread them: `[...fsRequest("read", "/files/a.md"), netRequest("GET", url)]`. The path is absolute; one outside every mount gives an empty list.
 - The call is refused when `requests` throws, takes too long, returns anything else, or returns a request `declares` does not list.
@@ -906,7 +932,7 @@ What a test can import:
 
 The sandbox has no files, network or device:
 
-- `pidroid:extension`, `pidroid:permissions` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). `now`, `local` and `resolve` of `pidroid:time` are spies resolving Monday 2027-01-04, 09:00 UTC (`now` with `date` and `weekday`), and `imageProcessor.prepare` gives the image back as it is, in base64. A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
+- `pidroid:extension`, `pidroid:permissions` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). `now`, `local` and `resolve` of `pidroid:time` are spies resolving Monday 2027-01-04, 09:00 UTC (`now` with `date` and `weekday`), and `imageProcessor.prepare` gives the image back as it is, in base64. A device op keeps its real `request`, `schema`, `toolSchema` and `listPointer`, and `DeviceError`, `toolResult` and `errorResult` are the real ones. The extension's code and its test share one instance, so a test can check what the extension asked for.
 - There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
 - `fetch` rejects, and there is no Node API.
 

@@ -5,11 +5,43 @@
 // is data too, `{error: {code, …}}`, matching the schema's error branch, so code mode scripts get it as a value
 // (pi-durable `codemode.d.ts`: an error result of a tool with a schema resolves with its value).
 //
-// It imports only `DeviceError` (./pidroid/device.ts), which installed extensions cannot import: an extension that
-// copies this helper (P5) needs its own check for a typed device error, e.g. an error with a string `code` and `data`.
+// `pidroid:device` (./device.ts) exports `DeviceError`, `toolResult` and `errorResult` to every extension.
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
-import { DeviceError } from "./pidroid/device.ts";
+
+/**
+ * The fields of a typed device error (Rust `device::result::DeviceError`, B46): `code` and its fields. Its JSON Schema
+ * is `core/schema/device/error.json` (`DEVICE_ERROR_SCHEMA`, the error branch of each op's `toolSchema`).
+ */
+export type DeviceErrorData =
+  | { code: "capability_required"; verb: string; path: string }
+  | { code: "capability_denied"; verb: string; path: string }
+  | { code: "none_allowed"; items: string[] }
+  | { code: "permission_off"; source: string; permission: string }
+  | { code: "rate_limited"; source: string; retryAfterMs: number }
+  | { code: "invalid_args"; arg: string; rule: string }
+  | { code: "unsupported"; source: string }
+  | { code: "device_error"; detail: string };
+
+/**
+ * A device call's typed refusal or failure (B46, P29). `message` is the code alone (`String(e)` reads
+ * `DeviceError: rate_limited`); `data` holds the code and its fields as Rust sent them. No sentence: a tool turns it
+ * into its own text.
+ */
+export class DeviceError extends Error {
+  readonly code: string;
+  readonly data: DeviceErrorData;
+
+  constructor(data: DeviceErrorData) {
+    super(data.code);
+    this.name = "DeviceError";
+    this.code = data.code;
+    this.data = data;
+  }
+}
+// One class for every extension, so that `instanceof` holds; frozen, so that none changes it for the others.
+Object.freeze(DeviceError.prototype);
+Object.freeze(DeviceError);
 
 /**
  * The JSON text of `value` for the model. With `listPointer` (a list op's, `DeviceOp.listPointer`) naming an array in
@@ -61,29 +93,32 @@ function dataResult(value: JsonValue, isError: boolean, details?: JsonValue, lis
 }
 
 /** The error result of a typed device error `data`: exactly `{error: data}` (the `toolSchema` error branch). */
-export function deviceErrorResult(data: DeviceError["data"]): ToolExecutionResult {
+export function errorResult(data: DeviceErrorData): ToolExecutionResult {
   return dataResult({ error: data as unknown as JsonValue }, true);
 }
 
+/** What `toolResult` may be told about the op's value. */
+export type ToolResultOptions<T> = {
+  /** The result's `details` (for the app), from the value. */
+  details?: (value: T) => JsonValue;
+  /** A list op's `listPointer`, so the model's text has one list entry a line (`modelJson`). */
+  listPointer?: string;
+};
+
 /**
- * Runs `run` (a device op) and returns its value as the tool's result, with `details(value)` as its details when
- * given; pass the op's `listPointer` for a list op, so the model's text has one list entry a line (`modelJson`). A
- * `DeviceError` becomes the error result `{error: {code, …}}`; any other error is thrown again.
+ * Runs `run` (a device op) and returns its value as the tool's result. A `DeviceError` becomes the error result
+ * `{error: {code, …}}`; any other error is thrown again.
  *
  * `T` is the op's generated result type, which allows additional properties (`[k: string]: unknown`) and so is not a
  * `JsonValue` to TypeScript; the value is JSON all the same, parsed from Rust's reply.
  */
-export async function deviceToolResult<T>(
-  run: () => Promise<T>,
-  details?: (value: T) => JsonValue,
-  listPointer?: string,
-): Promise<ToolExecutionResult> {
+export async function toolResult<T>(run: () => Promise<T>, options: ToolResultOptions<T> = {}): Promise<ToolExecutionResult> {
   let value: T;
   try {
     value = await run();
   } catch (e) {
-    if (e instanceof DeviceError) return deviceErrorResult(e.data);
+    if (e instanceof DeviceError) return errorResult(e.data);
     throw e;
   }
-  return dataResult(value as JsonValue, false, details?.(value), listPointer);
+  return dataResult(value as JsonValue, false, options.details?.(value), options.listPointer);
 }

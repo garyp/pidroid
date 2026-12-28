@@ -20,42 +20,13 @@
 import { callOf, deviceRequest, NotificationTapped } from "../approvals.ts";
 import { bindSources, type DeviceInvoke } from "../generated/device-sources.ts";
 import { hostCallUntil } from "../host.ts";
+import { DeviceError, errorResult, toolResult, type DeviceErrorData } from "./device-result.ts";
 
 export type * from "../generated/device-sources.ts";
-
-/**
- * The fields of a typed device error (Rust `device::result::DeviceError`, B46): `code` and its fields. Its JSON Schema
- * is `core/schema/device/error.json` (`DEVICE_ERROR_SCHEMA`, the error branch of each op's `toolSchema`).
- */
-export type DeviceErrorData =
-  | { code: "capability_required"; verb: string; path: string }
-  | { code: "capability_denied"; verb: string; path: string }
-  | { code: "none_allowed"; items: string[] }
-  | { code: "permission_off"; source: string; permission: string }
-  | { code: "rate_limited"; source: string; retryAfterMs: number }
-  | { code: "invalid_args"; arg: string; rule: string }
-  | { code: "unsupported"; source: string }
-  | { code: "device_error"; detail: string };
+export { DeviceError, type DeviceErrorData };
 
 /** The host-call error text a typed device error crosses the boundary as (P29): this prefix, then its JSON. */
 const PREFIX = "DeviceError ";
-
-/**
- * A device call's typed refusal or failure (B46, P29). `message` is the code alone (`String(e)` reads
- * `DeviceError: rate_limited`); `data` holds the code and its fields as Rust sent them. No sentence: a tool turns it
- * into its own text.
- */
-export class DeviceError extends Error {
-  readonly code: string;
-  readonly data: DeviceErrorData;
-
-  constructor(data: DeviceErrorData) {
-    super(data.code);
-    this.name = "DeviceError";
-    this.code = data.code;
-    this.data = data;
-  }
-}
 
 /** `e` as a `DeviceError` when it is Rust's typed device error text, else `e` unchanged. */
 function typed(e: unknown): unknown {
@@ -70,8 +41,20 @@ function typed(e: unknown): unknown {
   return typeof code === "string" ? new DeviceError(data as DeviceErrorData) : e;
 }
 
-/** The wrappers of every declared source, bound to extension `ext` (P3: `share`, `notify`, `open`, `calendar`). */
-export function bind(ext: string): { readonly ext: string; readonly NotificationTapped: typeof NotificationTapped } & ReturnType<typeof bindSources> {
+/** What `bind` gives beside the sources' wrappers. */
+type Shared = {
+  readonly ext: string;
+  readonly NotificationTapped: typeof NotificationTapped;
+  readonly DeviceError: typeof DeviceError;
+  toolResult: typeof toolResult;
+  errorResult: typeof errorResult;
+};
+
+/**
+ * The wrappers of every declared source, bound to extension `ext` (P3: `share`, `notify`, `open`, `calendar`), and what
+ * a tool turns their values and errors into results with (./device-result.ts).
+ */
+export function bind(ext: string): Shared & ReturnType<typeof bindSources> {
   const invoke: DeviceInvoke = async (verb, path, op, args, context) => {
     const id = context === undefined ? undefined : callOf(context);
     const request = deviceRequest(verb, path, op, args);
@@ -86,5 +69,5 @@ export function bind(ext: string): { readonly ext: string; readonly Notification
       throw typed(e);
     }
   };
-  return { ext, NotificationTapped, ...bindSources(invoke) };
+  return { ext, NotificationTapped, DeviceError, toolResult, errorResult, ...bindSources(invoke) };
 }

@@ -457,12 +457,15 @@ fn declares_lists_what_computed_permissions_may_ask_for() {
         "fs",
         "net",
         "net:https://api.example.com",
-        "net:http://10.0.0.2:8080"
+        "net:http://10.0.0.2:8080",
+        "call /device/share",
+        "read /device/calendar"
     ]);
     let got = with_declares(list.clone()).unwrap();
     assert_eq!(json!(got["greet"]), list);
+    // A tool that asks for nothing, and only says its results are external content.
+    assert!(with_declares(json!([])).unwrap()["greet"].is_empty());
     for bad in [
-        json!([]),
         json!("net"),
         json!(["files"]),
         json!(["net", "net"]),
@@ -470,6 +473,17 @@ fn declares_lists_what_computed_permissions_may_ask_for() {
         json!(["net:https://api.example.com/path"]),
         json!(["net:HTTPS://API.example.com"]),
         json!(["net:ftp://example.com"]),
+        // A device source's root with a verb one of its ops has, written exactly.
+        json!(["call /device/share", "call /device/share"]),
+        json!(["read /device/share"]),
+        json!(["write /device/calendar"]),
+        json!(["call /device/nope"]),
+        json!(["call /device"]),
+        json!(["read /device/calendar/2"]),
+        json!(["read /device/calendar/"]),
+        json!(["call  /device/share"]),
+        json!(["/device/share"]),
+        json!(["device:share"]),
     ] {
         let e = with_declares(bad.clone()).unwrap_err();
         assert!(e.starts_with("pidroid.declares.greet"), "{bad}: {e}");

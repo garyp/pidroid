@@ -12,19 +12,17 @@
 //
 // Each returns data (B47, P4): the op's value (`{shown}`) as `structuredOutput` and as its JSON for the model, checked
 // against the op's `toolSchema`; a typed `DeviceError`, and the tool's own argument check, are `{error: {code, …}}`
-// (`deviceToolResult`, src/device-tool.ts). The descriptions say what each value and error means.
+// (`toolResult`, `errorResult`). The descriptions say what each value and error means.
 //
 // Why our own tools: pi-durable 1.8.0 ships no device tools (`dist/tools/index.d.ts`: read, write, edit, bash,
 // powershell); they follow its `defineTool` shape.
-import { AgentDoc, defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { notify, open, share } from "pidroid:device";
+import { errorResult, notify, open, share, toolResult } from "pidroid:device";
 import { resolvePath } from "pidroid:files";
 import { declareCapabilities } from "../../approvals.ts";
-import { deviceErrorResult, deviceToolResult } from "../../device-tool.ts";
-import { DEFAULT_CWD } from "../../vfs-env.ts";
 
 type ShareArgs = { path: string } | { text: string; title?: string };
 
@@ -68,7 +66,7 @@ declareCapabilities("open_url", args => {
 
 /** The refusal of arguments the tool checks itself, as Rust refuses them (`invalid_args`). */
 function invalidArgs(arg: string, rule: string) {
-  return deviceErrorResult({ code: "invalid_args", arg, rule });
+  return errorResult({ code: "invalid_args", arg, rule });
 }
 
 /**
@@ -98,13 +96,12 @@ const shareTool = defineTool({
   }),
   replay: "unsafe",
   execute: async (args, api, context: Context) => {
-    const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
-    const a = shareArgs(args, cwd);
+    if (api.env === undefined) return errorResult({ code: "device_error", detail: "No execution environment is configured" });
+    const a = shareArgs(args, api.env.cwd);
     if (a === undefined) return invalidArgs("path", "oneOf");
-    return deviceToolResult(
-      () => share(a, context),
-      ({ shown }) => ({ ...("path" in a ? { path: a.path } : {}), shown }),
-    );
+    return toolResult(() => share(a, context), {
+      details: ({ shown }) => ({ ...("path" in a ? { path: a.path } : {}), shown }),
+    });
   },
 });
 
@@ -122,7 +119,7 @@ const notifyTool = defineTool({
   }),
   replay: "unsafe",
   execute: async (args, api, context: Context) =>
-    deviceToolResult(() => notify(notifyArgs(args, String(api.conversationId)), context)),
+    toolResult(() => notify(notifyArgs(args, String(api.conversationId)), context)),
 });
 
 const openUrlTool = defineTool({
@@ -140,10 +137,7 @@ const openUrlTool = defineTool({
   execute: async (args, _api, context: Context) => {
     const a = openArgs(args);
     if (a === undefined) return invalidArgs("url", "required");
-    return deviceToolResult(
-      () => open(a, context),
-      ({ shown }) => ({ url: a.url, shown }),
-    );
+    return toolResult(() => open(a, context), { details: ({ shown }) => ({ url: a.url, shown }) });
   },
 });
 

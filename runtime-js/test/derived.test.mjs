@@ -65,7 +65,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
     extension: ["ext", "definePiDroidExtension"],
     ui: ["ext", "ask", "setSlot", "updateSlot", "onAction", "registerCommand"],
     surface: ["ext", "update", "apply"],
-    device: ["ext", "share", "notify", "NotificationTapped", "open", "calendar"],
+    device: ["ext", "share", "notify", "NotificationTapped", "open", "calendar", "DeviceError", "toolResult", "errorResult"],
     html: ["ext", "toText"],
     files: ["ext", "resolvePath", "envFs"],
     time: ["ext", "now", "local", "resolve"],

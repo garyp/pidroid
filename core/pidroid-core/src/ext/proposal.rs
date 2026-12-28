@@ -488,6 +488,18 @@ fn capability_changes<T: PartialEq>(
     out
 }
 
+/// What the ops with `verb` of the device source at `path` do: their cards' distinct lines.
+/// `None` when this build has no such op.
+fn device_lines(verb: &str, path: &str) -> Option<String> {
+    let mut lines: Vec<&str> = vec![];
+    for op in crate::device::decl::sources().get(path)?.ops.values() {
+        if op.verb.as_str() == verb && !lines.contains(&op.card.line.as_str()) {
+            lines.push(&op.card.line);
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join(" or "))
+}
+
 /// A `pidroid.declares` item as the install card describes it.
 fn describe_declared(kind: &str) -> String {
     // PiDroid 2.4.0's form, which a card shows as what an update of it drops.
@@ -497,6 +509,12 @@ fn describe_declared(kind: &str) -> String {
         ));
     }
     if let Some((verb, path)) = kind.split_once(' ') {
+        if path.starts_with("/device/") {
+            return clean(&format!(
+                "Ask to {}, chosen at each call",
+                device_lines(verb, path).unwrap_or_else(|| kind.to_owned())
+            ));
+        }
         let segments = crate::broker::path::parse(path)
             .ok()
             .and_then(|p| p.ext_segments());
@@ -1193,6 +1211,24 @@ mod tests {
         assert_eq!(
             describe_declared("net:https://a.example"),
             "Ask for web requests to https://a.example, chosen at each call"
+        );
+        for (item, words) in [
+            // One line for a source's several ops.
+            ("read /device/calendar", "read your calendar"),
+            (
+                "call /device/share",
+                "share a file or text with another app",
+            ),
+        ] {
+            assert_eq!(
+                describe_declared(item),
+                format!("Ask to {words}, chosen at each call")
+            );
+        }
+        // An installed version may list a source this PiDroid does not have.
+        assert_eq!(
+            describe_declared("read /device/gone"),
+            "Ask to read /device/gone, chosen at each call"
         );
         for (item, words) in [
             (

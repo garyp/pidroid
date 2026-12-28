@@ -55,8 +55,9 @@ pub struct Manifest {
     pub capabilities: BTreeMap<String, Vec<Value>>,
     /// `pidroid.declares`: for each tool whose permissions the extension computes (its entry's
     /// `permissions` export), what those requests may ask for: `fs`, `net` (any site),
-    /// `net:<origin>` or `<verb> /ext/<name>/<path>` (a permission of the extension's own). An
-    /// installed version of an older PiDroid may list `named:<key>`.
+    /// `net:<origin>`, `<verb> /device/<source>` (a device source's ops with that verb) or
+    /// `<verb> /ext/<name>/<path>` (a permission of the extension's own). Empty for a tool that
+    /// asks for nothing. An installed version of an older PiDroid may list `named:<key>`.
     pub declares: BTreeMap<String, Vec<String>>,
     /// `pidroid.toolViews` (`{}` when absent): each view checked by
     /// [`crate::a2ui::check_tool_view`].
@@ -242,9 +243,6 @@ fn declares(
         let Value::Array(items) = list else {
             return Err(format!("{field}: not a list"));
         };
-        if items.is_empty() {
-            return Err(format!("{field}: an empty list"));
-        }
         let mut kinds: Vec<String> = Vec::new();
         for item in items {
             let kind = item
@@ -252,7 +250,8 @@ fn declares(
                 .filter(|s| is_declared_kind(s, name))
                 .ok_or_else(|| {
                     format!(
-                        "{field}: {item} is not \"fs\", \"net\", \"net:<origin>\" or \"<verb> \
+                        "{field}: {item} is not \"fs\", \"net\", \"net:<origin>\", \"<verb> \
+                         /device/<source>\" (a source with an op of that verb) or \"<verb> \
                          /ext/{name}/<path>\""
                     )
                 })?;
@@ -270,17 +269,23 @@ fn declares(
 /// extension's own.
 const NAMED: &str = "named:";
 
-/// `fs`, `net`, `net:` and an `http(s)` origin written as a URL serializes it, or a verb and a
-/// canonical path below `/ext/<name>` with no address; also `named:` and a permission key, which
-/// only an installed version keeps ([`refuse_old_style`]).
+/// `fs`, `net`, `net:` and an `http(s)` origin written as a URL serializes it, a verb and the
+/// root of a device source with an op of that verb, or a verb and a canonical path below
+/// `/ext/<name>` with no address; also `named:` and a permission key, which only an installed
+/// version keeps ([`refuse_old_style`]).
 fn is_declared_kind(s: &str, name: &str) -> bool {
     if let Some(key) = s.strip_prefix(NAMED) {
         return crate::broker::ext_card::is_key(key);
     }
     if let Some((verb, path)) = s.split_once(' ') {
-        return Verb::parse(verb).is_some()
-            && crate::broker::path::parse(path)
-                .is_ok_and(|p| p.ext_owner() == Some(name) && p.ext_address().is_none());
+        let Some(verb) = Verb::parse(verb) else {
+            return false;
+        };
+        if let Some(source) = crate::device::decl::sources().get(path) {
+            return source.ops.values().any(|op| op.verb == verb);
+        }
+        return crate::broker::path::parse(path)
+            .is_ok_and(|p| p.ext_owner() == Some(name) && p.ext_address().is_none());
     }
     match s.strip_prefix("net:") {
         None => matches!(s, "fs" | "net"),

@@ -83,7 +83,10 @@
       "notify",
       "NotificationTapped",
       "open",
-      "calendar"
+      "calendar",
+      "DeviceError",
+      "toolResult",
+      "errorResult"
     ],
     "html": [
       "ext",

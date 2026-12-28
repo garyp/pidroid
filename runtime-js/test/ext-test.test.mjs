@@ -251,7 +251,7 @@ test("mocks_are_spies_shared_per_extension", async () => {
   const device = pidroidMock("device", "x");
   assert.equal(pidroidMock("device", "x"), device);
   assert.notEqual(pidroidMock("device", "y"), device);
-  assert.deepEqual(Object.keys(device), ["ext", "NotificationTapped", "share", "notify", "open", "calendar"]);
+  assert.deepEqual(Object.keys(device), ["ext", "NotificationTapped", "DeviceError", "toolResult", "errorResult", "share", "notify", "open", "calendar"]);
   assert.equal(device.ext, "x");
   assert.deepEqual(await device.share({ path: "/a" }), { shown: "activity" });
   assert.deepEqual(device.share.mock.calls, [[{ path: "/a" }]]);

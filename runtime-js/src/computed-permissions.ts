@@ -5,7 +5,7 @@
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { DocumentReader } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { copyArgs, extRequest, netRequest, type Declaration, type CardReader, type PermissionCard, type Request } from "./approvals.ts";
+import { copyArgs, deviceRequest, extRequest, netRequest, type Declaration, type CardReader, type PermissionCard, type Request } from "./approvals.ts";
 import { extSegments } from "./paths.ts";
 
 /** What a computed declaration is told about the call besides its arguments. */
@@ -67,7 +67,7 @@ function checkedExt(ext: string, verb: unknown, path: string, args: Record<strin
   }
 }
 
-/** `r` as a file, plain page or own request of extension `ext`, rebuilt from the parts that are checked; `undefined` for anything else. */
+/** `r` as a file, plain page, device or own request of extension `ext`, rebuilt from the parts that are checked; `undefined` for anything else. */
 function checked(ext: string, r: unknown): Request | undefined {
   if (!isObject(r) || typeof r.path !== "string") return undefined;
   const { verb, path, args } = r;
@@ -79,6 +79,12 @@ function checked(ext: string, r: unknown): Request | undefined {
   }
   if (!isObject(args)) return undefined;
   if (path.startsWith("/ext/")) return checkedExt(ext, verb, path, args);
+  if (path.startsWith("/device/")) {
+    // Rust checks the op and its arguments against the source's declaration.
+    const { op, ...rest } = args;
+    if ((verb !== "read" && verb !== "call") || typeof op !== "string") return undefined;
+    return deviceRequest(verb, path, op, rest as JsonObject);
+  }
   if (Object.keys(args).some(k => k !== "method" && k !== "url")) return undefined;
   const { method, url } = args;
   if (typeof method !== "string" || typeof url !== "string") return undefined;
@@ -94,6 +100,7 @@ function checked(ext: string, r: unknown): Request | undefined {
 /** Whether `declares` lists what `r` (a [`checked`] request) asks for. */
 function listed(r: Request, declares: string[]): boolean {
   if (r.path.startsWith("/fs/")) return declares.includes("fs");
+  if (r.path.startsWith("/device/")) return declares.includes(`${r.verb} ${r.path}`);
   if (r.path.startsWith("/ext/")) {
     // A `<verb> <path>` item covers that path and what is below it; an address is checked as a page's is.
     const [own, address] = r.path.split("/@net/");
@@ -123,7 +130,7 @@ function within<T>(tool: string, ms: number, work: T | Promise<T>): Promise<T> {
 
 /**
  * The declaration of `tool` of extension `ext` from its computed permissions `value` and its manifest's `declares` list. A `requests` that
- * throws, takes too long or returns anything but listed file, page and own requests fails the declaration, which refuses
+ * throws, takes too long or returns anything but listed file, page, device and own requests fails the declaration, which refuses
  * the call: a request is never dropped, since the call would then run without its card.
  */
 export function computedDeclaration(ext: string, tool: string, value: ToolPermissions, declares: string[], limit = TIME_LIMIT_MS): Declaration {
@@ -137,7 +144,7 @@ export function computedDeclaration(ext: string, tool: string, value: ToolPermis
       if (!Array.isArray(made)) throw new Error(`${tool}'s permissions did not give a list of requests`);
       return made.map(item => {
         const r = checked(ext, item);
-        if (r === undefined) throw new Error(`${tool}'s permissions gave something that is not a file, page or extension request`);
+        if (r === undefined) throw new Error(`${tool}'s permissions gave something that is not a file, page, device or extension request`);
         if (!listed(r, declares)) throw new Error(`${tool} declares no permission to ask for ${described(r)}`);
         return r;
       });

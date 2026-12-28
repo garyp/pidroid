@@ -19,7 +19,7 @@ await bundleNode({
     'export * from "./src/builtins/device/index.ts";',
     'export { bindCall, declarationOf } from "./src/approvals.ts";',
     'export { bind as bindDevice, DeviceError } from "./src/pidroid/device.ts";',
-    'export { modelJson } from "./src/device-tool.ts";',
+    'export { modelJson } from "./src/pidroid/device-result.ts";',
   ].join("\n"),
   out: bundled,
 });
@@ -300,8 +300,8 @@ function tool(name) {
   return found;
 }
 
-/** A tool call's api in conversation "7", with no agent document (cwd /workspace). */
-const toolApi = { conversationId: "7", snapshot: async () => undefined, details: async () => {} };
+/** A tool call's api in conversation "7", whose folder is /workspace. */
+const toolApi = { conversationId: "7", env: { cwd: "/workspace" }, details: async () => {} };
 
 /** Runs tool `name` with `args` in a call bound to a lease. */
 async function runTool(name, args) {
@@ -341,6 +341,37 @@ test("share returns structured shown", async () => {
   assert.deepEqual(f.structuredOutput, { shown: "notification" });
   assert.deepEqual(f.details, { path: "/workspace/notes/a.txt", shown: "notification" });
   useHost({});
+});
+
+test("share resolves a path in the call's folder, and needs one", async () => {
+  const calls = deviceHost(() => ({ shown: "activity" }));
+  await tool("share").execute({ path: "a.txt" }, { ...toolApi, env: { cwd: "/files/trip" } }, callContext("l"));
+  assert.deepEqual(calls.map(c => c.args), [{ op: "share", path: "/files/trip/a.txt" }]);
+  const none = await tool("share").execute({ path: "a.txt" }, { ...toolApi, env: undefined }, callContext("l"));
+  assertErrorResult(none, { code: "device_error", detail: "No execution environment is configured" });
+  assert.equal(calls.length, 1);
+  useHost({});
+});
+
+test("toolResult and errorResult are the module's own", async () => {
+  const { DeviceError, errorResult, toolResult } = m.bindDevice("ext1");
+  assert.equal(DeviceError, m.DeviceError);
+  const value = { events: [{ id: "1" }, { id: "2" }], truncated: true };
+  assert.deepEqual(await toolResult(async () => value), {
+    output: [{ type: "text", text: JSON.stringify(value, null, 1) }],
+    structuredOutput: value,
+  });
+  assert.deepEqual(await toolResult(async () => value, { details: v => ({ count: v.events.length }), listPointer: "/events" }), {
+    output: [{ type: "text", text: '{"truncated":true,"events":[\n{"id":"1"},\n{"id":"2"}\n]}' }],
+    structuredOutput: value,
+    details: { count: 2 },
+  });
+  const limit = { code: "rate_limited", source: "/device/notify", retryAfterMs: 1 };
+  assertErrorResult(errorResult(limit), limit);
+  assertErrorResult(await toolResult(async () => { throw new DeviceError(limit); }), limit);
+  await assert.rejects(toolResult(async () => { throw new Error("other"); }), /^Error: other$/);
+  // Every extension gets this class, so none can change it for the others.
+  assert.ok(Object.isFrozen(DeviceError) && Object.isFrozen(DeviceError.prototype));
 });
 
 test("notify rate limit is data", async () => {
