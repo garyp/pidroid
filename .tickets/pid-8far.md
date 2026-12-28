@@ -2,7 +2,7 @@
 id: pid-8far
 status: open
 deps: [pid-3q46, pid-2jly]
-links: []
+links: [pid-uvgv]
 created: 2026-12-12T00:00:00Z
 type: epic
 priority: 2
@@ -58,3 +58,7 @@ Order within 2.6.0: pid-btix (reviewed-change primitive, design) first, since a 
 **2026-12-28T12:54:29Z**
 
 Product decisions, 2026-12-28 (points left by the design's independent reviewer; both apply only if the owner agrees that a shipped extension can be replaced): (1) The user's own version of a shipped extension stays active when an app update brings a newer shipped one. Replacing it was the user's choice (owner decision 36), and an update must not undo it. The app says once, quietly, that a newer shipped version exists, and Settings offers to go back to the shipped one. (2) If the user's version fails its tests after the update, PiDroid falls back to the shipped version and says so in a notice that names the extension and the reason; the user's version is kept, turned off, so the assistant can update it. The app is never left without that extension.
+
+**2026-12-28T12:56:21Z**
+
+Owner, 2026-12-28: "Yes I should be able to turn off and upgrade/replace built-in extensions". The design is docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md (independent review beside it); it replaces the 2026-12-27 design named in the note above. Build tickets: pid-u2z3 store, pid-1l8y loader and card, pid-vdfw resolver, pid-g9js list and Settings, pid-0q79 shipped extensions, pid-2rqs git, pid-m75h PiDroid's own packages, pid-o3g1 real registry check. The spike is pid-98fe.
