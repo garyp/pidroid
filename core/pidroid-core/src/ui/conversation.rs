@@ -89,10 +89,15 @@ pub enum FeedEntry {
         id: String,
         text: String,
         /// `action` or `error` for a surface's action or error turn (plan 1d Task 16),
-        /// `scheduled` for a scheduled reminder or action; any other value is dropped by
+        /// `scheduled` for a scheduled reminder or action, `extension` for an extension's
+        /// `sendUserMessage`; any other value is dropped by
         /// [`FeedEntry::cap`].
         #[serde(default)]
         origin: Option<String>,
+        /// The extension whose `sendUserMessage` the turn is (`origin` `extension`). Cleaned
+        /// and cut to 64 characters by [`FeedEntry::cap`].
+        #[serde(default)]
+        ext: Option<String>,
         /// The skill a composer turn invoked (plan 2d Task 4); `text` is then the typed text
         /// only. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
         #[serde(default)]
@@ -725,6 +730,7 @@ impl FeedEntry {
             Self::User {
                 text,
                 origin,
+                ext,
                 skill,
                 template,
                 truncated_bytes: cut,
@@ -733,9 +739,12 @@ impl FeedEntry {
                 cap_text(text, cut);
                 if !matches!(
                     origin.as_deref(),
-                    None | Some("action" | "error" | "scheduled")
+                    None | Some("action" | "error" | "scheduled" | "extension")
                 ) {
                     *origin = None;
+                }
+                if let Some(name) = ext {
+                    *name = crate::skills::clean(name, crate::skills::MAX_NAME_CHARS);
                 }
                 if let Some(name) = skill {
                     *name = crate::skills::clean(name, crate::skills::MAX_NAME_CHARS);
@@ -1257,6 +1266,7 @@ impl ConvHolder {
                     id,
                     text,
                     origin,
+                    ext,
                     skill,
                     template,
                     at_ms,
@@ -1269,6 +1279,7 @@ impl ConvHolder {
                     tool: None,
                     run: None,
                     origin: origin.clone(),
+                    ext: ext.clone(),
                     skill: skill.clone(),
                     template: template.clone(),
                     redacted: false,
@@ -1294,6 +1305,7 @@ impl ConvHolder {
                             tool: None,
                             run: None,
                             origin: None,
+                            ext: None,
                             skill: None,
                             template: None,
                             redacted: *thinking_redacted,
@@ -1311,6 +1323,7 @@ impl ConvHolder {
                             tool: None,
                             run: None,
                             origin: None,
+                            ext: None,
                             skill: None,
                             template: None,
                             redacted: false,
@@ -1373,6 +1386,7 @@ impl ConvHolder {
                             outcome: ends.get(task_id.as_str()).copied(),
                         }),
                         origin: None,
+                        ext: None,
                         skill: None,
                         template: None,
                         redacted: false,
@@ -1454,6 +1468,7 @@ fn tool_item(
         }),
         run: None,
         origin: None,
+        ext: None,
         skill: None,
         template: None,
         redacted: false,
@@ -1513,6 +1528,7 @@ mod tests {
             id: id.to_string(),
             text: text.into(),
             origin: None,
+            ext: None,
             skill: None,
             template: None,
             at_ms: None,
@@ -1992,6 +2008,7 @@ mod tests {
         };
         assert_eq!(origin(entry("scheduled")).as_deref(), Some("scheduled"));
         assert_eq!(origin(entry("action")).as_deref(), Some("action"));
+        assert_eq!(origin(entry("extension")).as_deref(), Some("extension"));
         assert_eq!(origin(entry("other")), None);
     }
 

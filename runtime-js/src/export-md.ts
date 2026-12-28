@@ -269,6 +269,7 @@ class Writer {
       this.flushCalls();
       // Each scheduled entry is a separate event, so it gets its own heading.
       if (f.origin === "scheduled") this.heading("You (scheduled)", true);
+      else if (f.origin === "extension") this.heading(`You (via ${inline(f.ext ?? "")})`);
       else this.heading("You");
       if (f.text !== "") this.block(safeMarkdown(f.text));
       const labels: string[] = [];

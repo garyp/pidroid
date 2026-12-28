@@ -5452,8 +5452,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiItem dco_decode_ui_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return UiItem(
       key: dco_decode_String(arr[0]),
       kind: dco_decode_ui_item_kind(arr[1]),
@@ -5462,11 +5462,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tool: dco_decode_opt_box_autoadd_ui_tool_call(arr[4]),
       run: dco_decode_opt_box_autoadd_ui_run_row(arr[5]),
       origin: dco_decode_opt_String(arr[6]),
-      skill: dco_decode_opt_String(arr[7]),
-      template: dco_decode_opt_String(arr[8]),
-      redacted: dco_decode_bool(arr[9]),
-      atMs: dco_decode_opt_box_autoadd_i_64(arr[10]),
-      truncatedBytes: dco_decode_i_64(arr[11]),
+      ext: dco_decode_opt_String(arr[7]),
+      skill: dco_decode_opt_String(arr[8]),
+      template: dco_decode_opt_String(arr[9]),
+      redacted: dco_decode_bool(arr[10]),
+      atMs: dco_decode_opt_box_autoadd_i_64(arr[11]),
+      truncatedBytes: dco_decode_i_64(arr[12]),
     );
   }
 
@@ -8179,6 +8180,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_tool = sse_decode_opt_box_autoadd_ui_tool_call(deserializer);
     var var_run = sse_decode_opt_box_autoadd_ui_run_row(deserializer);
     var var_origin = sse_decode_opt_String(deserializer);
+    var var_ext = sse_decode_opt_String(deserializer);
     var var_skill = sse_decode_opt_String(deserializer);
     var var_template = sse_decode_opt_String(deserializer);
     var var_redacted = sse_decode_bool(deserializer);
@@ -8192,6 +8194,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tool: var_tool,
       run: var_run,
       origin: var_origin,
+      ext: var_ext,
       skill: var_skill,
       template: var_template,
       redacted: var_redacted,
@@ -10924,6 +10927,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_ui_tool_call(self.tool, serializer);
     sse_encode_opt_box_autoadd_ui_run_row(self.run, serializer);
     sse_encode_opt_String(self.origin, serializer);
+    sse_encode_opt_String(self.ext, serializer);
     sse_encode_opt_String(self.skill, serializer);
     sse_encode_opt_String(self.template, serializer);
     sse_encode_bool(self.redacted, serializer);

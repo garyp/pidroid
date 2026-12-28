@@ -218,3 +218,9 @@ test("scheduled_entries_export_with_label", async () => {
   assert.ok(md.includes("## You\nhi\n\n## You (scheduled)\nScheduled: Stretch\n\nStand up\n\n## You (scheduled)\nScheduled: Check\n"), md);
   assert.ok(!md.includes("hidden prompt"));
 });
+
+test("an extension's message exports under its name", async () => {
+  const sent = { ...user(2, "Review it"), data: { origin: "extension", ext: "review" } };
+  const md = await exportPages(META, pager([user(1, "hi"), sent]).page);
+  assert.ok(md.includes("## You\nhi\n\n## You (via review)\nReview it\n"), md);
+});

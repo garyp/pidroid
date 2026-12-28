@@ -58,7 +58,9 @@ export type FeedEntry =
       id: string;
       role: "user";
       text: string;
-      origin?: "action" | "error" | "scheduled";
+      origin?: "action" | "error" | "scheduled" | "extension";
+      /** The extension whose `sendUserMessage` this is (`origin` is then `extension`). */
+      ext?: string;
       skill?: string;
       template?: string;
       /** When it entered the conversation (Unix ms, pi-ai's `timestamp`): a queued message, when it was placed. */
@@ -594,6 +596,12 @@ function sentAt(m: { timestamp?: number; durationMs?: number } | undefined): { a
   return { atMs: Math.round(m.timestamp + (m.durationMs ?? 0)) };
 }
 
+/** The extension that sent user entry `e` with `sendUserMessage`; undefined for the user's own words. */
+function extensionOf(e: EntryRecord): string | undefined {
+  const data = e.data as { origin?: unknown; ext?: unknown } | undefined;
+  return data?.origin === "extension" && typeof data.ext === "string" ? data.ext : undefined;
+}
+
 /** One entry shaped for the feed (or, with other `caps`, the Markdown export); undefined for kinds it does not show. */
 export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEntry | undefined {
   const cut = new Cut(caps);
@@ -616,15 +624,17 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
   if ((e.kind === USER || e.kind === USER_INPUT) && m.role === "user") {
     // With attachments, the text's path lines name every image, so the image blocks are not marked again.
     const joined = joinText(m.content, e.kind === USER);
+    const from = extensionOf(e);
+    const sender = from === undefined ? {} : { origin: "extension" as const, ext: cut.id(from) };
     const skill = e.kind === USER_INPUT ? skillOf(e) : undefined;
     const name = e.kind === USER_INPUT ? templateOf(e) : undefined;
     const template = name === undefined ? {} : { template: cut.id(name) };
     if (skill !== undefined) {
       const text = cut.text(afterSkillBlock(joined));
-      return { id: String(e.id), role: "user", text, skill: cut.id(skill), ...template, ...sentAt(m), ...cut.field };
+      return { id: String(e.id), role: "user", text, skill: cut.id(skill), ...template, ...sender, ...sentAt(m), ...cut.field };
     }
     const text = cut.text(joined);
-    return { id: String(e.id), role: "user", text, ...template, ...sentAt(m), ...cut.field };
+    return { id: String(e.id), role: "user", text, ...template, ...sender, ...sentAt(m), ...cut.field };
   }
   if (e.kind === ASSISTANT && m.role === "assistant") {
     const text = cut.text(joinText(m.content as readonly Block[], false));

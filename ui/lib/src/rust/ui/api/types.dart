@@ -1777,9 +1777,14 @@ class UiItem {
   final UiRunRow? run;
 
   /// A user item made by a surface: `action` (its text is the surface's
-  /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
+  /// `userMessage` or `Action: <name>`, agent-written) or `error`; `scheduled` or `extension`
+  /// for a schedule's or an extension's message; `None` for typed input.
   /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
   final String? origin;
+
+  /// The extension that sent a user item with `origin` `extension` (at most 64 characters,
+  /// card-unsafe characters replaced); the UI labels the item `via <name>`.
+  final String? ext;
 
   /// A user item whose turn invoked a skill from the composer: its name (at
   /// most 64 characters, card-unsafe characters replaced); the item's `text` is then only what
@@ -1815,6 +1820,7 @@ class UiItem {
     this.tool,
     this.run,
     this.origin,
+    this.ext,
     this.skill,
     this.template,
     required this.redacted,
@@ -1831,6 +1837,7 @@ class UiItem {
       tool.hashCode ^
       run.hashCode ^
       origin.hashCode ^
+      ext.hashCode ^
       skill.hashCode ^
       template.hashCode ^
       redacted.hashCode ^
@@ -1849,6 +1856,7 @@ class UiItem {
           tool == other.tool &&
           run == other.run &&
           origin == other.origin &&
+          ext == other.ext &&
           skill == other.skill &&
           template == other.template &&
           redacted == other.redacted &&
