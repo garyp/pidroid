@@ -418,10 +418,9 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
     // Whether a part's rows are in the other database rather than the base.
     let elsewhere = |part: Part| parts.contains(&part) != base_is_backup;
     if elsewhere(Permissions) {
-        // The base's "always" Denies go with its "always" grants. One on an exact path of an
-        // extension's own may not come back from the other side ([`drop_unmatched_rows`]), so
-        // the base's other Allows over it go too.
-        drop_allows_over(&tx, "main", EXACT_ALWAYS).map_err(sql)?;
+        // The base's "always" Denies go with its "always" grants, and the other side's may not
+        // replace them, so the base's Allows over one on an extension's own path go too.
+        drop_allows_over(&tx, "main", "d.scope = 'always'").map_err(sql)?;
         take(
             "grants",
             "verb, path, match_kind, args_pin, mode, scope, conversation, label, created_ms, \
@@ -824,7 +823,7 @@ mod tests {
     }
 
     /// Permissions alone replace the device's "always" grants. Where that removes a Deny on an
-    /// exact path of an extension's own, the device's own Allows over it go too.
+    /// extension's own path, the device's own Allows over it go too.
     #[test]
     fn a_removed_device_deny_takes_the_allows_over_it() {
         let later = Some(i64::MAX);
@@ -845,6 +844,20 @@ mod tests {
                 "allow /ext/e/d2 conversation",
                 "allow /fs/files/d conversation",
             ]
+        );
+    }
+
+    /// So does a removed Deny of everything below a path.
+    #[test]
+    fn a_removed_device_prefix_deny_takes_the_allows_over_it() {
+        let device = [
+            ("/ext/e/d", "prefix", "deny", "always", None),
+            ("/ext/e/d", "prefix", "allow", "conversation", None),
+            ("/ext/e/d/13", "exact", "allow", "conversation", None),
+        ];
+        assert_eq!(
+            composed_from(&[Part::Permissions], &[], &device),
+            Vec::<String>::new()
         );
     }
 
