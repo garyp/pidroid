@@ -122,6 +122,8 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
 | `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take |
+| `pidroid:time` | `now()`, `local(ms)`, `resolve(local, zone?)`: the phone's date, time and time zone |
+| `pidroid:images` | `imageProcessor`: decodes, shrinks and converts images for the model, up to `MAX_IMAGE_BYTES` |
 | `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`. A tool that searches declares a [named permission](#named-permissions) for it, since what it finds reaches the model |
 | `pidroid:secrets` | `redactSecrets(text)`: the text with every saved secret value replaced by `[redacted]`; `redactTitle(title)` also catches a key cut off at the end of a title. It catches mistakes and is no security boundary |
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
@@ -195,7 +197,32 @@ try {
 
 Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
-Inside a tool, pass the call's `context` to every `pidroid:*` call, and the call's signal to every `fetch` (`fetch(url, { signal: context.abortSignal })`, or a signal made from it with `AbortSignal.any`, such as one adding `AbortSignal.timeout(ms)`): that is how the core knows which call a request belongs to, so it counts the approvals the user gave that call and asks on that call's card when a request needs the user. A request without them belongs to no call: it gets no card and fails with `CapabilityRequired`, and the user finds a notice in the Inbox. Passing the signal also lets Stop cancel the request.
+`pidroid:time`:
+
+```typescript
+import { local, now, resolve } from "pidroid:time";
+
+const today = await now(); // { ms, local: "2027-01-04T09:00", zone: "Europe/Paris", offset: "+01:00", date: "2027-01-04", weekday: "Monday" }
+const then = await local(today.ms + 3_600_000); // { ms, local, zone, offset }
+const due = await resolve("2027-03-28T02:30"); // the phone's zone; resolve(local, "Asia/Tokyo") for another
+```
+
+The runtime has no time zone data, so use these instead of `Date`'s local-time methods. `now()`, `local(ms: number)` and `resolve(local: string, zone?: string)` resolve with `{ ms, local, zone, offset }`: the instant in epoch milliseconds, its wall time as `YYYY-MM-DDTHH:MM`, the IANA zone name and the offset as `+HH:MM`; `now()` adds `date` and the English `weekday`. A wall time the clocks skip is shifted forward by the length of the gap (02:30 becomes 03:30 where they jump from 02:00 to 03:00), so the result's `local` differs from the one asked for; one that happens twice resolves to the first. `resolve` rejects with `BadHandle: ...` for another format or an unknown zone, and `local` for an `ms` that is not an integer or is out of range.
+
+`pidroid:images`:
+
+```typescript
+import { imageProcessor, MAX_IMAGE_BYTES } from "pidroid:images";
+
+if (bytes.byteLength > MAX_IMAGE_BYTES) return { output: [{ type: "text", text: "The image is too large." }], isError: true };
+const image = await imageProcessor.prepare(bytes, "image/jpeg", { maxWidth: 2000, maxHeight: 2000, maxBytes: 4_500_000 });
+if (image === undefined) return { output: [{ type: "text", text: "Not a readable image." }], isError: true };
+return { output: [{ type: "image", data: image.data, mimeType: image.mimeType }] };
+```
+
+`imageProcessor` is Pi Durable's `ImageProcessor`, so it also serves `createReadTool({ images: imageProcessor })` from `@earendil-works/pi-durable/tools`. `prepare(bytes: Uint8Array, mimeType: string, limits)` decodes, orients, shrinks and converts the image to fit the limits (`maxBytes` is of its base64) and resolves with `{ data, mimeType, resized?, convertedFrom? }`, `data` in base64. It resolves `undefined` when the image cannot be decoded, and rejects with a short reason when it cannot be prepared (too large, too complex, a type this device cannot convert). It also rejects limits that are not integers from 1 (up to 16384 for `maxWidth` and `maxHeight`, 64 MiB for `maxBytes`). Each extension's `prepare` calls run one at a time, and the rest wait their turn.
+
+Inside a tool, pass the call's `context` to every `pidroid:*` call that takes one, and the call's signal to every `fetch` (`fetch(url, { signal: context.abortSignal })`, or a signal made from it with `AbortSignal.any`, such as one adding `AbortSignal.timeout(ms)`): that is how the core knows which call a request belongs to, so it counts the approvals the user gave that call and asks on that call's card when a request needs the user. A request without them belongs to no call: it gets no card and fails with `CapabilityRequired`, and the user finds a notice in the Inbox. Passing the signal also lets Stop cancel the request.
 
 ### Tool parameter schemas
 
@@ -813,7 +840,7 @@ What a test can import:
 
 The sandbox has no files, network or device:
 
-- `pidroid:extension`, `pidroid:permissions` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
+- `pidroid:extension`, `pidroid:permissions` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). `now`, `local` and `resolve` of `pidroid:time` are spies resolving Monday 2027-01-04, 09:00 UTC (`now` with `date` and `weekday`), and `imageProcessor.prepare` gives the image back as it is, in base64. A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
 - There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
 - `fetch` rejects, and there is no Node API.
 

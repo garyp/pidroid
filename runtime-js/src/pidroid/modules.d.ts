@@ -66,6 +66,20 @@ declare module "pidroid:files" {
   export const envFs: Files["envFs"];
   export type NodeFsPromises = import("./files.ts").NodeFsPromises;
 }
+declare module "pidroid:time" {
+  type Time = ReturnType<typeof import("./time.ts").bind>;
+  export const ext: Time["ext"];
+  export const now: Time["now"];
+  export const local: Time["local"];
+  export const resolve: Time["resolve"];
+  export type LocalTime = import("./time.ts").LocalTime;
+}
+declare module "pidroid:images" {
+  type Images = ReturnType<typeof import("./images.ts").bind>;
+  export const ext: Images["ext"];
+  export const MAX_IMAGE_BYTES: Images["MAX_IMAGE_BYTES"];
+  export const imageProcessor: Images["imageProcessor"];
+}
 declare module "pidroid:device" {
   type Device = ReturnType<typeof import("./device.ts").bind>;
   export const ext: Device["ext"];

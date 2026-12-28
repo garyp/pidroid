@@ -25,15 +25,15 @@
 // `timeZone`, and `utcStart` is the same instant in UTC. A `section` names the phone's zone and today's date to the
 // model: that text changes once a day at most, so the prompt cache holds.
 //
-// Imports: pi-durable, pi-schema, `pidroid:device`, `declareCapabilities` and `declareToolTraits`, and the internal
+// Imports: pi-durable, pi-schema, `pidroid:device`, `pidroid:time`, `declareCapabilities` and `declareToolTraits`, and the internal
 // `deviceToolResult` (P5, a design defect: an installed extension copies the helper; P29: it cannot frame).
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { calendar } from "pidroid:device";
+import { now } from "pidroid:time";
 import { declareCapabilities, declareToolTraits } from "../../approvals.ts";
 import { deviceToolResult } from "../../device-tool.ts";
-import { hostCall } from "../../host.ts";
 
 /** The model's output cap of each tool (P30, B29). */
 const MAX_OUTPUT_BYTES = 65_536;
@@ -156,7 +156,7 @@ export const Calendar = defineExtension({
     section("calendar", async () => {
       // A section that throws is reported and keeps its last text; with none, say what holds without the zone's name.
       try {
-        const today = await hostCall<{ date: string; weekday: string; zone: string }>("time_now", {});
+        const today = await now();
         return (
           `The phone's time zone is ${today.zone}. Today is ${today.weekday}, ${today.date}. Calendar times without an ` +
           "offset are in that zone."

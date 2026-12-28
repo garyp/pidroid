@@ -18,7 +18,7 @@ import { createEditTool, createReadTool, createWriteTool } from "@earendil-works
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { Context } from "@earendil-works/chord/context";
 import type { Result } from "@earendil-works/pi-durable/env";
-import { MAX_IMAGE_BYTES, hostImageProcessor } from "../../image-processor.ts";
+import { MAX_IMAGE_BYTES, imageProcessor } from "pidroid:images";
 
 /** `reader` whose reads of more than `MAX_IMAGE_BYTES` at once fail with `LimitExceeded` (text is read in 64 KiB chunks). */
 function boundedReader(reader: BinaryReader, path: string): BinaryReader {
@@ -40,9 +40,9 @@ export function boundedEnv(env: ExecutionEnv): ExecutionEnv {
   return bounded;
 }
 
-/** Upstream `read` with the host image processor, over a `boundedEnv`. */
+/** Upstream `read` with PiDroid's image processor, over a `boundedEnv`. */
 function imageRead(): ToolRegistration {
-  const read = createReadTool({ images: hostImageProcessor }) as unknown as ToolRegistration;
+  const read = createReadTool({ images: imageProcessor }) as unknown as ToolRegistration;
   return {
     ...read,
     subject: args => ({ path: (args as { path: string }).path }),

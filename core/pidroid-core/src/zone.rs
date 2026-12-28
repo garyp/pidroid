@@ -72,8 +72,8 @@ fn now(clock: &dyn Clock, json: &str) -> Result<String, String> {
 }
 
 /// A local wall time to an instant, in the zone `clock` reports or in the IANA zone `zone` when
-/// given (an unknown name is an error). A time in a gap runs at the next valid instant, and a
-/// repeated time takes its first occurrence (jiff's compatible disambiguation).
+/// given (an unknown name is an error). A time in a gap is shifted forward by the gap's length,
+/// and a repeated time takes its first occurrence (jiff's compatible disambiguation).
 fn resolve(clock: &dyn Clock, json: &str) -> Result<String, String> {
     let args = parse_args(json, "time_resolve")?;
     let local = args["local"]
@@ -93,7 +93,7 @@ fn resolve(clock: &dyn Clock, json: &str) -> Result<String, String> {
 }
 
 /// The instant of wall time `local` in `tz` by jiff's compatible disambiguation: a time in a gap
-/// is the next valid instant, a repeated time its first occurrence. The flag is true when the
+/// is shifted forward by the gap's length, a repeated time its first occurrence. The flag is true when the
 /// clocks skip `local`, so the instant's own wall time differs from it.
 pub(crate) fn resolve_local(
     tz: &TimeZone,

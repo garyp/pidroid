@@ -122,10 +122,9 @@ test("a_built_ins_computed_permissions_declare_its_untrusted_content", () => {
 
 /** What a built-in still imports from outside its folder, types included. An entry goes when its import does. */
 const OUTSIDE_IMPORTS = {
-  "calendar/index.ts": ["approvals.ts", "device-tool.ts", "host.ts"],
+  "calendar/index.ts": ["approvals.ts", "device-tool.ts"],
   "device/index.ts": ["approvals.ts", "device-tool.ts", "vfs-env.ts"],
   "fs-search/index.ts": ["vfs-env.ts"],
-  "fs-tools/index.ts": ["image-processor.ts"],
   "past-conversations/index.ts": ["pidroid/conversations.ts"],
   "tickets/index.ts": ["approvals.ts"],
 };
