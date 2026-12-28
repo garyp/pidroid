@@ -80,7 +80,7 @@ import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
 import { bind as bindConversations } from "./pidroid/conversations.ts";
-import * as pastConversationsNs from "./builtins/past-conversations/index.ts";
+import pastConversations from "./builtins/past-conversations/index.ts";
 import { Codemode, closeCodemode } from "./builtins/codemode/index.ts";
 import codemodePkg from "./builtins/codemode/package.json";
 import { Device } from "./builtins/device/index.ts";
@@ -98,7 +98,7 @@ import {
   unwatchConversations,
   watchConversations,
 } from "./builtins/conversation-meta/index.ts";
-import { installBuiltin } from "./builtins/install.ts";
+import { declareBuiltinSlots, installBuiltin } from "./builtins/install.ts";
 import { Stamp } from "./builtins/stamp/index.ts";
 import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
@@ -118,13 +118,13 @@ import schedulePkg from "./builtins/schedule/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
-import * as gitNs from "./builtins/git/index.ts";
+import git from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
-import * as githubNs from "./builtins/github/index.ts";
+import github from "./builtins/github/index.ts";
 import githubPkg from "./builtins/github/package.json";
 import { Tickets } from "./builtins/tickets/index.ts";
 import ticketsPkg from "./builtins/tickets/package.json";
-import * as tinfoilNs from "./builtins/tinfoil/index.ts";
+import tinfoil from "./builtins/tinfoil/index.ts";
 import tinfoilPkg from "./builtins/tinfoil/package.json";
 import { WorkingFolder } from "./builtins/working-folder/index.ts";
 import workingFolderPkg from "./builtins/working-folder/package.json";
@@ -132,7 +132,7 @@ import { SourceEdit } from "./builtins/source-edit/index.ts";
 import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
-import { StatusLine, setStatusSegment } from "./builtins/status-line/index.ts";
+import statusLine from "./builtins/status-line/index.ts";
 import statusLinePkg from "./builtins/status-line/package.json";
 import {
   EXT_RUN_TASK,
@@ -491,7 +491,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "fs-search", fsSearchPkg, FsSearch);
   installBuiltin(registry, "web-fetch", webFetchPkg, WebFetch);
   installBuiltin(registry, "ask-user", askUserPkg, AskUser);
-  installBuiltin(registry, "past-conversations", pastConversationsPkg, pastConversationsNs.PastConversations, pastConversationsNs);
+  installBuiltin(registry, "past-conversations", pastConversationsPkg, pastConversations);
   // On by default (plan 2c Task 3): every model PiDroid offers is a cloud model.
   installBuiltin(registry, "codemode", codemodePkg, Codemode);
   installBuiltin(registry, "device", devicePkg, Device);
@@ -503,20 +503,20 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // `propose_source_change`.
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
   // `git`: isomorphic-git on a folder of the file system.
-  installBuiltin(registry, "git", gitPkg, gitNs.Git, gitNs);
+  installBuiltin(registry, "git", gitPkg, git);
   // `github`: pull requests through GitHub's API.
-  installBuiltin(registry, "github", githubPkg, githubNs.GitHub, githubNs);
+  installBuiltin(registry, "github", githubPkg, github);
   // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.
   installBuiltin(registry, "tickets", ticketsPkg, Tickets);
   // The conversation's folder, when it is not `/workspace`, and where to put files that outlive it.
   installBuiltin(registry, "working-folder", workingFolderPkg, WorkingFolder);
-  // The Tinfoil model provider and `tinfoil_status`: the namespace is how the `Provider` it exports reaches `ProviderSet`.
-  installBuiltin(registry, "tinfoil", tinfoilPkg, tinfoilNs.Tinfoil, tinfoilNs);
+  // The Tinfoil model provider and `tinfoil_status`.
+  installBuiltin(registry, "tinfoil", tinfoilPkg, tinfoil);
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);
   // each server's extension is installed while the runtime runs (`startMcp`).
   installBuiltin(registry, "mcp-http", mcpHttpPkg, McpHttp);
-  // The model segment of the status row; its surface is set at the end of `boot` (`setStatusSegment`).
-  installBuiltin(registry, "status-line", statusLinePkg, StatusLine);
+  // The model segment of the status row; its surface is set at the end of `boot` (`declareBuiltinSlots`).
+  installBuiltin(registry, "status-line", statusLinePkg, statusLine);
   // The `pidroid.ext-run` task kind (src/runs): taps on extensions' slot surfaces and their commands run their
   // handlers in it (`runExtension`). It is the runtime's, not an extension's, so it is installed with the registry
   // directly.
@@ -624,7 +624,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     if (cfg.mcpOff !== true) await startMcp().catch(() => {});
     // Before the no-conversation return: the status row is the app's, not a conversation's. A refusal leaves the row
     // empty and blocks nothing.
-    await setStatusSegment().catch(() => {});
+    await declareBuiltinSlots().catch(() => {});
     if (!selected) return null;
     await startUiFeed(selected, feedWindow);
     return String(selected.id);

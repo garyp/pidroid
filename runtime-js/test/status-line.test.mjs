@@ -14,7 +14,11 @@ async function load() {
     agent: true,
     nodeExternal: true,
     unchecked: true,
-    contents: 'export { StatusLine, setStatusSegment } from "./src/builtins/status-line/index.ts";\n',
+    contents:
+      'export { default as statusLine } from "./src/builtins/status-line/index.ts";\n' +
+      'export { default as pkg } from "./src/builtins/status-line/package.json";\n' +
+      'export { declareBuiltinSlots, installBuiltin } from "./src/builtins/install.ts";\n' +
+      'export { createRegistry } from "@earendil-works/pi-durable";\n',
     out,
   });
   return import(pathToFileURL(out).href);
@@ -32,35 +36,40 @@ function pathsIn(value, found = []) {
   return found;
 }
 
-test("status_line_sets_model_segment_at_boot", async () => {
+/** Installs the built-in as `boot` does, then declares the built-ins' surfaces; the host calls made. */
+async function boot() {
   installFakeHost();
   const calls = [];
-  useHost({ ui_slot_set: async json => (calls.push(JSON.parse(json)), [JSON.stringify(null), []]) });
-  const { StatusLine, setStatusSegment } = await load();
-  assert.equal(StatusLine.name, "status-line");
-  await setStatusSegment();
+  useHost({ ui_slots_declare: async json => (calls.push(JSON.parse(json)), [JSON.stringify(null), []]) });
+  const m = await load();
+  m.installBuiltin(m.createRegistry(), "status-line", m.pkg, m.statusLine);
+  await m.declareBuiltinSlots();
+  return { ...m, calls };
+}
+
+test("status_line_declares_its_segment", async () => {
+  const { statusLine, calls } = await boot();
+  assert.equal(statusLine.extension.name, "status-line");
   assert.equal(calls.length, 1);
   const [call] = calls;
   assert.equal(call.ext, "status-line");
-  assert.equal(call.slot, "status");
-  assert.equal(call.key, "model");
-  assert.equal(call.conversationId, undefined, "global scope");
-  assert.equal(call.surface.catalogId, undefined, "the default catalog, pidroid-app");
-  const components = JSON.stringify(call.surface.components);
+  assert.deepEqual(call.remove, []);
+  assert.equal(call.slots.length, 1);
+  const [slot] = call.slots;
+  assert.equal(slot.slot, "status");
+  assert.equal(slot.key, "model");
+  assert.equal(slot.surface.catalogId, undefined, "the default catalog, pidroid-app");
+  const components = JSON.stringify(slot.surface.components);
   assert.ok(components.includes("openModelPicker"));
   for (const field of ["providerLabel", "folderPrefix", "modelLabel", "statsSuffix", "statusSpoken"]) {
     assert.ok(components.includes(`/app/conversation/${field}`), field);
   }
-  assert.ok(call.surface.components.some(c => c.id === "root"));
+  assert.ok(slot.surface.components.some(c => c.id === "root"));
 });
 
 test("segment_binds_only_app_data", async () => {
-  installFakeHost();
-  const calls = [];
-  useHost({ ui_slot_set: async json => (calls.push(JSON.parse(json)), [JSON.stringify(null), []]) });
-  const { setStatusSegment } = await load();
-  await setStatusSegment();
-  const { surface } = calls[0];
+  const { calls } = await boot();
+  const { surface } = calls[0].slots[0];
   const paths = pathsIn(surface.components);
   assert.ok(paths.length > 0);
   for (const p of paths) assert.ok(p.startsWith("/app/"), p);

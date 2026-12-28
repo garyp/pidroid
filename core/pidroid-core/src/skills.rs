@@ -1436,7 +1436,7 @@ impl Skills {
     /// Records an installed extension version's skills (plan 2d Task 7, from
     /// [`ExtensionStore::install`]): each skill its card showed in full is recorded as reviewed
     /// at `version` with its hash in `hashes` (by root) when it is new to the card's diff base or
-    /// its previous version (`previous`) was reviewed (plan 2d F17); every other one stays
+    /// the version the card compared with (`previous`) was reviewed (plan 2d F17); every other one stays
     /// [`SkillState::NeedsReview`]. A new key is turned on, an existing one keeps its on or off.
     pub fn record_extension_install(
         &self,

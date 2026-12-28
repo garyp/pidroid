@@ -14,6 +14,7 @@ import { list, said, search } from "pidroid:conversations";
 import type { ListedConversation, Said } from "../../pidroid/conversations.ts";
 import { redactSecrets, redactTitle } from "pidroid:secrets";
 import { namedRequest, type Declarations } from "pidroid:permissions";
+import { definePiDroidExtension } from "pidroid:extension";
 
 export const MAX_MATCHES = 10;
 export const PAGE_CHARS = 20_000;
@@ -218,3 +219,5 @@ const readTool = defineTool({
 });
 
 export const PastConversations = defineExtension({ name: "past-conversations", tools: [searchTool, readTool] });
+
+export default definePiDroidExtension({ ...PastConversations, permissions });

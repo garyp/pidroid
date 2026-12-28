@@ -7,6 +7,10 @@
 //   the request waits. Allow lets it go on; Deny makes `fetch` reject with `CapabilityDenied`;
 // - `pidroid:html`, which turns the page's HTML into text outside the runtime.
 //
+// A tool-only extension needs nothing of PiDroid's own, so it is a plain Pi Durable extension exported by name. One with
+// commands, UI slots, taps, providers or computed permissions default-exports `definePiDroidExtension` instead (see
+// ../plan-notes/).
+//
 // The built-in `web_fetch` does the same with more care (other content types, charsets, a tool view); this is the
 // shortest form of the pattern.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";

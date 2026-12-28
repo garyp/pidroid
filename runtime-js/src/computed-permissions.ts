@@ -1,4 +1,5 @@
-// Requests an extension works out from a call's arguments: its entry module's `export const permissions`, checked
+// Requests an extension works out from a call's arguments: its object's `permissions` (or an entry module's export of
+// that name), checked
 // against what its `package.json` `pidroid.declares` lists. Like a manifest template, a computed request says when to
 // ask the user; it is no boundary, and Rust authorizes every host call by what the call does.
 import type { JsonObject } from "@earendil-works/pi-ai";
@@ -144,22 +145,22 @@ export function computedDeclaration(tool: string, value: ToolPermissions, declar
 }
 
 /**
- * The computed permissions of extension `ext`'s `entries`, by tool. Each names one of its `tools`, once, with no
- * manifest template (`templates`), and the manifest's `declares` lists exactly these tools. Throws otherwise.
+ * The computed permissions of extension `ext`, by tool, from the `permissions` objects its entries give (one given
+ * twice counts once). Each names one of its `tools`, once, with no manifest template (`templates`), and the manifest's
+ * `declares` lists exactly these tools. Throws otherwise.
  */
 export function collectComputed(
   ext: string,
-  entries: object[],
+  permissions: (Permissions | undefined)[],
   tools: string[],
   templates: Record<string, unknown[]>,
   declares: Record<string, string[]>,
 ): Map<string, ToolPermissions> {
   const found = new Map<string, ToolPermissions>();
-  for (const entry of entries) {
-    const exported = (entry as { permissions?: unknown }).permissions;
-    if (exported === undefined) continue;
-    if (!isObject(exported)) throw new Error(`${ext}: the permissions export must be an object keyed by tool`);
-    for (const [tool, value] of Object.entries(exported)) {
+  for (const given of new Set<unknown>(permissions)) {
+    if (given === undefined) continue;
+    if (!isObject(given)) throw new Error(`${ext}: permissions must be an object keyed by tool`);
+    for (const [tool, value] of Object.entries(given)) {
       if (!tools.includes(tool)) throw new Error(`permissions name "${tool}", which ${ext} does not define`);
       if (found.has(tool)) throw new Error(`permissions name "${tool}" twice`);
       if (!isObject(value) || typeof value.requests !== "function" || !["function", "undefined"].includes(typeof value.says)) {

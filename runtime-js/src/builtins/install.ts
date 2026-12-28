@@ -18,6 +18,9 @@ import { withCancel } from "@earendil-works/chord/context";
 import { DEFAULT_CWD } from "../vfs-env.ts";
 import { bindCall, bindSignal, callInput, copyArgs, declareCapabilities, declareToolTraits, ensureBound, leaseOf, threadOf } from "../approvals.ts";
 import { collectProviders, fillRequests, offerProviders } from "../extensions.ts";
+import type { PiDroidExtension, SlotDeclaration } from "../pidroid/extension.ts";
+import { setExtensionUi } from "../pidroid/ui.ts";
+import { hostCall } from "../host.ts";
 import { collectComputed, computedDeclaration } from "../computed-permissions.ts";
 
 export type JsonObject = { [key: string]: JsonValue };
@@ -110,30 +113,46 @@ export function ownerOf(name: string): { ext: string; ver: string } | undefined 
 /** What `installBuiltin` reads from a built-in's `package.json`. */
 export type BuiltinManifest = { version: string; pidroid?: { capabilities?: Record<string, unknown[]>; declares?: Record<string, string[]>; providers?: Record<string, unknown> } & Record<string, unknown> };
 
+/** Each built-in's declared surfaces, which `declareBuiltinSlots` sets. */
+const builtinSlots = new Map<string, SlotDeclaration[]>();
+
 /**
- * Installs built-in `extension` (named `ext`) from its `package.json` `pkg`: at its version, with every tool stamped
- * and each tool's permissions declared as an installed extension's are: from `pidroid.capabilities` (`fillRequests`),
- * or computed by the `permissions` export for a tool `pidroid.declares` names, which also gives its traits. `exports` is the
- * built-in's module namespace: the `Provider`s it exports must be exactly the ids `pidroid.providers` declares (the
- * same check as an installed extension's), and are offered to the runtime's `ProviderSet`.
+ * Sets the surfaces the built-ins' objects declare (`slots`). `boot` calls it once it can make host calls that need no
+ * conversation; a refusal leaves that built-in's slots as they were.
+ */
+export async function declareBuiltinSlots(): Promise<void> {
+  await Promise.all([...builtinSlots].map(([ext, slots]) => hostCall("ui_slots_declare", { ext, slots, remove: [] })));
+}
+
+/**
+ * Installs built-in `object` (named `ext`), a Pi Durable extension or what `definePiDroidExtension` made, from its
+ * `package.json` `pkg`: at its version, with every tool stamped and each tool's permissions declared as an installed
+ * extension's are: from `pidroid.capabilities` (`fillRequests`), or computed by the object's `permissions` for a tool
+ * `pidroid.declares` names, which also gives its traits. The object's `providers` must be exactly the ids
+ * `pidroid.providers` declares (the same check as an installed extension's), and are offered to the runtime's
+ * `ProviderSet`. Its commands and tap handler are registered.
  */
 export function installBuiltin(
   registry: Registry,
   ext: string,
   pkg: BuiltinManifest,
-  extension: Extension,
-  exports: object = {},
+  object: Extension | PiDroidExtension,
 ): void {
+  const parts: PiDroidExtension = "extension" in object ? object : { extension: object };
+  const { extension } = parts;
   if (extension.name !== ext) throw new Error(`built-in ${ext} is named ${extension.name}`);
   const version = pkg.version;
   const capabilities = pkg.pidroid?.capabilities ?? {};
-  const providers = collectProviders(ext, [exports], Object.keys(pkg.pidroid?.providers ?? {}));
+  const providers = collectProviders(ext, parts.providers ?? [], Object.keys(pkg.pidroid?.providers ?? {}));
   const tools = new Set((extension.tools ?? []).map(t => t.name));
   for (const tool of Object.keys(capabilities)) {
     if (!tools.has(tool)) throw new Error(`built-in ${ext}: capabilities name "${tool}", which it does not define`);
   }
   const declares = pkg.pidroid?.declares ?? {};
-  const computed = collectComputed(ext, [exports], [...tools], capabilities, declares);
+  const computed = collectComputed(ext, [parts.permissions], [...tools], capabilities, declares);
+  setExtensionUi(ext, parts);
+  if (parts.slots === undefined) builtinSlots.delete(ext);
+  else builtinSlots.set(ext, parts.slots);
   for (const t of extension.tools ?? []) toolOwners.set(t.name, { ext, ver: version });
   registry.install({ ...extension, tools: extension.tools?.map(t => stampTool(t, ext, version)) });
   for (const [tool, templates] of Object.entries(capabilities)) {

@@ -100,3 +100,7 @@ Investigation, 2026-12-26 (time-boxed). Not established either way, but likely t
 - Not ruled out: a phone; a plain Flutter app; an Impeller setting.
 - Workaround: terminate and relaunch the app; the emulator itself carried on working (docs/agent-memory/runcloud-emulators.md).
 - Priority lowered to 3. Raise to 1 if it is ever seen on a real phone. No matching upstream report found.
+
+**2026-12-28T06:04:46Z**
+
+2026-12-28, during pid-w3eh testing: one "isn't responding" prompt at the first /plan dialog, after pasting, on a run.cloud x86_64 emulator. Cause unconfirmed. The dialog was intact after relaunching the app.

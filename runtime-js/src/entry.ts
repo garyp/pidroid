@@ -13,6 +13,7 @@ import { bind as bindConversations } from "./pidroid/conversations.ts";
 import { bind as bindSecrets } from "./pidroid/secrets.ts";
 import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
+import { bind as bindExtension } from "./pidroid/extension.ts";
 import { compileUi, runtimeCatalog } from "./builtins/a2ui/compile.ts";
 import { MAX_RENDER_DETAILS, rebuildState } from "./builtins/a2ui/index.ts";
 import type { AgentToRendererMessage } from "@a2ui/agent";
@@ -81,8 +82,6 @@ export {
   deliverNotificationTap,
 } from "./harness-adapter.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";
-// Rust drops an extension's `pidroid:ui` handlers before it loads a version of it (a hot reinstall included).
-export { forgetExtensionUi } from "./pidroid/ui.ts";
 import { INTERFACE_VERSION } from "./interface-version.ts";
 
 /** The interface this JavaScript speaks (see `interface-version.ts`); the core refuses a boot when it differs from its own. */
@@ -97,7 +96,7 @@ export { fetchSkillSource } from "./skill-source.ts";
 export { promptTemplates } from "./builtins/prompt-templates/index.ts";
 // Rust calls them when Settings changes the MCP servers or reconnects one (`Agent::mcp_changed`, `Agent::mcp_reconnect`).
 export { mcpChanged, mcpReconnect } from "./builtins/mcp-http/index.ts";
-export { testModules, pidroidMock, runTests } from "./ext-test.ts";
+export { testModules, pidroidMock, runTests, checkExtensionStyle } from "./ext-test.ts";
 
 // The bundle's own module namespaces that installed extensions import by package name (`virtualModules`)
 // are defined in virtual-modules.ts, which `describeDerived` also reads (the import map); Rust serves them.
@@ -112,12 +111,14 @@ export { runSmoke, runBuiltinTool } from "./smoke.ts";
 /**
  * Extension `ext`'s instance of `pidroid:<module>`: Rust serves `pidroid:<module>@<ext>` as a module re-exporting
  * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
- * build-plugin.mjs).
+ * build-plugin.mjs). An installed extension's `ui` instance also belongs to its `version`.
  */
-export function pidroidBind(module: "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets", ext: string): object {
+export function pidroidBind(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets", ext: string, version?: string): object {
   switch (module) {
+    case "extension":
+      return bindExtension(ext);
     case "ui":
-      return bindUi(ext);
+      return bindUi(ext, version);
     case "surface":
       return bindSurface(ext);
     case "device":

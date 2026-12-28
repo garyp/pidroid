@@ -4,7 +4,7 @@
 
 # Extensions
 
-Extensions are TypeScript modules that extend PiDroid's behavior. They are standard Pi Durable extensions: they call `defineExtension` from `@earendil-works/pi-durable` and can register tools the model calls, add sections to the system prompt, hook into the harness's own tasks, and keep their own state.
+Extensions are TypeScript modules that extend PiDroid's behavior. They are standard Pi Durable extensions: they can register tools the model calls, add sections to the system prompt, hook into the harness's own tasks, and keep their own state. An extension that only needs that calls `defineExtension` from `@earendil-works/pi-durable`; one that also has PiDroid's own parts (commands, UI slots, a tap handler, model providers, computed permissions) calls `definePiDroidExtension` from `pidroid:extension` instead (see [Writing an Extension](#writing-an-extension)).
 
 An extension runs inside PiDroid's JavaScript engine, next to the harness and every other extension. It can read the conversation, rewrite Durable state and call any `pidroid:*` module. What it cannot do is reach the device without the core: every file, network, device and model access is a host call that PiDroid's Rust core checks against the user's grants (see [Declaring capabilities](#declaring-capabilities)). Its JavaScript gets 2 s of CPU between awaits on the host (`RuntimeLimits.cpu_slice`); time spent waiting for a host call, a model or the user does not count. A longer synchronous stretch stops PiDroid's whole runtime, which restarts and cuts off every extension's in-flight work; PiDroid turns off the extension it can tell was running, and after repeated trips it starts the runtime without installed extensions. Break long work into steps with an `await` between them, and push heavy compute into host calls.
 
@@ -36,6 +36,7 @@ See [Examples Reference](#examples-reference) for working implementations.
 - [Declaring a model provider](#declaring-a-model-provider)
 - [Declaring a secret](#declaring-a-secret)
 - [Writing an Extension](#writing-an-extension)
+- [Updating an extension written for an older PiDroid](#updating-an-extension-written-for-an-older-pidroid)
 - [Events](#events)
 - [ExtensionContext](#extensioncontext)
 - [ExtensionAPI Methods](#extensionapi-methods)
@@ -91,9 +92,9 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 
 | Field | Purpose |
 |---|---|
-| `name` | The extension's name, the same as `defineExtension({ name })`: 1–64 lowercase letters, digits and hyphens, not a built-in's name |
+| `name` | The extension's name, the same as the `name` in its `defineExtension` or `definePiDroidExtension` call: 1–64 lowercase letters, digits and hyphens, not a built-in's name |
 | `version` | Its version (1–32 of letters, digits, `.`, `+` and `-`; compared as text); every tool result of the extension is stamped with name and version, which picks its tool view |
-| `pidroid.extensions` | 1–8 relative entry paths (`.ts` or `.js`), each exporting one `defineExtension` |
+| `pidroid.extensions` | 1–8 relative entry paths (`.ts` or `.js`), each exporting one extension (see [Loading](#loading)) |
 | `pidroid.capabilities` | What each tool's calls use, with concrete parameters (see [Declaring capabilities](#declaring-capabilities)) |
 | `pidroid.declares` | For each tool that computes its requests: what they may ask for (see [Computed requests](#computed-requests)) |
 | `pidroid.toolViews` | How the app shows each tool's calls (see [Tool views](extension-ui.md#tool-views)) |
@@ -109,20 +110,21 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `@earendil-works/pi-durable/tools` | The upstream `read`, `write` and `edit` tools (and their factories) |
 | `@earendil-works/pi-schema` | JSON Schema builders for tool parameters (`obj`, `str`, `num`, `bool`, `arr`, `opt`, `oneOf`, ...) |
 | `@earendil-works/pi-ai` | The part of pi-ai's root a model provider needs: `envApiKeyAuth`, `createAssistantMessageEventStream`, `AssistantMessageEventStream`, `EventStream`, `lazyApi`, `lazyStream`, `ModelsError`, `calculateCost`, `clampThinkingLevel`, `getSupportedThinkingLevels`, `hasApi`, `modelsAreEqual`, `contentText`, `getSystemMessageText`, `parseStreamingJson`, `parseJsonWithRepair`, `repairJson`, `uuidv7`. Pi-ai's stores, `createModels` and faux provider are not in it, and types are erased as usual. Tools and hooks reach the models through `api.models`; this import is for [declaring a model provider](#declaring-a-model-provider) |
-| `@earendil-works/pi-ai/models` | pi-ai's own exports: `createProvider`, which builds the `Provider` a model-provider extension exports, `createModels` (tests build a `Models` with it) and the rest |
+| `@earendil-works/pi-ai/models` | pi-ai's own exports: `createProvider`, which builds the `Provider` a model-provider extension gives in `providers`, `createModels` (tests build a `Models` with it) and the rest |
 | `@earendil-works/pi-ai/api/openai-completions.lazy` | `openAICompletionsApi()`: the stream implementation of OpenAI-compatible chat completions, for `createProvider`'s `api` |
 | `@earendil-works/pi-ai/api/openai-responses.lazy` | `openAIResponsesApi()`: the OpenAI Responses stream implementation |
 | `@earendil-works/pi-ai/api/anthropic-messages.lazy` | `anthropicMessagesApi()`: the Anthropic Messages stream implementation |
 | `@earendil-works/chord/context` | `Context`, the cancellation handle every call takes, and its helpers |
 | `@a2ui/agent` | A2UI catalogs and `validatePayload`, for tool views and generated UI |
+| `pidroid:extension` | `definePiDroidExtension(spec)`: one object holding a Pi Durable extension's fields and PiDroid's (`commands`, `onAction`, `slots`, `providers`, `permissions`), which an entry exports as its default (see [Writing an Extension](#writing-an-extension)) |
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
-| `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `registerCommand(name, { description, handler })` adds a command to the composer's `/` sheet; `onAction(handler)` handles taps on the extension's surfaces. See [extension-ui.md](extension-ui.md) |
+| `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `ask(surface, opts, api, context)` asks the user from a tool. Commands, tap handlers and surfaces every conversation shows are fields of `definePiDroidExtension`. See [extension-ui.md](extension-ui.md) |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
 | `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`. A tool that searches declares a [named permission](#named-permissions) for it, since what it finds reaches the model |
 | `pidroid:secrets` | `redactSecrets(text)`: the text with every saved secret value replaced by `[redacted]`; `redactTitle(title)` also catches a key cut off at the end of a title. It catches mistakes and is no security boundary |
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
-| `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `namedRequest`: the requests an `export const permissions` gives (see [Computed requests](#computed-requests) and [Named permissions](#named-permissions)) |
+| `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `namedRequest`: the requests an extension's computed `permissions` give (see [Computed requests](#computed-requests) and [Named permissions](#named-permissions)) |
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
@@ -183,7 +185,7 @@ const parameters = obj({
 
 ## Declaring a model provider
 
-An extension can add a model provider: a service the user picks models from, beside the built-in ones. It declares the provider in `package.json` under `pidroid.providers`, keyed by the provider's id, and exports a pi-ai `Provider` with that id from its entry file.
+An extension can add a model provider: a service the user picks models from, beside the built-in ones. It declares the provider in `package.json` under `pidroid.providers`, keyed by the provider's id, and gives a pi-ai `Provider` with that id in the `providers` of its extension object.
 
 ```json
 {
@@ -214,21 +216,19 @@ An extension can add a model provider: a service the user picks models from, bes
 
 Any other field is refused, naming it.
 
-The entry file exports the provider, built with pi-ai's `createProvider` (the pi-ai README's "Custom Providers" section is the reference):
+The entry file builds the provider with pi-ai's `createProvider` and lists it in `providers` (the pi-ai README's "Custom Providers" section is the reference):
 
 ```typescript
-import { defineExtension } from "@earendil-works/pi-durable";
+import { definePiDroidExtension } from "pidroid:extension";
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { Model } from "@earendil-works/pi-ai/models";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { providerFetch, providerKey } from "pidroid:model";
 
-export const Acme = defineExtension({ name: "acme-models", tools: [] });
-
 const plain = providerFetch("ext-acme");
 
-export const acme = {
+const acme = {
   ...createProvider({
     id: "ext-acme",
     name: "Acme",
@@ -260,6 +260,8 @@ export const acme = {
   // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
   refreshModelsAuth: "configured",
 };
+
+export default definePiDroidExtension({ name: "acme-models", tools: [], providers: [acme] });
 ```
 
 A provider that takes no key (no `key` in the manifest) cannot use `envApiKeyAuth`, which resolves nothing until the user stores a key, and pi-ai's OpenAI-compatible API refuses a request without an API key or an `Authorization` header. Resolve a fixed non-secret key and drop the header, and tag every model as your provider so egress attributes its requests to it:
@@ -267,7 +269,7 @@ A provider that takes no key (no `key` in the manifest) cannot use `envApiKeyAut
 ```typescript
 const id = "ext-free";
 
-export const free = {
+const free = {
   ...createProvider({
     id,
     name: "Free",
@@ -298,11 +300,13 @@ export const free = {
   // The provider is usable without a key, so its list (if it has `fetchModels`) is fetched without waiting for one.
   refreshModelsAuth: "configured",
 };
+
+export default definePiDroidExtension({ name: "free-models", tools: [], providers: [free] });
 ```
 
 pi-ai sends a model's `headers` on every request of that model. (`providerFetch(id)` passed as `options.fetch` to the API's `stream` and `streamSimple` tags requests too.)
 
-- Every provider the manifest declares must be exported from an entry file, once, and no other provider may be exported: the install is refused otherwise. PiDroid collects every exported `Provider` of the entry, including the default export.
+- Every provider the manifest declares must be in `providers`, once, and no other provider may be: the install is refused otherwise. A `Provider` exported by name and not in `providers` is refused too (a test may import one that is also in `providers`).
 - PiDroid registers a provider only while it is listed for the extension (enabled); until then its models do not appear.
 - Keys are only placeholders in the extension's code. `envApiKeyAuth` resolves a placeholder only once the user has stored a key (until then the provider has no auth and its requests fail with `No API key`). PiDroid swaps the placeholder for the real key on the way out, and only toward the `key.origins`. The extension never sees the key and cannot read another provider's.
 - `providerFetch(id)` from `pidroid:model` is a `fetch` that tags each request as your declared provider `id` (it throws unless the id starts with `ext-`). Use it for the requests pi-ai does not make, such as an attestation or a public model list: egress confines a tagged request to the provider's declared `origins` and sends a key only where `key.origins` allows. Once the user stores the key, egress refuses a request that names the provider by its tag alone on an origin in `key.origins` (so nothing else can talk to that origin as your provider without its key): there, put `providerKey(id)` in the key's header as the example does. `providerKey(id)` is the placeholder `pidroid-secret:provider-<id>` while the key is stored and your extension declares `id`, else `undefined`; egress swaps in the real key. On a declared origin outside `key.origins` the tag alone is enough. PiDroid does not tag the global `fetch`; a provider opts in by using this one. To send a stream's requests through your own fetch, pass it as `options.fetch` to the API's `stream` and `streamSimple`.
@@ -341,7 +345,9 @@ const res = await fetch("https://api.weather.example/today", {
 
 ## Writing an Extension
 
-An extension is a value, not a factory: `defineExtension()` returns it, and the entry module exports it.
+An extension is a value, not a factory: a define function returns it, and the entry module exports it. Making the value does nothing else; PiDroid registers what is in it when it loads the extension.
+
+A Pi Durable extension, with no PiDroid parts, is all a tool-only extension needs:
 
 ```typescript
 import { defineExtension } from "@earendil-works/pi-durable";
@@ -355,6 +361,54 @@ export const MyExtension = defineExtension({
   tasks: [/* defineTask(...) your hooks ask for */],
 });
 ```
+
+`definePiDroidExtension` takes the same fields and PiDroid's own, and the entry exports its result as the default:
+
+```typescript
+import { definePiDroidExtension } from "pidroid:extension";
+
+export default definePiDroidExtension({
+  name: "my-extension",
+  tools: [],
+  commands: { plan: { description: "Keep a plan above the composer", handler: async (args, ctx) => {} } },
+  onAction: async (action, ctx) => {},
+});
+```
+
+| Field | What it is |
+|---|---|
+| `name`, `tools`, `sections`, `hooks`, `wraps`, `tasks`, `namespace`, `namespaces` | Pi Durable's extension fields, passed to `defineExtension` as they are |
+| `commands` | `Record<name, { description, handler }>`: commands in the composer's `/` sheet (see [Commands](extension-ui.md#commands)) |
+| `onAction` | `async (action, ctx) => {}`: runs on each tap on one of the extension's slot surfaces (see [Taps](extension-ui.md#taps)) |
+| `slots` | `{ slot, key, surface, order? }[]`: surfaces every conversation shows, set at each load (see [UI slots](extension-ui.md#ui-slots)) |
+| `providers` | pi-ai `Provider`s, one for each id in `pidroid.providers` (see [Declaring a model provider](#declaring-a-model-provider)) |
+| `permissions` | Computed permissions by tool, for the tools in `pidroid.declares` (see [Computed requests](#computed-requests)) |
+
+The result is `{ extension, commands, onAction, slots, providers, permissions }`, where `extension` is the Pi Durable extension. A test installs `.extension` in its registry and can call `.commands.<name>.handler` and `.onAction` (see [Testing](#testing)).
+
+`setSlot`, `updateSlot` and `ask` from `pidroid:ui` are calls made while something runs (a tool, hook, command or tap), never at the top level of a module.
+
+### Loading
+
+- An entry's extension is its default export: a `definePiDroidExtension` result, or a plain Pi Durable extension. With no default export, the one plain extension the entry exports by name is taken. A `definePiDroidExtension` result exported by name only is refused.
+- A manifest may list several entries; their objects are joined. A command, a tool, a slot's `(slot, key)` or `onAction` given twice is refused.
+- PiDroid checks everything, then swaps in the whole version at once. A version that is refused leaves the one installed before working, with its commands, tap handler, providers and surfaces. A slot the earlier version declared and the new one does not is removed.
+
+## Updating an extension written for an older PiDroid
+
+An extension that registers things by calling functions while it loads, or by exporting them by name, is turned off with the notice "<name> was written for an older PiDroid. Ask the assistant to update it." Its files and versions are kept. Move each part into the `definePiDroidExtension` object, exported as the default:
+
+| Old | New field |
+|---|---|
+| `registerCommand(name, spec)` from `pidroid:ui` | `commands: { [name]: spec }` |
+| `onAction(handler)` from `pidroid:ui` | `onAction: handler` |
+| `setSlot(slot, key, surface, { order })` at the top level of a module | `slots: [{ slot, key, surface, order }]` |
+| A `Provider` exported by name | `providers: [provider]` |
+| `export const permissions = {...}` | `permissions: {...}` |
+
+The tools, sections, hooks, wraps and tasks of its `defineExtension` call go into the same object. `package.json` stays as it is. `setSlot` and `updateSlot` calls inside a tool, command or tap stay as they are. A test that reads handlers from the `registerCommand` or `onAction` mocks takes them from the default export instead: `extension.commands.plan.handler`, `extension.onAction`, with `registry.install(extension.extension)` where it needs a registry.
+
+Then: call `edit_extension` (or reuse your draft if it is current), edit the files, raise `version`, and call `propose_extension`. This needs no network: these docs and `/resources/examples/extensions/plan-notes/` are all it takes. A tool-only extension (a plain `defineExtension` export) needs no change.
 
 Every conversation selects every installed extension, in install order. PiDroid's built-ins are installed first, and the approvals gate is kept after every extension, so your `beforeTool` runs before the user is asked (see [Changing a call](#changing-a-call)). Nothing in the registry is stored: conversations store extension names, so a conversation picks the extension up again when it is reinstalled.
 
@@ -415,7 +469,7 @@ Everything is a function of `@earendil-works/pi-durable`:
 
 | Function | Purpose |
 |---|---|
-| `defineExtension({ name, tools?, sections?, hooks?, wraps?, tasks?, namespace? })` | The extension |
+| `defineExtension({ name, tools?, sections?, hooks?, wraps?, tasks?, namespace? })` | The extension (`definePiDroidExtension` from `pidroid:extension` when it has PiDroid's parts) |
 | `defineTool({ name, description, parameters, execute, replay?, cancel?, callers?, deferred?, outputLimits?, structuredOutputSchema?, subject? })` | A tool |
 | `section(key, render, { tag? })` | A system prompt section, rendered before each request as `<key>…</key>`; `undefined` omits it |
 | `hook(task, handlers)` | Hooks of a built-in task |
@@ -548,16 +602,19 @@ A denied call ends `CapabilityDenied: <why>: <capability>`; tell the user, do no
 
 #### Computed requests
 
-A template cannot express a URL built from a setting, a request that depends on a mode, or a list that must be normalized first. For such a tool, export `permissions` from an entry module instead of writing templates:
+A template cannot express a URL built from a setting, a request that depends on a mode, or a list that must be normalized first. For such a tool, give `permissions` in the extension object instead of writing templates:
 
 ```typescript
+import { definePiDroidExtension } from "pidroid:extension";
 import { netRequest, type Declarations } from "pidroid:permissions";
 
-export const permissions: Declarations = {
+const permissions: Declarations = {
   forecast: {
     requests: ({ city }) => [netRequest("GET", `https://api.example.com/forecast?city=${encodeURIComponent(String(city))}`)],
   },
 };
+
+export default definePiDroidExtension({ name: "weather", tools: [forecast], permissions });
 ```
 
 and list in `package.json` what those requests may ask for:
@@ -570,7 +627,7 @@ and list in `package.json` what those requests may ask for:
 - `requests(args, { cwd, conversationId, api, context })` returns a list of requests and may be `async`. `api.snapshot(doc, context)` reads committed documents, for what a card names (with `pidroid:conversations` `list(api, context)`, a conversation's title). It runs before the call and again each time the call wakes, so it must have no side effects. An `async` one has 5 seconds.
 - `netRequest(method, url)` is one page request. `fsRequest("read" | "write", path)` and `fsFolderRequest` return lists, so spread them: `[...fsRequest("read", "/files/a.md"), netRequest("GET", url)]`. The path is absolute; one outside every mount gives an empty list.
 - The call is refused when `requests` throws, takes too long, returns anything else, or returns a request `declares` does not list.
-- A tool has templates or `permissions`, not both, and every tool in `declares` needs its export.
+- A tool has templates or `permissions`, not both, and every tool in `declares` needs its `permissions` entry. A `permissions` exported by name that is not the object's own is refused.
 - `untrustedContent: true` beside `requests` says the tool's results are external content (see Untrusted content above).
 
 #### Named permissions
@@ -580,7 +637,8 @@ Some calls deserve a question of their own, which a permission for the address m
 ```typescript
 import { namedRequest, type Declarations } from "pidroid:permissions";
 
-export const permissions: Declarations = {
+// Given to definePiDroidExtension as `permissions`, as above.
+const permissions: Declarations = {
   publish: {
     requests: ({ site }) => [
       namedRequest(
@@ -638,7 +696,7 @@ A tool that waits for the outside world (a person, a slow job) returns a park in
 
 ## Custom UI
 
-An extension cannot ship Flutter code; the app draws everything, from A2UI components the extension describes. An extension can register commands the user runs from the composer's `/` sheet, draw surfaces in the chat screen's UI slots (the status row, above and below the composer), ask the user questions in dialogs in place of the composer, handle taps on its surfaces, and shape how its tools' calls look. [extension-ui.md](extension-ui.md) covers all of it, with the limits and a worked example, `/resources/examples/extensions/plan-notes/`. Approval cards are drawn by the app from the core's data, with a frame no extension can produce; an extension cannot draw or answer one.
+An extension cannot ship Flutter code; the app draws everything, from A2UI components the extension describes. An extension can have commands the user runs from the composer's `/` sheet, draw surfaces in the chat screen's UI slots (the status row, above and below the composer), ask the user questions in dialogs in place of the composer, handle taps on its surfaces, and shape how its tools' calls look. [extension-ui.md](extension-ui.md) covers all of it, with the limits and a worked example, `/resources/examples/extensions/plan-notes/`. Approval cards are drawn by the app from the core's data, with a frame no extension can produce; an extension cannot draw or answer one.
 
 ## Ship skills
 
@@ -726,7 +784,7 @@ What a test can import:
 
 The sandbox has no files, network or device:
 
-- `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
+- `pidroid:extension` and `pidroid:permissions` are the real modules. The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
 - There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
 - `fetch` rejects, and there is no Node API.
 
@@ -740,4 +798,4 @@ The tests run again after PiDroid updates its bundled packages (an extension sta
 - `/resources/examples/extensions/fetch-page/`: a small installable draft that reads a web page with plain `fetch` (passing the call's `context.abortSignal`) and `pidroid:html` `toText`. It declares no capability and has no approval code: PiDroid asks on the call's card for the request and for each redirect it follows.
 - `/resources/examples/extensions/plan-notes/`: a `/plan` command that asks for steps with `ctx.ui.input`, shows them as a widget above the composer and as an `n/m` segment in the status row, and ticks a step off when the user taps it (`onAction`). It declares `tools: []`. See [extension-ui.md](extension-ui.md).
 - `/resources/examples/extensions/skill-pack/`: a minimal extension with no tools that ships one skill, `skills/trip-notes/SKILL.md` (see [Ship skills](#ship-skills)).
-- `/resources/examples/durable/`: all of Pi Durable's own examples, as upstream ships them (with their `LICENSE`). Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`, "Examples") lists what each one shows. They import the package from its sources (`../../src/index.ts`); in an extension, import `@earendil-works/pi-durable` instead. They create their own `Harness`, storage and models to run standalone; an extension only defines and exports its `defineExtension`. Some examples use Node APIs; replace them with the APIs available here as needed.
+- `/resources/examples/durable/`: all of Pi Durable's own examples, as upstream ships them (with their `LICENSE`). Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`, "Examples") lists what each one shows. They import the package from its sources (`../../src/index.ts`); in an extension, import `@earendil-works/pi-durable` instead. They create their own `Harness`, storage and models to run standalone; an extension only defines and exports its extension. Some examples use Node APIs; replace them with the APIs available here as needed.

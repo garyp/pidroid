@@ -20,6 +20,7 @@ import { toolPath } from "../../tool-paths.ts";
 import { envFs } from "../../iso-fs.ts";
 import { addKeepingSymlinks, undoableFetch } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
+import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
 const NOT_COMMANDS = new Set(["STAGE", "TREE", "WORKDIR", "Errors", "default"]);
@@ -408,3 +409,5 @@ async function emptyDir(env: ExecutionEnv, dir: string, context: Context): Promi
 }
 
 export const Git = defineExtension({ name: "git", tools: [tool] });
+
+export default definePiDroidExtension({ ...Git, permissions });

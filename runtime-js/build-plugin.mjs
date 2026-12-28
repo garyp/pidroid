@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { isExtension } from "./src/extension-shape.js";
+import { extensionObjectOf } from "./src/extension-shape.js";
 import { toolViewProblems } from "./src/tool-views-check.js";
 
 const run = promisify(execFile);
@@ -142,7 +142,7 @@ export async function checkPublicImports(dir) {
 
 /**
  * Fails unless every built-in under `root` agrees on its name: the directory name, its `package.json` `name`, and the
- * `name` of the one extension its `index.ts` exports. Bundles the built-ins for Node (the CLI) and imports them to
+ * `name` of the extension its `index.ts` exports (`extensionObjectOf`). Bundles the built-ins for Node (the CLI) and imports them to
  * read the last; their module code must run without the host (it does: tools are only defined at load). Resolves
  * with each built-in's tool names, `{ "<name>": ["<tool>", …] }`. The build does not call it
  * (`describeDerived().builtins` is that list, computed at boot): tests use it as the reference. `root` is
@@ -169,12 +169,17 @@ export async function checkBuiltins(root) {
   try {
     const m = await import(pathToFileURL(file).href);
     dirs.forEach((dir, i) => {
-      const exts = Object.values(m[`m${i}`]).filter(isExtension);
-      const names = exts.map(e => e.name);
-      if (names.length !== 1 || names[0] !== dir) {
-        errors.push(`built-in ${dir}: index.ts must export one extension named "${dir}", found ${JSON.stringify(names)}`);
+      let ext;
+      try {
+        ext = extensionObjectOf(m[`m${i}`])?.extension;
+      } catch (e) {
+        errors.push(`built-in ${dir}: ${e.message}`);
+        return;
+      }
+      if (ext?.name !== dir) {
+        errors.push(`built-in ${dir}: index.ts must export one extension named "${dir}", found ${JSON.stringify(ext?.name)}`);
       } else {
-        tools[dir] = (exts[0].tools ?? []).map(t => t.name);
+        tools[dir] = (ext.tools ?? []).map(t => t.name);
       }
     });
   } finally {

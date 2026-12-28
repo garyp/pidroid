@@ -3036,13 +3036,11 @@ void journeys() {
       }),
       'index.ts':
           '''
-import { defineExtension } from "@earendil-works/pi-durable";
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { Model } from "@earendil-works/pi-ai/models";
+import { definePiDroidExtension } from "pidroid:extension";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-
-export const ExtProviderMock = defineExtension({ name: "$name", tools: [] });
 
 const model: Model<"openai-completions"> = {
   id: "$modelId",
@@ -3065,6 +3063,8 @@ export const extMock = createProvider({
   models: [model],
   api: openAICompletionsApi(),
 });
+
+export default definePiDroidExtension({ name: "$name", tools: [], providers: [extMock] });
 ''',
       'test.ts':
           '''

@@ -24,6 +24,7 @@ import { validatePayload } from "@a2ui/agent";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { installBuiltin } from "./builtins/install.ts";
+import type { PiDroidExtension } from "./pidroid/extension.ts";
 import { compileUi, runtimeCatalog } from "./builtins/a2ui/compile.ts";
 import { BUILTINS, describeDerived } from "./derived.ts";
 import { hostCall, swapHost, type HostTable } from "./host.ts";
@@ -162,7 +163,7 @@ type Turn = { status: string; texts: string[]; results: { name: string; isError:
  * answering `responses` in order, one user input; what the transcript holds after it settles.
  */
 async function fauxTurn(
-  extensions: [string, Extension][],
+  extensions: [string, Extension | PiDroidExtension][],
   responses: ReturnType<typeof fauxAssistantMessage>[],
   env?: never,
 ): Promise<Turn> {
@@ -209,10 +210,10 @@ async function fauxTurn(
 }
 
 /** The built-in extension named `name`, as the build registers it (`describeDerived`'s own table). */
-function builtin(name: string): Extension {
+function builtin(name: string): Extension | PiDroidExtension {
   const ext = BUILTINS[name];
   if (ext === undefined) throw new Error(`there is no built-in named ${name}`);
-  return ext as Extension;
+  return ext as Extension | PiDroidExtension;
 }
 
 /**

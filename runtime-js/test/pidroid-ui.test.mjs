@@ -1,5 +1,5 @@
-// `pidroid:ui`: `setSlot` and `updateSlot` name their extension to the Rust host functions; `onAction` registers the
-// extension's handler for taps on its slot surfaces.
+// `pidroid:ui`: `setSlot` and `updateSlot` name their extension to the Rust host functions; the handlers of an
+// extension's object are kept by extension.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,7 +13,7 @@ async function loadUi() {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-ui-")), "out.mjs");
   await bundleNode({
     contents:
-      'export { bind, actionHandlerOf, forgetExtensionUi } from "./src/pidroid/ui.ts";\nexport { pidroidMock } from "./src/ext-test.ts";\n',
+      'export { bind, actionHandlerOf, clearExtensionUi, setExtensionUi } from "./src/pidroid/ui.ts";\nexport { pidroidMock } from "./src/ext-test.ts";\n',
     out,
   });
   return import(pathToFileURL(out).href);
@@ -58,23 +58,31 @@ test("ui_mock_has_the_real_keys", async () => {
   assert.equal(ui.setSlot.mock.calls.length, 1);
 });
 
-test("onAction_registers_per_extension", async () => {
+test("handlers_are_kept_per_extension", async () => {
   installFakeHost();
-  const { bind, actionHandlerOf, forgetExtensionUi } = await loadUi();
+  const { actionHandlerOf, clearExtensionUi, setExtensionUi } = await loadUi();
   const first = async () => {};
   const second = async () => {};
-  bind("acme").onAction(first);
-  bind("other").onAction(second);
+  setExtensionUi("acme", { onAction: first });
+  setExtensionUi("other", { onAction: second });
   assert.equal(actionHandlerOf("acme"), first);
   assert.equal(actionHandlerOf("other"), second);
-  // A later registration replaces the extension's handler.
-  bind("acme").onAction(second);
+  // A later version replaces the extension's handler.
+  setExtensionUi("acme", { onAction: second });
   assert.equal(actionHandlerOf("acme"), second);
-  assert.throws(() => bind("acme").onAction("nope"), /function/);
-  forgetExtensionUi("acme");
+  clearExtensionUi("acme");
   assert.equal(actionHandlerOf("acme"), undefined);
   assert.equal(actionHandlerOf("other"), second);
-  forgetExtensionUi("other");
+  clearExtensionUi("other");
+});
+
+test("the_removed_calls_throw_naming_their_field", async () => {
+  installFakeHost();
+  const { bind, pidroidMock } = await loadUi();
+  for (const ui of [bind("acme"), pidroidMock("ui", "acme")]) {
+    assert.throws(() => ui.onAction(async () => {}), /old-style extension: .*`onAction`/);
+    assert.throws(() => ui.registerCommand("x", {}), /old-style extension: .*`commands`/);
+  }
 });
 
 test("render_ui_catalogs_exclude_pidroid_app", async () => {
@@ -92,12 +100,12 @@ test("a_failed_command_report_is_sent_again", async t => {
       return ["{}", []];
     },
   });
-  const { bind } = await loadUi();
+  const { setExtensionUi } = await loadUi();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const warn = console.warn;
   console.warn = () => {};
   t.after(() => (console.warn = warn));
-  bind("acme").registerCommand("review", { description: "Review", handler: async () => {} });
+  setExtensionUi("acme", { commands: { review: { description: "Review", handler: async () => {} } } });
   const settled = () => new Promise(resolve => setImmediate(resolve));
   await settled();
   assert.deepEqual(reports, [["review"]]);

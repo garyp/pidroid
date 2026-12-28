@@ -1,5 +1,13 @@
 // The `pidroid:*` modules for `tsc`: what each built-in imports, as build-plugin.mjs binds it. Keep the exports in step
 // with `PIDROID_MODULES` there.
+declare module "pidroid:extension" {
+  type Module = ReturnType<typeof import("./extension.ts").bind>;
+  export const ext: Module["ext"];
+  export const definePiDroidExtension: Module["definePiDroidExtension"];
+  export type PiDroidExtension = import("./extension.ts").PiDroidExtension;
+  export type PiDroidParts = import("./extension.ts").PiDroidParts;
+  export type SlotDeclaration = import("./extension.ts").SlotDeclaration;
+}
 declare module "pidroid:surface" {
   type Surface = ReturnType<typeof import("./surface.ts").bind>;
   export const ext: Surface["ext"];
@@ -12,8 +20,8 @@ declare module "pidroid:ui" {
   export const ask: Ui["ask"];
   export const setSlot: Ui["setSlot"];
   export const updateSlot: Ui["updateSlot"];
-  export const onAction: Ui["onAction"];
-  export const registerCommand: Ui["registerCommand"];
+  export type CommandHandler = import("./ui.ts").CommandHandler;
+  export type ActionHandler = import("./ui.ts").ActionHandler;
 }
 declare module "pidroid:html" {
   type Html = ReturnType<typeof import("./html.ts").bind>;

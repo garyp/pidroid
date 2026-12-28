@@ -195,6 +195,7 @@ void main() {
         active: '1.0.1',
         versions: [],
         wraps: [],
+        needsUpdate: false,
       ),
     ]);
     await tester.pumpAndSettle();

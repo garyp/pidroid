@@ -8,7 +8,7 @@ import '../src/rust/ui/api/types.dart';
 import 'settings_page.dart';
 
 /// Settings → Extensions (spec §7.6; plan 2a Task 9): one row per installed extension with
-/// its active version or **Off**. A row expands to its versions, newest last: **Use this
+/// its active version or **Off** (**Off · needs an update** for one written for an older PiDroid). A row expands to its versions, newest last: **Use this
 /// version** (a rollback or an enable) and, on the active one, **Turn off**. A delete icon on
 /// the row removes the extension and one on each version removes that version, each after a
 /// confirmation; an extension with one version has only the row's, so that it is clear the
@@ -133,7 +133,9 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                     ),
                   ],
                 ),
-                subtitle: Text(e.active ?? 'Off'),
+                subtitle: Text(
+                  e.active ?? (e.needsUpdate ? 'Off · needs an update' : 'Off'),
+                ),
                 children: [
                   if (e.wraps.isNotEmpty)
                     Padding(

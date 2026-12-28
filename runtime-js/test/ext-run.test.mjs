@@ -20,8 +20,7 @@ await bundleNode({
   unchecked: true,
   contents: [
     'export { RunExtension, answerRun, failEndedRun, runsWaitingOnCards, startRun } from "./src/runs/index.ts";',
-    'export { bind } from "./src/pidroid/ui.ts";',
-    'export { forgetExtensionUi } from "./src/pidroid/ui.ts";',
+    'export { clearExtensionUi, setExtensionUi } from "./src/pidroid/ui.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
     'export { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
@@ -34,6 +33,21 @@ const m = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 
 const ctx = m.BACKGROUND_CONTEXT;
+
+/** Each extension's commands and tap handler, as the runtime registers its object's (`setExtensionUi`). */
+const parts = new Map();
+function give(ext, add) {
+  const had = parts.get(ext) ?? { commands: {} };
+  const next = { ...had, ...add, commands: { ...had.commands, ...add.commands } };
+  parts.set(ext, next);
+  m.setExtensionUi(ext, next);
+}
+const onAction = (ext, handler) => give(ext, { onAction: handler });
+const registerCommand = (ext, name, spec) => give(ext, { commands: { [name]: spec } });
+function forget(ext) {
+  parts.delete(ext);
+  m.clearExtensionUi(ext);
+}
 
 /** The host calls the run made, by name, with their parsed arguments. */
 function host() {
@@ -95,7 +109,7 @@ const tap = (ext, name, context = {}) => ({
 test("onAction_runs_once_per_tap", async () => {
   const calls = host();
   const seen = [];
-  m.bind("acme").onAction(async (action, c) => {
+  onAction("acme", async (action, c) => {
     seen.push({ action, conversationId: c.conversationId, signal: c.signal instanceof AbortSignal });
     c.ui.notify("hello", "info");
   });
@@ -119,13 +133,13 @@ test("onAction_runs_once_per_tap", async () => {
     // The run's end ends its lease.
     assert.deepEqual(calls.broker_task_ended, [{ taskId }]);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("throwing_handler_ends_run_with_error", async () => {
   const calls = host();
-  m.bind("acme").onAction(async () => {
+  onAction("acme", async () => {
     throw new Error("kaput");
   });
   try {
@@ -137,7 +151,7 @@ test("throwing_handler_ends_run_with_error", async () => {
     assert.deepEqual(calls.ui_run_notice, [{ call: "lease-1", message: "kaput", level: "error", failed: true }]);
     assert.deepEqual(calls.broker_task_ended, [{ taskId }]);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -147,12 +161,12 @@ for (const [how, handler, expected] of [
 ]) {
   test(`a_command_run_that_${how}_${expected ?? "adds_no_end"}`, async () => {
     host();
-    m.bind("acme").registerCommand("review", { description: "Review", handler });
+    registerCommand("acme", "review", { description: "Review", handler });
     try {
       const { taskId, entries } = await run(command("acme", "review", ""));
       assert.deepEqual(ends(entries), expected === undefined ? [] : [{ taskId, outcome: expected }]);
     } finally {
-      m.forgetExtensionUi("acme");
+      forget("acme");
     }
   });
 }
@@ -161,7 +175,7 @@ test("an_aborted_command_run_is_marked_stopped", async () => {
   const calls = host();
   let started;
   const running = new Promise(resolve => (started = resolve));
-  m.bind("acme").registerCommand("review", {
+  registerCommand("acme", "review", {
     description: "Review",
     handler: async () => {
       started();
@@ -188,7 +202,7 @@ test("an_aborted_command_run_is_marked_stopped", async () => {
     assert.deepEqual(ends(await entriesOf(harness, conversation.id)), [{ taskId: String(taskId), outcome: "stopped" }]);
   } finally {
     await harness.close(ctx);
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -212,7 +226,7 @@ test("refused_gate_runs_nothing", async () => {
     ui_run_refused: async json => (refused.push(JSON.parse(json)), ["{}", []]),
   });
   let ran = false;
-  m.bind("acme").onAction(async () => {
+  onAction("acme", async () => {
     ran = true;
   });
   const logged = [];
@@ -228,7 +242,7 @@ test("refused_gate_runs_nothing", async () => {
     assert.match(logged.join("\n"), /did not start: CapabilityDenied: the run's route is unknown/);
   } finally {
     console.error = error;
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -274,9 +288,9 @@ test("register_command_reports_list", async () => {
   useHost({ ui_commands: async json => (reports.push(JSON.parse(json)), ["{}", []]) });
   const handler = async () => {};
   try {
-    m.bind("acme").registerCommand("review", { description: "Review the diff", handler });
-    m.bind("acme").registerCommand("plan-mode", { description: "Plan first", handler });
-    m.bind("beta").registerCommand("review", { description: "Beta's review", handler });
+    registerCommand("acme", "review", { description: "Review the diff", handler });
+    registerCommand("acme", "plan-mode", { description: "Plan first", handler });
+    registerCommand("beta", "review", { description: "Beta's review", handler });
     await settle();
     // One report for the job's registrations: the whole list, by extension then name.
     assert.deepEqual(reports, [
@@ -289,20 +303,20 @@ test("register_command_reports_list", async () => {
       },
     ]);
     // Registering the same command again changes nothing, so nothing is reported.
-    m.bind("acme").registerCommand("review", { description: "Review the diff", handler });
+    registerCommand("acme", "review", { description: "Review the diff", handler });
     await settle();
     assert.equal(reports.length, 1);
     for (const bad of ["", "Review", "9lives", "a_b", "x".repeat(33), "re view"]) {
-      assert.throws(() => m.bind("acme").registerCommand(bad, { description: "", handler }), /invalid: a command name/);
+      assert.throws(() => registerCommand("acme", bad, { description: "", handler }), /invalid: a command name/);
     }
-    assert.throws(() => m.bind("acme").registerCommand("ok", { description: "d" }), /invalid/);
-    assert.throws(() => m.bind("acme").registerCommand("ok", { description: 3, handler }), /invalid/);
-    m.forgetExtensionUi("beta");
+    assert.throws(() => registerCommand("acme", "ok", { description: "d" }), /invalid/);
+    assert.throws(() => registerCommand("acme", "ok", { description: 3, handler }), /invalid/);
+    forget("beta");
     await settle();
     assert.deepEqual(reports.at(-1).commands.map(c => `${c.ext}/${c.name}`), ["acme/review", "acme/plan-mode"]);
   } finally {
-    m.forgetExtensionUi("acme");
-    m.forgetExtensionUi("beta");
+    forget("acme");
+    forget("beta");
     await settle();
   }
   assert.deepEqual(reports.at(-1), { commands: [] });
@@ -311,7 +325,7 @@ test("register_command_reports_list", async () => {
 test("command_run_writes_row_entry", async () => {
   const calls = dialogHost();
   const seen = [];
-  m.bind("acme").registerCommand("review", {
+  registerCommand("acme", "review", {
     description: "Review",
     handler: async (args, c) => {
       seen.push(args);
@@ -332,14 +346,14 @@ test("command_run_writes_row_entry", async () => {
     // The model does not see it.
     assert.equal(rows[0].model, undefined);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
     await settle();
   }
 });
 
 test("stopping_a_run_parked_on_a_dialog_marks_it_stopped", async () => {
   const calls = dialogHost();
-  m.bind("acme").registerCommand("review", {
+  registerCommand("acme", "review", {
     description: "Review",
     handler: async (_args, c) => void (await c.ui.confirm("Go?", "Review now?")),
   });
@@ -352,7 +366,7 @@ test("stopping_a_run_parked_on_a_dialog_marks_it_stopped", async () => {
     assert.equal(settled.state.outcome.status, "aborted", JSON.stringify(settled));
     assert.deepEqual(ends(settled.entries), [{ taskId: String(settled.id), outcome: "stopped" }]);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
     await settle();
   }
 });
@@ -360,7 +374,7 @@ test("stopping_a_run_parked_on_a_dialog_marks_it_stopped", async () => {
 test("action_run_writes_row_only_when_asking", async () => {
   const calls = host();
   // A tap whose run asks nothing leaves no row.
-  m.bind("acme").onAction(async () => {
+  onAction("acme", async () => {
     // Another task's wait on a card writes nothing.
     m.runsWaitingOnCards(new Set(["unrelated"]));
   });
@@ -369,7 +383,7 @@ test("action_run_writes_row_only_when_asking", async () => {
     assert.equal(quiet.settled.state.outcome.status, "completed");
     assert.deepEqual(quiet.entries.filter(e => e.kind === "pidroid.ext-run"), []);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
   // A tap whose run asks: Rust reports the run waiting on a card while its host call waits, and the row is written,
   // once however often Rust reports it.
@@ -377,7 +391,7 @@ test("action_run_writes_row_only_when_asking", async () => {
   const fetched = new Promise(resolve => (release = resolve));
   let started;
   const running = new Promise(resolve => (started = resolve));
-  m.bind("acme").onAction(async () => {
+  onAction("acme", async () => {
     started();
     await fetched;
   });
@@ -395,7 +409,7 @@ test("action_run_writes_row_only_when_asking", async () => {
     assert.equal(rows.length, 1);
     assert.deepEqual(rows[0].data, { taskId, ext: "acme", action: "fetch" });
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -403,7 +417,7 @@ test("action_row_survives_handler_ending_at_once", async () => {
   const calls = host();
   // The card is answered and the handler returns at once: the run's own context is cancelled while the row's write is
   // still in flight, and the row is written all the same.
-  m.bind("acme").onAction(async () => {
+  onAction("acme", async () => {
     m.runsWaitingOnCards(new Set([calls.broker_check.at(-1).taskId]));
   });
   try {
@@ -413,7 +427,7 @@ test("action_row_survives_handler_ending_at_once", async () => {
     assert.equal(rows.length, 1);
     assert.deepEqual(rows[0].data, { taskId, ext: "acme", action: "quick" });
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -483,7 +497,7 @@ test("answers_replay_in_order_after_rerun", async () => {
   const calls = dialogHost();
   const seen = [];
   let passes = 0;
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     passes += 1;
     const colour = await c.ui.select("Colour", ["red", "green"]);
     const name = await c.ui.input("Name", "Your name");
@@ -510,14 +524,14 @@ test("answers_replay_in_order_after_rerun", async () => {
     assert.deepEqual(calls.ui_custom_show.map(c => c.title), ["Colour", "Name"]);
     assert.equal(calls.broker_task_ended.length, 1);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("prefix_before_dialog_reruns", async () => {
   const calls = dialogHost();
   const counts = { before: 0, after: 0 };
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     counts.before += 1;
     await c.ui.confirm("Sure?", "Really do it?");
     counts.after += 1;
@@ -531,14 +545,14 @@ test("prefix_before_dialog_reruns", async () => {
     // Code before a dialog runs again on every wake; code after the last dialog runs once.
     assert.deepEqual(counts, { before: 2, after: 1 });
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("cancel_resolves_undefined", async () => {
   const calls = dialogHost();
   let seen;
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     // Each pass reruns from the top; the last pass sees every answer.
     seen = [
       await c.ui.custom({ components: [{ id: "root", component: "Text", text: "Hi" }] }),
@@ -563,14 +577,14 @@ test("cancel_resolves_undefined", async () => {
       surface: { catalogId: "pidroid-app", components: [{ id: "root", component: "Text", text: "Hi" }], data: {} },
     });
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("select_confirm_input_return_values", async () => {
   const calls = dialogHost();
   let seen;
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     seen = [
       await c.ui.select("Pick", ["alpha", "beta"]),
       await c.ui.confirm("Sure?", "Go on?"),
@@ -618,13 +632,13 @@ test("select_confirm_input_return_values", async () => {
       for (const { id } of shown.surface.components) assert.match(id, /^[A-Za-z_][A-Za-z0-9_]*$/);
     }
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("a_bad_dialog_fails_the_run", async () => {
   const calls = dialogHost();
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     await c.ui.select("Pick", []);
   });
   try {
@@ -633,13 +647,13 @@ test("a_bad_dialog_fails_the_run", async () => {
     assert.match(calls.ui_run_notice[0].message, /at least one option/);
     assert.deepEqual(calls.ui_custom_show, []);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("send_user_message_is_deduped_on_rerun", async () => {
   const calls = dialogHost();
-  m.bind("acme").registerCommand("ask", {
+  registerCommand("acme", "ask", {
     description: "Ask",
     handler: async (args, c) => {
       await c.sendUserMessage(`first ${args}`);
@@ -670,7 +684,7 @@ test("send_user_message_is_deduped_on_rerun", async () => {
     const quiet = settled.entries.find(e => text(e) === "quiet");
     assert.equal(quiet.kind, "pidroid.user-input");
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
     await settle();
   }
 });
@@ -678,7 +692,7 @@ test("send_user_message_is_deduped_on_rerun", async () => {
 test("sync_handler_completes_and_sync_throw_fails", async () => {
   const calls = host();
   // A handler that is not async: its effects run, and the run completes without a failure notice.
-  m.bind("acme").onAction((action, c) => {
+  onAction("acme", (action, c) => {
     if (action.name === "boom") throw new Error("sync kaput");
     c.ui.notify("hi", "info");
   });
@@ -692,7 +706,7 @@ test("sync_handler_completes_and_sync_throw_fails", async () => {
     assert.match(bad.settled.state.outcome.error.message, /sync kaput/);
     assert.deepEqual(calls.ui_run_notice.at(-1), { call: "lease-1", message: "sync kaput", level: "error", failed: true });
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -713,7 +727,7 @@ test("refused_dialog_lets_handler_ask_again", async () => {
     },
   });
   let seen;
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     try {
       await c.ui.custom({ components: [{ id: "root", component: "Text", text: "big" }] });
     } catch {
@@ -730,7 +744,7 @@ test("refused_dialog_lets_handler_ask_again", async () => {
     assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
     assert.equal(seen, true);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -739,7 +753,7 @@ test("close_while_handler_runs_sends_no_failure_and_reruns", async () => {
   let passes = 0;
   let started;
   const running = new Promise(resolve => (started = resolve));
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     passes += 1;
     if (passes === 1) {
       started();
@@ -763,7 +777,7 @@ test("close_while_handler_runs_sends_no_failure_and_reruns", async () => {
     assert.deepEqual(calls.ui_run_notice, []);
     assert.equal(calls.broker_task_ended.length, 1);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -772,7 +786,7 @@ test("abort_ends_a_hung_handler", async () => {
   let started;
   const running = new Promise(resolve => (started = resolve));
   // A handler that never settles and ignores its signal.
-  m.bind("acme").onAction(async () => {
+  onAction("acme", async () => {
     started();
     await new Promise(() => {});
   });
@@ -799,14 +813,14 @@ test("abort_ends_a_hung_handler", async () => {
     assert.deepEqual(calls.broker_task_ended, [{ taskId: String(taskId) }]);
   } finally {
     await harness.close(ctx);
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("memo_keeps_its_first_value_across_a_dialog_rerun", async () => {
   const calls = dialogHost();
   const seen = [];
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     const id = await c.memo("order", crypto.randomUUID());
     const read = await c.memo("order");
     seen.push({ id, read, none: await c.memo("absent") });
@@ -826,14 +840,14 @@ test("memo_keeps_its_first_value_across_a_dialog_rerun", async () => {
       [[seen[0].id, undefined], [seen[0].id, undefined]],
     );
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("memo_stores_the_first_candidate_and_names_do_not_collide_with_dialogs", async () => {
   dialogHost();
   const seen = [];
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     seen.push(await c.memo("n", { a: [1, "x", null] }), await c.memo("n", "second"), await c.memo("ui-1", 7));
   });
   try {
@@ -841,14 +855,14 @@ test("memo_stores_the_first_candidate_and_names_do_not_collide_with_dialogs", as
     assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
     assert.deepEqual(seen, [{ a: [1, "x", null] }, { a: [1, "x", null] }, 7]);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("memo_rejects_an_empty_name_and_a_non_json_candidate", async () => {
   const calls = dialogHost();
   const errors = [];
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     for (const bad of [() => c.memo(""), () => c.memo(5), () => c.memo("x", undefined), () => c.memo("x", () => 1), () => c.memo("x", { f: 1n }), () => c.memo("x", NaN)]) {
       await bad().catch(e => errors.push(e.message));
     }
@@ -860,14 +874,14 @@ test("memo_rejects_an_empty_name_and_a_non_json_candidate", async () => {
     for (const e of errors) assert.match(e, /^invalid: /);
     assert.deepEqual(calls.ui_run_notice, []);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("memo_returns_copies_the_handler_may_change", async () => {
   dialogHost();
   const seen = [];
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     const candidate = { n: 1, list: [1] };
     const stored = await c.memo("k", candidate);
     stored.n = 2;
@@ -882,14 +896,14 @@ test("memo_returns_copies_the_handler_may_change", async () => {
     assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
     assert.deepEqual(seen, [{ n: 2, list: [1, 2] }, { n: 4, list: [1] }, { n: 1, list: [1] }]);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
 test("memo_value_survives_a_restart", async () => {
   const calls = dialogHost();
   const ids = [];
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     ids.push(await c.memo("order", crypto.randomUUID()));
     await c.ui.confirm("Sure?", "Really do it?");
   });
@@ -906,7 +920,7 @@ test("memo_value_survives_a_restart", async () => {
     assert.equal(ids.length, 2);
     assert.equal(ids[0], ids[1]);
   } finally {
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -917,7 +931,7 @@ test("memo_in_an_aborted_run_rejects_without_a_notice", async () => {
   let release;
   const gate = new Promise(resolve => (release = resolve));
   const outcomes = [];
-  m.bind("acme").onAction(async (_action, c) => {
+  onAction("acme", async (_action, c) => {
     started();
     await gate;
     await c.memo("k", 1).then(
@@ -951,7 +965,7 @@ test("memo_in_an_aborted_run_rejects_without_a_notice", async () => {
     assert.deepEqual(calls.ui_run_notice, []);
   } finally {
     await harness.close(ctx);
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });
 
@@ -960,7 +974,7 @@ test("a_faulted_run_is_marked_failed_and_ends_its_lease", async () => {
   const calls = host();
   let started;
   const running = new Promise(resolve => (started = resolve));
-  m.bind("acme").registerCommand("review", {
+  registerCommand("acme", "review", {
     description: "Review",
     handler: async () => {
       started();
@@ -992,6 +1006,6 @@ test("a_faulted_run_is_marked_failed_and_ends_its_lease", async () => {
     await harness.abortTask(taskId, ctx);
   } finally {
     await harness.close(ctx);
-    m.forgetExtensionUi("acme");
+    forget("acme");
   }
 });

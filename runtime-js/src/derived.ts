@@ -8,7 +8,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import config from "../build-config.json";
-import { isExtension } from "./extension-shape.js";
+import { extensionObjectOf } from "./extension-shape.js";
 import { testModules } from "./ext-test.ts";
 import { virtualModules } from "./virtual-modules.ts";
 import { A2ui } from "./builtins/a2ui/index.ts";
@@ -25,8 +25,8 @@ import { Docs } from "./builtins/docs/index.ts";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
-import { Git } from "./builtins/git/index.ts";
-import { GitHub } from "./builtins/github/index.ts";
+import git from "./builtins/git/index.ts";
+import github from "./builtins/github/index.ts";
 import { McpHttp } from "./builtins/mcp-http/index.ts";
 import { PromptTemplates } from "./builtins/prompt-templates/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
@@ -35,15 +35,15 @@ import { Schedule } from "./builtins/schedule/index.ts";
 import { Skills } from "./builtins/skills/index.ts";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
 import { Stamp } from "./builtins/stamp/index.ts";
-import { StatusLine } from "./builtins/status-line/index.ts";
+import statusLine from "./builtins/status-line/index.ts";
 import { Tickets } from "./builtins/tickets/index.ts";
-import { Tinfoil } from "./builtins/tinfoil/index.ts";
+import tinfoil from "./builtins/tinfoil/index.ts";
 import { WorkingFolder } from "./builtins/working-folder/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
-import { PastConversations } from "./builtins/past-conversations/index.ts";
+import pastConversations from "./builtins/past-conversations/index.ts";
 
-/** The built-in extensions by directory name (`src/builtins/<name>/`): each must be named as its directory. Rust checks that this lists every directory. */
+/** The built-in extensions, plain or `definePiDroidExtension`'s, by directory name (`src/builtins/<name>/`): each must be named as its directory. Rust checks that this lists every directory. */
 export const BUILTINS: Record<string, unknown> = {
   a2ui: A2ui,
   approvals: Approvals,
@@ -57,8 +57,8 @@ export const BUILTINS: Record<string, unknown> = {
   "extension-install": ExtensionInstall,
   "fs-search": FsSearch,
   "fs-tools": FsTools,
-  git: Git,
-  github: GitHub,
+  git: git,
+  github: github,
   "mcp-http": McpHttp,
   "prompt-templates": PromptTemplates,
   "request-grant": RequestGrant,
@@ -66,12 +66,12 @@ export const BUILTINS: Record<string, unknown> = {
   skills: Skills,
   "source-edit": SourceEdit,
   stamp: Stamp,
-  "status-line": StatusLine,
+  "status-line": statusLine,
   tickets: Tickets,
-  tinfoil: Tinfoil,
+  tinfoil: tinfoil,
   "user-instructions": UserInstructions,
   "web-fetch": WebFetch,
-  "past-conversations": PastConversations,
+  "past-conversations": pastConversations,
   "working-folder": WorkingFolder,
 };
 
@@ -115,11 +115,12 @@ function digest(value: unknown): string {
 /** See the file's comment. Throws when a built-in is not the extension its directory names. */
 export function describeDerived(): DerivedDescription {
   const builtins: Record<string, string[]> = {};
-  for (const [dir, ext] of Object.entries(BUILTINS)) {
-    if (!isExtension(ext) || (ext as { name: string }).name !== dir) {
+  for (const [dir, value] of Object.entries(BUILTINS)) {
+    const ext = extensionObjectOf({ default: value })?.extension;
+    if (ext === undefined || ext.name !== dir) {
       throw new Error(`built-in ${dir}: index.ts must export one extension named "${dir}"`);
     }
-    builtins[dir] = ((ext as { tools?: { name: string }[] }).tools ?? []).map(t => t.name);
+    builtins[dir] = (ext.tools ?? []).map(t => t.name);
   }
   const virtual: Record<string, string[]> = {};
   for (const [spec, ns] of Object.entries(virtualModules)) virtual[spec] = exportNames(ns);

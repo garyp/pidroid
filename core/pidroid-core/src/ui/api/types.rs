@@ -913,6 +913,8 @@ pub struct UiExtension {
     pub versions: Vec<UiExtensionVersion>,
     /// The tools of others that the loaded version's wrappers run code around.
     pub wraps: Vec<String>,
+    /// It is off because it was written for an older PiDroid.
+    pub needs_update: bool,
 }
 
 /// One installed version of an extension.

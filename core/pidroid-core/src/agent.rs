@@ -3196,6 +3196,9 @@ impl Agent {
             })?;
         }
         self.settings.extensions.delete(name, version)?;
+        if staying.is_empty() {
+            dismiss_old_style_notices(&self.settings, name);
+        }
         {
             let mut off = self
                 .settings
@@ -5131,6 +5134,16 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         ),
     );
     host.insert(
+        "ui_slots_declare".into(),
+        ui_slots_declare_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.ext_tools.clone(),
+            settings.surfaces.clone(),
+            settings.clock.clone(),
+        ),
+    );
+    host.insert(
         "ui_run_notice".into(),
         crate::ui_runs::notice_host_fn(settings.broker.clone(), settings.run_notices.clone()),
     );
@@ -5902,24 +5915,14 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         Err(e) => Err(e),
     };
     let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
-    let name = v.name.clone();
-    // Known from the moment its modules evaluate, so `pidroid:ui` calls made at load (a top-level
-    // `setSlot`) are attributed to it ([`KnownExtensions::check`]); forgotten again unless the
+    // Known from the moment its modules evaluate, so host calls made while it loads (its declared
+    // `slots`) are attributed to it ([`KnownExtensions::check`]); forgotten again unless the
     // load succeeds. A name already known (another version of it is loaded) stays known.
     let newly_known = !settings.known.contains(&v.name);
     if newly_known {
         settings.known.insert(&v.name);
     }
     let loaded = tokio::time::timeout(left, async move {
-        // The `pidroid:ui` handlers an earlier version of this extension set in this runtime are
-        // dropped first: the new version's modules set their own as they evaluate, and one that
-        // sets none must not keep the old version's.
-        rt.call(
-            MODULE,
-            "forgetExtensionUi",
-            Message::json(json!([name]).to_string()),
-        )
-        .await?;
         rt.load_module(
             &install,
             source.map_err(RuntimeError::Js)?,
@@ -5965,7 +5968,11 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             }
         }
         // Code that ran before the error (timers it set) stays until the runtime restarts.
-        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(failed_to_load(&e)),
+        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(if e.contains(OLD_STYLE_MARK) {
+            old_style_reason(&v.name)
+        } else {
+            failed_to_load(&e)
+        }),
         Ok(Err(e)) => Loaded::Stopped(e),
         Err(_) => Loaded::TimedOut,
     };
@@ -6024,6 +6031,15 @@ impl Warning {
     }
 }
 
+/// What the runtime's and the sandbox's errors say of an extension written for an older PiDroid
+/// (`OLD_STYLE_MARK` in runtime-js/src/pidroid/ui.ts).
+const OLD_STYLE_MARK: &str = "old-style extension: ";
+
+/// Why installed extension `name`, written for an older PiDroid, is off.
+pub(crate) fn old_style_reason(name: &str) -> String {
+    format!("{name} was written for an older PiDroid. Ask the assistant to update it.")
+}
+
 /// Why an installed extension named like one of this build's built-ins stays off.
 fn name_taken(name: &str) -> String {
     format!(
@@ -6053,7 +6069,8 @@ enum NotPassed {
 
 /// Re-runs stale version `v`'s tests in the sandbox ([`ExtTests::run`]) after checking its pin
 /// (the caller records a pass, [`record_passed`]). A failure's reason is `prefix: <case>:
-/// <error>` (the first failing case) or `prefix: <error>`, cleaned as [`ext_error_text`].
+/// <error>` (the first failing case) or `prefix: <error>`, cleaned as [`ext_error_text`]; for a
+/// version written for an older PiDroid it is [`old_style_reason`].
 async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Result<(), NotPassed> {
     let t0 = Instant::now();
     let ext = settings.extensions.clone();
@@ -6071,12 +6088,15 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
     let outcome = match settings.tests.run(&snap).await {
         Ok(report) if report.ok() => Ok(()),
         Ok(report) => Err(NotPassed::Failed(match report.failed.first() {
+            Some((_, error)) if error.contains(OLD_STYLE_MARK) => old_style_reason(&v.name),
             Some((case, error)) => ext_error_text(&format!("{prefix}: {case}: {error}")),
             None => ext_error_text(&format!("{prefix}: no test passed")),
         })),
-        Err(TestError::Failed(e)) => {
-            Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}"))))
-        }
+        Err(TestError::Failed(e)) => Err(NotPassed::Failed(if e.contains(OLD_STYLE_MARK) {
+            old_style_reason(&v.name)
+        } else {
+            ext_error_text(&format!("{prefix}: {e}"))
+        })),
         // A converter that keeps crashing is not the version's fault (fix wave M4).
         Err(TestError::Unavailable(e) | TestError::ConverterFailed(e)) => {
             Err(NotPassed::Unavailable(e))
@@ -6133,7 +6153,10 @@ async fn hot_load(
     match load_version(settings, &parts, v).await {
         Loaded::Ok { warning } => {
             let stored = if make_active {
-                settings.extensions.set_active(name, Some(version))
+                settings
+                    .extensions
+                    .set_active(name, Some(version))
+                    .map(|()| dismiss_old_style_notices(settings, name))
             } else {
                 Ok(())
             }
@@ -6442,12 +6465,24 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
     {
         log::error!(target: "pidroid::agent", "recording the load error of {} {}: {e}", v.name, v.version);
     }
-    let detail = json!({"name": v.name, "version": v.version, "reason": reason});
+    let mut detail = json!({"name": v.name, "version": v.version, "reason": reason});
+    // The reason says it all: the Inbox shows it alone.
+    if reason == old_style_reason(&v.name) {
+        detail["oldStyle"] = true.into();
+        // One such notice per extension, however often it is tried.
+        dismiss_old_style_notices(settings, &v.name);
+    }
     if let Err(e) = settings
         .policy
         .add_notice(NoticeKind::ExtensionFailed, detail)
     {
         log::error!(target: "pidroid::agent", "extension notice: {e}");
+    }
+}
+
+fn dismiss_old_style_notices(settings: &Settings, name: &str) {
+    if let Err(e) = settings.policy.dismiss_old_style_notices(name) {
+        log::error!(target: "pidroid::agent", "dismissing the notices of {name}: {e}");
     }
 }
 
@@ -6930,7 +6965,7 @@ fn ext_runtime_tools_fn(tools: ExtTools) -> HostFn {
     })
 }
 
-/// A slot surface as `pidroid:ui`'s `setSlot` sends it.
+/// A slot surface as `pidroid:ui`'s `setSlot` and an extension's `slots` send it.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SlotSurfaceArg {
@@ -6939,6 +6974,110 @@ struct SlotSurfaceArg {
     data: Option<Value>,
     #[serde(default, rename = "catalogId")]
     catalog_id: Option<String>,
+}
+
+/// Arguments of `ui_slots_declare`; a wrong-typed `ext` counts as absent.
+#[derive(serde::Deserialize)]
+struct UiSlotsDeclareArgs {
+    slots: Vec<SlotDeclarationArg>,
+    #[serde(default)]
+    remove: Vec<SlotKeyArg>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct SlotDeclarationArg {
+    slot: String,
+    key: String,
+    surface: SlotSurfaceArg,
+    #[serde(default)]
+    order: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct SlotKeyArg {
+    slot: String,
+    key: String,
+}
+
+impl SlotSurfaceArg {
+    /// The surface to hold, with the catalog and data model it defaults to.
+    fn into_surface(self) -> crate::ui_slots::SlotSurfaceIn {
+        crate::ui_slots::SlotSurfaceIn {
+            catalog_id: self
+                .catalog_id
+                .unwrap_or_else(|| crate::ui_slots::PIDROID_APP_CATALOG.to_string()),
+            components: self.components,
+            data: self.data.unwrap_or_else(|| json!({})),
+        }
+    }
+}
+
+/// Host function `ui_slots_declare` `{ext, slots: [{slot, key, surface, order?}], remove:
+/// [{slot, key}]}` -> `null`, called when an extension is installed, with the surfaces its
+/// object declares (`slots`) and those its version before declared that it does not: all in the
+/// global scope, all or nothing ([`SurfaceStore::slots_declare`]). Attributed and authorized as
+/// [`ui_slot_set_fn`] is with no call.
+fn ui_slots_declare_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    tools: ExtTools,
+    surfaces: Arc<SurfaceStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
+        let (known, tools) = (known.clone(), tools.clone());
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ui_slots_declare arguments: {e}"))?;
+            let args: UiSlotsDeclareArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad ui_slots_declare arguments: {e}"))?;
+            let slot_name = |s: &str| {
+                s.parse::<crate::ui_slots::SlotName>()
+                    .map_err(|e| format!("invalid: {e}"))
+            };
+            let slots = args
+                .slots
+                .into_iter()
+                .map(|d| {
+                    Ok(crate::ui_slots::SlotDecl {
+                        slot: slot_name(&d.slot)?,
+                        key: d.key,
+                        entry: d.surface.into_surface(),
+                        ord: d.order.unwrap_or(0),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let remove = args
+                .remove
+                .into_iter()
+                .map(|r| Ok((slot_name(&r.slot)?, r.key)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let ext = attributed_ext(&broker, &tools, &known, None, args.ext.as_deref())?;
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(
+                    &crate::broker::Request::surface(),
+                    Some(&ext),
+                    None,
+                    None,
+                    abort,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let now_ms = clock.now_ms();
+            tokio::task::spawn_blocking(move || {
+                surfaces
+                    .slots_declare(&ext, slots, &remove, now_ms)
+                    .map(|()| "null".to_string())
+                    .map_err(surface_error)
+            })
+            .await
+            .map_err(|e| format!("SqlError: ui_slots_declare panicked: {e}"))?
+        }
+    })
 }
 
 /// Arguments of `ui_slot_set`; a wrong-typed `ext` or `call` counts as absent.
@@ -7021,13 +7160,7 @@ fn ui_slot_set_fn(
                 .map_err(|e| e.to_string())?;
             let now_ms = clock.now_ms();
             tokio::task::spawn_blocking(move || {
-                let entry = args.surface.map(|s| crate::ui_slots::SlotSurfaceIn {
-                    catalog_id: s
-                        .catalog_id
-                        .unwrap_or_else(|| crate::ui_slots::PIDROID_APP_CATALOG.to_string()),
-                    components: s.components,
-                    data: s.data.unwrap_or_else(|| json!({})),
-                });
+                let entry = args.surface.map(SlotSurfaceArg::into_surface);
                 surfaces
                     .slot_set(
                         slot,

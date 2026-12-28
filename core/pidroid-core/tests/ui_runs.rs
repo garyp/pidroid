@@ -20,6 +20,7 @@ use pidroid_core::broker::{ApprovalAnswer, Broker, GrantScope, ManualClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{ExtTools, ExtensionStore};
 use pidroid_core::policy::PolicyStore;
+use pidroid_core::runtime::Message;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
 use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage};
@@ -195,23 +196,25 @@ impl Now for ManualClock {
 fn tapper() -> pidroid_core::ext::Snapshot {
     inline(
         "tapper",
-        r#"import { defineExtension, defineSignal, defineTool } from "@earendil-works/pi-durable";
+        r#"import { defineSignal, defineTool } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import { onAction, setSlot } from "pidroid:ui";
+import { definePiDroidExtension } from "pidroid:extension";
+import { setSlot } from "pidroid:ui";
 const Never = defineSignal({ name: "tapper.never", version: 1, schema: obj({}) });
-export const E = defineExtension({ name: "tapper", tools: [defineTool({
+const waitHere = defineTool({
   name: "wait_here", description: "x", parameters: obj({}), replay: "safe",
   execute: async () => ({ kind: "sleep", signals: [Never.key("never")] }),
-})] });
+});
 let taps = 0;
-onAction(async (action, ctx) => {
+const tap = async (action, ctx) => {
   taps += 1;
   const seen = { taps, name: action.name, slot: action.slot, key: action.key, context: action.context,
     conversationId: ctx.conversationId, signal: ctx.signal instanceof AbortSignal };
   await setSlot("status", "tapped", { components: [{ id: "root", component: "Text", text: JSON.stringify(seen) }] });
   if (action.name === "boom") throw new Error("kaput");
   if (action.name === "say") ctx.ui.notify("hi there", "warning");
-});
+};
+export default definePiDroidExtension({ name: "tapper", tools: [waitHere], onAction: tap });
 "#,
     )
 }
@@ -557,15 +560,15 @@ async fn chat_tap_still_makes_a_turn() {
 fn asker() -> pidroid_core::ext::Snapshot {
     inline(
         "asker",
-        r#"import { defineExtension } from "@earendil-works/pi-durable";
-import { onAction, setSlot } from "pidroid:ui";
-export const E = defineExtension({ name: "asker", tools: [] });
-onAction(async (action, ctx) => {
+        r#"import { definePiDroidExtension } from "pidroid:extension";
+import { setSlot } from "pidroid:ui";
+const tap = async (action, ctx) => {
   if (action.name !== "ask") return;
   const colour = await ctx.ui.select("Colour", ["red", "green"]);
   const name = await ctx.ui.input("Name");
   await setSlot("status", "answered", { components: [{ id: "root", component: "Text", text: JSON.stringify({ colour, name }) }] });
-});
+};
+export default definePiDroidExtension({ name: "asker", onAction: tap });
 "#,
     )
 }
@@ -1060,24 +1063,22 @@ async fn route_lost_with_the_process_says_the_run_did_not_run() {
 /// extension and its args in its own status entry `ran-<name>`.
 fn reviewer(name: &str) -> pidroid_core::ext::Snapshot {
     let plan = if name == "alpha" {
-        r#"registerCommand("plan", { description: "Plan first", handler: async () => {} });"#
+        r#"plan: { description: "Plan first", handler: async () => {} },"#
     } else {
         ""
     };
     inline(
         name,
         &format!(
-            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
-import {{ registerCommand, setSlot }} from "pidroid:ui";
-export const E = defineExtension({{ name: "{name}", tools: [] }});
-registerCommand("review", {{
+            r#"import {{ definePiDroidExtension }} from "pidroid:extension";
+import {{ setSlot }} from "pidroid:ui";
+export default definePiDroidExtension({{ name: "{name}", commands: {{ review: {{
   description: "{name} reviews",
   handler: async (args, ctx) => {{
     const seen = {{ ext: "{name}", args, conversationId: ctx.conversationId }};
     await setSlot("status", "ran-{name}", {{ components: [{{ id: "root", component: "Text", text: JSON.stringify(seen) }}] }});
   }},
-}});
-{plan}
+}}, {plan} }} }});
 "#
         ),
     )
@@ -1198,14 +1199,10 @@ async fn command_list_change_republishes_installed() {
     let dir = tempfile::tempdir().unwrap();
     let grower = inline(
         "grower",
-        r#"import { defineExtension } from "@earendil-works/pi-durable";
-import { registerCommand } from "pidroid:ui";
-export const E = defineExtension({ name: "grower", tools: [] });
-registerCommand("grow", {
-  description: "Adds a command",
-  handler: async () => {
-    registerCommand("grown", { description: "Added", handler: async () => {} });
-  },
+        r#"import { definePiDroidExtension } from "pidroid:extension";
+export default definePiDroidExtension({
+  name: "grower",
+  commands: { grow: { description: "Adds a command", handler: async () => {} } },
 });
 "#,
     );
@@ -1216,9 +1213,18 @@ registerCommand("grow", {
     within("installed", installed.wait_for(|l| !l.is_empty()))
         .await
         .unwrap();
-    within("run", app.run_command(FIRST, "grower/grow", ""))
-        .await
-        .unwrap();
+    installed.mark_unchanged();
+    // The runtime reports a longer list, and nothing in the store changes.
+    let grown = |name: &str| serde_json::json!({"ext": "grower", "name": name, "description": "d"});
+    let args = serde_json::json!({"commands": [grown("grow"), grown("grown")]});
+    app.with_agent(async |a| {
+        a.debug_host_call("ui_commands", Message::json(args.to_string()))
+            .await
+            .map(|_| ())
+    })
+    .await
+    .unwrap()
+    .unwrap();
     within("republished", installed.changed()).await.unwrap();
     assert_eq!(app.commands().len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
@@ -1287,13 +1293,11 @@ fn checker() -> pidroid_core::ext::Snapshot {
     inline(
         "checker",
         &format!(
-            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
-import {{ registerCommand }} from "pidroid:ui";
-export const E = defineExtension({{ name: "checker", tools: [] }});
-registerCommand("check", {{
+            r#"import {{ definePiDroidExtension }} from "pidroid:extension";
+export default definePiDroidExtension({{ name: "checker", commands: {{ check: {{
   description: "Checks the page",
   handler: async (_args, ctx) => {{ await fetch("{PAGE}/a", {{ signal: ctx.signal }}); }},
-}});
+}} }} }});
 "#
         ),
     )
@@ -1334,10 +1338,8 @@ fn prober() -> pidroid_core::ext::Snapshot {
     inline(
         "prober",
         &format!(
-            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
-import {{ onAction }} from "pidroid:ui";
-export const E = defineExtension({{ name: "prober", tools: [] }});
-onAction(async (_action, ctx) => {{ await fetch("{PAGE}/a", {{ signal: ctx.signal }}); }});
+            r#"import {{ definePiDroidExtension }} from "pidroid:extension";
+export default definePiDroidExtension({{ name: "prober", onAction: async (_action, ctx) => {{ await fetch("{PAGE}/a", {{ signal: ctx.signal }}); }} }});
 "#
         ),
     )
@@ -1402,17 +1404,16 @@ fn waiter() -> pidroid_core::ext::Snapshot {
     inline(
         "waiter",
         &format!(
-            r#"import {{ defineExtension }} from "@earendil-works/pi-durable";
-import {{ registerCommand, setSlot }} from "pidroid:ui";
-export const E = defineExtension({{ name: "waiter", tools: [] }});
-registerCommand("get", {{
+            r#"import {{ definePiDroidExtension }} from "pidroid:extension";
+import {{ setSlot }} from "pidroid:ui";
+export default definePiDroidExtension({{ name: "waiter", commands: {{ get: {{
   description: "Gets the page",
   handler: async (_args, ctx) => {{
     const res = await fetch("{PAGE}/a", {{ signal: ctx.signal }});
     const text = await res.text();
     await setSlot("status", "got", {{ components: [{{ id: "root", component: "Text", text }}] }});
   }},
-}});
+}} }} }});
 "#
         ),
     )
@@ -1490,10 +1491,8 @@ async fn run_waiting_on_card_releases_agent_and_resumes_on_answer() {
 fn hanger() -> pidroid_core::ext::Snapshot {
     inline(
         "hanger",
-        r#"import { defineExtension } from "@earendil-works/pi-durable";
-import { registerCommand } from "pidroid:ui";
-export const E = defineExtension({ name: "hanger", tools: [] });
-registerCommand("hang", { description: "Hangs", handler: async () => { await new Promise(() => {}); } });
+        r#"import { definePiDroidExtension } from "pidroid:extension";
+export default definePiDroidExtension({ name: "hanger", commands: { hang: { description: "Hangs", handler: async () => { await new Promise(() => {}); } } } });
 "#,
     )
 }

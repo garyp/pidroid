@@ -52,7 +52,7 @@ async function setup({ verdict = { verdict: "allow", lease: "lease-1" } } = {}) 
   const registry = m.createRegistry();
   registry.install(m.ApprovalResults);
   m.installBuiltin(registry, "approvals", { version: "1.0.0" }, m.Approvals);
-  m.installBuiltin(registry, "past-conversations", m.pkg, m.module.PastConversations, m.module);
+  m.installBuiltin(registry, "past-conversations", m.pkg, m.module.default);
   const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry, conversationCreated: m.conversationCreated }, ctx);
   const open = () =>
     harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } }, ctx);

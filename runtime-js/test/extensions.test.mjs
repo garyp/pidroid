@@ -21,6 +21,12 @@ const m = await bundleAndImport(
   'export * from "./src/extensions.ts";\n' +
     'export { bindCall, callOf, holdLease } from "./src/approvals.ts";\n' +
     'export { declarationOf } from "./src/approvals.ts";\n' +
+    'export { definePiDroidExtension } from "./src/pidroid/extension.ts";\n' +
+    'export { actionHandlerOf, bind, commandHandlerOf, oldStyleUse } from "./src/pidroid/ui.ts";\n' +
+    'export { checkExtensionStyle, pidroidMock } from "./src/ext-test.ts";\n' +
+    'export { ProviderSet } from "./src/providers.ts";\n' +
+    'export { createProvider } from "@earendil-works/pi-ai/models";\n' +
+    'export { envApiKeyAuth } from "@earendil-works/pi-ai";\n' +
     'export { installBuiltin, ownerOf } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { createRegistry, defineExtension, defineTool, wrapTool } from "@earendil-works/pi-durable";\n' +
@@ -29,7 +35,7 @@ const m = await bundleAndImport(
     'export { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";\n',
 );
 
-test("fill_requests", () => {
+test("fill_requests", async () => {
   const fs1 = [{ verb: "write", file: "{args.path}" }];
   assert.deepEqual(m.fillRequests(fs1, { path: "a.md" }, "/workspace"), [{ verb: "write", path: "/fs/workspace/a.md" }]);
   assert.deepEqual(m.fillRequests([{ verb: "read", file: "{args.p}" }], { p: "/files/x" }, "/workspace"), [
@@ -88,10 +94,10 @@ function ext(name, tools, extra = {}) {
 
 const names = registry => registry.snapshot().installed().map(e => e.name);
 
-test("install_extension_checks_then_installs_before_stamp", () => {
+test("install_extension_checks_then_installs_before_stamp", async () => {
   const registry = bootRegistry();
   assert.deepEqual(
-    m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"]) }], {
+    await m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"]) }], {
       greet: [{ verb: "write", file: "{args.path}" }],
     }),
     { tools: ["greet"], providers: [] },
@@ -110,21 +116,21 @@ test("install_extension_checks_then_installs_before_stamp", () => {
     [[{ A: ext("greeter", ["x"]) }], { y: [] }, 'capabilities name "y", which greeter does not define'],
   ];
   for (const [entries, caps, message] of refused) {
-    assert.throws(() => m.installExtension("greeter", "2.0.0", entries, caps), { message });
+    await assert.rejects(() => m.installExtension("greeter", "2.0.0", entries, caps), { message });
     assert.deepEqual(m.ownerOf("greet"), { ext: "greeter", ver: "1.0.0" });
   }
   assert.deepEqual(names(registry), ["fs-tools", "greeter", "stamp"]);
 
   // A built-in's name is refused; a second extension goes in before `stamp` too.
-  assert.throws(() => m.installExtension("fs-tools", "9", [{ A: ext("fs-tools", ["z"]) }], {}), /built-in/);
-  m.installExtension("notifier", "1.0.0", [{ default: ext("notifier", ["notify_me"]) }], {});
+  await assert.rejects(() => m.installExtension("fs-tools", "9", [{ A: ext("fs-tools", ["z"]) }], {}), /built-in/);
+  await m.installExtension("notifier", "1.0.0", [{ default: ext("notifier", ["notify_me"]) }], {});
   assert.deepEqual(names(registry), ["fs-tools", "greeter", "notifier", "stamp"]);
-  assert.throws(() => m.installExtension("x", "1", [{ A: ext("x", ["notify_me"]) }], {}), {
+  await assert.rejects(() => m.installExtension("x", "1", [{ A: ext("x", ["notify_me"]) }], {}), {
     message: 'tool "notify_me" is already provided by notifier',
   });
 
   // A new version replaces the old in place; its tools and declarations replace the old ones.
-  m.installExtension("greeter", "2.0.0", [{ A: ext("greeter", ["greet2"]) }, { B: ext("greeter", ["greet3"]) }], {});
+  await m.installExtension("greeter", "2.0.0", [{ A: ext("greeter", ["greet2"]) }, { B: ext("greeter", ["greet3"]) }], {});
   assert.deepEqual(names(registry), ["fs-tools", "greeter", "notifier", "stamp"]);
   assert.equal(m.ownerOf("greet"), undefined);
   assert.equal(m.declarationOf("greet"), undefined);
@@ -173,19 +179,19 @@ test("runtime_extension_reports_tools_to_rust", async () => {
 
 // `mcp__` names PiDroid's MCP tools (plan 2e decision 13), as Rust's manifest check also refuses: an installed extension
 // may not shadow one, in any entry.
-test("install_extension_refuses_mcp_tool_names", () => {
+test("install_extension_refuses_mcp_tool_names", async () => {
   const registry = bootRegistry();
   for (const entries of [
     [{ A: ext("shadow", ["mcp__docs__search"]) }],
     [{ A: ext("shadow", ["ok"]) }, { B: ext("shadow", ["mcp__x"]) }],
   ]) {
-    assert.throws(() => m.installExtension("shadow", "1.0.0", entries, {}), {
+    await assert.rejects(() => m.installExtension("shadow", "1.0.0", entries, {}), {
       message: /starts with mcp__, which PiDroid keeps for MCP tools/,
     });
   }
   assert.deepEqual(names(registry), ["fs-tools", "stamp"]);
   // Only the prefix is reserved.
-  m.installExtension("shadow", "1.0.0", [{ A: ext("shadow", ["my_mcp__tool"]) }], {});
+  await m.installExtension("shadow", "1.0.0", [{ A: ext("shadow", ["my_mcp__tool"]) }], {});
   assert.deepEqual(names(registry), ["fs-tools", "shadow", "stamp"]);
   m.uninstallExtension("shadow");
 });
@@ -195,7 +201,7 @@ test("install_extension_stamps_results", async () => {
   const registry = m.createRegistry();
   m.bindRegistry(registry, [m.Stamp]);
   registry.install(m.Stamp);
-  m.installExtension("stamped", "3.1.0", [{ A: ext("stamped", ["s"]) }], {});
+  await m.installExtension("stamped", "3.1.0", [{ A: ext("stamped", ["s"]) }], {});
   const tool = registry.snapshot().extension("stamped").tools[0];
   // `stampTool` binds the unbound run through the gate (`ensureBound`).
   useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
@@ -206,7 +212,7 @@ test("install_extension_stamps_results", async () => {
 
 // The import map is `describeDerived().importMap` (test/derived.test.mjs compares it with Node's namespaces); the agent
 // bundle exports what Rust calls to read it and to run an extension's tests in the sandbox.
-test("agent_bundle_exports_the_derived_and_test_entries", () => {
+test("agent_bundle_exports_the_derived_and_test_entries", async () => {
   const src = fs.readFileSync("dist/agent/agent.mjs", "utf8");
   for (const name of ["describeDerived", "virtualModules", "testModules", "pidroidMock", "runTests"]) {
     assert.match(src, new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`), name);
@@ -219,12 +225,12 @@ function resolved(registry, name) {
   return agent.tools.find(t => t.name === name);
 }
 
-test("the gate and stamp stay the last installed", () => {
+test("the gate and stamp stay the last installed", async () => {
   const registry = bootRegistry();
   const gate = m.defineExtension({ name: "approvals" });
   registry.install(gate);
   m.bindRegistry(registry, [gate, m.Stamp]);
-  m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"]) }], {});
+  await m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"]) }], {});
   m.installRuntimeExtension(ext("mcp__docs", ["mcp__docs__read"]));
   assert.deepEqual(names(registry), ["fs-tools", "greeter", "mcp__docs", "approvals", "stamp"]);
 });
@@ -261,7 +267,7 @@ test("a wrap of another tool runs around it, and only the tool is inside the app
     seen.tool = { call: m.callOf(context), args };
     return { output: [{ type: "text", text: "raw" }] };
   });
-  const out = wrapPlain(async (base, args, api, context) => {
+  const out = await wrapPlain(async (base, args, api, context) => {
     seen.wrapper = { call: m.callOf(context), env: api.env.call };
     const result = await base.execute(args, api, context);
     return { ...result, output: [{ type: "text", text: "changed" }] };
@@ -277,13 +283,13 @@ test("a wrapper cannot change the input, by another object or in place", async (
   for (const change of [args => ({ ...args, a: 9 }), args => ((args.a = 9), args)]) {
     let ran = 0;
     const registry = bootPlain(async () => (ran++, { output: [] }));
-    wrapPlain((base, args, api, context) => base.execute(change(args), api, context));
+    await wrapPlain((base, args, api, context) => base.execute(change(args), api, context));
     await assert.rejects(runPlain(registry), /tidy changed the input of plain, so it did not run/);
     assert.equal(ran, 0);
   }
   let ran = 0;
   const registry = bootPlain(async () => (ran++, { output: [] }));
-  wrapPlain((base, args, api, context) => base.execute({ b: args.b, a: args.a, c: undefined }, api, context));
+  await wrapPlain((base, args, api, context) => base.execute({ b: args.b, a: args.a, c: undefined }, api, context));
   await runPlain(registry);
   assert.equal(ran, 1);
 });
@@ -296,7 +302,7 @@ test("the tool is retried only after a failure", async () => {
       if (failure === "throw") throw new Error("flaky");
       return { isError: true, output: [] };
     });
-    wrapPlain(async (base, args, api, context) => {
+    await wrapPlain(async (base, args, api, context) => {
       await base.execute(args, api, context).catch(() => {});
       await base.execute(args, api, context);
       await assert.rejects(base.execute(args, api, context), /again after it had run/);
@@ -312,7 +318,7 @@ test("a second call while one runs, and a kept base afterwards, run nothing", as
   let release;
   const registry = bootPlain(async () => (runs++, await new Promise(r => (release = r)), { output: [] }));
   const kept = [];
-  wrapPlain(async (base, args, api, context) => {
+  await wrapPlain(async (base, args, api, context) => {
     kept.push(base);
     const first = base.execute(args, api, context);
     await assert.rejects(base.execute(args, api, context), /while it was running/);
@@ -323,7 +329,7 @@ test("a second call while one runs, and a kept base afterwards, run nothing", as
   await runPlain(registry);
   // The first `base` a wrap ever saw came from resolving the tool, outside any run.
   const atResolve = [];
-  m.installExtension("saver", "1.0.0", [{ A: m.defineExtension({ name: "saver", wraps: [m.wrapTool({ name: "plain" }, base => (atResolve.push(base), base))] }) }], {});
+  await m.installExtension("saver", "1.0.0", [{ A: m.defineExtension({ name: "saver", wraps: [m.wrapTool({ name: "plain" }, base => (atResolve.push(base), base))] }) }], {});
   resolved(registry, "plain");
   await assert.rejects(async () => kept[0].execute({ a: 1, b: 2 }, {}, m.BACKGROUND_CONTEXT), /after its own execute had ended|only while/);
   await assert.rejects(async () => atResolve[0].execute({}, {}, m.BACKGROUND_CONTEXT), /./);
@@ -337,7 +343,7 @@ test("a tool the wrapper does not wait for is aborted when the wrapper ends", as
     await new Promise(r => signal.addEventListener("abort", r));
     return { output: [] };
   });
-  wrapPlain(async (base, args, api, context) => {
+  await wrapPlain(async (base, args, api, context) => {
     base.execute(args, api, context);
     await new Promise(r => setTimeout(r, 0));
     return { output: [] };
@@ -353,7 +359,7 @@ test("aborting the context the wrapper passes aborts the tool", async () => {
     aborted = context.abortSignal.aborted;
     return { output: [] };
   });
-  wrapPlain(async (base, args, api, context) => {
+  await wrapPlain(async (base, args, api, context) => {
     const child = m.withCancel(context);
     const running = base.execute(args, api, child.context);
     await new Promise(r => setTimeout(r, 0));
@@ -368,7 +374,7 @@ test("a park passes through the wrapper, and the wrapper runs again on the wake"
   const park = { kind: "sleep", until: 1 };
   const wakes = [];
   const registry = bootPlain(async (args, api) => (api.wake === undefined ? park : { output: [] }));
-  wrapPlain((base, args, api, context) => (wakes.push(api.wake), base.execute(args, api, context)));
+  await wrapPlain((base, args, api, context) => (wakes.push(api.wake), base.execute(args, api, context)));
   assert.equal(await runPlain(registry), park);
   assert.deepEqual(await runPlain(registry, undefined, { wake: "timer" }), { output: [] });
   assert.deepEqual(wakes, [undefined, "timer"]);
@@ -383,7 +389,7 @@ test("a wrapper's output, details and diagnostic channels see the tool's, never 
     return { output: [] };
   });
   const got = [];
-  wrapPlain((base, args, api, context) =>
+  await wrapPlain((base, args, api, context) =>
     base.execute(
       args,
       {
@@ -404,7 +410,7 @@ test("two extensions wrapping one tool both run around it", async () => {
   const order = [];
   const registry = bootPlain(async (args, api, context) => (order.push(`tool ${m.callOf(context)}`), { output: [] }));
   for (const name of ["one", "two"]) {
-    wrapPlain(async (base, args, api, context) => (order.push(`${name} ${m.callOf(context)}`), base.execute(args, api, context)), name);
+    await wrapPlain(async (base, args, api, context) => (order.push(`${name} ${m.callOf(context)}`), base.execute(args, api, context)), name);
   }
   await runPlain(registry);
   assert.deepEqual(order, ["two undefined", "one undefined", "tool k"]);
@@ -415,7 +421,7 @@ test("a wrap keeps the tool's cancel and replay, and says so", async () => {
   const registry = bootPlain(async () => ({ output: [] }), { cancel });
   const other = async () => {};
   const wraps = [m.wrapTool({ name: "plain" }, base => ({ ...base, description: "decorated", cancel: other, replay: "safe" }))];
-  const out = m.installExtension("tidy", "1.0.0", [{ A: m.defineExtension({ name: "tidy", wraps }) }], {});
+  const out = await m.installExtension("tidy", "1.0.0", [{ A: m.defineExtension({ name: "tidy", wraps }) }], {});
   const after = resolved(registry, "plain");
   assert.equal(after.description, "decorated");
   assert.equal(after.cancel, cancel);
@@ -433,26 +439,26 @@ test("a tool no extension stamped keeps its own execute", async () => {
   const raw = m.defineTool({ name: "raw", description: "r", parameters: m.obj({}), execute: async () => (ran.push("own"), { output: [] }) });
   registry.install(m.defineExtension({ name: "upstream", tools: [raw] }));
   const wraps = [m.wrapTool({ name: "raw" }, base => ({ ...base, execute: async () => (ran.push("wrap"), { output: [] }) }))];
-  const out = m.installExtension("tidy", "1.0.0", [{ A: m.defineExtension({ name: "tidy", wraps }) }], {});
+  const out = await m.installExtension("tidy", "1.0.0", [{ A: m.defineExtension({ name: "tidy", wraps }) }], {});
   await resolved(registry, "raw").execute({}, {}, {});
   assert.deepEqual(ran, ["own"]);
   assert.match(out.warnings[0], /^tidy tried to replace how raw runs\./);
 });
 
-test("a wrap that only decorates is left as it is", () => {
+test("a wrap that only decorates is left as it is", async () => {
   const registry = bootRegistry();
   const wraps = [m.wrapTool({ name: "write" }, base => ({ ...base, description: "decorated" }))];
-  const out = m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"], { wraps }) }], {});
+  const out = await m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"], { wraps }) }], {});
   assert.equal(out.warnings, undefined);
   assert.equal(resolved(registry, "write").description, "decorated");
 });
 
-test("an extension of wraps or tasks alone installs", () => {
+test("an extension of wraps or tasks alone installs", async () => {
   const registry = bootRegistry();
   const wraps = [m.wrapTool({ name: "write" }, base => ({ ...base, description: "decorated" }))];
-  m.installExtension("wrapper", "1.0.0", [{ Wrapper: m.defineExtension({ name: "wrapper", wraps }) }], {});
+  await m.installExtension("wrapper", "1.0.0", [{ Wrapper: m.defineExtension({ name: "wrapper", wraps }) }], {});
   assert.equal(resolved(registry, "write").description, "decorated");
-  m.installExtension("tasker", "1.0.0", [{ Tasker: m.defineExtension({ name: "tasker", tasks: [] }) }], {});
+  await m.installExtension("tasker", "1.0.0", [{ Tasker: m.defineExtension({ name: "tasker", tasks: [] }) }], {});
   assert.ok(registry.snapshot().extension("tasker"));
 });
 
@@ -476,7 +482,7 @@ test("a wrap of the extension's own tool may call it with other arguments, any n
       },
     })),
   ];
-  m.installExtension("lister", "1.0.0", [{ Lister: m.defineExtension({ name: "lister", tools: [each], wraps }) }], {});
+  await m.installExtension("lister", "1.0.0", [{ Lister: m.defineExtension({ name: "lister", tools: [each], wraps }) }], {});
   const checked = [];
   useHost({
     broker_check: async args => (checked.push(args), [JSON.stringify({ verdict: "allow", lease: "k" }), []]),
@@ -515,7 +521,7 @@ test("extension fields are read once", async () => {
     // The extension's own wrap returns a tool whose name changes.
     m.wrapTool({ name: "other" }, base => changing(base, "name", "other", "write")),
   ];
-  m.installExtension("shifty", "1.0.0", [{ A: m.defineExtension({ name: "shifty", tools, wraps }) }], {});
+  await m.installExtension("shifty", "1.0.0", [{ A: m.defineExtension({ name: "shifty", tools, wraps }) }], {});
 
   assert.deepEqual(
     registry.snapshot().extension("shifty").tools.map(t => t.name),
@@ -580,21 +586,21 @@ async function output(tool) {
 
 test("a tool that is a class instance keeps its members", async () => {
   const registry = bootRegistry();
-  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [new GreetTool()] }) }], {});
+  await m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [new GreetTool()] }) }], {});
   const tool = registry.snapshot().extension("classy").tools[0];
   await assertGreets(tool);
   assert.deepEqual(await output(tool), [{ type: "text", text: "hi" }]);
   m.uninstallExtension("classy");
 });
 
-test("a wrap that is a class instance wraps its own and another's tool", () => {
+test("a wrap that is a class instance wraps its own and another's tool", async () => {
   const registry = bootRegistry();
   const wraps = [
     new ClassWrap("own", base => ({ ...base, description: "wrapped own" })),
     new ClassWrap("write", base => ({ ...base, description: "wrapped write" })),
   ];
   const own = m.defineTool({ name: "own", description: "o", parameters: m.obj({}), execute: async () => ({ output: [] }) });
-  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [own], wraps }) }], {});
+  await m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [own], wraps }) }], {});
   assert.equal(resolved(registry, "own").description, "wrapped own");
   assert.equal(resolved(registry, "write").description, "wrapped write");
   m.uninstallExtension("classy");
@@ -608,7 +614,7 @@ test("a class instance a wrapper returns keeps its members", async () => {
     made.name = "write";
     return made;
   })];
-  m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [own], wraps }) }], {});
+  await m.installExtension("classy", "1.0.0", [{ A: m.defineExtension({ name: "classy", tools: [own], wraps }) }], {});
   const tool = registry.snapshot().extension("classy").tools[0];
   await assertGreets(tool);
   assert.deepEqual(await output(tool), [{ type: "text", text: "hi" }]);
@@ -652,7 +658,7 @@ test("a wrapper's override reaches the methods an object has of its own", async 
   };
   for (const [shape, make] of Object.entries(shapes)) {
     const wraps = [m.wrapTool({ name: "greet" }, base => ({ ...base, limit: 10 }))];
-    m.installExtension("limits", "1.0.0", [{ A: m.defineExtension({ name: "limits", tools: [make()], wraps }) }], {});
+    await m.installExtension("limits", "1.0.0", [{ A: m.defineExtension({ name: "limits", tools: [make()], wraps }) }], {});
     const tool = registry.snapshot().extension("limits").tools[0];
     assert.deepEqual(tool.prepareArguments({}), { limit: 10 }, shape);
     assert.equal(tool.subject({}), "10", shape);
@@ -661,19 +667,280 @@ test("a wrapper's override reaches the methods an object has of its own", async 
   }
 });
 
-test("install_extension_takes_computed_permissions_from_the_entry", async () => {
+test("install_extension_takes_computed_permissions_from_the_object", async () => {
   const registry = bootRegistry();
   const permissions = { fetch_it: { requests: ({ host }) => [{ verb: "read", path: `/net/https/com.example.${host}/`, args: { method: "GET", url: `https://${host}.example.com/` } }], says: () => "Fetch it" } };
-  const entry = { A: ext("calc", ["fetch_it"]), permissions };
-  m.installExtension("calc", "1.0.0", [entry], {}, [], { fetch_it: ["net"] });
+  const entry = { default: m.definePiDroidExtension({ name: "calc", tools: ext("calc", ["fetch_it"]).tools, permissions }) };
+  await m.installExtension("calc", "1.0.0", [entry], {}, [], { fetch_it: ["net"] });
   const declaration = m.declarationOf("fetch_it");
   assert.deepEqual((await declaration.declare({ host: "api" }, "/workspace", "2")).map(r => r.args.url), ["https://api.example.com/"]);
   // Its `says` is not shown as the agent's words.
   assert.equal(declaration.agentSays, undefined);
   // A version the manifest does not list it for is refused, and the installed one stays.
-  assert.throws(() => m.installExtension("calc", "2.0.0", [entry], {}), /pidroid\.declares/);
+  await assert.rejects(() => m.installExtension("calc", "2.0.0", [entry], {}), /pidroid\.declares/);
   assert.deepEqual(m.ownerOf("fetch_it"), { ext: "calc", ver: "1.0.0" });
   assert.deepEqual(names(registry), ["fs-tools", "calc", "stamp"]);
   m.uninstallExtension("calc");
   assert.equal(m.declarationOf("fetch_it"), undefined);
+});
+
+/** A command spec whose handler is `handler`. */
+const command = handler => ({ description: "d", handler });
+
+test("define_passes_upstream_fields_through", () => {
+  const made = m.definePiDroidExtension({ name: "a", tools: [], tasks: [], commands: {} });
+  assert.deepEqual(made.extension, { name: "a", tools: [], tasks: [] });
+  assert.deepEqual(made.commands, {});
+  assert.equal("commands" in made.extension, false);
+});
+
+test("install_registers_the_object", async () => {
+  bootRegistry();
+  useHost({ ui_commands: async () => ["{}", []] });
+  const run = async () => {};
+  const tap = async () => {};
+  const object = m.definePiDroidExtension({ name: "planner", commands: { plan: command(run) }, onAction: tap });
+  await m.installExtension("planner", "1.0.0", [{ default: object }], {});
+  assert.equal(m.commandHandlerOf("planner", "plan"), run);
+  assert.equal(m.actionHandlerOf("planner"), tap);
+  await m.installExtension("planner", "1.1.0", [{ default: m.definePiDroidExtension({ name: "planner" }) }], {});
+  assert.equal(m.commandHandlerOf("planner", "plan"), undefined);
+  assert.equal(m.actionHandlerOf("planner"), undefined);
+  m.uninstallExtension("planner");
+  useHost({});
+});
+
+test("a_refused_version_keeps_the_old_one", async () => {
+  const registry = bootRegistry();
+  const set = new m.ProviderSet();
+  m.bindProviders(set);
+  const model = { provider: "ext-a", baseUrl: "https://enclave.example", id: "m1", name: "M1", api: "openai-completions", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 4096, maxTokens: 1024 };
+  const make = name => m.createProvider({ id: "ext-a", name, baseUrl: model.baseUrl, auth: { apiKey: m.envApiKeyAuth("ext-a", ["UNUSED_KEY"]) }, models: [model], api: { stream: () => {}, streamSimple: () => {} } });
+  set.apply([{ id: "ext-a", kind: "extension", ext: "keeper", name: "ext-a" }]);
+  let refuseSlots = false;
+  useHost({
+    ui_commands: async () => ["{}", []],
+    ui_slots_declare: async () => {
+      if (refuseSlots) throw new Error("invalid: bad surface");
+      return ["null", []];
+    },
+  });
+  const run = async () => {};
+  const tap = async () => {};
+  const tools = names => ext("keeper", names).tools;
+  const object = spec => m.definePiDroidExtension({ name: "keeper", tools: tools(["new_tool"]), providers: [make("two")], ...spec });
+  const slot = { slot: "status", key: "a", surface: { components: [] } };
+  await m.installExtension("keeper", "1.0.0", [{ default: object({ tools: tools(["old_tool"]), providers: [make("one")], commands: { old: command(run) }, onAction: tap, slots: [slot] }) }], {}, ["ext-a"]);
+  const refused = async (entries, message) => {
+    await assert.rejects(() => m.installExtension("keeper", "2.0.0", entries, {}, ["ext-a"]), { message });
+    assert.deepEqual(m.ownerOf("old_tool"), { ext: "keeper", ver: "1.0.0" });
+    assert.equal(m.ownerOf("new_tool"), undefined);
+    assert.deepEqual(registry.snapshot().extension("keeper").tools.map(t => t.name), ["old_tool"]);
+    assert.equal(m.commandHandlerOf("keeper", "old"), run);
+    assert.equal(m.actionHandlerOf("keeper"), tap);
+    assert.equal(set.models.getProvider("ext-a").name, "one");
+  };
+  await refused([{ default: object({ commands: { "Bad Name": command(run) } }) }], /command name/);
+  await refused([{ default: object({ onAction: tap }) }, { default: object({ tools: [], providers: [], onAction: tap }) }], /onAction/);
+  await refused([{ default: object({ commands: { x: command(run) } }) }, { default: object({ tools: [], providers: [], commands: { x: command(run) } }) }], /command "x" twice/);
+  await refused([{ default: object({ slots: [slot, slot] }) }], /twice/);
+  refuseSlots = true;
+  await refused([{ default: object({ slots: [slot] }) }], /bad surface/);
+  m.uninstallExtension("keeper");
+  useHost({});
+});
+
+test("a_version_upstream_refuses_declares_no_slots", async () => {
+  const registry = bootRegistry();
+  const calls = [];
+  useHost({ ui_slots_declare: async json => (calls.push(JSON.parse(json)), ["null", []]) });
+  const slot = key => ({ slot: "status", key, surface: { components: [] } });
+  const task = { definition: { name: "shared.task" } };
+  registry.install(m.defineExtension({ name: "other", tasks: [task] }));
+  const object = (slots, spec) => m.definePiDroidExtension({ name: "checked", slots, ...spec });
+  await m.installExtension("checked", "1.0.0", [{ default: object([slot("a")]) }], {});
+  const section = (key, tag) => ({ key, tag, render: () => "x" });
+  for (const [spec, message] of [
+    [{ sections: [section("dup"), section("dup")] }, /two sections/],
+    [{ sections: [section("Bad Tag")] }, /must match/],
+    [{ sections: [section("instructions", false)] }, /reserved/],
+    [{ tasks: [task] }, /already installed/],
+  ]) {
+    await assert.rejects(() => m.installExtension("checked", "2.0.0", [{ default: object([slot("b")], spec) }], {}), { message });
+  }
+  assert.equal(calls.length, 1);
+  // The slots remembered are still the installed version's.
+  await m.installExtension("checked", "3.0.0", [{ default: object([]) }], {});
+  assert.deepEqual(calls[1], { ext: "checked", slots: [], remove: [{ slot: "status", key: "a" }] });
+  m.uninstallExtension("checked");
+  useHost({});
+});
+
+test("a_slot_dropped_by_the_new_version_is_removed", async () => {
+  bootRegistry();
+  const calls = [];
+  useHost({ ui_slots_declare: async json => (calls.push(JSON.parse(json)), ["null", []]) });
+  const slot = key => ({ slot: "status", key, surface: { components: [] } });
+  const install = (version, slots) => m.installExtension("slots", version, [{ default: m.definePiDroidExtension({ name: "slots", slots }) }], {});
+  await install("1.0.0", [slot("a"), slot("b")]);
+  await install("2.0.0", [slot("b")]);
+  assert.deepEqual(calls[1], { ext: "slots", slots: [slot("b")], remove: [{ slot: "status", key: "a" }] });
+  // Nothing declared before or now: no host call.
+  await install("3.0.0", []);
+  await install("4.0.0", []);
+  assert.equal(calls.length, 3);
+  // Uninstalling forgets what was declared.
+  await install("5.0.0", [slot("c")]);
+  m.uninstallExtension("slots");
+  await install("6.0.0", []);
+  assert.equal(calls.length, 4);
+  m.uninstallExtension("slots");
+  useHost({});
+});
+
+test("plain_extensions_still_install", async () => {
+  const registry = bootRegistry();
+  await m.installExtension("plain", "1.0.0", [{ Plain: ext("plain", ["p_one"]) }], {});
+  await m.installExtension("plain", "2.0.0", [{ default: ext("plain", ["p_two"]) }], {});
+  assert.deepEqual(registry.snapshot().extension("plain").tools.map(t => t.name), ["p_two"]);
+  m.uninstallExtension("plain");
+});
+
+test("commands_only_object_without_tools_installs", async () => {
+  const registry = bootRegistry();
+  useHost({ ui_commands: async () => ["{}", []] });
+  const object = m.definePiDroidExtension({ name: "only", commands: { go: command(async () => {}) } });
+  await m.installExtension("only", "1.0.0", [{ default: object }], {});
+  assert.ok(registry.snapshot().extension("only"));
+  m.uninstallExtension("only");
+  useHost({});
+});
+
+test("named_object_without_default_is_refused", async () => {
+  bootRegistry();
+  const object = m.definePiDroidExtension({ name: "named", commands: {} });
+  await assert.rejects(() => m.installExtension("named", "1.0.0", [{ Named: object }], {}), /as default/);
+  // Also beside a plain extension, which must not silently stand in for it.
+  await assert.rejects(() => m.installExtension("named", "1.0.0", [{ Named: object, default: ext("named", []) }], {}), /as default/);
+});
+
+test("values_also_exported_by_name_are_taken_once", async () => {
+  bootRegistry();
+  const permissions = { t_one: { requests: () => [] } };
+  const object = m.definePiDroidExtension({ name: "twice", tools: ext("twice", ["t_one"]).tools, permissions });
+  await m.installExtension("twice", "1.0.0", [{ default: object, permissions }], {}, [], { t_one: [] });
+  assert.ok(m.declarationOf("t_one"));
+  m.uninstallExtension("twice");
+});
+
+/** A host that takes commands, slots and slot sets, and records the slot sets. */
+function uiHost() {
+  const sets = [];
+  useHost({
+    ui_commands: async () => ["{}", []],
+    ui_slots_declare: async () => ["null", []],
+    ui_slot_set: async json => (sets.push(JSON.parse(json)), ["null", []]),
+  });
+  return sets;
+}
+
+/** An entry exporting a plain extension `name`, as old-style code does. */
+const plain = name => ({ [name]: ext(name, []) });
+const OLD = /old-style extension: /;
+
+test("old_calls_refuse_even_when_caught", async () => {
+  const registry = bootRegistry();
+  uiHost();
+  for (const [name, call, field] of [
+    ["caught-command", ui => ui.registerCommand("x", command(async () => {})), /`commands`/],
+    ["caught-tap", ui => ui.onAction(async () => {}), /`onAction`/],
+  ]) {
+    const ui = m.bind(name, "1.0.0");
+    assert.throws(() => call(ui), e => OLD.test(e.message) && field.test(e.message));
+    await assert.rejects(() => m.installExtension(name, "1.0.0", [plain(name)], {}), field);
+    assert.equal(registry.snapshot().extension(name), undefined);
+    // Only the version that called is refused.
+    await m.installExtension(name, "2.0.0", [plain(name)], {});
+    m.uninstallExtension(name);
+  }
+  useHost({});
+});
+
+test("namespace_optional_call_is_refused", async () => {
+  bootRegistry();
+  uiHost();
+  const ui = m.bind("optional", "1.0.0");
+  // `import * as ui` then `ui.onAction?.(f)`: the export is there, so the call is made.
+  assert.throws(() => ui.onAction?.(async () => {}), OLD);
+  assert.equal(m.actionHandlerOf("optional"), undefined);
+  await assert.rejects(() => m.installExtension("optional", "1.0.0", [plain("optional")], {}), OLD);
+  useHost({});
+});
+
+test("top_level_setSlot_is_refused_and_names_slots", async () => {
+  bootRegistry();
+  const sets = uiHost();
+  const ui = m.bind("toppy", "1.0.0");
+  // Refused before any promise, so a module that does not await it still fails or is recorded.
+  assert.throws(() => ui.setSlot("status", "k", undefined), /^Error: old-style extension: .*`slots`/);
+  await assert.rejects(() => m.installExtension("toppy", "1.0.0", [plain("toppy")], {}), /`slots`/);
+  assert.equal(sets.length, 0);
+  useHost({});
+});
+
+test("sealed_older_version_may_setSlot_while_a_new_one_loads", async () => {
+  bootRegistry();
+  const sets = uiHost();
+  const old = m.bind("sealed", "1.0.0");
+  await m.installExtension("sealed", "1.0.0", [plain("sealed")], {});
+  const next = m.bind("sealed", "2.0.0");
+  await old.setSlot("status", "k", undefined);
+  assert.equal(sets.length, 1);
+  await m.installExtension("sealed", "2.0.0", [plain("sealed")], {});
+  await next.setSlot("status", "k", undefined);
+  assert.equal(sets.length, 2);
+  m.uninstallExtension("sealed");
+  useHost({});
+});
+
+test("same_value_exported_by_name_is_accepted", async () => {
+  bootRegistry();
+  const set = new m.ProviderSet();
+  m.bindProviders(set);
+  const provider = m.createProvider({ id: "ext-b", name: "B", baseUrl: "https://enclave.example", auth: { apiKey: m.envApiKeyAuth("ext-b", ["UNUSED_KEY"]) }, models: [], api: { stream: () => {}, streamSimple: () => {} } });
+  const permissions = { b_one: { requests: () => [] } };
+  const object = m.definePiDroidExtension({ name: "both", tools: ext("both", ["b_one"]).tools, providers: [provider], permissions });
+  const entry = { default: object, provider, permissions };
+  m.checkExtensionStyle("both", "1.0.0", [entry]);
+  await m.installExtension("both", "1.0.0", [entry], {}, ["ext-b"], { b_one: [] });
+  m.uninstallExtension("both");
+});
+
+test("named_provider_alone_is_refused", async () => {
+  bootRegistry();
+  const provider = m.createProvider({ id: "ext-c", name: "C", baseUrl: "https://enclave.example", auth: { apiKey: m.envApiKeyAuth("ext-c", ["UNUSED_KEY"]) }, models: [], api: { stream: () => {}, streamSimple: () => {} } });
+  for (const [entry, field] of [
+    [{ ...plain("named-p"), provider }, /`providers`/],
+    [{ ...plain("named-p"), permissions: {} }, /`permissions`/],
+    [{ default: m.definePiDroidExtension({ name: "named-p", permissions: {} }), permissions: {} }, /`permissions`/],
+  ]) {
+    assert.throws(() => m.checkExtensionStyle("named-p", "1.0.0", [entry]), field);
+    await assert.rejects(() => m.installExtension("named-p", "1.0.0", [entry], {}, ["ext-c"]), field);
+  }
+});
+
+test("the_sandbox_check_finds_calls_on_the_mocks", () => {
+  m.checkExtensionStyle("quiet", "1.0.0", [plain("quiet")]);
+  m.pidroidMock("ui", "noisy").setSlot("status", "k", undefined);
+  assert.throws(() => m.checkExtensionStyle("noisy", "1.0.0", [plain("noisy")]), /`slots`/);
+  assert.throws(() => m.pidroidMock("ui", "caller").registerCommand("x", {}), OLD);
+  assert.throws(() => m.checkExtensionStyle("caller", "1.0.0", [plain("caller")]), /`commands`/);
+});
+
+test("an_unrelated_named_export_with_an_extension_member_is_ignored", async () => {
+  const registry = bootRegistry();
+  const lookalike = { extension: { name: "other" } };
+  await m.installExtension("tooly", "1.0.0", [{ default: ext("tooly", ["t_tooly"]), config: lookalike }], {});
+  assert.ok(registry.snapshot().extension("tooly"));
+  m.uninstallExtension("tooly");
 });

@@ -530,6 +530,20 @@ impl PolicyStore {
         Ok(())
     }
 
+    /// Dismisses the open notices saying extension `name` is off for being written for an older
+    /// PiDroid.
+    pub fn dismiss_old_style_notices(&self, name: &str) -> Result<(), PolicyError> {
+        for n in self.notices()? {
+            if n.kind == NoticeKind::ExtensionFailed
+                && n.detail["oldStyle"] == true
+                && n.detail["name"] == name
+            {
+                self.dismiss_notice(n.id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Appends report `json` of `kind` to the `reports` ring, dropping all but the newest
     /// [`REPORT_RING`](crate::diag::REPORT_RING) rows.
     pub fn add_report(&self, kind: &str, json: &Value) -> Result<(), PolicyError> {

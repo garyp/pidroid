@@ -1284,16 +1284,24 @@ class UiExtension {
   /// The tools of others that the loaded version's wrappers run code around.
   final List<String> wraps;
 
+  /// It is off because it was written for an older PiDroid.
+  final bool needsUpdate;
+
   const UiExtension({
     required this.name,
     this.active,
     required this.versions,
     required this.wraps,
+    required this.needsUpdate,
   });
 
   @override
   int get hashCode =>
-      name.hashCode ^ active.hashCode ^ versions.hashCode ^ wraps.hashCode;
+      name.hashCode ^
+      active.hashCode ^
+      versions.hashCode ^
+      wraps.hashCode ^
+      needsUpdate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1303,7 +1311,8 @@ class UiExtension {
           name == other.name &&
           active == other.active &&
           versions == other.versions &&
-          wraps == other.wraps;
+          wraps == other.wraps &&
+          needsUpdate == other.needsUpdate;
 }
 
 /// One file of a proposed extension.

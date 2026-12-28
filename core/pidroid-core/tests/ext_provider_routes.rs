@@ -13,15 +13,16 @@ use test_support::ScriptedServer;
 
 const ORIGIN: &str = "https://ext.test";
 
-/// Source exporting one pi-ai `Provider` per id, built as an installed extension builds one: pi-ai's
+/// The source of extension `name`, giving one pi-ai `Provider` per id, built as an installed extension builds one: pi-ai's
 /// `createProvider` with the OpenAI chat-completions API and one fixed model `m1`. `ext-free` is the keyless
 /// pattern (an api-key auth that resolves a fixed non-secret key without an `Authorization` header, and models that
 /// tag their requests as the provider); every other id asks for a stored key with `envApiKeyAuth`.
-fn provider_source(ids: &[&str]) -> String {
+fn provider_source(name: &str, ids: &[&str]) -> String {
     let mut src = String::from(
         "import { envApiKeyAuth } from \"@earendil-works/pi-ai\";\n\
          import { createProvider } from \"@earendil-works/pi-ai/models\";\n\
-         import { openAICompletionsApi } from \"@earendil-works/pi-ai/api/openai-completions.lazy\";\n",
+         import { openAICompletionsApi } from \"@earendil-works/pi-ai/api/openai-completions.lazy\";\n\
+         import { definePiDroidExtension } from \"pidroid:extension\";\n",
     );
     for (i, id) in ids.iter().enumerate() {
         let (auth, headers) = if *id == "ext-free" {
@@ -36,22 +37,24 @@ fn provider_source(ids: &[&str]) -> String {
             )
         };
         src.push_str(&format!(
-            "export const p{i} = createProvider({{ id: \"{id}\", name: \"{id}\", baseUrl: \"https://ext.test/v1\", auth: {auth}, \
+            "const p{i} = createProvider({{ id: \"{id}\", name: \"{id}\", baseUrl: \"https://ext.test/v1\", auth: {auth}, \
              models: [{{ id: \"m1\", name: \"M1\", api: \"openai-completions\", provider: \"{id}\", baseUrl: \"https://ext.test/v1\", \
              reasoning: false, input: [\"text\"], cost: {{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }}, \
              contextWindow: 4096, maxTokens: 1024,{headers} }}], api: openAICompletionsApi() }});\n"
         ));
     }
+    let providers: Vec<String> = (0..ids.len()).map(|i| format!("p{i}")).collect();
+    src.push_str(&format!(
+        "export default definePiDroidExtension({{ name: \"{name}\", providers: [{}] }});\n",
+        providers.join(", ")
+    ));
     src
 }
 
 /// Extension `demo` declaring the keyless provider `ext-free` and the keyed `ext-keyed` (key to
 /// `ORIGIN` only).
 fn demo() -> pidroid_core::ext::Snapshot {
-    let mut snap = inline(
-        "demo",
-        &format!("import {{ defineExtension }} from \"@earendil-works/pi-durable\";\n{}export const E = defineExtension({{ name: \"demo\", tools: [] }});\n", provider_source(&["ext-free", "ext-keyed"])),
-    );
+    let mut snap = inline("demo", &provider_source("demo", &["ext-free", "ext-keyed"]));
     let pkg = json!({
         "name": "demo",
         "version": "1.0.0",
@@ -309,10 +312,7 @@ async fn update_with_changed_key_origins_reapplies() {
 async fn activate_refuses_a_clashing_provider() {
     let server = ScriptedServer::start(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
-    let other = inline(
-        "other",
-        &format!("import {{ defineExtension }} from \"@earendil-works/pi-durable\";\n{}export const E = defineExtension({{ name: \"other\", tools: [] }});\n", provider_source(&["ext-free"])),
-    );
+    let other = inline("other", &provider_source("other", &["ext-free"]));
     install(dir.path(), &[demo(), other]);
     // The store's own checks keep two extensions from declaring one id, so the clash is written
     // into the row, as a restored archive or a changed build could leave it.
@@ -348,10 +348,7 @@ async fn local_keyed_ext_provider_lists_models_once_keyed() {
     let server = ScriptedServer::start(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
     let lan = "http://llm.test";
-    let mut snap = inline(
-        "lan",
-        &format!("import {{ defineExtension }} from \"@earendil-works/pi-durable\";\n{}export const E = defineExtension({{ name: \"lan\", tools: [] }});\n", provider_source(&["ext-lan"])),
-    );
+    let mut snap = inline("lan", &provider_source("lan", &["ext-lan"]));
     let pkg = json!({
         "name": "lan",
         "version": "1.0.0",

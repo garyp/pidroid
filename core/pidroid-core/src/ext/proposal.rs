@@ -21,7 +21,7 @@ use super::manifest::is_name;
 use super::providers::ExtProviderDecl;
 use super::secrets::{secret_entries, SecretCardEntry};
 use super::snapshot::{read_draft, Snapshot, EXTENSION_RULES};
-use super::store::{hex, ExtError, ExtensionStore};
+use super::store::{hex, ExtError, ExtensionStore, ExtensionVersion};
 use super::tests::{ExtTests, TestError, TestReport};
 use crate::broker::capability::{card_unsafe, FsOp};
 use crate::broker::card::template_line;
@@ -44,8 +44,10 @@ const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
 /// Most failures a refused proposal lists (plan 2b "Caps and values").
 pub const MAX_LISTED_FAILURES: usize = 10;
-/// The first line of a card's `diff` when the active version's files cannot be read, so every
-/// file shows as new (`<previous>` is replaced by that version).
+/// The first line of a card's `diff` when it is against a version of an extension that is off.
+const COMPARED_WITH_OFF: &str = "(Compared with <previous>, which is installed but off.)";
+/// The first line of a card's `diff` when the files of the version compared with cannot be read,
+/// so every file shows as new (`<previous>` is replaced by that version).
 pub const PREVIOUS_UNREADABLE: &str =
     "(The files of <previous> could not be read, so every file shows as new.)";
 /// The same, when they were read and no longer match what was installed.
@@ -86,6 +88,10 @@ pub struct ProposalCard {
     pub version: String,
     /// The active version, if any.
     pub previous: Option<String>,
+    /// The installed version the diff is against when the name is turned off (`previous` is
+    /// then `None`).
+    #[serde(default)]
+    pub diff_base: Option<String>,
     pub description: Option<String>,
     /// The first 12 hex digits of the snapshot's digest (its pin once installed).
     pub digest12: String,
@@ -100,7 +106,8 @@ pub struct ProposalCard {
     pub secrets: Vec<SecretCardEntry>,
     /// Each file of the snapshot with its size, in path order.
     pub files: Vec<(String, u64)>,
-    /// A unified diff against the active version's files (or of the new files, whole), at most
+    /// A unified diff against the active version's files, with none active the newest installed
+    /// version's (or of the new files, whole), at most
     /// [`MAX_DIFF_LINES`] lines of at most [`MAX_DIFF_LINE_CHARS`] characters.
     pub diff: String,
     /// How many diff lines were left out, past [`MAX_DIFF_LINES`] or [`MAX_DIFF_BYTES`]
@@ -160,7 +167,7 @@ pub struct CardSkill {
     /// (a binary file's one line counts as shown; a file unchanged from the previous version
     /// has nothing to show). Install records only these as reviewed.
     pub shown_in_full: bool,
-    /// The diff's base (the active version) has no files at all under this skill's root, so
+    /// The diff's base ([`ProposalCard::diff_base`], or the active version) has no files at all under this skill's root, so
     /// all its files are shown as new: install then reviews it when it is shown in full,
     /// whatever came before (plan 2d F17).
     pub new: bool,
@@ -186,6 +193,8 @@ pub fn propose(
 }
 
 /// The card of `snap` against the active version of its name in `store`, its `tests` empty.
+/// With the name turned off, the source diff is against the newest installed version, while
+/// everything it declares is listed as new: turning it on grants all of it.
 pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, String> {
     let m = snap.manifest()?;
     let previous = store
@@ -193,14 +202,29 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|v| v.name == m.name);
+    let off = match previous {
+        Some(_) => None,
+        None => store
+            .all_versions()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .rev()
+            .find(|v| v.name == m.name),
+    };
     // The pin check of the previous version fails with a mismatch (its files changed since the
     // install) or with an I/O error (they could not be read). Either way there is no diff base:
     // every file shows as new, and the first line of the diff says so.
     let mut note = None;
     let old_files = previous
         .as_ref()
+        .or(off.as_ref())
         .and_then(|v| match store.verify(v) {
-            Ok(s) => Some(s.files),
+            Ok(s) => {
+                if off.is_some() {
+                    note = Some(COMPARED_WITH_OFF.replace("<previous>", &v.version));
+                }
+                Some(s.files)
+            }
             Err(e) => {
                 log::warn!(target: "pidroid::ext", "card of {}: {e}", m.name);
                 let line = match e {
@@ -229,6 +253,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .map(|v| v.manifest.secrets.clone())
         .unwrap_or_default();
     let previous_version = previous.as_ref().map(|v| v.version.clone());
+    let diff_base = off.map(|v| v.version);
     let skills = super::skills::extension_skills(snap, &m)?;
     let shown = diff_detail(&old_files, &snap.files);
     let (mut diff, diff_truncated) = (shown.text, shown.more);
@@ -258,6 +283,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         name: m.name.clone(),
         version: m.version.clone(),
         previous: previous.map(|v| v.version),
+        diff_base,
         description: m
             .description
             .as_deref()
@@ -705,13 +731,14 @@ struct EditArgs {
 }
 
 /// Host function `ext_edit {ext, call, name, replace?}` -> `{draft, version}` (plan 2d Task 7,
-/// owner answer 13): copies the active installed version of extension `name`, byte for byte,
-/// into the agent's draft `/workspace/ext-drafts/<name>`, so it can edit it, raise `version`
+/// owner answer 13): copies the active installed version of extension `name` (or, with none
+/// active, the one PiDroid turned off for being written for an older PiDroid, so it can be
+/// rewritten; [`editable`]), byte for byte, into the agent's draft `/workspace/ext-drafts/<name>`, so it can edit it, raise `version`
 /// and propose it. Only [`PROPOSER`] may call it. The draft is resolved with [`Vfs::resolve`]
 /// for writing, which authorizes `fs:/workspace:write` for tool call `call` (its lease counts),
 /// as `ext_propose` does for reading. The files come from the store, verified against the pin
 /// ([`ExtensionStore::verify`]), never through the VFS. Refused, in order: a built-in or
-/// reserved name; no installed version; no active version (turned off); files that no longer
+/// reserved name; no installed version; turned off by the user; files that no longer
 /// match the pin; a draft that already has files, unless `replace`. The copy is written beside
 /// a sibling unique to the call (`.<name>.edit-<id>`) and renamed into place, so a failure
 /// or a concurrent call leaves one complete copy (or the old draft, or nothing), never a mix.
@@ -765,7 +792,7 @@ fn edit(vfs: &Vfs, store: &ExtensionStore, caller: &Caller, json: &str) -> Resul
     if mine.is_empty() {
         return Err(format!("no installed extension named {name}"));
     }
-    let Some(active) = mine.into_iter().find(|v| v.active) else {
+    let Some(active) = editable(mine) else {
         return Err(format!(
             "{name} is turned off; the user can turn it on in Settings → Extensions, and its \
              versions are readable under /extensions/{name}/"
@@ -836,6 +863,27 @@ fn edit(vfs: &Vfs, store: &ExtensionStore, caller: &Caller, json: &str) -> Resul
         ));
     }
     Ok(json!({"draft": path, "version": active.version}))
+}
+
+/// The version of one extension's `versions` (in install order) that `ext_edit` copies: the
+/// active one. With none, the newest one turned off for being written for an older PiDroid,
+/// unless another version has passed its tests on this PiDroid: the user can turn that one on,
+/// so the extension is off by their own choice.
+pub(crate) fn editable(mut versions: Vec<ExtensionVersion>) -> Option<ExtensionVersion> {
+    if let Some(at) = versions.iter().position(|v| v.active) {
+        return Some(versions.swap_remove(at));
+    }
+    let old_style = |v: &ExtensionVersion| {
+        v.load_error.as_deref() == Some(crate::agent::old_style_reason(&v.name).as_str())
+    };
+    let stamp = crate::ext::api_stamp();
+    if versions
+        .iter()
+        .any(|v| !old_style(v) && v.tests_stamp.as_deref() == Some(stamp.as_str()))
+    {
+        return None;
+    }
+    versions.into_iter().rev().find(old_style)
 }
 
 /// Runs `f` on a blocking thread.

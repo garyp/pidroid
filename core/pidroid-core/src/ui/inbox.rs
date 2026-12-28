@@ -112,6 +112,14 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                     .unwrap_or("An extension looks for a tool by a name PiDroid no longer uses.")
                     .to_owned(),
             ),
+            // Written for an older PiDroid: `reason` is Rust's whole sentence, name included.
+            None if n.detail["oldStyle"] == true => (
+                "An extension was turned off".into(),
+                n.detail["reason"]
+                    .as_str()
+                    .unwrap_or("An extension was written for an older PiDroid.")
+                    .to_owned(),
+            ),
             None => {
                 let reason = n.detail["reason"].as_str().unwrap_or("it failed to load");
                 let body = format!(
@@ -717,6 +725,28 @@ mod tests {
     use crate::broker::path::{self, Verb};
     use crate::broker::ApprovalId;
     use serde_json::{json, Value};
+
+    /// An extension written for an older PiDroid: the reason is the whole body.
+    #[test]
+    fn old_style_notice_shows_the_reason_alone() {
+        let reason = crate::agent::old_style_reason("plan-notes");
+        let notice = |detail: Value| {
+            notice_text(&Notice {
+                id: 1,
+                at_ms: 1,
+                kind: NoticeKind::ExtensionFailed,
+                detail,
+            })
+        };
+        let detail = json!({"name": "plan-notes", "version": "1.0.0", "reason": reason});
+        let mut old = detail.clone();
+        old["oldStyle"] = json!(true);
+        assert_eq!(
+            notice(old),
+            ("An extension was turned off".to_owned(), reason.clone())
+        );
+        assert_eq!(notice(detail).1, format!("plan-notes 1.0.0: {reason}"));
+    }
 
     fn pending(id: &str, tool: &str, once_allowed: bool) -> PendingApproval {
         PendingApproval {
