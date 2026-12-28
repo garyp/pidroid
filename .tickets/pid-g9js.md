@@ -17,3 +17,9 @@ A read-only tool listing stored packages, the agent docs on declaring dependenci
 
 Offline, the assistant writes an extension from stored packages only, and Settings shows the space.
 
+
+## Notes
+
+**2026-12-28T12:58:16Z**
+
+Also: deleting an extension frees the packages nothing else uses, and packages stay while any kept extension or PiDroid version names them (design section 4.1, requirement 10).

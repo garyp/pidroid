@@ -1,7 +1,7 @@
 ---
 id: pid-m75h
 status: open
-deps: [pid-u2z3, pid-vdfw]
+deps: [pid-u2z3, pid-vdfw, pid-1l8y]
 links: []
 created: 2026-12-28T12:56:21Z
 type: feature

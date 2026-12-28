@@ -170,7 +170,7 @@ someone without git or Tinfoil while a working copy sits in the APK.
 | git | `isomorphic-git` | This design, and a decision: PiDroid patches isomorphic-git for size caps (`build-config.json` `patches`, `docs/agent-memory/dependency-patches.md`). A standalone git extension gets the unpatched package unless patches can be declared per consumer (section 5.3). |
 | device, calendar | none | Nothing beyond the `pidroid:*` modules they now use. |
 | fs-tools, fs-search | none | Nothing beyond `pidroid:images` and exported types. |
-| status-line | none | The decision on `openModelPicker` (pid-jlvo). |
+| status-line | none | Nothing but the packaging: it stays an extension (`2026-12-27-extension-objects-design.md`, section 4.3). |
 
 The rest (`runtime-js/src/core/`) is core and stays in PiDroid's bundle.
 
@@ -185,8 +185,10 @@ for.
 
 1. The assistant proposes the extension as today. Its `package.json` may now have `dependencies` and
    `peerDependencies`.
-2. **Look-up, when needed [R3].** If the proposal has no lock, or names a package that is not in the store, PiDroid has
-   to ask the registry before it can list anything. A look-up is many requests whose paths are not known at the
+2. **Look-up, when needed [R3].** A proposal with no lock is first resolved from the packages already in the store, with
+   no network: the resolver gets their own `package.json` files as its registry documents. Only if that lacks a package,
+   or the proposal's lock names one that is not stored, does PiDroid have to ask the registry before it can list
+   anything. A look-up is many requests whose paths are not known at the
    start (92 documents for one large package), so the proposing tool call asks once for `read` on the registry by
    prefix, which the broker already grants as one answer for that call. The card names the extension and the
    packages it asks for, says that their names and the names of the packages they need go to npm, and installs
@@ -201,7 +203,8 @@ for.
    what the user should know: a package published in the last few days, and anything refused with its reason. These
    inform; the user decides (requirement 4).
 4. On Allow: install exactly the lock the card showed, never resolving again in between. Fetch what is missing,
-   check, unpack, bundle, run the existing tests. The download is part of the install the user just allowed on a
+   check, unpack, bundle, run the existing tests. A change with packages can only be built and tested after Allow,
+   because nothing is downloaded before it: its card cannot show a test result, and a failed test installs nothing. The download is part of the install the user just allowed on a
    trusted card, so it runs as a user job whose scope is the lock's exact tarball addresses; `job.rs` needs no change.
    The lock is stored with the version.
 5. A failure at any step leaves the installed version running untouched, names the package and the reason in plain
@@ -229,8 +232,9 @@ uses only those installs with no network. One that needs a download says so in p
      reading (`Tree::from_tar` in `core/bundle` has these checks).
   4. The core checks each lock entry before use: the address is on `registry.npmjs.org` and a sha512 is present.
 - The converter takes 64 MiB of input for one bundle. The bundler is sent only files it can use (no source maps, type
-  files or docs), and a set still too big is refused with the number named. This limit protects the app and the user
-  cannot lift it; it is the one exception to requirement 4 and is written down as such.
+  files or docs), and a set still too big is refused with the number named. This limit, like the size caps
+  on a download and on unpacked output above, protects the app and the user cannot lift it. These caps are the exception
+  to requirement 4.
 - The store, the locks and the cards: the core's `jsbuild` module, as one self-contained unit used by both the source
   pipeline and the extension loader. This is core (OD-35): it is a primitive every extension can use, and it knows no
   extension.
@@ -241,8 +245,8 @@ uses only those installs with no network. One that needs a download says so in p
 - Plain JavaScript. Native add-ons are refused. Install scripts never run.
 - Node's built-in modules resolve to PiDroid's shims where one exists (`runtime-js/src/node-shims`), and the build
   fails with a plain message where none does. A package that needs real files, sockets or processes will not work.
-- A very large set (many packages, a large download) is pointed out on the card, and the user decides. The only limit
-  the user cannot lift is the converter's 64 MiB input (section 5.2).
+- A very large set (many packages, a large download) is pointed out on the card, and the user decides. The only limits
+  the user cannot lift are the size caps of section 5.2.
 - A package published in the last few days is named on the card, with the choice to go ahead (requirement 4), from
   the date in section 5.1. `deno_npm`'s own minimum-age option needs the full registry documents, three times the
   size, so it is left out of the first version **[R5]**.
@@ -399,7 +403,7 @@ Review: `2026-12-28-packages-on-the-phone-review.md`. Verdict: the shape stays; 
 | R3 | The look-up asks once for `read` on the registry by prefix; the card says package names go to npm and what a lasting answer means. The download's user job lists the lock's exact addresses. The lock shown is the lock installed. | 5.1, 5.2 |
 | R4 | A shared-version mismatch warns and the user may go on. Never a private copy. | 4.2 |
 | R5 | Size and date come from a one-byte range request per tarball. No minimum-age option in the first version. | 5.1, 5.3 |
-| R6 | One statement of where hostile data is parsed: core hashes compressed bytes, converter unpacks, core validates the result. The 64 MiB converter limit is named as the one limit the user cannot lift. | 3, 5.2 |
+| R6 | One statement of where hostile data is parsed: core hashes compressed bytes, converter unpacks, core validates the result. The size caps are named as limits the user cannot lift. | 3, 5.2 |
 | R7 | The shipped layer holds whole packages, only those shipped extensions name. | 4.4 |
 
 Also taken: old versions that list unused `dependencies` keep loading (5.6); a corrected reason for no storage copy

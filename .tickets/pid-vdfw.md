@@ -1,7 +1,7 @@
 ---
 id: pid-vdfw
 status: open
-deps: [pid-u2z3]
+deps: [pid-u2z3, pid-1l8y]
 links: []
 created: 2026-12-28T12:56:21Z
 type: feature
@@ -17,3 +17,9 @@ The resolver as one converter operation (package.json and registry documents in,
 
 An extension the assistant writes with a new dependency installs in at most two answers.
 
+
+## Notes
+
+**2026-12-28T12:58:16Z**
+
+Offline (owner decision 34): resolve from the stored packages first, with no network, and ask the registry only for what is missing (design section 5.1 step 2).

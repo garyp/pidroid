@@ -1,7 +1,7 @@
 ---
 id: pid-0q79
 status: open
-deps: [pid-1l8y, pid-fics, pid-omnu]
+deps: [pid-1l8y, pid-fics, pid-omnu, pid-oto7, pid-i732]
 links: []
 created: 2026-12-28T12:56:21Z
 type: feature
