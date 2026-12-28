@@ -43,12 +43,9 @@ impl JobScope {
     /// Whether the job may make `req`.
     pub(crate) fn allows(&self, req: &Request) -> bool {
         match req.path().root() {
-            Root::Net => {
-                self.pages.iter().any(|(method, page)| {
-                        req.method().is_some_and(|m| m.eq_ignore_ascii_case(method))
-                            && req.path() == page
-                    })
-            }
+            Root::Net => self.pages.iter().any(|(method, page)| {
+                req.method().is_some_and(|m| m.eq_ignore_ascii_case(method)) && req.path() == page
+            }),
             Root::Fs => {
                 let folder = self.folder.to_string();
                 let folder = folder.trim_end_matches('/');

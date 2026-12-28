@@ -681,7 +681,9 @@ impl Broker {
             .cloned()
             .unwrap_or_default();
         for s in stand_ins.iter().filter(|s| stands_for(s, req)) {
-            if let (Mode::Allow, Some(g)) = self.evaluate(c, s, Leases::Opened(task), thread, pinned)? {
+            if let (Mode::Allow, Some(g)) =
+                self.evaluate(c, s, Leases::Opened(task), thread, pinned)?
+            {
                 return Ok(Some(g));
             }
         }

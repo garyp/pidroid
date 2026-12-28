@@ -1829,11 +1829,10 @@ impl Broker {
         // (share) never takes: refused here rather than filing a card no answer could allow
         // (final review M5).
         if args.tool == REQUEST_GRANT {
-            if let Some(req) = reqs.iter().find(|r| {
-                r.path().root() == Root::Ext
-                    || !lasting_offered(r)
-                    || !always_offered(r)
-            }) {
+            if let Some(req) = reqs
+                .iter()
+                .find(|r| r.path().root() == Root::Ext || !lasting_offered(r) || !always_offered(r))
+            {
                 let why = if req.path().root() == Root::Ext {
                     "is its extension's own"
                 } else if always_offered(req) {
@@ -2782,7 +2781,12 @@ mod tests {
         }
         // Every verb means something there, unlike on the other roots.
         for verb in [Read, Write, Call] {
-            for (matching, mode) in [(Exact, Allow), (Prefix, Allow), (Exact, Deny), (Prefix, Deny)] {
+            for (matching, mode) in [
+                (Exact, Allow),
+                (Prefix, Allow),
+                (Exact, Deny),
+                (Prefix, Deny),
+            ] {
                 validate_spec(&spec(verb, "/ext/demo/k", matching, mode)).unwrap();
             }
         }
@@ -2859,7 +2863,10 @@ mod tests {
         let b = ext_broker(dir.path());
         standing(&b, Mode::Allow, "/net/https/test.api/");
         standing(&b, Mode::Allow, "/net/https/test.api/v1/do");
-        assert_eq!(check(&b, "t0", "demo_tool", plain_post())["verdict"], "allow");
+        assert_eq!(
+            check(&b, "t0", "demo_tool", plain_post())["verdict"],
+            "allow"
+        );
         assert_eq!(check(&b, "t1", "demo_tool", own_net("a"))["verdict"], "ask");
         let cards = b.pending().unwrap();
         assert_eq!(cards.len(), 1);

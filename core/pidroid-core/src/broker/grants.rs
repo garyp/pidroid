@@ -603,8 +603,7 @@ impl GrantAdmin {
         validate_spec(&spec)?;
         if spec.path.root() == Root::Ext {
             return Err(BrokerError::InvalidGrant(
-                "only the answer to its own card decides an extension's own permission"
-                    .into(),
+                "only the answer to its own card decides an extension's own permission".into(),
             ));
         }
         let now = self.broker.clock.now_ms();
